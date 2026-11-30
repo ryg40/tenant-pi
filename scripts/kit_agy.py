@@ -76,6 +76,9 @@ rules into permissions.allow, one group per line of the plan:
                    command(python3 <dir>/state.py status) in the two kinds of path; no rule for state.py on, off, log
                    or format, because they change the state file
   --skill okknow   command(okknow read), command(okknow ls), command(okknow search)
+  --skill heliumpublic  command(heliumpublic tab), get, snapshot, screenshot and open: the five allowed command
+                   prefixes (tab also opens and closes a tab, open navigates, and screenshot writes a local file); no
+                   rule for a click, a fill, eval or screen-task, so agy asks before them
 <config home> is XDG_CONFIG_HOME when it is absolute, else ~/.config; <state home> is XDG_STATE_HOME when it is
 absolute, else ~/.local/state. The herdr-core runtime folder is <XDG_RUNTIME_DIR>/herdr-core when XDG_RUNTIME_DIR is
 absolute; else the kit writes no such rule and says so.
@@ -181,7 +184,8 @@ CORE_COMMAND_SKILLS = ("ste", "ops-footer")
 # gets a link to the copy that the Walkr setup renders into ~/.agents/skills/<name>.
 WALKR_SKILLS = ("walkr", "walkr-compare", "walkr-feedback")
 OKKNOW_RULES = ("command(okknow read)", "command(okknow ls)", "command(okknow search)")
-SANDBOX_SKILLS = ("herdr", "dummies", "okknow")
+HELIUMPUBLIC_RULES = tuple("command(heliumpublic " + name + ")" for name in ("tab", "get", "snapshot", "screenshot", "open"))
+SANDBOX_SKILLS = ("herdr", "dummies", "okknow", "heliumpublic")
 PLUGIN_CACHE = Path(".claude", "plugins", "cache", "openviking", "openviking-memory")
 PROXY = Path("servers", "mcp-proxy.mjs")
 # The OpenViking hooks: (event, file, timeout in seconds).
@@ -443,7 +447,8 @@ def sandbox_groups(home, gemini, env):
                ("dummies page.py and state.py status (command, outside the sandbox)",
                 commands((link / "dummies" / "scripts", DUMMIES_SKILL / "scripts"), DUMMIES_COMMANDS))]
     okknow = [("okknow read ls search (command, outside the sandbox)", [(rule, None) for rule in OKKNOW_RULES])]
-    return {"herdr": herdr, "dummies": dummies, "okknow": okknow}, notes
+    heliumpublic = [("heliumpublic tab get snapshot screenshot open (command, outside the sandbox)", [(rule, None) for rule in HELIUMPUBLIC_RULES])]
+    return {"herdr": herdr, "dummies": dummies, "okknow": okknow, "heliumpublic": heliumpublic}, notes
 
 
 RECORD = "tenant-kit-allow-rules.json"
@@ -452,7 +457,7 @@ STATUSLINE_RECORD = "tenant-kit-statusline.json"
 
 def kit_rule_texts(groups):
     """Each allow rule text that the kit can write for the current paths: the three OpenViking rules and each
-    sandbox rule of the three skills. The kit uses it only to count the entries of the user with such a text."""
+    sandbox rule of the four skills. The kit uses it only to count the entries of the user with such a text."""
     return set(ALLOW) | {CODEMODE_RULE} | {rule for skill in groups.values() for _, rules in skill
                                            for rule, path in rules if path is None or not unsafe(path)}
 
@@ -811,7 +816,7 @@ class Run:
                 for path in bad:
                     self.say("skipped: sandbox rule for " + repr(path) + ": the path holds a bracket or a space; "
                              "the kit writes no rule with it")
-                if len(good) > 3:
+                if len(good) > 3 and any(path is not None for rule, path in rules):
                     folders = list(dict.fromkeys(str(path) for rule, path in rules if path is not None
                                                  and not unsafe(path)))
                     scripts = list(dict.fromkeys(rule.rsplit("/", 1)[-1].rstrip(")") for rule in good))
@@ -824,11 +829,13 @@ class Run:
                 for note in notes:
                     self.say(note)
         if any(rule.startswith("command(") for rule in wanted):
-            self.say("warning: the command(...) rules let the named Herdr scripts, page.py, state.py status and three "
-                     "read-only okknow commands leave the agy terminal sandbox with no question; they apply to a new agy "
+            self.say("warning: the command(...) rules let the named Herdr scripts, page.py, state.py status, three "
+                     "read-only okknow commands and the five allowed command prefixes of heliumpublic (tab, get, "
+                     "snapshot, screenshot, open; tab also opens and closes a tab, open navigates, and screenshot "
+                     "writes a local file) leave the agy terminal sandbox with no question; they apply to a new agy "
                      "session")
         if not wanted:
-            self.say("sandbox: no herdr, dummies or okknow skill; no sandbox rules")
+            self.say("sandbox: no herdr, dummies, okknow or heliumpublic skill; no sandbox rules")
         return wanted, kit_rule_texts(groups)
 
     def read_record(self):

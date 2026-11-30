@@ -1101,6 +1101,50 @@
         }
       ]
     },
+    "heliumpublic": {
+      "source": {
+        "kind": "tree",
+        "path": "packages/heliumpublic"
+      },
+      "status": "unverified",
+      "requires": [
+        "core"
+      ],
+      "owner": "heliumpublic",
+      "license": "MIT",
+      "resources": {
+        "extensions": [],
+        "skills": [
+          "skills/heliumpublic"
+        ],
+        "prompts": [],
+        "themes": []
+      },
+      "env": [
+        "HELIUMPUBLIC_CDP_PORT",
+        "HELIUMPUBLIC_CONFIG",
+        "HELIUMPUBLIC_HOST",
+        "HELIUMPUBLIC_KEY_FILE",
+        "HELIUMPUBLIC_KNOWN_HOSTS_FILE",
+        "HELIUMPUBLIC_PI_LAUNCHER",
+        "HELIUMPUBLIC_PORT",
+        "HELIUMPUBLIC_USER"
+      ],
+      "gaps": [
+        {
+          "code": "seat_required",
+          "fact": "The module needs a remote Helium browser seat reachable over key-only SSH. Browser control needs agent-browser over CDP (the Chrome DevTools Protocol) and cdpPort; screen-task needs a configured Pi launcher (piLauncher). The kit installs no seat, writes no config file and stores no SSH key."
+        },
+        {
+          "code": "platform_unverified",
+          "fact": "No macOS run of install.sh --with heliumpublic or of the CLI. The Linux checks of the kit run the CLI offline with a fake ssh command and a scratch home."
+        },
+        {
+          "code": "pi_line_unqualified",
+          "fact": "No test in this repository loads the skill with the kit pin. The profile-load step of scripts/pi_update.py qualify installs no optional module."
+        }
+      ]
+    },
     "walkr": {
       "source": {
         "kind": "tree",

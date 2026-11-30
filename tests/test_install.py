@@ -544,6 +544,7 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
                 if platform == 'Linux':
                     # The Darwin subtest shares this home, so only the first run proves the link.
                     self.assertTrue((self.home / '.local/bin/okknow').is_symlink())
+                    self.assertTrue((self.home / '.local/bin/heliumpublic').is_symlink())
                 (self.profile / 'calls.jsonl').write_text('')
 
     def test_servr_links_the_two_clis_and_the_two_skills_and_writes_no_config(self):

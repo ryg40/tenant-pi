@@ -158,6 +158,16 @@ class CoreHandoff(CoreCase):
                 cmd = self.spawns[-1]
                 self.assertEqual(cmd[cmd.index("--cwd") + 1], want)
 
+    def test_a_handoff_from_a_hand_opened_terminal_starts_in_the_folder_of_the_agent(self):
+        # The owner opened a shell in /work/proj, went to another folder and started the agent there.
+        coordinator_record("t1")
+        me = dict(terminal("t1"), argv=["/bin/bash"], pid=4242)
+        with mock.patch.object(handoff, "agent_folder", lambda root: {4242: "/work/agent"}.get(root)):
+            code, _ = self.handoff(FakeCore(me, terminal("t2")))
+        self.assertEqual(code, EXIT["done"])
+        cmd = self.spawns[-1]
+        self.assertEqual(cmd[cmd.index("--cwd") + 1], "/work/agent")
+
     def test_a_failed_list_of_the_terminals_starts_nothing(self):
         coordinator_record("t1")
         with open(self.file, encoding="utf-8") as f:

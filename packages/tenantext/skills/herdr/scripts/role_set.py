@@ -15,7 +15,9 @@ its newest agent terminal gets the coordinator label and record, and each other 
 loses them (see SPAWN.md, "Role set launch"). Prints single-line JSON on stdout; real-run skip
 reasons go to stderr as one plain line per skipped target. The final line of a real --set run, `ok` true or
 false, has `times`: whole milliseconds of each step that ran (`total`, `discover`, `plan`, `launch`, and for a
-handoff `context`, `get`, `stage`), with the coordinator status read before the stage. The handoff command goes
+handoff `context`, `get`, `stage`), with the coordinator status read before the stage. That line and the dry run have
+`handoff_command`: the command text for a live coordinator and a coordinator choice, whatever the token count, or null
+(answer_handoff_command). The handoff command goes
 into the chat input of the coordinator with no Enter (stage_text, with `hc type`): the owner adds text and submits
 it. The handoff line has `action` "handoff_staged" and counts in `done`; a stage by the viewer method of a core
 without `hc type` adds `method` "viewer" and a `detail`.
@@ -136,6 +138,13 @@ CLAUDE_MODELS = {
     "claude/haiku": "claude-haiku-5-5",
 }
 
+CODEX_MODELS = {
+    "codex/sol": "openai-codex/gpt-6.2-sol",
+    "codex/astra": "openai-codex/gpt-6.2-astra",
+    "codex/luna": "openai-codex/gpt-6-luna",
+    "codex/terra": "openai-codex/gpt-6.1-terra",
+}
+
 # copilot/<id> labels come from the live Pi listing, not from a fixed table.
 COPILOT_PREFIX = "copilot/"
 COPILOT_PROVIDER = "github-copilot"
@@ -219,6 +228,8 @@ def flush_agy_entry(entry):
 
 # Step times of a real --set run (None in every other mode): closed steps in ms, open steps by start time.
 _times = None
+# The `handoff_command` of the answer: set after the plan, None before.
+_answer_command = None
 _open_steps = {}
 _run_start = 0.0
 
@@ -246,7 +257,7 @@ def timed(step):
 
 
 def with_times(obj):
-    """Return obj with `times` (steps that ran, open steps up to now, and `total`) in a real run."""
+    """Return obj with `handoff_command` and `times` (steps that ran, open steps up to now, and `total`) in a real run."""
     if _times is None:
         return obj
     now = time.monotonic()
@@ -254,7 +265,7 @@ def with_times(obj):
     for step, start in _open_steps.items():
         times[step] = times.get(step, 0) + round((now - start) * 1000)
     times["total"] = round((now - _run_start) * 1000)
-    return dict(obj, times=times)
+    return dict(obj, handoff_command=_answer_command, times=times)
 
 
 def fail_run(message, done):
@@ -436,8 +447,8 @@ def map_label(model, thinking=None):
     """Map a UI model label and optional thinking level to spawn.py (harness, model, thinking)."""
     if model in CLAUDE_MODELS:
         return "claude", CLAUDE_MODELS[model], thinking
-    if model.startswith("codex/"):
-        return "pi", model.split("/", 1)[1], thinking
+    if model in CODEX_MODELS:
+        return "pi", CODEX_MODELS[model], thinking
     if model.startswith(COPILOT_PREFIX):
         return "pi", f"{COPILOT_PROVIDER}/{model[len(COPILOT_PREFIX):]}", thinking
     if model == "agy/neon":
@@ -1586,6 +1597,18 @@ def handoff_command(coord_harness, coord_spec, roles=None):
     return " ".join(parts)
 
 
+def answer_handoff_command(plan, roles):
+    """The handoff command for the `handoff_command` field of the answer, whatever the token count, or None."""
+    if not plan["coordinator"] or "coordinator" not in roles:
+        return None
+    # The selection also takes the top-level `agent` of `hc` (terminal_agent); the harness of the identity does not.
+    harness = plan["coord_identity"]["harness"] or terminal_agent(plan["coordinator"], record=None)
+    try:
+        return handoff_command(harness, roles["coordinator"], roles)
+    except _ValidationError:
+        return None
+
+
 NOTICE_RULES = ("Start each pane of these roles with these inputs. They come before the local models file and before your "
                 "memory of earlier defaults. A later word of the owner for one task or one role comes before them. A role "
                 "that this line does not name uses the request or the local models file. No reply is needed; continue "
@@ -2424,11 +2447,12 @@ def send_role_models_notice(coord_addr, notice, space, coord_identity, deadline,
 
 
 def main(argv=None):
-    global _times, _run_start
+    global _times, _run_start, _answer_command
     _run_start = time.monotonic()
     deadline = _run_start + RUN_LIMIT_SECONDS
     _agy_pending.clear()
     _times = None
+    _answer_command = None
     _open_steps.clear()
     # Ensure hc send does not tag commands as agent-to-agent messages if invoked from a core terminal.
     os.environ.pop("HC_TERMINAL_ID", None)
@@ -2466,6 +2490,7 @@ def main(argv=None):
                     "preview": build_preview([], roles, None, False, empty_space=True),
                     "coordinator_tokens": None,
                     "handoff": False,
+                    "handoff_command": None,
                     "role_models": False,
                     "launch": [],
                     "skip": [],
@@ -2486,6 +2511,7 @@ def main(argv=None):
         do_handoff = plan["do_handoff"]
         handoff_skip_reason = plan["handoff_skip_reason"]
         notice = plan_notice(plan, roles)
+        _answer_command = answer_handoff_command(plan, roles)
 
         if dry_run:
             remaining_seconds(deadline)
@@ -2497,6 +2523,7 @@ def main(argv=None):
                                          handoff_skip_reason=handoff_skip_reason),
                 "coordinator_tokens": tokens,
                 "handoff": do_handoff,
+                "handoff_command": _answer_command,
                 "role_models": bool(notice and "text" in notice),
                 "launch": launch,
                 "skip": skip,

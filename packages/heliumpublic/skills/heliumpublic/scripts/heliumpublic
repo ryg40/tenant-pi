@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+"""heliumpublic: drive a configured remote Helium browser seat over SSH."""
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import subprocess
+import sys
+import tempfile
+
+ENV_MAP = {
+    "host": "HELIUMPUBLIC_HOST",
+    "port": "HELIUMPUBLIC_PORT",
+    "user": "HELIUMPUBLIC_USER",
+    "keyFile": "HELIUMPUBLIC_KEY_FILE",
+    "knownHostsFile": "HELIUMPUBLIC_KNOWN_HOSTS_FILE",
+    "cdpPort": "HELIUMPUBLIC_CDP_PORT",
+    "piLauncher": "HELIUMPUBLIC_PI_LAUNCHER",
+}
+CONFIG_KEYS = frozenset(ENV_MAP)
+
+HOST_RE = re.compile(r"^[A-Za-z0-9:_][A-Za-z0-9._:-]*\Z")
+USER_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*\Z")
+PORT_RE = re.compile(r"^[0-9]{1,5}\Z")
+ALLOWED_SHOT_EXTS = ("png", "jpg", "jpeg", "webp")
+SHOT_PATH_SUFFIXES = tuple(f".{ext}" for ext in ALLOWED_SHOT_EXTS)
+VALUE_FLAGS = frozenset({"--session", "--screenshot-format", "--screenshot-quality"})
+MAX_SHOT_BYTES = 64 * 1024 * 1024
+MAX_SHOT_B64_BYTES = ((MAX_SHOT_BYTES + 2) // 3) * 4 + 4096
+
+USAGE = (
+    "Usage:\n"
+    "  heliumpublic [--] <agent-browser arguments>\n"
+    "  heliumpublic screenshot [options] [selector] [local-path]\n"
+    '  heliumpublic screen-task [--] "<prompt>"\n'
+    "\n"
+    "Reads ~/.config/heliumpublic/config.json (or $HELIUMPUBLIC_CONFIG) with HELIUMPUBLIC_* overrides.\n"
+)
+
+
+class CliError(Exception):
+    def __init__(self, message: str, code: int = 2):
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class SeatConfig:
+    host: str
+    port: int
+    user: str
+    key_file: Path
+    known_hosts_file: Path
+    cdp_port: int | None
+    pi_launcher: str | None
+
+
+@dataclass(frozen=True)
+class ScreenshotPlan:
+    caller_path: str | None
+    path_index: int | None
+    ext: str
+    json_mode: bool
+
+
+def _has_control(text: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
+
+
+def config_path(env: dict[str, str]) -> Path:
+    if named := env.get("HELIUMPUBLIC_CONFIG", ""):
+        if _has_control(named) or not os.path.isabs(named):
+            raise CliError(f"HELIUMPUBLIC_CONFIG must be an absolute path: {named!r}", 2)
+        return Path(named)
+    xdg = env.get("XDG_CONFIG_HOME", "")
+    if xdg and os.path.isabs(xdg) and not _has_control(xdg):
+        return Path(xdg) / "heliumpublic" / "config.json"
+    home = env.get("HOME", "")
+    return (Path(home) if home else Path.home()) / ".config" / "heliumpublic" / "config.json"
+
+
+def _read_config_file(path: Path) -> tuple[bool, dict[str, object]]:
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False, {}
+    except (OSError, UnicodeDecodeError) as exc:
+        raise CliError(f"cannot read {path}: {exc.__class__.__name__}", 2) from None
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise CliError(f"invalid JSON in {path}: {exc}", 2) from None
+    if not isinstance(data, dict):
+        raise CliError(f"invalid config in {path}: top-level value must be a JSON object", 2)
+    unknown = sorted(set(data) - CONFIG_KEYS)
+    if unknown:
+        raise CliError(f"unknown key(s) in {path}: {', '.join(unknown)}", 2)
+    return True, data
+
+
+def _parse_port(value: object, from_env: bool, *, name: str) -> int:
+    if from_env:
+        number = int(value) if isinstance(value, str) and PORT_RE.fullmatch(value) else 0
+    else:
+        number = value if type(value) is int else 0
+    if not 1 <= number <= 65535:
+        raise CliError(f"invalid {name}: must be an integer from 1 to 65535", 2)
+    return number
+
+
+def _parse_local_file(value: object, name: str, env: dict[str, str]) -> Path:
+    if not isinstance(value, str) or not value or _has_control(value) or '"' in value:
+        raise CliError(f"invalid {name}: must be a file path without control characters or quotes", 2)
+    expanded = value
+    if expanded == "~" or expanded.startswith("~/"):
+        home = env.get("HOME", "") or str(Path.home())
+        expanded = os.path.join(home, expanded[2:]) if expanded.startswith("~/") else home
+    path = Path(os.path.abspath(expanded))
+    if not path.is_file():
+        raise CliError(f"{name} does not exist or is not a file: {path}", 2)
+    return path
+
+
+def load_config(mode: str, env: dict[str, str] | None = None) -> SeatConfig:
+    env = dict(os.environ) if env is None else env
+    path = config_path(env)
+    file_exists, file_data = _read_config_file(path)
+
+    merged: dict[str, tuple[object, bool]] = {}
+    for key, env_name in ENV_MAP.items():
+        env_val = env.get(env_name, "")
+        if env_val:
+            merged[key] = (env_val, True)
+        elif key in file_data and file_data[key] is not None:
+            merged[key] = (file_data[key], False)
+
+    required = ["host", "port", "user", "keyFile", "knownHostsFile", "cdpPort" if mode == "browser" else "piLauncher"]
+    missing = [key for key in required if key not in merged]
+    if missing:
+        if not file_exists:
+            raise CliError(
+                f"missing config file {path}; create it with host, port, user, keyFile, knownHostsFile, cdpPort and piLauncher",
+                4,
+            )
+        raise CliError(f"missing required config field(s) in {path}: {', '.join(missing)}", 2)
+
+    host_val = merged["host"][0]
+    if not isinstance(host_val, str) or not HOST_RE.fullmatch(host_val):
+        raise CliError("invalid host: must be a hostname or IP address not starting with '-'", 2)
+    user_val = merged["user"][0]
+    if not isinstance(user_val, str) or not USER_RE.fullmatch(user_val):
+        raise CliError("invalid user: must be a plain SSH username", 2)
+    port = _parse_port(*merged["port"], name="port")
+    key_file = _parse_local_file(merged["keyFile"][0], "keyFile", env)
+    known_hosts_file = _parse_local_file(merged["knownHostsFile"][0], "knownHostsFile", env)
+    cdp_port = _parse_port(*merged["cdpPort"], name="cdpPort") if "cdpPort" in merged else None
+
+    pi_launcher: str | None = None
+    if "piLauncher" in merged:
+        launcher_val = merged["piLauncher"][0]
+        if not isinstance(launcher_val, str) or not launcher_val.startswith("/") or _has_control(launcher_val):
+            raise CliError("invalid piLauncher: must be an absolute path inside the seat", 2)
+        pi_launcher = launcher_val
+
+    return SeatConfig(host_val, port, user_val, key_file, known_hosts_file, cdp_port, pi_launcher)
+
+
+def build_ssh_argv(cfg: SeatConfig, remote_cmd: str) -> list[str]:
+    kh = str(cfg.known_hosts_file)
+    kh_opt = f'UserKnownHostsFile="{kh}"' if any(ch.isspace() for ch in kh) else f"UserKnownHostsFile={kh}"
+    return [
+        "ssh", "-T", "-F", "/dev/null", "-p", str(cfg.port), "-i", str(cfg.key_file),
+        "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", kh_opt,
+        "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3",
+        "--", f"{cfg.user}@{cfg.host}", remote_cmd,
+    ]
+
+
+def inspect_screenshot(browser_args: list[str]) -> ScreenshotPlan | None:
+    """Return a ScreenshotPlan when browser_args invokes `agent-browser screenshot`, else None."""
+    i, n = 0, len(browser_args)
+    in_shot = after_dd = json_mode = saw_shot_dir = False
+    shot_format: str | None = None
+    pos_indices: list[int] = []
+
+    while i < n:
+        tok = browser_args[i]
+        if after_dd:
+            pos_indices.append(i)
+        elif tok == "--":
+            if not in_shot:
+                return None
+            after_dd = True
+        elif tok in ("-h", "--help"):
+            return None
+        elif tok == "--json":
+            json_mode = True
+        elif tok == "--screenshot-dir" or tok.startswith("--screenshot-dir="):
+            saw_shot_dir = True
+            if tok == "--screenshot-dir":
+                i += 1
+        elif tok.startswith("--screenshot-format="):
+            shot_format = tok.split("=", 1)[1]
+        elif tok in VALUE_FLAGS:
+            if i + 1 >= n:
+                if in_shot:
+                    raise CliError(f"missing value for {tok}", 2)
+                return None
+            if tok == "--screenshot-format":
+                shot_format = browser_args[i + 1]
+            i += 1
+        elif tok.startswith("-"):
+            pass
+        elif not in_shot:
+            if tok != "screenshot":
+                return None
+            in_shot = True
+        else:
+            pos_indices.append(i)
+        i += 1
+
+    if not in_shot:
+        return None
+    if saw_shot_dir:
+        raise CliError("do not pass --screenshot-dir; give a local output file path argument instead", 2)
+    if len(pos_indices) > 2:
+        raise CliError("screenshot accepts at most [selector] [local-path]", 2)
+
+    path_index: int | None = None
+    if len(pos_indices) == 2:
+        path_index = pos_indices[1]
+    elif len(pos_indices) == 1:
+        arg = browser_args[pos_indices[0]]
+        if "/" in arg or arg.lower().endswith(SHOT_PATH_SUFFIXES):
+            path_index = pos_indices[0]
+    caller_path = browser_args[path_index] if path_index is not None else None
+
+    fmt = (shot_format or "").strip().lower()
+    ext = "jpg" if fmt in ("jpg", "jpeg") else (fmt if fmt in ALLOWED_SHOT_EXTS else "png")
+    if caller_path is not None:
+        suffix = Path(caller_path).suffix.lower().lstrip(".")
+        if suffix in ALLOWED_SHOT_EXTS:
+            ext = suffix
+    return ScreenshotPlan(caller_path, path_index, ext, json_mode)
+
+
+def resolve_local_screenshot_path(plan: ScreenshotPlan) -> Path:
+    if plan.caller_path is None:
+        cwd = Path.cwd()
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        for _ in range(16):
+            candidate = cwd / f"heliumpublic-screenshot-{stamp}-{secrets.token_hex(4)}.{plan.ext}"
+            if not candidate.exists() and not candidate.is_symlink():
+                return candidate
+        raise CliError(f"cannot choose a free screenshot filename in {cwd}", 1)
+
+    if not plan.caller_path or "\x00" in plan.caller_path:
+        raise CliError("invalid screenshot output path", 2)
+    if plan.caller_path.endswith(("/", os.sep)):
+        raise CliError(f"screenshot output path ends with a directory separator: {plan.caller_path}; give a file path", 2)
+    target = Path(plan.caller_path)
+    if target.is_symlink():
+        raise CliError(f"refusing to write screenshot through symlink: {target}", 2)
+    if target.exists() and target.is_dir():
+        raise CliError(f"screenshot output path is a directory: {target}; give a file path", 2)
+    parent = target.parent if str(target.parent) else Path(".")
+    if not parent.is_dir():
+        raise CliError(f"parent directory does not exist for screenshot output: {parent}", 2)
+    return target
+
+
+def build_screenshot_remote_cmd(cdp_port: int, browser_args: list[str], plan: ScreenshotPlan, token: str) -> str:
+    quoted = ["agent-browser", "--cdp", shlex.quote(str(cdp_port))]
+    for idx, arg in enumerate(browser_args):
+        quoted.append('"$f"' if idx == plan.path_index else shlex.quote(arg))
+    if plan.path_index is None:
+        quoted.append('"$f"')
+    begin_mark = f"__HELIUMPUBLIC_SHOT_BEGIN_{token}__"
+    end_mark = f"__HELIUMPUBLIC_SHOT_END_{token}__"
+    ab_line = " ".join(quoted)
+    return (
+        "set -u\n"
+        'd=$(mktemp -d "${TMPDIR:-/tmp}/heliumpublic-shot.XXXXXX") || exit 1\n'
+        f'f="$d/shot.{plan.ext}"\n'
+        'trap \'rm -f -- "$f"; rmdir -- "$d" 2>/dev/null || true\' EXIT\n'
+        f"{ab_line}\n"
+        "rc=$?\n"
+        'if [ "$rc" -eq 0 ] && [ -f "$f" ] && [ ! -L "$f" ]; then\n'
+        f"  printf '%s\\n' {shlex.quote(begin_mark)}\n"
+        '  base64 "$f" || exit 1\n'
+        f"  printf '\\n%s\\n' {shlex.quote(end_mark)}\n"
+        "fi\n"
+        'exit "$rc"'
+    )
+
+
+def _write_file_atomic(target: Path, data: bytes) -> None:
+    parent = target.parent if str(target.parent) else Path(".")
+    fd, tmp_name = tempfile.mkstemp(dir=parent, prefix=".heliumpublic-shot-")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            fd = -1
+            handle.write(data)
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, target)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _run_ssh(ssh_argv: list[str], *, capture_stdout: bool = False, inherit_stdin: bool = False) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(
+            ssh_argv,
+            stdin=None if inherit_stdin else subprocess.DEVNULL,
+            stdout=subprocess.PIPE if capture_stdout else None,
+            check=False,
+        )
+    except FileNotFoundError:
+        raise CliError("ssh command not found on PATH", 2) from None
+    except OSError as exc:
+        raise CliError(f"cannot start ssh: {exc}", 2) from None
+
+
+def _write_stdout(text: str) -> None:
+    if text:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+
+
+def run_screenshot(cfg: SeatConfig, browser_args: list[str], plan: ScreenshotPlan) -> int:
+    assert cfg.cdp_port is not None
+    local_target = resolve_local_screenshot_path(plan)
+    token = secrets.token_hex(16)
+    remote_cmd = build_screenshot_remote_cmd(cfg.cdp_port, browser_args, plan, token)
+    proc = _run_ssh(build_ssh_argv(cfg, remote_cmd), capture_stdout=True)
+    stdout_text = (proc.stdout or b"").decode("utf-8", errors="replace")
+
+    begin_line = f"__HELIUMPUBLIC_SHOT_BEGIN_{token}__\n"
+    end_suffix = f"\n__HELIUMPUBLIC_SHOT_END_{token}__\n"
+    if proc.returncode != 0:
+        _write_stdout(stdout_text.split(begin_line, 1)[0])
+        return proc.returncode
+
+    before, b64_text = stdout_text, None
+    if stdout_text.endswith(end_suffix):
+        body = stdout_text[: -len(end_suffix)]
+        idx = body.rfind(begin_line)
+        if idx >= 0:
+            before, b64_text = body[:idx], body[idx + len(begin_line) :]
+    if b64_text is None:
+        _write_stdout(before)
+        raise CliError("screenshot succeeded in the seat but produced no temporary image file", 1)
+
+    compact = "".join(b64_text.split())
+    if len(compact) > MAX_SHOT_B64_BYTES:
+        raise CliError("screenshot exceeds the 64 MiB transfer limit", 1)
+    try:
+        image_bytes = base64.b64decode(compact, validate=True)
+    except ValueError:
+        raise CliError("invalid base64 screenshot payload from seat", 1) from None
+    if not image_bytes:
+        raise CliError("empty screenshot payload from seat", 1)
+    if len(image_bytes) > MAX_SHOT_BYTES:
+        raise CliError("screenshot exceeds the 64 MiB transfer limit", 1)
+
+    _write_file_atomic(local_target, image_bytes)
+    display_path = str(local_target.resolve())
+
+    if plan.json_mode:
+        _write_stdout(before)
+        print(display_path, file=sys.stderr)
+        return 0
+
+    for line in before.splitlines():
+        if not ("heliumpublic-shot." in line and f"/shot.{plan.ext}" in line):
+            print(line)
+    print(display_path)
+    sys.stdout.flush()
+    return 0
+
+
+def run_browser(browser_args: list[str], env: dict[str, str] | None = None) -> int:
+    plan = inspect_screenshot(browser_args)
+    cfg = load_config("browser", env)
+    assert cfg.cdp_port is not None
+    if plan is not None:
+        return run_screenshot(cfg, browser_args, plan)
+    remote_cmd = shlex.join(["agent-browser", "--cdp", str(cfg.cdp_port), *browser_args])
+    return _run_ssh(build_ssh_argv(cfg, remote_cmd), inherit_stdin="--stdin" in browser_args).returncode
+
+
+def run_screen_task(args: list[str], env: dict[str, str] | None = None) -> int:
+    if args in (["-h"], ["--help"]):
+        print('Usage: heliumpublic screen-task [--] "<prompt>"')
+        return 0
+    if len(args) == 2 and args[0] == "--":
+        prompt = args[1]
+    elif len(args) == 1 and args[0] != "--":
+        prompt = args[0]
+    else:
+        raise CliError('screen-task requires exactly one prompt: heliumpublic screen-task "<prompt>"', 2)
+    if not prompt.strip():
+        raise CliError("screen-task prompt must not be empty", 2)
+    cfg = load_config("screen-task", env)
+    assert cfg.pi_launcher is not None
+    remote_cmd = shlex.join([cfg.pi_launcher, "-p", prompt])
+    return _run_ssh(build_ssh_argv(cfg, remote_cmd)).returncode
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    try:
+        if not args:
+            sys.stderr.write(USAGE)
+            return 2
+        if args in (["-h"], ["--help"]):
+            sys.stdout.write(USAGE)
+            return 0
+        if args[0] == "screen-task":
+            return run_screen_task(args[1:])
+        if args[0] == "--":
+            if len(args) < 2:
+                raise CliError("missing agent-browser arguments after --", 2)
+            return run_browser(args[1:])
+        return run_browser(args)
+    except CliError as exc:
+        print(f"heliumpublic: {exc}", file=sys.stderr)
+        return exc.code
+    except BrokenPipeError:
+        return 0
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -32,8 +32,9 @@ def agent(address, state="idle", pid=4242, space="sp1", role=None, age=60):
 class AskCore(FakeCore):
     """A fake core that answers `hc send` and each `hc wait` from a list, and calls `on_send` at the send."""
 
-    def __init__(self, *terminals, send_wait=None, waits=(), on_send=None):
+    def __init__(self, *terminals, send_wait=None, waits=(), on_send=None, started=True):
         super().__init__(*terminals)
+        self.started = started  # False: `hc send` typed the prompt, but saw no turn start
         self.send_wait = send_wait or {"reason": "status", "ended": True, "status": "done", "turn": 2}
         self.waits = list(waits)
         self.on_send = on_send
@@ -43,6 +44,8 @@ class AskCore(FakeCore):
             self.calls.append(args)
             if self.on_send:
                 self.on_send()
+            if not self.started:
+                return 0, {"started": False, "status": "idle", "turn": 1}, ""
             return 0, {"started": True, "status": "idle", "turn": 1, "wait": self.send_wait}, ""
         if args[0] == "wait":
             self.calls.append(args)
@@ -108,6 +111,21 @@ class OneSend(AskCase):
                 self.assertTrue(after)
                 self.assertEqual(set(after), {"wait"})
                 self.assertIn("new reply", out)
+
+    def test_a_turn_that_starts_after_the_send_gave_up_is_waited_for_and_not_sent_again(self):
+        # A program under load takes the typed prompt some seconds after `hc send` reported no start.
+        path = self.claude_session("s-late", pid=4242, lines=[self.reply("old")])
+        core = AskCore(agent("t1"), agent("t2"), started=False)
+
+        def late(seconds):
+            core.terminals["t2"]["status"]["state"] = "working"
+            self.append(path, "late reply")
+
+        with mock.patch.object(ask.time, "sleep", late):
+            code, out = self.run_main(ask, core, core.terminals["t1"], ["ask.py", "t2", "--text", "do the task"])
+        self.assertEqual(code, ASK["reply"], out)
+        self.assertEqual(len(core.did("send")), 1)
+        self.assertIn("late reply", out)
 
     def test_a_working_or_blocked_target_gets_no_send(self):
         for state, want in (("working", ASK["busy"]), ("blocked", ASK["blocked"])):

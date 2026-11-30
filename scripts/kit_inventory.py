@@ -87,8 +87,8 @@ from scripts.validate import Invalid, load, manifest as checked_manifest, npm_pa
 PLANS = ("install", "upgrade", "keep", "remove", "skip")
 # The --with names of install.sh. questions is in the core install; its old --with name stays valid.
 MODULES = ("wiki", "hermes", "mcp", "mcp-codemode", "computer-use", "computer-use-macos", "okknow", "servr",
-           "walkr", "memory", "questions", "agy", "aws-core", "aws-agents", "aws-data-analytics", "aws-agents-for-devsecops",
-           "aws-startup-advisor", "aws-emulator")
+           "heliumpublic", "walkr", "memory", "questions", "agy", "aws-core", "aws-agents", "aws-data-analytics",
+           "aws-agents-for-devsecops", "aws-startup-advisor", "aws-emulator")
 # Catalog items that one --with name selects.
 MODULE_ITEMS = {"servr": ("servr", "artifactr", "servr-prompt"), "walkr": ("walkr", "walkr-prompts")}
 # Catalog items that are not manifest components.
@@ -958,8 +958,8 @@ def npm_state(inv, cid, component):
 
 
 def kit_package_state(inv, cid, component):
-    """okknow, servr, artifactr and servr-prompt: a package entry of the profile, a command link and Claude links. The
-    command link of a component is ~/.local/bin/<id> to skills/<id>/scripts/<id> of its package."""
+    """okknow, servr, artifactr, servr-prompt and heliumpublic: a package entry of the profile, a command link and
+    Claude links. The command link of a component is ~/.local/bin/<id> to skills/<id>/scripts/<id> of its package."""
     rel = component["source"]["path"]
     part = tree_part(inv, component)
     pinned = version_of(inv.kit / rel)
@@ -971,17 +971,18 @@ def kit_package_state(inv, cid, component):
                      change=installed == "partial" or (installed is not False and moved))
     link = inv.home / ".local/bin" / cid
     link_ok = resolves_to(link, inv.kit / rel / f"skills/{cid}/scripts/{cid}")
-    # As okknow_link_state and servr_link_state of install.sh: the run keeps a command of another place, for
-    # example a link into another clone, so it counts as present and the run does not change it.
+    # As okknow_link_state, servr_link_state and heliumpublic_link_state of install.sh: the run keeps a command of
+    # another place, for example a link into another clone, so it counts as present and the run does not change it.
     kept = (link.exists() and not link_ok
             and not (link.is_symlink() and link.resolve().is_relative_to(inv.kit.resolve())))
     links = inv.claude_links([inv.kit / rel / item for item in component["resources"]["skills"]])
     sources += ([link] if link.exists() or link.is_symlink() else []) + links["linked"]
-    # The okknow origin is in its user config. The servr and artifactr rows need no config file: the install
-    # writes none.
-    config = inv.config_dir() / "okknow/config.json"
-    if cid == "okknow" and config.is_file():
-        sources.append(config)
+    # The okknow origin and heliumpublic seat settings live in their user config files. The servr and artifactr rows
+    # need no config file: the install writes none.
+    if cid in ("okknow", "heliumpublic"):
+        config = inv.config_dir() / cid / "config.json"
+        if config.is_file():
+            sources.append(config)
     if part["installed"] is True and (link_ok or kept) and not links["missing"]:
         installed = True
     elif part["installed"] is not False or link_ok or links["linked"]:
@@ -1615,7 +1616,7 @@ def modules_of(text, rows=None):
     desktop = "computer-use-macos" if platform.system() == "Darwin" else "computer-use"
     names = [one for one in text.split(",")]
     if names == ["all"]:
-        return ["wiki", "hermes", "mcp", desktop, "okknow", "servr", "walkr", "memory"]
+        return ["wiki", "hermes", "mcp", desktop, "okknow", "servr", "heliumpublic", "walkr", "memory"]
     if "all" in names:
         raise Refusal("all stands alone")
     if names == ["none"]:
@@ -1679,7 +1680,7 @@ def inventory(kit, profile, home, name, env, modules=None, shell=None, dummies=F
             states[cid] = aws_state(inv, cid, component)
         elif cid == "claude-aws-plugins":
             states[cid] = None
-        elif cid in ("okknow", "servr", "artifactr", "servr-prompt"):
+        elif cid in ("okknow", "servr", "artifactr", "servr-prompt", "heliumpublic"):
             states[cid] = kit_package_state(inv, cid, component)
         elif cid in MANUAL:
             states[cid] = manual_state(inv, cid, component)

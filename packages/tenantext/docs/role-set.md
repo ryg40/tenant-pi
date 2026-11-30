@@ -35,6 +35,8 @@ Warning: send or release a held draft before you update herdr-core or go back to
 
 Warning: with the viewer method (a core without `hc type`), herdr-core counts the staged command as your unsent draft only `draft_wait` seconds after the last key (the herdr-core setting, 60 seconds by default). Then herdr-core types a message of an agent or a note after the command and presses Enter, and the handoff starts with that message in its arguments instead of your text. Finish the command soon after Start, or clear it.
 
+The `--dry-run` answer and the final line of a real Start, `ok` true or false, have the field `handoff_command`. Its value is the full handoff command for the chosen coordinator role and the task roles, with no space at its end, so that a person can paste it into the coordinator. It is there when the set holds a coordinator choice and the helper knows the harness of the coordinator that the helper selects: the newest explicit coordinator, or with no explicit coordinator a single fallback candidate. It does not depend on the token count: it is also there with unknown tokens, at or below 200000 tokens, and when the helper stages the handoff itself. Else it is `null`: for example, when the selected coordinator has an unsupported harness (also when an older coordinator has a supported one), when the helper cannot build the command, or when a real Start fails before its plan is complete, also when it runs out of time while it reads the token count. These lines have no such field: a refusal of the input (exit 2), a failed dry run, an error before the plan timing starts (for example a failed model list in the validation), and an answer of an older helper. The field changes nothing else.
+
 An `agy` pane also gets the first message of `spawn.py`, which names its role prompt file. Its launch line tells whether the message was sent.
 
 ## The model keys
@@ -42,7 +44,7 @@ An `agy` pane also gets the first message of `spawn.py`, which names its role pr
 | Provider | Keys | Thinking levels |
 | --- | --- | --- |
 | Claude | `claude/<alias>`, for example `claude/fable` | `low` to `max` |
-| Codex | `codex/<name>`, for example `codex/sol` | `minimal` to `max` |
+| Codex | `codex/sol`, `codex/astra`, `codex/luna`, `codex/terra`, on Pi provider `openai-codex` (`CODEX_MODELS` in `scripts/role_set.py`). Each model must be available to the Pi account. | `minimal` to `max` |
 | agy | `agy/neon` | `low` to `max` |
 | Copilot | `copilot/<id>`, from the Copilot models that Pi of the machine lists | `minimal` to `max` |
 

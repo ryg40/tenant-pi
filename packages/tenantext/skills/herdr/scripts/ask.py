@@ -311,7 +311,8 @@ def core_blocked(info, elapsed, sent):
 def core_send(info, prompt, deadline, start):
     """Send the prompt ONE time with `hc send --wait`. Return (wait object, turn before the send).
 
-    Exit when nothing was typed (3 or 4), when the delivery is not known (2), or when no turn started (5).
+    The wait object is None when the send started no turn. Exit when nothing was typed (3 or 4) or when the
+    delivery is not known (2).
     """
     address = info["pane_id"]
     remaining = max(1, int(deadline - time.time()))
@@ -333,8 +334,31 @@ def core_send(info, prompt, deadline, start):
               f"with `hc read {address}` before you send anything again.", file=sys.stderr)
         sys.exit(EXIT["usage"])
     if not data.get("started"):
-        core_no_turn(info, time.time() - start, "hc send started no turn")
+        return None, data.get("turn")  # typed, but no turn yet: core_late_start decides
     return data.get("wait") or {}, data.get("turn")
+
+
+def core_late_start(info, turn0, deadline, start):
+    """After a send that started no turn: wait up to STALL_SECONDS for the turn to start. Never send again.
+
+    A program under load, or one that still loads its extensions, takes the typed prompt some seconds later.
+    The turn started when the terminal works or is blocked, or when its turn count passed `turn0`.
+    With no start in that time: exit 5.
+    """
+    address = info["pane_id"]
+    end = min(deadline, time.time() + STALL_SECONDS)
+    while True:
+        now = core_now(address, info)
+        if now is None:
+            core_gone(info, time.time() - start)
+        if now.get("agent_status") in ("working", "blocked"):
+            return
+        if isinstance(now.get("turn"), int) and isinstance(turn0, int) and now["turn"] > turn0:
+            return
+        if time.time() >= end:
+            core_no_turn(now, time.time() - start, f"hc send started no turn, and none started in the next "
+                                                   f"{STALL_SECONDS} seconds")
+        time.sleep(2)
 
 
 def core_no_turn(info, elapsed, why):
@@ -456,6 +480,8 @@ def ask_core(found, target, opts):
     if prompt is not None:
         wait, sent_turn = core_send(info, prompt, deadline, start)
         turn0 = sent_turn if isinstance(sent_turn, int) else turn0
+        if wait is None:
+            core_late_start(info, turn0, deadline, start)
     else:
         if status == "blocked":
             core_blocked(info, 0, sent=True)

@@ -1437,7 +1437,7 @@
      "label": "Computer use",
      "sub": "npm @agent-sh/computer-use-linux (Linux); npm @amaster.ai/pi-computer-use (macOS)",
      "x": 820,
-     "y": 1114,
+     "y": 1190,
      "cols": 1,
      "tone": "live",
      "nodeW": 320
@@ -1809,6 +1809,20 @@
      ]
     },
     {
+     "id": "heliumpublic",
+     "component": "heliumpublic",
+     "group": "g-c-skills",
+     "label": "heliumpublic",
+     "kind": "comp-skills",
+     "summary": "Optional: the heliumpublic skill and CLI for a configured remote Helium browser seat over SSH, with agent-browser, screenshot copy-back and seat Pi screen tasks. install.sh --with heliumpublic links the CLI and, when ~/.claude exists, the skill; it writes no configuration.",
+     "inputs": "a remote Helium browser seat over SSH; ~/.config/heliumpublic/config.json or HELIUMPUBLIC_* overrides; an SSH key and known-hosts file",
+     "consent": "your agreement to SSH access to that seat and to browser content and screenshots entering the conversation",
+     "doc": "docs/guides/modules.md#heliumpublic",
+     "tags": [
+      "not a detected installation"
+     ]
+    },
+    {
      "id": "walkr",
      "component": "walkr",
      "group": "g-c-walkr",
@@ -1898,7 +1912,7 @@
      "group": "g-c-herdr",
      "label": "agy",
      "kind": "comp-herdr",
-     "summary": "Optional: the kit parts for the agy command of Antigravity CLI. install.sh --with agy runs scripts/kit_agy.py: it links the Simplified English style rule, the kit rule, the kit skills, the command skills ste and ops-footer and (with herdr) the command skills handoff_coordinator and spawn_agent into ~/.gemini/config, sets the hooks.json key tenant-kit for the kit command rules, writes the terminal sandbox rules of the skills herdr, dummies and okknow and the statusLine key of the ops-footer status line (with its record tenant-kit-statusline.json) and, with the OpenViking Claude Code plugin, the OpenViking hooks, MCP entry and allow rules. With mcp-codemode too, it writes the codemode MCP server of packages/agy-codemode (two tools: codemode_read with the allow rule mcp(codemode/codemode_read), and codemode, which agy asks for each time), its list file ~/.gemini/config/tenant-kit-codemode.json when absent and the record tenant-kit-codemode-entry.json of the entry, after npm ci in that package when node cannot load its two dependencies (when both load, no npm ci and no version check against the lock file). At run time the status line sends the usage requests of the active Pi profile (Codex, Claude, Copilot, agy /usage) and the health GET requests of its healthUrls in a detached background run; see docs/guides/privacy.md. --with all leaves it out.",
+     "summary": "Optional: the kit parts for the agy command of Antigravity CLI. install.sh --with agy runs scripts/kit_agy.py: it links the Simplified English style rule, the kit rule, the kit skills, the command skills ste and ops-footer and (with herdr) the command skills handoff_coordinator and spawn_agent into ~/.gemini/config, sets the hooks.json key tenant-kit for the kit command rules, writes the terminal sandbox rules of the skills herdr, dummies, okknow and heliumpublic and the statusLine key of the ops-footer status line (with its record tenant-kit-statusline.json) and, with the OpenViking Claude Code plugin, the OpenViking hooks, MCP entry and allow rules. With mcp-codemode too, it writes the codemode MCP server of packages/agy-codemode (two tools: codemode_read with the allow rule mcp(codemode/codemode_read), and codemode, which agy asks for each time), its list file ~/.gemini/config/tenant-kit-codemode.json when absent and the record tenant-kit-codemode-entry.json of the entry, after npm ci in that package when node cannot load its two dependencies (when both load, no npm ci and no version check against the lock file). At run time the status line sends the usage requests of the active Pi profile (Codex, Claude, Copilot, agy /usage) and the health GET requests of its healthUrls in a detached background run; see docs/guides/privacy.md. --with all leaves it out.",
      "inputs": "a folder ~/.gemini/config (agy ran one time and the user signed in); node; the OpenViking Claude Code plugin for the memory part; with mcp-codemode, the mcp.json of the Pi profile and the npm registry when npm ci runs",
      "consent": "your agreement to the kit files in the agy user folder and, with the plugin, to the conversation of agy going to your OpenViking server",
      "doc": "docs/guides/modules.md#agy",

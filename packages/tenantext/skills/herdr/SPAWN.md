@@ -673,6 +673,7 @@ On herdr-core (a pane of the Herdr app) the steps and the exits are the same, wi
 - Panes: the section lists the live local terminals of your space that are not you and no coordinator, and that host an agent or have a valid record. When the list of the core fails, exit 2 and nothing starts.
 - Start: the new coordinator goes into your tab. The first coordinator of a space has no name, so it counts as number 1: the new one is `<project>-coordinator-2`, then `-3`.
 - Start: the new coordinator gets the label `herdr.split=down`, so its pane appears below yours.
+- Start: the new coordinator starts in the start folder of your terminal. In a terminal that the user opened by hand, it starts in the working folder of your agent process (on macOS: the start folder of the terminal).
 - Success: the last step removes the local record of the skill for your pane and runs `hc kill` on your own terminal only: it ends your terminal (the app then closes its pane). Directly before the kill, `handoff.py` starts a helper for a best-effort cleanup of the core record of your terminal. The helper waits up to 60 seconds until the core shows your terminal as finished, then removes that record with `hc rm`, only when its labels name the role coordinator and your space. A failed `hc rm` changes no exit code.
 - Failed kill: the local record is written back and the exit is 8. While your terminal stays live, the helper removes nothing.
 - To show a pane to the user, use `hc read <address>` in place of `herdr agent read`.

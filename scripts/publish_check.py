@@ -59,6 +59,7 @@ PUBLISH_DIRS = (
     ("packages/memory-chain", ("node_modules/",)),
     ("packages/okknow", ()),
     ("packages/servr", ()),
+    ("packages/heliumpublic", ()),
     # The files of the agy component that scripts/kit_agy.py links into the agy user folder.
     ("packages/agy", ()),
     # The codemode MCP server of agy that scripts/kit_agy.py registers with the module mcp-codemode.

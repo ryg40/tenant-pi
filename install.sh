@@ -97,7 +97,7 @@ if [ -z "$name" ]; then ask "Name of $mode profile:"; name=$answer; fi
 desktop_module=computer-use
 [ "$(uname -s)" = Darwin ] && desktop_module=computer-use-macos
 # all means every optional module of this platform; it stands alone.
-optional_modules=wiki,hermes,mcp,$desktop_module,okknow,servr,walkr,memory
+optional_modules=wiki,hermes,mcp,$desktop_module,okknow,servr,heliumpublic,walkr,memory
 # agy is a module for another harness (Antigravity CLI), so all leaves it out, as mcp-codemode.
 # The AWS rows: the components of config/manifest.json with a git source (scripts/kit_aws.py). all leaves them out.
 aws_modules=aws-core,aws-agents,aws-data-analytics,aws-agents-for-devsecops,aws-startup-advisor,aws-emulator
@@ -355,13 +355,13 @@ try:
     if modules == ['none']:
         modules = []
     aws_names = os.environ['aws_modules'].split(',')
-    if any(module not in ('wiki', 'hermes', 'mcp', 'mcp-codemode', 'computer-use', 'computer-use-macos', 'okknow', 'servr', 'walkr', 'memory', 'questions', 'agy', *aws_names)
+    if any(module not in ('wiki', 'hermes', 'mcp', 'mcp-codemode', 'computer-use', 'computer-use-macos', 'okknow', 'servr', 'heliumpublic', 'walkr', 'memory', 'questions', 'agy', *aws_names)
            for module in modules):
         fail('unknown optional module; use ' + os.environ['optional_modules'] + ', mcp-codemode, agy, ' + os.environ['aws_modules'] + ', all or none')
     manifest = json.loads((kit / 'config/manifest.json').read_text())
     # questions is mandatory; accept its old --with name without installing twice. Only an npm source is a Pi package
-    # install: okknow, servr and walkr are tree packages, the AWS rows come from one git clone, and mcp-codemode
-    # has no package (Pi carries the MCP client and codemode).
+    # install: okknow, servr, heliumpublic and walkr are tree packages, the AWS rows come from one git clone, and
+    # mcp-codemode has no package (Pi carries the MCP client and codemode).
     specs = ['npm:' + manifest['components'][module]['source']['spec']
              for module in dict.fromkeys([*modules, 'questions'])
              if manifest['components'].get(module, {}).get('source', {}).get('kind') == 'npm']
@@ -382,6 +382,10 @@ try:
     servr_package = kit / manifest['components']['servr']['source']['path']
     servr_links = {cid: (servr_package / f'skills/{cid}/scripts/{cid}', home / '.local/bin' / cid)
                    for cid in ('servr', 'artifactr')}
+    # The heliumpublic module: one package with the skill and CLI heliumpublic.
+    heliumpublic_package = kit / manifest['components']['heliumpublic']['source']['path']
+    heliumpublic_script = heliumpublic_package / 'skills/heliumpublic/scripts/heliumpublic'
+    heliumpublic_link = home / '.local/bin/heliumpublic'
     herdr_role_set_script = kit / 'packages/tenantext/skills/herdr/scripts/role_set.py'
     herdr_role_set_link = home / '.local/bin/herdr-role-set'
     choice = os.environ['runtime_choice']
@@ -403,11 +407,12 @@ try:
     end = '# <<< tenant-pi ' + name + ' <<<'
     launcher_mark = '# tenant-pi launcher: ' + name
     # With the okknow CLI link of the kit, the launcher puts its directory at the end of PATH.
-    # The same holds for the servr, artifactr, Walkr and Herdr command links of the kit, which are in the same directory.
+    # The same holds for the servr, artifactr, heliumpublic, Walkr and Herdr command links of the kit, which are in the same directory.
     walkr_link = home / '.local/bin/walkr-compare'
     okknow_path = ['export PATH="$PATH":' + shlex.quote(str(okknow_link.parent))] if (
         okknow_link.is_symlink() and okknow_link.resolve() == okknow_script.resolve()
         or any(link.is_symlink() and link.resolve() == script.resolve() for script, link in servr_links.values())
+        or heliumpublic_link.is_symlink() and heliumpublic_link.resolve() == heliumpublic_script.resolve()
         or walkr_link.is_symlink() and walkr_link.resolve() == (kit / 'packages/walkr/src/walkr-compare.js').resolve()
         or herdr_role_set_script.is_file() and herdr_role_set_link.is_symlink()
         and herdr_role_set_link.resolve() == herdr_role_set_script.resolve()) else []
@@ -491,7 +496,8 @@ try:
     if not isinstance(packages, list):
         fail('settings packages must be a list')
     for desired in ([str(kit / 'packages/tenantext')] + ([str(okknow_package)] if 'okknow' in modules else [])
-                    + ([str(servr_package)] if 'servr' in modules else [])):
+                    + ([str(servr_package)] if 'servr' in modules else [])
+                    + ([str(heliumpublic_package)] if 'heliumpublic' in modules else [])):
         found = False
         tail = '/packages/' + Path(desired).name
         for index, entry in enumerate(packages):
@@ -548,6 +554,8 @@ try:
     if 'servr' in modules:
         skills += [servr_package / item for cid in ('servr', 'artifactr')
                    for item in manifest['components'][cid]['resources']['skills']]
+    if 'heliumpublic' in modules:
+        skills += [heliumpublic_package / item for item in manifest['components']['heliumpublic']['resources']['skills']]
 
     def agy_step(step):
         # The kit list of skills for agy: the skills of the Claude Code links above, with a SKILL.md.
@@ -586,6 +594,14 @@ try:
         if link.is_symlink() and (not link.exists() or link.resolve().is_relative_to(kit.resolve())):
             return None
         return 'skipped: ' + str(link) + ' exists and is not a link of this kit'
+
+    def heliumpublic_link_state():
+        # Make or replace only a link of this kit; keep another heliumpublic command.
+        if not heliumpublic_link.exists() and not heliumpublic_link.is_symlink():
+            return None
+        if heliumpublic_link.is_symlink() and (not heliumpublic_link.exists() or heliumpublic_link.resolve().is_relative_to(kit.resolve())):
+            return None
+        return 'skipped: ' + str(heliumpublic_link) + ' exists and is not a link of this kit'
 
     def herdr_role_set_link_state():
         # Make or replace only a link into this kit (also dangling); keep another herdr-role-set command.
@@ -702,6 +718,10 @@ try:
             print('servr: package ' + str(servr_package))
             for cid, (_, link) in servr_links.items():
                 print(cid + ': CLI link ' + str(link) + (' (' + servr_link_state(link) + ')' if servr_link_state(link) else ''))
+        if 'heliumpublic' in modules:
+            print('heliumpublic: package ' + str(heliumpublic_package))
+            print('heliumpublic: CLI link ' + str(heliumpublic_link)
+                  + (' (' + heliumpublic_link_state() + ')' if heliumpublic_link_state() else ''))
         if 'agy' in modules:
             # The lines of the agy step; the step writes only when <home>/.gemini/config exists.
             agy_step('plan')
@@ -776,6 +796,16 @@ try:
                 link.unlink()
             link.symlink_to(script)
             print(cid + ': ' + str(link))
+    elif action == 'heliumpublic-cli':
+        state = heliumpublic_link_state()
+        if state:
+            print(state, file=sys.stderr)
+        else:
+            heliumpublic_link.parent.mkdir(parents=True, exist_ok=True)
+            if heliumpublic_link.is_symlink():
+                heliumpublic_link.unlink()
+            heliumpublic_link.symlink_to(heliumpublic_script)
+            print('heliumpublic: ' + str(heliumpublic_link))
     elif action == 'herdr-cli':
         if herdr_role_set_script.is_file():
             state = herdr_role_set_link_state()
@@ -979,6 +1009,11 @@ servr_failed=no
 case ,$modules, in
   *,servr,*) helper servr-cli || servr_failed=yes ;;
 esac
+# heliumpublic: the CLI link heliumpublic. The run writes no user config and starts no SSH connection.
+heliumpublic_failed=no
+case ,$modules, in
+  *,heliumpublic,*) helper heliumpublic-cli || heliumpublic_failed=yes ;;
+esac
 # The Walkr setup makes ~/.claude when it is absent. The Claude skill links of the kit follow the state before it.
 claude_dir=no; [ -d "$HOME/.claude" ] && claude_dir=yes
 # walkr: the command links, then its own setup writes the skills and the Pi prompts. The package has no runtime
@@ -1145,6 +1180,10 @@ if [ "$herdr_cli_failed" = yes ]; then
 fi
 if [ "$servr_failed" = yes ]; then
   echo 'install: the servr CLI links failed; the profile and the alias are in place. See docs/guides/modules.md#servr' >&2
+  exit 1
+fi
+if [ "$heliumpublic_failed" = yes ]; then
+  echo 'install: the heliumpublic CLI link failed; the profile and the alias are in place. See docs/guides/modules.md#heliumpublic' >&2
   exit 1
 fi
 if [ "$agy_failed" = yes ]; then

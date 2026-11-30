@@ -49,8 +49,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from _common import (CONTRACT, ROLES, agent_info, core_error_kind, core_harness, core_record, core_role,  # noqa: E402
-                     core_terminals, error_code, exit_codes, hc, herdr, herdr_app_pane, live_agents, read_record,
-                     remove_record, require_backend, say_name, tabs, write_record)
+                     core_terminals, error_code, exit_codes, hc, herdr, herdr_app_pane, live_agents, parent_pid,
+                     read_record, remove_record, require_backend, say_name, tabs, write_record)
 
 EXIT = exit_codes("handoff")
 SPAWN_EXIT = exit_codes("spawn")
@@ -276,12 +276,47 @@ def append_panes(path, text, lines, role_models=None):
         fail(f"cannot append the open panes to {path}: {exc.strerror}", EXIT["usage"])
 
 
+def spawned_terminal(record):
+    """True when spawn.py started the herdr-core terminal: its argv has the form of app_command in spawn.py.
+
+    Not the `cwd` of the skill record: role_set.py --coordinator can write that record again without it. A record
+    with no argv counts as spawned, so start_folder keeps its `cwd`.
+    """
+    argv = record.get("argv")
+    return not isinstance(argv, list) or not argv or argv[1:3] == ["-ic", 'exec "$@"']
+
+
+def agent_folder(root, pid=None):
+    """The working folder of the agent process: the nearest ancestor of `pid` (default: this process), up to the
+    terminal process `root`, whose program is a harness. None when there is none, or without /proc (macOS)."""
+    pid = os.getpid() if pid is None else pid
+    seen = set()
+    while isinstance(pid, int) and pid > 1 and pid not in seen:
+        seen.add(pid)
+        try:
+            with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as f:
+                name = f.read().strip()
+            if name in HARNESSES:
+                folder = os.readlink(f"/proc/{pid}/cwd")
+                return folder if os.path.isdir(folder) else None  # a deleted folder starts nothing
+        except OSError:
+            return None  # no /proc (macOS), or the process is not readable: the caller keeps the folder of `hc get`
+        if pid == root:
+            return None
+        pid = parent_pid(pid)
+    return None
+
+
 def start_folder(found, me):
     """The start folder of the calling coordinator: the --cwd of the new coordinator.
 
     The shell tool of a Claude Code or Pi coordinator keeps the folder of its last `cd`, so os.getcwd() of this
     command can be a subfolder. The folder of the agent process comes from these sources, in this order:
-    - herdr-core: `cwd` of the `hc get` record of the own terminal, the folder that the terminal started in.
+    - herdr-core, a terminal that the owner opened by hand (not spawned_terminal): the working folder of the agent
+      process (agent_folder). `cwd` of `hc get` is there the folder of the shell at its start, and the owner can `cd`
+      before the start of the agent. It stays the value when agent_folder gives no folder, for example on macOS.
+    - herdr-core: `cwd` of the `hc get` record of the own terminal, the folder that the terminal started in. For a
+      terminal of spawn.py it is the --cwd that spawn.py gave the agent.
       Not `foreground.cwd`: it is the folder of the process that holds the terminal at this moment.
     - Herdr 1: `cwd` of the skill record, the --cwd that spawn.py gave the agent. It cannot change after the launch.
       Then, for an init.py record (it has no `cwd`), `cwd` of `herdr agent get`. Herdr gives there the last
@@ -291,7 +326,12 @@ def start_folder(found, me):
     With no folder from these sources, os.getcwd() stays.
     """
     if found["backend"] == "core":
-        sources = (lambda: found.get("record"),)
+        record = found.get("record")
+        if isinstance(record, dict) and not spawned_terminal(record):
+            folder = agent_folder(record.get("pid"))
+            if folder:
+                return folder
+        sources = (lambda: record,)
     else:
         sources = (lambda: read_record(me), lambda: agent_info(me))
     for source in sources:

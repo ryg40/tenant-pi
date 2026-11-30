@@ -22,7 +22,8 @@ SKILL = ROOT / "packages" / "servr" / "skills" / "artifactr"
 HERDR = ROOT / "packages" / "tenantext" / "skills" / "herdr"
 DUMMIES = ROOT / "packages" / "tenantext" / "skills" / "coordinator-skills" / "dummies"
 OKKNOW = ROOT / "packages" / "okknow" / "skills" / "okknow"
-SANDBOX_SKILLS = ("--skill", str(HERDR), "--skill", str(DUMMIES), "--skill", str(OKKNOW))
+HELIUMPUBLIC = ROOT / "packages" / "heliumpublic" / "skills" / "heliumpublic"
+SANDBOX_SKILLS = ("--skill", str(HERDR), "--skill", str(DUMMIES), "--skill", str(OKKNOW), "--skill", str(HELIUMPUBLIC))
 
 
 def load_kit():
@@ -108,7 +109,8 @@ class KitAgy(unittest.TestCase):
                      "write_file(" + str(self.home / ".local/state/herdr-skill") + ")",
                      "write_file(" + str(runtime / "herdr-core") + ")",
                      "read_file(" + str(self.home / ".config/dummies-skill") + ")",
-                     "command(okknow read)", "command(okknow ls)", "command(okknow search)"}
+                     "command(okknow read)", "command(okknow ls)", "command(okknow search)",
+                     *kit.HELIUMPUBLIC_RULES}
                     | scripts(config / "skills/herdr/scripts", kit.HERDR_SCRIPTS)
                     | scripts(HERDR / "scripts", kit.HERDR_SCRIPTS)
                     | scripts(config / "skills/dummies/scripts", kit.DUMMIES_COMMANDS)

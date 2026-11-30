@@ -7,6 +7,7 @@ import { canonical, capture, fail, hash, id, inspect, readBytes } from "./store-
 import { isCanonicalAbsolute } from "./canonical-path.js";
 import { POSIX_ONLY_CODE, posixOnlyRefusal } from "./posix-only.js";
 import { RATING_MAX, RATING_MIN } from "./compare-stars.js";
+import { PICKR_LIMITS, isPickrRating, pickrMeaning } from "./pickr.js";
 
 export const SCHEMA = "walkr-feedback-session";
 export const VERSION = 1;
@@ -99,6 +100,37 @@ const now = () => new Date().toISOString();
 
 function receipt(prior, requestSha256) {
   if (prior.requestSha256 !== requestSha256) fail("ACTION_CONFLICT", "A different request already owns this action ID.");
+}
+
+/** Validate Pickr marks of one Feedback item response and derive `meaning` from `rating`. */
+function normalizePickr(raw, item) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) fail("INVALID_REQUEST", "pickr must be a list of marks.");
+  if (item.kind !== "component" || !item.preview) {
+    fail("INVALID_REQUEST", `Item ${item.itemId} has no preview and cannot accept Pickr marks.`);
+  }
+  if (raw.length > PICKR_LIMITS.marks) fail("INVALID_REQUEST", `Supply at most ${PICKR_LIMITS.marks} Pickr marks.`);
+  const seen = new Set();
+  return raw.map((mark) => {
+    shape(mark, ["component", "path", "rating"], ["comment", "text"]);
+    const component = text(mark.component, "Pickr component", { max: PICKR_LIMITS.component });
+    const partPath = text(mark.path, "Pickr path", { max: PICKR_LIMITS.path });
+    if (!isPickrRating(mark.rating)) {
+      fail("INVALID_REQUEST", "Pickr rating must be a whole number from 1 to 4.");
+    }
+    const comment = text(mark.comment, "Pickr comment", { optional: true, empty: true, max: PICKR_LIMITS.comment });
+    const snippet = text(mark.text, "Pickr text", { optional: true, empty: true, max: PICKR_LIMITS.text });
+    if (seen.has(partPath)) fail("INVALID_REQUEST", `Two Pickr marks on item ${item.itemId} cannot share the same path.`);
+    seen.add(partPath);
+    return {
+      component,
+      path: partPath,
+      rating: mark.rating,
+      meaning: pickrMeaning(mark.rating),
+      ...(comment?.trim() ? { comment } : {}),
+      ...(snippet?.trim() ? { text: snippet } : {}),
+    };
+  });
 }
 
 function normalizeOption(option) {
@@ -805,13 +837,24 @@ export class FeedbackStore {
       const validated = [];
       let alreadyAnswered = 0;
       for (const raw of body.responses) {
-        shape(raw, ["itemId", "decision"], ["pick", "comment"]);
+        shape(raw, ["itemId", "decision"], ["pick", "comment", "pickr", "round"]);
         tokenId(raw.itemId, "itemId");
         if (seen.has(raw.itemId)) fail("INVALID_REQUEST", `Duplicate response for item ${raw.itemId}.`);
         seen.add(raw.itemId);
+        if (raw.round !== undefined && (!Number.isInteger(raw.round) || raw.round < 1)) {
+          fail("INVALID_REQUEST", `round for item ${raw.itemId} must be a whole number of at least 1.`);
+        }
+        if (raw.pickr !== undefined && raw.round === undefined) {
+          fail("INVALID_REQUEST", `Response with pickr for item ${raw.itemId} must include round.`);
+        }
         const item = doc.items.find((entry) => entry.itemId === raw.itemId);
         if (!item) fail("NOT_FOUND", `Item ${raw.itemId} does not exist in this session.`);
         if (item.status !== "open") fail("INVALID_TRANSITION", `Item ${raw.itemId} is ${item.status} and cannot accept a response.`);
+        const pickr = normalizePickr(raw.pickr, item);
+        const currentRound = (item.rounds?.length ?? 0) + 1;
+        if (raw.round !== undefined && raw.round !== currentRound) {
+          fail("STALE_ROUND", `Item ${raw.itemId} now has round ${currentRound}. Nothing was saved.`);
+        }
         if (item.response) { alreadyAnswered += 1; continue; }
         const allowed = ACTIONS[item.actions];
         if (!allowed.includes(raw.decision)) {
@@ -819,13 +862,14 @@ export class FeedbackStore {
         }
         const comment = text(raw.comment, "Comment", { optional: true, empty: true });
         const hasComment = Boolean(comment?.trim());
+        const hasPickr = pickr.length > 0;
         let pick = null;
         if (item.kind === "component") {
           if (raw.pick !== undefined && raw.pick !== null) {
             fail("INVALID_REQUEST", `Component item ${raw.itemId} takes no option pick.`);
           }
-          if (raw.decision === "another-round" && !hasComment) {
-            fail("INVALID_REQUEST", `Write a comment explaining what to change before requesting another round on ${raw.itemId}.`);
+          if (raw.decision === "another-round" && !hasComment && !hasPickr) {
+            fail("INVALID_REQUEST", `Write a comment or add a Pickr mark explaining what to change before requesting another round on ${raw.itemId}.`);
           }
         } else {
           const validPick = typeof raw.pick === "string" && item.options.some((opt) => opt.optionId === raw.pick);
@@ -841,7 +885,7 @@ export class FeedbackStore {
             fail("INVALID_REQUEST", `Pick an option or write a custom comment for item ${raw.itemId}.`);
           }
         }
-        validated.push({ item, decision: raw.decision, pick, comment: hasComment ? comment : undefined });
+        validated.push({ item, decision: raw.decision, pick, comment: hasComment ? comment : undefined, pickr });
       }
       if (!validated.length && alreadyAnswered === body.responses.length) {
         return { replay: true, value: { outcome: "already-submitted", replay: true, itemIds: [], status: doc.status } };
@@ -857,6 +901,7 @@ export class FeedbackStore {
           decision: entry.decision,
           ...(entry.item.kind !== "component" ? { pick: entry.pick } : {}),
           ...(entry.comment !== undefined ? { comment: entry.comment } : {}),
+          ...(entry.pickr.length ? { pickr: entry.pickr } : {}),
           submittedAt: at,
         };
         // Fulfill/cancel any stale pending expand on an item that the owner already decided.

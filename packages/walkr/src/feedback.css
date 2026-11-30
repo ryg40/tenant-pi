@@ -37,7 +37,8 @@
 #app[data-mode="feedback"] .cmp-session-head,
 #app[data-mode="feedback"] .cmp-alert,
 #app[data-mode="feedback"] .cmp-rounds,
-#app[data-mode="feedback"] .cmp-context {
+#app[data-mode="feedback"] .cmp-context,
+#app[data-mode="feedback"] .cmp-pickr-bar {
   width: 100%;
   max-width: 920px;
   margin-inline: auto;
@@ -122,6 +123,11 @@
 .fb-work .a2-chat-owner [data-a2ui-id$="-comment"] {
   font-size: 14.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.fb-work .a2-chat-owner [data-a2ui-id$="-pickr-head"] { font-weight: 650; }
+.fb-work .a2-chat-owner [data-a2ui-id$="-pickr-list"],
+.fb-work .a2-chat-owner [data-a2ui-id$="-pickr-chunks"] {
+  font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .fb-work .a2-chat-owner .a2-pill {
   background: color-mix(in srgb, var(--card) 72%, transparent);
 }
@@ -142,7 +148,16 @@
   border: 1px solid var(--hair); border-radius: 12px; background: var(--rail); padding: 10px 12px;
 }
 
-/* ---- HTML preview frames, concept overviews & zoom controls ---- */
+/* ---- HTML preview frames, text/Markdown block previews, concept overviews & zoom controls ---- */
+.fb-work [data-a2ui-id="preview-stage"] { position: relative; gap: 0; }
+.fb-work .fb-preview-blocks {
+  margin: 0; padding: 12px 14px; max-height: 360px; overflow: auto;
+  border: 1px solid var(--hair); border-radius: 12px;
+  background: var(--rail); color: var(--txt); font: 13px/1.55 var(--mono);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.fb-work [data-a2ui-id="preview-pickr"] { gap: 6px; }
+.fb-work [data-a2ui-id="preview-pickr"]:not(:has(> :not([hidden]))) { display: none; }
 .fb-work [data-a2ui-id="preview-wrap"] {
   position: relative; width: 100%; height: 300px; min-height: 180px;
   overflow: hidden; border: 1px solid var(--card-border); border-radius: 12px;

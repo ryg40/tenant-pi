@@ -11,6 +11,7 @@ import {
   A2UI_HIDE_LABEL,
   A2UI_LIMITS,
   A2UI_OPTION_DETAILS,
+  A2UI_PICKR,
   A2UI_READ_ONLY,
   checkA2uiMessages,
   createA2uiHost,
@@ -197,7 +198,7 @@ test("session extensions refuse malformed values and draw only their checked con
   const frame = { id: "root", component: "WalkrFrame", label: "Sketch", frame: `/_walkr/compare/o/${"a".repeat(64)}/20260101T000000Z-0123456789ab/fig` };
   for (const value of ["/doc/1", frame.frame + "/more", frame.frame + "?query", "//outside", frame.frame + "x".repeat(64)]) refused([create([{ ...frame, frame: value }])]);
   assert.equal(host.apply([create([frame])]).ok, true);
-  assert.equal(doc.querySelector("iframe").getAttribute("sandbox"), "");
+  assert.equal(doc.querySelector("iframe").getAttribute("sandbox"), "allow-same-origin");
   assert.equal(doc.querySelector("iframe").getAttribute("src"), frame.frame);
   for (const ranges of [null, [[-1, 2]], [[2, 1]], [[0, 2], [1, 3]], [[0, 12]], Array(201).fill([0, 1])]) refused([create([{ ...literal, ...ext("walkr_marks", ranges) }])]);
   assert.equal(host.apply([create([{ ...literal, ...ext("walkr_marks", [[3, 7]]) }])]).ok, true);
@@ -240,7 +241,7 @@ test("walkr_hideLabel refuses invalid uses, moves the field label to aria-label,
   assert.equal(input.placeholder, "No comment");
 });
 
-test("Feedback A2UI extensions refuse wrong forms and accept valid forms", () => {
+test("Feedback A2UI extensions refuse wrong forms and accept valid forms", (t) => {
   const ext = (values) => ({ "@metadata": { extensions: values } });
   const col = (values) => create([{ id: "root", component: "Column", children: [], ...ext(values) }]);
   const txt = (values) => create([{ id: "root", component: "Text", text: "Hi", ...ext(values) }]);
@@ -284,12 +285,21 @@ test("Feedback A2UI extensions refuse wrong forms and accept valid forms", () =>
   refused([create([{ id: "root", component: "ChoicePicker", label: "   ", options: [{ label: "A", value: "a" }], value: { "@path": "/p" }, ...ext({ [A2UI_HIDE_LABEL]: true }) }])], "hideLabel ChoicePicker blank label");
   assert.equal(checkA2uiMessages([create([{ id: "root", component: "ChoicePicker", label: "Choices", options: [{ label: "A", value: "a" }], value: { "@path": "/p" }, ...ext({ [A2UI_HIDE_LABEL]: true }) }])]).ok, true);
 
-  // WalkrFrame Feedback paths.
+  // WalkrFrame Feedback paths keep an empty sandbox unless checked walkr_pickr: true marks a current-round preview.
   const base = `/_walkr/feedback/o/${"a".repeat(64)}/20260101T000000Z-0123456789ab/item-1`;
   for (const bad of [base, `${base}/rounds/0/preview`, `${base}/rounds/1/preview/extra`, `${base}/preview?x=1`]) {
     refused([create([{ id: "root", component: "WalkrFrame", label: "Preview", frame: bad }])], `WalkrFrame ${bad}`);
   }
-  for (const ok of [`${base}/preview`, `${base}/opt-1`, `${base}/rounds/2/preview`, `${base}/rounds/2/opt-1`]) {
-    assert.equal(checkA2uiMessages([create([{ id: "root", component: "WalkrFrame", label: "Preview", frame: ok }])]).ok, true, `WalkrFrame ${ok}`);
+  for (const badPickr of [`${base}/opt-1`, `${base}/rounds/2/preview`]) {
+    refused([create([{ id: "root", component: "WalkrFrame", label: "Preview", frame: badPickr, ...ext({ [A2UI_PICKR]: true }) }])], `walkr_pickr ${badPickr}`);
   }
+  refused([create([{ id: "root", component: "WalkrFrame", label: "Preview", frame: `${base}/preview`, ...ext({ [A2UI_PICKR]: false }) }])], "walkr_pickr false");
+  refused([txt({ [A2UI_PICKR]: true })], "walkr_pickr on Text");
+  const { host, doc } = page(t);
+  for (const ok of [`${base}/preview`, `${base}/opt-1`, `${base}/rounds/2/preview`, `${base}/rounds/2/opt-1`]) {
+    assert.equal(host.apply([create([{ id: "root", component: "WalkrFrame", label: "Preview", frame: ok }])]).ok, true, `WalkrFrame ${ok}`);
+    assert.equal(doc.querySelector("iframe").getAttribute("sandbox"), "");
+  }
+  assert.equal(host.apply([create([{ id: "root", component: "WalkrFrame", label: "Preview", frame: `${base}/preview`, ...ext({ [A2UI_PICKR]: true }) }])]).ok, true);
+  assert.equal(doc.querySelector("iframe").getAttribute("sandbox"), "allow-same-origin");
 });

@@ -19,6 +19,13 @@ const CLI = fileURLToPath(new URL("../src/walkr-feedback.js", import.meta.url));
 const MAIN_CLI = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 const HOSTILE = '<!doctype html><h1>Sketch</h1><script>window.injected=1</script>';
 
+function sandboxTokens(csp) {
+  const directives = String(csp ?? "").split(";").map((part) => part.trim()).filter(Boolean);
+  const found = directives.find((part) => part === "sandbox" || part.startsWith("sandbox "));
+  assert.ok(found, "CSP must include a sandbox directive");
+  return found.split(/\s+/).slice(1);
+}
+
 async function setup(t) {
   const dir = await fs.mkdtemp(path.join(tmpRoot, "walkr-feedback-"));
   const stateDir = path.join(dir, "state");
@@ -607,16 +614,16 @@ test("Late patches are refused after cancellation/answer, coalesced expands keep
   const sid = made.result.sessionId;
   const browser = await owner(s, made.path);
 
-  // Both component preview and decision option literally named "preview" return 200 with sandbox CSP.
+  // Only the current-round component preview gets sandbox allow-same-origin; a decision option literally named "preview" stays opaque.
   const compFrame = await request(s.port, `${browser.frames}/${sid}/comp-1/preview`);
   assert.equal(compFrame.status, 200);
   assert.equal(compFrame.text, "<!doctype html><div>Component preview body</div>");
-  assert.match(compFrame.headers["content-security-policy"], /\bsandbox\b/);
+  assert.deepEqual(sandboxTokens(compFrame.headers["content-security-policy"]), ["allow-same-origin"]);
 
   const optFrame = await request(s.port, `${browser.frames}/${sid}/dec-1/preview`);
   assert.equal(optFrame.status, 200);
   assert.equal(optFrame.text, "<!doctype html><div>Decision option named preview</div>");
-  assert.match(optFrame.headers["content-security-policy"], /\bsandbox\b/);
+  assert.deepEqual(sandboxTokens(optFrame.headers["content-security-policy"]), []);
 
   // Patching an option with no pending expand request is rejected.
   const prematurePatch = await s.agent(`sessions/${sid}/patch`, {
@@ -1036,14 +1043,15 @@ test("In-place round keeps earlier round unchanged, updates live page with one r
   assert.ok(pastAgent.compareDocumentPosition(currentAgent) & page.dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
   assert.equal(pastOwner.querySelector('[data-a2ui-id="r1-comment"]').textContent, r1Comment);
 
-  // Earlier round HTML preview and current round HTML preview both serve with sandbox CSP.
+  // Archived round HTML preview keeps plain opaque sandbox CSP; current round component preview gets sandbox allow-same-origin.
   const r1Frame = await request(s.port, `${page.browser.frames}/${sid}/banner/rounds/1/preview`);
   assert.equal(r1Frame.status, 200);
   assert.equal(r1Frame.text, firstItem.preview.content);
-  assert.match(r1Frame.headers["content-security-policy"], /\bsandbox\b/);
+  assert.deepEqual(sandboxTokens(r1Frame.headers["content-security-policy"]), []);
   const r2Frame = await request(s.port, `${page.browser.frames}/${sid}/banner/preview`);
   assert.equal(r2Frame.status, 200);
   assert.equal(r2Frame.text, r2Preview);
+  assert.deepEqual(sandboxTokens(r2Frame.headers["content-security-policy"]), ["allow-same-origin"]);
 
   // Owner accepts round 2 and rates the session at the end.
   await page.clickAndSettle(doc.querySelector('[data-item="banner"] button[data-a2ui-id="act-accept"]'));
@@ -1248,8 +1256,8 @@ test("Another round button disables without a comment and sends decision, pick a
   await page.clickAndSettle(pickBtn);
 
   assert.equal(sent.length, 2);
-  assert.deepEqual(sent[0].responses, [{ itemId: "card", decision: "another-round", comment: "Use tighter header padding." }]);
-  assert.deepEqual(sent[1].responses, [{ itemId: "pick-q", decision: "another-round", pick: "fast", comment: "Show backoff timings too." }]);
+  assert.deepEqual(sent[0].responses, [{ itemId: "card", round: 1, decision: "another-round", comment: "Use tighter header padding." }]);
+  assert.deepEqual(sent[1].responses, [{ itemId: "pick-q", round: 1, decision: "another-round", pick: "fast", comment: "Show backoff timings too." }]);
 });
 
 test("Chat thread renders past round and saved answer comments as plain text without HTML elements", async (t) => {
@@ -1286,4 +1294,340 @@ test("Chat thread renders past round and saved answer comments as plain text wit
   assert.equal(currOwner.querySelector('[data-a2ui-id="curr-comment"]').textContent, htmlCurrent);
   assert.equal(itemNode.querySelector("img, b, script, em"), null);
   assert.equal(itemNode.querySelector('[data-a2ui-id="composer"]'), null);
+});
+
+test("Feedback Pickr mark on one component item reaches only that item answer and shows read-only after submit", async (t) => {
+  const f = await setup(t);
+  const s = await serve(t, f);
+  const made = await created(s, {
+    actionId: "fb-pickr-ui-1",
+    workflow: "component-review",
+    title: "Two component previews",
+    brief: "Verify item-scoped Pickr marks, reload persistence, read-only display, and new rounds.",
+    items: [
+      {
+        itemId: "comp-html",
+        kind: "component",
+        title: "Status badge",
+        actions: "accept-revise",
+        preview: { format: "html", content: '<!doctype html><body><main><div class="badge">Sync OK</div></main></body>' },
+      },
+      {
+        itemId: "comp-md",
+        kind: "component",
+        title: "Release checklist",
+        actions: "accept-revise",
+        preview: { format: "markdown", content: "# Checklist\n\n- Build\n- Verify" },
+      },
+    ],
+  });
+  const sid = made.result.sessionId;
+  const page1 = await bootPage(t, s, made.path);
+  const { doc: doc1, dom: dom1 } = page1;
+
+  // Load comp-html iframe and save a Pickr mark on .badge.
+  const frame1 = doc1.querySelector('[data-item="comp-html"] [data-a2ui-id="preview-frame"]');
+  const fdoc1 = frame1.contentDocument;
+  const fwin1 = frame1.contentWindow;
+  fdoc1.open();
+  fdoc1.write('<!doctype html><body><main><div class="badge">Sync OK</div></main></body>');
+  fdoc1.close();
+  frame1.dispatchEvent(new dom1.window.Event("load"));
+
+  const badge = fdoc1.querySelector(".badge");
+  badge.dispatchEvent(new fwin1.MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 10 }));
+  badge.dispatchEvent(new fwin1.MouseEvent("click", { bubbles: true, cancelable: true }));
+  doc1.querySelector('#pickrPop [data-pickr-star="4"]').click();
+  doc1.getElementById("pickrPopText").value = "Keep badge";
+  doc1.getElementById("pickrPopSave").click();
+
+  // Reload into a fresh page sharing localStorage: Pickr draft survives reload and poll.
+  const savedStorage = {};
+  for (let i = 0; i < dom1.window.localStorage.length; i += 1) {
+    const key = dom1.window.localStorage.key(i);
+    savedStorage[key] = dom1.window.localStorage.getItem(key);
+  }
+  const page2 = await bootPage(t, s, made.path, { seedStorage: savedStorage });
+  const { doc: doc2, dom: dom2 } = page2;
+  await page2.app.load();
+
+  // Another round is enabled by the Pickr mark alone on comp-html; submit comp-html, then accept comp-md without marks.
+  await page2.clickAndSettle(doc2.querySelector('[data-item="comp-html"] button[data-a2ui-id="act-another-round"]'));
+  await page2.clickAndSettle(doc2.querySelector('[data-item="comp-md"] button[data-a2ui-id="act-accept"]'));
+
+  const viewR1 = (await s.agent(`sessions/${sid}`)).json.view;
+  const htmlItemR1 = viewR1.items.find((item) => item.itemId === "comp-html");
+  const mdItemR1 = viewR1.items.find((item) => item.itemId === "comp-md");
+  assert.deepEqual(htmlItemR1.response.pickr, [{
+    component: "div.badge",
+    path: "body > main > div.badge",
+    rating: 4,
+    meaning: "use",
+    comment: "Keep badge",
+    text: "Sync OK",
+  }]);
+  assert.equal(mdItemR1.response.pickr, undefined);
+
+  // Submitted item shows its saved mark read-only with no remove button.
+  const savedRows = doc2.querySelectorAll('[data-pickr-list="comp-html"] [data-pickr-row]');
+  assert.equal(savedRows.length, 1);
+  assert.equal(savedRows[0].querySelector(".cmp-pickr-path").textContent, "body > main > div.badge");
+  assert.equal(savedRows[0].querySelector(".cmp-pickr-comment").textContent, "Keep badge");
+  assert.equal(savedRows[0].querySelector(".cmp-pickr-x"), null);
+
+  // Round 2 with a Markdown preview archives round 1's marks read-only, starts with no marks, and saves a Markdown block mark.
+  const r2Res = await s.agent(`sessions/${sid}/round`, {
+    method: "POST",
+    body: {
+      actionId: "fb-pickr-r2",
+      items: [{ itemId: "comp-html", preview: { format: "markdown", content: "# Plan\n\n- Step one\n- Step two" } }],
+    },
+  });
+  assert.equal(r2Res.status, 200, r2Res.text);
+  await page2.app.load();
+
+  assert.equal(doc2.querySelectorAll('[data-pickr-list="comp-html"] [data-pickr-row]').length, 0);
+  const archivedPickr = doc2.querySelector('[data-item="comp-html"] [data-a2ui-id="r1-pickr-list"]');
+  assert.ok(archivedPickr && archivedPickr.textContent.includes("body > main > div.badge"));
+
+  const stepTwo = doc2.querySelectorAll('[data-item="comp-html"] [data-a2ui-id="preview-stage"] li')[1];
+  stepTwo.dispatchEvent(new dom2.window.MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 10 }));
+  doc2.dispatchEvent(new dom2.window.KeyboardEvent("keydown", { key: "3", bubbles: true, cancelable: true }));
+  await page2.clickAndSettle(doc2.querySelector('[data-item="comp-html"] button[data-a2ui-id="act-accept"]'));
+
+  const viewR2 = (await s.agent(`sessions/${sid}`)).json.view;
+  const htmlItemR2 = viewR2.items.find((item) => item.itemId === "comp-html");
+  assert.deepEqual(htmlItemR2.response.pickr, [{
+    component: "li",
+    path: "preview > section > ul > li[2]",
+    rating: 3,
+    meaning: "like-needs-work",
+    text: "- Step two",
+  }]);
+});
+
+test("FeedbackStore refuses Pickr marks on items without a preview and validates Pickr limits", async (t) => {
+  const f = await setup(t);
+  const store = new FeedbackStore({ root: f.feedbackRoot });
+  const made = await store.create({
+    actionId: "fb-pickr-store-1",
+    workflow: "mixed-chunk",
+    title: "Pickr store checks",
+    brief: "Verify preview requirement and mark validation.",
+    items: [
+      {
+        itemId: "comp-1",
+        kind: "component",
+        title: "Card preview",
+        actions: "accept-revise",
+        preview: { format: "html", content: "<!doctype html><div>Card</div>" },
+      },
+      {
+        itemId: "dec-1",
+        kind: "decision",
+        title: "Pick direction",
+        options: [{ optionId: "a", label: "A", summary: "First" }, { optionId: "b", label: "B", summary: "Second" }],
+      },
+    ],
+  });
+  const sid = made.result.sessionId;
+  const mark = { component: "div", path: "body > div", rating: 4, comment: "Solid.", text: "Card" };
+
+  // A decision item has no preview and refuses Pickr marks.
+  await assert.rejects(
+    () => store.respond(sid, { actionId: "no-preview-dec", responses: [{ itemId: "dec-1", round: 1, decision: "submit", pick: "a", pickr: [mark] }] }),
+    { code: "INVALID_REQUEST" },
+  );
+
+  // Invalid rating, client-supplied meaning, duplicate path, and over-limit count are refused on component items.
+  await assert.rejects(
+    () => store.respond(sid, { actionId: "bad-rating", responses: [{ itemId: "comp-1", round: 1, decision: "accept", pickr: [{ ...mark, rating: 5 }] }] }),
+    { code: "INVALID_REQUEST" },
+  );
+  await assert.rejects(
+    () => store.respond(sid, { actionId: "client-meaning", responses: [{ itemId: "comp-1", round: 1, decision: "accept", pickr: [{ ...mark, meaning: "use" }] }] }),
+    { code: "INVALID_REQUEST" },
+  );
+  await assert.rejects(
+    () => store.respond(sid, { actionId: "dup-path", responses: [{ itemId: "comp-1", round: 1, decision: "accept", pickr: [mark, { ...mark, rating: 2 }] }] }),
+    { code: "INVALID_REQUEST" },
+  );
+  const fiftyOne = Array.from({ length: 51 }, (_, i) => ({ ...mark, path: `body > div[${i + 1}]` }));
+  await assert.rejects(
+    () => store.respond(sid, { actionId: "too-many", responses: [{ itemId: "comp-1", round: 1, decision: "accept", pickr: fiftyOne }] }),
+    { code: "INVALID_REQUEST" },
+  );
+
+  // Valid marks save with derived meaning and satisfy another-round without a separate comment.
+  const saved = await store.respond(sid, {
+    actionId: "ok-pickr",
+    responses: [{ itemId: "comp-1", round: 1, decision: "another-round", pickr: [mark] }],
+  });
+  assert.deepEqual(saved.view.items[0].response.pickr, [{
+    component: "div",
+    path: "body > div",
+    rating: 4,
+    meaning: "use",
+    comment: "Solid.",
+    text: "Card",
+  }]);
+});
+
+test("Mixed batch with a stale round response is refused and saves no item of the batch", async (t) => {
+  const f = await setup(t);
+  const store = new FeedbackStore({ root: f.feedbackRoot });
+  const made = await store.create({
+    actionId: "fb-stale-batch-1",
+    workflow: "component-review",
+    title: "Stale round batch guard",
+    brief: "Verify a stale round in a mixed batch leaves all items unchanged.",
+    items: [
+      {
+        itemId: "comp-a",
+        kind: "component",
+        title: "Component A",
+        actions: "accept-revise",
+        preview: { format: "html", content: "<!doctype html><div>A round 1</div>" },
+      },
+      {
+        itemId: "comp-b",
+        kind: "component",
+        title: "Component B",
+        actions: "accept-revise",
+        preview: { format: "text", content: "B round 1" },
+      },
+    ],
+  });
+  const sid = made.result.sessionId;
+
+  // Advance comp-a to round 2 while comp-b stays open in round 1.
+  await store.respond(sid, {
+    actionId: "stale-r1-a",
+    responses: [{ itemId: "comp-a", round: 1, decision: "another-round", comment: "Revise A." }],
+  });
+  await store.addRound(sid, {
+    actionId: "stale-r2-a",
+    items: [{ itemId: "comp-a", preview: { format: "html", content: "<!doctype html><div>A round 2</div>" } }],
+  });
+
+  const staleMark = { component: "div", path: "body > div", rating: 4, text: "A round 1" };
+  await assert.rejects(
+    () => store.respond(sid, {
+      actionId: "stale-mixed-batch",
+      responses: [
+        { itemId: "comp-b", round: 1, decision: "accept" },
+        { itemId: "comp-a", round: 1, decision: "accept", pickr: [staleMark] },
+      ],
+    }),
+    { code: "STALE_ROUND" },
+  );
+  const afterRefusal = await store.read(sid);
+  assert.equal(afterRefusal.items.find((item) => item.itemId === "comp-a").response, null);
+  assert.equal(afterRefusal.items.find((item) => item.itemId === "comp-b").response, null);
+
+  // Sending the current round for both items saves both responses.
+  const currentMark = { component: "div", path: "body > div", rating: 4, text: "A round 2" };
+  const saved = await store.respond(sid, {
+    actionId: "fresh-mixed-batch",
+    responses: [
+      { itemId: "comp-b", round: 1, decision: "accept" },
+      { itemId: "comp-a", round: 2, decision: "accept", pickr: [currentMark] },
+    ],
+  });
+  assert.equal(saved.result.outcome, "submitted");
+  assert.equal(saved.view.items.find((item) => item.itemId === "comp-a").response.decision, "accept");
+  assert.equal(saved.view.items.find((item) => item.itemId === "comp-b").response.decision, "accept");
+});
+
+test("Stale round refusal in one tab leaves another session's stored pending retry intact for reload", async (t) => {
+  const s = await serve(t, await setup(t));
+  const madeA = await created(s, componentRequest("fb-stale-tab-a"));
+  const madeB = await created(s, componentRequest("fb-pending-tab-b"));
+  const sidA = madeA.result.sessionId;
+  const sidB = madeB.result.sessionId;
+  const respondRouteA = `${API}/sessions/${sidA}/respond`;
+  const respondRouteB = `${API}/sessions/${sidB}/respond`;
+
+  let gotStaleA;
+  let releaseStaleA;
+  const staleHit = new Promise((resolve) => { gotStaleA = resolve; });
+  const holdStaleA = new Promise((resolve) => { releaseStaleA = resolve; });
+  t.after(() => releaseStaleA?.());
+
+  const pageA = await bootPage(t, s, madeA.path, {
+    intercept: async (route, options, reply) => {
+      if (options.method === "POST" && route === respondRouteA) {
+        assert.equal(reply.status, 409);
+        gotStaleA();
+        await holdStaleA;
+      }
+      return reply;
+    },
+  });
+
+  // Boot tab B before holding tab A so only tab B's request runs while tab A waits.
+  let failBOnce = true;
+  const pageB = await bootPage(t, s, madeB.path, {
+    intercept: async (route, options, reply) => {
+      if (options.method === "POST" && route === respondRouteB && failBOnce) {
+        failBOnce = false;
+        return { ok: true, status: 200, json: async () => ({ malformed: true }) };
+      }
+      return reply;
+    },
+  });
+
+  // Advance session A to round 2 on the server while tab A still displays round 1.
+  const r1 = await pageA.browser.call(`sessions/${sidA}/respond`, {
+    method: "POST",
+    body: { actionId: "tab-a-r1", responses: [{ itemId: "banner", round: 1, decision: "another-round", comment: "Revise." }] },
+  });
+  assert.equal(r1.status, 200, r1.text);
+  const r2 = await s.agent(`sessions/${sidA}/round`, {
+    method: "POST",
+    body: {
+      actionId: "tab-a-r2",
+      items: [{ itemId: "banner", preview: { format: "html", content: "<!doctype html><div>Banner Round 2</div>" } }],
+    },
+  });
+  assert.equal(r2.status, 200, r2.text);
+
+  // Tab A submits stale round 1; the 409 STALE_ROUND reply is held in flight.
+  const staleClick = pageA.clickAndSettle(pageA.doc.querySelector('[data-item="banner"] button[data-a2ui-id="act-accept"]'));
+  staleClick.catch(() => {});
+  await staleHit;
+
+  // While tab A waits, tab B sends for session B and stores its unconfirmed retry in walkr-compare:pending.
+  await pageB.clickAndSettle(pageB.doc.querySelector('[data-item="banner"] button[data-a2ui-id="act-accept"]'));
+  const tabBPendingRaw = pageB.dom.window.localStorage.getItem("walkr-compare:pending");
+  assert.ok(tabBPendingRaw, "tab B stored its unconfirmed retry");
+  const tabBPending = JSON.parse(tabBPendingRaw);
+  assert.equal(tabBPending.sessionId, sidB);
+
+  // Share the browser storage state into tab A, then release tab A's STALE_ROUND reply.
+  pageA.dom.window.localStorage.setItem("walkr-compare:pending", tabBPendingRaw);
+  releaseStaleA();
+  await staleClick;
+
+  // Tab A recovers to round 2 and clears its own retry button without deleting tab B's stored pending record.
+  assert.equal(pageA.doc.getElementById("resolve").hidden, true);
+  assert.equal(pageA.dom.window.localStorage.getItem("walkr-compare:pending"), tabBPendingRaw);
+
+  // Reloading tab B with the surviving pending record retries session B's exact actionId and clears storage on confirm.
+  const retriedBodies = [];
+  const pageBReloaded = await bootPage(t, s, madeB.path, {
+    seedStorage: { "walkr-compare:pending": tabBPendingRaw },
+    intercept: async (route, options, reply) => {
+      if (options.method === "POST" && route === respondRouteB) retriedBodies.push(JSON.parse(options.body));
+      return reply;
+    },
+  });
+  assert.equal(pageBReloaded.doc.getElementById("resolve").hidden, false);
+  await pageBReloaded.clickAndSettle(pageBReloaded.doc.getElementById("resolve"));
+
+  assert.deepEqual(retriedBodies, [tabBPending.body]);
+  assert.equal(pageBReloaded.dom.window.localStorage.getItem("walkr-compare:pending"), null);
+  const viewB = (await s.agent(`sessions/${sidB}`)).json.view;
+  assert.equal(viewB.status, "submitted");
+  assert.equal(viewB.items[0].response.decision, "accept");
 });

@@ -171,15 +171,12 @@ function normalizePickr(raw, options) {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) fail("INVALID_REQUEST", "pickr must be a list of marks.");
   if (raw.length > LIMITS.pickr) fail("INVALID_REQUEST", `Supply at most ${LIMITS.pickr} Pickr marks.`);
-  const byId = new Map(options.map((option) => [option.optionId, option]));
+  const known = new Set(options.map((option) => option.optionId));
   const seen = new Map();
   return raw.map((item) => {
     shape(item, ["optionId", "component", "path", "rating"], ["comment", "text"]);
-    if (typeof item.optionId !== "string" || !byId.has(item.optionId)) {
+    if (typeof item.optionId !== "string" || !known.has(item.optionId)) {
       fail("INVALID_REQUEST", "Each Pickr mark must name an option of this session.");
-    }
-    if (byId.get(item.optionId).format !== "html") {
-      fail("INVALID_REQUEST", "Pickr marks apply only to HTML options.");
     }
     const component = text(item.component, "Pickr component", { max: LIMITS.short });
     const partPath = text(item.path, "Pickr path", { max: LIMITS.pickrPath });

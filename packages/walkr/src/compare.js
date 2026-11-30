@@ -6,11 +6,11 @@ import { mountFrameZoom } from "./frame-zoom.js";
 import {
   PICKR_LIMITS, PICKR_OVERLAY_ATTR, PICKR_RATINGS, applyPickrKey, chainAtPoint, chainFromElement,
   createWheelStepper, findByPath, hoverSelection, isPickrRating, labelPlace, partName, partPathString, partStep,
-  partText, safeDom, stepSelection,
+  partText, renderTextBlocks, safeDom, stepSelection,
 } from "./pickr.js";
 
 // These codes prove that the server did not save the request. Anything else stays unresolved.
-const NOT_SAVED = new Set(["INVALID_REQUEST", "INVALID_ID", "ACTION_CONFLICT", "INVALID_TRANSITION", "NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED", "WRITE_FAILED"]);
+const NOT_SAVED = new Set(["INVALID_REQUEST", "INVALID_ID", "ACTION_CONFLICT", "INVALID_TRANSITION", "STALE_ROUND", "NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED", "WRITE_FAILED"]);
 const VIEWS = { columns: "Side by side", single: "One option" };
 const SESSION = /^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$/;
 // A row of a readable session opens its mode workspace. A row of an unreadable record shows its error code only.
@@ -36,6 +36,8 @@ export const FEEDBACK_ROUND = "@feedback";
 // LIMITS.text of src/compare-store.js: the most characters of the note and of each column comment.
 const TEXT_MAX = 8000;
 const LAST_ROUND = 20; // LIMITS.rounds of src/compare-store.js: a session of this round takes no nextRound.
+const REQUEST_BYTES_MAX = 8 * 1024 * 1024; // readBody limit of src/feedback-server.js.
+const DRAFT_STORAGE_ERROR = "Browser storage did not save your draft. Keep this tab open until you submit.";
 // The cut of a text or markdown preview in a card of the decision panel: at most this many characters and lines.
 // Seven cards hold at most 4200 characters of preview text. An HTML preview goes by the path of its frame.
 const PREVIEW_CHARS = 600, PREVIEW_LINES = 8;
@@ -220,9 +222,9 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   };
 
   let sessions = [], selected = hashId(), view = null, feedbackView = null, record = null, loaded = "", stageKey = "", contextKey = "", recordKey = "", roundsKey = "", single = 0;
+  const readStoredPending = () => { try { return JSON.parse(stored("pending", "null")); } catch { return null; } };
   // A request that is not confirmed yet, also from an earlier load of the page: a retry sends it unchanged.
-  let pending = null;
-  try { pending = JSON.parse(stored("pending", "null")); } catch {}
+  let pending = readStoredPending();
   // A new draft of a session. A pending submit of the same session gives its pick, comments, note and suggestion, so the
   // frozen panel and the columns show what a retry sends, also after a reload. A pending rating or a request of another
   // session gives none: the Next round card is then "From my comments and note". `chose`: the owner made a selection in
@@ -246,8 +248,9 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   };
   let draft = newDraft(selected), ratingDraft = null, ratingNote = "";
   let busy = false, error = "", closed = false, timer, zooms = [], readGeneration = 0;
-  // Pickr state for the selected Compare session: never saved between sessions.
-  let pickrOn = false, pickrSession = "", pickrEdit = null, pickrPeek = null;
+  // Pickr state for the selected Compare or Feedback session. The on/off choice is stored under "pickr" (default on).
+  const storedPickrOn = () => stored("pickr") !== "off";
+  let pickrOn = false, pickrSession = "", pickrCanEditSession = false, pickrEdit = null, pickrPeek = null;
   const pickrActive = { optionId: null, chain: [], current: null, level: null, mx: -1, my: -1 };
   const pickrFrames = new Map();
   // Each read of an option document goes through the prototypes of this window: see safeDom in src/pickr.js.
@@ -268,10 +271,21 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   const folds = new Map(); // Layout only, reset when the selected session changes.
 
   const preview = createSessionPreview(doc, { select, render, pick: pickOption, comment: commentOption, saveRating,
-    tab(at) { single = at; render(); }, rating(path, value) {
+    tab(at) {
+      single = at;
+      pickrActive.optionId = null;
+      pickrActive.current = null;
+      pickrActive.chain = [];
+      closePickrPop();
+      render();
+    },
+    rating(path, value) {
       if (path === "/rating") ratingDraft = value; else if (path === "/note") ratingNote = value;
       render();
     },
+    pickrAttach: registerPickrOption,
+    pickrClear: clearPickrFrames,
+    pickrLayout() { win.setTimeout(drawPickrOverlays, 0); },
   });
   const feedbackUi = $("feedbackWork") ? createFeedbackView(win, $("feedbackWork"), {
     expand(sessionId, itemId, optionIds) {
@@ -280,16 +294,47 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     },
     respond(sessionId, responses, note) {
       if (!feedbackView || feedbackView.sessionId !== sessionId || busy || pending) return;
-      void send({ mode: "feedback", op: "respond", sessionId, body: { actionId: newId(), responses, ...(note ? { note } : {}) } });
+      const reqBody = { actionId: newId(), responses, ...(note ? { note } : {}) };
+      if (new TextEncoder().encode(JSON.stringify(reqBody)).length > REQUEST_BYTES_MAX) {
+        error = responses.length > 1
+          ? "This batch exceeds the 8 MiB request limit. Submit fewer items at one time."
+          : "This response exceeds the 8 MiB request limit. Submit fewer items at one time or shorten comments and Pickr marks.";
+        drawAlert();
+        return;
+      }
+      void send({ mode: "feedback", op: "respond", sessionId, body: reqBody });
     },
     rate(sessionId, rating, note) {
       if (!feedbackView || feedbackView.sessionId !== sessionId || busy || pending) return;
       void send({ mode: "feedback", op: "rate", sessionId, body: { actionId: newId(), rating, ...(note ? { note } : {}) } });
     },
+    draftStorage(ok) {
+      if (!ok) {
+        if (!error || error.startsWith("At most ")) {
+          error = DRAFT_STORAGE_ERROR;
+          drawAlert();
+        }
+      } else if (error === DRAFT_STORAGE_ERROR) {
+        error = "";
+        drawAlert();
+      }
+    },
+    pickrAttach: registerPickrOption,
+    pickrDetach: detachPickrOption,
+    pickrClear: clearPickrFrames,
+    pickrLayout() { win.setTimeout(drawPickrOverlays, 0); },
+    pickrRefresh() {
+      drawPickrLists();
+      drawPickrOverlays();
+    },
   }) : null;
   function switchRenderer(value) {
     if (renderer === value) return;
     renderer = value;
+    if (feedbackView) {
+      render();
+      return;
+    }
     preview.clear(); stageKey = ""; roundsKey = "";
     clearPickrFrames();
     closePickrPop();
@@ -323,9 +368,29 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   const call = (route, options = {}) => callAt(api, route, options);
   const feedbackCall = (route, options = {}) => callAt(feedbackApi, route, options);
 
+  function samePendingAction(a, b) {
+    return Boolean(
+      a && b && typeof a === "object" && typeof b === "object"
+      && typeof a.sessionId === "string" && a.sessionId === b.sessionId
+      && typeof a.body?.actionId === "string" && a.body.actionId === b.body?.actionId,
+    );
+  }
+
   function setPending(value) {
     pending = value;
     store("pending", value ? JSON.stringify(value) : null);
+  }
+
+  function clearPending(item) {
+    pending = null;
+    if (samePendingAction(readStoredPending(), item)) store("pending", null);
+  }
+
+  function drawAlert() {
+    $("alert").hidden = !error && !pending;
+    $("alertText").textContent = error || (pending ? "A request is not confirmed. Retry the same request." : "");
+    $("resolve").hidden = !pending;
+    $("resolve").disabled = busy;
   }
 
   // Submit, Expand, Respond and Save rating. An answer that does not prove the result stays saved for an exact retry.
@@ -339,7 +404,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
         : await call(`/sessions/${item.sessionId}/${item.op}`, { method: "POST", body: JSON.stringify(item.body) });
       // Only an answer for this session with a result proves the save. Any other answer keeps the request for a retry.
       if (answer?.view?.sessionId !== item.sessionId || !answer.result) throw Object.assign(new Error("The server answer did not confirm the save."), { code: "MALFORMED" });
-      setPending(null);
+      clearPending(item);
       if (item.mode === "feedback" && item.op === "respond" && item.body?.note && answer.result.outcome === "submitted") {
         feedbackUi?.noteDelivered(item.sessionId);
       }
@@ -355,8 +420,13 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       if (item.op === "rate" && item.sessionId === selected) { ratingDraft = null; ratingNote = ""; }
       if (answer.result.outcome === "already-submitted") error = "This session was already submitted. The first result is kept.";
     } catch (failure) {
-      if (NOT_SAVED.has(failure.code)) setPending(null);
-      error = NOT_SAVED.has(failure.code) ? failure.message : `Not confirmed: ${failure.message} Retry the same request; do not start a new one.`;
+      if (NOT_SAVED.has(failure.code)) clearPending(item);
+      if (failure.code === "STALE_ROUND") {
+        loaded = "";
+        error = `${failure.message} Loaded the latest round.`;
+      } else {
+        error = NOT_SAVED.has(failure.code) ? failure.message : `Not confirmed: ${failure.message} Retry the same request; do not start a new one.`;
+      }
     } finally { busy = false; await load(); }
   }
 
@@ -364,11 +434,12 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     if (sessionId === selected) return;
     readGeneration += 1;
     selected = sessionId; view = null; feedbackView = null; record = null; loaded = ""; single = 0; ratingDraft = null;
+    if (error === DRAFT_STORAGE_ERROR || error.startsWith("This batch exceeds ") || error.startsWith("This response exceeds ")) error = "";
     contextKey = "";
     folds.clear();
     clearPickrFrames();
     closePickrPop();
-    pickrOn = false; pickrSession = ""; pickrPeek = null;
+    pickrOn = false; pickrSession = ""; pickrCanEditSession = false; pickrPeek = null;
     feedbackUi?.clear();
     draft = newDraft(sessionId);
     ratingNote = "";
@@ -461,11 +532,18 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   }
 
   // ---- Pickr: hover reticle, wheel depth, star marks and comment dialog ----
-  const hasHtmlOptions = (target) => Boolean(target?.options?.some((item) => item.format === "html"));
-  const canEditPickr = () => Boolean(view && !feedbackView && renderer === "current" && view.status === "open" && !busy && !pending && hasHtmlOptions(view));
-  const pickrLive = () => canEditPickr() && pickrOn;
+  const feedbackHasOpenPreview = (fb) => Boolean(fb?.items?.some((item) => item.status === "open" && !item.response && item.kind === "component" && item.preview));
+  const feedbackHasSavedMarks = (fb) => Boolean(fb?.items?.some((item) =>
+    (Array.isArray(item.response?.pickr) && item.response.pickr.length > 0)
+    || (Array.isArray(item.rounds) && item.rounds.some((r) => Array.isArray(r.response?.pickr) && r.response.pickr.length > 0)),
+  ));
+  const canEditPickr = () => Boolean(!busy && !pending && (feedbackView ? feedbackHasOpenPreview(feedbackView) : view?.status === "open"));
+  const canEditEntry = (entry) => Boolean(canEditPickr() && (!feedbackView || entry?.editable));
+  const pickrLive = (entry = null) => Boolean(pickrOn && (entry ? canEditEntry(entry) : canEditPickr()));
   const activeMarks = () => (view?.status === "open" ? draft.pickr : view?.result?.pickr ?? []);
-  const marksForOption = (optionId) => activeMarks().filter((item) => item.optionId === optionId);
+  const marksForOption = (optionId) => (feedbackView
+    ? (feedbackUi?.getPickrMarks(optionId) ?? [])
+    : activeMarks().filter((item) => item.optionId === optionId));
 
   function pickrPalette() {
     const cs = win.getComputedStyle(doc.documentElement);
@@ -511,13 +589,51 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     parent.append(last);
   }
 
-  /** Pickr off for one option: its document cannot be read. The marks and an open dialog of the option stay. */
+  function normalizeDocUrl(raw) {
+    if (typeof raw !== "string" || !raw) return "";
+    try {
+      const parsed = new URL(raw, win.location.href);
+      if (parsed.origin === "null" || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) return "";
+      parsed.hash = "";
+      return parsed.href;
+    } catch {
+      return "";
+    }
+  }
+
+  /** True when a framed option still displays its registered document URL (ignoring fragment). */
+  function frameUrlMatches(entry, fdoc = null) {
+    if (!entry?.frame) return true;
+    if (!entry.expectedUrl) return false;
+    let liveDoc, liveWin;
+    try {
+      liveDoc = entry.frame.contentDocument;
+      liveWin = entry.frame.contentWindow;
+    } catch {
+      return false;
+    }
+    if (!liveDoc || (fdoc && liveDoc !== fdoc)) return false;
+    let docUrl = "";
+    try { docUrl = dom.url(liveDoc); } catch { return false; }
+    if (normalizeDocUrl(docUrl) !== entry.expectedUrl) return false;
+    if (liveWin) {
+      let winUrl = "";
+      try { winUrl = liveWin.location?.href ?? ""; } catch { return false; }
+      if (winUrl && normalizeDocUrl(winUrl) !== entry.expectedUrl) return false;
+    }
+    return true;
+  }
+
+  const isEntryHidden = (entry) => !entry?.stage || !entry.stage.isConnected || Boolean(entry.stage.closest?.("[hidden]"));
+
+  /** Pickr off for one option: its document or container cannot be read. The marks and an open dialog of the option stay. */
   function dropFrame(entry) {
     win.clearTimeout(entry.bumpTimer);
     entry.bumpTimer = null;
     entry.detachFrame?.();
     entry.detachFrame = null;
-    entry.overlay = entry.marksLayer = entry.reticle = entry.retLabel = entry.fdoc = null;
+    entry.overlay = entry.marksLayer = entry.reticle = entry.retLabel = null;
+    entry.fdoc = entry.scope = entry.overlayDoc = entry.rootEl = entry.cursorEl = null;
     entry.unreadable = true;
     entry.unreadableNode.hidden = false;
     if (pickrActive.optionId === entry.optionId) {
@@ -527,19 +643,19 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     if (pickrEdit?.optionId === entry.optionId) pickrEdit.target = null;
   }
 
-  /** The result of `read` on the document of an option. An error turns Pickr off for that option and gives null. */
+  /** The result of `read` on the document or container of an option. An error turns Pickr off for that option and gives null. */
   function readOption(entry, read) {
     try { return read(); } catch { dropFrame(entry); return null; }
   }
 
   /** The path, the name and the text of a part, or null when its option cannot be read. */
-  const describePart = (entry, target) => (target && entry?.fdoc
-    ? readOption(entry, () => ({ path: partPathString(target, entry.fdoc, dom), component: partName(target, dom), text: partText(target, dom) }))
+  const describePart = (entry, target) => (target && entry?.scope
+    ? readOption(entry, () => ({ path: partPathString(target, entry.scope, dom), component: partName(target, dom), text: partText(target, dom) }))
     : null);
 
-  /** A new element of the overlay in an option document. */
-  function overlayNode(fdoc, tag, style = {}, text = "") {
-    const node = dom.create(fdoc, tag);
+  /** A new element of the overlay in an option document or the page document. */
+  function overlayNode(odoc, tag, style = {}, text = "") {
+    const node = dom.create(odoc, tag);
     dom.setAttr(node, PICKR_OVERLAY_ATTR, "true");
     Object.assign(dom.style(node), style);
     if (text) dom.setText(node, text);
@@ -549,8 +665,8 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   const addTo = (parent, ...nodes) => { for (const node of nodes) dom.append(parent, node); };
 
   function syncFrameCursor(entry) {
-    if (!entry?.fdoc) return;
-    readOption(entry, () => Object.assign(dom.style(dom.root(entry.fdoc)), pickrLive()
+    if (!entry?.cursorEl) return;
+    readOption(entry, () => Object.assign(dom.style(entry.cursorEl), pickrLive(entry)
       ? { cursor: "crosshair", userSelect: "none" }
       : { cursor: entry.savedCursor, userSelect: entry.savedUserSelect }));
   }
@@ -570,25 +686,37 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   }
 
   function drawFrameOverlay(entry) {
-    if (!entry?.fdoc || !entry.overlay || entry.unreadable) return;
+    if (!entry?.scope || !entry.overlay || entry.unreadable) return;
     readOption(entry, () => paintFrame(entry));
   }
 
   function paintFrame(entry) {
-    const fdoc = entry.fdoc;
+    const scope = entry.scope;
+    const odoc = entry.overlayDoc;
+    const rootEl = entry.rootEl;
     const pal = pickrPalette();
     const marks = marksForOption(entry.optionId);
-    // The frame is an element of the page: its size is the viewport of the option.
-    const winW = entry.frame.clientWidth, winH = entry.frame.clientHeight;
+    if (entry.isInline) {
+      dom.style(entry.overlay).top = `${Math.max(0, entry.container?.offsetTop || 0)}px`;
+    }
+    const winW = entry.isInline ? (entry.overlay.clientWidth || entry.stage.clientWidth) : entry.frame.clientWidth;
+    const winH = entry.isInline ? (entry.overlay.clientHeight || entry.stage.clientHeight) : entry.frame.clientHeight;
+    const origin = entry.isInline ? dom.rect(entry.overlay) : { left: 0, top: 0 };
+    const boxOf = (el) => {
+      const raw = dom.rect(el);
+      const left = raw.left - origin.left;
+      const top = raw.top - origin.top;
+      return { left, top, right: left + raw.width, bottom: top + raw.height, width: raw.width, height: raw.height };
+    };
 
-    // Draw saved/draft mark outlines and star badges inside the frame document.
+    // Draw saved/draft mark outlines and star badges inside the option overlay.
     dom.replaceChildren(entry.marksLayer);
     for (const mark of marks) {
-      const target = findByPath(fdoc, mark.path, dom);
+      const target = findByPath(scope, mark.path, dom);
       if (!target) continue;
-      const r = dom.rect(target);
+      const r = boxOf(target);
       const color = pal.ratingColor[mark.rating] ?? pal.accent;
-      const box = overlayNode(fdoc, "div", {
+      const box = overlayNode(odoc, "div", {
         position: "absolute", left: "0", top: "0", boxSizing: "border-box", pointerEvents: "none",
         border: `1.5px solid ${color}`, borderRadius: "8px",
         background: `color-mix(in srgb, ${color} 8%, transparent)`,
@@ -596,7 +724,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
         width: `${r.width + 2}px`, height: `${r.height + 2}px`,
         boxShadow: pickrPeek && pickrPeek.optionId === entry.optionId && pickrPeek.path === mark.path ? `0 0 0 4px ${pal.brand}` : "",
       });
-      addTo(box, overlayNode(fdoc, "span", {
+      addTo(box, overlayNode(odoc, "span", {
         position: "absolute",
         right: winW && r.right > winW - 10 ? "2px" : "-8px",
         top: r.top < 10 ? "2px" : "-9px",
@@ -609,12 +737,12 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
 
     // Draw the soft reticle on the hovered part when Pickr is on for this option.
     const cur = pickrActive.current;
-    const showReticle = pickrLive() && pickrActive.optionId === entry.optionId && cur && dom.contains(fdoc, cur);
+    const showReticle = pickrLive(entry) && pickrActive.optionId === entry.optionId && cur && dom.contains(scope, cur);
     const rs = dom.style(entry.reticle);
     rs.display = showReticle ? "block" : "none";
     if (!showReticle) return;
 
-    const r = dom.rect(cur);
+    const r = boxOf(cur);
     const pad = 4;
     rs.border = `1.5px solid color-mix(in srgb, ${pal.accent} 48%, transparent)`;
     rs.background = `color-mix(in srgb, ${pal.accent} 6%, transparent)`;
@@ -623,31 +751,30 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     rs.width = `${r.width + 2 * pad}px`;
     rs.height = `${r.height + 2 * pad}px`;
 
-    const body = dom.body(fdoc);
     const idx = pickrActive.chain.indexOf(cur);
     const total = pickrActive.chain.length;
-    const parents = idx >= 0 ? pickrActive.chain.slice(idx + 1, idx + 3).reverse().map((node) => partStep(node, body, dom)) : [];
-    const curPath = partPathString(cur, fdoc, dom);
+    const parents = idx >= 0 ? pickrActive.chain.slice(idx + 1, idx + 3).reverse().map((node) => partStep(node, rootEl, dom)) : [];
+    const curPath = partPathString(cur, scope, dom);
     const existing = marks.find((item) => item.path === curPath);
 
-    const nameSpan = overlayNode(fdoc, "span");
-    if (parents.length) addTo(nameSpan, overlayNode(fdoc, "span", { opacity: "0.6" }, `${parents.join(" \u203a ")} \u203a `));
-    addTo(nameSpan, overlayNode(fdoc, "b", { color: pal.accent }, partStep(cur, body, dom)));
+    const nameSpan = overlayNode(odoc, "span");
+    if (parents.length) addTo(nameSpan, overlayNode(odoc, "span", { opacity: "0.6" }, `${parents.join(" \u203a ")} \u203a `));
+    addTo(nameSpan, overlayNode(odoc, "b", { color: pal.accent }, partStep(cur, rootEl, dom)));
 
-    const dots = overlayNode(fdoc, "span", { display: "inline-flex", gap: "3px" });
+    const dots = overlayNode(odoc, "span", { display: "inline-flex", gap: "3px" });
     for (let k = 0; k < total; k += 1) {
       const active = total - 1 - k === idx;
-      addTo(dots, overlayNode(fdoc, "span", {
+      addTo(dots, overlayNode(odoc, "span", {
         width: "5px", height: "5px", borderRadius: "50%", background: active ? pal.accent : pal.border,
         boxShadow: active ? `0 0 0 2px color-mix(in srgb, ${pal.accent} 25%, transparent)` : "",
       }));
     }
 
-    const ratingSpan = overlayNode(fdoc, "span", { whiteSpace: "nowrap" });
+    const ratingSpan = overlayNode(odoc, "span", { whiteSpace: "nowrap" });
     if (existing) {
       Object.assign(dom.style(ratingSpan), { color: pal.ratingColor[existing.rating] ?? pal.accent, letterSpacing: "1px" });
-      addTo(ratingSpan, overlayNode(fdoc, "span", {}, "\u2605".repeat(existing.rating)));
-      if (existing.rating < 4) addTo(ratingSpan, overlayNode(fdoc, "span", { opacity: "0.28" }, "\u2605".repeat(4 - existing.rating)));
+      addTo(ratingSpan, overlayNode(odoc, "span", {}, "\u2605".repeat(existing.rating)));
+      if (existing.rating < 4) addTo(ratingSpan, overlayNode(odoc, "span", { opacity: "0.28" }, "\u2605".repeat(4 - existing.rating)));
     } else {
       Object.assign(dom.style(ratingSpan), { opacity: "0.6" });
       dom.setText(ratingSpan, "1-4 \u2605");
@@ -659,6 +786,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     Object.assign(ls, {
       background: `color-mix(in srgb, ${pal.card} 95%, transparent)`, color: pal.strong,
       border: `1px solid ${pal.border}`, boxShadow: `0 2px 10px ${pal.shadow}`, font: `11px/1.4 ${pal.mono}`,
+      maxWidth: entry.isInline && winW ? `${Math.max(120, winW - 16)}px` : "calc(100vw - 16px)",
     });
     const gap = 8;
     const place = labelPlace(r.top, r.bottom, pad + gap + dom.rect(entry.retLabel).height, winH);
@@ -671,6 +799,10 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   }
 
   function drawPickrOverlays() {
+    if (pickrActive.optionId && isEntryHidden(pickrFrames.get(pickrActive.optionId))) {
+      pickrActive.current = null;
+      pickrActive.chain = [];
+    }
     for (const entry of pickrFrames.values()) {
       syncFrameCursor(entry);
       drawFrameOverlay(entry);
@@ -678,10 +810,10 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   }
 
   function drawPickrLists() {
-    const editable = canEditPickr();
     for (const entry of pickrFrames.values()) {
       const listNode = entry.listNode;
       if (!listNode) continue;
+      const editable = canEditEntry(entry);
       const marks = marksForOption(entry.optionId);
       listNode.hidden = marks.length === 0;
       if (!marks.length) { listNode.replaceChildren(); continue; }
@@ -707,7 +839,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
           del.setAttribute("aria-label", `Remove mark on ${mark.component}`);
           del.addEventListener("click", (event) => {
             event.stopPropagation();
-            removePickrMark(mark.optionId, mark.path);
+            removePickrMark(entry.optionId, mark.path);
           });
           top.append(del);
         }
@@ -716,23 +848,23 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
         row.append(top, pathEl);
         if (mark.comment) row.append(make("div", "cmp-pickr-comment", mark.comment));
         row.addEventListener("mouseenter", () => {
-          pickrPeek = { optionId: mark.optionId, path: mark.path };
+          pickrPeek = { optionId: entry.optionId, path: mark.path };
           drawFrameOverlay(entry);
         });
         row.addEventListener("mouseleave", () => {
-          if (pickrPeek?.optionId === mark.optionId && pickrPeek?.path === mark.path) {
+          if (pickrPeek?.optionId === entry.optionId && pickrPeek?.path === mark.path) {
             pickrPeek = null;
             drawFrameOverlay(entry);
           }
         });
         const openRow = () => {
-          const target = entry.fdoc ? readOption(entry, () => {
-            const found = findByPath(entry.fdoc, mark.path, dom);
+          const target = entry.scope ? readOption(entry, () => {
+            const found = findByPath(entry.scope, mark.path, dom);
             if (found) dom.scrollIntoView(found, { block: "nearest" });
             return found;
           }) : null;
           drawFrameOverlay(entry);
-          if (canEditPickr()) openPickrPop(mark.optionId, target, mark);
+          if (canEditEntry(entry)) openPickrPop(entry.optionId, target, mark);
         };
         row.addEventListener("click", (event) => {
           if (event.target.closest(".cmp-pickr-x")) return;
@@ -757,28 +889,30 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     const hint = $("pickrHint");
     const legend = $("pickrLegend");
     if (!toggle || !bar) return;
-    const isCurrentCompare = Boolean(view && !feedbackView && renderer === "current");
-    const htmlCompare = isCurrentCompare && hasHtmlOptions(view);
-    const openHtml = htmlCompare && view.status === "open";
-    const hasSavedMarks = isCurrentCompare && view.status !== "open" && activeMarks().length > 0;
+    const inCompare = Boolean(view && !feedbackView);
+    const inFeedback = Boolean(feedbackView);
+    const openTarget = inCompare ? view.status === "open" : inFeedback && feedbackHasOpenPreview(feedbackView);
+    const hasSavedMarks = inCompare
+      ? view.status !== "open" && activeMarks().length > 0
+      : inFeedback && !openTarget && feedbackHasSavedMarks(feedbackView);
 
-    toggle.hidden = !openHtml;
-    toggle.disabled = !openHtml || busy || Boolean(pending);
-    toggle.setAttribute("aria-pressed", String(openHtml && pickrOn));
+    toggle.hidden = !openTarget;
+    toggle.disabled = !openTarget || busy || Boolean(pending);
+    toggle.setAttribute("aria-pressed", String(openTarget && pickrOn));
     toggle.textContent = pickrOn ? "Pickr on" : "Pickr off";
 
-    bar.hidden = !openHtml && !hasSavedMarks;
+    bar.hidden = !openTarget && !hasSavedMarks;
     if (bar.hidden) return;
-    bar.dataset.state = openHtml ? (pickrOn ? "on" : "off") : "readonly";
+    bar.dataset.state = openTarget ? (pickrOn ? "on" : "off") : "readonly";
 
     if (hint) {
       hint.replaceChildren();
       const addKbd = (label) => hint.append(make("kbd", "", label));
       const addTxt = (t) => hint.append(doc.createTextNode(t));
-      if (!openHtml) {
+      if (!openTarget) {
         addTxt("Submitted Pickr marks (read-only).");
       } else if (pickrOn) {
-        addTxt("Point at a part of an HTML option. ");
+        addTxt(inFeedback ? "Point at a part of a preview. " : "Point at a part of an option. ");
         addKbd("Wheel");
         addTxt(" or ");
         addKbd("[");
@@ -796,7 +930,9 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
         addKbd("P");
         addTxt(" turns Pickr off.");
       } else {
-        addTxt("Pickr is off: options behave as usual and the wheel scrolls. Marks stay visible. Press ");
+        addTxt(inFeedback
+          ? "Pickr is off: previews behave as usual and the wheel scrolls. Marks stay visible. Press "
+          : "Pickr is off: options behave as usual and the wheel scrolls. Marks stay visible. Press ");
         addKbd("P");
         addTxt(" or Pickr off to turn Pickr on.");
       }
@@ -818,6 +954,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   function setPickrOn(next) {
     if (!canEditPickr()) return;
     pickrOn = Boolean(next);
+    store("pickr", pickrOn ? "on" : "off");
     if (!pickrOn) {
       closePickrPop();
       pickrActive.current = null;
@@ -829,10 +966,26 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   }
 
   function setPickrMark(optionId, target, rating, comment, fallbackMark = null) {
-    if (!canEditPickr() || !isPickrRating(rating)) return false;
     const entry = pickrFrames.get(optionId);
+    if (!canEditEntry(entry) || !isPickrRating(rating)) return false;
+    if (entry?.frame && !frameUrlMatches(entry, entry.fdoc)) {
+      dropFrame(entry);
+      return false;
+    }
     const { path: pathText = "", component = "", text: snippet = "" } = describePart(entry, target) ?? fallbackMark ?? {};
     if (!pathText || !component) return false;
+    const cleanComment = String(comment ?? "").trim().slice(0, PICKR_LIMITS.comment);
+    if (feedbackView) {
+      const saved = feedbackUi?.setPickrMark(optionId, { component, path: pathText, rating, comment: cleanComment, text: snippet });
+      if (!saved?.ok) {
+        if (saved?.error) { error = saved.error; render(); }
+        return false;
+      }
+      if (error.startsWith("At most ")) { error = ""; drawAlert(); }
+      drawPickrLists();
+      drawPickrOverlays();
+      return true;
+    }
     const idx = draft.pickr.findIndex((item) => item.optionId === optionId && item.path === pathText);
     if (idx < 0 && draft.pickr.length >= PICKR_LIMITS.marks) {
       error = `At most ${PICKR_LIMITS.marks} Pickr marks are allowed in one session.`;
@@ -840,7 +993,6 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       return false;
     }
     const before = { commented: hasFeedback(draft), overlong: overLong(draft) };
-    const cleanComment = String(comment ?? "").trim().slice(0, PICKR_LIMITS.comment);
     const updated = { optionId, component, path: pathText, rating, comment: cleanComment, text: snippet };
     if (idx >= 0) draft.pickr[idx] = updated;
     else draft.pickr.push(updated);
@@ -852,7 +1004,16 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   }
 
   function removePickrMark(optionId, pathText) {
-    if (!canEditPickr() || !pathText) return;
+    const entry = pickrFrames.get(optionId);
+    if (!canEditEntry(entry) || !pathText) return;
+    if (feedbackView) {
+      if (!feedbackUi?.removePickrMark(optionId, pathText)) return;
+      if (pickrPeek?.optionId === optionId && pickrPeek?.path === pathText) pickrPeek = null;
+      if (error.startsWith("At most ")) { error = ""; drawAlert(); }
+      drawPickrLists();
+      drawPickrOverlays();
+      return;
+    }
     const before = { commented: hasFeedback(draft), overlong: overLong(draft) };
     const next = draft.pickr.filter((item) => !(item.optionId === optionId && item.path === pathText));
     if (next.length === draft.pickr.length) return;
@@ -877,13 +1038,17 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
 
   function openPickrPop(optionId, target, existingMark = null, presetRating = null) {
     const pop = $("pickrPop");
-    if (!pop || !canEditPickr()) return;
     const entry = pickrFrames.get(optionId);
+    if (!pop || !canEditEntry(entry)) return;
+    if (entry?.frame && !frameUrlMatches(entry, entry.fdoc)) {
+      dropFrame(entry);
+      return;
+    }
     const part = describePart(entry, target) ?? existingMark;
     const pathText = part?.path ?? "";
     if (!pathText) return;
-    if (!entry?.fdoc) target = null;
-    const saved = existingMark ?? draft.pickr.find((item) => item.optionId === optionId && item.path === pathText) ?? null;
+    if (!entry?.scope) target = null;
+    const saved = existingMark ?? marksForOption(optionId).find((item) => item.path === pathText) ?? null;
     pickrEdit = {
       optionId,
       target,
@@ -901,7 +1066,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
 
     const pathEl = $("pickrPopPath");
     pathEl.replaceChildren();
-    const optionLabel = view.options.find((item) => item.optionId === optionId)?.label ?? optionId;
+    const optionLabel = entry?.label ?? view?.options?.find((item) => item.optionId === optionId)?.label ?? optionId;
     pathEl.append(make("span", "cmp-pickr-optchip", optionLabel), doc.createTextNode(" "));
     appendPathSteps(pathEl, pathText);
     $("pickrPopText").value = saved?.comment ?? "";
@@ -909,13 +1074,19 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     updatePickrPopSeg();
     pop.hidden = false;
 
-    // Place dialog near the target part inside the parent viewport, accounting for frame offset and zoom.
-    const fr = entry?.frame?.getBoundingClientRect?.() ?? { left: 24, top: 80, right: 320, bottom: 160 };
-    const zoom = entry?.zoom?.level || 1;
-    const er = target && entry.fdoc ? readOption(entry, () => dom.rect(target)) : null;
-    const rect = er
-      ? { left: fr.left + er.left * zoom, top: fr.top + er.top * zoom, bottom: fr.top + er.bottom * zoom }
-      : { left: fr.left + 12, top: fr.top + 12, bottom: fr.top + 48 };
+    // Place dialog near the target part inside the parent viewport, accounting for frame offset and zoom when framed.
+    const er = target && entry?.scope ? readOption(entry, () => dom.rect(target)) : null;
+    let rect;
+    if (entry?.isInline) {
+      const sr = entry.stage?.getBoundingClientRect?.() ?? { left: 24, top: 80, right: 320, bottom: 160 };
+      rect = er ? { left: er.left, top: er.top, bottom: er.bottom } : { left: sr.left + 12, top: sr.top + 12, bottom: sr.top + 48 };
+    } else {
+      const fr = entry?.frame?.getBoundingClientRect?.() ?? { left: 24, top: 80, right: 320, bottom: 160 };
+      const zoom = entry?.zoom?.level || 1;
+      rect = er
+        ? { left: fr.left + er.left * zoom, top: fr.top + er.top * zoom, bottom: fr.top + er.bottom * zoom }
+        : { left: fr.left + 12, top: fr.top + 12, bottom: fr.top + 48 };
+    }
     const h = pop.offsetHeight || 220;
     const w = pop.offsetWidth || 320;
     const vw = win.innerWidth || 1024;
@@ -944,7 +1115,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     if (!pickrEdit || !pickrEdit.rating) return;
     const { optionId, target, path, component, text, rating } = pickrEdit;
     const saved = setPickrMark(optionId, target, rating, $("pickrPopText").value, { path, component, text });
-    if (saved) closePickrPop();
+    if (saved || pickrFrames.get(optionId)?.unreadable) closePickrPop();
   }
 
   function stepPickr(optionId, dir) {
@@ -992,10 +1163,10 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     // Keep Enter working on focused buttons or links of the outer page.
     if (sourceDoc === doc && lower === "enter" && /^(BUTTON|A)$/.test(doc.activeElement?.tagName ?? "")) return;
     const entry = pickrFrames.get(pickrActive.optionId);
-    if (!entry?.fdoc) return;
-    const curPath = readOption(entry, () => (dom.contains(entry.fdoc, pickrActive.current) ? partPathString(pickrActive.current, entry.fdoc, dom) : null));
+    if (!entry?.scope || !canEditEntry(entry)) return;
+    const curPath = readOption(entry, () => (dom.contains(entry.scope, pickrActive.current) ? partPathString(pickrActive.current, entry.scope, dom) : null));
     if (curPath === null) return;
-    const existing = draft.pickr.find((item) => item.optionId === entry.optionId && item.path === curPath);
+    const existing = marksForOption(entry.optionId).find((item) => item.path === curPath);
     const result = applyPickrKey(event.key, {
       current: pickrActive.current,
       existingComment: existing?.comment ?? "",
@@ -1006,7 +1177,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       onResetLevel: () => {
         pickrActive.level = null;
         if (pickrActive.mx >= 0) {
-          const chain = readOption(entry, () => chainAtPoint(entry.fdoc, pickrActive.mx, pickrActive.my, dom));
+          const chain = readOption(entry, () => chainAtPoint(entry.scope, pickrActive.mx, pickrActive.my, dom));
           if (!chain) return;
           const next = hoverSelection({ level: null }, chain);
           pickrActive.chain = next.chain;
@@ -1018,17 +1189,180 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     if (result.preventDefault) event.preventDefault();
   }
 
-  function clearPickrFrames() {
-    for (const entry of pickrFrames.values()) {
-      win.clearTimeout(entry.bumpTimer);
-      entry.detachFrame?.();
-      entry.frame?.removeEventListener("load", entry.onLoad);
+  function detachPickrEntry(entry) {
+    win.clearTimeout(entry.bumpTimer);
+    entry.bumpTimer = null;
+    entry.detachFrame?.();
+    entry.detachFrame = null;
+    entry.frame?.removeEventListener("load", entry.onLoad);
+    entry.onLoad = null;
+    entry.unreadableNode?.remove();
+    entry.listNode?.remove();
+  }
+
+  function detachPickrOption(optionId) {
+    const existing = pickrFrames.get(optionId);
+    if (!existing) return;
+    detachPickrEntry(existing);
+    pickrFrames.delete(optionId);
+    if (pickrActive.optionId === optionId) {
+      pickrActive.optionId = null;
+      pickrActive.chain = [];
+      pickrActive.current = null;
+      pickrActive.level = null;
     }
+    if (pickrEdit?.optionId === optionId) closePickrPop();
+  }
+
+  function clearPickrFrames() {
+    for (const entry of pickrFrames.values()) detachPickrEntry(entry);
     pickrFrames.clear();
     pickrActive.optionId = null;
     pickrActive.chain = [];
     pickrActive.current = null;
     pickrActive.level = null;
+  }
+
+  function registerPickrOption({ optionId, label, frame = null, frameUrl = "", container = null, stage, zoom = null, foot, editable = true }) {
+    const existing = pickrFrames.get(optionId);
+    if (existing) detachPickrEntry(existing);
+    const unreadableNode = make("p", "cmp-pickr-unreadable", "Pickr cannot read this option.");
+    unreadableNode.dataset.pickrUnreadable = optionId;
+    unreadableNode.hidden = true;
+    const listNode = make("div", "cmp-pickr-marks");
+    listNode.dataset.pickrList = optionId;
+    listNode.hidden = true;
+    if (foot) foot.prepend(unreadableNode, listNode);
+    const entry = {
+      optionId, label, frame, expectedUrl: frame ? normalizeDocUrl(frameUrl || frame.getAttribute?.("src") || "") : "",
+      container, isInline: Boolean(container && !frame), stage, zoom, unreadableNode, listNode, editable: Boolean(editable),
+      fdoc: null, scope: null, overlayDoc: null, rootEl: null, cursorEl: null,
+      overlay: null, marksLayer: null, reticle: null, retLabel: null,
+      bumpTimer: null, wheel: createWheelStepper(), detachFrame: null, onLoad: null,
+      savedCursor: "", savedUserSelect: "", unreadable: false,
+    };
+    pickrFrames.set(optionId, entry);
+    if (entry.isInline) attachPickrInline(entry);
+    else attachPickrFrame(entry);
+    return entry;
+  }
+
+  function mountPickrSurface(entry, { fdoc = null, scope, odoc, rootEl, cursorEl, overlayHost, overlayStyle, extraListeners = [], onDetach = null }) {
+    const cursorStyle = dom.style(cursorEl);
+    entry.savedCursor = cursorStyle.cursor || "";
+    entry.savedUserSelect = cursorStyle.userSelect || "";
+
+    const overlay = overlayNode(odoc, "div", overlayStyle);
+    const marksLayer = overlayNode(odoc, "div", { pointerEvents: "none" });
+    const reticle = overlayNode(odoc, "div", {
+      display: "none", position: "absolute", left: "0", top: "0", boxSizing: "border-box", borderRadius: "10px", pointerEvents: "none",
+      transition: "transform 150ms cubic-bezier(.2,.8,.2,1), width 150ms cubic-bezier(.2,.8,.2,1), height 150ms cubic-bezier(.2,.8,.2,1), box-shadow 180ms ease",
+    });
+    const retLabel = overlayNode(odoc, "div", {
+      position: "absolute", whiteSpace: "nowrap", maxWidth: "calc(100vw - 16px)", overflow: "hidden", textOverflow: "ellipsis",
+      borderRadius: "999px", padding: "2px 10px", display: "flex", gap: "9px", alignItems: "center", pointerEvents: "none",
+    });
+    addTo(reticle, retLabel);
+    addTo(overlay, marksLayer, reticle);
+    addTo(overlayHost, overlay);
+
+    const hoverAt = (x, y, fallbackTarget = null) => {
+      if (!pickrLive(entry) || pickrEdit) return;
+      if (entry.frame && !frameUrlMatches(entry, entry.fdoc)) { dropFrame(entry); return; }
+      const prevOpt = pickrActive.optionId;
+      pickrActive.optionId = entry.optionId;
+      pickrActive.mx = x;
+      pickrActive.my = y;
+      let chain = chainAtPoint(scope, x, y, dom);
+      if (!chain.length && fallbackTarget) chain = chainFromElement(fallbackTarget, scope, dom);
+      const next = hoverSelection({ level: pickrActive.level }, chain);
+      pickrActive.chain = next.chain;
+      pickrActive.current = next.current;
+      if (prevOpt && prevOpt !== entry.optionId) {
+        const prev = pickrFrames.get(prevOpt);
+        if (prev) drawFrameOverlay(prev);
+      }
+      drawFrameOverlay(entry);
+    };
+
+    const onMouseMove = (event) => hoverAt(event.clientX, event.clientY, event.target);
+    const onMouseLeave = () => {
+      if (pickrActive.optionId === entry.optionId && !pickrEdit) {
+        pickrActive.current = null;
+        pickrActive.chain = [];
+        drawFrameOverlay(entry);
+      }
+    };
+    const onWheel = (event) => {
+      if (!pickrLive(entry) || pickrEdit) return;
+      event.preventDefault();
+      if (pickrActive.optionId !== entry.optionId || !pickrActive.current) {
+        hoverAt(event.clientX, event.clientY, event.target);
+      }
+      const now = win.performance?.now?.() ?? Date.now();
+      const dir = entry.wheel.feed(event.deltaY, now);
+      if (dir !== 0) stepPickr(entry.optionId, dir);
+    };
+    const onClick = (event) => {
+      if (!pickrLive(entry)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (pickrEdit) { closePickrPop(); return; }
+      const target = pickrActive.optionId === entry.optionId && pickrActive.current && dom.contains(scope, pickrActive.current)
+        ? pickrActive.current
+        : chainFromElement(event.target, scope, dom)[0];
+      if (target) openPickrPop(entry.optionId, target);
+    };
+    const onBlock = (event) => {
+      if (!pickrLive(entry)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    const onScroll = () => {
+      if (pickrLive(entry) && !pickrEdit && pickrActive.optionId === entry.optionId && pickrActive.mx >= 0) {
+        hoverAt(pickrActive.mx, pickrActive.my);
+      }
+      drawFrameOverlay(entry);
+    };
+
+    const listeners = [
+      [scope, "mousemove", onMouseMove], [scope, "mouseleave", onMouseLeave], [scope, "wheel", onWheel, { passive: false }],
+      [scope, "click", onClick, true], [scope, "auxclick", onBlock, true], [scope, "submit", onBlock, true],
+      ...extraListeners({ onScroll }),
+    ].map(([target, type, fn, options]) => [target, type, (event) => { readOption(entry, () => fn(event)); }, options]);
+    entry.detachFrame = () => {
+      // The document can be gone or unreadable now, so each step stands alone.
+      for (const item of listeners) { try { dom.unlisten(...item); } catch {} }
+      try { dom.remove(overlay); } catch {}
+      try { Object.assign(cursorStyle, { cursor: entry.savedCursor, userSelect: entry.savedUserSelect }); } catch {}
+      try { onDetach?.(); } catch {}
+    };
+    for (const item of listeners) dom.listen(...item);
+
+    Object.assign(entry, { fdoc, scope, overlayDoc: odoc, rootEl, cursorEl, overlay, marksLayer, reticle, retLabel, unreadable: false });
+    entry.unreadableNode.hidden = true;
+    syncFrameCursor(entry);
+    drawFrameOverlay(entry);
+  }
+
+  function attachPickrInline(entry) {
+    readOption(entry, () => {
+      if (!entry.container || !entry.stage) return;
+      for (const old of [...entry.stage.children]) {
+        if (dom.hasAttr(old, PICKR_OVERLAY_ATTR)) dom.remove(old);
+      }
+      entry.stage.classList.add("cmp-pickr-body");
+      mountPickrSurface(entry, {
+        scope: entry.container,
+        odoc: doc,
+        rootEl: entry.container,
+        cursorEl: entry.container,
+        overlayHost: entry.stage,
+        overlayStyle: { position: "absolute", top: `${Math.max(0, entry.container.offsetTop || 0)}px`, right: "0", bottom: "0", left: "0", pointerEvents: "none", zIndex: "5", overflow: "hidden" },
+        extraListeners: ({ onScroll }) => [[entry.container, "scroll", onScroll]],
+        onDetach: () => entry.stage?.classList.remove("cmp-pickr-body"),
+      });
+    });
   }
 
   function attachPickrFrame(entry) {
@@ -1041,106 +1375,25 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       // The frame is an element of the page, so these two reads are safe. They can throw for another origin.
       const fdoc = entry.frame.contentDocument;
       const fwin = entry.frame.contentWindow;
-      if (!fdoc || !dom.body(fdoc) || !dom.root(fdoc)) return;
+      if (!fdoc || !dom.body(fdoc) || !dom.root(fdoc) || !frameUrlMatches(entry, fdoc)) return;
 
       // Remove any stale overlay if this document was reused.
       for (const old of dom.queryAll(dom.root(fdoc), `[${PICKR_OVERLAY_ATTR}]`)) dom.remove(old);
       if (!dom.body(fdoc)) return;
-      const rootStyle = dom.style(dom.root(fdoc));
-      entry.savedCursor = rootStyle.cursor || "";
-      entry.savedUserSelect = rootStyle.userSelect || "";
-
-      const overlay = overlayNode(fdoc, "div", { position: "fixed", inset: "0", pointerEvents: "none", zIndex: "2147483647", overflow: "hidden" });
-      const marksLayer = overlayNode(fdoc, "div", { pointerEvents: "none" });
-      const reticle = overlayNode(fdoc, "div", {
-        display: "none", position: "absolute", left: "0", top: "0", boxSizing: "border-box", borderRadius: "10px", pointerEvents: "none",
-        transition: "transform 150ms cubic-bezier(.2,.8,.2,1), width 150ms cubic-bezier(.2,.8,.2,1), height 150ms cubic-bezier(.2,.8,.2,1), box-shadow 180ms ease",
+      mountPickrSurface(entry, {
+        fdoc,
+        scope: fdoc,
+        odoc: fdoc,
+        rootEl: dom.body(fdoc),
+        cursorEl: dom.root(fdoc),
+        overlayHost: dom.root(fdoc),
+        overlayStyle: { position: "fixed", inset: "0", pointerEvents: "none", zIndex: "2147483647", overflow: "hidden" },
+        extraListeners: ({ onScroll }) => [
+          [fdoc, "keydown", (event) => handlePickrKeyDown(event, fdoc)],
+          [fwin, "scroll", onScroll, true],
+          [fwin, "resize", () => drawFrameOverlay(entry)],
+        ],
       });
-      const retLabel = overlayNode(fdoc, "div", {
-        position: "absolute", whiteSpace: "nowrap", maxWidth: "calc(100vw - 16px)", overflow: "hidden", textOverflow: "ellipsis",
-        borderRadius: "999px", padding: "2px 10px", display: "flex", gap: "9px", alignItems: "center", pointerEvents: "none",
-      });
-      addTo(reticle, retLabel);
-      addTo(overlay, marksLayer, reticle);
-      addTo(dom.root(fdoc), overlay);
-
-      const hoverAt = (x, y, fallbackTarget = null) => {
-        if (!pickrLive() || pickrEdit) return;
-        const prevOpt = pickrActive.optionId;
-        pickrActive.optionId = entry.optionId;
-        pickrActive.mx = x;
-        pickrActive.my = y;
-        let chain = chainAtPoint(fdoc, x, y, dom);
-        if (!chain.length && fallbackTarget) chain = chainFromElement(fallbackTarget, fdoc, dom);
-        const next = hoverSelection({ level: pickrActive.level }, chain);
-        pickrActive.chain = next.chain;
-        pickrActive.current = next.current;
-        if (prevOpt && prevOpt !== entry.optionId) {
-          const prev = pickrFrames.get(prevOpt);
-          if (prev) drawFrameOverlay(prev);
-        }
-        drawFrameOverlay(entry);
-      };
-
-      const onMouseMove = (event) => hoverAt(event.clientX, event.clientY, event.target);
-      const onMouseLeave = () => {
-        if (pickrActive.optionId === entry.optionId && !pickrEdit) {
-          pickrActive.current = null;
-          pickrActive.chain = [];
-          drawFrameOverlay(entry);
-        }
-      };
-      const onWheel = (event) => {
-        if (!pickrLive() || pickrEdit) return;
-        event.preventDefault();
-        if (pickrActive.optionId !== entry.optionId || !pickrActive.current) {
-          hoverAt(event.clientX, event.clientY, event.target);
-        }
-        const now = win.performance?.now?.() ?? Date.now();
-        const dir = entry.wheel.feed(event.deltaY, now);
-        if (dir !== 0) stepPickr(entry.optionId, dir);
-      };
-      const onClick = (event) => {
-        if (!pickrLive()) return;
-        event.preventDefault();
-        event.stopPropagation();
-        if (pickrEdit) { closePickrPop(); return; }
-        const target = pickrActive.optionId === entry.optionId && pickrActive.current && dom.contains(fdoc, pickrActive.current)
-          ? pickrActive.current
-          : chainFromElement(event.target, fdoc, dom)[0];
-        if (target) openPickrPop(entry.optionId, target);
-      };
-      const onBlock = (event) => {
-        if (!pickrLive()) return;
-        event.preventDefault();
-        event.stopPropagation();
-      };
-      const onKeyDown = (event) => handlePickrKeyDown(event, fdoc);
-      const onScroll = () => {
-        if (pickrLive() && !pickrEdit && pickrActive.optionId === entry.optionId && pickrActive.mx >= 0) {
-          hoverAt(pickrActive.mx, pickrActive.my);
-        }
-        drawFrameOverlay(entry);
-      };
-      const onResize = () => drawFrameOverlay(entry);
-
-      const listeners = [
-        [fdoc, "mousemove", onMouseMove], [fdoc, "mouseleave", onMouseLeave], [fdoc, "wheel", onWheel, { passive: false }],
-        [fdoc, "click", onClick, true], [fdoc, "auxclick", onBlock, true], [fdoc, "submit", onBlock, true],
-        [fdoc, "keydown", onKeyDown], [fwin, "scroll", onScroll, true], [fwin, "resize", onResize],
-      ].map(([target, type, fn, options]) => [target, type, (event) => { readOption(entry, () => fn(event)); }, options]);
-      entry.detachFrame = () => {
-        // The document can be gone or unreadable now, so each step stands alone.
-        for (const item of listeners) { try { dom.unlisten(...item); } catch {} }
-        try { dom.remove(overlay); } catch {}
-        try { Object.assign(rootStyle, { cursor: entry.savedCursor, userSelect: entry.savedUserSelect }); } catch {}
-      };
-      for (const item of listeners) dom.listen(...item);
-
-      Object.assign(entry, { fdoc, overlay, marksLayer, reticle, retLabel, unreadable: false });
-      entry.unreadableNode.hidden = true;
-      syncFrameCursor(entry);
-      drawFrameOverlay(entry);
     };
     entry.onLoad = onLoad;
     entry.frame.addEventListener("load", onLoad);
@@ -1175,38 +1428,26 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     head.append(titleBox);
     const tools = make("div", "cmp-option-tools");
     const stage = make("div", "cmp-body");
-    let unreadableNode = null, listNode = null;
+    const foot = make("footer", "cmp-option-foot");
     if (item.format === "html") {
       // An HTML option is untrusted: its frame has the origin of the page so Pickr can read its parts, and still no scripts and no network.
       const frame = make("iframe");
       frame.setAttribute("sandbox", "allow-same-origin");
       frame.title = item.label;
-      unreadableNode = make("p", "cmp-pickr-unreadable", "Pickr cannot read this option.");
-      unreadableNode.dataset.pickrUnreadable = item.optionId;
-      unreadableNode.hidden = true;
-      listNode = make("div", "cmp-pickr-marks");
-      listNode.dataset.pickrList = item.optionId;
-      listNode.hidden = true;
       stage.append(frame);
       const zoom = mountFrameZoom({ document: doc, stage, host: tools, name: `compare:${view.workflow}`, label: item.label, storage: storage() });
       zoom.element.addEventListener("click", () => win.setTimeout(drawPickrOverlays, 0));
       zooms.push(zoom);
-      const entry = {
-        optionId: item.optionId, label: item.label, frame, stage, zoom, unreadableNode, listNode,
-        fdoc: null, overlay: null, marksLayer: null, reticle: null, retLabel: null,
-        bumpTimer: null, wheel: createWheelStepper(), detachFrame: null, onLoad: null,
-        savedCursor: "", savedUserSelect: "", unreadable: false,
-      };
-      pickrFrames.set(item.optionId, entry);
-      attachPickrFrame(entry);
-      frame.src = `${body.frames}/${view.sessionId}/${encodeURIComponent(item.optionId)}`;
+      const frameUrl = `${body.frames}/${view.sessionId}/${encodeURIComponent(item.optionId)}`;
+      registerPickrOption({ optionId: item.optionId, label: item.label, frame, frameUrl, stage, zoom, foot });
+      frame.src = frameUrl;
     } else {
-      // Text and Markdown both show as plain text, never as live HTML.
+      // Text and Markdown both show as literal text in semantic blocks, never as live HTML.
       const pre = make("pre", `cmp-text format-${item.format}`);
-      pre.textContent = item.content;
+      renderTextBlocks(doc, pre, item.content);
       stage.append(pre);
+      registerPickrOption({ optionId: item.optionId, label: item.label, container: pre, stage, foot });
     }
-    const foot = make("footer", "cmp-option-foot");
     const pick = make("button", "cmp-pick-button", "Pick this option");
     pick.type = "button";
     pick.dataset.pick = item.optionId;
@@ -1221,8 +1462,6 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     // render() makes the field read-only for a submitted session and while the panel is locked.
     comment.maxLength = TEXT_MAX;
     comment.addEventListener("input", () => commentOption(item.optionId, comment.value));
-    if (unreadableNode) foot.append(unreadableNode);
-    if (listNode) foot.append(listNode);
     foot.append(pick, comment);
     card.append(head, stage, foot);
     if (mode === "columns") {
@@ -1596,10 +1835,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     $("newer").disabled = !list.length || index === 0;
     $("older").disabled = !list.length || index === list.length - 1;
 
-    $("alert").hidden = !error && !pending;
-    $("alertText").textContent = error || (pending ? "A request is not confirmed. Retry the same request." : "");
-    $("resolve").hidden = !pending;
-    $("resolve").disabled = busy;
+    drawAlert();
 
     if ($("feedbackWork")) $("feedbackWork").hidden = !isFb;
     for (const id of ["work", "stage", "decide"]) $(id).hidden = !view;
@@ -1625,12 +1861,26 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       $("tabs").hidden = true;
       $("showAll").hidden = true;
       folds.clear();
-      clearPickrFrames();
-      closePickrPop();
-      syncPickrChrome();
       for (const zoom of zooms.splice(0)) zoom.close();
-      $("stage").replaceChildren();
-      stageKey = "";
+      preview.clear();
+      if (stageKey) {
+        clearPickrFrames();
+        $("stage").replaceChildren();
+        stageKey = "";
+      }
+      const fbEditable = feedbackHasOpenPreview(feedbackView);
+      if (feedbackView.sessionId !== pickrSession) {
+        pickrSession = feedbackView.sessionId;
+        pickrCanEditSession = fbEditable;
+        pickrOn = fbEditable && storedPickrOn();
+      } else if (fbEditable !== pickrCanEditSession) {
+        pickrCanEditSession = fbEditable;
+        pickrOn = fbEditable ? storedPickrOn() : false;
+      }
+      if (!fbEditable || busy || pending) {
+        if (!fbEditable) pickrOn = false;
+        closePickrPop();
+      }
       const cKey = `${feedbackView.sessionId}/${Boolean(feedbackView.outcome)}`;
       if (cKey !== contextKey) {
         contextKey = cKey;
@@ -1652,6 +1902,10 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       $("state").textContent = `${fbStatusText}${feedbackView.rating ? ` · ${starsLabel(feedbackView.rating.value)}` : ""}`;
       $("state").dataset.status = fbDone ? "submitted" : "open";
       feedbackUi?.render({ view: feedbackView, locked: busy || Boolean(pending), frames: body.feedbackFrames || "" });
+      if (pickrEdit && !canEditEntry(pickrFrames.get(pickrEdit.optionId))) closePickrPop();
+      syncPickrChrome();
+      drawPickrLists();
+      drawPickrOverlays();
       return;
     }
     if (!view) {
@@ -1686,7 +1940,11 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     const readOnly = view.status !== "open";
     if (view.sessionId !== pickrSession) {
       pickrSession = view.sessionId;
-      pickrOn = !readOnly && hasHtmlOptions(view);
+      pickrCanEditSession = !readOnly;
+      pickrOn = !readOnly && storedPickrOn();
+    } else if (readOnly && pickrCanEditSession) {
+      pickrCanEditSession = false;
+      pickrOn = false;
     }
     if (readOnly || busy || pending) {
       if (readOnly) pickrOn = false;
@@ -1704,9 +1962,12 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     modeSelect.value = mode;
 
     syncPickrChrome();
-    if (isPreview) preview.render({ view, mode, single, folds, locked: readOnly || busy || Boolean(pending),
-      comments: readOnly ? view.result.comments ?? {} : draft.comments, frames: body.frames, storage: storage(), picked: readOnly ? view.result.pick : draft.pick });
-    else drawCurrentStage(mode, readOnly);
+    if (isPreview) {
+      preview.render({ view, mode, single, folds, locked: readOnly || busy || Boolean(pending),
+        comments: readOnly ? view.result.comments ?? {} : draft.comments, frames: body.frames, storage: storage(), picked: readOnly ? view.result.pick : draft.pick });
+      drawPickrLists();
+      drawPickrOverlays();
+    } else drawCurrentStage(mode, readOnly);
     drawRating();
   }
 
@@ -1803,6 +2064,15 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     const pop = $("pickrPop");
     if (!pickrEdit || !pop || pop.contains(event.target)) return;
     closePickrPop();
+    if (pickrLive()) {
+      for (const entry of pickrFrames.values()) {
+        if (entry.isInline && canEditEntry(entry) && entry.container && dom.contains(entry.container, event.target)) {
+          event.preventDefault();
+          event.stopPropagation();
+          break;
+        }
+      }
+    }
   };
   const handlers = [
     [$("toggleList"), "click", () => { listOpen = !listOpen; store("list", listOpen ? "open" : "closed"); render(); }],

@@ -2,6 +2,7 @@
 // layout and navigation; messages describe the content and controls. No action here sends HTTP.
 import { A2UI_BASIC_CATALOG, A2UI_HIDE_LABEL, A2UI_VERSION, createA2uiHost } from "./a2ui.js";
 import { normalizeZoom, ZOOM_KEY, ZOOM_LEVELS } from "./frame-zoom.js";
+import { renderTextBlocks } from "./pickr.js";
 
 const path = (name) => ({ "@path": `/${name}` });
 const extensions = (values) => ({ "@metadata": { extensions: values } });
@@ -38,9 +39,8 @@ function changes(source, content) {
   return marks;
 }
 
-/** Complete, contiguous chunks. Even JSON control characters take at most six bytes per code unit. */
-export function readingMessages(content, source) {
-  const ranges = changes(source, content), calls = [];
+function readingSliceMessages(content, ranges) {
+  const calls = [];
   for (let start = 0; start < content.length;) {
     let end = Math.min(start + 8000, content.length);
     if (end < content.length && /[\uD800-\uDBFF]/.test(content[end - 1])) end--;
@@ -48,7 +48,13 @@ export function readingMessages(content, source) {
     calls.push(surface(`run${calls.length}`, [{ ...text("root", content.slice(start, end)), ...(marks.length ? extensions({ walkr_marks: marks }) : {}) }]));
     start = end;
   }
-  return { calls, plain: ranges === null };
+  return calls;
+}
+
+/** Complete, contiguous chunks. Even JSON control characters take at most six bytes per code unit. */
+export function readingMessages(content, source) {
+  const ranges = changes(source, content);
+  return { calls: readingSliceMessages(content, ranges), plain: ranges === null };
 }
 
 export function paneMessages(view, item, columns, frames) {
@@ -131,6 +137,20 @@ export function createSessionPreview(doc, actions) {
     parent.append(runs);
     for (const messages of calls) hosts.push(mount(doc, runs, messages));
   }
+  function readingOption(parent, item, source, hosts) {
+    const ranges = changes(source, item.content);
+    if (ranges === null) hosts.push(mount(doc, parent, surface("notice", [text("root", "Full text. Word marks are off for this comparison.", "caption")])));
+    const runs = doc.createElement("div");
+    runs.className = `a2-reading format-${item.format}`;
+    parent.append(runs);
+    renderTextBlocks(doc, runs, item.content, (target, block, slice) => {
+      const marks = (ranges ?? [])
+        .filter(([a, b]) => a < block.end && b > block.start)
+        .map(([a, b]) => [Math.max(0, a - block.start), Math.min(block.end, b) - block.start]);
+      for (const messages of readingSliceMessages(slice, marks)) hosts.push(mount(doc, target, messages));
+    });
+    return runs;
+  }
   function info(view, keepOpen = false) {
     const slot = $("aInfo");
     const open = keepOpen ? {
@@ -169,6 +189,7 @@ export function createSessionPreview(doc, actions) {
       ...(target ? button("round", title, "select", { target }) : [text("round", title)])]), { onAction: ({ action }) => actions.select(action.context.target) }));
   }
   function releaseStage() {
+    if (panes.length) actions.pickrClear?.();
     for (const pane of panes.splice(0)) { release(pane.hosts); pane.host.close(); }
     tabHost?.close(); tabHost = null; stageKey = "";
   }
@@ -244,6 +265,7 @@ export function createSessionPreview(doc, actions) {
           const i = ZOOM_LEVELS.indexOf(zoom);
           zoom = name === "reset" ? 1 : name === "full" ? ZOOM_LEVELS[0] : ZOOM_LEVELS[Math.max(0, Math.min(i + (name === "in" ? 1 : -1), ZOOM_LEVELS.length - 1))];
           drawZoom(); try { storage?.setItem(zoomKey, String(zoom)); } catch {}
+          actions.pickrLayout?.();
         }
       };
       const host = mount(doc, stage, paneMessages(view, item, columns, frames), { onAction: act });
@@ -280,7 +302,28 @@ export function createSessionPreview(doc, actions) {
           control.setAttribute("aria-label", title);
         }
         drawZoom();
-      } else reading(part(host.node, "body"), item.content, view.source?.content, hosts);
+        const frame = part(host.node, "frame");
+        if (frame) {
+          actions.pickrAttach?.({
+            optionId: item.optionId,
+            label: item.label,
+            frame,
+            frameUrl: `${frames}/${view.sessionId}/${encodeURIComponent(item.optionId)}`,
+            stage: part(host.node, "body"),
+            zoom: { get level() { return zoom; } },
+            foot: part(host.node, "foot"),
+          });
+        }
+      } else {
+        const container = readingOption(part(host.node, "body"), item, view.source?.content, hosts);
+        actions.pickrAttach?.({
+          optionId: item.optionId,
+          label: item.label,
+          container,
+          stage: part(host.node, "body"),
+          foot: part(host.node, "foot"),
+        });
+      }
     }
     stage.classList.toggle("has-folds", columns && folds.size > 0);
     for (const pane of panes) {

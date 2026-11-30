@@ -532,7 +532,9 @@ html, .cmp-decide { scroll-padding-bottom: var(--cmp-foot, 0px); }
 .a-pane [data-a2ui-id="zoom"] { flex: none; gap: 4px; margin-left: auto; }
 .a-pane [data-a2ui-id="zoom"] button { padding: 2px 7px; border-color: var(--card-border); border-radius: 6px; font-size: 11px; color: var(--mute-2, var(--mute)); }
 .a-pane [data-a2ui-id="body"] { position: relative; display: block; flex: 1 1 0px; overflow: auto; min-height: 280px; background: var(--card); }
+.a-pane [data-a2ui-id="body"].cmp-pickr-body { display: flex; flex-direction: column; overflow: hidden; }
 .a-pane [data-a2ui-id="body"] > .a2-reading { padding: 16px 18px; }
+.a-pane [data-a2ui-id="body"].cmp-pickr-body > .a2-reading { flex: 1 1 0px; min-height: 0; overflow: auto; }
 .a2-reading { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.65; }
 .a2-reading :is(.a2ui-host, .a2ui-surface, .a2-content, .a2-text) { display: inline; }
 .a2-mark { padding: 0 2px; border-radius: 3px; background: var(--keep-soft, var(--accent-soft)); color: inherit; text-decoration: underline; text-decoration-color: var(--keep, var(--accent)); }
@@ -566,10 +568,11 @@ html, .cmp-decide { scroll-padding-bottom: var(--cmp-foot, 0px); }
   #aStage:not(.has-folds) .a-pane { flex: auto; }
   .a-pane:has(iframe) { min-height: 62vh; }
   .a-pane [data-a2ui-id="body"] { flex-basis: auto; min-height: 0; }
+  .a-pane [data-a2ui-id="body"].cmp-pickr-body > .a2-reading { flex: 1 1 auto; }
   .a-pane [data-zoom] { min-height: 45vh; }
 }
 
-.a-pane [data-a2ui-id="foot"] { flex: none; padding: 8px 10px 9px; border-top: 1px solid var(--hair); background: var(--rail); transition: background-color 160ms ease, border-color 160ms ease; }
+.a-pane [data-a2ui-id="foot"] { flex: none; gap: 6px; padding: 8px 10px 9px; border-top: 1px solid var(--hair); background: var(--rail); transition: background-color 160ms ease, border-color 160ms ease; }
 .a-pane[data-picked="true"] [data-a2ui-id="foot"] { background: var(--keep-soft, var(--accent-soft)); border-top-color: color-mix(in srgb, var(--keep, var(--accent)) 28%, var(--hair)); }
 .a-pane [data-a2ui-id="foot"] .a2-row { flex-direction: column; align-items: stretch; gap: 6px; }
 .a-pane [data-a2ui-id="foot"] .a2-field { flex: 0 0 auto; width: 100%; }
@@ -702,3 +705,12 @@ html, .cmp-decide { scroll-padding-bottom: var(--cmp-foot, 0px); }
 .cmp-pickr-pop-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .cmp-pickr-spacer { flex: 1; }
 .cmp-pickr-keys { margin-top: 6px; color: var(--mute); font-size: 11px; }
+
+/* Text and Markdown option blocks for Pickr: keep exact literal text, wrapping and line breaks without browser default margins or list markers. */
+.cmp-pk-blocks { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmp-pk-blocks :is(section, p, h1, h2, h3, h4, h5, h6, ul, ol, li, pre, blockquote, table) {
+  margin: 0; padding: 0; font: inherit; color: inherit; white-space: inherit; overflow-wrap: inherit;
+}
+.cmp-pk-blocks :is(ul, ol) { list-style: none; }
+.cmp-pk-blocks table { border-collapse: collapse; border-spacing: 0; width: 100%; table-layout: fixed; }
+.cmp-pk-blocks td { padding: 0; border: 0; font: inherit; color: inherit; white-space: inherit; overflow-wrap: inherit; vertical-align: top; }

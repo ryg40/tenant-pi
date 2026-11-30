@@ -6,7 +6,7 @@ Walkr Feedback renders smaller chunks of work in the same private Walkr page as 
 - a **series of decisions** arranged in a deterministic **tree layout** (`parentId` and `branchLabel`, with already-settled branches shown compactly);
 - a **grill-me session** where Option 1 (recommended) renders immediately with a thorough explanation and a small sandboxed HTML concept overview, and clicking **Expand** asks the waiting runner worker to populate Options 2 and 3 with the same rich explanation and HTML concept overview on demand without clearing browser drafts.
 
-Feedback starts the same background Walkr server as Compare (server protocol 11). Sessions appear in the unified session list beside Compare sessions and share the theme switcher (`Torch Light`, `Torch Dark`, `Lavender Light`, `Lavender Dark`), sandboxing, ratings, remote mode, and servr pass.
+Feedback starts the same background Walkr server as Compare (server protocol 11). Sessions appear in the unified session list beside Compare sessions and share the theme switcher (`Torch Light`, `Torch Dark`, `Lavender Light`, `Lavender Dark`), Pickr part-level marking, sandboxing, ratings, remote mode, and servr pass.
 
 ## A2UI layout and chat thread
 
@@ -16,7 +16,7 @@ Every part of the Feedback workspace is drawn by `createA2uiHost` from checked A
 - **Item surfaces** (`fb-item-<n>`, one per item): each active item renders a chat thread ordered oldest first — one agent turn (`walkr_chatRole: "agent"`) and one owner bubble (`walkr_chatRole: "owner"`) for each archived round, the current round as the last agent turn, and either the saved answer as the last owner bubble or a rounded message box (`walkr_composer: true`) with the hint on the left and the action buttons on the bottom right (`Another round` left of `Accept`/`Submit`). Items with many rounds or text previews over 8000 characters spill past rounds and text chunks into child surfaces so every call stays within the 200-component and 64 KiB limits.
 - **Batch dock, outcome, receipt, and rating surfaces** (`fb-batch`, `fb-outcome`, `fb-receipt`, `fb-rating`): the sticky batch dock uses the same rounded composer box with the overall session note, ready count, `Clear drafts`, and `Submit all ready` at the bottom right.
 
-See [Extensions](compare.md#extensions) for the A2UI extensions used by Feedback (`walkr_chatRole`, `walkr_composer`, `walkr_display`, `walkr_optionDetails.content`, `walkr_readOnly`, `walkr_hideLabel`, `walkr_fold`, `walkr_stars`, and `WalkrFrame`).
+See [Extensions](compare.md#extensions) for the A2UI extensions used by Feedback (`walkr_chatRole`, `walkr_composer`, `walkr_display`, `walkr_optionDetails.content`, `walkr_readOnly`, `walkr_hideLabel`, `walkr_fold`, `walkr_stars`, `walkr_pickr`, and `WalkrFrame`).
 
 ## Three item kinds
 
@@ -41,7 +41,7 @@ Every open item declares an explicit `actions` preset (default `accept-revise` f
 
 Validation rules are enforced identically in the browser UI and in the store:
 
-- For `component`: `Accept` works with or without a comment; `Another round` requires a non-empty comment explaining what to change.
+- For `component`: `Accept` works with or without a comment; `Another round` requires a non-empty comment or one or more Pickr marks explaining what to change.
 - For `decision` and `grill`: `Accept` or `Submit` requires picking an option, or choosing Custom with a non-empty comment; `Another round` requires either a pick or a comment.
 - The first saved response for an item in a given round is final for that round. When that response is `another-round`, the agent can add the next round to the same session with `walkr-feedback round`.
 
@@ -51,17 +51,76 @@ When the owner clicks `Another round` on one or more items, the agent updates th
 
 1. Build a round request with `actionId` and `items` (each entry names an `itemId` whose last response was `another-round`, plus the new `preview` / optional `explanation` for `component`, or new `options` / optional `recommended`, `prompt`, `explanation` for `decision` and `grill`, using the same validation rules as `create`).
 2. Run `walkr-feedback round <session-id> <round.json>` (or `-` on stdin).
-3. The store archives each updated item's earlier round (content, decision, pick, comment, and timestamps) untouched in `item.rounds`, writes the new round's content into the item's top-level fields, clears `item.response` to `null`, updates `item.roundAt` and `doc.round`, reopens the session status to `open` (or `partial` when other items keep saved responses), and increments `revision`.
-4. Within one 2-second poll cycle, an open Walkr page renders each earlier round above (round badge, decision, comment, and folded read-only preview or options) and the new round below with open controls. The session list keeps one row for the thread and shows it waiting again.
+3. The store archives each updated item's earlier round (content, decision, pick, comment, saved Pickr marks, and timestamps) untouched in `item.rounds`, writes the new round's content into the item's top-level fields, clears `item.response` to `null`, updates `item.roundAt` and `doc.round`, reopens the session status to `open` (or `partial` when other items keep saved responses), and increments `revision`.
+4. Within one 2-second poll cycle, an open Walkr page renders each earlier round above (round badge, decision, comment, any saved Pickr marks read-only, and folded read-only preview or options) and the new round below with open controls and no draft marks. The session list keeps one row for the thread and shows it waiting again.
 5. Run `walkr-feedback wait <session-id> --timeout 240 --after-revision <revision>` using the `revision` returned by `round` (or the prior `wait`) to collect the new round's answer.
 
 Rules for `round`:
 
 - Only items whose current response is `another-round` can accept a round (up to 20 rounds per item). Any other item, unknown item, or session with an already recorded final `outcome` is refused without modifying the record.
+- Each response built by the page carries `responses[i].round` (the item round shown on the page, starting at `1`). Under its lock, after exact `actionId` replay detection and before writing any item of the batch, the store checks `round` against the item's current round. On a mismatch it refuses the whole single or batch request with `409 STALE_ROUND` and saves nothing; the page reloads the latest round and tells the owner. A response carrying `pickr` must include `round`; a response with neither `round` nor `pickr` stays valid for older pages.
 - Replaying the same `actionId` with the identical payload adds one round and returns `replay: true`; a different payload under the same `actionId` fails with `ACTION_CONFLICT`.
 - Calling `round` on a session already marked `received` is allowed; if the earlier response had not been marked received yet, `round` marks it received automatically. Record `outcome` only once at the end of the session.
 - `previous.sessionId` in `create` remains available when starting a genuinely separate new thread.
-- Server protocol stays `11`. If `walkr-feedback round` reaches an older running Walkr server that lacks the `round` capability/route, the CLI exits with an error telling you to restart the server.
+- Server protocol stays `11`. `GET /_walkr/feedback/api/capabilities` advertises `rounds: 1` and `pickr: 1`. If `walkr-feedback round` reaches an older running Walkr server that lacks the `round` capability/route, the CLI exits with an error telling you to restart the server.
+
+## Pickr
+
+Pickr works on the `preview` of open `component` items (`html`, `text`, and `markdown`), reusing the same top-bar toggle (`Pickr on` / `Pickr off`), key `P`, stored on/off preference (`walkr-compare:pickr`, default on), reticle, wheel stepping, star keys, comment dialog, mark list, and limits as [Compare](compare.md#pickr).
+
+- **Scope.** Current-round `component` item previews only (`html`, `text`, and `markdown`). Feedback sessions without an open `component` preview hide the toggle and leave `walkr-compare:pickr` unchanged. Pickr does not run on `decision` or `grill` option `overview` frames.
+- **Text and Markdown previews.** Rendered with the semantic block tree of `renderTextBlocks` (root `preview`, literal text via A2UI `Text`, never live HTML), keeping the same visible text while letting the wheel step from a leaf block up through lists, tables, sections, and the whole `preview`.
+- **Drafts and submission.** Draft marks belong to one item and persist in `walkr-feedback:draft:<session-id>` beside that item's comment, surviving polls and page reloads (if browser storage refuses a write, the page shows a notice). Submitting an item (individually or via `Submit all ready`) sends only that item's marks in `responses[i].pickr` together with `responses[i].round` and clears that item's draft; a new round starts with no marks. Before sending a single or batch request, the page checks the serialized JSON size against the 8 MiB server limit; above the limit it sends nothing, never splits the batch automatically, and tells the owner to submit fewer items at one time. `Clear drafts` clears unsaved Pickr marks along with comments.
+- **Read-only display.** After an item's response is saved, its marks show read-only on that item (mark list without remove controls, plus outlines and star badges on the preview). Earlier rounds archived in `item.rounds` show their saved marks read-only inside that round's owner bubble while keeping archived preview frames opaque.
+- **Response shapes.** `walkr-feedback wait` returns flattened response entries in `wait.responses[]` (example below), while `walkr-feedback view` nests each item's marks under `items[].response.pickr` (and archived rounds under `items[].rounds[].response.pickr`). Both omit `pickr` when empty.
+
+Example `wait.responses[]` entry:
+
+```json
+{
+  "itemId": "banner",
+  "title": "Compact warning banner",
+  "kind": "component",
+  "decision": "another-round",
+  "comment": "Tighten the header spacing.",
+  "pickr": [
+    {
+      "component": "div.banner",
+      "path": "body > div.banner",
+      "rating": 3,
+      "meaning": "like-needs-work",
+      "comment": "Keep the warm accent.",
+      "text": "Sync paused: retry when online."
+    }
+  ],
+  "submittedAt": "2026-11-30T20:00:00.000Z"
+}
+```
+
+Example `view` item response (`items[].response.pickr`):
+
+```json
+{
+  "actionId": "resp-banner-1",
+  "decision": "another-round",
+  "comment": "Tighten the header spacing.",
+  "pickr": [
+    {
+      "component": "div.banner",
+      "path": "body > div.banner",
+      "rating": 3,
+      "meaning": "like-needs-work",
+      "comment": "Keep the warm accent.",
+      "text": "Sync paused: retry when online."
+    }
+  ],
+  "submittedAt": "2026-11-30T20:00:00.000Z"
+}
+```
+
+- Each mark has `{ component, path, rating, meaning, comment?, text? }`. Marks omit `optionId` because they sit inside the item's own response and always target its `preview`.
+- Store limits match Compare: up to 50 marks per item, unique `path` per item, integer `rating` from 1 to 4, store-derived `meaning` (`do-not-use`, `redeeming`, `like-needs-work`, `use`, never accepted from the request), `component` at most 200 characters, `path` at most 2000, `text` at most 200, and `comment` at most 8000. The store refuses `pickr` on any item without a `preview` (`decision` and `grill` items).
+- Server protocol stays `11`, and `GET /_walkr/feedback/api/capabilities` advertises `pickr: 1`. An older running server without Feedback Pickr refuses `pickr` in `respond` with `400 INVALID_REQUEST`; restart the server to use Feedback Pickr.
 
 ## Tree layout and hybrid submission
 
@@ -139,7 +198,10 @@ walkr-feedback close
 
 ## Security and sandboxing
 
-- Every HTML `preview` and option `overview` renders in a sandboxed iframe (`sandbox=""`) served under `/_walkr/feedback/o/<capability>/<session-id>/<item-id>/<preview|option-id>` (and `/_walkr/feedback/o/<capability>/<session-id>/<item-id>/rounds/<round>/<preview|option-id>` for archived earlier rounds) with `default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; sandbox` and a strict `frame-ancestors` policy. No script runs and no network request leaves the frame.
+- Only the current-round HTML `preview` of a `component` item (`/_walkr/feedback/o/<capability>/<session-id>/<item-id>/preview`) gets `sandbox="allow-same-origin"` (via a checked `WalkrFrame` with `walkr_pickr: true`) and the response CSP `default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; sandbox allow-same-origin` with strict `frame-ancestors`, matching Compare HTML options so Pickr can read the preview DOM. `allow-scripts` is never set: the preview document itself runs no scripts, submits no forms, opens no nested frames, and loads no external subresources (inline styles and `data:` images/fonts only).
+- **Navigation limit:** the sandbox and CSP do not block link navigation of a preview's own context (this applies to every Feedback HTML frame, including option overviews and archived rounds). Inside the Walkr page (whose shell sets `frame-src 'self'`), following a link while Pickr is off can navigate that iframe to another path on the same origin. If a preview or overview URL is opened directly in its own browser tab, following a link navigates that tab, and the destination document is outside the preview's CSP and can make network requests. Do not open a preview or overview URL directly as its own tab.
+- Every option `overview` frame (even when an option's `optionId` is literally `"preview"`), every archived round frame (`/_walkr/feedback/o/<capability>/<session-id>/<item-id>/rounds/<round>/<preview|option-id>`), and every other Feedback HTML frame keeps `sandbox=""` and the plain `sandbox` CSP (opaque origin).
+- Before Pickr attaches to a loaded HTML preview frame or saves a mark on it, the page compares the loaded document URL against the registered preview URL of that item. On any mismatch (for example after following a link inside the frame while Pickr is off), Pickr attaches nothing, saves nothing, keeps existing marks, and shows "Pickr cannot read this option." until the frame shows its own preview again.
 - Browser writes (`seen`, `expand`, `respond`, `rate`) require the page token and are refused for the local agent token. Agent writes (`create`, `patch`, `round`, `received`, `outcome`) require the local agent token and are refused for the page token and for public-origin requests.
 - Behind the local server servr or a configured `walkrPublicOrigin`, page writes enforce the same `Origin` check as Compare.
 - Remote mode (`artifactr setup --remote HOST`) forwards `create`, `open`, `list`, `view`, `wait`, `patch`, `round`, `received`, and `outcome` over SSH using `walkr-feedback --here`, matching Compare's exit-code and retry contract.

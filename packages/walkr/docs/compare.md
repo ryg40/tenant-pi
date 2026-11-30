@@ -33,7 +33,7 @@ The private URL belongs to one server run. A page that is open shows a new sessi
 
 | Part | Content |
 | --- | --- |
-| Bar | The foot logo and the theme-coloured `walkr` wordmark, Sessions, the session type, title and state, Newer, Older, Workflow, Renderer, View, Show all, Pickr on / Pickr off (for open sessions with HTML options) and Theme |
+| Bar | The foot logo and the theme-coloured `walkr` wordmark, Sessions, the session type, title and state, Newer, Older, Workflow, Renderer, View, Show all, Pickr on / Pickr off (for open Compare sessions in both Current and A2UI, and Feedback sessions with an open component preview) and Theme |
 | Session list | Every saved session of every type, the newest first: type, title, time and state. A Compare row also shows your pick and the stars, New until you open it, and Round 2 or higher for a later round. |
 | Round line | Above the brief of a linked session: "Round 2. Earlier round:" and the title of the earlier session, and a "Next round:" line for each later round, oldest first. A title selects that session. See [Next rounds](#next-rounds). |
 | Stage | The options in their original order. Side by side adds Fold left, Fold right and Solo to each option head. |
@@ -126,17 +126,17 @@ The agent can add 1 to 4 suggestions for one more round to a session, for exampl
 
 ## Pickr
 
-Pickr lets you point at parts of an HTML option, adjust the selection size with the mouse wheel, rate parts from 1 to 4 stars, and add optional comments. Marks are sent to the agent in `result.pickr` when you select Submit (done) or Next round.
+Pickr lets you point at parts of an option (`html`, `text` or `markdown`), adjust the selection size with the mouse wheel, rate parts from 1 to 4 stars, and add optional comments. Marks are sent to the agent in `result.pickr` when you select Submit (done) or Next round.
 
-- **Scope.** Compare mode only, on HTML options (`format: "html"`). Text and Markdown options and Feedback mode have no Pickr. Submitted sessions show saved marks read-only.
-- **Start state.** Pickr starts on when an open Compare session has one or more HTML options. The bar shows `Pickr on` / `Pickr off`; the button and `P` toggle it. No state is stored between sessions.
-- **Reticle and wheel.** While Pickr is on, pointing at an HTML option frames the part under the pointer with a soft reticle and a label (up to two parents, the part name, depth dots, and its stars). Turning the wheel toward you (`deltaY > 0`) selects the next larger part (parent); turning away (`deltaY < 0`) selects the next smaller part along the chain. The wheel does not scroll the option while Pickr is on, and steps at most once every 70 ms. At either end the reticle pulses and stops. After a wheel step, the reticle keeps its depth below `body` as you move the pointer until a wheel step returns to the deepest part.
-- **No option actions while on.** Clicks inside an HTML option open the comment dialog and never follow links or press buttons while Pickr is on. While Pickr is off, the option and wheel behave as usual and marks stay visible.
-- **Marks list and dialog.** Each marked part keeps a coloured outline and star badge inside the frame (following scroll and zoom). A list of marks for each option sits below that option, above its comment field, with stars, path, comment, and a remove control. Selecting a row opens the comment dialog (in open sessions) or scrolls the part into view (in submitted sessions). Folding, zoom changes, and page polls keep the marks. Marks are part of the draft and survive reloads for a pending submit.
+- **Scope.** Compare mode (in both renderers `Current` and `A2UI`, on every option format `html`, `text` and `markdown`) and Feedback mode on `component` item previews (`html`, `text` and `markdown`; see [Feedback](feedback.md#pickr)). Submitted sessions and answered Feedback items show saved marks read-only.
+- **Start state.** The browser remembers your last on/off choice in `walkr-compare:pickr`. With nothing stored, Pickr starts on. Each open Compare session and each Feedback session with an open `component` preview opens with the stored choice. The bar shows `Pickr on` / `Pickr off`; the button and `P` toggle it and save the choice. A session where Pickr cannot run (a submitted session, or a Feedback session with no open `component` preview) does not change the stored choice.
+- **Reticle and wheel.** While Pickr is on, pointing at an option frames the part under the pointer with a soft reticle and a label (up to two parents, the part name, depth dots, and its stars). On a text or Markdown option, a part is a rendered block (paragraph, heading, list item, code block, blockquote or table row); a text or Markdown option splits into at most 2,000 blocks, and any remaining text stays in one final paragraph so no text is lost. Turning the wheel toward you (`deltaY > 0`) selects the next larger part (parent item, list, table, section or whole option) and turning away (`deltaY < 0`) selects the next smaller part along the chain, as on HTML. The wheel does not scroll the option while Pickr is on, and steps at most once every 70 ms. At either end the reticle pulses and stops. After a wheel step, the reticle keeps its depth below the option root (`body` for HTML, `option` for text or Markdown) as you move the pointer until a wheel step returns to the deepest part.
+- **No option actions while on.** Clicks inside an option open the comment dialog and never follow links or press buttons while Pickr is on. While Pickr is off, the option and wheel behave as usual and marks stay visible.
+- **Marks list and dialog.** Each marked part keeps a coloured outline and star badge inside the option (following scroll and zoom). A list of marks for each option sits below that option, above its comment field, with stars, path, comment, and a remove control. Selecting a row opens the comment dialog (in open sessions) or scrolls the part into view (in submitted sessions). Folding, zoom changes, and page polls keep the marks. Marks are part of the draft and survive reloads for a pending submit.
 
 ### Pickr keys
 
-Keys act only while the reticle shows and focus is not in a text field. The radio groups of the decision panel keep their arrow keys.
+`P` toggles Pickr whenever the comment dialog is closed and focus is not in a text field, with no visible reticle needed. The reticle keys below act only while the comment dialog is closed, the reticle shows, and focus is not in a text field. The radio groups of the decision panel keep their arrow keys.
 
 | Key | Action |
 | --- | --- |
@@ -145,9 +145,15 @@ Keys act only while the reticle shows and focus is not in a text field. The radi
 | `1`, `2`, `3`, `4` | Set 1 to 4 stars at once (`2` with no comment opens the comment dialog) |
 | `0`, `Delete`, `Backspace` | Remove the mark on the part under the reticle |
 | `C`, `Enter`, click | Open the comment dialog for the part under the reticle |
-| `Escape` | Reset the kept depth (or cancel the open dialog) |
-| `Alt+1` to `Alt+4` (in dialog) | Select 1 to 4 stars |
-| `Ctrl+Enter` (in dialog) | Save the mark |
+| `Escape` | Reset the kept depth |
+
+While the comment dialog is open, these dialog keys work with no visible reticle needed, including while the comment field has focus:
+
+| Key | Action |
+| --- | --- |
+| `Alt+1` to `Alt+4` | Select 1 to 4 stars |
+| `Ctrl+Enter` (`Cmd+Enter` on macOS) | Save the mark |
+| `Escape` | Cancel and close the dialog |
 
 ### Star meanings
 
@@ -160,7 +166,7 @@ Keys act only while the reticle shows and focus is not in a text field. The radi
 
 ### Names, paths and result field
 
-A part name is chosen in this order: `data-component`, `data-c`, `#` plus `id`, `tag.firstClass`, or `tag`. When siblings share a name, the step adds a 1-based index such as `div.card[2]`. The path joins steps from `body` down to the part with ` > `.
+A part name is chosen in this order: `data-component`, `data-c`, `#` plus `id`, `tag.firstClass`, or `tag`. When siblings share a name, the step adds a 1-based index such as `div.card[2]` or `li[2]`. The path joins steps from the option root (`body` for HTML, `option` for text or Markdown) down to the part with ` > `.
 
 ```json
 "pickr": [
@@ -170,14 +176,14 @@ A part name is chosen in this order: `data-component`, `data-c`, `#` plus `id`, 
 
 - `rating` is an integer from 1 to 4. The store derives `meaning` from `rating` and never takes `meaning` from the request.
 - `text` is the first visible text of the part with white space folded (at most 200 characters).
-- Store limits: `pickr` is an optional list of at most 50 marks, each naming an HTML option of the session, with unique `(optionId, path)`, `component` at most 200 characters, `path` at most 2000 characters, `text` at most 200 characters, and `comment` at most 8000 characters.
+- Store limits: `pickr` is an optional list of at most 50 marks, each naming an option of the session, with unique `(optionId, path)`, `component` at most 200 characters, `path` at most 2000 characters, `text` at most 200 characters, and `comment` at most 8000 characters.
 - A submit with no marks omits `pickr`. Marks alone satisfy Next round when No option fits is selected.
 
 ### Frame change and limits
 
 To let the page read parts of an HTML option, the option `iframe` uses `sandbox="allow-same-origin"` and the option HTTP policy uses `sandbox allow-same-origin`. `allow-scripts` is never added: the option still runs no scripts, loads no file from a network, submits no forms, and opens no frames. A link in it can still move its frame. All text read from an option renders through `textContent` only and is bounded.
 
-When the page cannot read `frame.contentDocument` (for example in an engine that keeps the origin opaque or if the frame navigated away), Pickr turns off for that option and displays "Pickr cannot read this option." The rest of the page continues to work as before. Not verified: Servo (the web view of Sheprd).
+When the page cannot read `frame.contentDocument` or when the loaded document URL does not match the registered option or preview URL (for example in an engine that keeps the origin opaque or if the frame navigated away), Pickr attaches nothing, saves nothing, keeps existing marks, and displays "Pickr cannot read this option." until the frame shows its own document again. The rest of the page continues to work as before. Not verified: Servo (the web view of Sheprd).
 
 Limits of the frame change: the option has the origin of the page, and it runs no script. When Pickr is off, a link in an option can move its frame to another address of the same server. Do not open an option as its own page: a link there moves the whole tab.
 
@@ -259,7 +265,8 @@ The session uses these properties beyond the A2UI v1.0 basic catalog. The check 
 | `walkr_marks` | `@metadata.extensions` of a Text | Up to 200 sorted, non-overlapping `[start,end]` pairs in literal text. Each range includes the start and excludes the end, in UTF-16 units. Each mark uses one draw instance. |
 | `walkr_activeTab` | `@metadata.extensions` of Tabs | A path binding to the zero-based tab index. Selecting a tab writes its index. An absent or invalid index shows the first tab. |
 | `walkr_stars` | `@metadata.extensions` of a Slider | `true`. Requires a literal label of 1 to 256 UTF-16 units with some nonblank text, a value binding, min 1, max 10 and 9 steps. Shows ten half-stars as one radio group. Arrow keys stop at the ends. Supports `walkr_readOnly`. |
-| `WalkrFrame` | Custom component | `frame` must be a literal Compare option path (`/_walkr/compare/o/<64 lowercase hex>/<session-id>/<option-id>`) or Feedback frame path (`/_walkr/feedback/o/<64 lowercase hex>/<session-id>/<item-id>[/rounds/<round>]/<preview|option-id>`). `label` is a nonblank title of at most 256 UTF-16 units. Draws an iframe with an empty sandbox. No external URL, query or fragment. |
+| `WalkrFrame` | Custom component | `frame` must be a literal Compare option path (`/_walkr/compare/o/<64 lowercase hex>/<session-id>/<option-id>`) or Feedback frame path (`/_walkr/feedback/o/<64 lowercase hex>/<session-id>/<item-id>[/rounds/<round>]/<preview|option-id>`). `label` is a nonblank title of at most 256 UTF-16 units. Draws an iframe with `sandbox="allow-same-origin"` for a Compare option path or for a current-round Feedback component preview carrying `walkr_pickr: true` (so Pickr can inspect its DOM, still no scripts), and an empty sandbox (`sandbox=""`) for option overviews, archived rounds and every other Feedback frame path. No external URL, query or fragment. |
+| `walkr_pickr` | `@metadata.extensions` of a `WalkrFrame` | `true`, accepted only on a current-round Feedback preview path (`/_walkr/feedback/o/<64 lowercase hex>/<session-id>/<item-id>/preview`). Grants `sandbox="allow-same-origin"` (never `allow-scripts`) so Pickr can inspect a Feedback `component` preview while option overviews (even with `optionId: "preview"`) and archived rounds keep `sandbox=""`. |
 | Text `variant` `h1` to `h5` | Text | A heading. The v1.0 catalog has only `caption` and `body`; the first A2UI prototype of the kit draws the heading variants too. |
 
 The preview builds separate surfaces for the round links, folds, tabs, panes, comments and rating. Long option and source texts use contiguous runs of at most 8000 UTF-16 units in separate calls. No run is a summary. Word matching stops at 64000 total UTF-16 units, one million alignment cells or 200 marks. The decision cards still use short previews. An unchanged poll keeps the reading surfaces and their frames in place.
@@ -435,7 +442,7 @@ The record is JSON with `schema: "walkr-compare-session"`, `version: 1`, and a `
 | `options` | `{ optionId, label, summary?, format, content, contentSha256 }` in submitted order. Content is stored exactly. |
 | `seenAt` | The time of your first look at the session in the page. Without it, the list shows New. |
 | `receivedAt` | The time of the server when the agent first confirmed that it read the submitted result (`wait` or `received`). It is saved one time. A record without it reads as before; the schema version stays 1. The session list has no field for it. |
-| `result` | `{ pick, comments, note?, nextRound?, pickr?, submittedAt }` with its action ID. `pick` is an `optionId` or `null`. `nextRound` is `@feedback` (one more round from the pick, the comments, the marks and the note) or the `roundId` of the chosen suggestion; without it the comparison ends. `pickr`, when present, holds 1 to 50 part marks on HTML options with `meaning` set by the store. `null` needs a note, a comment, a Pickr mark, or a `nextRound` that is a `roundId`. |
+| `result` | `{ pick, comments, note?, nextRound?, pickr?, submittedAt }` with its action ID. `pick` is an `optionId` or `null`. `nextRound` is `@feedback` (one more round from the pick, the comments, the marks and the note) or the `roundId` of the chosen suggestion; without it the comparison ends. `pickr`, when present, holds 1 to 50 part marks on options of the session with `meaning` set by the store. `null` needs a note, a comment, a Pickr mark, or a `nextRound` that is a `roundId`. |
 | `outcome` | `{ summary, at }` from the agent, with its action ID |
 | `ratings` | Every saved rating: `{ value, note?, at }` with its action ID. The last one is the shown rating. |
 
@@ -493,7 +500,7 @@ All Compare routes sit under `/_walkr/compare/` and refuse query strings. The Ho
 | `GET api/sessions/<id>` | Agent or page | One record |
 | `GET api/history` | Agent or page | `{ rows }`: one row for each Compare session, newest first. A row has `ref` (the session ID), `type` (`compare`), `title`, `time` and the fields of the session list. A record that cannot be read gives a row with `error` and `state`. |
 | `POST api/sessions/<id>/seen` | Page only | `{}`; saves the first look |
-| `POST api/sessions/<id>/submit` | Page only | `{ actionId, pick, comments?, note?, nextRound?, pickr? }`. `nextRound` is `@feedback`, or a `roundId` of the `nextRounds` of the session; leave it out to end the comparison. A session of round 20 refuses each `nextRound`. `pickr` holds up to 50 part marks on HTML options. |
+| `POST api/sessions/<id>/submit` | Page only | `{ actionId, pick, comments?, note?, nextRound?, pickr? }`. `nextRound` is `@feedback`, or a `roundId` of the `nextRounds` of the session; leave it out to end the comparison. A session of round 20 refuses each `nextRound`. `pickr` holds up to 50 part marks on options of the session. |
 | `POST api/sessions/<id>/rate` | Page only | `{ actionId, rating, note? }`; `rating` is a whole number from 1 to 10 |
 | `POST api/sessions/<id>/received` | Agent | `{}`; saves `receivedAt` one time and returns `{ receivedAt, replay }`. A later call returns the same time. An open session gets 409 `INVALID_TRANSITION`; the page credential gets 403. |
 | `POST api/sessions/<id>/outcome` | Agent | `{ actionId, summary }`; only after a submitted result, once |

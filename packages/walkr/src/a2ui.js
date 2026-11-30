@@ -58,11 +58,18 @@ export const A2UI_COMPOSER = "walkr_composer";
  * `"code"` (`<pre>`), or `"status"` (`role="status"`).
  */
 export const A2UI_DISPLAY = "walkr_display";
+/**
+ * The Walkr extension of a WalkrFrame, in `@metadata.extensions`: `true`. Only accepted on a current-round Feedback
+ * component preview path (`/_walkr/feedback/o/<cap>/<session>/<item>/preview`); grants `sandbox="allow-same-origin"`
+ * (never `allow-scripts`) so Pickr can inspect the preview DOM while option overviews and archived rounds keep `sandbox=""`.
+ */
+export const A2UI_PICKR = "walkr_pickr";
 
 const CHAT_ROLES = ["agent", "owner"];
 const TEXT_DISPLAY = ["pill", "pill-accent", "pill-ok", "pill-warn", "code", "status"];
 const COMPARE_FRAME = /^\/_walkr\/compare\/o\/[a-f0-9]{64}\/[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const FEEDBACK_FRAME = /^\/_walkr\/feedback\/o\/[a-f0-9]{64}\/[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:\/rounds\/[1-9][0-9]{0,2})?\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const FEEDBACK_PREVIEW_FRAME = /^\/_walkr\/feedback\/o\/[a-f0-9]{64}\/[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/preview$/;
 
 const JUSTIFY = ["start", "center", "end", "spaceBetween", "spaceAround", "spaceEvenly", "stretch"];
 const ALIGN = ["start", "center", "end", "stretch"];
@@ -341,7 +348,10 @@ function checkComponent(raw, where) {
   if (name === "WalkrFrame" && (!short(raw.label) || typeof raw.frame !== "string" || !(COMPARE_FRAME.test(raw.frame) || FEEDBACK_FRAME.test(raw.frame)))) {
     refuse(`${at}: a WalkrFrame needs a short label and a literal Compare or Feedback frame path.`);
   }
-  const { walkr_fold: fold, walkr_marks: marks, walkr_activeTab: tab, [A2UI_CHAT_ROLE]: chatRole, [A2UI_COMPOSER]: composer, [A2UI_DISPLAY]: display } = extensions;
+  const { walkr_fold: fold, walkr_marks: marks, walkr_activeTab: tab, [A2UI_CHAT_ROLE]: chatRole, [A2UI_COMPOSER]: composer, [A2UI_DISPLAY]: display, [A2UI_PICKR]: pickrFrame } = extensions;
+  if (pickrFrame !== undefined && (pickrFrame !== true || name !== "WalkrFrame" || !FEEDBACK_PREVIEW_FRAME.test(raw.frame))) {
+    refuse(`${at}: ${A2UI_PICKR} needs true on a WalkrFrame with a current-round Feedback preview path.`);
+  }
   if (fold !== undefined && (name !== "Column" || !(short(fold) || binding(fold)))) refuse(`${at}: walkr_fold needs a Column and a short summary or binding.`);
   if (chatRole !== undefined && (name !== "Column" || !CHAT_ROLES.includes(chatRole))) refuse(`${at}: ${A2UI_CHAT_ROLE} needs a Column and one of ${CHAT_ROLES.join(", ")}.`);
   if (composer !== undefined && (name !== "Column" || composer !== true)) refuse(`${at}: ${A2UI_COMPOSER} needs true on a Column.`);
@@ -950,7 +960,10 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
       case "WalkrFrame": {
         const frame = make("iframe");
         frame.title = text(c.label);
-        frame.setAttribute("sandbox", "");
+        // Compare option frames and checked current-round Feedback component previews share the page origin so Pickr can inspect their DOM (never allow-scripts).
+        // Option concept overviews, archived rounds, and every other Feedback frame keep an opaque origin (sandbox="").
+        const sameOrigin = COMPARE_FRAME.test(c.frame) || (ext[A2UI_PICKR] === true && FEEDBACK_PREVIEW_FRAME.test(c.frame));
+        frame.setAttribute("sandbox", sameOrigin ? "allow-same-origin" : "");
         frame.src = c.frame;
         return frame;
       }

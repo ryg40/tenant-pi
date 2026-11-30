@@ -11,12 +11,14 @@ import {
   A2UI_LIMITS,
   A2UI_MAX_LENGTH,
   A2UI_OPTION_DETAILS,
+  A2UI_PICKR,
   A2UI_READ_ONLY,
   A2UI_VERSION,
   createA2uiHost,
 } from "./a2ui.js";
 import { normalizeZoom, ZOOM_KEY, ZOOM_LEVELS } from "./frame-zoom.js";
 import { RATING_MAX, RATING_MIN, isRating, starsLabel } from "./compare-stars.js";
+import { PICKR_LIMITS, isPickrRating, renderTextBlocks } from "./pickr.js";
 
 const TEXT_MAX = 8000;
 const CHUNK_CHARS = 8000;
@@ -63,9 +65,41 @@ function localTime(value, fallback = "unknown") {
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
 }
 
+function sanitizeDraftPickr(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    if (out.length >= PICKR_LIMITS.marks) break;
+    if (!item || typeof item !== "object" || typeof item.path !== "string" || !item.path || typeof item.component !== "string" || !item.component || !isPickrRating(item.rating)) continue;
+    const partPath = item.path.slice(0, PICKR_LIMITS.path);
+    if (seen.has(partPath)) continue;
+    seen.add(partPath);
+    out.push({
+      component: String(item.component).slice(0, PICKR_LIMITS.component),
+      path: partPath,
+      rating: item.rating,
+      comment: typeof item.comment === "string" ? item.comment : "",
+      text: typeof item.text === "string" ? item.text.slice(0, PICKR_LIMITS.text) : "",
+    });
+  }
+  return out;
+}
+
+function payloadPickr(list) {
+  return sanitizeDraftPickr(list).map((item) => ({
+    component: item.component,
+    path: item.path,
+    rating: item.rating,
+    ...(item.comment.trim() ? { comment: item.comment.trim().slice(0, PICKR_LIMITS.comment) } : {}),
+    ...(item.text.trim() ? { text: item.text.trim().slice(0, PICKR_LIMITS.text) } : {}),
+  }));
+}
+
 function itemValidation(item, draft) {
   const comment = (draft.comment ?? "").trim();
-  const overlong = (draft.comment ?? "").length > TEXT_MAX;
+  const marks = Array.isArray(draft.pickr) ? draft.pickr : [];
+  const overlong = (draft.comment ?? "").length > TEXT_MAX || marks.some((m) => typeof m?.comment === "string" && m.comment.length > TEXT_MAX);
   if (overlong) {
     return {
       canPrimary: false,
@@ -74,10 +108,11 @@ function itemValidation(item, draft) {
     };
   }
   if (item.kind === "component") {
+    const hasFeedback = Boolean(comment || marks.length);
     return {
       canPrimary: true,
-      canRevise: Boolean(comment),
-      hint: comment ? "" : "Write a comment to request another round.",
+      canRevise: hasFeedback,
+      hint: hasFeedback ? "" : "Write a comment or add a Pickr mark to request another round.",
     };
   }
   const hasOption = Boolean(draft.pick && draft.pick !== CUSTOM_PICK && item.options?.some((opt) => opt.optionId === draft.pick));
@@ -102,12 +137,14 @@ function primaryDecisionOf(actions) {
 }
 
 function makeResponsePayload(item, draft, decision) {
+  const round = (item.rounds?.length ?? 0) + 1;
   const comment = (draft.comment ?? "").trim();
   if (item.kind === "component") {
-    return { itemId: item.itemId, decision, ...(comment ? { comment } : {}) };
+    const pickr = payloadPickr(draft.pickr);
+    return { itemId: item.itemId, round, decision, ...(comment ? { comment } : {}), ...(pickr.length ? { pickr } : {}) };
   }
   const pick = draft.pick && draft.pick !== CUSTOM_PICK && item.options?.some((opt) => opt.optionId === draft.pick) ? draft.pick : null;
-  return { itemId: item.itemId, decision, pick, ...(comment ? { comment } : {}) };
+  return { itemId: item.itemId, round, decision, pick, ...(comment ? { comment } : {}) };
 }
 
 function pendingFor(v, itemId, optionId = null) {
@@ -356,6 +393,24 @@ function appendPastRound(components, chunks, v, item, entry, { frames, prefix, h
     components.push({ id: `${p}-comment`, component: "Text", text: entry.response.comment });
     ownerKids.push(`${p}-comment`);
   }
+  if (Array.isArray(entry.response.pickr) && entry.response.pickr.length > 0) {
+    const count = entry.response.pickr.length;
+    const lines = entry.response.pickr.map((mark) => {
+      const meaning = mark.meaning ? ` (${mark.meaning})` : "";
+      const note = mark.comment ? `\n  ${mark.comment}` : "";
+      return `${mark.rating}\u2605${meaning} ${mark.path}${note}`;
+    }).join("\n");
+    components.push({ id: `${p}-pickr-head`, component: "Text", text: `Pickr marks (${count})`, variant: "caption" });
+    ownerKids.push(`${p}-pickr-head`);
+    if (lines.length <= CHUNK_CHARS) {
+      components.push({ id: `${p}-pickr-list`, component: "Text", text: lines });
+      ownerKids.push(`${p}-pickr-list`);
+    } else {
+      components.push({ id: `${p}-pickr-chunks`, component: "Column", children: [] });
+      ownerKids.push(`${p}-pickr-chunks`);
+      chunks.push({ slotId: `${p}-pickr-chunks`, surfaces: textChunkSurfaces(`fb-c-${index}-${p}-pk`, lines, null) });
+    }
+  }
   components.push({ id: `${p}-owner`, component: "Column", children: ownerKids, ...ext({ [A2UI_CHAT_ROLE]: "owner" }) });
 
   return [`${p}-agent`, `${p}-owner`];
@@ -512,20 +567,16 @@ export function itemMessages(v, item, index, { draft, locked = false, frames = "
         if (item.preview.format === "html" && hasValidFrames) {
           const src = `${frames}/${v.sessionId}/${encodeURIComponent(item.itemId)}/preview`;
           components.push(
-            { id: "preview-frame", component: "WalkrFrame", label: shortLabel(item.title), frame: src },
+            { id: "preview-frame", component: "WalkrFrame", label: shortLabel(item.title), frame: src, ...ext({ [A2UI_PICKR]: true }) },
             { id: "preview-wrap", component: "Column", children: ["preview-frame"] },
           );
           currBodyKids.push("preview-wrap");
         } else if (item.preview.format !== "html") {
-          if (item.preview.content.length <= CHUNK_CHARS) {
-            components.push({ id: "preview-text", component: "Text", text: item.preview.content, ...ext({ [A2UI_DISPLAY]: "code" }) });
-            currBodyKids.push("preview-text");
-          } else {
-            components.push({ id: "preview-chunks", component: "Column", children: [] });
-            currBodyKids.push("preview-chunks");
-            chunks.push({ slotId: "preview-chunks", surfaces: textChunkSurfaces(`fb-c-${index}`, item.preview.content, "code") });
-          }
+          components.push({ id: "preview-stage", component: "Column", children: [] });
+          currBodyKids.push("preview-stage");
         }
+        components.push({ id: "preview-pickr", component: "Column", children: [] });
+        currBodyKids.push("preview-pickr");
       }
     } else {
       if (item.prompt) {
@@ -724,7 +775,7 @@ export function itemMessages(v, item, index, { draft, locked = false, frames = "
         variant: "longText",
         value: pathRef("comment"),
         placeholder: item.kind === "component"
-          ? "Optional for Accept; required for Another round."
+          ? "Optional for Accept; Another round needs a comment or a Pickr mark."
           : "Optional comment, or required when choosing Custom / another direction.",
         ...ext({
           [A2UI_HIDE_LABEL]: true,
@@ -733,7 +784,8 @@ export function itemMessages(v, item, index, { draft, locked = false, frames = "
         }),
       });
 
-      if (item.kind === "component" && openCount > 1) {
+      const multiActionable = openCount > 1 || v.items.filter((entry) => entry.status === "open").length > 1;
+      if (item.kind === "component" && multiActionable) {
         dataModel.includeBatch = Boolean(activeDraft.includeBatch);
         components.push({
           id: "include",
@@ -1059,6 +1111,8 @@ export function createFeedbackView(win, container, actions) {
                 pick: typeof v.pick === "string" ? v.pick : null,
                 comment: typeof v.comment === "string" ? v.comment : "",
                 includeBatch: v.includeBatch === true,
+                pickr: sanitizeDraftPickr(v.pickr),
+                ...(Number.isInteger(v.round) ? { round: v.round } : {}),
               };
             }
           }
@@ -1069,18 +1123,33 @@ export function createFeedbackView(win, container, actions) {
   }
 
   function saveDrafts() {
-    if (!currentSession) return;
+    if (!currentSession) return true;
+    const store = storage();
+    const hasAny = Boolean(batchNote.trim()) || Object.values(drafts).some((d) =>
+      d.pick || d.includeBatch || (d.comment ?? "").trim() || (Array.isArray(d.pickr) && d.pickr.length > 0),
+    );
+    if (!store) {
+      if (hasAny) { actions.draftStorage?.(false); return false; }
+      return true;
+    }
     try {
-      const hasAny = Boolean(batchNote.trim()) || Object.values(drafts).some((d) => d.pick || d.includeBatch || (d.comment ?? "").trim());
-      if (!hasAny) storage()?.removeItem(draftKey(currentSession));
-      else storage()?.setItem(draftKey(currentSession), JSON.stringify({ items: drafts, note: batchNote }));
-    } catch {}
+      if (!hasAny) store.removeItem(draftKey(currentSession));
+      else store.setItem(draftKey(currentSession), JSON.stringify({ items: drafts, note: batchNote }));
+      actions.draftStorage?.(true);
+      return true;
+    } catch {
+      actions.draftStorage?.(false);
+      return false;
+    }
   }
 
   function clearSubmittedDrafts(nextView) {
     let changed = false;
     for (const item of nextView.items) {
-      if (item.response && drafts[item.itemId]) {
+      const d = drafts[item.itemId];
+      if (!d) continue;
+      const currentRound = (item.rounds?.length ?? 0) + 1;
+      if (item.response || (d.round !== undefined && d.round !== currentRound)) {
         delete drafts[item.itemId];
         changed = true;
       }
@@ -1089,11 +1158,12 @@ export function createFeedbackView(win, container, actions) {
   }
 
   function getDraft(itemId) {
-    if (!drafts[itemId]) drafts[itemId] = { pick: null, comment: "", includeBatch: false };
+    if (!drafts[itemId]) drafts[itemId] = { pick: null, comment: "", includeBatch: false, pickr: [] };
     return drafts[itemId];
   }
 
   function releaseItemHosts() {
+    if (itemHosts.length) actions.pickrClear?.();
     for (const entry of itemHosts.splice(0)) {
       for (const sub of entry.subHosts) sub.close();
       entry.host.close();
@@ -1182,7 +1252,10 @@ export function createFeedbackView(win, container, actions) {
       canPrimary: !currentLocked && val.canPrimary,
       canRevise: !currentLocked && val.canRevise,
     };
-    if (item.kind !== "component") {
+    if (item.kind === "component") {
+      const incNode = part(entry.host.node, "include");
+      if (incNode && view) incNode.hidden = view.items.filter((it) => it.status === "open" && !it.response).length <= 1;
+    } else {
       patch.pickLocked = currentLocked;
       const unexpanded = (item.options ?? []).filter((opt) => opt.expandable && !opt.expanded);
       if (unexpanded.length) patch.canExpandAll = !currentLocked && !pendingFor(view, item.itemId);
@@ -1243,6 +1316,7 @@ export function createFeedbackView(win, container, actions) {
               refreshItemState(entry, item);
             }
             refreshBatchState();
+            actions.pickrRefresh?.();
             return;
           }
           if (action.name === "batchSubmit") {
@@ -1337,15 +1411,26 @@ export function createFeedbackView(win, container, actions) {
     if (statusNode) statusNode.dataset.receipt = info.state;
   }
 
-  function itemSignature(v, item, frames, openCount) {
+  function itemSignature(v, item, frames) {
     return JSON.stringify([
       v.sessionId,
       item,
       pendingFor(v, item.itemId),
       (item.options ?? []).map((opt) => pendingFor(v, item.itemId, opt.optionId)),
       frames,
-      item.kind === "component" ? openCount > 1 : false,
     ]);
+  }
+
+  function renderPreviewBlocks(parent, item, index, subHosts) {
+    const runs = doc.createElement("div");
+    runs.className = `fb-preview-blocks a2-reading format-${item.preview.format}`;
+    parent.append(runs);
+    let blockIdx = 0;
+    renderTextBlocks(doc, runs, item.preview.content, (target, _block, slice) => {
+      const prefix = `fb-c-${index}-${blockIdx++}`;
+      for (const messages of textChunkSurfaces(prefix, slice, null)) subHosts.push(mount(doc, target, messages));
+    }, "preview");
+    return runs;
   }
 
   function mountItem(v, item, idx, slot, openCount) {
@@ -1355,6 +1440,7 @@ export function createFeedbackView(win, container, actions) {
       : new Set();
     const prevFocus = existing ? focusOf(doc, existing.host.node) : null;
     if (existing) {
+      actions.pickrDetach?.(existing.itemId);
       for (const sub of existing.subHosts) sub.close();
       existing.host.close();
     }
@@ -1370,7 +1456,7 @@ export function createFeedbackView(win, container, actions) {
     const zoomLevels = new Map();
     for (const z of built.zoomTargets) zoomLevels.set(z.key, normalizeZoom(zoomState[z.storageName]));
     const subHosts = [];
-    const entry = { itemId: item.itemId, key: itemSignature(v, item, currentFrames, openCount), host: null, subHosts, zoomLevels };
+    const entry = { itemId: item.itemId, key: itemSignature(v, item, currentFrames), host: null, subHosts, zoomLevels };
 
     entry.host = mount(doc, slot, built.messages, {
       onChange({ path, value }) {
@@ -1378,6 +1464,7 @@ export function createFeedbackView(win, container, actions) {
         const liveItem = view.items.find((it) => it.itemId === item.itemId);
         if (!liveItem || liveItem.response) return;
         const d = getDraft(item.itemId);
+        d.round = (liveItem.rounds?.length ?? 0) + 1;
         if (path === "/comment") d.comment = typeof value === "string" ? value : "";
         else if (path === "/pick") d.pick = Array.isArray(value) && typeof value[0] === "string" ? value[0] : null;
         else if (path === "/includeBatch") d.includeBatch = Boolean(value);
@@ -1404,6 +1491,7 @@ export function createFeedbackView(win, container, actions) {
           entry.host.set({ [target.percentKey]: `${Math.round(next * 100)}%` });
           applyZoomControls(entry.host.node, target, next);
           try { storage()?.setItem(ZOOM_KEY + target.storageName, String(next)); } catch {}
+          if (target.key === "preview") actions.pickrLayout?.();
           return;
         }
         if (currentLocked || liveItem.response) return;
@@ -1425,6 +1513,8 @@ export function createFeedbackView(win, container, actions) {
     entry.host.node.dataset.kind = item.kind;
     entry.host.node.dataset.status = item.status;
     if (item.response) entry.host.node.dataset.answered = "true";
+    const incNode = part(entry.host.node, "include");
+    if (incNode) incNode.hidden = openCount <= 1;
 
     for (const ch of built.chunks) {
       const target = part(entry.host.node, ch.slotId);
@@ -1445,6 +1535,40 @@ export function createFeedbackView(win, container, actions) {
     }
 
     for (const z of built.zoomTargets) applyZoomControls(entry.host.node, z, zoomLevels.get(z.key) ?? 1);
+    if (item.status === "open" && item.kind === "component" && item.preview) {
+      const foot = part(entry.host.node, "preview-pickr");
+      const editable = !item.response;
+      if (item.preview.format === "html" && FEEDBACK_FRAME_BASE.test(currentFrames)) {
+        const frame = part(entry.host.node, "preview-frame");
+        const wrap = part(entry.host.node, "preview-wrap");
+        if (frame && wrap) {
+          const frameUrl = `${currentFrames}/${v.sessionId}/${encodeURIComponent(item.itemId)}/preview`;
+          actions.pickrAttach?.({
+            optionId: item.itemId,
+            label: item.title,
+            frame,
+            frameUrl,
+            stage: wrap,
+            zoom: { get level() { return zoomLevels.get("preview") ?? 1; } },
+            foot,
+            editable,
+          });
+        }
+      } else if (item.preview.format !== "html") {
+        const stageEl = part(entry.host.node, "preview-stage");
+        if (stageEl) {
+          const containerEl = renderPreviewBlocks(stageEl, item, idx, subHosts);
+          actions.pickrAttach?.({
+            optionId: item.itemId,
+            label: item.title,
+            container: containerEl,
+            stage: stageEl,
+            foot,
+            editable,
+          });
+        }
+      }
+    }
     for (const foldId of prevOpenFolds) {
       const fold = part(entry.host.node, foldId);
       if (fold && fold.tagName === "DETAILS") fold.open = true;
@@ -1486,7 +1610,7 @@ export function createFeedbackView(win, container, actions) {
 
     const openCount = nextView.items.filter((item) => item.status === "open" && !item.response).length;
     for (const [idx, item] of nextView.items.entries()) {
-      const sig = itemSignature(nextView, item, frames, openCount);
+      const sig = itemSignature(nextView, item, frames);
       const existing = itemHosts[idx];
       if (!existing || existing.itemId !== item.itemId || existing.key !== sig) {
         const slot = part(layoutHost.node, `slot-${idx}`);
@@ -1502,9 +1626,63 @@ export function createFeedbackView(win, container, actions) {
     refreshRatingState();
   }
 
+  function getPickrMarks(itemId) {
+    if (!view) return [];
+    const item = view.items.find((it) => it.itemId === itemId);
+    if (!item || item.kind !== "component" || !item.preview) return [];
+    if (item.response) return Array.isArray(item.response.pickr) ? item.response.pickr : [];
+    return getDraft(itemId).pickr ?? [];
+  }
+
+  function setPickrMark(itemId, mark) {
+    if (!view || currentLocked) return { ok: false };
+    const item = view.items.find((it) => it.itemId === itemId);
+    if (!item || item.status !== "open" || item.response || item.kind !== "component" || !item.preview) return { ok: false };
+    const d = getDraft(itemId);
+    d.round = (item.rounds?.length ?? 0) + 1;
+    const list = (d.pickr ??= []);
+    const idx = list.findIndex((entry) => entry.path === mark.path);
+    if (idx < 0 && list.length >= PICKR_LIMITS.marks) {
+      return { ok: false, error: `At most ${PICKR_LIMITS.marks} Pickr marks are allowed on one item.` };
+    }
+    const clean = {
+      component: mark.component,
+      path: mark.path,
+      rating: mark.rating,
+      comment: mark.comment ?? "",
+      text: mark.text ?? "",
+    };
+    if (idx >= 0) list[idx] = clean;
+    else list.push(clean);
+    saveDrafts();
+    const hostEntry = itemHosts.find((entry) => entry?.itemId === itemId);
+    if (hostEntry) refreshItemState(hostEntry, item);
+    refreshBatchState();
+    return { ok: true };
+  }
+
+  function removePickrMark(itemId, pathText) {
+    if (!view || currentLocked || !pathText) return false;
+    const item = view.items.find((it) => it.itemId === itemId);
+    if (!item || item.status !== "open" || item.response || item.kind !== "component") return false;
+    const d = getDraft(itemId);
+    const list = d.pickr ?? [];
+    const next = list.filter((entry) => entry.path !== pathText);
+    if (next.length === list.length) return false;
+    d.pickr = next;
+    saveDrafts();
+    const hostEntry = itemHosts.find((entry) => entry?.itemId === itemId);
+    if (hostEntry) refreshItemState(hostEntry, item);
+    refreshBatchState();
+    return true;
+  }
+
   return {
     render,
     clear,
+    getPickrMarks,
+    setPickrMark,
+    removePickrMark,
     noteDelivered(sessionId) {
       if (sessionId && sessionId !== currentSession) {
         try {
@@ -1513,7 +1691,9 @@ export function createFeedbackView(win, container, actions) {
             const parsed = JSON.parse(raw);
             if (parsed && typeof parsed === "object" && parsed.note) {
               parsed.note = "";
-              const hasAny = Object.values(parsed.items ?? {}).some((d) => d?.pick || d?.includeBatch || (d?.comment ?? "").trim());
+              const hasAny = Object.values(parsed.items ?? {}).some((d) =>
+                d?.pick || d?.includeBatch || (d?.comment ?? "").trim() || (Array.isArray(d?.pickr) && d.pickr.length > 0),
+              );
               if (!hasAny) storage()?.removeItem(draftKey(sessionId));
               else storage()?.setItem(draftKey(sessionId), JSON.stringify(parsed));
             }

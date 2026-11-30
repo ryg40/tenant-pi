@@ -307,67 +307,190 @@ An overview for people, with a picture of the Herdr app, is in
   outside a role tab are skipped. Each launch command and prompt is built and
   the pane record is read from disk before the final `hc get` of the terminal;
   after that read, validation checks fresh metadata against the pre-read record
-  and saved terminal identity in memory only (no disk read between the final
-  `hc get` and `hc send`), and `hc send` follows directly. If the space, role
+  and saved terminal identity (no state file such as a pane record, job file or
+  transcript is read between the final `hc get` and `hc send`), and `hc send`
+  follows directly. If the space, role
   tab, foreground, or agent state changed, the terminal is skipped.
-- When the coordinator role is set and a live Claude Code or Pi coordinator's
-  input-side transcript context size (from the transcript lookup of `ask.py`) is
-  above 200000 tokens, `herdr-role-set` sends the handoff command
-  (`/tenantext:handoff_coordinator <harness> <model> [<thinking>] [roles=...]`
-  for Claude Code, `/handoff_coordinator <harness> <model> [<thinking>]
-  [roles=...]` for Pi) without waiting. When one or more task roles are set,
-  the last argument is `roles=<role>:<harness>:<model>[:<thinking>],...`: the
+- When the coordinator role is set and a live Claude Code, Pi or `agy` coordinator's
+  input-side transcript context size (from the transcript lookup of `ask.py` for
+  Claude Code and Pi, or the single open presence lock on `/proc` on Linux for
+  `agy`) is above 200000 tokens, `herdr-role-set` stages the handoff command in
+  the chat input of the coordinator and presses no Enter: the owner adds text at
+  the end and submits it. The command is
+  `/tenantext:handoff_coordinator <harness> <model> [<thinking>] [roles=...]`
+  for Claude Code and `/handoff_coordinator <harness> <model> [<thinking>]
+  [roles=...]` for Pi and `agy`, with one space at the end. The coordinator is the live agent
+  with the coordinator record or label (newest if more than one). A space with
+  no explicit coordinator uses a fallback coordinator: a live agent whose live
+  `hc` agent metadata (`status.app` or top-level `agent`) gives a supported
+  harness (`claude`, `pi`, `pi-bolt` or `agy`) and whose foreground program is
+  one that this harness runs under (`FALLBACK_FOREGROUND`: `claude` for Claude
+  Code, `pi` for Pi and Pi-Bolt, `agy` for `agy`), with no `skill.role` label,
+  no valid record (even a roleless record) and no task role, outside the
+  task-role tabs, whose `where` label ends in ` / 1` or ` / coordinator`. An
+  unknown harness, an empty foreground name, or a foreground that does not match
+  the app (for example a shell or `vim` under stale `claude-code` metadata) is
+  no fallback coordinator. Its harness comes only from live `hc` agent
+  metadata, never from a saved record. Two or more fallback candidates
+  of any harness (Claude Code, Pi, `agy`, or mixed) suppress both the handoff
+  and the role-models notice; the newest candidate still supplies the token
+  count, and above 200000 tokens with a coordinator choice the reason is
+  `more than one possible coordinator`. A Pi session with no saved record has
+  unknown tokens (`null`), so Start does not hand it off automatically (it can
+  still receive a role-models notice when it is the sole fallback candidate).
+  A first-tab coordinator with no coordinator record must run `init.py` before
+  `handoff.py`; `/handoff_coordinator` instructs this step. When one or more
+  task roles are set, the last argument is `roles=<role>:<harness>:<model>[:<thinking>],...`: the
   `spawn.py` inputs of researcher, worker and reviewer, in this order, for each
   role that is not on Any. A value with a space, a comma or a colon refuses the
   run before any launch. A coordinator choice with the `agy` harness hands off
   to an `agy` coordinator: the command carries `agy` and the slug of the choice,
   for example `gemini-4-neon-xhigh`, and no thinking level, because the slug
   holds the effort. A live `agy` coordinator gets a token count (from its single
-  open presence lock on `/proc` on Linux) and no handoff, because `agy` has no
-  slash command: above 200000 tokens, `herdr-role-set` sets `handoff` to `false`
-  and gives the reason in dry-run output or on stderr; that coordinator can
-  still run `handoff.py` itself. The reason line appears only with a known token
-  count above the limit: at or below 200000 tokens (or with unknown tokens), no
-  `agy` reason is shown.
-  Unknown tokens give `null` and no handoff. Before delivery, the command build,
-  transcript lookup, token count, and pane record read all finish before the
-  final cheap `hc get`; after that read, validation checks fresh metadata
-  against the pre-read record and cached original coordinator identity in memory
-  only (no disk read between the final `hc get` and `hc send`), and `hc send`
-  follows directly: a coordinator whose space, role tab, harness, PID,
-  transcript or token threshold changed is skipped (reason on stderr, exit `0`);
-  a still-eligible coordinator at its prompt gets the command: state `idle`
-  with `--if idle`; state `done`, or state `working` with a `status.msg` that
-  ends in ` still running` and at least one child record in state `working`
-  (`hc get` gives a child record as an object with `state` or as its bare
-  state string), with no `--if`. Claude Code reports that `working` form after a completed
-  turn while it waits for background shells, agents or monitors (for example
-  `1 shell still running`); in a turn the message is the detail of the tool
-  call. Any other `working`, `blocked`, missing or other state refuses with
-  exit `1` and a line that says what the owner can do (for a turn: wait for
-  the end of the turn and press Start again). Never `--force`, no retry. A
-  tool detail that itself ends in ` still running` while a background task
-  runs looks like the prompt; then the command arrives in the turn.
-- A real run that sends no handoff (for each reason above, or with no
-  coordinator choice) sends the live coordinator one line, the role models
-  notice, when one or more task roles are set. The line starts with
+  open presence lock on `/proc` on Linux) and stages `/handoff_coordinator`
+  above 200000 tokens, using the `agy` command skill that the `agy` module
+  links. On platforms without `/proc` (such as macOS) or without a unique
+  presence lock, its token count is `null` and no handoff is staged.
+  Unknown tokens give `null` and no handoff. Before the stage, the helper
+  finishes the command build, transcript lookup, token count, space-wide
+  sole-fallback check (for fallback targets: still no explicit coordinator and
+  this terminal is still the sole fallback candidate), and target pane record
+  read before its `hc get`; after that read, `validate_coordinator_reread` and
+  `coordinator_prompt_state` read no state file. A coordinator whose space, role
+  tab, harness, PID, fallback eligibility, transcript, or token threshold
+  changed is skipped (reason on stderr, exit `0`). A still-eligible coordinator
+  at its prompt gets the command: state `idle` or `done`, or state `working`
+  with a `status.msg` that ends in ` still running` and at least one child
+  record in state `working` (`hc get` gives a child record as an object with
+  `state` or as its bare state string). Claude Code reports that `working` form
+  after a completed turn while it waits for background shells, agents or
+  monitors (for example `1 shell still running`); in a turn the message is the
+  detail of the tool call. Any other `working`, `blocked`, missing or other
+  state refuses with exit `1` and a line that says what the owner can do (for a
+  turn: wait for the end of the turn and press Start again), because text typed
+  into a turn or into a question can answer it. No retry. A tool detail that
+  itself ends in ` still running` while a background task runs looks like the
+  prompt; then the command goes into the input during the turn.
+- The stage: `hc send` always presses Enter, so the helper types with
+  `hc type` (feature `type_draft` of `herdr-core`), which types one line with
+  no Enter and holds it as a draft. It reads the pane record again, then runs
+  `hc connect` in framed mode: `terminal.get` (the last read, with the same
+  in-memory checks directly before the typing) and `terminal.read` of the
+  screen. Then it runs `hc --json type [conditions] -- <terminal> "<text>"`
+  (never `--force`). The conditions come from the last read: `--if` with the
+  status word, `--if-app` with `status.app`, and for `working` `--if-record`
+  with each `working` child record that has a title. `herdr-core` checks them
+  as it types: the status word, the app, and the presence and title of each
+  named child record, not its state and not `status.msg`. So a background
+  task that ends between the last read and the typing gives exit `10`, a skip,
+  when its record goes away or gets another title, even when the coordinator
+  is still at its prompt. This is a deliberate
+  cautious skip; the owner presses Start again. Then the helper reads the
+  screen again until the command shows in the input, at most 5 seconds. Each
+  read and its reply end in these 5 seconds. Only the screen read-back proves
+  the stage.
+- The reply of `hc type` maps by exit code and `error.kind`, never by the
+  message: exit `9` (`blocked`) refuses the run (exit `1`); exit `10`
+  (`status_mismatch`: a condition changed, or on Unix, with `--if-app`,
+  `--if-record` or `--if=done`, the shell of the terminal is back in front or
+  the core cannot read the program in front) and exit `13` (`draft_present`,
+  an earlier `hc type` still holds a draft; it does not prove this text) are
+  skips (exit `0`). Each other refusal of the table of `hc type` is a failed
+  stage with nothing typed. Exit `5` (`unavailable`), a timeout and each other
+  reply, also a malformed one, are an unknown outcome. No reply types again:
+  no second `hc type`, no `hc send`, no `hc type --release`, and no viewer
+  method except after the two fallback replies of the next item, when
+  `hc type` typed nothing.
+- The fallback, the viewer method: only exit `1` (`needs_update`, a core
+  without `type_draft`) and an `hc` with no subcommand `type`. After exit `2`
+  (`usage`) the helper decides by the CLI alone, with one call that types
+  nothing: `hc type --help`. Exit `2` with `usage` there means no subcommand
+  `type`, so the fallback. Exit `0` means that the `hc` has `type`, so a
+  failed stage with nothing typed; each other reply or a timeout is a failed
+  stage with nothing typed too, and no fallback. On the same connection the
+  helper sends `terminal.attach` as a typing viewer at the size of the
+  terminal and with no display facts (so neither the size nor the colors
+  change), and one data frame with the text and no Enter, as `hc attach` does
+  for a person. The handoff line then has `"method": "viewer"` and a `detail`
+  that says why, and each error line of that stage starts with the same fact.
+- The input on the screen: the lines between the last two rules of `─` (the
+  input box of Claude Code, Pi and `agy`). Text outside the box, for example the
+  history above it, never counts. The compare ignores whitespace and box
+  characters, so a command that wraps over more rows matches.
+- The stage types only when the read proves that the input holds no handoff
+  command. When the input already holds `/tenantext:handoff_coordinator` or
+  `/handoff_coordinator`, the stage types nothing: a skip with the reason
+  `a handoff command is already in the input`, exit `0`. So a second Start
+  adds no second command.
+- The stage also types nothing when the read is not `complete`, the screen is
+  empty, the screen shows no input box, or a rule of the box holds the scroll
+  marker of the Pi editor (`↑ 2 more` or `↓ 2 more`: rows of the input out of
+  view). Then the skip reason tells the owner to look at the input or to type
+  the command, and gives the command. Exit `0`.
+- The stage waits at most 15 seconds. A failed stage is exit `1` with a line
+  that starts with `handoff not staged:`, and nothing is typed. After the
+  write, only the input box of a complete read-back proves the stage: a
+  read-back without the command or without an input box, a failed or late
+  read or a lost connection is an unknown outcome (exit `1`, with
+  `look at the coordinator terminal`), and the run types nothing more. The line
+  of a staged command is
+  `{"version":1,"action":"handoff_staged","terminal":"<address>","ok":true}`
+  (with `method` and `detail` after the viewer method); it counts in `done`
+  and has no `pending` and no `result`.
+- A draft of the owner in the input stays: the command goes in at the
+  cursor, after the draft, and is no slash command until the owner moves or
+  deletes the draft. The helper refuses only a handoff command in the input,
+  no other draft.
+- `herdr-core` holds the text of `hc type` as a draft: `hc send` to that
+  terminal fails with exit `12` (`draft_held`) and core notes wait, until the
+  owner presses Enter, the program ends or is replaced,
+  `hc type --release <terminal>` ends the hold, or on Unix the shell of the
+  terminal comes back in front (when the text was typed into a program that
+  runs from that shell, and the core could read that program). Guessed clears
+  (`ctrl+u`, `ctrl+c`, `Esc Esc`) keep the hold. Warning: send or release a
+  held draft before a core upgrade or downgrade; an older core does not keep
+  it.
+- Warning, the viewer method only: an agent message or a core note to the
+  coordinator waits for that draft only `draft_wait` seconds after the last
+  key (`herdr-core` config, default 60). Then `herdr-core` types it after the
+  command and presses Enter, and the handoff starts with that text in its
+  arguments. Finish the command soon after Start, or clear it.
+- A real run that plans no handoff (for example tokens at or below 200000,
+  unknown tokens such as a Pi session with no saved record or an `agy` session
+  without a unique presence lock, or no coordinator choice) and has a single live coordinator plans
+  one line, the role models notice, when one or more task roles are set. The
+  notice is an alternative plan when no handoff is planned, not a fallback after
+  a planned handoff fails its pre-send recheck, and two or more fallback
+  candidates suppress it as well. The line starts with
   `[Herdr app Start]` and gives the `spawn.py` inputs of researcher (also
   scout), worker and reviewer, and the rule that they come before the local
-  models file. The checks before the send are the final `hc get`, the same
-  metadata check as for the handoff (space, tab, harness, PIDs) and the prompt
-  state; no transcript or token check. A coordinator that is not at its prompt
-  or that changed gets nothing: a skip line on stderr, exit `0`. The send uses
-  the background terminal of the handoff, with the files
+  models file. The parent, the detached send child, and the synchronous fallback
+  each run the same pre-send recheck as the handoff (space-wide sole-fallback
+  check for fallback targets, pane record read before the final `hc get`, then
+  `validate_coordinator_reread` and `coordinator_prompt_state` with no state-file
+  read; no transcript or token check). A coordinator that is not at its prompt or that
+  changed gets nothing: a skip line on stderr and exit `0` in the parent or
+  synchronous fallback, or `outcome: "not_delivered"` and `ok: false` in the
+  result file from the detached child. The send runs in a background terminal
+  of `herdr-core` (see below), with the files
   `<state>/role-set/notice-send-<run id>.json` and `notice-job-<run id>.json`
   (the child removes the job file when it reads it; result files older than
   7 days go at a later send), `--if idle` for `idle` and never `--force`. In the
   fallback in the run, a send that fails is a skip line and exit `0`. The line
   is `{"version":1,"action":"role_models","terminal":"<address>","ok":true,"pending":true,"result":"<path>"}`
   (no `pending` and `result` in the fallback), it does not count in `done`, and
-  `times` has `notice`. After the start of the background send or a delivered
-  send, the record `<state>/role-set/notice-last.json` (mode 600) keeps the
-  address, the roles value, the coordinator program PID and the terminal PID;
-  a later Start with the same four values sends no notice. Entries older than
+  `times` has `notice`. The record `<state>/role-set/notice-last.json` (mode
+  600) keeps the address, the roles value, the coordinator program PID and the
+  terminal PID; a later Start with the same four values sends no notice. The
+  parent writes the entry before it starts the background send, and the job
+  carries the value and both PIDs. When the child ends with a known
+  `not_delivered` outcome (a refused recheck, or `hc send` reports
+  `not_delivered`), it removes that entry if the entry still holds the same
+  value and PIDs, before it writes the result file, so the next Start can send
+  the notice. An `ok`, `error` or unknown outcome keeps the entry, and a pending
+  send keeps it until the child ends. When the background terminal does not
+  start, the parent removes the entry and writes it again only after a
+  delivered synchronous send. Entries older than
   7 days go; a record that cannot be read or written never fails the run. A
   dry run has `role_models`: `true` when these conditions hold at plan time
   (the prompt state is not part of it).
@@ -375,16 +498,21 @@ An overview for people, with a picture of the Herdr app, is in
   watches the terminals). The pre-send checks lower the risk of acting on an
   occupied or changed terminal, but are no proof (for example, a shell waiting
   in a builtin such as `read`, or a change after the final read, is not ruled
-  out), and `herdr-core` performs no prompt-readiness, session-identity or
-  `done`-state check at delivery time. Each `hc send` waits for the smaller of
+  out), and `herdr-core` performs no prompt-readiness or session-identity
+  check at delivery time; only the stage gives it the status word, the app
+  and the working child records of the last read as conditions of `hc type`.
+  Each `hc send` waits for the smaller of
   90 seconds and the remaining 10-minute run deadline; on timeout, the helper
   reports an unknown delivery outcome and never sends again; the background
-  handoff send waits 90 seconds and writes that outcome to its result file.
+  notice send waits 90 seconds and writes that outcome to its result file.
   `herdr-core` holds a send up to 60 seconds after a person's last key in the
   terminal, so a draft near the end of the run can give that unknown outcome.
+  The stage of the handoff does not wait for a draft: `hc type` waits only
+  for a pause of about 3 seconds in the typing of a person, and the viewer
+  method types at once.
 - An `agy` pane gets the role prompt file and the first message of
   `spawn.py` (`agy_first_message`), after the other launches and the
-  handoff. The startups of the panes can overlap; the helper waits at most
+  staged handoff. The startups of the panes can overlap; the helper waits at most
   90 seconds in total for their ready status: `status.app` is the `agy` app
   of `herdr-core` (`antigravity`), the `foreground` program is `agy`, and
   the state is `idle` or `done`. Then the helper tries to deliver the
@@ -399,26 +527,27 @@ An overview for people, with a picture of the Herdr app, is in
   `first_message` before a task goes to the pane: for `"not sent"`, read
   the terminal and send the first message by hand if it is needed.
 - Dry run prints one preview JSON line on stdout (including `launch` and
-  `skip`). A real run writes only finished `launch`/`handoff`/`role_models` action lines
+  `skip`). A real run writes only finished `launch`/`handoff_staged`/`role_models` action lines
   (`ok: true`) and the final summary line on stdout, with one plain line on
   stderr for each skipped terminal (both plan-time and delivery-time skips,
-  combining reasons, excluding a coordinator that receives a handoff, and
+  combining reasons, excluding a coordinator that gets a staged handoff, and
   replacing line breaks and control characters in dynamic fields with spaces).
   The final summary line of a real run, `ok` true or false, has `times`: the
   whole milliseconds of each step that ran (`total`, `discover`, `plan`,
-  `launch`, and for a handoff `context`, `get`, `send`), with
-  `coordinator_status` (the status read before the send).
-  The handoff `hc send` runs in a background terminal of `herdr-core`
+  `launch`, `notice`, and for a handoff `context`, `get`, `stage`), with
+  `coordinator_status` (the status read before the stage).
+  The notice `hc send` runs in a background terminal of `herdr-core`
   (`hc run --bg --no-parent --rm --no-notify`, with no space or tab label),
   because `hc exec` ends each process that the helper starts when the helper
-  ends. So the run does not wait for a send that `herdr-core` holds: `send` is
-  the time to start the terminal, and `times` has `send_detached: true`. The handoff line has `pending: true`
-  and `result`, the path of the file
-  `<state>/role-set/handoff-send-<run id>.json` where the child writes `ok`,
+  ends. So the run does not wait for a send that `herdr-core` holds. The notice
+  line has `pending: true` and `result`, the path of the file
+  `<state>/role-set/notice-send-<run id>.json` where the child writes `ok`,
   `outcome`, `error`, `send_ms` and `send_result` (the JSON object of
   `hc send --json`) when the send ends. When the background terminal does not
-  start, the helper sends in the run itself, with `send_result` and
-  `send_fallback: true` in `times` and no `pending`.
+  start, the helper sends in the run itself, with no `pending`. The stage of
+  the handoff needs no background terminal: `hc type` waits for no draft,
+  only for a short quiet pause, and `herdr-core` takes the keys of a viewer
+  at once, so the stage ends within its 15 seconds.
   Exit codes are in `contract.json` (`role_set`: `0` ok, `1` action or internal
   error, `2` bad input).
 - The fixed model keys are `claude/<alias>`, `codex/<name>` and `agy/neon`.
@@ -441,8 +570,9 @@ An overview for people, with a picture of the Herdr app, is in
 - `herdr-role-set --coordinator-tokens` is read-only. In one call (bounded by a
   20-second deadline) it lists live local terminals across all spaces, picks
   each space's coordinator (an explicit coordinator wins; otherwise the newest
-  live agent with no role label, no task role and outside task-role tabs whose
-  `where` label ends in ` / 1` or ` / coordinator`), reads its transcript token
+  live agent with live `hc` agent metadata, no shell foreground, no `skill.role`
+  label, no valid record, no task role and outside task-role tabs whose `where`
+  label ends in ` / 1` or ` / coordinator`), reads its transcript token
   count, and prints one JSON line:
 
   ```json
@@ -457,8 +587,11 @@ An overview for people, with a picture of the Herdr app, is in
   Unverified ownership, unreadable descriptors or child listings, zero or
   multiple presence locks, a missing transcript, or no `/proc` (such as macOS)
   gives `null`.
-  `--dry-run` uses the same coordinator fallback rule for `coordinator_tokens`
-  (without enabling handoff or role-models notice for an unlabeled terminal).
+  `--set` and its `--dry-run` use the same coordinator fallback rule for
+  `coordinator_tokens`, and require a single fallback candidate for handoff and
+  role-models notice (two or more fallback candidates of any harness suppress
+  both actions while the newest still supplies the count; see the handoff rule
+  above).
   Extra arguments exit `2`; a core failure or deadline exit `1` with
   `{"version":1,"ok":false,"error":"<cause>"}`.
 - Each of the four roles also takes a key `copilot/<id>`. For a set with a
@@ -523,7 +656,7 @@ python3 $S/handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1
 
 `--roles` takes the value of the `roles=` argument of the handoff command unchanged: `<role>:<harness>:<model>[:<thinking>]`, joined by commas. The roles are researcher, scout, worker and reviewer; the harness is `pi`, `claude` or `agy`, or `claude1` or `claude2` for an account of `claude`, which the section "Role models of the owner" writes as `--harness claude --account 1` or `2`. A bad value exits 2 and starts nothing.
 
-In Claude Code, run it with `run_in_background: true`, because the wait can pass the 10-minute limit of a foreground call. In Pi, run it in `bash`.
+In Claude Code, run it with `run_in_background: true`, because the wait can pass the 10-minute limit of a foreground call. In Pi, run it in `bash`. In `agy`, run it as one plain background command with `BypassSandbox` set to true and no shell variable, as `tenant-kit.md` says.
 
 | Step | What `handoff.py` does |
 | --- | --- |
@@ -536,7 +669,7 @@ In Claude Code, run it with `run_in_background: true`, because the wait can pass
 
 On herdr-core (a pane of the Herdr app) the steps and the exits are the same, with these points:
 
-- Checks: your terminal is a local pane of the Herdr app, and its valid record of `init.py` or `spawn.py` has the role coordinator and your space. Else exit 2: run `init.py` first.
+- Checks: your terminal is a local pane of the Herdr app, and its valid record of `init.py` or `spawn.py` has the role coordinator and your space. Else exit 2: run `init.py` first. A first-tab coordinator with no record must run `init.py` before `handoff.py` (which `/handoff_coordinator` instructs).
 - Panes: the section lists the live local terminals of your space that are not you and no coordinator, and that host an agent or have a valid record. When the list of the core fails, exit 2 and nothing starts.
 - Start: the new coordinator goes into your tab. The first coordinator of a space has no name, so it counts as number 1: the new one is `<project>-coordinator-2`, then `-3`.
 - Start: the new coordinator gets the label `herdr.split=down`, so its pane appears below yours.
@@ -544,7 +677,7 @@ On herdr-core (a pane of the Herdr app) the steps and the exits are the same, wi
 - Failed kill: the local record is written back and the exit is 8. While your terminal stays live, the helper removes nothing.
 - To show a pane to the user, use `hc read <address>` in place of `herdr agent read`.
 
-The command closes your own pane after a confirmed handoff; do not close it yourself. Stop your own background waits on task panes before you run it, or let the new coordinator collect those replies with `ask.py <pane-id> --wait-only`.
+The command closes your own pane after a confirmed handoff; do not close it yourself. Stop your own background waits on task panes before you run it, or let the new coordinator collect those replies with `ask.py <pane-id> --wait-only`. Your last message before the close is a short report in the active report format, with its Next block.
 
 | Exit of `handoff.py` | Meaning | What to do |
 | --- | --- | --- |
@@ -660,8 +793,10 @@ prompt must be in it whole, and a shorter prompt never matches.
 
 The reply is the `content` of the last `PLANNER_RESPONSE` after that entry
 and before the next `USER_INPUT`, when that step is done and calls no tool. A reply that the file cuts (its
-`truncated_fields` names `content`) ends with a line that says so; read the
-rest on the screen. The line `note: the core gave no transcript path; the
+`truncated_fields` names `content`) ends with a line that says so. When the
+task names a result file, read that file before you close the pane or accept
+the result. Read the rest on the screen only when the task asked for no file.
+The line `note: the core gave no transcript path; the
 reply below is from the agy transcript on disk: <path>` comes before the
 reply. Without exactly one file, or when the file has a shape that the
 reader does not know, `ask.py` prints `NO TRANSCRIPT PATH` and the screen

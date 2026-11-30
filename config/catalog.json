@@ -73,8 +73,8 @@
       "group": "tenantext",
       "title": "Status footer",
       "description": "A footer with the quota, context and health readings.",
-      "when_on": "It polls the health URLs that you set. It runs okknow doctor, which signs in to your OpenKnowledge server, and artifacts status, which asks the local artifacts server on 127.0.0.1. It also runs its own copy of the context meter: with nextMoveUrl set in context-meter/settings.json, it sends counters and the last 300 characters of your last message to that URL, and that service can call a decision model, which can cost money. It writes its settings file and an example file in the profile. Set \"enabled\": false in ops-footer/settings.json to turn it off.",
-      "when_off": "Pi shows its own footer. No health polls, no runs of okknow or artifacts and no context decisions from the footer. The context-meter extension can still send its own.",
+      "when_on": "It polls the health URLs that you set. It runs okknow doctor, which signs in to your OpenKnowledge server, and servr status, which asks servr, the local server, on 127.0.0.1. It also runs its own copy of the context meter: with nextMoveUrl set in context-meter/settings.json, it sends counters and the last 300 characters of your last message to that URL, and that service can call a decision model, which can cost money. It writes its settings file and an example file in the profile. Set \"enabled\": false in ops-footer/settings.json to turn it off.",
+      "when_off": "Pi shows its own footer. No health polls, no runs of okknow or servr and no context decisions from the footer. The context-meter extension can still send its own.",
       "default": "on",
       "needs": ["credentials"],
       "docs": "docs/guides/modules.md"
@@ -256,23 +256,34 @@
       "docs": "docs/guides/modules.md#okknow"
     },
     {
-      "name": "artifacts",
+      "name": "servr",
+      "group": "skills",
+      "title": "servr local server",
+      "description": "The servr skill and command: start, stop or check servr, the local web server of the kit on 127.0.0.1 with the pages Artifactr, Walkr and Memory, and copy the folders of an earlier install with servr migrate.",
+      "when_on": "servr start runs the server on 127.0.0.1, port 6790 by default, with a root page, the artifactr page /artifactr, the Walkr page /walkr and, with the memory module, the Memory section /memory/. These pages need a login with the user admin and a key: the first start writes the key into the Keychain on macOS, else Bitwarden with an unlocked session, else Vault, or a file of mode 0600 that you choose, and keeps only its hash. servr login rotate makes a new key. With Walkr, the server passes the Walkr Compare page to the live Walkr server, and servr walkr-url prints the private address of that page. The server has one event channel for a desktop app, /events/v2, behind a token in a file of mode 0600. servr off stops this server, the memory viewer and, when Linux proves ownership of the listener, the live Walkr server. It writes a state file, two token files, the hash file of the key and a log in ~/.local/state/tenant-servr and ~/.config/tenant-servr. The install writes no configuration and starts no server.",
+      "when_off": "Pi does not load the skill. A running server does not stop.",
+      "default": "ask",
+      "needs": ["consent"],
+      "docs": "docs/guides/modules.md#servr"
+    },
+    {
+      "name": "artifactr",
       "group": "skills",
       "title": "Artifact uploads",
-      "description": "The artifacts skill and command: store an HTML or Markdown file in the local artifact store and get a view link of the local artifacts server.",
-      "when_on": "After a secret scan, a file goes into the store ~/.local/share/tenant-artifacts/store of this computer, with scratch files of the scan. With artifacts setup --remote HOST, it goes over SSH into the store of HOST instead. The install writes no configuration, needs no token and starts no server. The view link is confidential.",
+      "description": "The artifactr skill and command: store an HTML or Markdown file in the artifactr store and get a view link of the artifactr page of servr. It comes with servr.",
+      "when_on": "After a secret scan, a file goes into the store ~/.local/share/tenant-artifactr/store of this computer, with scratch files of the scan. With artifactr setup --remote HOST, it goes over SSH into the store of HOST instead. The install writes no configuration, needs no token and starts no server. The view link is confidential. With a retention set by artifactr retention, the server deletes the older artifacts.",
       "when_off": "Pi does not load the skill. Other ways to publish a file still work.",
       "default": "ask",
       "needs": ["consent"],
-      "docs": "docs/guides/modules.md#artifacts"
+      "docs": "docs/guides/modules.md#servr"
     },
     {
-      "name": "artifacts-prompt",
+      "name": "servr-prompt",
       "group": "skills",
-      "title": "/artifacts-server command",
-      "description": "A Pi prompt that starts, stops or checks the local artifacts server. It comes with artifacts.",
-      "when_on": "/artifacts-server start runs the artifacts server on 127.0.0.1, port 6790 by default, with a root page, the artifacts page /artifacts, the Walkr page /walkr and, with the memory module, the Memory section /memory/. These pages need a login with the user admin and a key: the first start writes the key into the Keychain on macOS, else Bitwarden with an unlocked session, else Vault, or a file of mode 0600 that you choose, and keeps only its hash. /artifacts-server rotate makes a new key. With Walkr, the server passes the Walkr Compare page to the live Walkr server, and /artifacts-server walkr prints the private address of that page. The server has one event channel for a desktop app, /events/v1, behind a token in a file of mode 0600. /artifacts-server off stops this server, the memory viewer and, when Linux proves ownership of the listener, the live Walkr server. It writes a state file, two token files, the hash file of the key and a log. With a retention set by artifacts retention, it deletes the older artifacts.",
-      "when_off": "You run the artifacts command by hand. A running server does not stop.",
+      "title": "/servr command",
+      "description": "A Pi prompt that starts, stops or checks servr, the local server. It comes with servr.",
+      "when_on": "/servr start, /servr off and /servr status run the servr command; /servr walkr prints the private address of the Walkr page, and /servr rotate makes a new admin key.",
+      "when_off": "You run the servr command by hand. A running server does not stop.",
       "default": "ask",
       "needs": ["consent"],
       "docs": "docs/guides/modules.md#local-server"
@@ -303,8 +314,8 @@
       "name": "memory",
       "group": "memory",
       "title": "Memory viewer",
-      "description": "A read-only web page for the memories of your agent memory systems: OpenViking, OpenKnowledge, llm-wiki, hermes-memory and AgentCore. It is the section /memory/ of the local artifacts server.",
-      "when_on": "The installer downloads the dependencies of packages/memory (the AWS SDK for the AgentCore source) with npm. artifacts start then also starts the viewer on 127.0.0.1. Without the settings file ~/.config/tenant-artifacts/memory-sources.json it shows synthetic sample data. With that file it reads your private memory and shows it on the page, behind the login of the local server. Nothing that it reads leaves the computer.",
+      "description": "A read-only web page for the memories of your agent memory systems: OpenViking, OpenKnowledge, llm-wiki, hermes-memory and AgentCore. It is the section /memory/ of servr, the local server.",
+      "when_on": "The installer downloads the dependencies of packages/memory (the AWS SDK for the AgentCore source) with npm. servr start then also starts the viewer on 127.0.0.1. Without the settings file ~/.config/tenant-servr/memory-sources.json it shows synthetic sample data. With that file it reads your private memory and shows it on the page, behind the login of the local server. Nothing that it reads leaves the computer.",
       "when_off": "The local server has no Memory section; its page says that the viewer is not installed. The memory systems do not change.",
       "default": "ask",
       "needs": ["consent", "node24"],
@@ -333,6 +344,17 @@
       "docs": "packages/tenantext/docs/herdr-watch.md"
     },
     {
+      "name": "side-browser",
+      "group": "herdr",
+      "title": "Herdr app side browser",
+      "description": "A skill that teaches the agent the side-browser command of the Herdr app: show a web page or a local HTML file beside its terminal, reload it, set its width and read its state.",
+      "when_on": "It needs a Herdr app built with the servo feature on Linux, with its browser mod installed; the kit installs neither. The pages that the agent opens load in the browser block of the window, with the cookies and the storage of its web profile.",
+      "when_off": "No side-browser guidance for the agent. The command of the Herdr app stays.",
+      "default": "on",
+      "needs": [],
+      "docs": "docs/herdr-setup.md"
+    },
+    {
       "name": "questions",
       "group": "herdr",
       "title": "Question tool",
@@ -347,9 +369,9 @@
       "name": "agy",
       "group": "herdr",
       "title": "Antigravity CLI (agy)",
-      "description": "The kit parts for the agy command of Antigravity CLI: the plain reply style, the kit rules, the kit skills, the kit command rules and, with the OpenViking Claude Code plugin, the OpenViking memory hooks. --with all leaves it out.",
-      "when_on": "The installer links two rule files (three with the artifacts module) and the kit skills into ~/.gemini/config and writes the hooks.json key tenant-kit. With the skills herdr, dummies and okknow, it writes sandbox rules into ~/.gemini/antigravity-cli/settings.json: these let the Herdr pane scripts, page.py and three read-only okknow commands leave the agy terminal sandbox with no question. With the OpenViking plugin, it also writes the hooks.json key openviking, an MCP entry and three read-only allow rules; the hooks send the conversation of agy to your OpenViking server. Each other file and key stays, and a changed JSON file gets one backup. It also sets the statusLine key of that file to the ops-footer status line of the kit when the key is absent or equal to its record ~/.gemini/config/tenant-kit-statusline.json. At run time the status line sends the usage requests of the active Pi profile (Codex, Claude, Copilot, agy /usage) and the health GET requests of its healthUrls in a detached background run; see docs/guides/privacy.md. It needs a folder ~/.gemini/config: run agy one time and sign in first. It never installs agy and never reads the login.",
-      "when_off": "agy has none of the kit parts. A later run without it removes nothing: python3 scripts/kit_agy.py remove in the clone removes them.",
+      "description": "The kit parts for the agy command of Antigravity CLI: the Simplified English reply style, the kit rules, the kit skills, the kit command rules and, with the OpenViking Claude Code plugin, the OpenViking memory hooks. --with all leaves it out.",
+      "when_on": "The installer links two rule files (three with the servr module) and the kit skills into ~/.gemini/config and writes the hooks.json key tenant-kit. With the skills herdr, dummies and okknow, it writes sandbox rules into ~/.gemini/antigravity-cli/settings.json: these let the Herdr pane scripts, page.py, state.py status and three read-only okknow commands leave the agy terminal sandbox with no question. With the OpenViking plugin, it also writes the hooks.json key openviking, an MCP entry and three read-only allow rules; the hooks send the conversation of agy to your OpenViking server. Each other file and key stays, and a changed JSON file gets one backup. It also sets the statusLine key of that file to the ops-footer status line of the kit when the key is absent or equal to its record ~/.gemini/config/tenant-kit-statusline.json. At run time the status line sends the usage requests of the active Pi profile (Codex, Claude, Copilot, agy /usage) and the health GET requests of its healthUrls in a detached background run; see docs/guides/privacy.md. With mcp-codemode too, it runs npm ci in packages/agy-codemode when node cannot load the two dependencies of the server (when both load, it runs no npm ci and does not compare their versions with the lock file), and writes the codemode MCP server of the kit into mcp_config.json with its record ~/.gemini/config/tenant-kit-codemode-entry.json, its list file ~/.gemini/config/tenant-kit-codemode.json when absent, and the allow rule mcp(codemode/codemode_read): a script that calls only the read-only tools of the list runs with no question, and agy asks before each other script. It needs a folder ~/.gemini/config: run agy one time and sign in first. It never installs agy and never reads the login.",
+      "when_off": "agy has none of the kit parts. A later run without it removes nothing: python3 scripts/kit_agy.py remove in the clone removes them. A run with agy and without mcp-codemode removes the codemode server entry and its rule, and keeps the list file.",
       "default": "off",
       "needs": [
         "consent"

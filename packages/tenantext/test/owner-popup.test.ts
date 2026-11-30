@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawnSync as spawnSyncUnlimited, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -7,11 +7,11 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
 import { checkA2uiMessages } from "../../walkr/src/a2ui.js";
 import { buildSurfaceSpec, effectiveAnswer, renderedButtonSpecs, surfaceIdFor, toCreateSurfaceMessages, type A2uiComponent, type CoordinatorGroup, type RowViewState, type SurfaceState } from "../owner-popup/a2ui.ts";
-import { createHcClient, createProducer, roleOfTerminal, type HcClient, type TerminalRecord } from "../owner-popup/producer.ts";
+import { createHcClient, createProducer, roleOfTerminal, spaceOfTerminal, type HcClient, type TerminalRecord } from "../owner-popup/producer.ts";
 import { extractExcerpt, extractOwnerRows, isRiskyByWords, splitChoices } from "../owner-popup/rows.ts";
 
 // The eight harm-guarding tests of PLAN-3 section 5, and test 9 for the receipt of a delivered answer.
@@ -38,9 +38,40 @@ const SUPPORTED_HERDR_COMPONENTS = new Set([
 	"Tabs",
 ]);
 
+// A handle that a failed cleanup leaves open keeps this process alive, and `npm test` waits for it. So each test, with
+// the end of the process after the last one, has this time limit. The timer itself keeps no process alive.
+const TEST_LIMIT_MS = 120_000;
+let runningTest = "(no test started)";
+const testLimit = setTimeout(() => {
+	process.stderr.write(
+		`Timed out after ${TEST_LIMIT_MS} ms in or after test "${runningTest}"; open resources: ${process.getActiveResourcesInfo().join(", ")}\n`,
+	);
+	process.exit(1);
+}, TEST_LIMIT_MS);
+testLimit.unref();
+beforeEach((t) => {
+	runningTest = t.name;
+	testLimit.refresh();
+});
+
+/** `spawnSync` blocks the timer above, so each child has a time limit of its own. */
+function spawnSync(file: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) {
+	const res = spawnSyncUnlimited(file, args, { timeout: 30_000, ...options });
+	if ((res.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") throw new Error(`Timed out waiting for child ${args.join(" ")}`);
+	return res;
+}
+
 function makeTempDir(t: test.TestContext, prefix: string): string {
 	const dir = mkdtempSync(join(tmpdir(), prefix));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	// This `after` hook runs first, and a throw makes node skip the later ones: the producer stays open and the process
+	// never ends. A fake `hc schema` child can still write its log here (ENOTEMPTY), so retry, and never throw.
+	t.after(() => {
+		try {
+			rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+		} catch (error) {
+			t.diagnostic(`temporary directory not removed: ${String(error)}`);
+		}
+	});
 	return dir;
 }
 
@@ -1463,7 +1494,7 @@ test("8. producer refuses non-local peer, Host, Origin, 5th socket, >16 KiB fram
 	assert.equal(await rawFrameCloseCode(producer.port, "/a2ui", oversizeHeader), 1009);
 
 	// Plain HTTP POST cannot add a task.
-	const httpRes = await fetch(`http://127.0.0.1:${producer.port}/a2ui`, { method: "POST", body: "{}" });
+	const httpRes = await fetch(`http://127.0.0.1:${producer.port}/a2ui`, { method: "POST", body: "{}", signal: AbortSignal.timeout(5000) });
 	assert.ok(httpRes.status >= 400);
 
 	// 4 open sockets succeed; 5th gets 503.
@@ -2479,4 +2510,38 @@ test("27. an open group whose terminal is finished, or no longer exists, gets on
 		assert.equal(deletes.length, 1, address);
 	}
 	assert.equal(producer.getState().coordinators.length, 0);
+});
+
+// Test 28: the space of a terminal is the text of its label `where` before the last " / ".
+test("28. spaceOfTerminal gives the text of the label where before its last separator, else undefined", () => {
+	assert.equal(spaceOfTerminal({ where: "tenant-comfy / 1" }), "tenant-comfy");
+	assert.equal(spaceOfTerminal({ where: "space-a / part / coordinator" }), "space-a / part");
+	assert.equal(spaceOfTerminal({}), undefined);
+	assert.equal(spaceOfTerminal({ where: "tenant-comfy" }), undefined);
+});
+
+// Test 29: the title of a surface is the space of the coordinator terminal; the caption keeps the name and the address.
+test("29. the header title is the space from hc get, else Owner tasks, and the caption holds the name and the address", async (t) => {
+	const dir = makeTempDir(t, "owner-popup-t29-");
+	const dummiesFile = join(dir, "state.json");
+	writeFileSync(dummiesFile, JSON.stringify({ claude: "on" }));
+	const fakeHc = makeFakeHc(dir, { address: "t29s", name: "tenant-comfy-coordinator-1", state: "live", status: { state: "idle" }, labels: { where: "tenant-comfy / 1" } });
+	const producer = await createProducer({ port: 0, stateDir: join(dir, "state"), dummiesFile, hc: createHcClient(fakeHc.binPath), decider: false, writer: false });
+	t.after(() => producer.close());
+	const header = (address: string) => {
+		const group = producer.getState().coordinators.find((c) => c.address === address);
+		assert.ok(group, address);
+		const byId = new Map(buildSurfaceSpec(group).components.map((c) => [c.id, c]));
+		return { title: byId.get("hdr_title"), coord: byId.get("hdr_coord") };
+	};
+
+	await producer.addReport({ address: "t29s", reportText: MOCKUP_FIXTURE });
+	assert.equal(header("t29s").title?.text, "tenant-comfy");
+	assert.equal(header("t29s").title?.variant, "h4");
+	assert.equal(header("t29s").coord?.text, "tenant-comfy-coordinator-1 · t29s");
+
+	fakeHc.setTerminal({ address: "t29n", state: "live", status: { state: "idle" }, labels: { "skill.role": "coordinator" } });
+	await producer.addReport({ address: "t29n", reportText: MOCKUP_FIXTURE });
+	assert.equal(header("t29n").title?.text, "Owner tasks");
+	assert.equal(header("t29n").coord?.text, "t29n");
 });

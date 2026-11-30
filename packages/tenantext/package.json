@@ -14,7 +14,7 @@
     "node": ">=24.0.0 <25"
   },
   "scripts": {
-    "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts",
+    "test": "SERVR_TRAVELR_NO_JOB=1 node --experimental-strip-types --no-warnings --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "doctor": "node --experimental-strip-types --no-warnings scripts/doctor.ts"
   },

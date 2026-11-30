@@ -1,8 +1,8 @@
 /* The memory viewer. docs/design.md gives the type roles and the layout.
 
-   The colours are the Torch tokens of theme.css (Torch Light, and Torch Dark when the reader chose a dark theme).
-   This block gives the names of this style sheet their Torch values, so each rule below reads one name. The five
-   source hues and the white plate of a logo are the identity of a source; they are not theme colours. */
+   The colours are the tokens of theme.css: the theme that the reader chose, Torch Light by default. This block gives
+   the names of this style sheet their theme values, so each rule below reads one name. The five source hues and the
+   white plate of a logo are the identity of a source; they are not theme colours. */
 
 :root {
   --page: var(--canvas);
@@ -13,6 +13,7 @@
   --on-action: var(--btn-fg);
   --sample: var(--amber);
   --on-sample: #ffffff;
+  --sample-text: var(--sample);
   --error: var(--danger);
   --on-hue: #ffffff;
   --rule: var(--card-border);
@@ -34,10 +35,15 @@
   --r-pane: 9px;
   --top-h: 52px;
 }
-:root[data-theme="torch-dark"] {
+/* The dark themes: dark text on the sample colour and on a source hue, and lighter source hues. */
+:root:is([data-theme="torch-dark"], [data-theme="lavender-dark"], [data-theme="dark"], [data-theme="plum"],
+  [data-theme="night"], [data-theme="statue-dark"]) {
   --on-sample: var(--brand-ink); --on-hue: #100c2e;
   --c-openviking: #4CC2AE; --c-okknow: #B99AF0; --c-llmwiki: #E0B04F; --c-hermes: #F08AA8; --c-agentcore: #7FB2EA;
 }
+/* Original Light: the amber of Walkr has 2.7:1 with white. The banner keeps the amber with dark text, and amber text
+   on a card is the darker amber of Soft Day. */
+:root[data-theme="light"] { --on-sample: var(--strong-txt); --sample-text: #865600; }
 
 .src { --src: var(--graphite); }
 .src-openviking { --src: var(--c-openviking); }
@@ -64,7 +70,7 @@ h3 { font-size: 13px; font-weight: 700; }
 .skip:hover { color: var(--on-action); }
 .skip:focus { top: 8px; }
 
-/* ----- controls: the look of the Walkr and artifacts pages ----- */
+/* ----- controls: the look of the Walkr and artifactr pages ----- */
 button, select, input, .filter, .quiet {
   font: inherit; color: var(--ink); background: var(--panel2);
   border: 1px solid var(--edge); border-radius: var(--radius); padding: 5px 12px;
@@ -80,7 +86,7 @@ input::placeholder { color: var(--faint); opacity: 1; }
 /* ----- title bar ----- */
 .mode-banner { background: var(--sample); color: var(--on-sample); padding: 6px 20px; font-weight: 700; }
 /* The band: the navy bar of each section of the local web app, with the name of the section, the three section
-   links and the Theme list. The token names are those of the Walkr page and of the artifacts pages. */
+   links and the Theme list. The token names are those of the Walkr page and of the artifactr pages. */
 .top {
   position: sticky; top: 0; z-index: 20;
   display: grid; grid-template-columns: auto auto auto minmax(0, 1fr) auto; gap: 16px; align-items: center;
@@ -127,7 +133,7 @@ input::placeholder { color: var(--faint); opacity: 1; }
 }
 .rail-group-toggle.has-current { color: var(--ink); }
 .rail-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-/* A brand mark keeps its own colours, so it sits on a light plate in both themes. */
+/* A brand mark keeps its own colours, so it sits on a light plate in each theme. */
 .rail-logo {
   flex: none; width: 28px; height: 28px; padding: 3px; border-radius: 8px; object-fit: contain;
   background: var(--logo-plate); box-shadow: 0 0 0 1px var(--rule-soft);
@@ -211,7 +217,7 @@ thead th { font-weight: 600; color: var(--graphite); border-bottom: 1px solid va
 .unit { display: block; color: var(--graphite); font-weight: 400; font-size: 12.5px; }
 .state-word { display: block; font-weight: 600; }
 .state-detail { display: block; color: var(--graphite); font-size: 12.5px; max-width: 36ch; }
-.state-sample .state-word { color: var(--sample); }
+.state-sample .state-word { color: var(--sample-text); }
 .state-error .state-word { color: var(--error); }
 .facets { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; }
 .facet {
@@ -248,7 +254,7 @@ thead th { font-weight: 600; color: var(--graphite); border-bottom: 1px solid va
 .filter[aria-pressed="false"] { color: var(--graphite); background: transparent; box-shadow: none; }
 .filter-box { display: inline-grid; place-items: center; width: 14px; height: 14px; border: 1px solid var(--graphite); border-radius: 2px; font-size: 11px; line-height: 1; }
 .filter-count { color: var(--graphite); font-variant-numeric: tabular-nums; }
-.filter-note { font-size: 12px; color: var(--sample); }
+.filter-note { font-size: 12px; color: var(--sample-text); }
 .group { margin-bottom: 24px; padding-left: 12px; border-left: 4px solid var(--src); }
 .group h2 { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; }
 .group-count { color: var(--graphite); font-weight: 400; font-size: 13px; margin-left: 8px; }
@@ -280,7 +286,7 @@ thead th { font-weight: 600; color: var(--graphite); border-bottom: 1px solid va
 .source-head .rail-logo { width: 32px; height: 32px; }
 .source-head h1 { color: var(--src); }
 .mode-chip { font-size: 12px; border: 1px solid var(--rule); border-radius: 999px; padding: 1px 9px; color: var(--graphite); background: var(--panel2); }
-.mode-sample { color: var(--sample); border-color: var(--sample); }
+.mode-sample { color: var(--sample-text); border-color: var(--sample); }
 .source-search { display: flex; gap: 8px; margin-top: 12px; max-width: 560px; align-items: center; }
 .source-search input { flex: 1; min-width: 0; }
 .list-col h2 { margin-bottom: 6px; }

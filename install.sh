@@ -97,7 +97,7 @@ if [ -z "$name" ]; then ask "Name of $mode profile:"; name=$answer; fi
 desktop_module=computer-use
 [ "$(uname -s)" = Darwin ] && desktop_module=computer-use-macos
 # all means every optional module of this platform; it stands alone.
-optional_modules=wiki,hermes,mcp,$desktop_module,okknow,artifacts,walkr,memory
+optional_modules=wiki,hermes,mcp,$desktop_module,okknow,servr,walkr,memory
 # agy is a module for another harness (Antigravity CLI), so all leaves it out, as mcp-codemode.
 # The AWS rows: the components of config/manifest.json with a git source (scripts/kit_aws.py). all leaves them out.
 aws_modules=aws-core,aws-agents,aws-data-analytics,aws-agents-for-devsecops,aws-startup-advisor,aws-emulator
@@ -107,12 +107,12 @@ check_modules() {
     ,all,) modules=$optional_modules ;;
     *,all,*) fail "all stands alone; use $optional_modules, mcp-codemode, agy, $aws_modules, all or none" ;;
   esac
-  # The memory viewer is a section of the local server of the artifacts module.
+  # The memory viewer is a section of servr, the local server of the servr module.
   case ,$modules, in
     *,memory,*)
       case ,$modules, in
-        *,artifacts,*) ;;
-        *) fail "memory needs artifacts: the memory viewer is a section of the local artifacts server; use --with artifacts,memory" ;;
+        *,servr,*) ;;
+        *) fail "memory needs servr: the memory viewer is a section of servr, the local server; use --with servr,memory" ;;
       esac ;;
   esac
   # An AWS plugin row needs aws-core.
@@ -355,12 +355,12 @@ try:
     if modules == ['none']:
         modules = []
     aws_names = os.environ['aws_modules'].split(',')
-    if any(module not in ('wiki', 'hermes', 'mcp', 'mcp-codemode', 'computer-use', 'computer-use-macos', 'okknow', 'artifacts', 'walkr', 'memory', 'questions', 'agy', *aws_names)
+    if any(module not in ('wiki', 'hermes', 'mcp', 'mcp-codemode', 'computer-use', 'computer-use-macos', 'okknow', 'servr', 'walkr', 'memory', 'questions', 'agy', *aws_names)
            for module in modules):
         fail('unknown optional module; use ' + os.environ['optional_modules'] + ', mcp-codemode, agy, ' + os.environ['aws_modules'] + ', all or none')
     manifest = json.loads((kit / 'config/manifest.json').read_text())
     # questions is mandatory; accept its old --with name without installing twice. Only an npm source is a Pi package
-    # install: okknow, artifacts and walkr are tree packages, the AWS rows come from one git clone, and mcp-codemode
+    # install: okknow, servr and walkr are tree packages, the AWS rows come from one git clone, and mcp-codemode
     # has no package (Pi carries the MCP client and codemode).
     specs = ['npm:' + manifest['components'][module]['source']['spec']
              for module in dict.fromkeys([*modules, 'questions'])
@@ -378,9 +378,10 @@ try:
     okknow_package = kit / manifest['components']['okknow']['source']['path']
     okknow_script = okknow_package / 'skills/okknow/scripts/okknow'
     okknow_link = home / '.local/bin/okknow'
-    artifacts_package = kit / manifest['components']['artifacts']['source']['path']
-    artifacts_script = artifacts_package / 'skills/artifacts/scripts/artifacts'
-    artifacts_link = home / '.local/bin/artifacts'
+    # The servr module: one package with the two CLIs servr (the server) and artifactr (the files of the store).
+    servr_package = kit / manifest['components']['servr']['source']['path']
+    servr_links = {cid: (servr_package / f'skills/{cid}/scripts/{cid}', home / '.local/bin' / cid)
+                   for cid in ('servr', 'artifactr')}
     herdr_role_set_script = kit / 'packages/tenantext/skills/herdr/scripts/role_set.py'
     herdr_role_set_link = home / '.local/bin/herdr-role-set'
     choice = os.environ['runtime_choice']
@@ -402,11 +403,11 @@ try:
     end = '# <<< tenant-pi ' + name + ' <<<'
     launcher_mark = '# tenant-pi launcher: ' + name
     # With the okknow CLI link of the kit, the launcher puts its directory at the end of PATH.
-    # The same holds for the artifacts, Walkr and Herdr command links of the kit, which are in the same directory.
+    # The same holds for the servr, artifactr, Walkr and Herdr command links of the kit, which are in the same directory.
     walkr_link = home / '.local/bin/walkr-compare'
     okknow_path = ['export PATH="$PATH":' + shlex.quote(str(okknow_link.parent))] if (
         okknow_link.is_symlink() and okknow_link.resolve() == okknow_script.resolve()
-        or artifacts_link.is_symlink() and artifacts_link.resolve() == artifacts_script.resolve()
+        or any(link.is_symlink() and link.resolve() == script.resolve() for script, link in servr_links.values())
         or walkr_link.is_symlink() and walkr_link.resolve() == (kit / 'packages/walkr/src/walkr-compare.js').resolve()
         or herdr_role_set_script.is_file() and herdr_role_set_link.is_symlink()
         and herdr_role_set_link.resolve() == herdr_role_set_script.resolve()) else []
@@ -490,7 +491,7 @@ try:
     if not isinstance(packages, list):
         fail('settings packages must be a list')
     for desired in ([str(kit / 'packages/tenantext')] + ([str(okknow_package)] if 'okknow' in modules else [])
-                    + ([str(artifacts_package)] if 'artifacts' in modules else [])):
+                    + ([str(servr_package)] if 'servr' in modules else [])):
         found = False
         tail = '/packages/' + Path(desired).name
         for index, entry in enumerate(packages):
@@ -544,8 +545,9 @@ try:
               for item in component['resources']['skills']]
     if 'okknow' in modules:
         skills += [okknow_package / item for item in manifest['components']['okknow']['resources']['skills']]
-    if 'artifacts' in modules:
-        skills += [artifacts_package / item for item in manifest['components']['artifacts']['resources']['skills']]
+    if 'servr' in modules:
+        skills += [servr_package / item for cid in ('servr', 'artifactr')
+                   for item in manifest['components'][cid]['resources']['skills']]
 
     def agy_step(step):
         # The kit list of skills for agy: the skills of the Claude Code links above, with a SKILL.md.
@@ -554,8 +556,14 @@ try:
         for skill in skills:
             if (skill / 'SKILL.md').is_file():
                 args += ['--skill', str(skill)]
-        if 'artifacts' in modules:
-            args.append('--artifacts')
+        if 'servr' in modules:
+            args.append('--artifactr')
+        if 'walkr' in modules:
+            # The Walkr skills of the kit are templates: agy gets links to the copies that the Walkr setup renders.
+            args.append('--walkr')
+        if 'mcp-codemode' in modules:
+            # The codemode server of agy reaches the servers of <profile>/mcp.json that its list file names.
+            args += ['--mcp-codemode', str(profile)]
         done = subprocess.run(args, capture_output=True, text=True)
         sys.stderr.write(done.stderr)
         for line in done.stdout.splitlines():
@@ -571,14 +579,13 @@ try:
             return None
         return 'skipped: ' + str(okknow_link) + ' exists and is not a link of this kit'
 
-    def artifacts_link_state():
-        # Make or replace only a link of this kit; keep another artifacts command.
-        if not artifacts_link.exists() and not artifacts_link.is_symlink():
+    def servr_link_state(link):
+        # Make or replace only a link of this kit; keep another servr or artifactr command.
+        if not link.exists() and not link.is_symlink():
             return None
-        if artifacts_link.is_symlink() and (not artifacts_link.exists()
-                                            or artifacts_link.resolve().is_relative_to(kit.resolve())):
+        if link.is_symlink() and (not link.exists() or link.resolve().is_relative_to(kit.resolve())):
             return None
-        return 'skipped: ' + str(artifacts_link) + ' exists and is not a link of this kit'
+        return 'skipped: ' + str(link) + ' exists and is not a link of this kit'
 
     def herdr_role_set_link_state():
         # Make or replace only a link into this kit (also dangling); keep another herdr-role-set command.
@@ -677,7 +684,7 @@ try:
                   + ' (its setup writes the Walkr skills to ~/.claude, ~/.codex and ~/.agents, and the prompts to the profile)')
         if 'memory' in modules:
             print('memory: package ' + str(kit / 'packages/memory')
-                  + ' (npm ci installs its dependencies; artifacts start runs it as the section /memory/)')
+                  + ' (npm ci installs its dependencies; servr start runs it as the section /memory/)')
         if 'okknow' in modules:
             print('okknow: package ' + str(okknow_package))
             print('okknow: CLI link ' + str(okknow_link) + (' (' + okknow_link_state() + ')' if okknow_link_state() else ''))
@@ -691,10 +698,10 @@ try:
                 print('okknow: origin: the setup wizard asks for it')
             if 'mcp' in modules or 'mcp-codemode' in modules:
                 print('okknow: MCP server okknow in ' + str(mcp_path))
-        if 'artifacts' in modules:
-            print('artifacts: package ' + str(artifacts_package))
-            print('artifacts: CLI link ' + str(artifacts_link)
-                  + (' (' + artifacts_link_state() + ')' if artifacts_link_state() else ''))
+        if 'servr' in modules:
+            print('servr: package ' + str(servr_package))
+            for cid, (_, link) in servr_links.items():
+                print(cid + ': CLI link ' + str(link) + (' (' + servr_link_state(link) + ')' if servr_link_state(link) else ''))
         if 'agy' in modules:
             # The lines of the agy step; the step writes only when <home>/.gemini/config exists.
             agy_step('plan')
@@ -758,16 +765,17 @@ try:
         if not found or Path(found).resolve() != okknow_script.resolve():
             print('okknow:  ' + ('the okknow on PATH is ' + found if found else str(okknow_link.parent) + ' is not on PATH')
                   + '; the profile launcher adds ' + str(okknow_link.parent) + ' at the end of PATH')
-    elif action == 'artifacts-cli':
-        state = artifacts_link_state()
-        if state:
-            print(state, file=sys.stderr)
-        else:
-            artifacts_link.parent.mkdir(parents=True, exist_ok=True)
-            if artifacts_link.is_symlink():
-                artifacts_link.unlink()
-            artifacts_link.symlink_to(artifacts_script)
-            print('artifacts: ' + str(artifacts_link))
+    elif action == 'servr-cli':
+        for cid, (script, link) in servr_links.items():
+            state = servr_link_state(link)
+            if state:
+                print(state, file=sys.stderr)
+                continue
+            link.parent.mkdir(parents=True, exist_ok=True)
+            if link.is_symlink():
+                link.unlink()
+            link.symlink_to(script)
+            print(cid + ': ' + str(link))
     elif action == 'herdr-cli':
         if herdr_role_set_script.is_file():
             state = herdr_role_set_link_state()
@@ -966,17 +974,10 @@ case ,$modules, in
     fi
     case ,$modules, in *,mcp,* | *,mcp-codemode,*) helper okknow-mcp || okknow_failed=yes ;; esac ;;
 esac
-# artifacts: the CLI link. The run writes no user config and starts no server.
-artifacts_failed=no
+# servr: the CLI links servr and artifactr. The run writes no user config and starts no server.
+servr_failed=no
 case ,$modules, in
-  *,artifacts,*) helper artifacts-cli || artifacts_failed=yes ;;
-esac
-# agy: the rules, the kit skills, the command rules and, with the OpenViking Claude Code plugin, the memory hooks in
-# ~/.gemini/config (scripts/kit_agy.py). Without that folder the step prints one line and writes nothing.
-# A later run without agy removes nothing: python3 scripts/kit_agy.py remove does that.
-agy_failed=no
-case ,$modules, in
-  *,agy,*) helper agy || agy_failed=yes ;;
+  *,servr,*) helper servr-cli || servr_failed=yes ;;
 esac
 # The Walkr setup makes ~/.claude when it is absent. The Claude skill links of the kit follow the state before it.
 claude_dir=no; [ -d "$HOME/.claude" ] && claude_dir=yes
@@ -1049,8 +1050,33 @@ PY
       ' "$walkr_dir/src/setup.js" "$HOME" "$profile" || walkr_failed=yes
     fi ;;
 esac
+# agy: the rules, the kit skills, the command rules and, with the OpenViking Claude Code plugin, the memory hooks in
+# ~/.gemini/config (scripts/kit_agy.py). With walkr, also the links to the Walkr skills that the Walkr setup renders
+# into ~/.agents/skills, so this step runs after the walkr step. Without that folder the step prints one line and
+# writes nothing. A later run without agy removes nothing: python3 scripts/kit_agy.py remove does that.
+# With mcp-codemode too: first the dependencies of the codemode server of agy (packages/agy-codemode), then the step
+# writes its entry, its list file and the allow rule of codemode_read.
+agy_failed=no
+case ,$modules, in
+  *,agy,*)
+    case ,$modules, in
+      *,mcp-codemode,*)
+        codemode_dir=$kit/packages/agy-codemode
+        if ! command -v node >/dev/null 2>&1; then
+          echo 'agy:     no node command on PATH for the codemode server' >&2; agy_failed=yes
+        elif [ "${INSTALL_SKIP_PACKAGES:-}" != 1 ]; then
+          # A node_modules folder proves nothing: an interrupted npm run leaves one. Load each dependency.
+          codemode_deps() { (cd "$codemode_dir" && node --input-type=module -e 'await import("@earendil-works/pi-codemode"); await import("@earendil-works/pi-mcp");') >/dev/null 2>&1; }
+          if ! codemode_deps; then
+            (cd "$codemode_dir" && npm ci --ignore-scripts --omit=dev) && codemode_deps || {
+              echo 'agy:     the dependencies of packages/agy-codemode are not complete' >&2; agy_failed=yes; }
+          fi
+        fi ;;
+    esac
+    [ "$agy_failed" = yes ] || helper agy || agy_failed=yes ;;
+esac
 # memory: the dependencies of the memory viewer (the AWS SDK of its AgentCore source). The run links nothing and
-# changes no profile: the local server of the artifacts module starts the viewer as its section /memory/.
+# changes no profile: servr, the local server of the servr module, starts the viewer as its section /memory/.
 memory_failed=no
 case ,$modules, in
   *,memory,*)
@@ -1065,7 +1091,7 @@ case ,$modules, in
           echo 'memory:  the dependencies of packages/memory are not complete, or node is older than version 24' >&2; memory_failed=yes; }
       fi
     fi
-    [ "$memory_failed" = yes ] || echo "memory:  $memory_dir (artifacts start runs it as the section /memory/)" ;;
+    [ "$memory_failed" = yes ] || echo "memory:  $memory_dir (servr start runs it as the section /memory/)" ;;
 esac
 # The skill's own script turns DUMMIES on for Pi and writes the autostart block into the profile.
 dummies_failed=no dummies_on= dummies_status=
@@ -1117,8 +1143,8 @@ if [ "$herdr_cli_failed" = yes ]; then
   echo 'install: the herdr-role-set CLI link failed; the profile and the alias are in place' >&2
   exit 1
 fi
-if [ "$artifacts_failed" = yes ]; then
-  echo 'install: the artifacts CLI link failed; the profile and the alias are in place. See docs/guides/modules.md#artifacts' >&2
+if [ "$servr_failed" = yes ]; then
+  echo 'install: the servr CLI links failed; the profile and the alias are in place. See docs/guides/modules.md#servr' >&2
   exit 1
 fi
 if [ "$agy_failed" = yes ]; then

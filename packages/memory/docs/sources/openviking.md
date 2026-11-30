@@ -21,7 +21,7 @@ This example uses synthetic users, peer names, URLs and secret paths:
       "mode": "live",
       "name": "OpenViking \u00b7 sample",
       "baseUrl": "https://openviking.example.invalid",
-      "apiKeyFile": "/home/me/.config/tenant-artifacts/memory-secrets/openviking-sample",
+      "apiKeyFile": "/home/me/.config/tenant-servr/memory-secrets/openviking-sample",
       "roots": [
         {
           "uri": "viking://user/sample/memories/",
@@ -39,7 +39,7 @@ This example uses synthetic users, peer names, URLs and secret paths:
       "mode": "live",
       "name": "OpenViking \u00b7 sample-two",
       "baseUrl": "https://openviking.example.invalid",
-      "apiKeyFile": "/home/me/.config/tenant-artifacts/memory-secrets/openviking-sample-two",
+      "apiKeyFile": "/home/me/.config/tenant-servr/memory-secrets/openviking-sample-two",
       "roots": [
         {
           "uri": "viking://user/sample-two/memories/",
@@ -51,7 +51,7 @@ This example uses synthetic users, peer names, URLs and secret paths:
 }
 ```
 
-Keep your values in the settings file of the user (`~/.config/tenant-artifacts/memory-sources.json`, mode 0600), never in a tracked file.
+Keep your values in the settings file of the user (`~/.config/tenant-servr/memory-sources.json`, mode 0600), never in a tracked file.
 Each `apiKeyFile` is the path of a file with mode 0600 that holds one key.
 The adapter reads only `apiKeyFile`; it does not read keys from the environment.
 It caches the key until a request returns `denied`, including HTTP 401, HTTP 403 and structured permission errors.

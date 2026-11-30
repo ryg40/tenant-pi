@@ -128,13 +128,13 @@ class KitTuiTests(unittest.TestCase):
             planner = ['env', 'HOME=' + home, sys.executable, '-B', str(ROOT / 'scripts/kit_inventory.py'),
                        '--kit', str(ROOT), '--profile', home + '/demo', '--name', 'demo', '--json']
             inventory = json.loads(subprocess.run(planner, capture_output=True, check=True, timeout=60).stdout)
-            model = kit_tui.Model(inventory, json.loads((ROOT / 'config/catalog.json').read_text()), {'artifacts'},
+            model = kit_tui.Model(inventory, json.loads((ROOT / 'config/catalog.json').read_text()), {'servr'},
                                   planner=planner)
             items = {item.name: item for item in model.items}
-            model.toggle(items['artifacts'])
+            model.toggle(items['servr'])
             model.refresh()
-            self.assertEqual(['install', 'install'],
-                             [model.plan(items[name]) for name in ('artifacts', 'artifacts-prompt')])
+            self.assertEqual(['install', 'install', 'install'],
+                             [model.plan(items[name]) for name in ('servr', 'artifactr', 'servr-prompt')])
 
     def test_a_failed_planner_leaves_no_plan_to_confirm(self):
         # Enter in the plan view returns the selection only when `confirmable`; a failed planner gives an estimate.

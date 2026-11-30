@@ -1,4 +1,4 @@
-import "./no-outer-config.js"; // First: no test reads the artifacts config of the outer user.
+import "./no-outer-config.js"; // First: no test reads the servr config of the outer user.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";

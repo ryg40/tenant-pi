@@ -51,6 +51,15 @@ _Avoid_: Desktop module, cua
 The tools of the computer-use modules: `computer_use_linux_*` (Linux) and `computer_use_*` (macOS) in Pi, and the MCP server of the Claude Code plugin `computer-use-linux@computer-use-linux`.
 The Herdr read roles start without them.
 
+**servr**:
+The local web server of the optional module `servr`: one web app on `127.0.0.1` with the pages Artifactr, Walkr and Memory.
+See [servr](docs/guides/modules.md#servr).
+_Avoid_: artifacts server
+
+**artifactr**:
+The page of servr that lists the stored HTML and Markdown files, with their store and their CLI. One stored file is an artifact.
+_Avoid_: Claude artifact
+
 **AWS rows**:
 The six optional rows of the Agent Toolkit for AWS: `aws-core`, `aws-agents`, `aws-data-analytics`, `aws-agents-for-devsecops`, `aws-startup-advisor` and `aws-emulator`.
 They come from one clone of the upstream repository at the commit of their `git` source, in a folder of the kit.

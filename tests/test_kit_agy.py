@@ -18,7 +18,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "kit_agy.py"
-SKILL = ROOT / "packages" / "artifacts" / "skills" / "artifacts"
+SKILL = ROOT / "packages" / "servr" / "skills" / "artifactr"
 HERDR = ROOT / "packages" / "tenantext" / "skills" / "herdr"
 DUMMIES = ROOT / "packages" / "tenantext" / "skills" / "coordinator-skills" / "dummies"
 OKKNOW = ROOT / "packages" / "okknow" / "skills" / "okknow"
@@ -91,12 +91,12 @@ class KitAgy(unittest.TestCase):
             config / "rules/mine.md", config / "skills/mine/SKILL.md", cli / "user-data.bin", self.gemini / "GEMINI.md")}
 
         runtime = self.home / "run"
-        done = self.run_kit("apply", "--skill", str(SKILL), *SANDBOX_SKILLS, "--artifacts",
+        done = self.run_kit("apply", "--skill", str(SKILL), *SANDBOX_SKILLS, "--artifactr",
                             env={"XDG_RUNTIME_DIR": str(runtime)})
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        for name in ("style.md", "tenant-kit.md", "tenant-kit-artifacts.md"):
+        for name in ("style.md", "tenant-kit.md", "tenant-kit-artifactr.md"):
             self.assertTrue((config / "rules" / name).is_symlink(), name)
-        self.assertEqual((config / "skills/artifacts").resolve(), SKILL)
+        self.assertEqual((config / "skills/artifactr").resolve(), SKILL)
         self.assertLessEqual({"herdr", "tenant-kit", "openviking"}, set(self.read_json(config / "hooks.json")))
         self.assertIn("openviking", self.read_json(config / "mcp_config.json")["mcpServers"])
         allow = self.read_json(cli / "settings.json")["permissions"]["allow"]
@@ -111,8 +111,8 @@ class KitAgy(unittest.TestCase):
                      "command(okknow read)", "command(okknow ls)", "command(okknow search)"}
                     | scripts(config / "skills/herdr/scripts", kit.HERDR_SCRIPTS)
                     | scripts(HERDR / "scripts", kit.HERDR_SCRIPTS)
-                    | scripts(config / "skills/dummies/scripts", ("page.py",))
-                    | scripts(DUMMIES / "scripts", ("page.py",)))
+                    | scripts(config / "skills/dummies/scripts", kit.DUMMIES_COMMANDS)
+                    | scripts(DUMMIES / "scripts", kit.DUMMIES_COMMANDS))
         before = settings["permissions"]["allow"]
         self.assertEqual(allow[:len(before)], before)
         added = allow[len(before):]
@@ -128,7 +128,8 @@ class KitAgy(unittest.TestCase):
         for path, content in user_files.items():
             self.assertEqual(path.read_bytes(), content, path)
         self.assertEqual(os.readlink(config / "skills/elsewhere"), str(outside))
-        for link in ("rules/style.md", "rules/tenant-kit.md", "rules/tenant-kit-artifacts.md", "skills/artifacts"):
+        for link in ("rules/style.md", "rules/tenant-kit.md", "rules/tenant-kit-artifactr.md", "skills/artifactr",
+                     "skills/handoff_coordinator", "skills/spawn_agent"):
             self.assertFalse((config / link).is_symlink(), link)
         # The record is the kit's: remove leaves it with no rule.
         self.assertEqual(self.read_json(config / "tenant-kit-allow-rules.json")["rules"], [])
@@ -136,7 +137,7 @@ class KitAgy(unittest.TestCase):
     def test_apply_without_agy_config_creates_nothing(self):
         self.gemini.mkdir()
         before = tree(self.home)
-        done = self.run_kit("apply", "--skill", str(SKILL), "--artifacts")
+        done = self.run_kit("apply", "--skill", str(SKILL), "--artifactr")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(tree(self.home), before)
 
@@ -254,6 +255,64 @@ class KitAgy(unittest.TestCase):
         self.assertFalse([rule for rule in allow if rule.startswith("command(python3 " + str(mine) + "/")], allow)
         self.assertIn("command(python3 " + str(HERDR / "scripts/panes.py") + ")", allow)
         self.assertIn("command(python3 " + str(config / "skills/dummies/scripts/page.py") + ")", allow)
+
+    def test_the_dummies_state_check_has_a_rule_and_a_change_of_the_state_has_none(self):
+        (self.gemini / "config").mkdir(parents=True)
+        done = self.run_kit("apply", "--skill", str(DUMMIES))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        allow = self.read_json(self.gemini / "antigravity-cli/settings.json")["permissions"]["allow"]
+        # The command rules that name state.py are exactly the two status rules: any other rule with state.py, for
+        # example state.py --harness, is a word prefix of a command that changes the state file.
+        words = [shlex.split(rule[len("command("):-1]) for rule in allow if rule.startswith("command(")]
+        state = sorted(command for command in words if len(command) > 1 and Path(command[1]).name == "state.py")
+        expected = sorted(["python3", str(folder / "state.py"), "status"]
+                          for folder in (self.gemini / "config/skills/dummies/scripts", DUMMIES / "scripts"))
+        self.assertEqual(state, expected)
+
+    def rendered_walkr_copies(self, names):
+        """The copies that the Walkr setup renders into ~/.agents/skills/<name> of the scratch home."""
+        for name in names:
+            copy = self.home / ".agents/skills" / name
+            copy.mkdir(parents=True)
+            (copy / "SKILL.md").write_text("a rendered skill\n")
+
+    def test_the_walkr_links_go_to_the_rendered_copies(self):
+        kit = load_kit()
+        skills = self.gemini / "config/skills"
+        (self.gemini / "config").mkdir(parents=True)
+        # The third copy is absent: it gets no link, and the run does not fail.
+        self.rendered_walkr_copies(kit.WALKR_SKILLS[:2])
+        done = self.run_kit("apply", "--walkr")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for name in kit.WALKR_SKILLS[:2]:
+            self.assertEqual(os.readlink(skills / name), str(self.home / ".agents/skills" / name))
+        self.assertFalse(os.path.lexists(skills / kit.WALKR_SKILLS[2]))
+        done = self.run_kit("remove")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(tree(skills), [])
+        self.assertEqual(tree(self.home / ".agents/skills"),
+                         sorted(path for name in kit.WALKR_SKILLS[:2] for path in (name, name + "/SKILL.md")))
+
+    def test_a_walkr_place_of_another_owner_stays_on_apply_and_remove(self):
+        kit = load_kit()
+        walkr, compare, feedback = kit.WALKR_SKILLS
+        skills = self.gemini / "config/skills"
+        self.rendered_walkr_copies(kit.WALKR_SKILLS)
+        (skills / walkr).mkdir(parents=True)
+        (skills / walkr / "SKILL.md").write_text("my own skill\n")
+        other = self.home / "my-compare"
+        other.mkdir()
+        (other / "SKILL.md").write_text("another owner\n")
+        (skills / compare).symlink_to(other)
+        # A link to the rendered copy of another Walkr name is not the kit's link either.
+        (skills / feedback).symlink_to(self.home / ".agents/skills" / walkr)
+        for args in (("apply", "--walkr"), ("apply",), ("remove",)):
+            done = self.run_kit(*args)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertFalse((skills / walkr).is_symlink(), args)
+            self.assertEqual((skills / walkr / "SKILL.md").read_text(), "my own skill\n", args)
+            self.assertEqual(os.readlink(skills / compare), str(other), args)
+            self.assertEqual(os.readlink(skills / feedback), str(self.home / ".agents/skills" / walkr), args)
 
     def test_an_allow_entry_that_is_not_a_string_stays_in_place(self):
         (self.gemini / "config").mkdir(parents=True)
@@ -466,6 +525,158 @@ class KitAgy(unittest.TestCase):
             self.assertEqual(kit.main(["remove", "--gemini", str(self.gemini)]), 0)
         backups = sorted(hooks.parent.glob("hooks.json.bak-*"))
         self.assertIn(original, [backup.read_bytes() for backup in backups])
+
+    # The module mcp-codemode: the agy rules of the server codemode.
+    OPEN_RULES = ("mcp(codemode/codemode)", "mcp(codemode/*)", "mcp(*/codemode)", "mcp(*/*)", "mcp(*)")
+
+    def codemode_profile(self):
+        profile = self.home / ".pi/profiles/main"
+        self.write_json(profile / "mcp.json", {"mcpServers": {}})
+        (self.gemini / "config").mkdir(parents=True, exist_ok=True)
+        return profile
+
+    def test_codemode_gets_the_rule_of_codemode_read_and_no_rule_of_codemode(self):
+        cli = self.gemini / "antigravity-cli"
+        self.write_json(cli / "settings.json", {"permissions": {"allow": ["command(git status)"]}})
+        done = self.run_kit("apply", "--mcp-codemode", str(self.codemode_profile()))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("codemode", self.read_json(self.gemini / "config/mcp_config.json")["mcpServers"])
+        allow = self.read_json(cli / "settings.json")["permissions"]["allow"]
+        self.assertIn("mcp(codemode/codemode_read)", allow)
+        others = [rule for rule in allow if rule.startswith("mcp(codemode/") and rule != "mcp(codemode/codemode_read)"]
+        self.assertFalse(others, allow)
+
+    def test_the_check_reports_a_rule_that_lets_codemode_run_with_no_question(self):
+        profile = self.codemode_profile()
+        settings = self.gemini / "antigravity-cli/settings.json"
+        for rule in self.OPEN_RULES:
+            with self.subTest(rule=rule):
+                self.write_json(settings, {"permissions": {"allow": ["command(git status)", rule]}})
+                for action in ("plan", "apply"):
+                    done = self.run_kit(action, "--mcp-codemode", str(profile))
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                    self.assertTrue([line for line in done.stdout.splitlines()
+                                     if line.startswith("warning:") and rule in line], (action, done.stdout))
+                self.assertIn(rule, self.read_json(settings)["permissions"]["allow"])
+        # A rule of another tool is no finding.
+        self.write_json(settings, {"permissions": {"allow": ["mcp(codemode/codemode_read)", "mcp(other/*)"]}})
+        done = self.run_kit("plan", "--mcp-codemode", str(profile))
+        self.assertFalse([line for line in done.stdout.splitlines() if line.startswith("warning:")], done.stdout)
+
+    def test_a_codemode_entry_of_the_owner_stays_on_apply_and_remove(self):
+        config = self.gemini / "config"
+        profile = self.codemode_profile()
+        # The shape of the kit entry, from another folder; no record names it.
+        own = {"command": "node", "args": ["/owner/other/packages/agy-codemode/server.mjs",
+                                           "--list", "/owner/list.json", "--mcp", "/owner/mcp.json"]}
+        self.write_json(config / "mcp_config.json", {"mcpServers": {"codemode": own}})
+        before = (config / "mcp_config.json").read_bytes()
+        done = self.run_kit("apply", "--mcp-codemode", str(profile))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((config / "mcp_config.json").read_bytes(), before)
+        settings = self.gemini / "antigravity-cli/settings.json"
+        allow = self.read_json(settings).get("permissions", {}).get("allow", []) if settings.exists() else []
+        self.assertNotIn("mcp(codemode/codemode_read)", allow)
+        done = self.run_kit("remove")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((config / "mcp_config.json").read_bytes(), before)
+
+    def test_remove_keeps_the_list_file_of_the_owner(self):
+        profile = self.codemode_profile()
+        listed = self.gemini / "config/tenant-kit-codemode.json"
+        own = b'{"version": 1, "servers": ["ha"], "readOnly": {"ha": ["GetLiveContext"]}}\n'
+        listed.write_bytes(own)
+        done = self.run_kit("apply", "--mcp-codemode", str(profile))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(listed.read_bytes(), own)
+        done = self.run_kit("remove")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(listed.read_bytes(), own)
+        self.assertNotIn("mcp(codemode/codemode_read)", self.read_json(self.gemini / "antigravity-cli/settings.json")
+                         .get("permissions", {}).get("allow", []))
+
+    def test_codemode_writes_nothing_through_a_link_out_of_the_gemini_folder(self):
+        profile = self.codemode_profile()
+        outside = self.home / "outside"
+        self.write_json(outside / "config/mcp_config.json", {"mcpServers": {}})
+        # The config folder is a link out of the --gemini folder; in the other folder, the list file is one.
+        linked_config = self.home / "linked-config"
+        linked_config.mkdir()
+        (linked_config / "config").symlink_to(outside / "config")
+        linked_list = self.home / "linked-list"
+        (linked_list / "config").mkdir(parents=True)
+        (linked_list / "config/tenant-kit-codemode.json").symlink_to(outside / "list.json")
+        before = {path: path.read_bytes() for path in outside.rglob("*") if path.is_file()}
+        for gemini in (linked_config, linked_list):
+            for args in (("apply", "--mcp-codemode", str(profile)), ("remove",)):
+                done = self.run_kit(*args, gemini=gemini)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(tree(outside), ["config", "config/mcp_config.json"])
+        self.assertEqual({path: path.read_bytes() for path in outside.rglob("*") if path.is_file()}, before)
+
+    def test_herdr_skill_links_the_two_command_skills_and_keeps_a_user_folder(self):
+        kit = load_kit()
+        skills = self.gemini / "config/skills"
+        (self.gemini / "config").mkdir(parents=True)
+        done = self.run_kit("apply", "--skill", str(HERDR))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for name in kit.HERDR_COMMAND_SKILLS:
+            self.assertEqual(os.readlink(skills / name), str(ROOT / "packages/agy/skills" / name))
+
+        # Without herdr, the two command links leave.
+        done = self.run_kit("apply", "--skill", str(OKKNOW))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for name in kit.HERDR_COMMAND_SKILLS:
+            self.assertFalse(os.path.lexists(skills / name), name)
+
+        # A real folder of the user with the name handoff_coordinator stays on apply and remove.
+        mine = skills / "handoff_coordinator"
+        mine.mkdir(parents=True)
+        (mine / "SKILL.md").write_text("my own handoff\n")
+        for args in (("apply", "--skill", str(HERDR)), ("apply",), ("remove",)):
+            done = self.run_kit(*args)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertFalse(mine.is_symlink(), args)
+            self.assertEqual((mine / "SKILL.md").read_text(), "my own handoff\n", args)
+            if "--skill" in args:
+                self.assertEqual(os.readlink(skills / "spawn_agent"), str(ROOT / "packages/agy/skills/spawn_agent"))
+            else:
+                self.assertFalse(os.path.lexists(skills / "spawn_agent"), args)
+
+    def test_core_command_skills_come_with_no_skill_and_a_user_folder_stays(self):
+        kit = load_kit()
+        skills = self.gemini / "config/skills"
+        (self.gemini / "config").mkdir(parents=True)
+        done = self.run_kit("apply")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for name in kit.CORE_COMMAND_SKILLS:
+            self.assertEqual(os.readlink(skills / name), str(ROOT / "packages/agy/skills" / name))
+        done = self.run_kit("remove")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for name in kit.CORE_COMMAND_SKILLS:
+            self.assertFalse(os.path.lexists(skills / name), name)
+
+        # A real folder of the user with the name ste stays on apply and remove; ops-footer still gets its link.
+        mine = skills / "ste"
+        mine.mkdir(parents=True)
+        (mine / "SKILL.md").write_text("my own ste\n")
+        for action in ("apply", "remove"):
+            done = self.run_kit(action)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertFalse(mine.is_symlink(), action)
+            self.assertEqual((mine / "SKILL.md").read_text(), "my own ste\n", action)
+            self.assertEqual(os.path.lexists(skills / "ops-footer"), action == "apply", action)
+
+    def test_herdr_command_skills_have_matching_frontmatter_names(self):
+        kit = load_kit()
+        for name in kit.HERDR_COMMAND_SKILLS + kit.CORE_COMMAND_SKILLS:
+            with self.subTest(skill=name):
+                lines = (ROOT / "packages/agy/skills" / name / "SKILL.md").read_text(encoding="utf-8").splitlines()
+                self.assertEqual(lines[0].strip(), "---")
+                end = lines.index("---", 1)
+                fields = dict(line.split(":", 1) for line in lines[1:end] if ":" in line)
+                self.assertEqual(fields.get("name", "").strip(), name)
+                self.assertTrue(fields.get("description", "").strip())
 
 
 if __name__ == "__main__":

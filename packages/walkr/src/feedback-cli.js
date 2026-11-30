@@ -23,6 +23,8 @@ const HELP = `walkr-feedback [--here] <command> (compatibility: walkr feedback)
                                                "ready" (with receipt confirmed), or "timeout".
   patch <session-id> <absolute-patch.json>|-   Fulfill a pending Expand request with { actionId, itemId, options }
                                                containing rich explanations and small HTML/text concept overviews
+  round <session-id> <absolute-round.json>|-   Add the next round to the same session with { actionId, items } for
+                                               items whose last response was "another-round"
   received <session-id>                        Confirm to the page that you read the latest response (after view)
   outcome <session-id> <absolute-outcome.json>|-
                                                Save { actionId, summary }: what you did with the result
@@ -54,7 +56,7 @@ function parse(args) {
   }
   if (command === "open" && !rest.length) return { command };
   if ((command === "view" || command === "received") && rest.length === 1) return { command, session: session(rest[0]) };
-  if ((command === "patch" || command === "outcome") && rest.length === 2) return { command, session: session(rest[0]), input: file(rest[1]) };
+  if ((command === "patch" || command === "round" || command === "outcome") && rest.length === 2) return { command, session: session(rest[0]), input: file(rest[1]) };
   if (command === "wait" && rest.length >= 1) {
     const id = session(rest[0]);
     let seconds = 240;
@@ -185,6 +187,21 @@ export async function runFeedback(argv) {
     const answer = await request(server, `${session}/patch`, { method: "POST", body: await readJson(options.input) });
     return json({ ...answer.result, sessionId: options.session, revision: answer.view.revision });
   }
+  if (options.command === "round") {
+    if (capability.rounds !== 1) {
+      fail("The live Walkr server is older than this command; start it again.");
+    }
+    let answer;
+    try {
+      answer = await request(server, `${session}/round`, { method: "POST", body: await readJson(options.input) });
+    } catch (error) {
+      if (error.code === "NOT_FOUND" && error.message.includes("Unknown Feedback API route.")) {
+        fail("The live Walkr server is older than this command; start it again.");
+      }
+      throw error;
+    }
+    return json({ ...answer.result, sessionId: options.session, revision: answer.view.revision });
+  }
   const receive = async () => {
     const answer = await request(server, `${session}/received`, { method: "POST", body: {} });
     if (!validTime(answer?.result?.receivedAt)) fail("The server answer did not confirm the receipt with an ISO time.");
@@ -230,6 +247,7 @@ export async function runFeedback(argv) {
             itemId: item.itemId,
             title: item.title,
             kind: item.kind,
+            ...(item.rounds?.length ? { round: item.rounds.length + 1 } : {}),
             ...rest,
             ...(picked ? { pickLabel: picked.label } : {}),
           };

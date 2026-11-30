@@ -14,7 +14,7 @@ const HELP = `walkr-compare [--here] <command> (compatibility: walkr compare)
   create <absolute-request.json>|-             Submit { actionId, workflow, title, brief, options } with 2 or 3 options;
                                                print JSON with the session ID and the private page URL.
                                                With -, the JSON request comes on standard input.
-                                               With the key walkrPublicOrigin of the artifacts config file,
+                                               With the key walkrPublicOrigin of the servr config file,
                                                url is <public origin>/walkr#<session-id> (no secret) and
                                                localUrl is the private page URL on this computer
   open [<session-id>]                          Print the private page URL of this server run
@@ -44,8 +44,8 @@ Retry an uncertain request with the exact same file and action ID.
 A command starts the background Walkr server when none runs for the state directory.
 No browser opens automatically.
 
-Remote mode: when the key "remote" of the artifacts config file (~/.config/tenant-artifacts/config.json, or under
-XDG_CONFIG_HOME; artifacts setup --remote HOST writes it) names a host, create, open, list, view, wait, received and
+Remote mode: when the key "remote" of the servr config file (~/.config/tenant-servr/config.json, or under
+XDG_CONFIG_HOME; artifactr setup --remote HOST writes it) names a host, create, open, list, view, wait, received and
 outcome run on that host as walkr-compare --here <command>, through one ssh call each. The sessions are then stored
 there, and nothing is written on this computer. create and outcome send the request file on standard input.
 The page address of create and open is the address that the host prints. A loopback address is valid on that host only.

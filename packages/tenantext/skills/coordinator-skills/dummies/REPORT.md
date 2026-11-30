@@ -4,14 +4,14 @@ A coordinator session teaches a junior developer, ends its work with an outcome 
 
 ## 1. Coordinator sessions only
 
-You are a coordinator session when the user talks to you directly and no start prompt gives you a task role. A task session (a start prompt that gives a task role such as worker, reviewer, researcher or scout, or a result format of its own) stops here at once: it runs no command and reads no other file of this skill. Its role sets its result form.
+You are a coordinator session when the user talks to you directly and no start prompt gives you a task role. A start prompt that gives the role coordinator makes a coordinator session. A task session (a start prompt that gives a task role such as worker, reviewer, researcher or scout, or a result format of its own) stops here at once: it runs no command and reads no other file of this skill. Its role sets its result form.
 
 ## 2. State check
 
 A coordinator session runs the state check first, unless it ran it in this turn. The script is in the `scripts` directory of this skill, beside this file:
 
 ```sh
-python3 <this skill directory>/scripts/state.py
+python3 <this skill directory>/scripts/state.py status
 ```
 
 When its output starts with `dummies: off`, stop: use no part of this file. The `role:` part of the output gives the Herdr role when the pane has one. In a pane of the Herdr app, a terminal with no role label and no role name in the first tab (a `where` label that ends in ` / 1` or ` / coordinator`) shows the coordinator role. A role of a task session also means stop. The `format:` part names the form of the report: `compact` or `detailed`.

@@ -122,7 +122,25 @@ test("the profile folder: the variable, then the profiles folder, then ~/.pi/age
 	assert.equal(resolveProfileDir({ PI_CODING_AGENT_DIR: join(home, "missing") }, home), join(profiles, "b"));
 	mkdirSync(join(profiles, "tenant-pi-full"));
 	assert.equal(resolveProfileDir({}, home), join(profiles, "tenant-pi-full"));
+	mkdirSync(join(profiles, "tenant-pi"));
+	assert.equal(resolveProfileDir({}, home), join(profiles, "tenant-pi"));
 	assert.equal(resolveProfileDir({ PI_FOOTER_PROFILE: join(home, "chosen") }, home), join(home, "chosen"));
+});
+
+test("the report mode prints the report and exits 0 with no input and an empty home", async t => {
+	const home = scratch(t);
+	const env = { PATH: process.env.PATH, HOME: home };
+	const result = await new Promise(resolve => {
+		// Standard input stays open: a read of it would hang until the time limit.
+		const child = execFile(process.execPath, ["--no-warnings", script, "--report"], { env, cwd: home, timeout: 10000 },
+			(error, stdout, stderr) => resolve({ code: error ? error.code ?? error.signal : 0, stdout, stderr }));
+		t.after(() => child.stdin.destroy());
+	});
+	assert.equal(result.code, 0, result.stderr);
+	assert.match(result.stdout, /^agy session lines: no status line/);
+	assert.match(result.stdout, /\nMODEL /);
+	assert.match(result.stdout, /\nLIMITS unavailable\n/);
+	assert.equal(existsSync(join(home, ".cache")), false);
 });
 
 test("without tenantext the command prints one plain line and exits 0", async t => {
@@ -226,18 +244,20 @@ test("a Claude usage response with only five_hour and seven_day gives two limits
 
 test("the Codex and Copilot caches of two profiles never mix", t => {
 	const home = scratch(t);
-	const full = join(home, ".pi", "profiles", "tenant-pi-full");
+	const main = join(home, ".pi", "profiles", "tenant-pi");
 	const other = join(home, ".pi", "profiles", "other");
-	mkdirSync(full, { recursive: true });
+	mkdirSync(main, { recursive: true });
 	mkdirSync(other, { recursive: true });
-	const a = profileCache("codex-usage", full, home), b = profileCache("codex-usage", other, home);
+	const a = profileCache("codex-usage", main, home), b = profileCache("codex-usage", other, home);
 	assert.equal(a.file, "codex-usage.json");
 	assert.match(b.file, /^codex-usage-[0-9a-f]{8}\.json$/);
 	assert.notEqual(a.key, b.key);
 	assert.match(profileCache("copilot-usage", other, home).name, new RegExp(`^copilot-usage-${b.key}$`));
-	// A legacy entry without key is the default profile's only.
+	// Only a reading with the key of the cache is accepted, also under the plain name of the default profile.
 	const legacy = { attemptAt: 1, snapshot: {} };
-	assert.equal(profileReading(legacy, a), legacy);
+	assert.equal(profileReading(legacy, a), undefined);
+	assert.equal(profileReading({ ...legacy, profileKey: b.key }, a), undefined);
+	assert.deepEqual(profileReading({ ...legacy, profileKey: a.key }, a), { ...legacy, profileKey: a.key });
 	assert.equal(profileReading(legacy, b), undefined);
 	assert.equal(profileReading({ ...legacy, profileKey: a.key }, b), undefined);
 	assert.deepEqual(profileReading({ ...legacy, profileKey: b.key }, b), { ...legacy, profileKey: b.key });

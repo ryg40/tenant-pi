@@ -144,7 +144,8 @@ export function parseTranscript(content) {
  */
 export function userText(content) {
 	let text = String(content || "");
-	const request = text.match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/);
+	// Greedy: a prompt can hold the text </USER_REQUEST>; the request ends at the last closing tag.
+	const request = text.match(/<USER_REQUEST>\n?([\s\S]*)\n?<\/USER_REQUEST>/);
 	if (request) text = request[1];
 	return text
 		.replace(/<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*?<\/\1>/g, "")
@@ -268,11 +269,27 @@ export async function withStateLock(conversationId, fn, waitMs = 5000) {
 // session only at a commit, so a short conversation that never reaches the
 // token threshold of the capture is committed here, when it is idle.
 export const SWEEP_IDLE_MS = 30 * 60 * 1000;
+// The sweep deletes the state file of a conversation that is not due, has no write in the pending queue, and whose
+// state file and transcript have had no activity for this time, as the status line deletes its session files. When
+// the conversation continues later, its capture sends its turns again.
+export const STATE_KEEP_MS = 14 * 24 * 60 * 60 * 1000;
 
 /** The last step that was sent. State files from before `sentStep` have only the cursor. */
 function sentStepOf(state) {
 	const step = Number.isFinite(state.sentStep) ? state.sentStep : state.lastUserStep;
 	return Number.isFinite(step) ? step : null;
+}
+
+/**
+ * The state after a capture whose new turns were all filtered out: the cursor moves to `cursor` and nothing is sent.
+ * A state with no sent step gets `committedStep: cursor`, so the sweep does not take the cursor for a sent batch. A
+ * state with a sent step keeps it as `sentStep`, so its batch stays due or committed as before.
+ */
+export function filteredState(state, cursor) {
+	const sent = sentStepOf(state);
+	return sent === null
+		? { ...state, lastUserStep: cursor, committedStep: cursor }
+		: { ...state, lastUserStep: cursor, sentStep: sent };
 }
 
 /** The time of the last activity: the state file or the transcript, the newer one. */
@@ -282,6 +299,20 @@ async function lastActivityMs(file, state) {
 		try { newest = Math.max(newest, (await stat(state.transcriptPath)).mtimeMs); } catch { /* gone */ }
 	}
 	return newest;
+}
+
+/**
+ * True when the state file and the transcript have had no activity for STATE_KEEP_MS. With no `transcriptPath`, or a
+ * transcript that cannot be read, the activity of the conversation is unknown, and the state is not expired.
+ */
+async function expired(file, state) {
+	if (!state.transcriptPath) return false;
+	try {
+		const [own, transcript] = await Promise.all([stat(file), stat(state.transcriptPath)]);
+		return Date.now() - Math.max(own.mtimeMs, transcript.mtimeMs) > STATE_KEEP_MS;
+	} catch {
+		return false;
+	}
 }
 
 /** The folder of the plugin pending queue, by the rule of pending-queue.mjs. */
@@ -314,10 +345,11 @@ async function readQueueEntry(dir, names) {
  * moved by a replay of another process (for example to a new retry number), so
  * the folder is scanned again, QUEUE_SCANS times at most. A file that cannot be
  * read or parsed is skipped, as listPending() does: the plugin never replays it,
- * so it must not stop the commits. A queue folder that cannot be read throws,
- * and the sweep then commits nothing in this run.
+ * so it must not stop the commits. With `strict` (the cleanup of old state
+ * files), such a file gives null: its session is unknown. A queue folder that
+ * cannot be read throws, and the sweep then commits nothing in this run.
  */
-async function queuedSessionIds() {
+async function queuedSessionIds(strict = false) {
 	const dir = pendingDir();
 	for (let scan = 1; ; scan++) {
 		let files;
@@ -334,6 +366,7 @@ async function queuedSessionIds() {
 			else continue;
 			const entry = await readQueueEntry(dir, [name, other]);
 			if (entry === "moved") moved = true;
+			else if (entry === null && strict) return null;
 			else if (entry?.sessionId) ids.add(entry.sessionId);
 		}
 		if (!moved || scan >= QUEUE_SCANS) return ids;
@@ -360,7 +393,11 @@ function isSessionMissing(res) {
  * replay does not end before the deadline commits nothing, and a session with
  * writes still in the queue (also an entry that a replay has claimed) is not
  * committed. A batch whose commit answers 404 COMMIT_MISS_LIMIT times is not
- * tried again; a new batch is.
+ * tried again; a new batch is. A state file that is not due is deleted when
+ * its state file and transcript have had no activity for STATE_KEEP_MS and a
+ * read of the queue, with no replay, shows no write of its session. With no
+ * known transcript activity, or a queue or queue entry that cannot be read,
+ * the state file stays.
  */
 export async function sweepIdleCommits(plugin, cfg, currentConversationId, { cwd, deadline, log = () => {} } = {}) {
 	const result = { committed: [], failed: [], candidates: [] };
@@ -409,7 +446,27 @@ export async function sweepIdleCommits(plugin, cfg, currentConversationId, { cwd
 					return sent;
 				};
 				const first = await readState(conversationId);
-				if (due(first) === null) continue;
+				if (due(first) === null) {
+					const file = stateFile(conversationId);
+					if (isDryRun() || !(await expired(file, first))) continue;
+					// Under the lock, so a capture that runs now keeps its state.
+					await withStateLock(conversationId, async () => {
+						const state = await readState(conversationId);
+						if (due(state) !== null || !(await expired(file, state))) return;
+						// The queue is read here, with no replay, so a cleanup never changes the shared
+						// queue, and a write that was queued during this sweep keeps the cursor. A write of
+						// the session in the queue, a queue or an entry that cannot be read, or a read that
+						// ends after the deadline: a later replay can still need the cursor and the commit
+						// record, and the state file stays.
+						const queued = await withDeadline(queuedSessionIds(true).catch(() => null), deadline - Date.now(), null);
+						if (!queued || queued.has(ovSessionId(plugin, conversationId)) || Date.now() >= deadline) return;
+						// Again after the queue read: agy writes the transcript of a resumed turn before its
+						// Stop hook takes this lock.
+						if (!(await expired(file, state))) return;
+						await rm(file, { force: true });
+					}, 0);
+					continue;
+				}
 				if (now - (await lastActivityMs(stateFile(conversationId), first)) < SWEEP_IDLE_MS) continue;
 				const sessionId = ovSessionId(plugin, conversationId);
 				result.candidates.push(sessionId);

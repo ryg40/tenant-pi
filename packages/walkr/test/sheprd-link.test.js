@@ -1,4 +1,4 @@
-import "./no-outer-config.js"; // First: no test reads the artifacts config of the outer user.
+import "./no-outer-config.js"; // First: no test reads the servr config of the outer user.
 import test from "./posix-only-mode.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -6,6 +6,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { useScratchDir } from "./server-fixtures.js";
 import { tmpRoot } from "./tmp-root.js";
 
 // A fake `sheprd` records its arguments and its standard input. The real `sheprd` never runs:
@@ -34,20 +35,22 @@ async function setup(t, { exit = 0, hang = false } = {}) {
       { optionId: "b", label: "B", format: "text", content: "Second version." },
     ],
   }));
-  t.after(async () => {
-    try { process.kill(JSON.parse(await fs.readFile(path.join(stateDir, "server.json"), "utf8")).pid); } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    await fs.rm(dir, { recursive: true, force: true });
-  });
+  const scratch = useScratchDir(t, dir, { stateDir });
   const env = (extra) => {
     const value = { ...process.env, HUMAN_REVIEW_STATE_DIR: stateDir, HUMAN_REVIEW_COMPARE_ROOT: path.join(dir, "compare"),
-      HUMAN_REVIEW_IDLE_MS: "0", PATH: bin, ...extra };
+      HUMAN_REVIEW_FEEDBACK_ROOT: path.join(dir, "feedback"), HUMAN_REVIEW_IDLE_MS: "0", PATH: bin, ...extra };
     for (const name of ["HUMAN_REVIEW_HOSTED", "HUMAN_REVIEW_ALLOWED_HOSTS", "WALKR_SHEPRD_CONNECT", "HERDR_ENV"]) {
       if (!(name in extra)) delete value[name];
     }
     return value;
   };
-  const cli = async (extra, ...rest) => (await run(process.execPath, [CLI, ...rest], { env: env(extra) })).stdout;
+  const cli = async (extra, ...rest) => {
+    try {
+      return (await run(process.execPath, [CLI, ...rest], { env: env(extra) })).stdout;
+    } finally {
+      await scratch.captureServerPid().catch(() => {});
+    }
+  };
   const recorded = async (file) => { try { return await fs.readFile(file, "utf8"); } catch { return null; } };
   return { dir, stateDir, bin, empty, request, cli, args: () => recorded(args), input: () => recorded(input) };
 }

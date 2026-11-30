@@ -117,7 +117,7 @@ class InventoryTests(unittest.TestCase):
         # demo: the launcher, the alias block, links, DUMMIES, npm entries and the Pi-Bolt list.
         demo = self.profile("demo", {
             "packages": ["npm:" + "@".join(pin("wiki")), f"npm:{pin('mcp')[0]}@5.3.0",
-                         "npm:" + "@".join(pin("hermes")), "/missing/kit/packages/artifacts"],
+                         "npm:" + "@".join(pin("hermes")), "/missing/kit/packages/servr"],
             # The codemode tool of defaultTools without the MCP client of Pi.
             "extensions": ["-builtin:mcp"], "defaultTools": ["+codemode"],
             # Pi-Bolt only: no wiki.
@@ -272,7 +272,7 @@ class InventoryTests(unittest.TestCase):
             self.assertStates({
                 "core": (True, True, "keep"),
                 # A package entry whose path does not exist, and a command link without the package entry.
-                "artifacts-prompt": (False, None, "skip"), "okknow": ("partial", None, "upgrade"),
+                "servr-prompt": (False, None, "skip"), "okknow": ("partial", None, "upgrade"),
                 "dummies": (True, False, "skip"), "walkr": ("partial", True, "upgrade"),
                 "walkr-prompts": (False, None, "install"), "shell-rc": (True, None, "keep"),
                 "launcher": (True, False, "skip")}, self.states(demo))

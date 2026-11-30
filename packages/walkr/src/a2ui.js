@@ -43,6 +43,26 @@ export const A2UI_MAX_LENGTH = "walkr_maxLength";
  * (`aria-label`) from `label` and draws no visible label text above the field.
  */
 export const A2UI_HIDE_LABEL = "walkr_hideLabel";
+/**
+ * The Walkr extension of a Column, in `@metadata.extensions`: `"agent"` or `"owner"`. Draws one message of a chat
+ * thread (`<article>` with `data-a2ui-role`). Mutually exclusive with `walkr_fold` and `walkr_composer`.
+ */
+export const A2UI_CHAT_ROLE = "walkr_chatRole";
+/**
+ * The Walkr extension of a Column, in `@metadata.extensions`: `true`. Draws a rounded chat message box holding a
+ * borderless TextField and its action bar. Mutually exclusive with `walkr_fold` and `walkr_chatRole`.
+ */
+export const A2UI_COMPOSER = "walkr_composer";
+/**
+ * The Walkr extension of a Text, in `@metadata.extensions`: `"pill"`, `"pill-accent"`, `"pill-ok"`, `"pill-warn"`,
+ * `"code"` (`<pre>`), or `"status"` (`role="status"`).
+ */
+export const A2UI_DISPLAY = "walkr_display";
+
+const CHAT_ROLES = ["agent", "owner"];
+const TEXT_DISPLAY = ["pill", "pill-accent", "pill-ok", "pill-warn", "code", "status"];
+const COMPARE_FRAME = /^\/_walkr\/compare\/o\/[a-f0-9]{64}\/[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const FEEDBACK_FRAME = /^\/_walkr\/feedback\/o\/[a-f0-9]{64}\/[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:\/rounds\/[1-9][0-9]{0,2})?\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 const JUSTIFY = ["start", "center", "end", "spaceBetween", "spaceAround", "spaceEvenly", "stretch"];
 const ALIGN = ["start", "center", "end", "stretch"];
@@ -203,18 +223,22 @@ function checkOptionDetails(raw, extensions, at) {
   const where = `${at}.@metadata.extensions.${A2UI_OPTION_DETAILS}`;
   if (raw.component !== "ChoicePicker") refuse(`${where}: this extension is for a ChoicePicker only.`);
   const details = extensions[A2UI_OPTION_DETAILS];
-  if (!Array.isArray(details)) refuse(`${where}: give an array of {"value", "description", "recommended", "preview"}.`);
+  if (!Array.isArray(details)) refuse(`${where}: give an array of {"value", "description", "recommended", "preview", "content"}.`);
   const values = new Set(raw.options.map((option) => option.value)), seen = new Set();
   details.forEach((detail, index) => {
     const item = `${where}[${index}]`;
-    if (!isObject(detail)) refuse(`${item}: give {"value", "description", "recommended", "preview"}.`);
-    onlyKeys(detail, ["value", "description", "recommended", "preview"], item);
+    if (!isObject(detail)) refuse(`${item}: give {"value", "description", "recommended", "preview", "content"}.`);
+    onlyKeys(detail, ["value", "description", "recommended", "preview", "content"], item);
     if (typeof detail.value !== "string" || !values.has(detail.value)) refuse(`${item}.value: name the value of one option of this picker.`);
     if (seen.has(detail.value)) refuse(`${item}.value: the option "${clip(detail.value)}" has details twice.`);
     seen.add(detail.value);
     if (detail.description !== undefined) checkValue(detail.description, `${item}.description`);
     if (detail.recommended !== undefined && typeof detail.recommended !== "boolean") refuse(`${item}.recommended: give true or false.`);
     if (detail.preview !== undefined) checkPreview(detail.preview, `${item}.preview`);
+    if (detail.content !== undefined) {
+      if (raw.displayStyle === "chips") refuse(`${item}.content: a chips picker takes no option content.`);
+      idOf(detail.content, `${item}.content`);
+    }
   });
 }
 
@@ -230,12 +254,12 @@ function checkPreview(preview, where) {
   }
 }
 
-/** The extensions walkr_readOnly (a TextField or a ChoicePicker) and walkr_maxLength (a TextField that is not a number field). */
+/** The extensions walkr_readOnly (a TextField, CheckBox, ChoicePicker or star Slider) and walkr_maxLength (a TextField that is not a number field). */
 function checkInputExtensions(raw, extensions, at) {
   const where = (key) => `${at}.@metadata.extensions.${key}`;
   if (Object.hasOwn(extensions, A2UI_READ_ONLY)) {
     const value = extensions[A2UI_READ_ONLY];
-    if (raw.component !== "TextField" && raw.component !== "ChoicePicker" && !(raw.component === "Slider" && extensions.walkr_stars === true)) refuse(`${where(A2UI_READ_ONLY)}: this extension needs a text field, picker or star rating.`);
+    if (raw.component !== "TextField" && raw.component !== "CheckBox" && raw.component !== "ChoicePicker" && !(raw.component === "Slider" && extensions.walkr_stars === true)) refuse(`${where(A2UI_READ_ONLY)}: this extension needs a text field, checkbox, picker or star rating.`);
     if (typeof value !== "boolean" && !(isObject(value) && Object.hasOwn(value, "@path"))) refuse(`${where(A2UI_READ_ONLY)}: give true, false or a {"@path"} binding.`);
     checkValue(value, where(A2UI_READ_ONLY));
   }
@@ -247,8 +271,8 @@ function checkInputExtensions(raw, extensions, at) {
     if (!Number.isInteger(value) || value < 1 || value > A2UI_DRAW.text) refuse(`${where(A2UI_MAX_LENGTH)}: give a whole number from 1 to ${A2UI_DRAW.text}.`);
   }
   if (Object.hasOwn(extensions, A2UI_HIDE_LABEL)) {
-    if (extensions[A2UI_HIDE_LABEL] !== true || raw.component !== "TextField") refuse(`${where(A2UI_HIDE_LABEL)}: this extension needs true on a TextField.`);
-    if (typeof raw.label === "string" && raw.label.trim() === "") refuse(`${where(A2UI_HIDE_LABEL)}: a literal label must have nonblank text.`);
+    if (extensions[A2UI_HIDE_LABEL] !== true || (raw.component !== "TextField" && raw.component !== "ChoicePicker")) refuse(`${where(A2UI_HIDE_LABEL)}: this extension needs true on a TextField or ChoicePicker.`);
+    if (raw.label === undefined || (typeof raw.label === "string" && raw.label.trim() === "")) refuse(`${where(A2UI_HIDE_LABEL)}: a literal label must have nonblank text.`);
   }
 }
 
@@ -263,6 +287,11 @@ function referencesOf(component) {
     else ids.push(value.componentId);
   }
   if (component.component === "Tabs") for (const tab of component.tabs) ids.push(tab.child);
+  if (component.component === "ChoicePicker") {
+    for (const detail of component["@metadata"]?.extensions?.[A2UI_OPTION_DETAILS] ?? []) {
+      if (typeof detail?.content === "string") ids.push(detail.content);
+    }
+  }
   return ids;
 }
 
@@ -309,11 +338,15 @@ function checkComponent(raw, where) {
   const extensions = checkMetadata(raw, at);
   const binding = (value) => isObject(value) && Object.keys(value).length === 1 && typeof value["@path"] === "string" && PATH.test(value["@path"]) && value["@path"] !== "";
   const short = (value) => typeof value === "string" && value.trim() !== "" && value.length <= 256;
-  if (name === "WalkrFrame" && (!short(raw.label) || typeof raw.frame !== "string" || !/^\/_walkr\/compare\/o\/[a-f0-9]{64}\/[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(raw.frame))) {
-    refuse(`${at}: a WalkrFrame needs a short label and a literal Compare option frame path.`);
+  if (name === "WalkrFrame" && (!short(raw.label) || typeof raw.frame !== "string" || !(COMPARE_FRAME.test(raw.frame) || FEEDBACK_FRAME.test(raw.frame)))) {
+    refuse(`${at}: a WalkrFrame needs a short label and a literal Compare or Feedback frame path.`);
   }
-  const { walkr_fold: fold, walkr_marks: marks, walkr_activeTab: tab } = extensions;
+  const { walkr_fold: fold, walkr_marks: marks, walkr_activeTab: tab, [A2UI_CHAT_ROLE]: chatRole, [A2UI_COMPOSER]: composer, [A2UI_DISPLAY]: display } = extensions;
   if (fold !== undefined && (name !== "Column" || !(short(fold) || binding(fold)))) refuse(`${at}: walkr_fold needs a Column and a short summary or binding.`);
+  if (chatRole !== undefined && (name !== "Column" || !CHAT_ROLES.includes(chatRole))) refuse(`${at}: ${A2UI_CHAT_ROLE} needs a Column and one of ${CHAT_ROLES.join(", ")}.`);
+  if (composer !== undefined && (name !== "Column" || composer !== true)) refuse(`${at}: ${A2UI_COMPOSER} needs true on a Column.`);
+  if ([fold !== undefined, chatRole !== undefined, composer !== undefined].filter(Boolean).length > 1) refuse(`${at}: a Column takes at most one of walkr_fold, ${A2UI_CHAT_ROLE} and ${A2UI_COMPOSER}.`);
+  if (display !== undefined && (name !== "Text" || !TEXT_DISPLAY.includes(display))) refuse(`${at}: ${A2UI_DISPLAY} needs a Text and one of ${TEXT_DISPLAY.join(", ")}.`);
   if (extensions.walkr_stars !== undefined && (extensions.walkr_stars !== true || name !== "Slider" || !short(raw.label) || !binding(raw.value) || raw.min !== RATING_MIN || raw.max !== RATING_MAX || raw.steps !== RATING_MAX - RATING_MIN)) refuse(`${at}: walkr_stars needs a labelled, bound Slider with min 1, max 10 and 9 steps.`);
   if (tab !== undefined && (name !== "Tabs" || !binding(tab))) refuse(`${at}: walkr_activeTab needs Tabs and a path binding.`);
   if (marks !== undefined) {
@@ -784,7 +817,7 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
     const update = () => {
       const budget = ctx.budget ?? newBudget(), rule = failing(budget);
       const text = rule ? charge(budget, rule.message ?? "Check this value.") : "";
-      line.hidden = !rule;
+      line.hidden = !rule || text === "";
       if (line.textContent !== text) line.textContent = text;
       if (c.component === "Button") main.disabled = Boolean(rule);
       else if (rule) main.setAttribute("aria-invalid", "true"); else main.removeAttribute("aria-invalid");
@@ -922,8 +955,20 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
         return frame;
       }
       case "Text": {
-        const variant = /^h[1-5]$/.test(c.variant) ? c.variant : c.variant === "caption" ? "caption" : "body";
-        const node = make(variant.startsWith("h") ? variant : variant === "caption" ? "small" : "p", `a2-text a2-${variant}`, text(c.text));
+        const display = ext[A2UI_DISPLAY];
+        let node;
+        if (display === "code") {
+          node = make("pre", "a2-text a2-code", text(c.text));
+        } else if (display === "status") {
+          node = make("p", "a2-text a2-status", text(c.text));
+          node.setAttribute("role", "status");
+          node.setAttribute("aria-live", "polite");
+        } else if (display?.startsWith("pill")) {
+          node = make("span", display === "pill" ? "a2-text a2-pill" : `a2-text a2-pill a2-${display}`, text(c.text));
+        } else {
+          const variant = /^h[1-5]$/.test(c.variant) ? c.variant : c.variant === "caption" ? "caption" : "body";
+          node = make(variant.startsWith("h") ? variant : variant === "caption" ? "small" : "p", `a2-text a2-${variant}`, text(c.text));
+        }
         if (ext.walkr_marks?.length && !ctx.budget.out) {
           const content = node.textContent;
           node.replaceChildren();
@@ -940,7 +985,13 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
       }
       case "Row": case "Column": case "List": {
         const row = c.component === "Row" || (c.component === "List" && c.direction === "horizontal");
-        const node = make("div", `a2-box ${row ? "a2-row" : "a2-column"}${c.component === "List" ? " a2-list" : ""}`);
+        const chatRole = c.component === "Column" ? ext[A2UI_CHAT_ROLE] : undefined;
+        const composer = c.component === "Column" && ext[A2UI_COMPOSER] === true;
+        const tag = chatRole ? "article" : "div";
+        const extra = chatRole ? ` a2-chat-msg a2-chat-${chatRole}` : composer ? " a2-composer" : "";
+        const node = make(tag, `a2-box ${row ? "a2-row" : "a2-column"}${c.component === "List" ? " a2-list" : ""}${extra}`);
+        if (chatRole) node.dataset.a2uiRole = chatRole;
+        if (composer) node.dataset.a2uiComposer = "true";
         if (c.component === "List") node.setAttribute("role", "list");
         if (JUSTIFY.includes(c.justify)) node.classList.add(`a2-justify-${c.justify}`);
         if (ALIGN.includes(c.align)) node.classList.add(`a2-align-${c.align}`);
@@ -1078,17 +1129,26 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
       case "CheckBox": {
         const input = make("input", "a2-check-input");
         input.type = "checkbox";
-        const path = boundPath(c.value, scope), show = () => { input.checked = Boolean(read(c.value)); };
-        show();
-        surface.updaters.push(show);
-        on(input, "change", () => write(surface, path, input.checked));
+        const path = boundPath(c.value, scope), frozen = frozenOf(surface, c, scope);
         const wrap = field(surface, c, input, text, "a2-field a2-inline");
         wrap.prepend(input);
+        const show = () => {
+          const still = frozen();
+          input.checked = Boolean(read(c.value));
+          input.disabled = still;
+          wrap.classList.toggle("is-frozen", still);
+        };
+        show();
+        surface.updaters.push(show);
+        on(input, "change", () => {
+          if (frozen()) { input.checked = Boolean(read(c.value)); return; }
+          write(surface, path, input.checked);
+        });
         const checked = checks(surface, c, scope, ctx, input);
         if (checked) wrap.append(checked.line);
         return wrap;
       }
-      case "ChoicePicker": return picker(surface, c, scope, ctx, text, on);
+      case "ChoicePicker": return picker(surface, c, scope, depth, ctx, text, on);
       case "Slider": {
         if (ext.walkr_stars) {
           const group = make("div", "cmp-stars"), path = boundPath(c.value, scope), frozen = frozenOf(surface, c, scope);
@@ -1169,7 +1229,7 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
    * extension walkr_optionDetails. `filterable` adds a filter field; an option that the filter hides keeps its
    * selection. While the extension walkr_readOnly is true, the options are disabled and the selection does not change.
    */
-  function picker(surface, c, scope, ctx, text, on) {
+  function picker(surface, c, scope, depth, ctx, text, on) {
     const single = c.variant !== "multipleSelection", chips = c.displayStyle === "chips";
     const path = boundPath(c.value, scope), name = `a2-choice-${++serial}`;
     const wrap = make("div", "a2-field a2-picker");
@@ -1177,11 +1237,17 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
     group.id = `${name}-group`;
     group.setAttribute("role", single ? "radiogroup" : "group");
     if (c.label !== undefined) {
-      const label = make("span", "a2-label", text(c.label));
-      label.id = `${name}-label`;
-      group.setAttribute("aria-labelledby", label.id);
-      wrap.append(label);
-      if (isObject(c.label)) surface.updaters.push(() => { label.textContent = text(c.label); });
+      if (c["@metadata"]?.extensions?.[A2UI_HIDE_LABEL]) {
+        const setName = () => { const value = text(c.label); if (group.getAttribute("aria-label") !== value) group.setAttribute("aria-label", value); };
+        setName();
+        if (isObject(c.label)) surface.updaters.push(setName);
+      } else {
+        const label = make("span", "a2-label", text(c.label));
+        label.id = `${name}-label`;
+        group.setAttribute("aria-labelledby", label.id);
+        wrap.append(label);
+        if (isObject(c.label)) surface.updaters.push(() => { label.textContent = text(c.label); });
+      }
     }
     const details = new Map();
     for (const detail of c["@metadata"]?.extensions?.[A2UI_OPTION_DETAILS] ?? []) details.set(detail.value, detail);
@@ -1246,7 +1312,7 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
         control = { value, row, words, focus: () => row.focus(), freeze: (still) => { row.disabled = still; row.classList.toggle("is-frozen", still); },
           mark: (picked) => { row.setAttribute("aria-pressed", String(picked)); row.classList.toggle("is-on", picked); } };
       } else {
-        const row = make("label", "a2-option");
+        const labelRow = make("label", "a2-option");
         const input = make("input");
         input.type = single ? "radio" : "checkbox";
         input.name = name;
@@ -1255,8 +1321,17 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
         if (description) input.setAttribute("aria-describedby", description.id);
         on(input, "change", () => select(value, input.checked));
         if (single) on(input, "keydown", (event) => move(event, control));
-        row.append(input, body);
-        control = { value, row, words, focus: () => input.focus(), freeze: (still) => { input.disabled = still; row.classList.toggle("is-frozen", still); },
+        labelRow.append(input, body);
+        let row = labelRow;
+        if (detail?.content) {
+          const card = make("div", "a2-option-card");
+          const extra = make("div", "a2-option-extra");
+          extra.append(drawOne(surface, String(detail.content), scope, depth + 1, ctx));
+          card.append(labelRow, extra);
+          row = card;
+        }
+        control = { value, row, words, focus: () => input.focus(),
+          freeze: (still) => { input.disabled = still; row.classList.toggle("is-frozen", still); labelRow.classList.toggle("is-frozen", still); },
           mark: (picked) => { input.checked = picked; row.classList.toggle("is-on", picked); } };
       }
       control.row.dataset.value = value;

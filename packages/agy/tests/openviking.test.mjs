@@ -2,13 +2,15 @@
 // Run: node --test 'tests/*.test.mjs'
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { parseTranscript, stepsToTurns } from "../hooks/openviking-lib.mjs";
+import {
+	COMMIT_MISS_LIMIT, filteredState, parseTranscript, stepsToTurns, sweepIdleCommits, withStateLock, writeState,
+} from "../hooks/openviking-lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const hooks = join(here, "..", "hooks");
@@ -56,6 +58,106 @@ test("each OpenViking hook fails open when the plugin folder is gone", async () 
 			assert.ok(output && typeof output === "object" && !Array.isArray(output), name);
 		}
 	} finally {
+		await rm(home, { recursive: true, force: true });
+	}
+});
+
+test("the commit sweep commits each sent batch once, never the current, a locked or an empty conversation, and deletes only old settled state", async () => {
+	const home = await mkdtemp(join(tmpdir(), "agy-ov-sweep-"));
+	const env = { AGY_OV_STATE_DIR: join(home, "state"), OPENVIKING_PENDING_DIR: join(home, "pending"), AGY_OV_DRY_RUN: undefined };
+	const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+	const setEnv = (values) => {
+		for (const [key, value] of Object.entries(values)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	};
+	const calls = [];
+	const plugin = {
+		deriveHarnessSessionId: (prefix, id) => `${prefix}${id}`,
+		makeAgentFetchJSON: () => ({ fetchJSON: async () => ({}) }),
+		replayPending: async () => ({}),
+		commitAgentSession: async (_fetchJSON, sessionId) => {
+			calls.push(sessionId);
+			if (sessionId === "agy-missing") return { ok: false, status: 404 };
+			// A retryable failure that could not be queued: the batch stays due.
+			if (sessionId === "agy-stuck") return { ok: false, pendingEnqueueFailed: true };
+			return { ok: true };
+		},
+	};
+	const sent = { lastUserStep: 3, sentStep: 3 };
+	const committed = { ...sent, committedStep: 3 };
+	const transcript = (name) => join(home, "transcripts", `${name}.jsonl`);
+	// Each state file, by conversation id.
+	const files = {
+		due: sent,
+		current: sent,
+		missing: sent,
+		locked: sent,
+		"sent-nothing": filteredState({}, 5),
+		"filtered-after-send": filteredState(sent, 5),
+		"filtered-after-commit": filteredState(committed, 5),
+		young: { ...committed, transcriptPath: transcript("young") },
+		old: { ...committed, transcriptPath: transcript("old") },
+		// No recorded transcript: the activity of the conversation is unknown.
+		"old-no-transcript": committed,
+		// A write of its session is still in the pending queue.
+		"old-queued": { ...committed, transcriptPath: transcript("old-queued") },
+		stuck: { ...sent, transcriptPath: transcript("stuck") },
+	};
+	// The time since the last activity of each state file and its transcript: one hour (idle for the sweep), or 15 days.
+	const hour = 60 * 60 * 1000;
+	const ages = Object.fromEntries(["old", "old-no-transcript", "old-queued", "stuck"].map((name) => [name, 15 * 24 * hour]));
+	const idle = async () => {
+		for (const [name, state] of Object.entries(files)) {
+			const when = new Date(Date.now() - (ages[name] ?? hour));
+			for (const path of [join(env.AGY_OV_STATE_DIR, `${name}.json`), state.transcriptPath]) {
+				if (!path) continue;
+				await utimes(path, when, when).catch((error) => {
+					if (error?.code !== "ENOENT") throw error;
+				});
+			}
+		}
+	};
+	const sweep = () => sweepIdleCommits(plugin, {}, "current", { cwd: home, deadline: Date.now() + 10_000 });
+	const count = (name) => calls.filter((id) => id === `agy-${name}`).length;
+	try {
+		setEnv(env);
+		await mkdir(join(home, "transcripts"));
+		for (const [name, state] of Object.entries(files)) {
+			await writeState(name, state);
+			if (state.transcriptPath) await writeFile(state.transcriptPath, "");
+		}
+		await mkdir(env.OPENVIKING_PENDING_DIR);
+		await writeFile(join(env.OPENVIKING_PENDING_DIR, "old-queued.json"), JSON.stringify({ type: "message", sessionId: "agy-old-queued" }));
+		// The first sweep runs while a capture of "locked" holds its lock.
+		await idle();
+		await withStateLock("locked", sweep);
+		assert.equal(count("locked"), 0, "a sweep commits no conversation whose lock is taken");
+		// A 404 answer writes the state file again, so each later sweep first makes the files idle again.
+		for (let run = 0; run < COMMIT_MISS_LIMIT; run++) {
+			await idle();
+			await sweep();
+		}
+		const commits = {
+			due: 1,
+			current: 0,
+			missing: COMMIT_MISS_LIMIT,
+			locked: 1,
+			"sent-nothing": 0,
+			"filtered-after-send": 1,
+			"filtered-after-commit": 0,
+			young: 0,
+			old: 0,
+		};
+		assert.deepEqual(Object.fromEntries(Object.keys(commits).map((name) => [name, count(name)])), commits);
+		const left = new Set(await readdir(env.AGY_OV_STATE_DIR));
+		assert.equal(left.has("old.json"), false, "the old state file with nothing to commit is deleted");
+		for (const name of ["due", "current", "missing", "locked", "filtered-after-send", "stuck", "young", "old-no-transcript", "old-queued"]) {
+			assert.equal(left.has(`${name}.json`), true, `the state file of ${name} stays`);
+		}
+	} finally {
+		setEnv(saved);
 		await rm(home, { recursive: true, force: true });
 	}
 });

@@ -4,7 +4,7 @@ Read this file when the state check of `REPORT.md` section 2 shows `format: deta
 
 ## 1. The report
 
-A turn is one reply to the user. End its last message with one report: a harness can shorten text between tool calls. Claude Code and Pi use the same form.
+A turn is one reply to the user. End its last message with one report: a harness can shorten text between tool calls. Claude Code, Pi and agy use the same form.
 
 ````markdown
 The footer fix is merged and pushed: `main` is at `1a2b3c4` on origin, and the package tests pass on it (412 pass, 0 fail).
@@ -74,7 +74,7 @@ The owner chose to hold the release: the tag gets no release entry until its mac
    - With no action: the line `None. <reason>` below the heading. The reason says if no safe next action exists or if no work is left.
    - The actions are proposals, not authorization.
 9. Ask each `Owner decides` action too, not only list it.
-   - A simple decision (2 to 4 clear choices, no long explanation): open the question tool directly after the report, in the same turn: `AskUserQuestion` in Claude Code, `ask_user_question` in Pi. The question starts with the label in brackets and repeats the facts that the owner needs: a terminal can show the dialog without the report. The recommended choice is first. At most 4 questions go in one call; the others wait for the next turn.
+   - A simple decision (2 to 4 clear choices, no long explanation): open the question tool directly after the report, in the same turn: `AskUserQuestion` in Claude Code, `ask_user_question` in Pi, `ask_question` in agy. The question starts with the label in brackets and repeats the facts that the owner needs: a terminal can show the dialog without the report. The recommended choice is first. At most 4 questions go in one call; the others wait for the next turn.
    - After the answer, do in this turn what the answer allows. Then end the last message of the turn with a new, short report. Its first paragraph gives the decision of the owner and what is true now. Its `## Next` does not list the answered decision. So the last message of a turn always ends with a report.
    - Ask a decision only one time in a turn. When the owner closes the dialog with no answer, end the turn with a short report whose `## Next` still lists the decision as `Owner decides`. Open no second dialog.
    - A complex decision (an open design, many linked choices): the action line names the open question or the choices and says "This needs a grilling round (`/grill-me`)". No dialog opens for it.

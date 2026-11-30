@@ -250,15 +250,15 @@ export function memoryGroups(data: DashboardSnapshot, now: number): MemoryGroup[
       compact: `OK ${glyph} ${shown} · ${activity(ok)}`, minimal: `OK ${glyph} ${shown}`, glyph, alert: error || warning,
       kind: error ? "error" : warning ? "warning" : "accent" });
   }
-  const artifacts = data.memory?.artifacts;
-  if (artifacts) {
+  const servr = data.memory?.servr;
+  if (servr) {
     const words = {
-      running: ["✓", "local running", "running"], stopped: ["○", "local stopped · /artifacts-server start", "stopped"], error: ["✗", "error", "error"],
-    }[artifacts.state];
+      running: ["✓", "local running", "running"], stopped: ["○", "local stopped · /servr start", "stopped"], error: ["✗", "error", "error"],
+    }[servr.state];
     const [glyph, full, short] = words;
-    const alert = artifacts.state === "error";
-    rows.push({ key: `memory:artifacts:${artifacts.state}`, text: `Artifacts ${glyph} ${full}`, compact: `Artifacts ${glyph} ${short}`, minimal: `Art ${glyph} ${short}`,
-      glyph, alert, kind: alert ? "error" : "accent", ...(artifacts.url ? { url: artifacts.url } : {}) });
+    const alert = servr.state === "error";
+    rows.push({ key: `memory:servr:${servr.state}`, text: `Servr ${glyph} ${full}`, compact: `Servr ${glyph} ${short}`, minimal: `Srv ${glyph} ${short}`,
+      glyph, alert, kind: alert ? "error" : "accent", ...(servr.url ? { url: servr.url } : {}) });
   }
   return rows;
 }

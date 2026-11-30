@@ -1,4 +1,4 @@
-import "./no-outer-config.js"; // First: no test reads the artifacts config of the outer user.
+import "./no-outer-config.js"; // First: no test reads the servr config of the outer user.
 import test from "./posix-only-mode.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -7,7 +7,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
-import { listen, request } from "./server-fixtures.js";
+import { listen, request, stopProcess, useScratchDir } from "./server-fixtures.js";
 import { starsLabel, starsText, stepRating } from "../src/compare-stars.js";
 import { FROM_FEEDBACK, NO_FIT } from "../src/compare.js";
 import { CompareStore } from "../src/compare-store.js";
@@ -20,15 +20,15 @@ const HOSTILE = '<h1>Option A</h1><img src="http://example.invalid/x.png"><scrip
 
 async function setup(t) {
   const dir = await fs.mkdtemp(path.join(tmpRoot, "walkr-compare-"));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const stateDir = path.join(dir, "state");
   await fs.mkdir(stateDir, { mode: 0o700 });
-  return { dir, stateDir, root: path.join(dir, "walkr", "compare") };
+  const scratch = useScratchDir(t, dir, { stateDir });
+  return { ...scratch, root: path.join(dir, "walkr", "compare"), feedbackRoot: path.join(dir, "walkr", "feedback") };
 }
 
 async function serve(t, f) {
-  const s = await listen(t, f, { HUMAN_REVIEW_COMPARE_ROOT: f.root });
-  return { ...s, agent: (route, options) => s.api(`${API}/${route}`, options) };
+  const s = await listen(t, f, { HUMAN_REVIEW_COMPARE_ROOT: f.root, HUMAN_REVIEW_FEEDBACK_ROOT: f.feedbackRoot });
+  return { ...s, addCleanup: f.addCleanup, agent: (route, options) => s.api(`${API}/${route}`, options) };
 }
 
 function htmlRequest(actionId = "create-1") {
@@ -208,15 +208,15 @@ test("an HTML option and the HTML preview of a next round are served as sandboxe
   assert.equal(frame.text, HOSTILE, "the option bytes are exact");
   const policy = frame.headers["content-security-policy"];
   assert.match(policy, /default-src 'none'/);
-  assert.match(policy, /(^|; )sandbox($|;)/, "the sandbox directive has no allow-scripts");
-  assert.doesNotMatch(policy, /script-src|allow-/);
-  // Servo compares 'self' with the opaque origin of the sandboxed option, so the policy also names the page origin.
+  assert.match(policy, /(^|; )sandbox allow-same-origin($|;)/, "the sandbox directive allows same-origin only");
+  assert.doesNotMatch(policy, /script-src|allow-scripts|allow-forms|allow-popups|allow-top-navigation|allow-modals/);
+  // Servo compares 'self' with the sandboxed origin of the option, so the policy also names the page origin.
   assert.equal(policy.split("; ").find((part) => part.startsWith("frame-ancestors")), `frame-ancestors 'self' http://127.0.0.1:${s.port}`);
   assert.equal(frame.headers["x-content-type-options"], "nosniff");
   const preview = await request(s.port, `${browser.frames}/${result.sessionId}/next/sketch`);
   assert.equal(preview.status, 200);
   assert.equal(preview.text, sketch, "the preview bytes are exact");
-  assert.equal(preview.headers["content-security-policy"], policy, "a preview has the policy of an option");
+  assert.equal(preview.headers["content-security-policy"], policy.replace("sandbox allow-same-origin", "sandbox"), "a preview has the policy of an option with a plain sandbox");
   assert.equal((await request(s.port, `/_walkr/compare/o/${"0".repeat(64)}/${result.sessionId}/a`)).status, 404);
   assert.equal((await request(s.port, `${browser.frames}/${result.sessionId}/missing`)).status, 404);
   const shellPolicy = browser.page.headers["content-security-policy"];
@@ -230,7 +230,7 @@ test("an HTML option and the HTML preview of a next round are served as sandboxe
 
 test("hosted mode refuses every Compare route", async (t) => {
   const f = await setup(t);
-  const s = await listen(t, f, { HUMAN_REVIEW_COMPARE_ROOT: f.root, HUMAN_REVIEW_HOSTED: "1" });
+  const s = await listen(t, f, { HUMAN_REVIEW_COMPARE_ROOT: f.root, HUMAN_REVIEW_FEEDBACK_ROOT: f.feedbackRoot, HUMAN_REVIEW_HOSTED: "1" });
   const refused = await s.api(`${API}/sessions`, { method: "POST", body: htmlRequest() });
   assert.equal(refused.status, 403);
   assert.equal(refused.json.error.code, "HOSTED_UNSUPPORTED");
@@ -250,7 +250,9 @@ test("an option ID that is a property name of every object takes a result withou
 async function bootPage(t, s, pagePath, { intercept = null, wait = true, pending = null } = {}) {
   const browser = await owner(s, pagePath);
   const dom = new JSDOM(browser.page.text, { url: `http://127.0.0.1:${s.port}${pagePath}` });
-  t.after(() => dom.window.close());
+  const closeDom = () => dom.window.close();
+  if (typeof s.addCleanup === "function") s.addCleanup(closeDom);
+  else t.after(closeDom);
   // A request that an earlier load of the page saved and that is not confirmed: the page starts as after a reload.
   if (pending) dom.window.localStorage.setItem("walkr-compare:pending", JSON.stringify(pending));
   const fetchImpl = async (route, options = {}) => {
@@ -261,7 +263,9 @@ async function bootPage(t, s, pagePath, { intercept = null, wait = true, pending
   };
   const { bootCompare } = await import("../src/compare.js");
   const app = bootCompare(dom.window, { fetch: fetchImpl, refreshMs: 60000 });
-  t.after(() => app.close());
+  const closeApp = () => app.close();
+  if (typeof s.addCleanup === "function") s.addCleanup(closeApp);
+  else t.after(closeApp);
   if (wait) await app.ready;
   const doc = dom.window.document;
   const click = async (node) => {
@@ -310,7 +314,7 @@ test("the page lists the sessions newest first, shows the type and the format of
   assert.equal(page.$("title").textContent, "Add a dead-letter queue");
   const frames = [...page.$("stage").querySelectorAll("iframe")];
   assert.equal(frames.length, 3);
-  assert.equal(frames.every((frame) => frame.getAttribute("sandbox") === ""), true, "each HTML option is in a sandboxed frame");
+  assert.equal(frames.every((frame) => frame.getAttribute("sandbox") === "allow-same-origin"), true, "each HTML option frame allows same-origin and no scripts");
   assert.deepEqual([...page.$("viewMode").options].map((item) => item.value), ["columns", "single"], "two views");
   assert.equal(page.part("submit").disabled, true);
   assert.equal(page.doc.querySelector(".mode-nav"), null);
@@ -583,21 +587,15 @@ test("the Compare wordmark precedes Sessions", async (t) => {
 
 test("the command starts the background server, creates a session, waits for the result and saves the outcome", async (t) => {
   const f = await setup(t);
-  const env = { ...process.env, HUMAN_REVIEW_STATE_DIR: f.stateDir, HUMAN_REVIEW_COMPARE_ROOT: f.root, HUMAN_REVIEW_IDLE_MS: "0" };
+  const env = { ...process.env, HUMAN_REVIEW_STATE_DIR: f.stateDir, HUMAN_REVIEW_COMPARE_ROOT: f.root, HUMAN_REVIEW_FEEDBACK_ROOT: f.feedbackRoot, HUMAN_REVIEW_IDLE_MS: "0" };
   delete env.HUMAN_REVIEW_HOSTED;
   const cli = async (...args) => (await run(process.execPath, [CLI, ...args], { env })).stdout;
-  // The record is read when the server starts: the setup hook may remove the state directory first.
-  let serverPid = 0;
-  t.after(async () => {
-    if (serverPid) try { process.kill(serverPid); } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  });
   assert.match(await cli("--help"), /walkr-compare/);
   await assert.rejects(cli("create", "relative.json"), /absolute JSON request file/);
   const file = path.join(f.dir, "request.json");
   await fs.writeFile(file, JSON.stringify(textRequest()));
   const made = JSON.parse(await cli("create", file));
-  serverPid = JSON.parse(await fs.readFile(path.join(f.stateDir, "server.json"), "utf8")).pid;
+  await f.captureServerPid();
   assert.equal(made.status, "open");
   assert.match(made.url, /^http:\/\/127\.0\.0\.1:[0-9]+\/_walkr\/compare\/g\/[a-f0-9]{64}#/);
   assert.equal(JSON.parse(await cli("create", file)).replay, true);
@@ -609,6 +607,9 @@ test("the command starts the background server, creates a session, waits for the
   const page = await request(port, new URL(made.url).pathname);
   const token = page.text.match(/data-token="([a-f0-9]{64})"/)[1];
   const waiting = spawn(process.execPath, [CLI, "wait", made.sessionId, "--timeout", "30"], { env, stdio: ["ignore", "pipe", "inherit"] });
+  f.addCleanup(async () => {
+    if (waiting.exitCode === null && waiting.signalCode === null && waiting.pid) await stopProcess(waiting.pid);
+  });
   let out = "";
   waiting.stdout.on("data", (chunk) => { out += chunk; });
   const submitted = await request(port, `${API}/sessions/${made.sessionId}/submit`, { token, method: "POST", body: { actionId: "submit-1", pick: "short", note: "Good" } });
@@ -1019,18 +1020,13 @@ test("the receipt of the agent is refused for an open session and for the page c
 
 test("wait on a submitted session sends the receipt and prints receivedAt, and the view holds the same time", async (t) => {
   const f = await setup(t);
-  const env = { ...process.env, HUMAN_REVIEW_STATE_DIR: f.stateDir, HUMAN_REVIEW_COMPARE_ROOT: f.root, HUMAN_REVIEW_IDLE_MS: "0" };
+  const env = { ...process.env, HUMAN_REVIEW_STATE_DIR: f.stateDir, HUMAN_REVIEW_COMPARE_ROOT: f.root, HUMAN_REVIEW_FEEDBACK_ROOT: f.feedbackRoot, HUMAN_REVIEW_IDLE_MS: "0" };
   delete env.HUMAN_REVIEW_HOSTED;
   const cli = async (...args) => (await run(process.execPath, [CLI, ...args], { env })).stdout;
-  let serverPid = 0;
-  t.after(async () => {
-    if (serverPid) try { process.kill(serverPid); } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  });
   const file = path.join(f.dir, "request.json");
   await fs.writeFile(file, JSON.stringify(textRequest("create-wait-receipt")));
   const made = JSON.parse(await cli("create", file));
-  serverPid = JSON.parse(await fs.readFile(path.join(f.stateDir, "server.json"), "utf8")).pid;
+  await f.captureServerPid();
   const port = Number(new URL(made.url).port);
   const token = (await request(port, new URL(made.url).pathname)).text.match(/data-token="([a-f0-9]{64})"/)[1];
   const submitted = await request(port, `${API}/sessions/${made.sessionId}/submit`, { token, method: "POST", body: { actionId: "submit-wait", pick: "short" } });

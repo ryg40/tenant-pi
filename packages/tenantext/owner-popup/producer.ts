@@ -24,6 +24,7 @@ import {
 	BUTTON_ACTIONS,
 	effectiveAnswer,
 	formatSendLine,
+	headingText,
 	DRAFT_KEY_PREFIX,
 	DRAFT_KEY_RE,
 	draftKey,
@@ -149,6 +150,8 @@ const HC_ENV_KEYS = [
 export interface TerminalRecord {
 	address: string;
 	name?: string;
+	/** The space of the terminal from its label `where` (see `spaceOfTerminal`). */
+	space?: string;
 	state?: string;
 	agentStatus?: string;
 	role?: string;
@@ -262,6 +265,8 @@ function canReuseUnknownSend(unknown: UnknownSend, nowMs = Date.now()): boolean 
 export interface StopEventInput {
 	address: string;
 	name?: string;
+	/** The space name of the coordinator; with no value, the space from `hc get` (none with `skipRoleCheck`). */
+	space?: string;
 	reportText: string;
 	skipRoleCheck?: boolean;
 	eventTimeMs?: number;
@@ -310,6 +315,20 @@ export function roleOfTerminal(labels: Record<string, unknown>, name: string | u
 	if (cut < 0) return undefined;
 	const tab = where.slice(cut + 3);
 	return tab === "coordinator" || tab === "1" ? "coordinator" : undefined;
+}
+
+/**
+ * The space of a terminal from its `hc get` labels: the text of the label `where` before its last " / ", trimmed
+ * (`tenant-comfy / 1` gives `tenant-comfy`). Undefined when the label is absent, not a string, has no " / ", or that
+ * text is empty.
+ */
+export function spaceOfTerminal(labels: Record<string, unknown>): string | undefined {
+	const where = labels.where;
+	if (typeof where !== "string") return undefined;
+	const cut = where.lastIndexOf(" / ");
+	if (cut < 0) return undefined;
+	const space = where.slice(0, cut).trim();
+	return space.length > 0 ? space : undefined;
 }
 
 /**
@@ -481,6 +500,7 @@ export function createHcClient(hcBin = "hc", env: NodeJS.ProcessEnv = process.en
 						resolveDone({
 							address: typeof data.address === "string" ? data.address : address,
 							name,
+							space: spaceOfTerminal(labels),
 							state: typeof data.state === "string" ? data.state : undefined,
 							agentStatus,
 							role,
@@ -1663,6 +1683,7 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		const past = oldGroup ? [...(pastRevisions.get(input.address) ?? []), oldGroup.revision].slice(-PAST_REVISIONS_KEPT) : [];
 		const gen = clearAddressCards(input.address);
 		let coordName = input.name;
+		let coordSpace = input.space;
 		if (!input.skipRoleCheck) {
 			if (!dummiesOn(dummiesFile, "claude")) {
 				return { accepted: false, reason: "dummies-off" };
@@ -1675,6 +1696,7 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 				return { accepted: false, reason: term ? `role-${term.role ?? "unknown"}` : "hc-get-failed" };
 			}
 			coordName = coordName ?? term.name;
+			coordSpace = coordSpace ?? term.space;
 		}
 
 		const extracted = extractOwnerRows(input.reportText);
@@ -1691,11 +1713,15 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		const revision = String(++nextRevision);
 		const reportDigest = sha256Hex(input.reportText);
 		const rows: RowViewState[] = takeOverRows(rowsWithCard, keptRows, maybeSent);
+		// The name and the space are text of another process: one line each, limited in length.
+		const cleanName = headingText(coordName);
+		const cleanSpace = headingText(coordSpace);
 		const nextGroup: CoordinatorGroup = {
 			address: input.address,
 			revision,
 			reportDigest,
-			...(coordName ? { name: coordName } : {}),
+			...(cleanName ? { name: cleanName } : {}),
+			...(cleanSpace ? { space: cleanSpace } : {}),
 			excerpt: extracted.excerpt,
 			rows,
 			deciderStatus: options.decider === false ? "no decider" : "decider ...",
@@ -2232,6 +2258,7 @@ async function main(argv: readonly string[]): Promise<number> {
 		const res = await producer.addReport({
 			address: parentAddr,
 			name: parentName ?? "tenant-pi-coordinator-9",
+			space: "tenant-pi",
 			reportText,
 			skipRoleCheck: true,
 		});

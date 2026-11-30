@@ -1437,7 +1437,7 @@
      "label": "Computer use",
      "sub": "npm @agent-sh/computer-use-linux (Linux); npm @amaster.ai/pi-computer-use (macOS)",
      "x": 820,
-     "y": 1040,
+     "y": 1114,
      "cols": 1,
      "tone": "live",
      "nodeW": 320
@@ -1767,27 +1767,41 @@
      ]
     },
     {
-     "id": "artifacts",
-     "component": "artifacts",
+     "id": "servr",
+     "component": "servr",
      "group": "g-c-skills",
-     "label": "artifacts",
+     "label": "servr",
      "kind": "comp-skills",
-     "summary": "Optional: the artifacts skill and CLI. An agent stores an HTML or Markdown file in the local store after a secret scan and gives the view link. install.sh --with artifacts links the CLI and, when ~/.claude exists, the two skills; it asks nothing and writes no configuration.",
+     "summary": "Optional: the servr skill and CLI: the one local web app on 127.0.0.1, with a root page and the sections Artifactr (/artifactr), Walkr (/walkr) and, with the memory module, Memory (/memory/). It passes the Walkr Compare page to the live Walkr server and the Memory section to the memory viewer, its child process. It has one event channel for a desktop app (/events/v2, with a token file). servr off stops this server, the memory viewer and the live Walkr server; servr migrate copies the folders of an earlier kit version one time. install.sh --with servr links the CLIs servr and artifactr and, when ~/.claude exists, the two skills; it asks nothing and writes no configuration.",
      "inputs": "Python 3; no token and no configuration",
-     "consent": "your agreement to local pages behind a login with an admin key in your password system",
-     "doc": "docs/guides/modules.md#artifacts",
+     "consent": "your agreement to a local web server of your account; its pages need a login with an admin key in your password system",
+     "doc": "docs/guides/modules.md#servr",
      "tags": [
       "not a detected installation"
      ]
     },
     {
-     "id": "artifacts-prompt",
-     "component": "artifacts-prompt",
+     "id": "artifactr",
+     "component": "artifactr",
      "group": "g-c-skills",
-     "label": "artifacts prompt",
+     "label": "artifactr",
      "kind": "comp-skills",
-     "summary": "Optional: the Pi prompt /artifacts-server with the words start, off, status, walkr and rotate. It runs the artifacts CLI: the one local web app on 127.0.0.1, with a root page and the sections Artifacts (/artifacts), Walkr (/walkr) and, with the memory module, Memory (/memory/). It passes the Walkr Compare page to the live Walkr server and the Memory section to the memory viewer, its child process; walkr prints the private address of the Compare page. It has one event channel for a desktop app (/events/v1, with a token file). off stops this server, the memory viewer and the live Walkr server.",
-     "inputs": "the artifacts component",
+     "summary": "Optional: the artifactr skill and CLI. An agent stores an HTML or Markdown file in the local store after a secret scan and gives the view link of the artifactr page of servr. It comes with servr.",
+     "inputs": "the servr component",
+     "consent": "your agreement to local pages behind a login with an admin key in your password system",
+     "doc": "docs/guides/modules.md#servr",
+     "tags": [
+      "not a detected installation"
+     ]
+    },
+    {
+     "id": "servr-prompt",
+     "component": "servr-prompt",
+     "group": "g-c-skills",
+     "label": "servr prompt",
+     "kind": "comp-skills",
+     "summary": "Optional: the Pi prompt /servr with the words start, off, status, walkr and rotate. It runs the servr CLI; walkr prints the private address of the Compare page.",
+     "inputs": "the servr component",
      "consent": "your agreement to a local web server of your account; its pages need a login with an admin key in your password system",
      "doc": "docs/guides/modules.md#local-server",
      "tags": [
@@ -1851,6 +1865,20 @@
      ]
     },
     {
+     "id": "side-browser",
+     "component": "side-browser",
+     "group": "g-c-herdr",
+     "label": "side-browser",
+     "kind": "comp-herdr",
+     "summary": "The skill of the side-browser command of the Herdr app: a web page or a local HTML file in the browser block beside the terminal of the agent. It does not install the Herdr app or its browser mod.",
+     "inputs": "a Herdr app built with the servo feature, its browser mod, node and herdr-app",
+     "consent": "none",
+     "doc": "docs/herdr-setup.md",
+     "tags": [
+      "not a detected installation"
+     ]
+    },
+    {
      "id": "questions",
      "component": "questions",
      "group": "g-c-herdr",
@@ -1870,8 +1898,8 @@
      "group": "g-c-herdr",
      "label": "agy",
      "kind": "comp-herdr",
-     "summary": "Optional: the kit parts for the agy command of Antigravity CLI. install.sh --with agy runs scripts/kit_agy.py: it links the plain style rule, the kit rule and the kit skills into ~/.gemini/config, sets the hooks.json key tenant-kit for the kit command rules, writes the terminal sandbox rules of the skills herdr, dummies and okknow and the statusLine key of the ops-footer status line (with its record tenant-kit-statusline.json) and, with the OpenViking Claude Code plugin, the OpenViking hooks, MCP entry and allow rules. At run time the status line sends the usage requests of the active Pi profile (Codex, Claude, Copilot, agy /usage) and the health GET requests of its healthUrls in a detached background run; see docs/guides/privacy.md. --with all leaves it out.",
-     "inputs": "a folder ~/.gemini/config (agy ran one time and the user signed in); node; the OpenViking Claude Code plugin for the memory part",
+     "summary": "Optional: the kit parts for the agy command of Antigravity CLI. install.sh --with agy runs scripts/kit_agy.py: it links the Simplified English style rule, the kit rule, the kit skills, the command skills ste and ops-footer and (with herdr) the command skills handoff_coordinator and spawn_agent into ~/.gemini/config, sets the hooks.json key tenant-kit for the kit command rules, writes the terminal sandbox rules of the skills herdr, dummies and okknow and the statusLine key of the ops-footer status line (with its record tenant-kit-statusline.json) and, with the OpenViking Claude Code plugin, the OpenViking hooks, MCP entry and allow rules. With mcp-codemode too, it writes the codemode MCP server of packages/agy-codemode (two tools: codemode_read with the allow rule mcp(codemode/codemode_read), and codemode, which agy asks for each time), its list file ~/.gemini/config/tenant-kit-codemode.json when absent and the record tenant-kit-codemode-entry.json of the entry, after npm ci in that package when node cannot load its two dependencies (when both load, no npm ci and no version check against the lock file). At run time the status line sends the usage requests of the active Pi profile (Codex, Claude, Copilot, agy /usage) and the health GET requests of its healthUrls in a detached background run; see docs/guides/privacy.md. --with all leaves it out.",
+     "inputs": "a folder ~/.gemini/config (agy ran one time and the user signed in); node; the OpenViking Claude Code plugin for the memory part; with mcp-codemode, the mcp.json of the Pi profile and the npm registry when npm ci runs",
      "consent": "your agreement to the kit files in the agy user folder and, with the plugin, to the conversation of agy going to your OpenViking server",
      "doc": "docs/guides/modules.md#agy",
      "tags": [

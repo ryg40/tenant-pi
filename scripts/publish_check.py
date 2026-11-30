@@ -19,6 +19,7 @@ PUBLISH = (
     ".env.example",
     "README.md",
     "LICENSE",
+    "SECURITY.md",
     "packages/openviking-pi/LICENSE",
     "packages/tenantext/extensions/doctor/wiki.ts",
     "packages/tenantext/test/doctor-wiki.test.ts",
@@ -57,9 +58,11 @@ PUBLISH_DIRS = (
     # The memory chain in shadow: a Pi extension file and a Claude Code plugin.
     ("packages/memory-chain", ("node_modules/",)),
     ("packages/okknow", ()),
-    ("packages/artifacts", ()),
+    ("packages/servr", ()),
     # The files of the agy component that scripts/kit_agy.py links into the agy user folder.
     ("packages/agy", ()),
+    # The codemode MCP server of agy that scripts/kit_agy.py registers with the module mcp-codemode.
+    ("packages/agy-codemode", ("node_modules/",)),
     # The Walkr package. Its hosted deployment and upstream design files are in the private-copy list.
     ("packages/walkr", ("node_modules/",)),
     # The memory viewer of the local server.

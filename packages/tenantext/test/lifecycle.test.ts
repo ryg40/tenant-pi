@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test from "node:test";
 import {
   createAgentSession, DefaultResourceLoader, formatSkillsForPrompt, ModelRuntime, SessionManager, SettingsManager,
@@ -16,10 +16,14 @@ import { RULES_BLOCK, estimateTokensFromText } from "../src/rules.ts";
 async function fixture(t: test.TestContext, basePrompt = "BASE", options: PromptOptionsLike = {}) {
   const dir = await mkdtemp(join(tmpdir(), "tenantext-lifecycle-"));
   const previous = process.env.PI_CODING_AGENT_DIR;
+  const previousNoJob = process.env.SERVR_TRAVELR_NO_JOB;
   process.env.PI_CODING_AGENT_DIR = dir;
+  process.env.SERVR_TRAVELR_NO_JOB = "1";
   t.after(async () => {
     if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previous;
+    if (previousNoJob === undefined) delete process.env.SERVR_TRAVELR_NO_JOB;
+    else process.env.SERVR_TRAVELR_NO_JOB = previousNoJob;
     await rm(dir, { recursive: true, force: true });
   });
   const handlers = new Map<string, (event: any, ctx: any) => any>();
@@ -213,3 +217,61 @@ for (const messageType of ["custom", "user"] as const) {
     await checkReport();
   });
 }
+
+test("session_start travelr launcher respects SERVR_TRAVELR_NO_JOB", async (t) => {
+  const f = await fixture(t);
+  const binDir = join(f.dir, "bin");
+  const logFile = join(f.dir, "servr-calls.log");
+  await mkdir(binDir, { recursive: true });
+  const fakeServr = join(binDir, "servr");
+  await writeFile(fakeServr, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TRAVELR_TEST_SERVR_LOG\"\n", "utf8");
+  await chmod(fakeServr, 0o755);
+
+  const prevPath = process.env.PATH;
+  const prevNoJob = process.env.SERVR_TRAVELR_NO_JOB;
+  const prevLog = process.env.TRAVELR_TEST_SERVR_LOG;
+  process.env.PATH = prevPath ? `${binDir}${delimiter}${prevPath}` : binDir;
+  process.env.TRAVELR_TEST_SERVR_LOG = logFile;
+  t.after(() => {
+    if (prevPath === undefined) delete process.env.PATH;
+    else process.env.PATH = prevPath;
+    if (prevNoJob === undefined) delete process.env.SERVR_TRAVELR_NO_JOB;
+    else process.env.SERVR_TRAVELR_NO_JOB = prevNoJob;
+    if (prevLog === undefined) delete process.env.TRAVELR_TEST_SERVR_LOG;
+    else process.env.TRAVELR_TEST_SERVR_LOG = prevLog;
+  });
+
+  const startCtx = {
+    ...f.ctx,
+    cwd: f.dir,
+    sessionManager: {
+      getBranch: () => [],
+      getSessionId: () => "sess-1",
+      getSessionFile: () => undefined,
+    },
+  };
+
+  // With SERVR_TRAVELR_NO_JOB=1, startup spawns nothing.
+  process.env.SERVR_TRAVELR_NO_JOB = "1";
+  await f.handlers.get("session_start")!({ reason: "startup" }, startCtx);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  await assert.rejects(readFile(logFile, "utf8"), { code: "ENOENT" });
+
+  // Without SERVR_TRAVELR_NO_JOB, startup spawns the stand-in with `travelr job --harness pi`.
+  delete process.env.SERVR_TRAVELR_NO_JOB;
+  await f.handlers.get("session_start")!({ reason: "startup" }, startCtx);
+  let logged = "";
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    try {
+      logged = await readFile(logFile, "utf8");
+      if (logged.trim()) break;
+    } catch {
+      // Wait for the detached child to write the log.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  const lines = logged.trim().split("\n").filter(Boolean);
+  assert.equal(lines.length, 1, logged);
+  assert.equal(lines[0], `travelr job --harness pi --cwd ${f.dir} --session sess-1`);
+});

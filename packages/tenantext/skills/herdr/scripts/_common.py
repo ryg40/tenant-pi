@@ -575,7 +575,7 @@ AGY_TRANSCRIPT = os.path.join(".system_generated", "logs", "transcript.jsonl")
 # agy wraps the typed text: <USER_REQUEST>text</USER_REQUEST>, then metadata blocks.
 AGY_REQUEST = re.compile(r"<USER_REQUEST>(.*?)</USER_REQUEST>", re.DOTALL)
 AGY_NOTE = "note: the core gave no transcript path; the reply below is from the agy transcript on disk: "
-AGY_CUT = "\n[... the agy transcript cut this reply; read the rest on the screen of the pane ...]"
+AGY_CUT = "\n[... the agy transcript cut this reply; read the result file of the task; with no result file, read the rest on the screen of the pane ...]"
 
 
 def agy_brain_dir():

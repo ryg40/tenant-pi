@@ -6,7 +6,7 @@
 //
 // As a module of the local server (server.mjs --child) the app has no sign-in of
 // its own: each request, /healthz too, must carry the secret of this start in the
-// header X-Tenant-Artifacts-Parent. Only the parent server knows it, and it adds
+// header X-Tenant-Servr-Parent. Only the parent server knows it, and it adds
 // the header itself; a browser never gets it.
 
 import { createHash, timingSafeEqual } from 'node:crypto';
@@ -50,7 +50,7 @@ export function createHandler({ hub, auth, parentSecret = null, allowedHosts = [
 
   function fromParent(req) {
     if (!parent) return true;
-    const given = req.headers['x-tenant-artifacts-parent'];
+    const given = req.headers['x-tenant-servr-parent'];
     return typeof given === 'string' && timingSafeEqual(digest(given), parent);
   }
   const hosts = new Set(allowedHosts.map((h) => h.toLowerCase()));

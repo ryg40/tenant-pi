@@ -87,6 +87,7 @@ Useful flags:
 - `--max-sessions N`: cap on sampled sessions (default 12).
 - `--skills-dir PATH`: nonstandard skill locations.
 - `--include-subagents`: include child or sidechain sessions.
+- `--role ROLE`: keep only the sessions of one Herdr role: `coordinator`, `worker`, `reviewer`, `researcher` or `scout`; repeatable. Each Claude Code session counts as a coordinator session. With `--role`, the Pi sessions come from the local files, also with `--source auto`, and the Pi sessions of other machines are left out. Read "Herdr roles" in the reference for the rule and its limits.
 
 Read `$REPORT_DIR/inventory.json`. If `sessions_sampled` is 0 (the collector then exits with code 3), tell the user there is nothing recent to score in the selected conversation scope (suggest raising `--days` or choosing different projects) and stop. If `skills_found` is 0, continue: the report becomes a case for creating skills, and `skill_coverage` is 0.
 

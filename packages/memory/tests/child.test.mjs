@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 // The app as a module of the local server: `server.mjs --child` (the comment at the top of server.mjs).
 const app = fileURLToPath(new URL('../', import.meta.url));
-const HEADER = 'X-Tenant-Artifacts-Parent';
+const HEADER = 'X-Tenant-Servr-Parent';
 
 // Start the child as the parent does: the secret goes to standard input, and the first output line is the answer.
 async function launch(t, args, { secret = randomBytes(32).toString('hex') } = {}) {

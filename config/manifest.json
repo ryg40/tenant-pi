@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "runtime": {
     "piVersion": "1.7.0",
-    "piBoltVersion": "1.3.2",
+    "piBoltVersion": "1.4.0",
     "piAcceptedRange": ">=1.7.0 <1.8",
     "nodeRange": ">=24.0.0 <25",
     "pythonRange": ">=3.11"
@@ -178,8 +178,8 @@
           "fact": "No unit test of the kit loads the component. The profile-load step of scripts/pi_update.py qualify resolves it in a profile of install.sh, with the Pi of the qualification."
         },
         {
-          "code": "artifacts_link_click_unverified",
-          "fact": "The artifact server row reads artifacts --json status of the optional module artifacts and is an OSC 8 link to the index page of the local artifacts server. Not verified by a test: the link text shows with no stray characters in a Pi session in a Herdr pane on Linux; no test clicks the link. Herdr sends the links of a frame to its client only while its mouse capture is off; with the capture on it removes them and uses ctrl-click for its own links. A shift-click in Sheprd, a click in other terminals, a click in a Herdr pane and the row in Pi-Bolt are not run."
+          "code": "servr_link_click_unverified",
+          "fact": "The servr row reads servr --json status of the optional module servr and is an OSC 8 link to the artifactr page of servr. Not verified by a test: the link text shows with no stray characters in a Pi session in a Herdr pane on Linux; no test clicks the link. Herdr sends the links of a frame to its client only while its mouse capture is off; with the capture on it removes them and uses ctrl-click for its own links. A shift-click in Sheprd, a click in other terminals, a click in a Herdr pane and the row in Pi-Bolt are not run."
         }
       ]
     },
@@ -388,6 +388,41 @@
         }
       ]
     },
+    "side-browser": {
+      "source": {
+        "kind": "tree",
+        "path": "packages/tenantext"
+      },
+      "status": "unverified",
+      "requires": [
+        "core"
+      ],
+      "owner": "tenantext",
+      "license": "MIT",
+      "resources": {
+        "extensions": [],
+        "skills": [
+          "skills/side-browser"
+        ],
+        "prompts": [],
+        "themes": []
+      },
+      "env": [],
+      "gaps": [
+        {
+          "code": "host_tool_required",
+          "fact": "The skill calls mods/browser/side-browser in the app home of the Herdr app. It needs a Herdr app built with the servo feature on Linux, its browser mod (scripts/mods-local install --with-browser in the herdr-app checkout), node, and herdr-app on PATH or in HERDR_APP_BIN. The kit does not install or check them."
+        },
+        {
+          "code": "pi_line_unqualified",
+          "fact": "No test in this repository loads the component with the kit pin."
+        },
+        {
+          "code": "kit_test_missing",
+          "fact": "No unit test of the kit loads the component. The profile-load step of scripts/pi_update.py qualify resolves it in a profile of install.sh, with the Pi of the qualification."
+        }
+      ]
+    },
     "command-rules": {
       "source": {
         "kind": "tree",
@@ -533,6 +568,7 @@
           "skills/coordinator-skills/off-the-rails",
           "skills/coordinator-skills/skill-doctor",
           "skills/coordinator-skills/tenant-design",
+          "skills/coordinator-skills/ponytail-audit",
           "skills/coordinator-skills/writing-for-agents"
         ],
         "prompts": [],
@@ -865,7 +901,7 @@
     "computer-use-macos": {
       "source": {
         "kind": "npm",
-        "spec": "@amaster.ai/pi-computer-use@0.1.42"
+        "spec": "@amaster.ai/pi-computer-use@0.1.44"
       },
       "status": "unverified",
       "requires": [
@@ -887,11 +923,11 @@
       "gaps": [
         {
           "code": "platform_macos_only",
-          "fact": "The kit offers this component on macOS only. Version 0.1.42 declares no os field, but its desktop runtime for macOS is the optional dependency @amaster.ai/pi-computer-use-cua-driver-darwin-universal 0.1.4, which limits os to darwin. Its CuaDriver.app is a universal Mach-O binary for x86_64 and arm64 with the bundle ID com.trycua.driver and LSMinimumSystemVersion 13.0 (read from the registry tarball, not run). Linux keeps the computer-use component."
+          "fact": "The kit offers this component on macOS only. Version 0.1.44 declares no os field, but its desktop runtime for macOS is the optional dependency @amaster.ai/pi-computer-use-cua-driver-darwin-universal 0.1.5, which limits os to darwin. Its CuaDriver.app is a universal Mach-O binary for x86_64 and arm64 with the bundle ID com.trycua.driver and LSMinimumSystemVersion 13.0 (read from the registry tarball, not run). Linux keeps the computer-use component."
         },
         {
           "code": "package_source_partly_reviewed",
-          "fact": "The registry tarball of 0.1.32 matches its registry SHA-512 integrity. Its package.json, README, config, launch code and approval code were read; the package and the runtime 0.1.4 have no install script. The registry tarball of 0.1.34 matches its registry SHA-512 integrity. A file comparison with 0.1.32 found a change only in package.json: the version and the exact dependency @amaster.ai/pi-shared 0.1.34. The registry tarball of 0.1.35 matches its registry SHA-512 integrity. A file comparison with 0.1.34 found the new optional toolProfile value lazy, which the kit does not set, a reorder of the optional dependencies, and the version and the exact dependency @amaster.ai/pi-shared 0.1.35; the core profile selects the same tools. The runtime stays 0.1.4 with Cua Driver 0.37.0 (read from its Info.plist). The change of @amaster.ai/pi-shared from 0.1.32 to 0.1.34 was read; it adds async settings and policy readers and abort signals, and no telemetry or download. The change of @amaster.ai/pi-shared from 0.1.34 to 0.1.35 touches no JavaScript file of dist. The registry tarball of 0.1.36 matches its registry SHA-512 integrity. A file comparison with 0.1.35 found the new skill skills/computer-use/SKILL.md, declared in package.json, changed error texts for a failed driver request, more structured result fields, a reorder of the optional dependencies, the dev dependencies on Pi 1.5.0, and the version and the exact dependency @amaster.ai/pi-shared 0.1.36. The runtime stays 0.1.4. The change of @amaster.ai/pi-shared from 0.1.35 to 0.1.36 touches only package.json. The registry tarballs of 0.1.38 and @amaster.ai/pi-shared 0.1.38 match their registry SHA-512 integrity. Their changes from 0.1.36 were read. The extension adds sanitized error categories, refusal recovery hints and vision failure checks. Its config, approval code, skill and runtime pins are unchanged. The shared settings reader now rejects malformed or unreadable settings and null sections instead of using defaults. The shared package adds error classification and preserves DNS failures separately from destination-policy refusals. Runtime 0.1.4 also matches its registry SHA-512 integrity; its Info.plist still names Cua Driver 0.37.0. The integrity-checked 0.1.40 extension now routes vision requests through the model registry when available. The change uses @amaster.ai/pi-shared 0.1.40. The consent code and the exact macOS runtime pin stay unchanged. The verified 0.1.42 extension distinguishes failed preflight checks from requests with unknown outcomes and returns recovery guidance for driver refusals. The shared package moves to 0.1.42; the skill, approval settings and macOS runtime stay unchanged. Not reviewed: the bundled driver implementation, unchanged shared-package code outside the prior review, and @modelcontextprotocol/sdk, which the package now takes as the range ^1.32.2, so the top-level pin does not freeze every dependency."
+          "fact": "The registry tarball of 0.1.32 matches its registry SHA-512 integrity. Its package.json, README, config, launch code and approval code were read; the package and the runtime 0.1.4 have no install script. The registry tarball of 0.1.34 matches its registry SHA-512 integrity. A file comparison with 0.1.32 found a change only in package.json: the version and the exact dependency @amaster.ai/pi-shared 0.1.34. The registry tarball of 0.1.35 matches its registry SHA-512 integrity. A file comparison with 0.1.34 found the new optional toolProfile value lazy, which the kit does not set, a reorder of the optional dependencies, and the version and the exact dependency @amaster.ai/pi-shared 0.1.35; the core profile selects the same tools. The runtime stays 0.1.4 with Cua Driver 0.37.0 (read from its Info.plist). The change of @amaster.ai/pi-shared from 0.1.32 to 0.1.34 was read; it adds async settings and policy readers and abort signals, and no telemetry or download. The change of @amaster.ai/pi-shared from 0.1.34 to 0.1.35 touches no JavaScript file of dist. The registry tarball of 0.1.36 matches its registry SHA-512 integrity. A file comparison with 0.1.35 found the new skill skills/computer-use/SKILL.md, declared in package.json, changed error texts for a failed driver request, more structured result fields, a reorder of the optional dependencies, the dev dependencies on Pi 1.5.0, and the version and the exact dependency @amaster.ai/pi-shared 0.1.36. The runtime stays 0.1.4. The change of @amaster.ai/pi-shared from 0.1.35 to 0.1.36 touches only package.json. The registry tarballs of 0.1.38 and @amaster.ai/pi-shared 0.1.38 match their registry SHA-512 integrity. Their changes from 0.1.36 were read. The extension adds sanitized error categories, refusal recovery hints and vision failure checks. Its config, approval code, skill and runtime pins are unchanged. The shared settings reader now rejects malformed or unreadable settings and null sections instead of using defaults. The shared package adds error classification and preserves DNS failures separately from destination-policy refusals. Runtime 0.1.4 also matches its registry SHA-512 integrity; its Info.plist still names Cua Driver 0.37.0. The integrity-checked 0.1.40 extension now routes vision requests through the model registry when available. The change uses @amaster.ai/pi-shared 0.1.40. The consent code and the exact macOS runtime pin stay unchanged. The verified 0.1.42 extension distinguishes failed preflight checks from requests with unknown outcomes and returns recovery guidance for driver refusals. The shared package moves to 0.1.42; the skill, approval settings and macOS runtime stay unchanged. The registry tarballs of 0.1.43, 0.1.44, @amaster.ai/pi-shared 0.1.43 and 0.1.44, and the runtime 0.1.5 match their registry SHA-512 integrity. The JavaScript changes from 0.1.42 to 0.1.44 were read; they add no install script, telemetry or download. Version 0.1.43 moves the macOS runtime from 0.1.4 to 0.1.5, whose Info.plist names Cua Driver 0.65.0 in place of 0.37.0. It reads the tool list from bin/tools.json of the runtime package, runs a second MCP proxy for named sessions on the same driver daemon, puts the cleanup process of the daemon in its own process group, and adds the optional setting sessionIdleTimeoutSeconds, which the kit does not set. The confirmation code, its list of high-risk tools, the core tool list and the skill are unchanged. The macOS tool list adds agent_display, browser_motion_policy and set_agent_cursor_badge, removes escalate_session and get_session_state, and removes the javascript and cdp_port parameters, with five more, from page. The three new tools are in no tool group and not in the list of high-risk tools, so they have no confirmation. Version 0.1.44 imports the MCP SDK client at the first driver connection. The changes of @amaster.ai/pi-shared from 0.1.42 to 0.1.44 touch only package.json. Not reviewed: the bundled driver implementation (of its source, only telemetry.rs and updater.rs were compared between the tags of 0.37.0 and 0.65.0), the Linux and Windows runtimes, unchanged shared-package code outside the prior review, and @modelcontextprotocol/sdk, which the package now takes as the range ^1.32.2, so the top-level pin does not freeze every dependency."
         },
         {
           "code": "privacy_grant_required",
@@ -899,7 +935,7 @@
         },
         {
           "code": "telemetry_default_on",
-          "fact": "Cua Driver sends telemetry by default: the module comment of libs/cua-driver/rust/crates/cua-driver/src/telemetry.rs at the tag cua-driver-rs-v0.37.0 of github.com/trycua/cua says that routine telemetry is enabled unless an environment override or a persisted preference turns it off. The driver README at that tag does not mention telemetry. The extension starts the driver app through LaunchServices and passes it only CUA_DRIVER_PERCEPTION_CATALOG and CUA_DRIVER_RS_HOME, so a shell variable does not reach it. No opt-out for the bundled copy is proven."
+          "fact": "Cua Driver sends telemetry by default: the module comment of libs/cua-driver/rust/crates/cua-driver/src/telemetry.rs at the tag cua-driver-rs-v0.65.0 of github.com/trycua/cua says that routine telemetry is enabled unless an environment override or a persisted preference turns it off. The driver README at that tag does not mention telemetry. Against the tag of 0.37.0, that file keeps the same event names and endpoint, adds a launch failure reason to the startup event and removes two escalation fields of the session event. The extension starts the driver app through LaunchServices and passes it only CUA_DRIVER_PERCEPTION_CATALOG, CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS and CUA_DRIVER_RS_HOME, so a shell variable does not reach it. No opt-out for the bundled copy is proven."
         },
         {
           "code": "tool_exposure_not_allowlist",
@@ -907,7 +943,7 @@
         },
         {
           "code": "desktop_runtime_unverified",
-          "fact": "No test of the kit ran on a Mac. Not verified: the grants, input, screenshots, the background input, the display scope (main display only is not proven for driver 0.37.0), the behavior over SSH without a GUI session, and the load in Pi and Pi-Bolt on macOS. Read in the source of @amaster.ai/pi-shared 0.1.38 (dist/settings.js, loadPiSettings), not run on a Mac: the extension reads the pi-computer-use block of settings.json in the profile directory that PI_CODING_AGENT_DIR names, and a key there wins over the same key in ~/.pi/agent/settings.json. Screenshots, accessibility text and typed text go into the conversation and so to the model provider."
+          "fact": "No test of the kit ran on a Mac. Not verified: the grants, input, screenshots, the background input, the display scope (main display only is not proven for driver 0.65.0), the behavior over SSH without a GUI session, and the load in Pi and Pi-Bolt on macOS. Read in the source of @amaster.ai/pi-shared 0.1.38 (dist/settings.js, loadPiSettings), not run on a Mac: the extension reads the pi-computer-use block of settings.json in the profile directory that PI_CODING_AGENT_DIR names, and a key there wins over the same key in ~/.pi/agent/settings.json. Screenshots, accessibility text and typed text go into the conversation and so to the model provider."
         }
       ]
     },
@@ -958,22 +994,61 @@
         }
       ]
     },
-    "artifacts": {
+    "servr": {
       "source": {
         "kind": "tree",
-        "path": "packages/artifacts"
+        "path": "packages/servr"
       },
       "status": "unverified",
       "requires": [
         "core"
       ],
-      "owner": "artifacts",
+      "owner": "servr",
       "license": "MIT",
       "resources": {
         "extensions": [],
         "skills": [
-          "skills/artifacts",
-          "skills/artifacts-server"
+          "skills/servr"
+        ],
+        "prompts": [],
+        "themes": []
+      },
+      "env": [],
+      "gaps": [
+        {
+          "code": "platform_unverified",
+          "fact": "No macOS run of install.sh --with servr, of the CLIs servr and artifactr or of the local server."
+        },
+        {
+          "code": "pi_line_unqualified",
+          "fact": "No test in this repository loads the skill with the kit pin. The profile-load step of scripts/pi_update.py qualify installs no optional module."
+        },
+        {
+          "code": "local_server_live_unverified",
+          "fact": "The Linux checks of the kit start and stop the local server, and send it requests, in a scratch home. Not verified by a test: the root page, the Walkr page /walkr, the artifactr page /artifactr and the viewer page in a browser (the previews, the sort, the filter, the URL fragment and the live refresh), the hourly retention sweep, and the peer check, which no test can reach because the server listens on 127.0.0.1 only. The tests read the Walkr fields of servr status with a fake Walkr server, not with a real one. The tests of the event channel /events/v2 and of the pass of the Memory section run with a scratch home and a fake child; no test starts the real memory viewer below the server, and no test reads the channel through an SSH port forward or with the Herdr app."
+        },
+        {
+          "code": "migrate_live_unverified",
+          "fact": "The tests run servr migrate on scratch folders. Not verified: a run on a host with the folders of a real earlier install and a running old server."
+        }
+      ]
+    },
+    "artifactr": {
+      "source": {
+        "kind": "tree",
+        "path": "packages/servr"
+      },
+      "status": "unverified",
+      "requires": [
+        "core",
+        "servr"
+      ],
+      "owner": "servr",
+      "license": "MIT",
+      "resources": {
+        "extensions": [],
+        "skills": [
+          "skills/artifactr"
         ],
         "prompts": [],
         "themes": []
@@ -982,15 +1057,11 @@
       "gaps": [
         {
           "code": "live_upload_unverified",
-          "fact": "No upload from a Pi session or a Claude Code session. The Linux checks of the kit run the CLI, the local server and the installer offline with a scratch home."
+          "fact": "No upload from a Pi session or a Claude Code session. The Linux checks of the kit run the CLIs, the local server and the installer offline with a scratch home."
         },
         {
           "code": "sheprd_open_unverified",
-          "fact": "Verified by hand in the web view of Sheprd on Linux. With Servo 0.8.0, through an SSH port forward, before the pages got the Torch design and the previews on demand: the index, the viewer, the code colors and the gallery loaded. A click on a link failed there while the web view held a Ctrl key state from an earlier key combination: the web view then asked for a new window, and Sheprd refused it. Not verified: the pages of now in the web view of Sheprd (the Torch design and its theme script, the index with the preview card of a table row and the previews of the gallery cards in view, and the frame of a Markdown view, whose address a script sets), which only a Chromium browser showed; the command artifacts open in a Herdr pane with Sheprd on the same computer, the root page and the page /walkr in the web view, and Sheprd on macOS. No test runs in a Sheprd web view."
-        },
-        {
-          "code": "platform_unverified",
-          "fact": "No macOS run of install.sh --with artifacts, of the CLI or of the local server."
+          "fact": "Verified by hand in the web view of Sheprd on Linux. With Servo 0.8.0, through an SSH port forward, before the pages got the Torch design and the previews on demand: the index, the viewer, the code colors and the gallery loaded. A click on a link failed there while the web view held a Ctrl key state from an earlier key combination: the web view then asked for a new window, and Sheprd refused it. Not verified: the pages of now in the web view of Sheprd (the Torch design and its theme script, the index with the preview card of a table row and the previews of the gallery cards in view, and the frame of a Markdown view, whose address a script sets), which only a Chromium browser showed; the command artifactr open in a Herdr pane with Sheprd on the same computer, the root page and the page /walkr in the web view, and Sheprd on macOS. No test runs in a Sheprd web view."
         },
         {
           "code": "pi_line_unqualified",
@@ -998,31 +1069,27 @@
         },
         {
           "code": "remote_store_unverified",
-          "fact": "The tests run the remote store of artifacts setup --remote through a fake ssh program under a second scratch home. Not verified: an upload through the real ssh program, a remote computer with macOS, and a remote login shell that is not a POSIX shell."
-        },
-        {
-          "code": "local_server_live_unverified",
-          "fact": "The Linux checks of the kit start and stop the local server, and send it requests, in a scratch home. Not verified by a test: the root page, the Walkr page /walkr, the index page /artifacts and the viewer page in a browser (the previews, the sort, the filter, the URL fragment and the live refresh), the hourly retention sweep, and the peer check, which no test can reach because the server listens on 127.0.0.1 only. The tests read the Walkr fields of artifacts status with a fake Walkr server, not with a real one. The tests of the event channel /events/v1 and of the pass of the Memory section run with a scratch home and a fake child; no test starts the real memory viewer below the server, and no test reads the channel through an SSH port forward or with the Herdr app."
+          "fact": "The tests run the remote store of artifactr setup --remote through a fake ssh program under a second scratch home. Not verified: an upload through the real ssh program, a remote computer with macOS, and a remote login shell that is not a POSIX shell."
         }
       ]
     },
-    "artifacts-prompt": {
+    "servr-prompt": {
       "source": {
         "kind": "tree",
-        "path": "packages/artifacts"
+        "path": "packages/servr"
       },
       "status": "unverified",
       "requires": [
         "core",
-        "artifacts"
+        "servr"
       ],
-      "owner": "artifacts",
+      "owner": "servr",
       "license": "MIT",
       "resources": {
         "extensions": [],
         "skills": [],
         "prompts": [
-          "prompts/artifacts-server.md"
+          "prompts/servr.md"
         ],
         "themes": []
       },
@@ -1030,7 +1097,7 @@
       "gaps": [
         {
           "code": "pi_line_unqualified",
-          "fact": "No test in this repository loads the prompt with the kit pin, and no Pi or Pi-Bolt session ran /artifacts-server from this package."
+          "fact": "No test in this repository loads the prompt with the kit pin, and no Pi or Pi-Bolt session ran /servr from this package."
         }
       ]
     },
@@ -1140,7 +1207,7 @@
         "rules": [
           "rules/style.md",
           "rules/tenant-kit.md",
-          "rules/tenant-kit-artifacts.md"
+          "rules/tenant-kit-artifactr.md"
         ]
       },
       "env": [],
@@ -1156,6 +1223,10 @@
         {
           "code": "herdr_classic_unverified",
           "fact": "Classic Herdr with an agy pane is not tested, and no test runs the real herdr integration install antigravity-cli; the tests use fake herdr commands only."
+        },
+        {
+          "code": "codemode_live_unverified",
+          "fact": "With mcp-codemode, the codemode server of packages/agy-codemode ran only against a fake upstream server and a scratch --gemini folder. Not verified: an agy session with the real servers okknow, donsetch and grep, and the token cost of its tool descriptions."
         }
       ]
     },

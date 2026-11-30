@@ -10,6 +10,8 @@ test("Node child loader resolves gateway aliases with slash and thinking suffix"
 	const dir = await mkdtemp(join(tmpdir(), "tenantext-loader-"));
 	const oldUrl = process.env.TENANTEXT_LITELLM_BASE_URL;
 	const oldKey = process.env.TENANTEXT_LITELLM_API_KEY;
+	const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = dir;
 	process.env.TENANTEXT_LITELLM_BASE_URL = "https://gateway.invalid/v1";
 	process.env.TENANTEXT_LITELLM_API_KEY = "fixture-only";
 	try {
@@ -32,6 +34,8 @@ test("Node child loader resolves gateway aliases with slash and thinking suffix"
 		else process.env.TENANTEXT_LITELLM_BASE_URL = oldUrl;
 		if (oldKey === undefined) delete process.env.TENANTEXT_LITELLM_API_KEY;
 		else process.env.TENANTEXT_LITELLM_API_KEY = oldKey;
+		if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
 		await rm(dir, { recursive: true, force: true });
 	}
 });

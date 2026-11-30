@@ -32,15 +32,20 @@ function harness() {
 	return { api, ctx, bus, providers, commands, entries,
 		async fire(name: string, event: unknown = {}, context = ctx) { for (const callback of hooks.get(name) ?? []) await callback(event, context); } };
 }
-function environment(t: any, configured: boolean) {
-	const original = { url: process.env.TENANTEXT_LITELLM_BASE_URL, key: process.env.TENANTEXT_LITELLM_API_KEY };
+/** Sets the gateway variables and an empty agent directory, so no test reads the live one. Returns that directory. */
+function environment(t: any, configured: boolean): string {
+	const dir = mkdtempSync(join(tmpdir(), "codex-routing-"));
+	const original = { url: process.env.TENANTEXT_LITELLM_BASE_URL, key: process.env.TENANTEXT_LITELLM_API_KEY, agentDir: process.env.PI_CODING_AGENT_DIR };
 	t.after(() => {
-		for (const [name, value] of [["TENANTEXT_LITELLM_BASE_URL", original.url], ["TENANTEXT_LITELLM_API_KEY", original.key]]) {
+		for (const [name, value] of [["TENANTEXT_LITELLM_BASE_URL", original.url], ["TENANTEXT_LITELLM_API_KEY", original.key], ["PI_CODING_AGENT_DIR", original.agentDir]]) {
 			if (value === undefined) delete process.env[name!]; else process.env[name!] = value;
 		}
+		rmSync(dir, { recursive: true, force: true });
 	});
+	process.env.PI_CODING_AGENT_DIR = dir;
 	if (configured) { process.env.TENANTEXT_LITELLM_BASE_URL = "https://gateway.invalid/v1"; process.env.TENANTEXT_LITELLM_API_KEY = "fixture-only"; }
 	else { delete process.env.TENANTEXT_LITELLM_BASE_URL; delete process.env.TENANTEXT_LITELLM_API_KEY; }
+	return dir;
 }
 
 test("configuration fails closed without revealing supplied values", () => {
@@ -110,11 +115,7 @@ test("extension keeps direct providers and commands when gateway is missing", as
 });
 
 test("the preferred account is a setting with no default", async (t) => {
-	environment(t, true);
-	const dir = mkdtempSync(join(tmpdir(), "codex-preferred-"));
-	const original = process.env.PI_CODING_AGENT_DIR;
-	process.env.PI_CODING_AGENT_DIR = dir;
-	t.after(() => { if (original === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = original; rmSync(dir, { recursive: true, force: true }); });
+	const dir = environment(t, true);
 	const report = async () => {
 		const h = harness();
 		codexAccounts(h.api);

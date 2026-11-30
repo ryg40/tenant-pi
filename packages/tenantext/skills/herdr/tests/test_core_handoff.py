@@ -14,7 +14,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_core_layout import CoreCase, FakeCore, load, terminal  # noqa: E402
+from test_core_layout import CoreCase, FakeCore, init, load, terminal  # noqa: E402
 
 import _common  # noqa: E402
 
@@ -198,6 +198,13 @@ class CoreHandoff(CoreCase):
         code, run = self.spawn_run(terminal("t1"), "coordinator")
         self.assertEqual(code, 0)
         self.assertEqual(run[run.index("--name") + 1], "proj-coordinator-2")
+
+    def test_an_unlabeled_first_tab_pane_hands_off_after_init(self):
+        core = FakeCore(terminal("t1", where="proj / 1"), terminal("t2"))
+        init_code, init_out = self.run_main(init, core, core.terminals["t1"], ["init.py"])
+        self.assertEqual((init_code, json.loads(init_out)["role"]), (0, "coordinator"))
+        code, _ = self.handoff(core)
+        self.assertEqual(code, EXIT["done"])
 
 
 if __name__ == "__main__":

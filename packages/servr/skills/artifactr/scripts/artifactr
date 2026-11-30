@@ -1,0 +1,596 @@
+#!/usr/bin/env python3
+"""artifactr: store an HTML or Markdown file in the artifactr store and print its view link.
+
+Commands: setup (the remote store), upload, list, open, archive, restore, delete, retitle, doctor and retention. An
+upload writes into the store directly and needs no running server. The server servr shows the store on its page
+/artifactr; the CLI `servr` of this package starts and stops it. With the key `remote` (artifactr setup --remote
+HOST), upload, list, archive, restore, delete and open work on the store of HOST over SSH; --here ignores the key for
+one call.
+
+Exit codes: 0 done, 2 refused input, 3 the server or the remote store did not answer, 5 the scan stopped the upload.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+# The package root from the real path of this file, so the ~/.local/bin and ~/.claude/skills links work.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(os.path.realpath(__file__)).parents[3] / 'server'))
+import artifactr_store as store_lib  # noqa: E402
+import walkr_front  # noqa: E402
+from cli_shared import (PACKAGE, REMOTE_MISSING, REMOTE_PROGRAMS, REMOTE_TIMEOUT, SCAN_ENV, SCAN_TIMEOUT,  # noqa: E402
+                        SSH_ENV, SSH_OPTIONS, Stop, artifactr_url, config, earlier_server, find_scanner, health,
+                        kit_scanner, plain, port_free, port_of, remote_call, remote_command, remote_of, remote_script,
+                        retention_of, run, ssh_program, view_url)
+
+TYPES = {'.html': 'text/html', '.htm': 'text/html', '.md': 'text/markdown', '.markdown': 'text/markdown'}
+GIT_TIMEOUT = 10
+# An upload waits for the scan of the remote computer too.
+REMOTE_UPLOAD_TIMEOUT = SCAN_TIMEOUT + 60
+REMOTE_DOCTOR_TIMEOUT = 15
+# The commands that go to the remote store when the key `remote` is set and --here is not given.
+REMOTE_COMMANDS = ('upload', 'list', 'delete', 'archive', 'restore', 'open')
+
+
+# ---------------------------------------------------------------------------
+# The secret scan
+# ---------------------------------------------------------------------------
+def scan(command, name, raw):
+    """Run the scanner on the bytes `raw` as the file `name` in a new scratch Git repository.
+
+    The scanner gets the same bytes as the store, not a new read of the file. A finding or an error is a Stop."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env['GIT_CONFIG_NOSYSTEM'] = '1'
+    work = tempfile.mkdtemp(prefix='artifactr-scan-')
+    try:
+        fd = os.open(os.path.join(work, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(raw)
+        try:
+            subprocess.run(['git', 'init', '-q', work], env=env, check=True, capture_output=True, timeout=60)
+            subprocess.run(['git', '-C', work, 'add', '--', name], env=env, check=True, capture_output=True,
+                           timeout=60)
+            done = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, timeout=SCAN_TIMEOUT)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise Stop(5, f'scan: the scanner did not run ({type(error).__name__}); nothing uploaded') from None
+        if done.returncode:
+            report = (done.stdout + done.stderr).strip()
+            if report:
+                print(report, file=sys.stderr)
+            # scripts/scan.sh: exit 1 is a finding; exit 2 is a usage or tool error, for example no Betterleaks binary.
+            if done.returncode == 1:
+                raise Stop(5, 'scan: the scanner reported a finding; nothing uploaded')
+            raise Stop(5, f'scan: the scanner could not run (exit {done.returncode}); nothing uploaded')
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def scan_upload(name, raw):
+    """The scan of an upload on this computer: a finding or a scanner that does not run is a Stop."""
+    command = find_scanner()
+    if command is None:
+        print('warning: no secret scanner (the CLI runs outside a kit tree); the file is not scanned', file=sys.stderr)
+    else:
+        scan(command, name, raw)
+
+# ---------------------------------------------------------------------------
+# The remote store
+# ---------------------------------------------------------------------------
+def relay(done):
+    """Write the remote standard output and standard error here, and return the remote exit code."""
+    for mine, theirs in ((sys.stdout, done.stdout), (sys.stderr, done.stderr)):
+        mine.flush()
+        mine.buffer.write(theirs)
+        mine.buffer.flush()
+    return done.returncode
+
+# ---------------------------------------------------------------------------
+# The repo of an upload
+# ---------------------------------------------------------------------------
+class GitTimeout(Exception):
+    pass
+
+
+def git(*args):
+    """The output of one git command in the working directory, or None on each failure but a timeout."""
+    try:
+        done = subprocess.run(['git', *args], capture_output=True, text=True, timeout=GIT_TIMEOUT,
+                              stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        raise GitTimeout() from None
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+
+
+def remote_name(url):
+    """The last path part of a remote URL without `.git`, or None. The user and host part is never used."""
+    if '://' in url:
+        path = url.split('://', 1)[1].partition('/')[2]
+    elif re.match(r'[^/]*:', url):
+        path = url.split(':', 1)[1]  # scp form user@host:path
+    else:
+        path = url
+    name = path.rstrip('/').rsplit('/', 1)[-1]
+    name = name[:-4] if name.endswith('.git') else name
+    return name if re.fullmatch(r'[A-Za-z0-9._ -]{1,100}', name) and name not in ('.', '..') else None
+
+
+def detect_repo():
+    """The repo name: the name of the `origin` remote, else the directory of the main checkout, else None.
+
+    A git that does not answer in time gives None at once, with no further git command."""
+    try:
+        return repo_name()
+    except GitTimeout:
+        return None
+
+
+def repo_name():
+    url = git('remote', 'get-url', 'origin')
+    name = remote_name(url) if url else None
+    if name:
+        return name
+    common = git('rev-parse', '--path-format=absolute', '--git-common-dir') or git('rev-parse', '--git-common-dir')
+    if not common:
+        return None
+    name = Path(os.path.abspath(common)).resolve().parent.name
+    return plain(name, 100) or None
+
+
+# ---------------------------------------------------------------------------
+# The commands
+# ---------------------------------------------------------------------------
+def cmd_setup(args):
+    """The key `remote` of the configuration file of servr: the store of another computer, or of this one. The
+    other keys are the setup of servr."""
+    data = config()
+    if args.remote is not None and not store_lib.valid_remote(args.remote):
+        raise Stop(2, store_lib.REMOTE_RULE + '; nothing written')
+    if args.remote is not None:
+        data['remote'] = args.remote
+    else:
+        data.pop('remote', None)
+    store_lib.write_config(data)
+    print('config: ' + str(store_lib.config_path()))
+    print('remote: ' + data.get('remote', 'none (the store of this computer)'))
+    return 0
+
+def read_upload(args):
+    """The path, the content type and the bytes of an upload: the file, or with `-` standard input as the last path
+    part of --name."""
+    if args.file == '-':
+        if args.name is None:
+            raise Stop(2, 'upload - reads the file from standard input and needs --name FILENAME')
+        path = Path(Path(args.name).name)
+    elif args.name is not None or args.size is not None or args.sha256 is not None:
+        raise Stop(2, '--name, --size and --sha256 go only with upload -, the file from standard input')
+    else:
+        path = Path(args.file)
+    kind = TYPES.get(path.suffix.lower())
+    if kind is None:
+        raise Stop(2, 'the file must end in .html, .htm, .md or .markdown')
+    try:
+        raw = sys.stdin.buffer.read(store_lib.MAX_BYTES + 1) if args.file == '-' else path.read_bytes()
+    except OSError as error:
+        raise Stop(2, f'cannot read {"standard input" if args.file == "-" else path}: {error.strerror}') from None
+    # A sender announces the size and the hash: a stream that a lost connection cut is not the file.
+    if ((args.size is not None and len(raw) != args.size)
+            or (args.sha256 is not None and hashlib.sha256(raw).hexdigest() != args.sha256.lower())):
+        raise Stop(2, 'standard input is not the announced file (--size, --sha256): the stream was cut or changed; '
+                      'nothing stored')
+    if len(raw) > store_lib.MAX_BYTES:
+        raise Stop(2, 'the file is larger than 10 MiB')
+    try:
+        raw.decode('utf-8')
+    except UnicodeDecodeError:
+        raise Stop(2, 'the file is not UTF-8 text') from None
+    return path, kind, raw
+
+
+def upload_remote(args, path, raw):
+    """Scan here, then send the bytes on the standard input of one ssh call to `artifactr --here upload -` of the
+    remote store. Nothing is stored on this computer."""
+    if args.replace is not None and not store_lib.SLUG.fullmatch(args.replace):
+        raise Stop(2, f'no artifact {plain(args.replace, 40)} in the store; nothing replaced')
+    scan_upload(path.name, raw)
+    # The `--x=VALUE` form, so a value that starts with `-` stays a value.
+    words = ['upload', '-', '--name=' + path.name, '--size=' + str(len(raw)),
+             '--sha256=' + hashlib.sha256(raw).hexdigest()]
+    if args.title is not None:
+        words.append('--title=' + args.title)
+    if args.replace is not None:
+        words.append('--replace=' + args.replace)
+        if args.repo is not None:
+            words.append('--repo=' + args.repo)
+    else:
+        # The working directory is here: an empty value is no repo, so the remote side detects none of its own.
+        words.append('--repo=' + (args.repo if args.repo is not None else detect_repo() or ''))
+    code = relay(remote_call(args.host, words, raw, REMOTE_UPLOAD_TIMEOUT, 'the file is not stored'))
+    if code == 0:
+        print('on: ' + args.host)
+    return code
+
+
+def cmd_upload(args):
+    data = config()
+    if args.host:
+        path, _, raw = read_upload(args)
+        return upload_remote(args, path, raw)
+    port, days = port_of(data), retention_of(data)
+    path, kind, raw = read_upload(args)
+    store = store_lib.store_dir()
+    unknown = Stop(2, f'no artifact {plain(args.replace or "", 40)} in the store; nothing replaced')
+    # An unknown slug is refused before the scan; the store changes only after a clean scan.
+    if args.replace is not None and store_lib.artifact_meta(store, args.replace) is None:
+        raise unknown
+    scan_upload(path.name, raw)
+    repo = (plain(args.repo, 100) or None) if args.repo is not None else None
+    # A --title loses its format characters (store_lib.without_format); one that is then empty as one clean line
+    # counts as none. With no --title, the title comes from the content: the <title> or the first heading. The
+    # receiving side of a remote upload runs this same rule on the same bytes, name and --title.
+    given = plain(store_lib.without_format(args.title or ''))
+    found = None if given else store_lib.content_title(raw, kind, path.name)
+    if args.replace is not None:
+        # The title and the repo stay unless the options give new ones; a file-name title takes the title of the
+        # new content.
+        try:
+            meta = store_lib.replace_artifact(store, args.replace, raw, plain(path.name), kind, given or None, repo,
+                                              keep_repo=args.repo is None, found_title=found)
+        except store_lib.NotAnArtifact:
+            raise unknown from None
+        except OSError as error:
+            raise Stop(2, f'cannot replace {args.replace}: {error.strerror or type(error).__name__}') from None
+    else:
+        if given:
+            title, origin = given, store_lib.GIVEN
+        elif found:
+            title, origin = found, store_lib.CONTENT
+        else:
+            title, origin = plain(path.stem) or plain(path.name), store_lib.FILE
+        if args.repo is None:
+            repo = detect_repo()
+        meta = store_lib.add_artifact(store, raw, plain(path.name), kind, title, repo, origin)
+    print('slug: ' + meta['slug'])
+    print('view: ' + view_url(port, meta['slug']))
+    print('expires: ' + store_lib.expiry(meta, days))
+    if not health(port):
+        # A sender relays this note: for a file from standard input it names the computer that holds the store.
+        where = ' of the receiving computer; run servr start there' if args.file == '-' else '; run servr start'
+        print('note: servr does not run on port ' + str(port) + where + ' to view it', file=sys.stderr)
+    return 0
+
+
+def remote_json_list(host):
+    """`artifactr --here --json list` on `host`: its answer is written here only when it is one JSON array. An older
+    CLI there prints the text form: then this computer prints nothing on standard output and exits 3."""
+    done = remote_call(host, ['--json', 'list'])
+    try:
+        answer = json.loads(done.stdout.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError):
+        answer = None
+    if done.returncode == 0 and isinstance(answer, list):
+        return relay(done)
+    sys.stderr.buffer.write(done.stderr)
+    sys.stderr.buffer.flush()
+    raise Stop(3, f'artifactr --json list on {host} gave exit {done.returncode} and no JSON array (an older CLI there '
+                  'prints the text form); update the CLI there, or run artifactr --here --json list for this computer')
+
+
+def list_entry(meta, days):
+    """One object of `artifactr --json list`: the fields of the text form, the repo, the created time and the file
+    name. A record with no repo or no file name has null there."""
+    repo, name = meta.get('repo'), meta.get('fileName')
+    return {'slug': meta['slug'], 'title': plain(meta.get('title') or ''), 'expires': store_lib.expiry(meta, days),
+            'repo': (plain(repo, 100) or None) if repo is not None else None, 'created': meta['createdAt'],
+            'fileName': (plain(name) or None) if name is not None else None, 'archived': store_lib.archived(meta)}
+
+
+def cmd_list(args):
+    if args.host:
+        return remote_json_list(args.host) if args.json else relay(remote_call(args.host, ['list']))
+    days = retention_of(config())
+    if args.json:
+        print(json.dumps([list_entry(meta, days) for meta in store_lib.artifacts(store_lib.store_dir())]))
+        return 0
+    for meta in store_lib.artifacts(store_lib.store_dir()):
+        fields = [meta['slug'], plain(meta.get('title') or ''), store_lib.expiry(meta, days)]
+        if store_lib.archived(meta):
+            fields.append('archived')
+        print('\t'.join(fields))
+    return 0
+
+
+def sheprd_command():
+    """The Sheprd command: `sheprd` on PATH, then ~/.local/bin/sheprd, then the old path of an old install; else None."""
+    found = shutil.which('sheprd')
+    if found:
+        return found
+    for path in (Path.home() / '.local/bin/sheprd', Path.home() / '.local/state/herdr/gpui/bin/herdr-gpui'):
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
+
+
+def remote_slugs(args, lost):
+    for slug in args.slugs:
+        if not store_lib.SLUG.fullmatch(slug):
+            raise Stop(2, f'{plain(slug, 40)} is not a slug (32 characters of A-Z, a-z, 0-9, _ and -); {lost}')
+    return relay(remote_call(args.host, [args.command, '--', *args.slugs], lost=lost))
+
+
+def cmd_archive(args):
+    if args.host:
+        return remote_slugs(args, 'nothing is changed')
+    store = store_lib.store_dir()
+    slugs = list(dict.fromkeys(args.slugs))
+    for slug in slugs:
+        if store_lib.artifact_meta(store, slug) is None:
+            raise Stop(2, f'no artifact {plain(slug, 40)} in the store; nothing changed')
+    change = store_lib.archive_artifact if args.command == 'archive' else store_lib.restore_artifact
+    try:
+        for slug in slugs:
+            change(store, slug)
+            print(f'{args.command}d: {slug}')
+    except store_lib.RecordTooLarge as error:
+        raise Stop(2, f'cannot {args.command} {slug}: {error.strerror}') from None
+    except (OSError, store_lib.NotAnArtifact):
+        raise Stop(2, f'cannot {args.command} {slug}; artifactr list shows the store') from None
+    return 0
+
+
+def cmd_delete(args):
+    """Delete the named artifacts. Each slug is checked first; one that names no artifact deletes nothing. A scratch
+    directory that could not be removed stays: the command names it and exits 2. With a remote store, each slug is
+    checked here against the slug pattern first."""
+    if args.host:
+        return remote_slugs(args, 'nothing is deleted')
+    left = []
+
+    def deleted(slug, scratch):
+        print('deleted: ' + slug)
+        if scratch:
+            left.append(scratch)
+            print(f'artifactr: the artifact is out of the store, but its scratch directory {scratch} could not be '
+                  'removed; remove it by hand', file=sys.stderr)
+    try:
+        store_lib.delete_artifacts(store_lib.store_dir(), args.slugs, deleted)
+    except store_lib.NotAnArtifact as error:
+        raise Stop(2, f'no artifact {plain(error.args[0], 40)} in the store; nothing deleted') from None
+    except OSError as error:
+        raise Stop(2, f'a delete failed ({error.strerror or type(error).__name__}); '
+                      'artifactr list shows what is left') from None
+    return 2 if left else 0
+
+
+def cmd_retitle(args):
+    """Give each stored artifact (archived ones too) with a file-name title (store_lib.title_from) the title of its
+    content: one line `slug<TAB>old title<TAB>new title` for each, then a count line. Without --apply it writes
+    nothing. A record that would be too large stays: one line names it, the next records go on, and the exit is 2.
+    It works on the store of this computer only."""
+    remote = remote_of(config())
+    if remote and not args.here:
+        raise Stop(2, f'retitle works on the store of this computer only, and the key remote names {remote}: run '
+                      f'artifactr retitle on {remote}, or artifactr --here retitle for the store here; nothing changed')
+    store = store_lib.store_dir()
+    changed = kept = refused = 0
+    for meta in store_lib.artifacts(store):
+        if store_lib.title_from(meta) != store_lib.FILE:
+            continue
+        if args.apply:
+            try:
+                done = store_lib.retitle_artifact(store, meta['slug'])
+            except store_lib.NotAnArtifact:
+                continue  # deleted after the list was read
+            except store_lib.RecordTooLarge as error:
+                print(f'artifactr: cannot retitle {meta["slug"]}: {error.strerror}', file=sys.stderr)
+                refused += 1
+                continue
+            except OSError as error:
+                raise Stop(2, f'cannot retitle {meta["slug"]}: {error.strerror or type(error).__name__}; '
+                              f'{changed} titles were written before it') from None
+            old, new = done or (None, None)
+        else:
+            old, new = meta.get('title'), store_lib.proposed_title(store, meta)
+        if new is None:
+            kept += 1
+            continue
+        changed += 1
+        print('\t'.join((meta['slug'], plain(old or ''), plain(new))))
+
+    def titles(count):
+        return f'{count} title' + ('' if count == 1 else 's')
+    done_text = 'written' if args.apply else 'to write with --apply (a dry run: nothing written)'
+    print(f'retitle: {titles(changed)} {done_text}; {titles(kept)} of a file name with no title in the content')
+    return 2 if refused else 0
+
+
+def cmd_open(args):
+    if args.slug is not None and not store_lib.SLUG.fullmatch(args.slug):
+        raise Stop(2, 'a slug is 32 characters of A-Z, a-z, 0-9, _ and -')
+    if args.host:
+        # The remote open prints the URL and starts no browser. The Sheprd command of this computer is not run: on
+        # an SSH host it forwards the port of this computer, which is the wrong server.
+        code = relay(remote_call(args.host, ['open', *(['--', args.slug] if args.slug else [])]))
+        if code == 0:
+            print(f'note: the address is valid on {args.host}, not on this computer', file=sys.stderr)
+        return code
+    port = port_of(config())
+    url = view_url(port, args.slug) if args.slug else artifactr_url(port)
+    print(url)
+    sheprd = sheprd_command() if os.environ.get('HERDR_ENV') == '1' else None
+    if sheprd:
+        try:
+            done = subprocess.run([sheprd, 'browser', 'open', url], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print('warning: Sheprd did not open the page (' + type(error).__name__ + ')', file=sys.stderr)
+            return 0
+        if done.returncode:
+            print('warning: Sheprd did not open the page (exit ' + str(done.returncode) + ')', file=sys.stderr)
+    return 0
+
+
+def cmd_retention(args):
+    data = config()
+    if args.value is None:
+        days = retention_of(data)
+        print('retention: ' + ('none' if days is None else f'{days} days'))
+        return 0
+    if args.value == 'none':
+        data.pop('retentionDays', None)
+        store_lib.write_config(data)
+        print('retention: none (the server deletes no artifact)')
+        return 0
+    if not re.fullmatch(r'[0-9]{1,4}', args.value) or not 1 <= int(args.value) <= store_lib.RETENTION_MAX:
+        raise Stop(2, f'retention is a number of days from 1 to {store_lib.RETENTION_MAX}, or none')
+    days = int(args.value)
+    data['retentionDays'] = days
+    store_lib.write_config(data)
+    older = len(store_lib.expired(store_lib.store_dir(), days, store_lib.now_utc()))
+    print(f'retention: {days} days')
+    print(f'older than {days} days now: {older} artifact' + ('' if older == 1 else 's')
+          + ' (a running server deletes them at its next sweep, within one hour)')
+    return 0
+
+
+def scanner_text():
+    if os.environ.get(SCAN_ENV):
+        return f'the command of {SCAN_ENV} (a test seam)'
+    command = kit_scanner()
+    if command is None:
+        return 'none: the CLI runs outside a kit tree, so an upload is not scanned'
+    return ' '.join(command[1:])
+
+
+def remote_reply(host):
+    """One short ssh call: `answers ...` when `servr --json status` of the computer of the remote store answers,
+    else the reason."""
+    try:
+        done = remote_call(host, ['--json', 'status'], timeout=REMOTE_DOCTOR_TIMEOUT, program='servr')
+    except Stop as error:
+        return 'no answer: ' + str(error)
+    try:
+        answer = json.loads(done.stdout.decode('utf-8'))
+        state, url = answer['state'], answer['url']
+    except (UnicodeDecodeError, ValueError, TypeError, KeyError):
+        answer = None
+    if done.returncode or not isinstance(answer, dict):
+        return f'no answer: servr --json status on {host} gave exit {done.returncode} and no status'
+    return f'answers (server {plain(state, 20)}, {plain(url, 100)})'
+
+
+def cmd_doctor(args):
+    good = True
+    try:
+        data = store_lib.load_config()
+        port = store_lib.port_of(data)
+        days = store_lib.retention_of(data)
+        remote = None if args.here else store_lib.remote_of(data)
+    except store_lib.ConfigError as error:
+        print('config: ' + str(error))
+        print('doctor: FAIL')
+        return 3
+    print('config: ' + str(store_lib.config_path()) + ('' if store_lib.config_path().is_file() else ' (absent: defaults)'))
+    store = store_lib.store_dir()
+    if store.exists() and not (store.is_dir() and os.access(store, os.R_OK | os.W_OK | os.X_OK)):
+        print(f'store: {store} (not a readable and writable directory)')
+        good = False
+    else:
+        print(f'store: {store} ({len(store_lib.artifacts(store))} artifacts)')
+    answer, hint = health(port), ''
+    if answer:
+        server = f'running (pid {answer["pid"]})'
+    elif port_free(port):
+        server = 'stopped'
+    else:
+        server = 'stopped; the port is in use by another program (servr setup --port N)'
+        good = False
+        hint = earlier_server(port)
+    print(f'port: {port}')
+    print('server: ' + server)
+    if hint:
+        print('note: ' + hint)
+    print('retention: ' + ('none' if days is None else f'{days} days'))
+    print('scanner: ' + scanner_text())
+    # Information only: Walkr does not change the result.
+    if walkr_front.installed():
+        print('walkr: installed, live server ' + walkr_front.socket_state())
+    else:
+        print('walkr: not installed (no program walkr-compare on the PATH)')
+    if remote:
+        print('remote: ' + remote)
+        reply = remote_reply(remote)
+        good = good and reply.startswith('answers')
+        print('remote store: ' + reply)
+    unused = [key for key in store_lib.OLD_KEYS if key in data]
+    if unused:
+        print('unused config keys (kept, ignored): ' + ', '.join(unused))
+    print('doctor: ' + ('PASS' if good else 'FAIL'))
+    return 0 if good else 3
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='artifactr', description=__doc__.split('\n')[0])
+    parser.add_argument('--json', action='store_true',
+                        help='list: print one JSON array of objects with slug, title, expires, repo, created, '
+                             'fileName and archived')
+    parser.add_argument('--here', action='store_true',
+                        help='use the store of this computer; ignore the key remote for this call')
+    sub = parser.add_subparsers(dest='command', required=True)
+    setup = sub.add_parser('setup', help='write or remove the key remote of the configuration file; keep each other '
+                                         'key')
+    where = setup.add_mutually_exclusive_group(required=True)
+    where.add_argument('--remote', metavar='HOST',
+                       help='an SSH destination for the store commands')
+    where.add_argument('--local', action='store_true', help='remove the key remote: use the store of this computer')
+    upload = sub.add_parser('upload', help='scan one .html or .md file and store it; print the view link')
+    upload.add_argument('file', help='the file, or - for standard input with --name')
+    upload.add_argument('--name', help='with -: the file name of standard input (only its last path part)')
+    upload.add_argument('--size', type=int, metavar='BYTES',
+                        help='with -: the byte count of the file; standard input of another size is refused')
+    upload.add_argument('--sha256', metavar='HEX',
+                        help='with -: the SHA-256 of the file; standard input with another hash is refused')
+    upload.add_argument('--title', help='the title (default: HTML <title>, else the first <h1>; Markdown front '
+                                        'matter title:, else the first heading; else the file name); a value of '
+                                        'only white space, C0 control and format characters counts as no --title')
+    upload.add_argument('--repo', help='the repo name (default: the origin remote or the checkout of the directory)')
+    upload.add_argument('--replace', metavar='SLUG',
+                        help='store the file under this existing slug; the link, the created time, the title and '
+                             'the repo stay (a file-name title takes the title of the new file, when it has one)')
+    sub.add_parser('list', help='one line for each stored artifact, newest first: slug, title, expiry; with --json '
+                                'one JSON array of objects with slug, title, expires, repo, created, fileName and '
+                                'archived')
+    opener = sub.add_parser('open', help='print the /artifactr address or the viewer URL; show it in Sheprd in Herdr')
+    opener.add_argument('slug', nargs='?')
+    for name, help_text in (('delete', 'delete the named artifacts from the store'),
+                            ('archive', 'move the named artifacts to the archive list'),
+                            ('restore', 'return the named artifacts to the main list')):
+        sub.add_parser(name, help=help_text).add_argument('slugs', nargs='+', metavar='SLUG')
+    retitle = sub.add_parser('retitle', help='give each artifact with a file-name title (a title that the upload '
+                                             'took from the file name) the title of its content; a given title '
+                                             'stays; without --apply a dry run; the store here only (--here with '
+                                             'the key remote)')
+    retitle.add_argument('--apply', action='store_true', help='write the new titles')
+    sub.add_parser('doctor', help='the store, the port, the server, the retention and the scanner')
+    retention = sub.add_parser('retention', help='print the retention, or set it: a number of days or none')
+    retention.add_argument('value', nargs='?')
+    args = parser.parse_args(argv)
+    commands = {'setup': cmd_setup, 'upload': cmd_upload, 'list': cmd_list, 'open': cmd_open, 'delete': cmd_delete,
+                'archive': cmd_archive, 'restore': cmd_archive, 'retitle': cmd_retitle, 'doctor': cmd_doctor,
+                'retention': cmd_retention}
+
+    def call():
+        args.host = remote_of(config()) if args.command in REMOTE_COMMANDS and not args.here else None
+        return commands[args.command](args)
+    return run('artifactr', call)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

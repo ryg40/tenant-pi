@@ -275,7 +275,7 @@
       "plan": "skip"
     },
     {
-      "name": "artifacts",
+      "name": "servr",
       "group": "skills",
       "installed": false,
       "active": null,
@@ -285,7 +285,17 @@
       "plan": "skip"
     },
     {
-      "name": "artifacts-prompt",
+      "name": "artifactr",
+      "group": "skills",
+      "installed": false,
+      "active": null,
+      "version_installed": null,
+      "version_pinned": "0.1.0",
+      "state_source": [],
+      "plan": "skip"
+    },
+    {
+      "name": "servr-prompt",
       "group": "skills",
       "installed": false,
       "active": null,

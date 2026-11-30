@@ -1,0 +1,156 @@
+/* The Markdown view of servr: the colors and the fonts are the tokens of theme.css, which the
+   page loads first. Only the colors of a code block with a language are named here: the themes have no token for
+   them. Each has a contrast of 4.5 to 1 or more on the code background of each theme. No external request. */
+:root {
+  /* The colors of a code block with a language (highlight.js classes), on --soft. */
+  --hl-keyword: #6b21a8;
+  --hl-string: #2b6a1c;
+  --hl-number: var(--amber);
+  --hl-comment: var(--faint);
+  --hl-title: #0b4a9e;
+  --hl-attr: #933310;
+  --hl-type: var(--green);
+  --hl-meta: var(--mute);
+  --hl-deletion: var(--danger);
+}
+
+/* The dark themes. */
+:root:is([data-theme="torch-dark"], [data-theme="lavender-dark"], [data-theme="dark"], [data-theme="plum"],
+  [data-theme="night"], [data-theme="statue-dark"]) {
+  --hl-keyword: #d9b3ff;
+  --hl-string: #a8e6a1;
+  --hl-title: #9ccbff;
+  --hl-attr: #ffb891;
+  --hl-type: var(--accent);
+}
+
+/* The Original palettes have muted tokens with less than 4.5 to 1 on --soft: other colors for those classes. */
+:root[data-theme="light"] {
+  --hl-number: #865600;
+  --hl-comment: var(--mute-2);
+  --hl-type: var(--accent);
+  --hl-meta: var(--mute-2);
+}
+
+:root[data-theme="dark"] {
+  --hl-comment: var(--mute-2);
+  --hl-deletion: #ffadb7;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--txt);
+  font: 16px/1.6 var(--sans);
+}
+
+.page {
+  max-width: 52rem;
+  margin: 0 auto;
+  padding: 2rem 1.5rem 3rem;
+}
+
+pre, code {
+  font-family: var(--mono);
+  font-size: 0.9em;
+}
+
+/* The source text, shown when no script runs. */
+pre.source {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.markdown > :first-child { margin-top: 0; }
+
+.markdown h1, .markdown h2, .markdown h3, .markdown h4 {
+  margin: 1.6em 0 0.5em;
+  color: var(--strong-txt);
+  line-height: 1.25;
+  font-weight: 700;
+}
+
+.markdown h1 { font-size: 1.9rem; }
+.markdown h2 { font-size: 1.45rem; padding-bottom: 0.25em; border-bottom: 1px solid var(--hair); }
+.markdown h3 { font-size: 1.2rem; }
+.markdown h4 { font-size: 1rem; }
+
+.markdown p, .markdown ul, .markdown ol, .markdown table, .markdown pre, .markdown blockquote {
+  margin: 0 0 1em;
+}
+
+.markdown a { color: var(--accent); }
+
+.markdown code {
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: var(--soft);
+}
+
+.markdown pre {
+  padding: 0.85rem 1rem;
+  overflow-x: auto;
+  border: 1px solid var(--card-border);
+  border-radius: 9px;
+  background: var(--soft);
+  line-height: 1.45;
+}
+
+.markdown pre code {
+  padding: 0;
+  background: none;
+  font-size: 0.88rem;
+}
+
+/* The classes of highlight.js. A class that is not here keeps the text color. */
+.hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-doctag { color: var(--hl-keyword); }
+.hljs-string, .hljs-regexp, .hljs-addition, .hljs-template-tag { color: var(--hl-string); }
+.hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet { color: var(--hl-number); }
+.hljs-comment, .hljs-quote { color: var(--hl-comment); font-style: italic; }
+.hljs-title, .hljs-section, .hljs-name, .hljs-selector-id, .hljs-selector-class { color: var(--hl-title); }
+.hljs-attr, .hljs-attribute, .hljs-variable, .hljs-template-variable, .hljs-property { color: var(--hl-attr); }
+.hljs-type, .hljs-title.class_ { color: var(--hl-type); }
+.hljs-meta { color: var(--hl-meta); }
+.hljs-deletion { color: var(--hl-deletion); }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 600; }
+
+.markdown blockquote {
+  padding: 0.1rem 1rem;
+  border-left: 3px solid var(--brand);
+  color: var(--mute);
+}
+
+.markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.markdown th, .markdown td {
+  padding: 0.4rem 0.75rem;
+  border: 1px solid var(--card-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.markdown th { font-weight: 700; background: var(--rail); color: var(--strong-txt); }
+.markdown tbody tr:nth-child(even) { background: var(--hair-2); }
+
+.markdown img { max-width: 100%; }
+
+.markdown hr {
+  height: 1px;
+  margin: 2em 0;
+  border: 0;
+  background: var(--hair);
+}
+
+.markdown li + li { margin-top: 0.25em; }
+.markdown input[type="checkbox"] { margin-right: 0.4em; accent-color: var(--btn-bg); }
+.markdown li:has(> input[type="checkbox"]) { list-style: none; }

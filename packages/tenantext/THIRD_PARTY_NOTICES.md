@@ -26,6 +26,19 @@ The full upstream license text is in [`licenses/mattpocock-skills-MIT.txt`](lice
 
 This repository does not depend on the upstream package. It ships only the adapted skills that `skills/coordinator-skills/README.md` lists.
 
+## `DietrichGebert/ponytail`
+
+The skill text `skills/coordinator-skills/ponytail-audit/` is adapted from the `ponytail-audit` skill of `ponytail`. Its `CREDITS.md` names the upstream path and the changes.
+
+- Project: https://github.com/DietrichGebert/ponytail
+- Upstream version used as the base: `5.3.3`, commit `ebd8654c`
+- License: MIT
+- Copyright: 2026 DietrichGebert
+
+The full upstream license text is in [`licenses/ponytail-MIT.txt`](licenses/ponytail-MIT.txt).
+
+This repository does not depend on the upstream package. It ships only the `ponytail-audit` skill.
+
 ## `inkeep/open-knowledge-skills`
 
 The four skill texts in `skills/knowledge-skills/` are adapted from Inkeep's skills.

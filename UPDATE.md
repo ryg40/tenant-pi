@@ -55,10 +55,10 @@ One Pi-Bolt release carries one Pi version. `pi_update.py pin` does not change `
 
 When plain Pi moves ahead of Pi-Bolt's embedded Pi, supply `pin --range` with a reviewed range that includes both Pi versions.
 
-Pi-Bolt 1.3.2 carries the tested Pi 1.7.0. Both match the pins, so the default range is `>=1.7.0 <1.8`. Older 1.6.x runtimes are outside it. When only Pi-Bolt changes, edit `runtime.piBoltVersion` directly and qualify the unchanged Pi pin. Review Pi-Bolt separately: plain Pi qualification does not execute the compiled runtime. When a Pi-Bolt release carries a new Pi pin:
+Pi-Bolt 1.4.0 carries the tested Pi 1.7.0. Both match the pins, so the default range is `>=1.7.0 <1.8`. Older 1.6.x runtimes are outside it. When only Pi-Bolt changes, edit `runtime.piBoltVersion` directly and qualify the unchanged Pi pin. Review Pi-Bolt separately: plain Pi qualification does not execute the compiled runtime. When a Pi-Bolt release carries a new Pi pin:
 
 1. Find the Pi-Bolt release that carries the new pin. Its `--version` line starts with the pin. The Pi-Bolt releases on GitHub and the npm package `pi-bolt` list the releases.
-2. Install that release. The Pi-Bolt installer reads a release tag from `PIBOLT_VERSION`, for example `bolt-v1.3.2`. After an update, run `pi-bolt compile` again if the host uses compiled-in extensions. `pi-bolt update` installs the latest release, which can carry another Pi version.
+2. Install that release. The Pi-Bolt installer reads a release tag from `PIBOLT_VERSION`, for example `bolt-v1.4.0`. After an update, run `pi-bolt compile` again if the host uses compiled-in extensions. `pi-bolt update` installs the latest release, which can carry another Pi version.
 3. Set `runtime.piBoltVersion` in `config/manifest.json` to that release, in the same commit as the pin.
 4. Check the runtime of the profile. The report shows the Pi version and the Pi-Bolt release.
 
@@ -111,6 +111,8 @@ Pi 1.7.0 removes install reports, `enableInstallTelemetry`, its settings methods
 
 The [Pi-Bolt 1.3.2 release notes](https://github.com/opensec-git/Pi-Bolt/releases/tag/bolt-v1.3.2) describe a new engine for Pi 1.7.0. It fixes crashes with many workers. Cache warming stays `"streaming"`, and remote control stays off by default. The tagged installer scripts are unchanged from 1.3.1. Plain Pi qualification does not test the compiled engine, installer or service.
 
+The [Pi-Bolt 1.4.0 release notes](https://github.com/opensec-git/Pi-Bolt/releases/tag/bolt-v1.4.0) keep Pi 1.7.0 and bring a new engine again, so the runtimes are new. Three changes matter for a kit profile. `pi -p "prompt"` with a pipe on standard input reads the pipe only when data arrives within `PI_STDIN_TIMEOUT_MS` (2 seconds by default; `0` waits for the end of the input), so a script that sends its input late sets that variable. The tools bash, write and edit of one message run in order. grep and find give the results of ripgrep and fd. No kit installer, settings, extension or skill migration is identified. Not verified: the interactive screen, remote control, `pi-bolt compile`, macOS and Windows.
+
 ## The module versions
 
 Each npm module of the kit has an exact version in `source.spec` of `config/manifest.json`: `mcp`, `hermes`, `wiki`, `questions`, `computer-use` and `computer-use-macos`. `pi update --extensions` does not move an exact `npm:` spec. After a kit update that moves a version, run `install.sh --upgrade <name> --with <modules>`. It installs each spec of the manifest, and npm replaces an older range of the profile, also one major behind. To move a module, the maintainer reviews the new version, edits its `source.spec` in `config/manifest.json` and changes each doc line that names the old version. The steps below for `computer-use` add the Claude Code plugin.
@@ -137,3 +139,31 @@ A new version of `computer-use-macos` needs the first two moves only; it has no 
 2. Each Pi profile, on the Mac, in zsh: run `install.sh --upgrade <name> --with computer-use-macos`, then type `/reload`. A new driver build can need the macOS grants again at the first tool call.
 
 `/tenantext-doctor` reports the installed version of a profile against the kit pin.
+
+## The servr rename
+
+This change renames the optional module `artifacts`. The server is now servr, and the page and the store of the files are now artifactr. It is a breaking change: no command, route, setting or folder of the old names stays, and the code reads none of them.
+
+| Before | After |
+| --- | --- |
+| The module `artifacts` (`install.sh --with artifacts`), the package `packages/artifacts` | The module `servr` (`install.sh --with servr`), the package `packages/servr` |
+| The CLI `artifacts` | The CLI `servr` for the server (`setup --port`, `start`, `off`, `status`, `events`, `walkr-url`, `login`, `migrate`) and the CLI `artifactr` for the files (`setup --remote`, `upload`, `list`, `open`, `archive`, `restore`, `delete`, `retitle`, `retention`, `doctor`) |
+| The skills `artifacts` and `artifacts-server`, the command `/artifacts-server` | The skills `artifactr` and `servr`, the command `/servr` |
+| The pages `/artifacts` and `/artifacts/archive` | `/artifactr` and `/artifactr/archive` |
+| `~/.config/tenant-artifacts/`, `~/.local/state/tenant-artifacts/` | `~/.config/tenant-servr/`, `~/.local/state/tenant-servr/` |
+| `~/.local/share/tenant-artifacts/store` | `~/.local/share/tenant-artifactr/store` |
+| The Bitwarden item `tenant-artifacts admin (<host>)`, the Vault path `kv/tenant-artifacts/<host>/admin` | `tenant-servr admin (<host>)`, `kv/tenant-servr/<host>/admin` |
+| The footer setting `showArtifactServer` | `showServr` |
+| The event channel `/events/v1` | `/events/v2` |
+
+Do these steps one time on each computer with the old module. With a remote store, do them on both computers.
+
+1. Stop the old server before the pull: `artifacts off`. After the pull, the old CLI is gone; then `servr migrate --stop-old` stops it instead on Linux. On macOS it stops nothing and prints the steps to stop the old server by hand.
+2. Pull the changes, then run `install.sh --upgrade <name>` with `servr` in place of `artifacts` in `--with`. The run adds `<clone>/packages/servr` to the profile and links `servr`, `artifactr` and their two skills.
+3. Run `servr migrate --dry-run`, then `servr migrate`. It copies the configuration files of the server and the store into the new folders, keeps their modes, and deletes nothing. A second run says `already migrated`.
+4. Do what each `owner:` line of the migration says: rename the Bitwarden item, or move the Vault secret, to the new name. The key stays the same.
+5. Remove the old entries that the `stale:` lines name, for example the entry `<clone>/packages/artifacts` in the `packages` list of the profile settings, `~/.local/bin/artifacts`, the links `~/.claude/skills/artifacts` and `~/.claude/skills/artifacts-server`, and the agy rule link `~/.gemini/config/rules/tenant-kit-artifacts.md`. The installer leaves them.
+6. Start the server: `servr start`. Log in again in the browser with the same key: the session cookie has a new name.
+7. In each `ops-footer/settings.json` with the key `showArtifactServer`, rename the key to `showServr`.
+
+When the old folders hold nothing that you need any more, you can remove them by hand. `servr migrate` never removes them.

@@ -20,20 +20,23 @@ const STATIC = {
   "/_walkr/compare/feedback.js": ["feedback.js", SCRIPT],
   "/_walkr/compare/feedback.css": ["feedback.css", "text/css; charset=utf-8"],
   "/_walkr/compare/frame-zoom.js": ["frame-zoom.js", SCRIPT],
+  "/_walkr/compare/pickr.js": ["pickr.js", SCRIPT],
   "/_walkr/compare/compare.css": ["compare.css", "text/css; charset=utf-8"],
 };
 // The page frames only option documents of this server. No other origin can frame the page.
 const SHELL_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-// An HTML option is untrusted. The sandbox gives it an opaque origin and no scripts; the policy allows no network at all.
+// An HTML option is untrusted. The sandbox gives it the origin of the page so Pickr can read its parts, and still no scripts; the policy allows no network at all.
 // Inline styles, inline SVG and data: images render, so a diagram needs no file beside the option.
-const OPTION_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; sandbox";
+const OPTION_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; sandbox allow-same-origin";
+// Pickr never reads the preview of a next round, so its answer keeps the opaque origin of a plain sandbox.
+const PREVIEW_CSP = OPTION_CSP.replace(/ allow-same-origin$/, "");
 // Only the page of this server frames an option. The policy also names the origin of the request: an engine that
-// compares 'self' with the sandboxed, opaque origin of the option (Servo 0.8) blocks every frame without it.
+// compares 'self' with the sandboxed origin of the option (Servo 0.8) blocks every frame without it.
 // The server refuses an unknown Host before this handler; the pattern keeps any other text out of the header.
 // An IPv6 literal is not a valid CSP source, so such a Host gets 'self' alone.
 const HOST = /^[a-z0-9.-]+:\d{1,5}$/i;
 // A request of the public host names the public origin (https) instead.
-const optionPolicy = (host, publicOrigin) => `${OPTION_CSP}; frame-ancestors 'self'${publicOrigin ? ` ${publicOrigin}` : HOST.test(host ?? "") ? ` http://${host}` : ""}`;
+const optionPolicy = (csp, host, publicOrigin) => `${csp}; frame-ancestors 'self'${publicOrigin ? ` ${publicOrigin}` : HOST.test(host ?? "") ? ` http://${host}` : ""}`;
 const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" };
 const STATUS = {
   INVALID_REQUEST: 400, INVALID_ID: 400, UNSAFE_PATH: 400, NOT_FOUND: 404, METHOD_NOT_ALLOWED: 405,
@@ -43,11 +46,11 @@ const STATUS = {
 };
 const fail = (code, message) => { throw new StoreError(code, message); };
 const secret = () => randomBytes(32).toString("hex");
-// The sections of the local web app, for a page that a local front passes (the artifacts server of the kit): the same
-// three links as in the band of each section there. On the own port of the Walkr server these paths do not exist, so
-// the page has the links only through a front. The last link ends the login session of the artifacts server.
-const SECTIONS = '<nav class="app-nav" aria-label="Sections"><a href="/artifacts">Artifacts</a>' +
-  '<a href="/walkr" aria-current="page">Walkr</a><a href="/memory/">Memory</a>' +
+// The sections of the local web app, for a page that a local front passes (servr, the local server of the kit): the same
+// four links as in the band of each section there. On the own port of the Walkr server these paths do not exist, so
+// the page has the links only through a front. The last link ends the login session of servr.
+const SECTIONS = '<nav class="app-nav" aria-label="Sections"><a href="/artifactr">Artifactr</a>' +
+  '<a href="/walkr" aria-current="page">Walkr</a><a href="/memory/">Memory</a><a href="/travelr">Travelr</a>' +
   '<a class="logout" href="/logout">Log out</a></nav>';
 const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 
@@ -154,7 +157,7 @@ export function createCompareHandler({ token, root, hosted, platform = process.p
         return true;
       }
       // o/<capability>/<session>/<optionId>: an HTML option. o/<capability>/<session>/next/<roundId>: the HTML preview of
-      // a next round. Both get the same policy, so a preview has no right that an option frame does not have.
+      // a next round, which only an inert frame shows.
       const frame = raw.match(/^\/_walkr\/compare\/o\/([a-f0-9]+)\/([^/]+)\/(?:(next)\/)?([^/]+)$/);
       if (frame) {
         if (!matches(frame[1], page.shell)) fail("NOT_FOUND", "This private Compare URL is unavailable.");
@@ -164,7 +167,7 @@ export function createCompareHandler({ token, root, hosted, platform = process.p
           ? view.nextRounds?.find((item) => item.roundId === frame[4])?.preview
           : view.options.find((item) => item.optionId === frame[4]);
         if (!served || served.format !== "html") fail("NOT_FOUND", frame[3] ? "This session has no HTML preview of that next round." : "This session has no HTML option of that name.");
-        send(res, 200, served.content, "text/html; charset=utf-8", { "content-security-policy": optionPolicy(req.headers.host, publicOrigin) });
+        send(res, 200, served.content, "text/html; charset=utf-8", { "content-security-policy": optionPolicy(frame[3] ? PREVIEW_CSP : OPTION_CSP, req.headers.host, publicOrigin) });
         return true;
       }
       if (!raw.startsWith(`${PREFIX}api/`)) fail("NOT_FOUND", "Unknown Compare route.");

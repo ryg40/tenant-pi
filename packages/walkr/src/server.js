@@ -40,7 +40,7 @@ function loopbackPeerCheck() {
   return (peer) => Boolean(peer) && isIP(peer) !== 0 && peers.check(peer, isIP(peer) === 6 ? "ipv6" : "ipv4");
 }
 
-/** The public origin of the artifacts config key walkrPublicOrigin, read once at the start; a bad value logs one line. */
+/** The public origin of the servr config key walkrPublicOrigin, read once at the start; a bad value logs one line. */
 function startPublicOrigin() {
   return publicOrigin(configPath(), (line) => {
     console.error(line);
@@ -121,7 +121,7 @@ export function createServer({ ownFiles = [], publicSite = startPublicOrigin(), 
       res.once("close", end);
     }
     const pathname = String(req.url || "").split("?")[0];
-    // A health check arrives on a timer (the CLI, the artifacts server, Sheprd), so it is no sign of use.
+    // A health check arrives on a timer (the CLI, servr, Sheprd), so it is no sign of use.
     if (pathname !== "/health") lastActivity = Date.now();
 
     try {
@@ -132,7 +132,7 @@ export function createServer({ ownFiles = [], publicSite = startPublicOrigin(), 
       const peer = req.socket.remoteAddress || "";
       const loopbackHost = [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`].includes(host);
       const local = loopbackHost && loopbackPeer(peer);
-      // A local front (the artifacts server, a Sheprd tunnel) passes the Compare page with the Host of its own port.
+      // A local front (servr, a Sheprd tunnel) passes the Compare page with the Host of its own port.
       // So a loopback peer with a loopback Host of any port reaches Compare and the theme files.
       const anyPort = host.toLowerCase().match(/^(?:127\.0\.0\.1|localhost|\[::1\]):(\d{1,5})$/);
       const frontHost = Boolean(anyPort) && Number(anyPort[1]) >= 1 && Number(anyPort[1]) <= 65535 && !hosted && loopbackPeer(peer);

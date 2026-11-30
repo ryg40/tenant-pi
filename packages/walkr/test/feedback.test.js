@@ -1,4 +1,4 @@
-import "./no-outer-config.js"; // First: no test reads the artifacts config of the outer user.
+import "./no-outer-config.js"; // First: no test reads the servr config of the outer user.
 import test from "./posix-only-mode.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -7,8 +7,9 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
-import { listen, request } from "./server-fixtures.js";
+import { listen, request, useScratchDir } from "./server-fixtures.js";
 import { FeedbackStore } from "../src/feedback-store.js";
+import { hash } from "../src/store-files.js";
 import { tmpRoot } from "./tmp-root.js";
 
 const run = promisify(execFile);
@@ -20,12 +21,11 @@ const HOSTILE = '<!doctype html><h1>Sketch</h1><script>window.injected=1</script
 
 async function setup(t) {
   const dir = await fs.mkdtemp(path.join(tmpRoot, "walkr-feedback-"));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const stateDir = path.join(dir, "state");
   await fs.mkdir(stateDir, { mode: 0o700 });
+  const scratch = useScratchDir(t, dir, { stateDir });
   return {
-    dir,
-    stateDir,
+    ...scratch,
     compareRoot: path.join(dir, "walkr", "compare"),
     feedbackRoot: path.join(dir, "walkr", "feedback"),
   };
@@ -39,6 +39,7 @@ async function serve(t, f, extra = {}) {
   });
   return {
     ...s,
+    addCleanup: f.addCleanup,
     agent: (route, options) => s.api(`${API}/${route}`, options),
     compareAgent: (route, options) => s.api(`${COMPARE_API}/${route}`, options),
   };
@@ -180,11 +181,13 @@ async function bootPage(t, s, pagePath, { seedStorage = null, intercept = null }
   };
   const { bootCompare } = await import("../src/compare.js");
   const app = bootCompare(dom.window, { fetch: fetchImpl, refreshMs: 60000 });
-  t.after(async () => {
+  const closePage = async () => {
     app.close();
     await Promise.allSettled([...inflight]);
     dom.window.close();
-  });
+  };
+  if (typeof s.addCleanup === "function") s.addCleanup(closePage);
+  else t.after(closePage);
   await app.ready;
   await Promise.allSettled([...inflight]);
   const doc = dom.window.document;
@@ -305,12 +308,13 @@ test("Feedback server enforces sandboxed HTML frames, token boundaries, and host
   assert.equal((await browser.call("page")).status, 403);
   assert.equal((await browser.call("sessions", { method: "POST", body: componentRequest("nope") })).status, 403);
   assert.equal((await browser.call(`sessions/${sid}/patch`, { method: "POST", body: { actionId: "p1", itemId: "q-refresh", options: [] } })).status, 403);
+  assert.equal((await browser.call(`sessions/${sid}/round`, { method: "POST", body: { actionId: "rd1", items: [] } })).status, 403);
   assert.equal((await browser.call(`sessions/${sid}/received`, { method: "POST", body: {} })).status, 403);
   assert.equal((await browser.call(`sessions/${sid}/outcome`, { method: "POST", body: { actionId: "o1", summary: "Done" } })).status, 403);
 
   // Hosted mode refuses Feedback routes.
   const hf = await setup(t);
-  const hs = await listen(t, hf, { HUMAN_REVIEW_FEEDBACK_ROOT: hf.feedbackRoot, HUMAN_REVIEW_HOSTED: "1" });
+  const hs = await serve(t, hf, { HUMAN_REVIEW_HOSTED: "1" });
   const hostedRefusal = await hs.api(`${API}/sessions`, { method: "POST", body: componentRequest("hosted") });
   assert.equal(hostedRefusal.status, 403);
   assert.equal(hostedRefusal.json.error.code, "HOSTED_UNSUPPORTED");
@@ -335,18 +339,18 @@ test("Decision tree UI renders settled branch, lazy-expands options 2 & 3 while 
   assert.ok(settled.textContent.includes("OS keychain + in-memory cache"));
 
   const grill = doc.querySelector('[data-item="q-refresh"]');
-  assert.ok(grill.querySelector(".fb-branch-chip").textContent.includes("Given OS keychain"));
-  assert.equal(grill.querySelectorAll(".fb-overview-frame iframe").length, 1);
+  assert.ok(grill.querySelector('[data-a2ui-id="branch"]').textContent.includes("Given OS keychain"));
+  assert.equal(grill.querySelectorAll('[data-a2ui-id^="ov-frame-"]').length, 1);
 
   // Owner selects Option 1 and types a draft comment before clicking Expand options 2 & 3.
   const opt1Radio = grill.querySelector('input[type="radio"][value="opt-1"]');
   opt1Radio.checked = true;
   opt1Radio.dispatchEvent(new page.dom.window.Event("change", { bubbles: true }));
-  const commentBox = grill.querySelector('[data-fb-comment="q-refresh"]');
+  const commentBox = grill.querySelector('[data-a2ui-id="comment"] textarea');
   commentBox.value = "Keep single-flight dedupe even if we compare option 2.";
   commentBox.dispatchEvent(new page.dom.window.Event("input", { bubbles: true }));
 
-  const expandBtn = grill.querySelector('[data-expand-item="q-refresh"]');
+  const expandBtn = grill.querySelector('button[data-a2ui-id="expand-all"]');
   assert.ok(expandBtn);
   assert.match(expandBtn.textContent, /Expand options 2 & 3/);
 
@@ -383,18 +387,18 @@ test("Decision tree UI renders settled branch, lazy-expands options 2 & 3 while 
 
   // After live refresh: all 3 options now show overview frames, Expand button is gone, and owner draft survived!
   const grillAfter = doc.querySelector('[data-item="q-refresh"]');
-  assert.equal(grillAfter.querySelectorAll(".fb-overview-frame iframe").length, 3);
-  assert.equal(grillAfter.querySelector('[data-expand-item="q-refresh"]'), null);
+  assert.equal(grillAfter.querySelectorAll('[data-a2ui-id^="ov-frame-"]').length, 3);
+  assert.equal(grillAfter.querySelector('button[data-a2ui-id="expand-all"]'), null);
   assert.equal(grillAfter.querySelector('input[type="radio"][value="opt-1"]').checked, true);
-  assert.equal(grillAfter.querySelector('[data-fb-comment="q-refresh"]').value, "Keep single-flight dedupe even if we compare option 2.");
+  assert.equal(grillAfter.querySelector('[data-a2ui-id="comment"] textarea').value, "Keep single-flight dedupe even if we compare option 2.");
 
   // Owner also picks an option on q-retry and submits both items at once via the sticky batch dock.
   const retryRadio = doc.querySelector('[data-item="q-retry"] input[type="radio"][value="r-2"]');
   retryRadio.checked = true;
   retryRadio.dispatchEvent(new page.dom.window.Event("change", { bubbles: true }));
-  assert.match(doc.querySelector("[data-fb-batch-count]").textContent, /2 of 2 open items ready/);
+  assert.match(doc.querySelector('[data-a2ui-id="batch-count"]').textContent, /2 of 2 open items ready/);
 
-  await page.clickAndSettle(doc.querySelector("[data-fb-batch-submit]"));
+  await page.clickAndSettle(doc.querySelector('button[data-a2ui-id="batch-submit"]'));
 
   view = (await s.agent(`sessions/${sid}`)).json.view;
   assert.equal(view.status, "submitted");
@@ -408,16 +412,16 @@ test("Decision tree UI renders settled branch, lazy-expands options 2 & 3 while 
 
   assert.equal((await s.agent(`sessions/${sid}/outcome`, { method: "POST", body: { actionId: "out-1", summary: "Implemented proactive skew refresh with 2 retries." } })).status, 200);
   await page.app.load();
-  assert.ok(doc.querySelector(".fb-outcome").textContent.includes("Implemented proactive skew refresh"));
+  assert.ok(doc.querySelector('[data-a2ui-surface="fb-outcome"]').textContent.includes("Implemented proactive skew refresh"));
 
   // Rating saves and clears local draft state so Save rating disables until changed again.
-  const star9 = doc.querySelector('.fb-rate button[aria-label="4.5 of 5 stars"]');
+  const star9 = doc.querySelector('[data-a2ui-surface="fb-rating"] button[aria-label="4.5 of 5 stars"]');
   star9.click();
-  const rateSave = doc.querySelector(".fb-rate-save");
+  const rateSave = doc.querySelector('button[data-a2ui-id="rate-save"]');
   assert.equal(rateSave.disabled, false);
   await page.clickAndSettle(rateSave);
   assert.equal((await s.agent(`sessions/${sid}`)).json.view.rating.value, 9);
-  assert.equal(doc.querySelector(".fb-rate-save").disabled, true);
+  assert.equal(doc.querySelector('button[data-a2ui-id="rate-save"]').disabled, true);
 });
 
 test("Unified session list merges Compare and Feedback rows and switches views cleanly", async (t) => {
@@ -468,14 +472,6 @@ test("CLI walkr-feedback and walkr feedback alias run create, expand-wake wait, 
   delete env.HUMAN_REVIEW_HOSTED;
   delete env.WALKR_SHEPRD_CONNECT;
 
-  const stop = async () => {
-    try {
-      const saved = JSON.parse(await fs.readFile(path.join(f.stateDir, "server.json"), "utf8"));
-      process.kill(saved.pid);
-    } catch {}
-  };
-  t.after(stop);
-
   const cli = async (args, { bin = CLI, stdin = null } = {}) => {
     if (stdin === null) return (await run(process.execPath, [bin, ...args], { env, timeout: 15000 })).stdout.trim();
     return await new Promise((resolve, reject) => {
@@ -494,6 +490,7 @@ test("CLI walkr-feedback and walkr feedback alias run create, expand-wake wait, 
 
   // Create via stdin using `walkr feedback create -`.
   const made = JSON.parse(await cli(["feedback", "create", "-"], { bin: MAIN_CLI, stdin: JSON.stringify(grillTreeRequest("cli-fb-1")) }));
+  const saved = await f.captureServerPid();
   const sid = made.sessionId;
   assert.ok(sid);
   assert.equal(made.status, "open");
@@ -501,7 +498,6 @@ test("CLI walkr-feedback and walkr feedback alias run create, expand-wake wait, 
   const opened = await cli(["open", sid]);
   assert.ok(opened.endsWith(`#${sid}`));
 
-  const saved = JSON.parse(await fs.readFile(path.join(f.stateDir, "server.json"), "utf8"));
   const pageUrl = new URL(made.url);
   const page = await request(saved.port, pageUrl.pathname);
   const pageToken = page.text.match(/data-token="([a-f0-9]{64})"/)[1];
@@ -755,29 +751,28 @@ test("Mixed session excludes untouched components from Submit all ready, isolate
   const { doc: doc1 } = page1;
 
   // Initially 0 of 3 open items are ready for batch submit (untouched component is NOT silently included).
-  assert.match(doc1.querySelector("[data-fb-batch-count]").textContent, /0 of 3 open items ready/);
-  assert.equal(doc1.querySelector("[data-fb-batch-submit]").disabled, true);
+  assert.match(doc1.querySelector('[data-a2ui-id="batch-count"]').textContent, /0 of 3 open items ready/);
+  assert.equal(doc1.querySelector('button[data-a2ui-id="batch-submit"]').disabled, true);
 
   // Explicit opt-in checkbox includes the component in batch submit; Clear drafts removes it again.
-  const incCheck = doc1.querySelector('[data-fb-batch-include="comp-banner"]');
+  const incCheck = doc1.querySelector('[data-item="comp-banner"] [data-a2ui-id="include"] input[type="checkbox"]');
   assert.ok(incCheck);
   incCheck.checked = true;
   incCheck.dispatchEvent(new page1.dom.window.Event("change", { bubbles: true }));
-  assert.match(doc1.querySelector("[data-fb-batch-count]").textContent, /1 of 3 open items ready/);
-  assert.equal(doc1.querySelector("[data-fb-batch-submit]").disabled, false);
-  const clearBtn = [...doc1.querySelectorAll("[data-fb-batch] button")].find((b) => b.textContent === "Clear drafts");
-  clearBtn.click();
-  assert.match(doc1.querySelector("[data-fb-batch-count]").textContent, /0 of 3 open items ready/);
-  assert.equal(doc1.querySelector('[data-fb-batch-include="comp-banner"]').checked, false);
+  assert.match(doc1.querySelector('[data-a2ui-id="batch-count"]').textContent, /1 of 3 open items ready/);
+  assert.equal(doc1.querySelector('button[data-a2ui-id="batch-submit"]').disabled, false);
+  doc1.querySelector('button[data-a2ui-id="batch-clear"]').click();
+  assert.match(doc1.querySelector('[data-a2ui-id="batch-count"]').textContent, /0 of 3 open items ready/);
+  assert.equal(doc1.querySelector('[data-item="comp-banner"] [data-a2ui-id="include"] input[type="checkbox"]').checked, false);
 
   // Fill a draft decision and batch note, then simulate a full page reload into a brand-new JSDOM sharing localStorage.
   const amberRadio = doc1.querySelector('[data-item="dec-color"] input[type="radio"][value="amber"]');
   amberRadio.checked = true;
   amberRadio.dispatchEvent(new page1.dom.window.Event("change", { bubbles: true }));
-  const colorComment = doc1.querySelector('[data-fb-comment="dec-color"]');
+  const colorComment = doc1.querySelector('[data-item="dec-color"] [data-a2ui-id="comment"] textarea');
   colorComment.value = "Matches existing nav";
   colorComment.dispatchEvent(new page1.dom.window.Event("input", { bubbles: true }));
-  const batchArea1 = doc1.querySelector(".fb-batch-note textarea");
+  const batchArea1 = doc1.querySelector('[data-a2ui-id="batch-note"] textarea');
   batchArea1.value = "Batch summary note";
   batchArea1.dispatchEvent(new page1.dom.window.Event("input", { bubbles: true }));
 
@@ -791,12 +786,12 @@ test("Mixed session excludes untouched components from Submit all ready, isolate
 
   // Drafts survive a real page reload; untouched component is STILL excluded from batch count (1 of 3 ready).
   assert.equal(doc2.querySelector('[data-item="dec-color"] input[type="radio"][value="amber"]').checked, true);
-  assert.equal(doc2.querySelector('[data-fb-comment="dec-color"]').value, "Matches existing nav");
-  assert.equal(doc2.querySelector(".fb-batch-note textarea").value, "Batch summary note");
-  assert.match(doc2.querySelector("[data-fb-batch-count]").textContent, /1 of 3 open items ready/);
+  assert.equal(doc2.querySelector('[data-item="dec-color"] [data-a2ui-id="comment"] textarea').value, "Matches existing nav");
+  assert.equal(doc2.querySelector('[data-a2ui-id="batch-note"] textarea').value, "Batch summary note");
+  assert.match(doc2.querySelector('[data-a2ui-id="batch-count"]').textContent, /1 of 3 open items ready/);
 
   // Submitting dec-color individually must NOT send or append the batch note.
-  await page2.clickAndSettle(doc2.querySelector('[data-fb-action="dec-color:submit"]'));
+  await page2.clickAndSettle(doc2.querySelector('[data-item="dec-color"] button[data-a2ui-id="act-submit"]'));
   let view = (await s.agent(`sessions/${sid}`)).json.view;
   assert.equal(view.note, null);
   assert.equal(view.items.find((i) => i.itemId === "comp-banner").response, null);
@@ -805,13 +800,13 @@ test("Mixed session excludes untouched components from Submit all ready, isolate
   const cozyRadio = doc2.querySelector('[data-item="dec-size"] input[type="radio"][value="cozy"]');
   cozyRadio.checked = true;
   cozyRadio.dispatchEvent(new page2.dom.window.Event("change", { bubbles: true }));
-  assert.match(doc2.querySelector("[data-fb-batch-count]").textContent, /1 of 2 open items ready/);
-  await page2.clickAndSettle(doc2.querySelector("[data-fb-batch-submit]"));
+  assert.match(doc2.querySelector('[data-a2ui-id="batch-count"]').textContent, /1 of 2 open items ready/);
+  await page2.clickAndSettle(doc2.querySelector('button[data-a2ui-id="batch-submit"]'));
 
   view = (await s.agent(`sessions/${sid}`)).json.view;
   assert.equal(view.note, "Batch summary note");
   assert.equal(view.items.find((i) => i.itemId === "comp-banner").response, null);
-  assert.equal(doc2.querySelector("[data-fb-batch]"), null); // Only 1 open item remains; dock is gone.
+  assert.equal(doc2.querySelector('[data-a2ui-surface="fb-batch"]'), null); // Only 1 open item remains; dock is gone.
 
   // Now finish comp-banner individually with a simulated lost-response network error on first try, then retry exact actionId.
   let dropOnce = true;
@@ -824,8 +819,8 @@ test("Mixed session excludes untouched components from Submit all ready, isolate
       return reply;
     },
   });
-  retryPage.doc.querySelector('[data-fb-action="comp-banner:accept"]').click();
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  // Wait until the lost submit settles and Retry is enabled: a click on a disabled Retry does nothing.
+  await retryPage.clickAndSettle(retryPage.doc.querySelector('[data-item="comp-banner"] button[data-a2ui-id="act-accept"]'));
   assert.equal(retryPage.doc.getElementById("resolve").hidden, false);
   const pendingRaw = JSON.parse(retryPage.dom.window.localStorage.getItem("walkr-compare:pending"));
   assert.equal(pendingRaw.mode, "feedback");
@@ -851,14 +846,6 @@ test("CLI wait handles nonzero cursors across sequential responses, no duplicate
   delete env.HUMAN_REVIEW_HOSTED;
   delete env.WALKR_SHEPRD_CONNECT;
 
-  const stop = async () => {
-    try {
-      const saved = JSON.parse(await fs.readFile(path.join(f.stateDir, "server.json"), "utf8"));
-      process.kill(saved.pid);
-    } catch {}
-  };
-  t.after(stop);
-
   const cli = async (args, { stdin = null } = {}) => {
     if (stdin === null) return (await run(process.execPath, [CLI, ...args], { env, timeout: 15000 })).stdout.trim();
     return await new Promise((resolve, reject) => {
@@ -874,7 +861,7 @@ test("CLI wait handles nonzero cursors across sequential responses, no duplicate
 
   const made = JSON.parse(await cli(["create", "-"], { stdin: JSON.stringify(grillTreeRequest("cli-cursor-1")) }));
   const sid = made.sessionId;
-  const saved = JSON.parse(await fs.readFile(path.join(f.stateDir, "server.json"), "utf8"));
+  const saved = await f.captureServerPid();
   const pageUrl = new URL(made.url);
   const page = await request(saved.port, pageUrl.pathname);
   const pageToken = page.text.match(/data-token="([a-f0-9]{64})"/)[1];
@@ -977,7 +964,7 @@ test("Partial expand restart advertises only remaining options, and competing su
   const radioA = doc.querySelector('[data-item="d1"] input[type="radio"][value="a"]');
   radioA.checked = true;
   radioA.dispatchEvent(new tab1.dom.window.Event("change", { bubbles: true }));
-  const noteEl = doc.querySelector(".fb-batch-note textarea");
+  const noteEl = doc.querySelector('[data-a2ui-id="batch-note"] textarea');
   noteEl.value = "Do not lose this unsaved batch note";
   noteEl.dispatchEvent(new tab1.dom.window.Event("input", { bubbles: true }));
 
@@ -988,13 +975,315 @@ test("Partial expand restart advertises only remaining options, and competing su
   })).status, 200);
 
   // Tab 1 now clicks Submit all ready -> server answers already-submitted with view.note === null.
-  await tab1.clickAndSettle(doc.querySelector("[data-fb-batch-submit]"));
+  await tab1.clickAndSettle(doc.querySelector('button[data-a2ui-id="batch-submit"]'));
   const afterRace = (await s.agent(`sessions/${raceSid}`)).json.view;
   assert.equal(afterRace.status, "partial");
   assert.equal(afterRace.note, null);
 
   // Tab 1 MUST still retain the unsaved batch note in the UI and localStorage so the owner can attach it to d2/d3.
-  assert.equal(doc.querySelector(".fb-batch-note textarea").value, "Do not lose this unsaved batch note");
+  assert.equal(doc.querySelector('[data-a2ui-id="batch-note"] textarea').value, "Do not lose this unsaved batch note");
   const persisted = JSON.parse(tab1.dom.window.localStorage.getItem(`walkr-feedback:draft:${raceSid}`));
   assert.equal(persisted.note, "Do not lose this unsaved batch note");
+});
+
+test("In-place round keeps earlier round unchanged, updates live page with one row, and saves new answer", async (t) => {
+  const f = await setup(t);
+  const s = await serve(t, f);
+  const made = await created(s, componentRequest("round-keep-1"));
+  const sid = made.result.sessionId;
+  const page = await bootPage(t, s, made.path);
+  const { doc } = page;
+
+  const firstItem = made.view.items[0];
+  const r1Comment = "Tighten vertical spacing and make retry inline.";
+  const box = doc.querySelector('[data-item="banner"] [data-a2ui-id="comment"] textarea');
+  box.value = r1Comment;
+  box.dispatchEvent(new page.dom.window.Event("input", { bubbles: true }));
+  await page.clickAndSettle(doc.querySelector('[data-item="banner"] button[data-a2ui-id="act-another-round"]'));
+
+  const afterR1 = (await s.agent(`sessions/${sid}`)).json.view;
+  assert.equal(afterR1.status, "submitted");
+  const r1Response = afterR1.items[0].response;
+  assert.equal(r1Response.decision, "another-round");
+  assert.equal(r1Response.comment, r1Comment);
+
+  // Agent marks round 1 received (normal wait flow), then adds round 2 in the same session.
+  assert.equal((await s.agent(`sessions/${sid}/received`, { method: "POST", body: {} })).status, 200);
+  const r2Preview = "<!doctype html><div>Banner Preview Round 2</div>";
+  const roundRes = await s.agent(`sessions/${sid}/round`, {
+    method: "POST",
+    body: {
+      actionId: "round-keep-2",
+      items: [{ itemId: "banner", explanation: "Tightened padding for round 2.", preview: { format: "html", content: r2Preview } }],
+    },
+  });
+  assert.equal(roundRes.status, 200, roundRes.text);
+  assert.equal(roundRes.json.result.status, "open");
+  assert.equal(roundRes.json.view.status, "open");
+  assert.equal(roundRes.json.view.round, 2);
+
+  // Live poll updates the already-open page with round 1 above round 2 and keeps one session row.
+  await page.app.load();
+  const rows = [...doc.querySelectorAll("#sessions button[data-session]")];
+  assert.equal(rows.length, 1);
+  assert.ok(rows[0].textContent.includes("Waiting for feedback"));
+  const pastAgent = doc.querySelector('[data-item="banner"] [data-a2ui-id="r1-agent"]');
+  const pastOwner = doc.querySelector('[data-item="banner"] [data-a2ui-id="r1-owner"]');
+  const currentAgent = doc.querySelector('[data-item="banner"] [data-a2ui-id="curr-agent"]');
+  assert.ok(pastAgent);
+  assert.ok(pastOwner);
+  assert.ok(currentAgent);
+  assert.ok(pastAgent.compareDocumentPosition(currentAgent) & page.dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.equal(pastOwner.querySelector('[data-a2ui-id="r1-comment"]').textContent, r1Comment);
+
+  // Earlier round HTML preview and current round HTML preview both serve with sandbox CSP.
+  const r1Frame = await request(s.port, `${page.browser.frames}/${sid}/banner/rounds/1/preview`);
+  assert.equal(r1Frame.status, 200);
+  assert.equal(r1Frame.text, firstItem.preview.content);
+  assert.match(r1Frame.headers["content-security-policy"], /\bsandbox\b/);
+  const r2Frame = await request(s.port, `${page.browser.frames}/${sid}/banner/preview`);
+  assert.equal(r2Frame.status, 200);
+  assert.equal(r2Frame.text, r2Preview);
+
+  // Owner accepts round 2 and rates the session at the end.
+  await page.clickAndSettle(doc.querySelector('[data-item="banner"] button[data-a2ui-id="act-accept"]'));
+  const finalView = (await s.agent(`sessions/${sid}`)).json.view;
+  assert.equal(finalView.status, "submitted");
+  const finalItem = finalView.items[0];
+  assert.equal(finalItem.rounds.length, 1);
+  assert.equal(finalItem.rounds[0].round, 1);
+  assert.deepEqual(finalItem.rounds[0].preview, firstItem.preview);
+  assert.equal(finalItem.rounds[0].explanation, firstItem.explanation);
+  assert.deepEqual(finalItem.rounds[0].response, r1Response);
+  assert.equal(finalItem.preview.content, r2Preview);
+  assert.equal(finalItem.response.decision, "accept");
+  assert.equal((await s.agent(`sessions/${sid}/received`, { method: "POST", body: {} })).status, 200);
+  const star10 = doc.querySelector('[data-a2ui-surface="fb-rating"] button[aria-label="5 of 5 stars"]');
+  star10.click();
+  await page.clickAndSettle(doc.querySelector('button[data-a2ui-id="rate-save"]'));
+  assert.equal((await s.agent(`sessions/${sid}`)).json.view.rating.value, 10);
+});
+
+test("Round for an item that did not ask for another round is refused and leaves record on disk unchanged", async (t) => {
+  const f = await setup(t);
+  const store = new FeedbackStore({ root: f.feedbackRoot });
+  const made = await store.create(componentRequest("round-refuse-1"));
+  const sid = made.result.sessionId;
+  const recordFile = path.join(f.feedbackRoot, "sessions", sid, "session.json");
+  const roundBody = (actionId, itemId = "banner") => ({
+    actionId,
+    items: [{ itemId, preview: { format: "html", content: "<!doctype html><div>Should not save</div>" } }],
+  });
+
+  // Unanswered open item is refused without changing disk.
+  const beforeOpen = await fs.readFile(recordFile);
+  await assert.rejects(() => store.addRound(sid, roundBody("rd-open")), (err) => err.code === "INVALID_TRANSITION");
+  assert.deepEqual(await fs.readFile(recordFile), beforeOpen);
+
+  // Unknown item is refused without changing disk.
+  await assert.rejects(() => store.addRound(sid, roundBody("rd-unknown", "missing-item")), (err) => err.code === "NOT_FOUND");
+  assert.deepEqual(await fs.readFile(recordFile), beforeOpen);
+
+  // Accepted item is refused without changing disk.
+  await store.respond(sid, { actionId: "resp-accept", responses: [{ itemId: "banner", decision: "accept" }] });
+  const beforeAccepted = await fs.readFile(recordFile);
+  await assert.rejects(() => store.addRound(sid, roundBody("rd-accepted")), (err) => err.code === "INVALID_TRANSITION");
+  assert.deepEqual(await fs.readFile(recordFile), beforeAccepted);
+});
+
+test("Old-form Feedback record without round fields loads and accepts respond", async (t) => {
+  const f = await setup(t);
+  const store = new FeedbackStore({ root: f.feedbackRoot });
+  const sid = "20261128T200000Z-abcdef012345";
+  const dir = path.join(f.feedbackRoot, "sessions", sid);
+  await fs.mkdir(f.feedbackRoot, { recursive: true, mode: 0o700 });
+  await fs.mkdir(path.join(f.feedbackRoot, "sessions"), { mode: 0o700 });
+  await fs.mkdir(dir, { mode: 0o700 });
+  const ts = "2026-11-28T20:00:00.000Z";
+  const content = "<!doctype html><div>Legacy preview</div>";
+  const legacyDoc = {
+    schema: "walkr-feedback-session",
+    version: 1,
+    sessionId: sid,
+    createdAt: ts,
+    updatedAt: ts,
+    revision: 1,
+    status: "open",
+    createAction: { actionId: "legacy-create", requestSha256: hash("legacy"), at: ts },
+    workflow: "component-review",
+    title: "Legacy component",
+    brief: "Old record with no rounds or roundActions.",
+    clarifications: [],
+    items: [
+      {
+        itemId: "legacy-card",
+        kind: "component",
+        title: "Legacy card",
+        status: "open",
+        actions: "accept-revise",
+        preview: { format: "html", content, contentSha256: hash(content) },
+        response: null,
+      },
+    ],
+    layout: "single",
+    expandRequests: [],
+    expandActions: [],
+    patchActions: [],
+    responseActions: [],
+    lastResponseAt: null,
+    lastResponseRevision: 0,
+    note: null,
+    receivedAt: null,
+    receivedRevision: 0,
+    outcome: null,
+    ratings: [],
+  };
+  await fs.writeFile(
+    path.join(dir, "session.json"),
+    `${JSON.stringify({ ...legacyDoc, checksum: hash(JSON.stringify(legacyDoc)) })}\n`,
+    { mode: 0o600 },
+  );
+
+  const loaded = await store.read(sid);
+  assert.equal(loaded.status, "open");
+  assert.equal(loaded.items[0].rounds, undefined);
+  const answered = await store.respond(sid, {
+    actionId: "legacy-resp-1",
+    responses: [{ itemId: "legacy-card", decision: "accept", comment: "Works fine" }],
+  });
+  assert.equal(answered.result.outcome, "submitted");
+  assert.equal(answered.view.status, "submitted");
+  assert.equal(answered.view.items[0].response.decision, "accept");
+});
+
+test("Repeated round actionId adds one round and rejects conflicting payload", async (t) => {
+  const f = await setup(t);
+  const store = new FeedbackStore({ root: f.feedbackRoot });
+  const made = await store.create(componentRequest("round-idemp-create"));
+  const sid = made.result.sessionId;
+  await store.respond(sid, {
+    actionId: "round-idemp-r1",
+    responses: [{ itemId: "banner", decision: "another-round", comment: "Try softer border." }],
+  });
+
+  const payload = {
+    actionId: "round-idemp-2",
+    items: [{ itemId: "banner", preview: { format: "text", content: "Updated banner v2" } }],
+  };
+  const first = await store.addRound(sid, payload);
+  assert.equal(first.result.replay, false);
+  assert.equal(first.view.items[0].rounds.length, 1);
+
+  const replay = await store.addRound(sid, payload);
+  assert.equal(replay.result.replay, true);
+  assert.equal(replay.view.revision, first.view.revision);
+  assert.equal(replay.view.items[0].rounds.length, 1);
+
+  await assert.rejects(
+    () => store.addRound(sid, {
+      actionId: "round-idemp-2",
+      items: [{ itemId: "banner", preview: { format: "text", content: "Different content" } }],
+    }),
+    (err) => err.code === "ACTION_CONFLICT",
+  );
+});
+
+test("Another round button disables without a comment and sends decision, pick and comment when filled", async (t) => {
+  const f = await setup(t);
+  const s = await serve(t, f);
+  const made = await created(s, {
+    actionId: "another-round-payload-1",
+    workflow: "mixed-chunk",
+    title: "Another round payload check",
+    brief: "Check payload shape for component and decision another-round.",
+    items: [
+      {
+        itemId: "card",
+        kind: "component",
+        title: "Card chunk",
+        actions: "accept-revise",
+        preview: { format: "text", content: "Initial card" },
+      },
+      {
+        itemId: "pick-q",
+        kind: "decision",
+        title: "Queue mode",
+        actions: "submit-revise",
+        options: [
+          { optionId: "fast", label: "Fast", summary: "Low latency" },
+          { optionId: "safe", label: "Safe", summary: "Retry buffer" },
+        ],
+      },
+    ],
+  });
+  const sid = made.result.sessionId;
+  const sent = [];
+  const page = await bootPage(t, s, made.path, {
+    intercept: async (route, options, reply) => {
+      if (options.method === "POST" && route === `${API}/sessions/${sid}/respond`) sent.push(JSON.parse(options.body));
+      return reply;
+    },
+  });
+  const { doc } = page;
+
+  // Component item: Another round is disabled with no comment and sends { itemId, decision, comment } with one.
+  const cardBtn = doc.querySelector('[data-item="card"] button[data-a2ui-id="act-another-round"]');
+  assert.equal(cardBtn.disabled, true);
+  const cardComment = doc.querySelector('[data-item="card"] [data-a2ui-id="comment"] textarea');
+  cardComment.value = "Use tighter header padding.";
+  cardComment.dispatchEvent(new page.dom.window.Event("input", { bubbles: true }));
+  assert.equal(cardBtn.disabled, false);
+  await page.clickAndSettle(cardBtn);
+
+  // Decision item: Another round is disabled with no pick and no comment; sends decision, pick and comment once filled.
+  const pickBtn = doc.querySelector('[data-item="pick-q"] button[data-a2ui-id="act-another-round"]');
+  assert.equal(pickBtn.disabled, true);
+  const fastRadio = doc.querySelector('[data-item="pick-q"] input[type="radio"][value="fast"]');
+  fastRadio.checked = true;
+  fastRadio.dispatchEvent(new page.dom.window.Event("change", { bubbles: true }));
+  const pickComment = doc.querySelector('[data-item="pick-q"] [data-a2ui-id="comment"] textarea');
+  pickComment.value = "Show backoff timings too.";
+  pickComment.dispatchEvent(new page.dom.window.Event("input", { bubbles: true }));
+  assert.equal(pickBtn.disabled, false);
+  await page.clickAndSettle(pickBtn);
+
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[0].responses, [{ itemId: "card", decision: "another-round", comment: "Use tighter header padding." }]);
+  assert.deepEqual(sent[1].responses, [{ itemId: "pick-q", decision: "another-round", pick: "fast", comment: "Show backoff timings too." }]);
+});
+
+test("Chat thread renders past round and saved answer comments as plain text without HTML elements", async (t) => {
+  const f = await setup(t);
+  const s = await serve(t, f);
+  const made = await created(s, componentRequest("thread-escape-1"));
+  const sid = made.result.sessionId;
+  const browser = await owner(s, made.path);
+  const htmlPast = '<img src="x" data-injected="1"><b>Round 1 note</b>';
+  const htmlCurrent = '<script>window.x=1</script><em>Accepted note</em>';
+
+  assert.equal((await browser.call(`sessions/${sid}/respond`, {
+    method: "POST",
+    body: { actionId: "esc-r1", responses: [{ itemId: "banner", decision: "another-round", comment: htmlPast }] },
+  })).status, 200);
+  assert.equal((await s.agent(`sessions/${sid}/round`, {
+    method: "POST",
+    body: { actionId: "esc-r2", items: [{ itemId: "banner", preview: { format: "text", content: "Round 2 banner" } }] },
+  })).status, 200);
+  assert.equal((await browser.call(`sessions/${sid}/respond`, {
+    method: "POST",
+    body: { actionId: "esc-r2-ans", responses: [{ itemId: "banner", decision: "accept", comment: htmlCurrent }] },
+  })).status, 200);
+
+  const page = await bootPage(t, s, made.path);
+  const itemNode = page.doc.querySelector('[data-item="banner"]');
+  const r1Owner = itemNode.querySelector('[data-a2ui-id="r1-owner"]');
+  const currOwner = itemNode.querySelector('[data-a2ui-id="curr-owner"]');
+  assert.ok(r1Owner);
+  assert.ok(currOwner);
+  assert.equal(r1Owner.querySelector('[data-a2ui-id="r1-dec"]').textContent, "Another round requested");
+  assert.equal(r1Owner.querySelector('[data-a2ui-id="r1-comment"]').textContent, htmlPast);
+  assert.equal(currOwner.querySelector('[data-a2ui-id="curr-decision"]').textContent, "Accepted");
+  assert.equal(currOwner.querySelector('[data-a2ui-id="curr-comment"]').textContent, htmlCurrent);
+  assert.equal(itemNode.querySelector("img, b, script, em"), null);
+  assert.equal(itemNode.querySelector('[data-a2ui-id="composer"]'), null);
 });

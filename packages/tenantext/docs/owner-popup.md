@@ -2,6 +2,8 @@
 
 When a Claude Code coordinator in a Herdr terminal ends a turn with a dummies report that has `Owner` or `Owner decides` actions, the owner-task producer streams those tasks as one A2UI v1.0 surface for each coordinator terminal (`owner-tasks:<address>`, for example `owner-tasks:t11y`) over a local WebSocket. The old shared surface ID `owner-tasks` is not sent. Each surface holds only the rows of its coordinator, with its own header naming the coordinator, its own status line, its own `Send N answers` button, and its own `Close` button. A locked surface has no `Send N answers` button, and the pending form of a send has no button.
 
+The title of the header (`hdr_title`) is the space name of the coordinator terminal: the text of its `hc get` label `where` before the last ` / `, for example `tenant-comfy` for `tenant-comfy / 1`. When the terminal has no such label, the title is `Owner tasks`. The caption `hdr_coord` holds the name and the address of the terminal, for example `tenant-comfy-coordinator-1 · t1s8`, or the address alone.
+
 The surface has two columns:
 
 - The left column shows all open rows of the coordinator, stacked in report order. An open row has no answer yet, or it is a risky row whose answer waits for its Confirm. Each open row has its label, tags and text, one button for each answer side by side (at most three), and one "Other answer" field with a "Use text" button beside it. A risky row with a chosen answer also has a "Confirm" row. A writer row that is still writing shows its text only. When every row has an answer, the left column holds one line that says so.

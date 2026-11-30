@@ -26,6 +26,7 @@
           <label><span>Renderer</span><select id="renderer"><option value="current">Current</option><option value="a2ui">A2UI</option></select></label>
           <label><span>View</span><select id="viewMode"></select></label>
           <button type="button" id="showAll" class="btn-ghost" aria-controls="stage" hidden>Show all</button>
+          <button type="button" id="pickrToggle" class="btn-ghost cmp-pickr-toggle" aria-pressed="false" hidden>Pickr off</button>
         </span>
         <span class="cmp-bar-group">
           <label><span>Theme</span>
@@ -78,6 +79,10 @@
         <pre class="cmp-text" id="originalText"></pre>
       </details>
       <div class="cmp-tabs" id="tabs" role="tablist" aria-label="Options" hidden></div>
+      <div class="cmp-pickr-bar" id="pickrBar" hidden>
+        <div class="cmp-pickr-hint" id="pickrHint"></div>
+        <ul class="cmp-pickr-legend" id="pickrLegend" aria-label="Pickr star meanings"></ul>
+      </div>
       <!-- The option columns and the side column of a Compare session. A wide main area shows the side column on the right
            of the columns; a narrower one shows it below them. See the header of src/compare.css. -->
       <div class="fb-work" id="feedbackWork" hidden></div>
@@ -107,6 +112,24 @@
     </main>
   </div>
   <!--walkr-guides-->
+  <div class="cmp-pickr-pop" id="pickrPop" role="dialog" aria-label="Pickr mark" hidden>
+    <div class="cmp-pickr-pop-path" id="pickrPopPath"></div>
+    <div class="cmp-pickr-seg" id="pickrPopSeg" role="group" aria-label="Stars">
+      <button type="button" class="pk-r1" data-pickr-star="1" aria-pressed="false">1 ★</button>
+      <button type="button" class="pk-r2" data-pickr-star="2" aria-pressed="false">2 ★</button>
+      <button type="button" class="pk-r3" data-pickr-star="3" aria-pressed="false">3 ★</button>
+      <button type="button" class="pk-r4" data-pickr-star="4" aria-pressed="false">4 ★</button>
+    </div>
+    <div class="cmp-pickr-meaning" id="pickrPopMeaning"></div>
+    <textarea id="pickrPopText" rows="3" maxlength="8000" placeholder="Why? (optional)" aria-label="Comment on this part"></textarea>
+    <div class="cmp-pickr-pop-row">
+      <button type="button" class="btn-ghost" id="pickrPopDel">Remove</button>
+      <span class="cmp-pickr-spacer"></span>
+      <button type="button" class="btn-ghost" id="pickrPopCancel">Cancel</button>
+      <button type="button" class="btn-primary" id="pickrPopSave">Save mark</button>
+    </div>
+    <div class="cmp-pickr-keys">Alt+1 to Alt+4 set the stars. Ctrl+Enter saves. Esc cancels.</div>
+  </div>
   <script type="module" src="/_walkr/compare/app.js"></script>
 </body>
 </html>

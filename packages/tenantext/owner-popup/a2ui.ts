@@ -12,6 +12,10 @@ import { shortSubject, truncateTask, type OwnerRow, type RowOption } from "./row
 
 export const SURFACE_ID_PREFIX = "owner-tasks:";
 export const CHIP_CHARS = 60;
+/** The most characters of a name or a space name of a coordinator group (text of another process) on the surface. */
+export const HEADING_CHARS = 60;
+/** The title of a surface whose group has no space name. */
+export const DEFAULT_TITLE = "Owner tasks";
 
 export type DeciderStatusWord = "decider ..." | "decider" | "no decider";
 
@@ -42,6 +46,8 @@ export interface CoordinatorGroup {
 	revision: string;
 	reportDigest?: string;
 	name?: string;
+	/** The space of the coordinator terminal (the label `where` before its last " / "): the title of the surface. */
+	space?: string;
 	excerpt: string;
 	rows: RowViewState[];
 	deciderStatus: DeciderStatusWord;
@@ -195,6 +201,20 @@ export function coordinatorHeading(group: Pick<CoordinatorGroup, "address" | "na
 	return group.name ? `${group.name} · ${group.address}` : group.address;
 }
 
+/**
+ * A name or a space name for a group: one line, at most `HEADING_CHARS` characters, or undefined when no text stays.
+ * The text comes from another process (an event file or `hc get`), so it is cleaned before it goes into a component.
+ */
+export function headingText(text: string | undefined): string | undefined {
+	const clean = truncateTask(singleLineText(text ?? ""), HEADING_CHARS);
+	return clean.length > 0 ? clean : undefined;
+}
+
+/** The coordinator in a sentence: `<space> (<address>)` with a space, else `coordinatorHeading`. */
+export function coordinatorInText(group: Pick<CoordinatorGroup, "address" | "name" | "space">): string {
+	return group.space ? `${group.space} (${group.address})` : coordinatorHeading(group);
+}
+
 /** Format one ChoicePicker option label, adding probability and "recommended" only when allowed. */
 export function formatOptionLabel(option: RowOption, row: OwnerRow): string {
 	if (row.deciderApplied && option.probability !== undefined) {
@@ -223,8 +243,8 @@ export function sendCount(group: CoordinatorGroup): number {
 }
 
 /** The status line of a locked surface: the coordinator works, so Send waits for its next report. */
-export function lockedText(group: Pick<CoordinatorGroup, "address" | "name">): string {
-	return `${coordinatorHeading(group)} works now. Send is possible again after its next report; you can prepare answers.`;
+export function lockedText(group: Pick<CoordinatorGroup, "address" | "name" | "space">): string {
+	return `${coordinatorInText(group)} works now. Send is possible again after its next report; you can prepare answers.`;
 }
 
 function ext(extensions: Record<string, unknown>): Record<string, unknown> {
@@ -269,10 +289,11 @@ export function buildSurfaceSpec(group: CoordinatorGroup): SurfaceSpec {
 		components.push({ id, component: "Button", child: `${id}_lbl`, variant, ...more, action: { event: { name, context } } });
 	};
 
-	// Header: title, coordinator, decider word, count, Send (not while locked or pending), Close (not while pending).
+	// Header: title (the space, else "Owner tasks"), coordinator, decider word, count, Send (not while locked or
+	// pending), Close (not while pending).
 	const count = sendCount(group);
 	const headerChildren = ["hdr_title", "hdr_coord", "hdr_status", "hdr_count"];
-	components.push({ id: "hdr_title", component: "Text", text: "Owner tasks", variant: "h4" });
+	components.push({ id: "hdr_title", component: "Text", text: group.space || DEFAULT_TITLE, variant: "h4" });
 	components.push({ id: "hdr_coord", component: "Text", text: coordinatorHeading(group), variant: "caption" });
 	components.push({ id: "hdr_status", component: "Text", text: group.deciderStatus, variant: "caption" });
 	components.push({ id: "hdr_count", component: "Text", text: `${count} of ${group.rows.length} answered`, variant: "caption" });
@@ -298,7 +319,7 @@ export function buildSurfaceSpec(group: CoordinatorGroup): SurfaceSpec {
 	if (pending || (group.sentPending && group.sentPending.length > 0)) {
 		const sent = pending ? "" : `: ${(group.sentPending ?? []).map((label) => `[${label}]`).join(", ")}`;
 		leftChildren.push("pending_text");
-		components.push({ id: "pending_text", component: "Text", text: `Receipt pending for ${coordinatorHeading(group)}${sent}`, variant: "caption" });
+		components.push({ id: "pending_text", component: "Text", text: `Receipt pending for ${coordinatorInText(group)}${sent}`, variant: "caption" });
 	}
 	for (const item of openRows) {
 		const label = item.row.label;

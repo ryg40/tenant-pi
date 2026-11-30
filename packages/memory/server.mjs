@@ -5,10 +5,10 @@
 //   node server.mjs [--sample] [--config <file>] [--port <n>] [--bind <ipv4>] [--no-auth]
 //   node server.mjs --child [--config <file>] [--port <n>]
 //
-// --child: the app runs as a module of the local server of packages/artifacts (the section /memory).
+// --child: the app runs as a module of servr, the local server of packages/servr (the section /memory).
 //   - It binds 127.0.0.1 only and has no Basic sign-in.
 //   - The parent writes one line with a secret of this start to standard input. Each request, /healthz
-//     too, must carry that secret in the header X-Tenant-Artifacts-Parent.
+//     too, must carry that secret in the header X-Tenant-Servr-Parent.
 //   - --config names the settings file of the user. It must have mode 0600, and each credential in it
 //     is the path of a file with mode 0600. Without that file the app shows the sample data.
 //   - Standard output gets one JSON line: {"ready": true, "port": <n>, "mode": "<mode>"} when the server

@@ -3,7 +3,7 @@ import { antigravityStatus, anthropicStatus, codexStatus, copilotStatus, HealthA
 import { collectSession } from "./collector.ts";
 import { GitAdapter } from "./git.ts";
 import { MemoryTracker, vikingCounters } from "./memory.ts";
-import { ARTIFACTS_CACHE_MS } from "./artifacts.ts";
+import { SERVR_CACHE_MS } from "./servr.ts";
 import { OKKNOW_CACHE_MS } from "./okknow.ts";
 import { ANTIGRAVITY_POLL_MS } from "./antigravity.ts";
 /** The next Antigravity ask comes this long after the claim of the last run ended, so the shared claim does not skip it. */
@@ -13,7 +13,7 @@ import { defaultLayout, hasRowsAbove, isLayoutName, layoutNames, layouts, type L
 import { detailedReport, FooterRenderer } from "./render.ts";
 import { defaults, ensureSettings, loadSettings, saveSettings, settingsPath, type Settings } from "./settings.ts";
 import { ANTHROPIC_REFRESH, ANTHROPIC_STATUS, CODEX_REFRESH, CODEX_STATUS, COPILOT_REFRESH, COPILOT_STATUS, INTEGRATION_STATUS, OWNERSHIP, OWNERSHIP_QUERY,
-  type AgentState, type ArtifactsServer, type ContextService, type DashboardSnapshot, type IntegrationSnapshot, type IntegrationSource, type OkknowState } from "./types.ts";
+  type AgentState, type ServrServer, type ContextService, type DashboardSnapshot, type IntegrationSnapshot, type IntegrationSource, type OkknowState } from "./types.ts";
 
 export interface RuntimeDependencies {
   context: (pi: ExtensionAPI) => ContextService;
@@ -64,8 +64,8 @@ export function installOpsFooter(pi: ExtensionAPI, dependencies: RuntimeDependen
   let gitFlight = false, gitQueued = false, lastGit = 0;
   // The okknow state: one background doctor run at a time, cached for OKKNOW_CACHE_MS.
   let okknow: OkknowState | undefined, okknowAt = 0, okknowFlight = false;
-  // The artifact server state: one background status run at a time, cached for ARTIFACTS_CACHE_MS.
-  let artifacts: ArtifactsServer | undefined, artifactsAt = 0, artifactsFlight = false;
+  // The servr state: one background status run at a time, cached for SERVR_CACHE_MS.
+  let servr: ServrServer | undefined, servrAt = 0, servrFlight = false;
   // The Antigravity reading: one background run at a time, at most one in ANTIGRAVITY_POLL_MS. The shared file serves the other sessions.
   let antigravityNext = 0, antigravityFlight = false;
   const memory = new MemoryTracker();
@@ -98,7 +98,7 @@ export function installOpsFooter(pi: ExtensionAPI, dependencies: RuntimeDependen
     data.extensionStatuses = values.size;
     data.languageStatus = languageStatus(values.get("tenantext"));
     data.memory = memory.snapshot(values, pi.getActiveTools(), okknow);
-    if (artifacts && settings.showArtifactServer) data.memory.artifacts = artifacts;
+    if (servr && settings.showServr) data.memory.servr = servr;
     data.conflict = pi.getCommands().some(command => command.source === "extension" &&
       /(?:^|[:/@])pi-powerline-footer(?:$|[/@])/.test(command.sourceInfo.source)) || values.has("powerline");
     const next = publicStatuses(values);
@@ -148,11 +148,11 @@ export function installOpsFooter(pi: ExtensionAPI, dependencies: RuntimeDependen
         if (!closed && generation === currentGeneration) { okknow = state; refreshStatuses(); bump(); }
       }).catch(() => {}).finally(() => { if (generation === currentGeneration) okknowFlight = false; });
     }
-    if (adapter.artifacts && settings.showArtifactServer && !artifactsFlight && Date.now() - artifactsAt >= ARTIFACTS_CACHE_MS) {
-      artifactsFlight = true; artifactsAt = Date.now();
-      void adapter.artifacts().then(state => {
-        if (!closed && generation === currentGeneration) { artifacts = state; refreshStatuses(); bump(); }
-      }).catch(() => {}).finally(() => { if (generation === currentGeneration) artifactsFlight = false; });
+    if (adapter.servr && settings.showServr && !servrFlight && Date.now() - servrAt >= SERVR_CACHE_MS) {
+      servrFlight = true; servrAt = Date.now();
+      void adapter.servr().then(state => {
+        if (!closed && generation === currentGeneration) { servr = state; refreshStatuses(); bump(); }
+      }).catch(() => {}).finally(() => { if (generation === currentGeneration) servrFlight = false; });
     }
     refreshAntigravity();
     if (healthFlight) return;
@@ -202,7 +202,7 @@ export function installOpsFooter(pi: ExtensionAPI, dependencies: RuntimeDependen
   function stopCollectors() {
     clearInterval(timer); timer = undefined; generation++;
     git?.dispose(); health?.dispose(); git = undefined; health = undefined; healthFlight = undefined;
-    gitFlight = false; gitQueued = false; lastGit = 0; okknowFlight = false; artifactsFlight = false; antigravityFlight = false;
+    gitFlight = false; gitQueued = false; lastGit = 0; okknowFlight = false; servrFlight = false; antigravityFlight = false;
   }
   function enable() {
     if (!ctx || !started || closed || active || ctx.mode !== "tui") { announce(); return; }

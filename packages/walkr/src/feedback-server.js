@@ -12,7 +12,8 @@ const STATIC = {
   "/_walkr/feedback/feedback.js": ["feedback.js", "text/javascript; charset=utf-8"],
   "/_walkr/feedback/feedback.css": ["feedback.css", "text/css; charset=utf-8"],
 };
-// Exact same untrusted HTML sandbox policy as Compare options (src/compare-server.js).
+// The policy of an untrusted HTML frame of Feedback: an opaque origin, no scripts and no network. A Compare option
+// differs: it adds allow-same-origin, so that Pickr can read its parts (src/compare-server.js).
 const OPTION_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; sandbox";
 const HOST = /^[a-z0-9.-]+:\d{1,5}$/i;
 const optionPolicy = (host, publicOrigin) => `${OPTION_CSP}; frame-ancestors 'self'${publicOrigin ? ` ${publicOrigin}` : HOST.test(host ?? "") ? ` http://${host}` : ""}`;
@@ -96,19 +97,25 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
         send(res, 200, await fs.readFile(path.join(here, STATIC[raw][0])), STATIC[raw][1]);
         return true;
       }
-      // o/<capability>/<sessionId>/<itemId>/preview or o/<capability>/<sessionId>/<itemId>/<optionId>
-      const frame = raw.match(/^\/_walkr\/feedback\/o\/([a-f0-9]+)\/([^/]+)\/([^/]+)\/([^/]+)$/);
+      // o/<capability>/<sessionId>/<itemId>/preview or /<optionId>, and .../rounds/<round>/<preview|optionId>
+      const frame = raw.match(/^\/_walkr\/feedback\/o\/([a-f0-9]+)\/([^/]+)\/([^/]+)(?:\/rounds\/([1-9][0-9]*))?\/([^/]+)$/);
       if (frame) {
         if (!matches(frame[1], page.shell)) fail("NOT_FOUND", "This private Walkr URL is unavailable.");
         method("GET");
         const view = await store.read(sessionName(frame[2]));
         const item = view.items.find((entry) => entry.itemId === frame[3]);
         if (!item) fail("NOT_FOUND", "This Feedback session has no item of that name.");
+        let source = item;
+        if (frame[4] !== undefined) {
+          const roundNum = Number(frame[4]);
+          source = item.rounds?.find((entry) => entry.round === roundNum) ?? null;
+          if (!source) fail("NOT_FOUND", "This Feedback item has no earlier round of that number.");
+        }
         let served = null;
         if (item.kind === "component") {
-          served = frame[4] === "preview" ? item.preview : null;
+          served = frame[5] === "preview" ? source.preview : null;
         } else {
-          served = item.options?.find((opt) => opt.optionId === frame[4])?.overview ?? null;
+          served = source.options?.find((opt) => opt.optionId === frame[5])?.overview ?? null;
         }
         if (!served || served.format !== "html") fail("NOT_FOUND", "This Feedback item has no HTML preview of that name.");
         send(res, 200, served.content, "text/html; charset=utf-8", { "content-security-policy": optionPolicy(req.headers.host, publicOrigin) });
@@ -124,7 +131,7 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
 
       if (route === "capabilities") {
         agentOnly(); method("GET");
-        send(res, 200, { feedback: 1, rootId: hash(store.root), schema: SCHEMA, version: VERSION });
+        send(res, 200, { feedback: 1, rounds: 1, rootId: hash(store.root), schema: SCHEMA, version: VERSION });
         return true;
       }
       if (route === "page") {
@@ -139,7 +146,7 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
         send(res, 200, { ...answer, path: pagePath(answer.view.sessionId) });
         return true;
       }
-      const match = route.match(/^sessions\/([^/]+)(?:\/(seen|expand|respond|rate|patch|received|outcome))?$/);
+      const match = route.match(/^sessions\/([^/]+)(?:\/(seen|expand|respond|rate|patch|round|received|outcome))?$/);
       if (!match) fail("NOT_FOUND", "Unknown Feedback API route.");
       const sessionId = sessionName(match[1]);
       const operation = match[2] || "view";
@@ -148,7 +155,7 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
         send(res, 200, { view: await store.read(sessionId), ...(agent ? { path: pagePath(sessionId) } : {}) });
         return true;
       }
-      const agentWrite = operation === "patch" || operation === "received" || operation === "outcome";
+      const agentWrite = operation === "patch" || operation === "round" || operation === "received" || operation === "outcome";
       if (agentWrite) agentOnly();
       else if (!browser) fail("FORBIDDEN", "Seen, expand, respond and rate come only from the private Walkr page of the user.");
       if (viaFront && !agentWrite && req.headers.origin !== undefined && !sameOrigin(req.headers.origin, req.headers.host)) {
@@ -168,6 +175,7 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
         respond: "respond",
         rate: "rate",
         patch: "patchExpand",
+        round: "addRound",
         received: "markReceived",
         outcome: "recordOutcome",
       };

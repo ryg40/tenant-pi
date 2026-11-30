@@ -86,11 +86,11 @@ from scripts.validate import Invalid, load, manifest as checked_manifest, npm_pa
 
 PLANS = ("install", "upgrade", "keep", "remove", "skip")
 # The --with names of install.sh. questions is in the core install; its old --with name stays valid.
-MODULES = ("wiki", "hermes", "mcp", "mcp-codemode", "computer-use", "computer-use-macos", "okknow", "artifacts",
+MODULES = ("wiki", "hermes", "mcp", "mcp-codemode", "computer-use", "computer-use-macos", "okknow", "servr",
            "walkr", "memory", "questions", "agy", "aws-core", "aws-agents", "aws-data-analytics", "aws-agents-for-devsecops",
            "aws-startup-advisor", "aws-emulator")
 # Catalog items that one --with name selects.
-MODULE_ITEMS = {"artifacts": ("artifacts", "artifacts-prompt"), "walkr": ("walkr", "walkr-prompts")}
+MODULE_ITEMS = {"servr": ("servr", "artifactr", "servr-prompt"), "walkr": ("walkr", "walkr-prompts")}
 # Catalog items that are not manifest components.
 EXTRA_ITEMS = ("mcp-codemode", "memory", "claude-code-plugin", "claude-aws-plugins", "dummies", "shell-rc",
                "launcher")
@@ -105,7 +105,7 @@ HERDR_LINK = ("herdr-role-set", "skills/herdr/scripts/role_set.py")
 # skill for each; install.sh removes its own links, and the Walkr setup removes its own unchanged skills.
 WALKR_RETIRED = (("walkr-core", "walkr-core.js"), ("walkr-double", "walkr-double.js"),
                  ("walkr-coinflip", "walkr-coinflip.js"), ("walkr-trainer", "walkr-trainer.js"))
-# The memory viewer of the local artifacts server, and the packages that install.sh imports to check its
+# The memory viewer of servr, the local server, and the packages that install.sh imports to check its
 # dependencies.
 MEMORY_PACKAGE = "packages/memory"
 MEMORY_DEPENDENCIES = ("@aws-sdk/client-bedrock-agentcore", "@aws-sdk/credential-provider-ini")
@@ -958,25 +958,27 @@ def npm_state(inv, cid, component):
 
 
 def kit_package_state(inv, cid, component):
-    """okknow, artifacts and artifacts-prompt: a package entry of the profile, a command link and Claude links."""
+    """okknow, servr, artifactr and servr-prompt: a package entry of the profile, a command link and Claude links. The
+    command link of a component is ~/.local/bin/<id> to skills/<id>/scripts/<id> of its package."""
     rel = component["source"]["path"]
     part = tree_part(inv, component)
     pinned = version_of(inv.kit / rel)
     sources = list(part["sources"])
     moved = part["entry"] is None or not part["here"]
-    if cid == "artifacts-prompt":
+    if cid == "servr-prompt":
         installed = part["installed"]
         return state(installed, part["active"], part["version"], pinned, sources,
                      change=installed == "partial" or (installed is not False and moved))
     link = inv.home / ".local/bin" / cid
     link_ok = resolves_to(link, inv.kit / rel / f"skills/{cid}/scripts/{cid}")
-    # As okknow_link_state and artifacts_link_state of install.sh: the run keeps a command of another place, for
+    # As okknow_link_state and servr_link_state of install.sh: the run keeps a command of another place, for
     # example a link into another clone, so it counts as present and the run does not change it.
     kept = (link.exists() and not link_ok
             and not (link.is_symlink() and link.resolve().is_relative_to(inv.kit.resolve())))
     links = inv.claude_links([inv.kit / rel / item for item in component["resources"]["skills"]])
     sources += ([link] if link.exists() or link.is_symlink() else []) + links["linked"]
-    # The okknow origin is in its user config. The artifacts row needs no config file: the install writes none.
+    # The okknow origin is in its user config. The servr and artifactr rows need no config file: the install
+    # writes none.
     config = inv.config_dir() / "okknow/config.json"
     if cid == "okknow" and config.is_file():
         sources.append(config)
@@ -1281,7 +1283,7 @@ def walkr_state(inv, cid, component):
 
 def memory_state(inv):
     """The memory viewer (packages/memory): installed when its dependencies are in the package folder, as install.sh
-    --with memory leaves them. The local server of the artifacts module starts it; it has no switch of its own.
+    --with memory leaves them. servr, the local server of the servr module, starts it; it has no switch of its own.
     The package holds no Pi resource, so it is a catalog item and no manifest component."""
     package = inv.kit / MEMORY_PACKAGE
     present = [package / "node_modules" / one / "package.json" for one in MEMORY_DEPENDENCIES]
@@ -1613,7 +1615,7 @@ def modules_of(text, rows=None):
     desktop = "computer-use-macos" if platform.system() == "Darwin" else "computer-use"
     names = [one for one in text.split(",")]
     if names == ["all"]:
-        return ["wiki", "hermes", "mcp", desktop, "okknow", "artifacts", "walkr", "memory"]
+        return ["wiki", "hermes", "mcp", desktop, "okknow", "servr", "walkr", "memory"]
     if "all" in names:
         raise Refusal("all stands alone")
     if names == ["none"]:
@@ -1677,7 +1679,7 @@ def inventory(kit, profile, home, name, env, modules=None, shell=None, dummies=F
             states[cid] = aws_state(inv, cid, component)
         elif cid == "claude-aws-plugins":
             states[cid] = None
-        elif cid in ("okknow", "artifacts", "artifacts-prompt"):
+        elif cid in ("okknow", "servr", "artifactr", "servr-prompt"):
             states[cid] = kit_package_state(inv, cid, component)
         elif cid in MANUAL:
             states[cid] = manual_state(inv, cid, component)

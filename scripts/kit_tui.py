@@ -11,7 +11,7 @@ An installed item that is off, with the plan upgrade or skip, starts off. A `rem
 The plan: with a planner command after `--`, the screen runs it with `--with <the choices that are on, or none>`,
 and with `--runtime NAME` after a switch away from the start runtime. The planner prints the inventory JSON of
 that selection, as `scripts/kit_inventory.py --json` does, so the screen shows the plan of the dry run, with each
-resource that a module brings (for example artifacts-prompt with artifacts). The choices must be `--with`
+resource that a module brings (for example artifactr and servr-prompt with servr). The choices must be `--with`
 names of the planner. The screen runs it at the start, 300 ms after the last change of the selection, before
 the plan view and on `r`; it keeps each result for its selection. On `r`, the state of each item changes to
 the state for the new runtime; the selection of the choices stays. A planner that fails leaves one line in

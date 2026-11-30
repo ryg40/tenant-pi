@@ -1,4 +1,4 @@
-import "./no-outer-config.js"; // First: no test reads the artifacts config of the outer user.
+import "./no-outer-config.js"; // First: no test reads the servr config of the outer user.
 import test from "./posix-only-mode.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -9,9 +9,8 @@ import { randomBytes } from "node:crypto";
 import { checkA2uiMessages } from "../src/a2ui.js";
 import { WS_LIMITS, createCompareSocketHub } from "../src/compare-socket.js";
 import { CompareStore } from "../src/compare-store.js";
-import { createServer } from "../src/server.js";
 import { startMirror } from "../mirror/server.js";
-import { listen, request } from "./server-fixtures.js";
+import { listen, request, useScratchDir } from "./server-fixtures.js";
 import { tmpRoot } from "./tmp-root.js";
 
 const API = "/_walkr/compare/api";
@@ -19,14 +18,14 @@ const IO_WATCHDOG_MS = 10_000;
 
 async function setup(t) {
   const dir = await fs.mkdtemp(path.join(tmpRoot, "walkr-socket-"));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const stateDir = path.join(dir, "state");
   await fs.mkdir(stateDir, { mode: 0o700 });
-  return { dir, stateDir, root: path.join(dir, "walkr", "compare") };
+  const scratch = useScratchDir(t, dir, { stateDir });
+  return { ...scratch, root: path.join(dir, "walkr", "compare"), feedbackRoot: path.join(dir, "walkr", "feedback") };
 }
 
 async function serve(t, f, env = {}) {
-  const s = await listen(t, f, { HUMAN_REVIEW_COMPARE_ROOT: f.root, ...env });
+  const s = await listen(t, f, { HUMAN_REVIEW_COMPARE_ROOT: f.root, HUMAN_REVIEW_FEEDBACK_ROOT: f.feedbackRoot, ...env });
   return { ...s, agent: (route, options) => s.api(`${API}/${route}`, options) };
 }
 
@@ -182,19 +181,8 @@ function createFakePoll() {
 }
 
 async function serveWithPoll(t, f, socketPoll) {
-  const service = createServer({ root: f.root, publicSite: null, socketPoll });
-  await new Promise((resolve, reject) => {
-    service.server.once("error", reject);
-    service.server.listen(0, "127.0.0.1", resolve);
-  });
-  const port = service.server.address().port;
-  t.after(async () => {
-    service.dispose();
-    service.server.closeAllConnections();
-    await new Promise((resolve) => service.server.close(resolve));
-  });
-  const api = (route, options = {}) => request(port, route, { token: service.token, ...options });
-  return { ...service, port, api, agent: (route, options) => api(`${API}/${route}`, options) };
+  const s = await listen(t, f, { HUMAN_REVIEW_COMPARE_ROOT: f.root, HUMAN_REVIEW_FEEDBACK_ROOT: f.feedbackRoot }, { publicSite: null, socketPoll });
+  return { ...s, agent: (route, options) => s.api(`${API}/${route}`, options) };
 }
 
 /** Upgrade over raw TCP, write raw client frame bytes, and return the status code of the server's Close frame. */
@@ -265,7 +253,7 @@ function rawFrameCloseCode(port, route, frameBytes) {
 }
 
 /** Open a Node 24 WebSocket client and collect parsed A2UI frames and close state. */
-async function connectSocket(t, port, socketPath) {
+async function connectSocket(t, f, port, socketPath) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}${socketPath}`);
   const frames = [];
   const messages = [];
@@ -279,12 +267,14 @@ async function connectSocket(t, port, socketPath) {
   ws.addEventListener("close", (event) => {
     closed = { code: event.code, reason: event.reason };
   });
-  t.after(async () => {
+  const closeWs = async () => {
     if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
       ws.close();
       await waitUntil(() => ws.readyState === WebSocket.CLOSED, "socket closes in teardown", 1000).catch(() => {});
     }
-  });
+  };
+  if (typeof f?.addCleanup === "function") f.addCleanup(closeWs);
+  else t.after(closeWs);
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("Timed out waiting for WebSocket open")), IO_WATCHDOG_MS);
     ws.addEventListener("open", () => { clearTimeout(timer); resolve(); }, { once: true });
@@ -297,7 +287,7 @@ test("handshake refusals: wrong capability matches wrong page 404, Origin/query/
   const f = await setup(t);
   const publicHost = ["walkr", "example", "org"].join(".");
   const publicOrigin = `https://${publicHost}`;
-  const configDir = path.join(f.dir, "config", "tenant-artifacts");
+  const configDir = path.join(f.dir, "config", "tenant-servr");
   await fs.mkdir(configDir, { recursive: true });
   await fs.writeFile(path.join(configDir, "config.json"), JSON.stringify({ walkrPublicOrigin: publicOrigin }));
   const allowedHost = ["review", "example"].join(".");
@@ -315,7 +305,7 @@ test("handshake refusals: wrong capability matches wrong page 404, Origin/query/
   const hosted = await serve(t, hostedDir, { HUMAN_REVIEW_HOSTED: "1" });
 
   const mirror = await startMirror({ root: f.root });
-  t.after(mirror.close);
+  f.addCleanup(mirror.close);
   const mirrorEntry = await request(mirror.port, "/");
   assert.equal(mirrorEntry.status, 302);
   const mirrorCap = mirrorEntry.headers.location.split("/").at(-1);
@@ -347,14 +337,14 @@ test("handshake refusals: wrong capability matches wrong page 404, Origin/query/
   // Four open sockets succeed; a fifth upgrade gets 503.
   const open = [];
   for (let i = 0; i < 4; i += 1) {
-    open.push(await connectSocket(t, s.port, info.socketPath));
+    open.push(await connectSocket(t, f, s.port, info.socketPath));
   }
   const fifth = await rawUpgrade(s.port, info.socketPath);
   assert.equal(fifth.status, 503, "fifth socket must be refused");
 
   open[0].ws.close();
   await waitUntil(() => open[0].ws.readyState === WebSocket.CLOSED, "first socket closes");
-  const replacement = await connectSocket(t, s.port, info.socketPath);
+  const replacement = await connectSocket(t, f, s.port, info.socketPath);
   assert.equal(replacement.ws.readyState, WebSocket.OPEN);
 });
 
@@ -369,7 +359,7 @@ test("connect sends open surfaces newest first, shared poll delivers create and 
   const first = await store.create(textRequest("ws-live-1"));
   const firstId = first.result.sessionId;
 
-  const client = await connectSocket(t, s.port, info.socketPath);
+  const client = await connectSocket(t, f, s.port, info.socketPath);
   assert.equal(clock.count, 1);
   await waitUntil(
     () => client.messages.some((m) => m.createSurface?.surfaceId === firstId),
@@ -394,7 +384,7 @@ test("connect sends open surfaces newest first, shared poll delivers create and 
   );
 
   // A second socket shares the single poll interval and receives both open surfaces newest first.
-  const client2 = await connectSocket(t, s.port, info.socketPath);
+  const client2 = await connectSocket(t, f, s.port, info.socketPath);
   assert.equal(clock.count, 1);
   await waitUntil(
     () => client2.messages.filter((m) => m.createSurface).length >= 2,
@@ -444,7 +434,7 @@ test("socket submit saves the same result as a page submit and removes the surfa
   const beforeRefusal = await fs.readFile(sockRecordPath);
   const pageBeforeMismatch = await fs.readFile(pageRecordPath);
 
-  const client = await connectSocket(t, s.port, info.socketPath);
+  const client = await connectSocket(t, f, s.port, info.socketPath);
   await waitUntil(
     () => client.messages.some((m) => m.createSurface?.surfaceId === sockId),
     "socket receives open session surface",
@@ -524,7 +514,7 @@ test("no agent-only operation is possible through the socket: other action names
   const recordPath = path.join(f.root, "sessions", sessionId, "session.json");
   const beforeBytes = await fs.readFile(recordPath);
 
-  const client = await connectSocket(t, s.port, info.socketPath);
+  const client = await connectSocket(t, f, s.port, info.socketPath);
   await waitUntil(
     () => client.messages.some((m) => m.createSurface?.surfaceId === sessionId),
     "socket receives open session surface",
@@ -584,7 +574,7 @@ test("a client frame header over 16 KiB closes early with 1009, non-minimal leng
   const nonMinimal64 = Buffer.from([0x81, 0xff, 0, 0, 0, 0, 0, 0, 0x40, 0x01, 0x11, 0x22, 0x33, 0x44]);
   assert.equal(await rawFrameCloseCode(s.port, info.socketPath, nonMinimal64), 1002);
 
-  const next = await connectSocket(t, s.port, info.socketPath);
+  const next = await connectSocket(t, f, s.port, info.socketPath);
   await waitUntil(
     () => next.messages.some((m) => m.createSurface?.surfaceId === sessionId),
     "new socket still receives open session surface after 1009",
@@ -659,9 +649,9 @@ test("a repeated submit of a submitted session during each scan does not keep it
   const server = http.createServer((req, res) => { res.writeHead(404); res.end(); });
   server.on("upgrade", (req, socket, head) => hub.upgrade(req, socket, head));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(async () => { hub.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); });
+  f.addCleanup(async () => { hub.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); });
 
-  const client = await connectSocket(t, server.address().port, "/");
+  const client = await connectSocket(t, f, server.address().port, "/");
   await waitUntil(() => client.messages.some((m) => m.createSurface?.surfaceId === sessionId), "the surface arrives");
   repeating = true;
   await route("ws-repeat-first");

@@ -36,6 +36,8 @@ Start a new session, or run `/reload` in Pi, to load the skills.
 
 `skill-doctor` grades the skills of the user from the local conversation history of the agent harnesses. It reads the session files read-only, runs `git`, needs Python 3, and writes its report to a new temporary directory. The report holds excerpts of transcripts: share it only on purpose. Its `CREDITS.md` names the upstream source.
 
+`ponytail-audit` gives a one-time quality report of a folder, a package or the whole repository: bugs, security holes, load, missing tests, speed and code to delete. It changes no code. Each finding ends with `Proof: verified` or `Proof: inferred`. It comes from `DietrichGebert/ponytail`; its `CREDITS.md` names the changes. The kit does not ship the other `ponytail` skills or hooks.
+
 `tenant-design` picks the library for a UI component in React, Svelte or GPUI, and names inspiration sources for a style. Its step 0 reads one tier of the design preferences in the OpenViking folder `viking://user/<user>/memories/preferences/tenant-design/`, through the OpenViking tools of the session; without OpenViking it uses its own tables. For the options of a pick it names the `walkr-compare` skill of the Walkr module. The kit does not install OpenViking or fill that folder.
 
 `dummies` keeps its log page through the `okknow` command of OpenKnowledge, and it reads the role of a pane from the `herdr` CLI. The core install has neither. Without the `okknow` command the report and the outcome block still work, and no log is written. The `okknow` command is the CLI of the optional kit module `okknow` (`install.sh --with okknow`; see [okknow](../../../../docs/guides/modules.md#okknow)): `dummies/scripts/page.py` needs three forms of it (`okknow --json read <page>`, `okknow write <page> - --summary <text>` with and without `--append`, and `okknow call edit -`), and without it the option `--file <path>` keeps the log in a local file that the user names. A fourth form, `okknow call exec`, only looks for the zone of another `DUMMIES` page: when it fails, the script asks for the zone. The two scripts of `dummies` need Python 3.11 or later and no package. [The `dummies` switch](#the-dummies-switch) says how to turn it on.
@@ -109,16 +111,16 @@ This section restores the historical session model with current document and exa
 | --- | --- |
 | Off | 0 tokens in both harnesses: no description in the context, no block in an instruction file, no command. For Pi, the absent description is not verified: see the section above. |
 | On, with no autostart block | 0 tokens until the user starts `dummies` in a session. Then `SKILL.md` (342 tokens) and `REPORT.md` (2,534 tokens) stay in that session. |
-| On, with the autostart block | The block, about 93 tokens, in each session of that harness, also in a task session. A coordinator session then reads `REPORT.md` (2,534 tokens) and runs the state check (about 81 tokens). |
+| On, with the autostart block | The block, about 114 tokens, in each session of that harness, also in a task session. A coordinator session then reads `REPORT.md` (2,534 tokens) and runs the state check (about 81 tokens). |
 
 The historical baseline is one measured coordinator session with pasted rules, no grouping and no script. It had 84 model requests, 17,778 output tokens and 9.5 million input tokens with cache reads. Its reports and trees were about 3,000 output tokens. Their later reads were about 120,000 input tokens. Subtracting those estimates gives a modeled baseline of 14,778 output tokens and 9.38 million input tokens, not another measurement.
 
-The tables model that session with `dummies` on and current text sizes. They retain the historical assumptions: 93 tokens for autostart, 81 for the state check, and the request counts below. The entry command (330), script output (60) and tool calls (40 each) also remain historical estimates. These values and the cache and price assumptions are not new measurements.
+The tables model that session with `dummies` on and current text sizes. The autostart block is its text line, 365 characters, plus the `REPORT.md` path, 90 characters in this model: 455 characters, about 114 tokens. A longer path of the clone makes it longer. The tables retain the historical assumptions: 81 tokens for the state check, and the request counts below. The entry command (330), script output (60) and tool calls (40 each) also remain historical estimates. These values and the cache and price assumptions are not new measurements.
 
 | Part of the modeled session with `dummies` on | Calculation | Tokens |
 | --- | --- | --- |
 | `REPORT.md`, read again in each later request | 2534 x 83 | 210,322 input |
-| The autostart block | 93 x 84 | 7,812 input |
+| The autostart block | 114 x 84 | 9,576 input |
 | The state check with its output line | 81 x 83 | 6,723 input |
 | 9 reports of 173 tokens, each read again in half of the requests | 9 x 173 x 42 | 65,394 input |
 | The end of the work, read again in 3 requests: `LOG.md` (1,937), the outcome report (197), the entry command (330), the script output (60) | 2524 x 3 | 7,572 input |
@@ -126,13 +128,13 @@ The tables model that session with `dummies` on and current text sizes. They ret
 | The outcome report | 1 x 197 | 197 output |
 | The entry: the body and the `add` command. An entry written by hand was about 800. | 1 x 330 | 330 output |
 | Three tool calls of the skill | 3 x 40 | 120 output |
-| Sum | | 297,823 input and 2,204 output |
+| Sum | | 299,587 input and 2,204 output |
 
 | Measure | Estimate | Calculation |
 | --- | --- | --- |
-| All tokens of a session | About 3.2 % more (range 3.0 % to 3.4 %) | 300,027 / 9,394,778 = 3.2 %. With 6 reports: 277,710 / 9,394,778 = 3.0 %. With 12 reports: 322,344 / 9,394,778 = 3.4 %. The share is higher in a session with a small context: `REPORT.md` is 2,534 tokens in each request. |
+| All tokens of a session | About 3.2 % more (range 3.0 % to 3.4 %) | 301,791 / 9,394,778 = 3.2 %. With 6 reports: 279,474 / 9,394,778 = 3.0 %. With 12 reports: 324,108 / 9,394,778 = 3.4 %. The share is higher in a session with a small context: `REPORT.md` is 2,534 tokens in each request. |
 | Output tokens of a session | About 14.9 % more (range 11.4 % to 18.4 %) | 2,204 / 14,778 = 14.9 %. With 6 reports: (6 x 173 + 197 + 330 + 120) / 14,778 = 1,685 / 14,778 = 11.4 %. With 12 reports: (12 x 173 + 197 + 330 + 120) / 14,778 = 2,723 / 14,778 = 18.4 %. |
-| Cost | About 4.0 % more (range 3.6 % to 4.5 %) | Assume an output token costs five input tokens, and a cached input token costs one tenth. (297,823 x 0.1 + 2,204 x 5) / (9,380,000 x 0.1 + 14,778 x 5) = 40,802.3 / 1,011,890 = 4.0 %. With 6 reports the sums are 276,025 input and 1,685 output: (276,025 x 0.1 + 1,685 x 5) / 1,011,890 = 36,027.5 / 1,011,890 = 3.6 %. With 12 reports the sums are 319,621 input and 2,723 output: (319,621 x 0.1 + 2,723 x 5) / 1,011,890 = 45,577.1 / 1,011,890 = 4.5 %. |
+| Cost | About 4.0 % more (range 3.6 % to 4.5 %) | Assume an output token costs five input tokens, and a cached input token costs one tenth. (299,587 x 0.1 + 2,204 x 5) / (9,380,000 x 0.1 + 14,778 x 5) = 40,978.7 / 1,011,890 = 4.0 %. With 6 reports the sums are 277,789 input and 1,685 output: (277,789 x 0.1 + 1,685 x 5) / 1,011,890 = 36,203.9 / 1,011,890 = 3.6 %. With 12 reports the sums are 321,385 input and 2,723 output: (321,385 x 0.1 + 2,723 x 5) / 1,011,890 = 45,753.5 / 1,011,890 = 4.5 %. |
 
 - A session with a high thinking level has more output tokens, so its percentage for output tokens is lower.
 - The first setup of a new page is not in the estimate.
@@ -158,4 +160,4 @@ The test `tests/test_skill_invariants.py` of the kit checks these rules in each 
 
 An original skill says that it is original and names the kit parts that it uses.
 
-Each skill directory has a `CREDITS.md`. For an adapted skill, it names the upstream source, the upstream path, the upstream version and commit, and the licence, and it lists the changes from that upstream commit in two to five bullets. The upstream licence text is in `licenses/mattpocock-skills-MIT.txt` of this package, and `THIRD_PARTY_NOTICES.md` names the source. The skill `show-me` and the visual menu of `pr` come from `humanlayer/skills`, with credit to Dex Horthy; that licence text is in `licenses/humanlayer-skills-MIT.txt`. The skill `skill-doctor` comes from `warpdotdev/common-skills`; that licence text is in `licenses/warp-common-skills-MIT.txt`. A new skill directory without `CREDITS.md` fails the test `tests/test_skill_invariants.py` of the kit.
+Each skill directory has a `CREDITS.md`. For an adapted skill, it names the upstream source, the upstream path, the upstream version and commit, and the licence, and it lists the changes from that upstream commit in two to five bullets. The upstream licence text is in `licenses/mattpocock-skills-MIT.txt` of this package, and `THIRD_PARTY_NOTICES.md` names the source. The skill `show-me` and the visual menu of `pr` come from `humanlayer/skills`, with credit to Dex Horthy; that licence text is in `licenses/humanlayer-skills-MIT.txt`. The skill `skill-doctor` comes from `warpdotdev/common-skills`; that licence text is in `licenses/warp-common-skills-MIT.txt`. The skill `ponytail-audit` comes from `DietrichGebert/ponytail`; that licence text is in `licenses/ponytail-MIT.txt`. A new skill directory without `CREDITS.md` fails the test `tests/test_skill_invariants.py` of the kit.

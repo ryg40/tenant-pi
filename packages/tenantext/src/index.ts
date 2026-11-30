@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { formatSkillsForPrompt, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, type Skill } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { createGuardState, onAgentStart, onInput, onProviderRequest, statusText, type GuardState } from "./guard.ts";
@@ -12,6 +13,8 @@ const STATUS_KEY = "tenantext";
 const ENTRY_TYPE = "tenantext-note";
 const SUBCOMMANDS = ["on", "off", "guard on", "guard off", "settings", "save", "context", "rules", "help"];
 const DECISIONS_SUBCOMMANDS = ["on", "off", "status"];
+// Test seam, not a setting: skip launching `servr travelr job` during test runs.
+const NO_TRAVELR_JOB_ENV = "SERVR_TRAVELR_NO_JOB";
 
 const HELP = `## /tenantext
 | Command | Effect |
@@ -65,8 +68,26 @@ export default function tenantext(pi: ExtensionAPI) {
 		return undefined;
 	};
 
+	const launchTravelrJob = (ctx: ExtensionContext) => {
+		if (process.env[NO_TRAVELR_JOB_ENV] === "1") return;
+		try {
+			const cwd = typeof ctx.cwd === "string" && ctx.cwd.trim() ? ctx.cwd : "";
+			if (!cwd) return;
+			const args = ["travelr", "job", "--harness", "pi", "--cwd", cwd];
+			const sessionId = typeof ctx.sessionManager?.getSessionId === "function" ? ctx.sessionManager.getSessionId() : "";
+			if (sessionId) args.push("--session", sessionId);
+			const sessionFile = typeof ctx.sessionManager?.getSessionFile === "function" ? ctx.sessionManager.getSessionFile() : undefined;
+			if (sessionFile) args.push("--transcript", sessionFile);
+			const child = spawn("servr", args, { detached: true, stdio: "ignore" });
+			child.on("error", () => {});
+			child.unref();
+		} catch {
+			// servr is optional; never block Pi session start.
+		}
+	};
+
 	// --- session lifecycle ---
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		try { ensureSettings(); } catch { ctx.ui.notify("Cannot initialize Tenantext settings files.", "warning"); }
 		settings = loadSettings();
 		session = { ...settings };
@@ -78,6 +99,9 @@ export default function tenantext(pi: ExtensionAPI) {
 		readBaseSystemPrompt = () => ctx.getSystemPrompt();
 		lastStatus = "";
 		refreshStatus(ctx);
+		if (event?.reason === "startup" || event?.reason === "new") {
+			launchTravelrJob(ctx);
+		}
 	});
 
 	// --- startup guard: input path ---

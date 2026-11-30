@@ -33,7 +33,7 @@ The private URL belongs to one server run. A page that is open shows a new sessi
 
 | Part | Content |
 | --- | --- |
-| Bar | The foot logo and the theme-coloured `walkr` wordmark, Sessions, the session type, title and state, Newer, Older, Workflow, Renderer, View, Show all and Theme |
+| Bar | The foot logo and the theme-coloured `walkr` wordmark, Sessions, the session type, title and state, Newer, Older, Workflow, Renderer, View, Show all, Pickr on / Pickr off (for open sessions with HTML options) and Theme |
 | Session list | Every saved session of every type, the newest first: type, title, time and state. A Compare row also shows your pick and the stars, New until you open it, and Round 2 or higher for a later round. |
 | Round line | Above the brief of a linked session: "Round 2. Earlier round:" and the title of the earlier session, and a "Next round:" line for each later round, oldest first. A title selects that session. See [Next rounds](#next-rounds). |
 | Stage | The options in their original order. Side by side adds Fold left, Fold right and Solo to each option head. |
@@ -97,7 +97,7 @@ The page shows each time in the local time of your browser, as `YYYY-MM-DD HH:MM
    - Next round sends the result and asks the agent for one more round.
 
 Submit (done) stays disabled until you have a pick, or No option fits with a note.
-Next round stays disabled until you have a pick, or No option fits with a note, a comment or a selected suggestion: a round from your feedback needs some feedback.
+Next round stays disabled until you have a pick, or No option fits with a note, a comment, one or more Pickr marks, or a selected suggestion: a round from your feedback needs some feedback.
 The line below each button says what is missing.
 Nothing goes to the server before you select one of the buttons.
 
@@ -124,6 +124,63 @@ The agent can add 1 to 4 suggestions for one more round to a session, for exampl
 - The page finds the later rounds in the session list: each Compare row with `previousSessionId` of this session. So a new later round shows at the next poll of the page, also under an open earlier session. The session view has no field for the later rounds.
 - A chain has at most 20 rounds. Round 20 is the last round: its panel has only Submit (done), and a session of round 20 takes no `nextRounds` and no `nextRound`.
 
+## Pickr
+
+Pickr lets you point at parts of an HTML option, adjust the selection size with the mouse wheel, rate parts from 1 to 4 stars, and add optional comments. Marks are sent to the agent in `result.pickr` when you select Submit (done) or Next round.
+
+- **Scope.** Compare mode only, on HTML options (`format: "html"`). Text and Markdown options and Feedback mode have no Pickr. Submitted sessions show saved marks read-only.
+- **Start state.** Pickr starts on when an open Compare session has one or more HTML options. The bar shows `Pickr on` / `Pickr off`; the button and `P` toggle it. No state is stored between sessions.
+- **Reticle and wheel.** While Pickr is on, pointing at an HTML option frames the part under the pointer with a soft reticle and a label (up to two parents, the part name, depth dots, and its stars). Turning the wheel toward you (`deltaY > 0`) selects the next larger part (parent); turning away (`deltaY < 0`) selects the next smaller part along the chain. The wheel does not scroll the option while Pickr is on, and steps at most once every 70 ms. At either end the reticle pulses and stops. After a wheel step, the reticle keeps its depth below `body` as you move the pointer until a wheel step returns to the deepest part.
+- **No option actions while on.** Clicks inside an HTML option open the comment dialog and never follow links or press buttons while Pickr is on. While Pickr is off, the option and wheel behave as usual and marks stay visible.
+- **Marks list and dialog.** Each marked part keeps a coloured outline and star badge inside the frame (following scroll and zoom). A list of marks for each option sits below that option, above its comment field, with stars, path, comment, and a remove control. Selecting a row opens the comment dialog (in open sessions) or scrolls the part into view (in submitted sessions). Folding, zoom changes, and page polls keep the marks. Marks are part of the draft and survive reloads for a pending submit.
+
+### Pickr keys
+
+Keys act only while the reticle shows and focus is not in a text field. The radio groups of the decision panel keep their arrow keys.
+
+| Key | Action |
+| --- | --- |
+| `P` | Turn Pickr on or off |
+| `Wheel` or `[` / `]` | Larger part (parent) / smaller part (child) |
+| `1`, `2`, `3`, `4` | Set 1 to 4 stars at once (`2` with no comment opens the comment dialog) |
+| `0`, `Delete`, `Backspace` | Remove the mark on the part under the reticle |
+| `C`, `Enter`, click | Open the comment dialog for the part under the reticle |
+| `Escape` | Reset the kept depth (or cancel the open dialog) |
+| `Alt+1` to `Alt+4` (in dialog) | Select 1 to 4 stars |
+| `Ctrl+Enter` (in dialog) | Save the mark |
+
+### Star meanings
+
+| Stars | `meaning` | Text shown in legend and dialog |
+| --- | --- | --- |
+| 1 | `do-not-use` | Bad. Do not use it. |
+| 2 | `redeeming` | It has redeeming qualities. See the comment. |
+| 3 | `like-needs-work` | I like it or its concept, but it needs improvement or an alternate. |
+| 4 | `use` | Use it, or adapt the concept. |
+
+### Names, paths and result field
+
+A part name is chosen in this order: `data-component`, `data-c`, `#` plus `id`, `tag.firstClass`, or `tag`. When siblings share a name, the step adds a 1-based index such as `div.card[2]`. The path joins steps from `body` down to the part with ` > `.
+
+```json
+"pickr": [
+  { "optionId": "a", "component": "div.card", "path": "body > main > div.card[2]", "rating": 4, "meaning": "use", "comment": "Keep the badge.", "text": "Pro $19 / month" }
+]
+```
+
+- `rating` is an integer from 1 to 4. The store derives `meaning` from `rating` and never takes `meaning` from the request.
+- `text` is the first visible text of the part with white space folded (at most 200 characters).
+- Store limits: `pickr` is an optional list of at most 50 marks, each naming an HTML option of the session, with unique `(optionId, path)`, `component` at most 200 characters, `path` at most 2000 characters, `text` at most 200 characters, and `comment` at most 8000 characters.
+- A submit with no marks omits `pickr`. Marks alone satisfy Next round when No option fits is selected.
+
+### Frame change and limits
+
+To let the page read parts of an HTML option, the option `iframe` uses `sandbox="allow-same-origin"` and the option HTTP policy uses `sandbox allow-same-origin`. `allow-scripts` is never added: the option still runs no scripts, loads no file from a network, submits no forms, and opens no frames. A link in it can still move its frame. All text read from an option renders through `textContent` only and is bounded.
+
+When the page cannot read `frame.contentDocument` (for example in an engine that keeps the origin opaque or if the frame navigated away), Pickr turns off for that option and displays "Pickr cannot read this option." The rest of the page continues to work as before. Not verified: Servo (the web view of Sheprd).
+
+Limits of the frame change: the option has the origin of the page, and it runs no script. When Pickr is off, a link in an option can move its frame to another address of the same server. Do not open an option as its own page: a link there moves the whole tab.
+
 ## The decision panel
 
 The decision panel is one [A2UI](https://a2ui.org/) v1.0 surface. A2UI (Agent-to-User Interface, Apache-2.0) describes a user interface as JSON data, and the page draws it with its own components.
@@ -135,8 +192,8 @@ The page builds the messages of the panel itself (`decisionMessages()` in `src/c
 | Pick one option | One card for each option: the label, the option `summary` below it, a Recommended mark on the option of `recommended`, and a preview of the option content at the foot of the card. The last card is No option fits, with no preview. |
 | Next round cards | Only with `nextRounds`, and only after your first selection in Pick one option (an option or No option fits). They stay when you change the pick. The first card is From my comments and note, the default: "The agent prepares a new round from your pick, your comments and your note." It has no preview. Then one card for each suggestion: its `label`, its `summary` below it, and its `preview` at the foot of the card when the agent sent one. The cards are a second radio group, bound to `/next`. A session of round 20 shows no Next round cards. |
 | Note | The note, at most 8000 characters. It keeps its text and focus when the page reads the session again every 2 seconds. |
-| Submit (done) | Sends `{ actionId, pick, comments, note? }` with no `nextRound`, also when a suggestion card is selected. `pick` is an `optionId`, or `null` for No option fits. It needs a pick, or No option fits with a note. |
-| Next round | Sends `{ actionId, pick, comments, note?, nextRound }`. `nextRound` is the `roundId` of the selected suggestion, or `@feedback` for From my comments and note and in a session without suggestions. It needs a pick, or No option fits with a note, a column comment or a selected suggestion. A session of round 20 has no Next round button. |
+| Submit (done) | Sends `{ actionId, pick, comments, note?, pickr? }` with no `nextRound`, also when a suggestion card is selected. `pick` is an `optionId`, or `null` for No option fits. It needs a pick, or No option fits with a note. |
+| Next round | Sends `{ actionId, pick, comments, note?, pickr?, nextRound }`. `nextRound` is the `roundId` of the selected suggestion, or `@feedback` for From my comments and note and in a session without suggestions. It needs a pick, or No option fits with a note, a column comment, one or more Pickr marks, or a selected suggestion. A session of round 20 has no Next round button. |
 
 Both buttons name the session of the panel, and the page sends nothing for another session than the selected one.
 
@@ -191,15 +248,18 @@ The session uses these properties beyond the A2UI v1.0 basic catalog. The check 
 
 | Extension | Where | Content |
 | --- | --- | --- |
-| `walkr_optionDetails` | `@metadata.extensions` of a ChoicePicker | A list of `{ value, description?, recommended?, preview? }`. `value` names one option of the picker. `description` is a text or a binding; it shows below the label, and the filter reads it. `recommended: true` shows the Recommended mark. `preview` is `{ "text": "..." }`, a nonempty literal text that the sender has cut already, or `{ "frame": "/path" }`, a path of the origin of the page: no scheme, no host, no query, at most 2048 characters. A text draws with `textContent`. A frame draws as an `iframe` with `sandbox=""` (no scripts, an opaque origin, no forms, no popups), `tabindex="-1"`, `loading="lazy"` and no scroll bar, at a third of its size. The preview box is `inert` and `aria-hidden`, so a click goes to the option and a screen reader skips it. A chip (`displayStyle: "chips"`) shows no preview. The filter does not read the preview. |
-| `walkr_readOnly` | `@metadata.extensions` of a TextField, ChoicePicker or star Slider | `true`, `false` or a `{"@path"}` binding. While it is true, a TextField is read-only and the options of a ChoicePicker are disabled; the value does not change. The panel binds it to `/locked`. |
+| `walkr_optionDetails` | `@metadata.extensions` of a ChoicePicker | A list of `{ value, description?, recommended?, preview?, content? }`. `value` names one option of the picker. `description` is a text or a binding; it shows below the label, and the filter reads it. `recommended: true` shows the Recommended mark. `preview` is `{ "text": "..." }`, a nonempty literal text that the sender has cut already, or `{ "frame": "/path" }`, a path of the origin of the page: no scheme, no host, no query, at most 2048 characters. A text draws with `textContent`. A frame draws as an `iframe` with `sandbox=""` (no scripts, an opaque origin, no forms, no popups), `tabindex="-1"`, `loading="lazy"` and no scroll bar, at a third of its size. The preview box is `inert` and `aria-hidden`, so a click goes to the option and a screen reader skips it. `content` names one component ID of the surface drawn below the option label inside the option card (refused on `displayStyle: "chips"` and checked for missing targets, cycles and the instance budget). A chip (`displayStyle: "chips"`) shows no preview. The filter does not read the preview. |
+| `walkr_readOnly` | `@metadata.extensions` of a TextField, CheckBox, ChoicePicker or star Slider | `true`, `false` or a `{"@path"}` binding. While it is true, a TextField is read-only and a CheckBox, ChoicePicker or star Slider is disabled; the value does not change. The panel binds it to `/locked`. |
 | `walkr_maxLength` | `@metadata.extensions` of a TextField | A whole number from 1 to 65536: the most characters that the user can enter. The note of the panel has 8000, the limit of the store. The check refuses it on a TextField of the variant `number`, because a browser does not apply the limit to a number field. |
-| `walkr_hideLabel` | `@metadata.extensions` of a TextField | `true`. The input keeps its accessible name from `label` and shows no label text. A literal `label` must have nonblank text. |
-| `walkr_fold` | `@metadata.extensions` of a Column | A nonblank summary of at most 256 UTF-16 units, or a path binding. Draws `details` with a `summary`. A model update keeps the fold open or closed. |
+| `walkr_hideLabel` | `@metadata.extensions` of a TextField or ChoicePicker | `true`. The input or radio group keeps its accessible name from `label` (`aria-label`) and shows no label text. A literal `label` must have nonblank text. |
+| `walkr_fold` | `@metadata.extensions` of a Column | A nonblank summary of at most 256 UTF-16 units, or a path binding. Draws `details` with a `summary`. A model update keeps the fold open or closed. Mutually exclusive with `walkr_chatRole` and `walkr_composer`. |
+| `walkr_chatRole` | `@metadata.extensions` of a Column | `"agent"` or `"owner"`. Draws one turn of a chat thread (`<article>` with `data-a2ui-role`): `"agent"` adds a left guide line on its body, `"owner"` aligns right as a message bubble. Mutually exclusive with `walkr_fold` and `walkr_composer`. |
+| `walkr_composer` | `@metadata.extensions` of a Column | `true`. Draws a rounded chat message box (`data-a2ui-composer="true"`) with a borderless `TextField` and a bottom action bar. Mutually exclusive with `walkr_fold` and `walkr_chatRole`. |
+| `walkr_display` | `@metadata.extensions` of a Text | One of `"pill"`, `"pill-accent"`, `"pill-ok"`, `"pill-warn"`, `"code"` (`<pre>`), or `"status"` (`<p role="status" aria-live="polite">`). |
 | `walkr_marks` | `@metadata.extensions` of a Text | Up to 200 sorted, non-overlapping `[start,end]` pairs in literal text. Each range includes the start and excludes the end, in UTF-16 units. Each mark uses one draw instance. |
 | `walkr_activeTab` | `@metadata.extensions` of Tabs | A path binding to the zero-based tab index. Selecting a tab writes its index. An absent or invalid index shows the first tab. |
 | `walkr_stars` | `@metadata.extensions` of a Slider | `true`. Requires a literal label of 1 to 256 UTF-16 units with some nonblank text, a value binding, min 1, max 10 and 9 steps. Shows ten half-stars as one radio group. Arrow keys stop at the ends. Supports `walkr_readOnly`. |
-| `WalkrFrame` | Custom component | `frame` must be the literal option path `/_walkr/compare/o/<64 lowercase hex>/<session-id>/<option-id>`. `label` is a nonblank title of at most 256 UTF-16 units. Draws an iframe with an empty sandbox. No external URL, query or fragment. |
+| `WalkrFrame` | Custom component | `frame` must be a literal Compare option path (`/_walkr/compare/o/<64 lowercase hex>/<session-id>/<option-id>`) or Feedback frame path (`/_walkr/feedback/o/<64 lowercase hex>/<session-id>/<item-id>[/rounds/<round>]/<preview|option-id>`). `label` is a nonblank title of at most 256 UTF-16 units. Draws an iframe with an empty sandbox. No external URL, query or fragment. |
 | Text `variant` `h1` to `h5` | Text | A heading. The v1.0 catalog has only `caption` and `body`; the first A2UI prototype of the kit draws the heading variants too. |
 
 The preview builds separate surfaces for the round links, folds, tabs, panes, comments and rating. Long option and source texts use contiguous runs of at most 8000 UTF-16 units in separate calls. No run is a summary. Word matching stops at 64000 total UTF-16 units, one million alignment cells or 200 marks. The decision cards still use short previews. An unchanged poll keeps the reading surfaces and their frames in place.
@@ -327,9 +387,9 @@ While the Compare page keeps making requests, it keeps the Walkr server alive pa
 Use remote mode when the agents run on one computer and you open the pages on another computer, for example your desktop computer.
 The sessions are then stored on that other computer only.
 
-Remote mode uses the key `remote` of the artifacts config file: `~/.config/tenant-artifacts/config.json`, or `$XDG_CONFIG_HOME/tenant-artifacts/config.json` when `XDG_CONFIG_HOME` is an absolute path.
-`artifacts setup --remote HOST` writes the key, and `artifacts setup --local` removes it.
-So one key moves the artifacts and the Compare sessions to the same host (see the artifacts README, "A remote store over SSH").
+Remote mode uses the key `remote` of the servr config file: `~/.config/tenant-servr/config.json`, or `$XDG_CONFIG_HOME/tenant-servr/config.json` when `XDG_CONFIG_HOME` is an absolute path.
+`artifactr setup --remote HOST` writes the key, and `artifactr setup --local` removes it.
+So one key moves the artifacts and the Compare sessions to the same host (see the servr README, "A remote store over SSH").
 A missing file or a missing key means this computer. A file that cannot be read or is not a JSON object, or a value that is not a plain SSH destination, stops the command with exit 1.
 This rule also holds on a computer without remote mode: such a file stops each command without `--here`, also a command that ran on this computer before. Fix the file, or run `walkr-compare --here <command>`.
 
@@ -359,7 +419,7 @@ After exit 3, run `wait` again: it is safe to repeat. A `create` or an `outcome`
 HOST needs this version of Walkr or a newer one. An older `walkr-compare` reads `--here` as a command and exits 1 with "Invalid Compare arguments.".
 This computer checks the words first, so it can tell this case apart. It then adds one line that says that HOST needs a newer `walkr-compare`.
 
-For tests only, not a setting: `ARTIFACTS_SSH_COMMAND` replaces the program `ssh`, as in the artifacts CLI. It is a command line in shell words, and `walkr-compare` prints one warning line when it is set.
+For tests only, not a setting: `SERVR_SSH_COMMAND` replaces the program `ssh`, as in the artifactr CLI. It is a command line in shell words, and `walkr-compare` prints one warning line when it is set.
 
 ## Data contract
 
@@ -375,7 +435,7 @@ The record is JSON with `schema: "walkr-compare-session"`, `version: 1`, and a `
 | `options` | `{ optionId, label, summary?, format, content, contentSha256 }` in submitted order. Content is stored exactly. |
 | `seenAt` | The time of your first look at the session in the page. Without it, the list shows New. |
 | `receivedAt` | The time of the server when the agent first confirmed that it read the submitted result (`wait` or `received`). It is saved one time. A record without it reads as before; the schema version stays 1. The session list has no field for it. |
-| `result` | `{ pick, comments, note?, nextRound?, submittedAt }` with its action ID. `pick` is an `optionId` or `null`. `nextRound` is `@feedback` (one more round from the pick, the comments and the note) or the `roundId` of the chosen suggestion; without it the comparison ends. `null` needs a note or a comment, or a `nextRound` that is a `roundId`. |
+| `result` | `{ pick, comments, note?, nextRound?, pickr?, submittedAt }` with its action ID. `pick` is an `optionId` or `null`. `nextRound` is `@feedback` (one more round from the pick, the comments, the marks and the note) or the `roundId` of the chosen suggestion; without it the comparison ends. `pickr`, when present, holds 1 to 50 part marks on HTML options with `meaning` set by the store. `null` needs a note, a comment, a Pickr mark, or a `nextRound` that is a `roundId`. |
 | `outcome` | `{ summary, at }` from the agent, with its action ID |
 | `ratings` | Every saved rating: `{ value, note?, at }` with its action ID. The last one is the shown rating. |
 
@@ -400,9 +460,9 @@ The record is JSON with `schema: "walkr-compare-session"`, `version: 1`, and a `
 
 ## A public origin behind a reverse proxy
 
-The key `walkrPublicOrigin` of the artifacts config file names one public origin of the Compare page, for example `https://walkr.example.org`.
-A reverse proxy on another computer receives the browser and sends the request through an SSH forward to the loopback port of the artifacts server, with the `Host` of the browser unchanged.
-`artifacts setup --walkr-public-origin ORIGIN` writes the key; the value rule, the routes of the artifacts server and the proxy contract are in the artifacts README, "A public origin for the Walkr page".
+The key `walkrPublicOrigin` of the servr config file names one public origin of the Compare page, for example `https://walkr.example.org`.
+A reverse proxy on another computer receives the browser and sends the request through an SSH forward to the loopback port of servr, with the `Host` of the browser unchanged.
+`servr setup --walkr-public-origin ORIGIN` writes the key; the value rule, the routes of servr and the proxy contract are in the servr README, "A public origin for the Walkr page".
 The proxy has the entry guard (a private-network rule and a login). Walkr adds no entry secret.
 
 `create` on the computer of the server, with the key: `url` is `<public origin>/walkr#<session-id>`. It holds no secret: `/walkr` redirects to the page, and the browser keeps the fragment, so the page selects the session.
@@ -422,7 +482,7 @@ A page of the public origin shows all sessions, as the local page does.
 
 ## HTTP interface
 
-All Compare routes sit under `/_walkr/compare/` and refuse query strings. The Host must be loopback or an exact `HUMAN_REVIEW_ALLOWED_HOSTS` entry. A loopback connection peer may send a loopback Host (`127.0.0.1`, `localhost`, `[::1]`) with any port for the Compare and Feedback routes and the theme files `/theme.css` and `/theme.js`, so a local front such as the artifacts server or a Sheprd tunnel can pass the page with its own Host. The health check `/health` still needs the port of the Walkr server in the Host. Feedback uses `/_walkr/feedback/`. A request that only this any-port rule admits has one more rule for the page writes `seen`, `submit` and `rate`: after the credential check, an `Origin` header that is present must be an HTTP origin with the host name and the port of the Host (compared in lower case, with a numeric port), or the write gets 403. A write without `Origin` passes. A request that the own port or an allowed host admits has no Origin check. A request with the host of the public origin has the rules of [A public origin behind a reverse proxy](#a-public-origin-behind-a-reverse-proxy). With the old variable `HUMAN_REVIEW_HOSTED=1`, each Compare route answers 403 `HOSTED_UNSUPPORTED`: hosted mode is retired.
+All Compare routes sit under `/_walkr/compare/` and refuse query strings. The Host must be loopback or an exact `HUMAN_REVIEW_ALLOWED_HOSTS` entry. A loopback connection peer may send a loopback Host (`127.0.0.1`, `localhost`, `[::1]`) with any port for the Compare and Feedback routes and the theme files `/theme.css` and `/theme.js`, so a local front such as servr or a Sheprd tunnel can pass the page with its own Host. The health check `/health` still needs the port of the Walkr server in the Host. Feedback uses `/_walkr/feedback/`. A request that only this any-port rule admits has one more rule for the page writes `seen`, `submit` and `rate`: after the credential check, an `Origin` header that is present must be an HTTP origin with the host name and the port of the Host (compared in lower case, with a numeric port), or the write gets 403. A write without `Origin` passes. A request that the own port or an allowed host admits has no Origin check. A request with the host of the public origin has the rules of [A public origin behind a reverse proxy](#a-public-origin-behind-a-reverse-proxy). With the old variable `HUMAN_REVIEW_HOSTED=1`, each Compare route answers 403 `HOSTED_UNSUPPORTED`: hosted mode is retired.
 
 | Route | Credential | Purpose |
 | --- | --- | --- |
@@ -433,7 +493,7 @@ All Compare routes sit under `/_walkr/compare/` and refuse query strings. The Ho
 | `GET api/sessions/<id>` | Agent or page | One record |
 | `GET api/history` | Agent or page | `{ rows }`: one row for each Compare session, newest first. A row has `ref` (the session ID), `type` (`compare`), `title`, `time` and the fields of the session list. A record that cannot be read gives a row with `error` and `state`. |
 | `POST api/sessions/<id>/seen` | Page only | `{}`; saves the first look |
-| `POST api/sessions/<id>/submit` | Page only | `{ actionId, pick, comments?, note?, nextRound? }`. `nextRound` is `@feedback`, or a `roundId` of the `nextRounds` of the session; leave it out to end the comparison. A session of round 20 refuses each `nextRound`. |
+| `POST api/sessions/<id>/submit` | Page only | `{ actionId, pick, comments?, note?, nextRound?, pickr? }`. `nextRound` is `@feedback`, or a `roundId` of the `nextRounds` of the session; leave it out to end the comparison. A session of round 20 refuses each `nextRound`. `pickr` holds up to 50 part marks on HTML options. |
 | `POST api/sessions/<id>/rate` | Page only | `{ actionId, rating, note? }`; `rating` is a whole number from 1 to 10 |
 | `POST api/sessions/<id>/received` | Agent | `{}`; saves `receivedAt` one time and returns `{ receivedAt, replay }`. A later call returns the same time. An open session gets 409 `INVALID_TRANSITION`; the page credential gets 403. |
 | `POST api/sessions/<id>/outcome` | Agent | `{ actionId, summary }`; only after a submitted result, once |
@@ -447,10 +507,9 @@ It can confirm that it received a submitted result (`received`) and save its out
 The agent relays the page URL to you, so it can reach the page credential.
 This split guards against mistakes, not against a hostile or steered agent. Option content is untrusted and can try to steer the agent.
 
-An HTML option and the HTML preview of a next round get the policy `default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox`.
-The preview frame of the decision panel has the same empty `sandbox` attribute as the option frame, so a preview has no right that an option frame does not have.
-The frame has an opaque origin, runs no script, sends no form and cannot read the page or another option.
-The policy also has `frame-ancestors 'self'` and the origin of the request, so only the Compare page of this server frames an option. The named origin is for Servo 0.8 (Sheprd pages), which compares `'self'` with the opaque origin of the option.
+An HTML option gets the policy `default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; sandbox allow-same-origin`. The HTML preview of a next round gets the same policy with a plain `sandbox`.
+The option frame uses `sandbox="allow-same-origin"` so Pickr can inspect its DOM; it still runs no script, loads nothing from a network, sends no form and opens no frames. The preview frame of the decision panel keeps `sandbox=""` (opaque origin and `inert`).
+The policy also has `frame-ancestors 'self'` and the origin of the request, so only the Compare page of this server frames an option. The named origin is for Servo 0.8 (Sheprd pages), which compares `'self'` with the sandboxed origin of the option.
 
 ### The A2UI socket
 

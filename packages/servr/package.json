@@ -1,0 +1,19 @@
+{
+  "name": "servr",
+  "version": "0.1.0",
+  "description": "servr, the local server of the kit on 127.0.0.1, with its CLI, skill and /servr command, and artifactr, its store of HTML and Markdown files with the artifactr CLI and skill that give the view link.",
+  "license": "MIT",
+  "private": true,
+  "keywords": [
+    "pi-package",
+    "pi"
+  ],
+  "pi": {
+    "skills": [
+      "./skills"
+    ],
+    "prompts": [
+      "./prompts"
+    ]
+  }
+}

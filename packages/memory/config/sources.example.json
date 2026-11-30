@@ -6,7 +6,7 @@
       "name": "OpenViking agent A",
       "mode": "live",
       "baseUrl": "https://openviking.example.invalid",
-      "apiKeyFile": "/home/me/.config/tenant-artifacts/memory-secrets/openviking-agent-a",
+      "apiKeyFile": "/home/me/.config/tenant-servr/memory-secrets/openviking-agent-a",
       "roots": [{ "uri": "viking://user/agent-a/memories/", "label": "Agent A" }]
     },
     {
@@ -15,7 +15,7 @@
       "name": "OpenViking agent B",
       "mode": "live",
       "baseUrl": "https://openviking.example.invalid",
-      "apiKeyFile": "/home/me/.config/tenant-artifacts/memory-secrets/openviking-agent-b",
+      "apiKeyFile": "/home/me/.config/tenant-servr/memory-secrets/openviking-agent-b",
       "roots": [{ "uri": "viking://user/agent-b/memories/", "label": "Agent B" }]
     },
     {
@@ -24,7 +24,7 @@
       "mode": "live",
       "access": "http",
       "origin": "https://knowledge.example.invalid",
-      "credentialFile": "/home/me/.config/tenant-artifacts/memory-secrets/okknow-auth"
+      "credentialFile": "/home/me/.config/tenant-servr/memory-secrets/okknow-auth"
     },
     {
       "id": "llmwiki",

@@ -11,14 +11,18 @@ const repository = path.resolve(import.meta.dirname, "..");
 test("offline package installs and preflights with complete rendered references and no Pi autoload", async (t) => {
   const root = fs.mkdtempSync(path.join(tmpRoot, "walkr-package-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const npmHome = path.join(root, "npm-home");
+  const npmCache = path.join(root, "npm-cache");
+  fs.mkdirSync(npmHome);
+  const env = { ...process.env, HOME: npmHome, USERPROFILE: npmHome, npm_config_cache: npmCache };
   const run = (command, args, cwd = root) => {
-    const result = spawnSync(command, args, { cwd, encoding: "utf8", timeout: 30000 });
+    const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: 30000 });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout;
   };
   // On Windows npm is npm.cmd, which needs a shell; npm test names its own CLI script.
   const npm = process.env.npm_execpath ? [process.execPath, process.env.npm_execpath] : ["npm"];
-  const packed = JSON.parse(run(npm[0], [...npm.slice(1), "pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", root], repository))[0];
+  const packed = JSON.parse(run(npm[0], [...npm.slice(1), "pack", "--offline", "--ignore-scripts", "--json", "--cache", npmCache, "--pack-destination", root], repository))[0];
   // A relative archive name: GNU tar reads "C:..." as a remote host.
   run("tar", ["-xzf", packed.filename]);
   const unpacked = path.join(root, "package");

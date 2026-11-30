@@ -123,6 +123,54 @@ function normalizeOption(option) {
   return saved;
 }
 
+function normalizeOptions(itemId, rawOptions, rawRecommended) {
+  const [min, max] = LIMITS.options;
+  if (!Array.isArray(rawOptions) || rawOptions.length < min || rawOptions.length > max) {
+    fail("INVALID_REQUEST", `Supply ${min} or ${max} options for item ${itemId}.`);
+  }
+  const ids = new Set();
+  const fingerprints = new Set();
+  const options = rawOptions.map((raw) => {
+    const opt = normalizeOption(raw);
+    if (ids.has(opt.optionId)) fail("INVALID_REQUEST", `Duplicate optionId ${opt.optionId} in item ${itemId}.`);
+    ids.add(opt.optionId);
+    const fp = hash(canonical({ label: opt.label, summary: opt.summary ?? "", explanation: opt.explanation ?? "", overview: opt.overview?.contentSha256 ?? "" }));
+    if (fingerprints.has(fp)) fail("INVALID_REQUEST", `Two options of item ${itemId} have identical content.`);
+    fingerprints.add(fp);
+    return opt;
+  });
+  let recommended;
+  if (rawRecommended !== undefined) {
+    if (typeof rawRecommended !== "string" || !ids.has(rawRecommended)) {
+      fail("INVALID_REQUEST", `recommended for item ${itemId} must name one optionId of that item.`);
+    }
+    recommended = rawRecommended;
+  }
+  return { options, recommended };
+}
+
+function normalizeRoundContent(item, raw) {
+  if (item.kind === "component") {
+    if (raw.options !== undefined || raw.recommended !== undefined || raw.prompt !== undefined) {
+      fail("INVALID_REQUEST", "A component item takes preview and optional explanation, not options, recommended or prompt.");
+    }
+    shape(raw, ["itemId", "preview"], ["explanation"]);
+    const out = { preview: contentBlock(raw.preview, "Component preview", LIMITS.content) };
+    if (raw.explanation !== undefined) out.explanation = text(raw.explanation, "Component explanation", { max: LIMITS.text });
+    return out;
+  }
+  if (raw.preview !== undefined) {
+    fail("INVALID_REQUEST", "A decision or grill item puts visual sketches in option.overview, not item.preview.");
+  }
+  shape(raw, ["itemId", "options"], ["recommended", "prompt", "explanation"]);
+  const { options, recommended } = normalizeOptions(item.itemId, raw.options, raw.recommended);
+  const out = { options };
+  if (recommended !== undefined) out.recommended = recommended;
+  if (raw.prompt !== undefined) out.prompt = text(raw.prompt, "Item prompt", { max: LIMITS.prompt });
+  if (raw.explanation !== undefined) out.explanation = text(raw.explanation, "Item explanation", { max: LIMITS.text });
+  return out;
+}
+
 function normalizeItem(item) {
   shape(
     item,
@@ -164,27 +212,9 @@ function normalizeItem(item) {
     if (item.prompt !== undefined) saved.prompt = text(item.prompt, "Item prompt", { max: LIMITS.prompt });
     if (item.explanation !== undefined) saved.explanation = text(item.explanation, "Item explanation", { max: LIMITS.text });
     if (item.options !== undefined) {
-      const [min, max] = LIMITS.options;
-      if (!Array.isArray(item.options) || item.options.length < min || item.options.length > max) {
-        fail("INVALID_REQUEST", `Supply ${min} or ${max} options for item ${item.itemId}.`);
-      }
-      const ids = new Set();
-      const fingerprints = new Set();
-      saved.options = item.options.map((raw) => {
-        const opt = normalizeOption(raw);
-        if (ids.has(opt.optionId)) fail("INVALID_REQUEST", `Duplicate optionId ${opt.optionId} in item ${item.itemId}.`);
-        ids.add(opt.optionId);
-        const fp = hash(canonical({ label: opt.label, summary: opt.summary ?? "", explanation: opt.explanation ?? "", overview: opt.overview?.contentSha256 ?? "" }));
-        if (fingerprints.has(fp)) fail("INVALID_REQUEST", `Two options of item ${item.itemId} have identical content.`);
-        fingerprints.add(fp);
-        return opt;
-      });
-      if (item.recommended !== undefined) {
-        if (typeof item.recommended !== "string" || !ids.has(item.recommended)) {
-          fail("INVALID_REQUEST", `recommended for item ${item.itemId} must name one optionId of that item.`);
-        }
-        saved.recommended = item.recommended;
-      }
+      const { options, recommended } = normalizeOptions(item.itemId, item.options, item.recommended);
+      saved.options = options;
+      if (recommended !== undefined) saved.recommended = recommended;
     } else if (status === "open") {
       fail("INVALID_REQUEST", `Open ${item.kind} item ${item.itemId} requires 2 or 3 options.`);
     } else if (item.recommended !== undefined) {
@@ -654,6 +684,104 @@ export class FeedbackStore {
       const patchedIds = normalized.map((entry) => entry.optionId);
       doc.patchActions.push({ actionId: body.actionId, requestSha256, itemId: body.itemId, optionIds: patchedIds, at });
       return { value: { patched: patchedIds, replay: false } };
+    });
+  }
+
+  /** Agent: add the next round to one or more items whose last response was "another-round". */
+  addRound(sessionId, input) {
+    const body = capture(input);
+    shape(body, ["actionId", "items"]);
+    shortId(body.actionId, "actionId");
+    if (!Array.isArray(body.items) || !body.items.length || body.items.length > LIMITS.items[1]) {
+      fail("INVALID_REQUEST", `Supply between 1 and ${LIMITS.items[1]} items for a round.`);
+    }
+    const requestSha256 = hash(canonical(body));
+    return this.#mutate(sessionId, (doc) => {
+      const actions = (doc.roundActions ??= []);
+      const prior = actions.find((entry) => entry.actionId === body.actionId);
+      if (prior) {
+        receipt(prior, requestSha256);
+        return { replay: true, value: { itemIds: prior.itemIds, rounds: prior.rounds, status: doc.status, replay: true } };
+      }
+      if (doc.outcome) {
+        fail("INVALID_TRANSITION", "This Feedback session already has a final outcome and cannot take another round.");
+      }
+      const seen = new Set();
+      const updates = [];
+      for (const raw of body.items) {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          fail("INVALID_REQUEST", "Each round item must be a JSON object.");
+        }
+        tokenId(raw.itemId, "itemId");
+        if (seen.has(raw.itemId)) fail("INVALID_REQUEST", `Duplicate itemId ${raw.itemId} in round.`);
+        seen.add(raw.itemId);
+        const item = doc.items.find((entry) => entry.itemId === raw.itemId);
+        if (!item) fail("NOT_FOUND", `Item ${raw.itemId} does not exist in this session.`);
+        if (item.status !== "open" || !item.response || item.response.decision !== "another-round") {
+          fail("INVALID_TRANSITION", `Item ${raw.itemId} did not request another round.`);
+        }
+        const currentRound = (item.rounds?.length ?? 0) + 1;
+        if (currentRound >= LIMITS.rounds) {
+          fail("INVALID_TRANSITION", `Item ${raw.itemId} has reached the maximum of ${LIMITS.rounds} rounds.`);
+        }
+        const content = normalizeRoundContent(item, raw);
+        updates.push({ item, currentRound, nextRound: currentRound + 1, content });
+      }
+      const at = now();
+      const itemIds = [];
+      const rounds = {};
+      for (const { item, currentRound, nextRound, content } of updates) {
+        const archived = {
+          round: currentRound,
+          createdAt: item.roundAt ?? doc.createdAt,
+          ...(item.kind === "component"
+            ? {
+                ...(item.explanation !== undefined ? { explanation: item.explanation } : {}),
+                ...(item.preview !== undefined ? { preview: item.preview } : {}),
+              }
+            : {
+                ...(item.prompt !== undefined ? { prompt: item.prompt } : {}),
+                ...(item.explanation !== undefined ? { explanation: item.explanation } : {}),
+                ...(item.options !== undefined ? { options: item.options } : {}),
+                ...(item.recommended !== undefined ? { recommended: item.recommended } : {}),
+              }),
+          response: item.response,
+        };
+        (item.rounds ??= []).push(archived);
+        if (item.kind === "component") {
+          item.preview = content.preview;
+          if (content.explanation !== undefined) item.explanation = content.explanation;
+          else delete item.explanation;
+        } else {
+          item.options = content.options;
+          if (content.recommended !== undefined) item.recommended = content.recommended;
+          else delete item.recommended;
+          if (content.prompt !== undefined) item.prompt = content.prompt;
+          else delete item.prompt;
+          if (content.explanation !== undefined) item.explanation = content.explanation;
+          else delete item.explanation;
+        }
+        item.response = null;
+        item.roundAt = at;
+        for (const req of doc.expandRequests ?? []) {
+          if (req.itemId === item.itemId && req.status === "pending") {
+            req.status = "cancelled";
+            req.fulfilledAt = at;
+          }
+        }
+        itemIds.push(item.itemId);
+        rounds[item.itemId] = nextRound;
+      }
+      const openItems = doc.items.filter((entry) => entry.status === "open");
+      doc.status = openItems.some((entry) => entry.response !== null) ? "partial" : "open";
+      const maxItemRound = Math.max(...doc.items.map((entry) => (entry.rounds?.length ?? 0) + 1));
+      if (maxItemRound > (doc.round ?? 1)) doc.round = maxItemRound;
+      if (doc.lastResponseRevision && doc.receivedRevision < doc.lastResponseRevision) {
+        doc.receivedAt = at;
+        doc.receivedRevision = doc.lastResponseRevision;
+      }
+      actions.push({ actionId: body.actionId, requestSha256, itemIds, rounds, at });
+      return { value: { itemIds, rounds, status: doc.status, replay: false } };
     });
   }
 

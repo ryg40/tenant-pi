@@ -7,6 +7,7 @@ import { canonical, capture, fail, hash, id, inspect, readBytes } from "./store-
 import { isCanonicalAbsolute } from "./canonical-path.js";
 import { POSIX_ONLY_CODE, posixOnlyRefusal } from "./posix-only.js";
 import { RATING_MAX, RATING_MIN } from "./compare-stars.js";
+import { PICKR_LIMITS, isPickrRating, pickrMeaning } from "./pickr.js";
 
 export const SCHEMA = "walkr-compare-session";
 export const VERSION = 1;
@@ -16,7 +17,7 @@ const WORKFLOW = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const REPO = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const FORMATS = new Set(["html", "text", "markdown"]);
 // `preview`: the bytes of the content of one next round preview.
-export const LIMITS = { options: [2, 3], content: 1024 * 1024, preview: 16 * 1024, text: 8000, short: 200, clarifications: 12, nextRounds: 4, rounds: 20 };
+export const LIMITS = { options: [2, 3], content: 1024 * 1024, preview: 16 * 1024, text: 8000, short: 200, clarifications: 12, nextRounds: 4, rounds: 20, pickr: PICKR_LIMITS.marks, pickrPath: PICKR_LIMITS.path };
 /**
  * The `nextRound` of a submit that asks for one more round from the pick, the comments and the note. The character "@"
  * is not valid in a roundId, so no suggestion can have this name.
@@ -163,6 +164,44 @@ function normalizeCreate(body) {
     }
   }
   return out;
+}
+
+/** Validate Pickr marks of a submit and derive `meaning` from `rating`. */
+function normalizePickr(raw, options) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) fail("INVALID_REQUEST", "pickr must be a list of marks.");
+  if (raw.length > LIMITS.pickr) fail("INVALID_REQUEST", `Supply at most ${LIMITS.pickr} Pickr marks.`);
+  const byId = new Map(options.map((option) => [option.optionId, option]));
+  const seen = new Map();
+  return raw.map((item) => {
+    shape(item, ["optionId", "component", "path", "rating"], ["comment", "text"]);
+    if (typeof item.optionId !== "string" || !byId.has(item.optionId)) {
+      fail("INVALID_REQUEST", "Each Pickr mark must name an option of this session.");
+    }
+    if (byId.get(item.optionId).format !== "html") {
+      fail("INVALID_REQUEST", "Pickr marks apply only to HTML options.");
+    }
+    const component = text(item.component, "Pickr component", { max: LIMITS.short });
+    const partPath = text(item.path, "Pickr path", { max: LIMITS.pickrPath });
+    if (!isPickrRating(item.rating)) {
+      fail("INVALID_REQUEST", "Pickr rating must be a whole number from 1 to 4.");
+    }
+    const comment = text(item.comment, "Pickr comment", { optional: true, empty: true, max: LIMITS.text });
+    const snippet = text(item.text, "Pickr text", { optional: true, empty: true, max: LIMITS.short });
+    let paths = seen.get(item.optionId);
+    if (!paths) { paths = new Set(); seen.set(item.optionId, paths); }
+    if (paths.has(partPath)) fail("INVALID_REQUEST", "Two Pickr marks cannot share the same optionId and path.");
+    paths.add(partPath);
+    return {
+      optionId: item.optionId,
+      component,
+      path: partPath,
+      rating: item.rating,
+      meaning: pickrMeaning(item.rating),
+      ...(comment?.trim() ? { comment } : {}),
+      ...(snippet?.trim() ? { text: snippet } : {}),
+    };
+  });
 }
 
 /** The round of a new session that names `previous`, from the records of the root. A failed rule writes nothing. */
@@ -410,10 +449,10 @@ export class CompareStore {
     return view((await this.run(() => this.#load(sessionId))).doc);
   }
 
-  /** Owner: the pick, the comments, the note and the next round that the owner asked for. The first submitted result is final. */
+  /** Owner: the pick, the comments, the note, the Pickr marks and the next round that the owner asked for. The first submitted result is final. */
   submit(sessionId, input) {
     const body = capture(input);
-    shape(body, ["actionId", "pick"], ["comments", "note", "nextRound"]);
+    shape(body, ["actionId", "pick"], ["comments", "note", "nextRound", "pickr"]);
     shortId(body.actionId, "actionId");
     const requestSha256 = hash(canonical(body));
     return this.#mutate(sessionId, (doc) => {
@@ -439,13 +478,14 @@ export class CompareStore {
           if (comment?.trim()) comments[option.optionId] = comment;
         }
       }
-      // No option fits needs feedback: a note or a comment, or a chosen suggestion. A feedback round without any of them has no input.
-      if (body.pick === null && !note?.trim() && !Object.keys(comments).length && (body.nextRound === undefined || body.nextRound === FEEDBACK_ROUND)) {
-        fail("INVALID_REQUEST", "When no option fits, write a note or a comment that says what is missing, or choose a suggestion for the next round.");
+      const pickr = normalizePickr(body.pickr, doc.options);
+      // No option fits needs feedback: a note, a comment, a Pickr mark, or a chosen suggestion. A feedback round without any of them has no input.
+      if (body.pick === null && !note?.trim() && !Object.keys(comments).length && !pickr.length && (body.nextRound === undefined || body.nextRound === FEEDBACK_ROUND)) {
+        fail("INVALID_REQUEST", "When no option fits, write a note, a comment or a Pickr mark that says what is missing, or choose a suggestion for the next round.");
       }
       doc.result = {
         actionId: body.actionId, requestSha256, pick: body.pick, comments: { ...comments }, ...(note?.trim() ? { note } : {}),
-        ...(body.nextRound !== undefined ? { nextRound: body.nextRound } : {}), submittedAt: now(),
+        ...(body.nextRound !== undefined ? { nextRound: body.nextRound } : {}), ...(pickr.length ? { pickr } : {}), submittedAt: now(),
       };
       doc.status = "submitted";
       return { value: { outcome: "submitted", replay: false, result: doc.result } };

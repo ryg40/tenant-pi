@@ -21,7 +21,13 @@ if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 import role_set  # noqa: E402
 
-MUTATING_VERBS = frozenset({"send", "run", "kill", "label", "rm", "rename", "close", "write", "type"})
+MUTATING_VERBS = frozenset({"send", "run", "kill", "label", "rm", "rename", "close", "write", "type", "typed"})
+
+
+def verb(call):
+    """The subcommand of a logged `hc` call (`["<cli>", *args]`): the first argument after the global `--json`."""
+    args = call[2:] if call[1:2] == ["--json"] else call[1:]
+    return args[0] if args else ""
 
 
 def parse_opts(rest, value_flags):
@@ -52,8 +58,32 @@ with open(os.environ["FAKE_HC_LOG"], "a", encoding="utf-8") as f:
     f.write(json.dumps([os.path.basename(sys.argv[0])] + args) + "\\n")
 sp = os.environ["FAKE_HC_STATE"]
 with open(sp, encoding="utf-8") as f: state = json.load(f)
+if args[:1] == ["--json"]: args = args[1:]
 terms, muts, sub = state.get("terminals", {{}}), state.get("mutations", {{}}), (args[0] if args else "")
 def reply(obj, code=0): print(json.dumps(obj)); sys.exit(code)
+def log_typed(target, text, method):
+    # Text that reached the input of `target`, as ["<cli>", "typed", <terminal>, <text>, "hc type" | "viewer"].
+    with open(os.environ["FAKE_HC_LOG"], "a", encoding="utf-8") as f:
+        f.write(json.dumps([os.path.basename(sys.argv[0]), "typed", target, text, method]) + "\\n")
+if sub == "type":
+    # `hc type`: `cli_no_type` is an hc with no subcommand type, which refuses each `hc type` call, `--help` too, with
+    # usage (exit 2) before it reaches the core. `type_errors` gives a refusal [kind, exit] for a terminal; a type
+    # patch changes the terminal after the last read of the helper. The conditions are checked as the core checks
+    # them, then the text goes in.
+    if state.get("cli_no_type"): reply({{"error": {{"kind": "usage"}}}}, 2)
+    fl, pos = parse_opts(args[1:], {{"--if", "--if-app", "--if-record"}})
+    rec = terms.get(pos[0] if pos else "")
+    if rec is None: reply({{"error": {{"kind": "not_found"}}}}, 3)
+    if pos[0] in state.get("type_errors", {{}}):
+        err = state["type_errors"][pos[0]]
+        reply({{"error": {{"kind": err[0]}}}}, err[1])
+    rec.update(state.get("type_patches", {{}}).get(pos[0]) or {{}})
+    status, records = rec.get("status") or {{}}, rec.get("records") or {{}}
+    if (any(status.get("state") != v for v in fl.get("--if", [])) or any(status.get("app") != v for v in fl.get("--if-app", []))
+            or any((records.get(r.partition("=")[0]) or {{}}).get("title") != r.partition("=")[2] for r in fl.get("--if-record", []))):
+        reply({{"error": {{"kind": "status_mismatch"}}}}, 10)
+    log_typed(pos[0], pos[1], "hc type")
+    reply({{"status": status.get("state"), "turn": 1, "held_ms": 0, "hold_reason": None}})
 if sub == "ls" and "ls_reply" in state:
     reply(state["ls_reply"])
 if sub == "ls":
@@ -67,6 +97,59 @@ if sub == "run":
     subprocess.Popen(args[args.index("--") + 1:], env=dict(os.environ, HC_TERMINAL_ID="t90"), start_new_session=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     reply({{"address": "t90", "state": "live"}})
+if sub == "connect":
+    # The API over stdin and stdout: the hello line, then frames [channel u32][kind u8][length u32][payload].
+    # The hello names the feature type_draft of `hc type`.
+    # A terminal.get takes the next mutation as `hc get` does; a stage patch of the terminal changes it right before
+    # that read only. Each data frame of an attach stream is logged as typed text with the method "viewer".
+    # A terminal.read gives a screen like Claude Code: an old handoff command in the history, then the input box
+    # between two rules, wrapped at 38 columns. The input holds `input` of the screens state and the typed text of
+    # the log, by either method (none with `no_echo`). A `text` of the screens state is the whole screen instead;
+    # `complete` is the flag of the reply (default true).
+    import struct, textwrap
+    inp, out = sys.stdin.buffer, sys.stdout.buffer
+    inp.readline()
+    out.write(b'{{"id":0,"jsonrpc":"2.0","result":{{"features":["framed","attach","type_draft"]}}}}\\n'); out.flush()
+    def frame(ch, kind, payload): out.write(struct.pack("<IBI", ch, kind, len(payload)) + payload); out.flush()
+    attached = None
+    def screen(target):
+        scr = state.get("screens", {{}}).get(target) or {{}}
+        if "text" in scr: return scr["text"]
+        with open(os.environ["FAKE_HC_LOG"], encoding="utf-8") as f:
+            typed = "".join(c[3] for c in map(json.loads, f) if c[1:3] == ["typed", target])
+        shown = scr.get("input", "") + ("" if scr.get("no_echo") else typed)
+        box = textwrap.wrap(shown, 38) or [""]
+        return "\\n".join(["\u276f /tenantext:handoff_coordinator claude claude-opus-5-5 max", "\u23fa The handoff failed.",
+                          "\u2500" * 40, *[("\u276f " if i == 0 else "  ") + row for i, row in enumerate(box)],
+                          "\u2500" * 40, "  claude-opus-5-5 \u00b7 idle"])
+    while True:
+        head = inp.read(9)
+        if len(head) < 9: sys.exit(0)
+        ch, kind, size = struct.unpack("<IBI", head)
+        payload = inp.read(size)
+        if ch == 0:
+            msg = json.loads(payload)
+            target = msg["params"]["terminal"]
+            rec = terms.get(target)
+            if rec is None:
+                frame(0, 0, json.dumps({{"id": msg["id"], "error": {{"code": -32000, "message": "not_found", "data": {{"kind": "not_found"}}}}}}).encode())
+            elif msg["method"] == "terminal.get":
+                rec.update(state.get("stage_patches", {{}}).get(target) or {{}})
+                snap = json.loads(json.dumps(rec))
+                if muts.get(target):
+                    patch = muts[target].pop(0)
+                    if patch is not None: rec.update(patch)
+                    with open(sp, "w", encoding="utf-8") as f: json.dump(state, f)
+                frame(0, 0, json.dumps({{"id": msg["id"], "result": snap}}).encode())
+            elif msg["method"] == "terminal.read":
+                complete = (state.get("screens", {{}}).get(target) or {{}}).get("complete", True)
+                frame(0, 0, json.dumps({{"id": msg["id"], "result": {{"text": screen(target), "complete": complete, "how": "screen"}}}}).encode())
+            elif msg["method"] == "terminal.attach":
+                attached = target
+                frame(1, 0, b"first paint")
+                frame(0, 0, json.dumps({{"id": msg["id"], "result": {{"channel": 1}}}}).encode())
+        elif ch == 1 and kind == 0:
+            log_typed(attached, payload.decode(), "viewer")
 fl, pos = parse_opts(args[1:], {{"--if", "--timeout"}} if sub == "send" else set())
 rec = terms.get(pos[0] if pos else "")
 if sub in ("get", "send") and rec is None: reply({{"error": {{"kind": "not_found"}}}}, 3)
@@ -155,31 +238,28 @@ class RoleSetTests(unittest.TestCase):
         labels = {"herdr.space": space, "herdr.tab": tab, **({"where": where} if where is not None else {}), **({"skill.role": role} if role else {})}
         fg = {"pid": pid if fg_pid is None else fg_pid, "cwd": self.work_cwd, **({"name": fg_name} if fg_name is not None else {})}
         rec = {"address": addr, "state": "live", "cwd": self.work_cwd, "pid": pid, "created_ms": (time.time() - 60) * 1000,
-               "labels": labels, "foreground": fg, "status": {k: v for k, v in (("app", app), ("state", status_state)) if v is not None}}
+               "cols": 120, "rows": 40, "labels": labels, "foreground": fg, "status": {k: v for k, v in (("app", app), ("state", status_state)) if v is not None}}
         return dict(rec, name=name) if name else rec
 
     def write_listing(self, rows):
         with open(self.pi_listing, "w", encoding="utf-8") as f:
             f.write(PI_HEADER + "".join(f"{p}  {m}  200K  32K  yes  no\n" for p, m in rows))
 
-    def write_state(self, terminals, *, mutations=None, send_errors=None, send_delay=0, run_fails=False):
+    def write_state(self, terminals, *, mutations=None, send_errors=None, send_delay=0, run_fails=False, stage_patches=None,
+                    screens=None, type_errors=None, type_patches=None, cli_no_type=False):
         with open(self.state_path, "w", encoding="utf-8") as f:
             json.dump({"terminals": terminals, "mutations": mutations or {}, "send_errors": send_errors or {},
-                       "send_delay": send_delay, "run_fails": run_fails}, f)
+                       "send_delay": send_delay, "run_fails": run_fails, "stage_patches": stage_patches or {},
+                       "screens": screens or {}, "type_errors": type_errors or {}, "type_patches": type_patches or {},
+                       "cli_no_type": cli_no_type}, f)
 
     def wait_result(self, path, limit=30):
-        """The JSON of the result file of a detached handoff send, polled until it appears (at most `limit` s)."""
+        """The JSON of the result file of a detached notice send, polled until it appears (at most `limit` s)."""
         end = time.monotonic() + limit
         while not os.path.exists(path):
             self.assertLess(time.monotonic(), end, f"no result file after {limit} s")
             time.sleep(0.05)
         with open(path, encoding="utf-8") as f: return json.load(f)
-
-    def handoff_result(self, stdout_text):
-        """Wait for the result file named by the handoff line of a real run and return its JSON."""
-        line = next(json.loads(l) for l in stdout_text.splitlines() if json.loads(l).get("action") == "handoff")
-        self.assertTrue(line.get("pending") is True and os.path.dirname(line["result"]) == os.path.join(self.state_dir, "role-set"), line)
-        return self.wait_result(line["result"])
 
     def calls(self):
         with open(self.log_path, encoding="utf-8") as f: return [json.loads(line) for line in f if line.strip()]
@@ -187,6 +267,29 @@ class RoleSetTests(unittest.TestCase):
     def sends(self):
         return [(fl, pos[0] if pos else None, pos[1] if len(pos) > 1 else "")
                 for c in self.calls() if len(c) > 1 and c[1] == "send" for fl, pos in (parse_opts(c[2:], {"--if", "--timeout"}),)]
+
+    def typed(self, method=None):
+        """(terminal, text) of each text that reached an input: by `hc type`, or by a data frame of an attach stream of
+        `hc connect` (method "viewer"). With `method`, only the texts of that method."""
+        return [(c[2], c[3]) for c in self.calls() if len(c) > 4 and c[1] == "typed" and method in (None, c[4])]
+
+    def type_calls(self):
+        """The arguments of each `hc type` call."""
+        return [c[1:] for c in self.calls() if verb(c) == "type"]
+
+    def delivered(self):
+        """Each `hc send` and each staged text of the run."""
+        return self.sends() + self.typed()
+
+    def assert_staged(self, terminal, words):
+        """The run typed one copy of a text with these words into `terminal` only, with no key that submits it and no
+        `hc send`."""
+        typed = self.typed()
+        self.assertEqual({t for t, _ in typed}, {terminal}, typed)
+        text = "".join(part for _, part in typed)
+        self.assertEqual(text.split(), words)
+        self.assertFalse(any(ch in text for ch in "\r\n\x1b"), typed)
+        self.assertEqual([c for c in self.calls() if len(c) > 1 and c[1] in ("send", "keys")], [])
 
     def run_raw(self, raw_args):
         with open(self.log_path, "w", encoding="utf-8"): pass
@@ -210,7 +313,7 @@ class RoleSetTests(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def assert_no_mutation(self):
-        self.assertEqual([c for c in self.calls() if len(c) > 1 and c[1] in MUTATING_VERBS], [])
+        self.assertEqual([c for c in self.calls() if verb(c) in MUTATING_VERBS], [])
 
     def assert_bad_input(self, proc):
         lines = proc.stdout.strip().splitlines()
@@ -224,12 +327,12 @@ class RoleSetTests(unittest.TestCase):
         self.assertTrue(lines, stdout_text)
         for line in lines[:-1]:
             self.assertTrue((line.get("version"), line.get("ok")) == (1, True)
-                            and line.get("action") in ("launch", "handoff", "role_models") and isinstance(line.get("terminal"), str) and line["terminal"])
-        # The final line of a real run has `times`: whole milliseconds per step, plus the handoff status and reply.
+                            and line.get("action") in ("launch", "handoff_staged", "role_models") and isinstance(line.get("terminal"), str) and line["terminal"])
+        # The final line of a real run has `times`: whole milliseconds per step, plus the coordinator status.
         last = dict(lines[-1])
         times = last.pop("times", None)
         self.assertIsInstance(times, dict, stdout_text)
-        self.assertTrue(all(type(v) is int and v >= 0 for k, v in times.items() if k not in ("coordinator_status", "send_detached", "send_fallback", "send_result"))
+        self.assertTrue(all(type(v) is int and v >= 0 for k, v in times.items() if k != "coordinator_status")
                         and type(times.get("total")) is int, times)
         return lines[:-1], last
 
@@ -584,6 +687,10 @@ class RoleSetTests(unittest.TestCase):
             ("claude zero after high", "claude", [c_msg({"input_tokens": 250000}), c_msg({"input_tokens": 0, "cache_read_input_tokens": 0})], 0),
             ("claude sidechain ignored", "claude", [c_msg({"input_tokens": 180000}), {"type": "system", "subtype": "compact_boundary", "isSidechain": True}, c_msg({"input_tokens": 260000}, isSidechain=True)], 180000),
             ("claude main compaction", "claude", [c_msg({"input_tokens": 250000}), {"type": "system", "subtype": "compact_boundary"}], None),
+            ("claude api-request-blob ignored", "claude", [
+                c_msg({"input_tokens": 120000, "cache_read_input_tokens": 90000}),
+                {"type": "api-request-blob", "message": {"role": "assistant", "content": [{"type": "text", "text": "x"}]}},
+            ], 210000),
             ("pi boundary", "pi", [p_msg({"input": 10000, "cacheRead": 190000, "cacheWrite": 0, "output": 300})], 200000),
             ("pi totalTokens only", "pi", [p_msg({"totalTokens": 250000, "output": 400})], None),
         )):
@@ -603,19 +710,19 @@ class RoleSetTests(unittest.TestCase):
                 self.assert_no_mutation()
                 dry = json.loads(dry_proc.stdout.strip())
                 real = self.run_helper(payload)
-                self.assertEqual((dry_proc.returncode, dry["coordinator_tokens"], dry["handoff"], real.returncode, self.assert_real_stdout(real.stdout), self.sends()),
+                self.assertEqual((dry_proc.returncode, dry["coordinator_tokens"], dry["handoff"], real.returncode, self.assert_real_stdout(real.stdout), self.delivered()),
                                  (0, want_tok, False, 0, ([], {"version": 1, "ok": True, "done": 0}), []))
 
         self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
-        for label, st, muts, send_errs, want_sends in (
-            ("blocked refuses", "blocked", None, None, 0), ("missing refuses", None, None, None, 0), ("unrecognized refuses", "error", None, None, 0),
-            ("idle to working refuses", "idle", {"t33": [{"status": {"app": "claude-code", "state": "working"}}]}, None, 0),
+        for label, st, muts in (
+            ("blocked refuses", "blocked", None), ("missing refuses", None, None), ("unrecognized refuses", "error", None),
+            ("idle to working refuses", "idle", {"t33": [{"status": {"app": "claude-code", "state": "working"}}]}),
         ):
             with self.subTest(case=label):
-                self.write_state({"t33": coord("t33", "claude-code", st, 5104)}, mutations=muts, send_errors=send_errs)
+                self.write_state({"t33": coord("t33", "claude-code", st, 5104)}, mutations=muts)
                 real = self.run_helper(payload)
                 self.assert_action_fail(real.returncode, real.stdout, done=0)
-                self.assertEqual(len(self.sends()), want_sends)
+                self.assertEqual(self.delivered(), [])
 
         with self.subTest(case="done flips to working during transcript scan without send"):
             self.write_state({"t33": coord("t33", "claude-code", "done", 5104)})
@@ -626,60 +733,39 @@ class RoleSetTests(unittest.TestCase):
                 return orig(*a, **kw)
             code, out, _ = self.run_inprocess(payload, mock.patch.object(role_set, "transcript_tokens", side_effect=flip))
             self.assert_action_fail(code, out, done=0)
-            self.assertEqual(self.sends(), [])
+            self.assertEqual(self.delivered(), [])
 
-        for label, run_p, muts, marker in (
-            ("changed session skips on stderr", payload, {"t33": [{"pid": 5999, "foreground": {"pid": 5999, "name": "claude", "cwd": self.work_cwd}}]}, "t33"),
-        ):
-            with self.subTest(case=label):
-                self.write_state({"t33": coord("t33", "claude-code", "idle", 5104)}, mutations=muts)
-                real = self.run_helper(run_p)
-                self.assertEqual((real.returncode, self.assert_real_stdout(real.stdout), self.sends()), (0, ([], {"version": 1, "ok": True, "done": 0}), []))
-                self.assertIn(marker, real.stderr.lower())
+        with self.subTest(case="changed session skips on stderr"):
+            self.write_state({"t33": coord("t33", "claude-code", "idle", 5104)},
+                             mutations={"t33": [{"pid": 5999, "foreground": {"pid": 5999, "name": "claude", "cwd": self.work_cwd}}]})
+            real = self.run_helper(payload)
+            self.assertEqual((real.returncode, self.assert_real_stdout(real.stdout), self.delivered()), (0, ([], {"version": 1, "ok": True, "done": 0}), []))
+            self.assertIn("t33", real.stderr.lower())
 
         turn = coord("t33", "claude-code", "working", 5104)
         turn["records"] = {"b1": {"app": "claude-code", "state": "working", "title": "wait"}}
-        for label, msg, records, want_sends in (
-                ("at the prompt with a background shell delivers handoff", "1 shell still running", turn["records"], 1),
-                ("at the prompt with a string child record delivers handoff", "1 shell still running", {"b1": "working"}, 1),
-                ("real turn refuses", "Run the tests", turn["records"], 0)):
+        for label, msg, records, want_staged in (
+                ("at the prompt with a background shell stages handoff", "1 shell still running", turn["records"], True),
+                ("at the prompt with a string child record stages handoff", "1 shell still running", {"b1": "working"}, True),
+                ("real turn refuses", "Run the tests", turn["records"], False)):
             with self.subTest(case=label):
                 self.write_state({"t33": dict(turn, records=records, status=dict(turn["status"], msg=msg))})
                 real = self.run_helper(payload)
-                if want_sends:
-                    self.handoff_result(real.stdout)
-                sends = self.sends()
-                self.assertEqual((real.returncode, len(sends)), (0 if want_sends else 1, want_sends), real.stdout + real.stderr)
-                if want_sends:
-                    self.assertTrue(sends[0][1] == "t33" and sends[0][0].get("--if") is None and "--force" not in sends[0][0])
+                self.assertEqual(real.returncode, 0 if want_staged else 1, real.stdout + real.stderr)
+                if want_staged:
+                    self.assert_staged("t33", ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-5", "max"])
                 else:
                     self.assert_action_fail(real.returncode, real.stdout, done=0)
+                    self.assertEqual(self.delivered(), [])
 
-        for st, want_if in (("done", None), ("idle", ["idle"])):
-            with self.subTest(case=f"above 200000 {st} delivers handoff"):
+        for st in ("done", "idle"):
+            with self.subTest(case=f"above 200000 {st} stages handoff with no Enter"):
                 self.write_state({"t33": coord("t33", "claude-code", st, 5104)})
                 real = self.run_helper(payload)
-                self.assertEqual(self.handoff_result(real.stdout)["ok"], True)
-                actions, last = self.assert_real_stdout(real.stdout)
-                self.assertEqual((real.returncode, [dict(a, result=None) for a in actions], last),
-                                 (0, [{"version": 1, "action": "handoff", "terminal": "t33", "ok": True, "pending": True, "result": None}],
-                                  {"version": 1, "ok": True, "done": 1}))
-                self.assertEqual(real.stderr.strip(), "")
-                sends = self.sends()
-                self.assertTrue(len(sends) == 1 and sends[0][1] == "t33" and sends[0][0].get("--if") == want_if and "--force" not in sends[0][0])
-                self.assertEqual(sends[0][2].split(), ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-5", "max"])
-
-    def test_real_handoff_run_reports_step_times(self):
-        payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"}}}
-        self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
-        self.write_state({"t33": self.term("t33", "tb-coord", app="claude-code", status_state="done", role="coordinator", pid=5104, fg_name="claude")})
-        real = self.run_helper(payload)
-        times = json.loads(real.stdout.strip().splitlines()[-1])["times"]
-        self.assertEqual((real.returncode, times.get("coordinator_status"), times.get("send_detached"), "send_result" in times),
-                         (0, "done", True, False), real.stdout + real.stderr)
-        self.assertTrue(all(type(times.get(k)) is int for k in ("total", "discover", "plan", "context", "get", "send")), times)
-        self.assertNotIn("launch", times)
-        self.assertEqual(self.handoff_result(real.stdout)["send_result"], {"started": True, "terminal": "t33"})
+                self.assertEqual((real.returncode, self.assert_real_stdout(real.stdout)),
+                                 (0, ([{"version": 1, "action": "handoff_staged", "terminal": "t33", "ok": True}],
+                                      {"version": 1, "ok": True, "done": 1})), real.stdout + real.stderr)
+                self.assert_staged("t33", ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-5", "max"])
 
     def test_handoff_command_carries_the_task_role_choices_last(self):
         roles = {"coordinator": {"model": "claude/fable", "thinking": "medium"},
@@ -690,66 +776,49 @@ class RoleSetTests(unittest.TestCase):
         self.write_state({"t33": self.term("t33", "tb-coord", app="claude-code", status_state="done", role="coordinator", pid=5104, fg_name="claude")})
         real = self.run_helper({"version": 1, "space": "sp-demo", "roles": roles})
         self.assertEqual(real.returncode, 0, real.stdout + real.stderr)
-        self.handoff_result(real.stdout)
-        self.assertEqual(len(self.sends()), 1)  # a run with a handoff sends no role models notice
-        self.assertEqual(self.sends()[0][2].split(), [
+        # A run with a handoff sends no role models notice (assert_staged: no `hc send`).
+        self.assert_staged("t33", [
             "/tenantext:handoff_coordinator", "claude", "claude-fable-5-2", "medium",
             "roles=researcher:claude:claude-sonnet-5-5:high,worker:claude:claude-opus-5-5:medium,reviewer:pi:astra:low"])
 
-    def test_an_agy_coordinator_choice_hands_off_and_a_live_agy_coordinator_does_not(self):
+    def test_an_agy_coordinator_choice_and_a_live_agy_coordinator_both_stage_handoff(self):
         payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "agy/neon", "thinking": "xhigh"}}}
         self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
         self.write_state({"t33": self.term("t33", "tb-coord", app="claude-code", status_state="done", role="coordinator", pid=5104, fg_name="claude")})
         real = self.run_helper(payload)
         self.assertEqual(real.returncode, 0, real.stdout + real.stderr)
-        self.handoff_result(real.stdout)
         # The slug carries the effort, so the command gives no second thinking level (spawn.py refuses another
         # effort and accepts the same one).
-        self.assertEqual(self.sends()[0][2].split(), ["/tenantext:handoff_coordinator", "agy", "gemini-4-neon-xhigh"])
+        self.assert_staged("t33", ["/tenantext:handoff_coordinator", "agy", "gemini-4-neon-xhigh"])
 
-        # A live agy coordinator has no slash command: no handoff, a reason that names agy, no send.
-        self.write_state({"t34": self.term("t34", "tb-coord", app="antigravity", status_state="idle", role="coordinator", pid=5105, fg_name="agy")})
-        code, out, err = self.run_inprocess(payload, mock.patch.object(role_set, "coordinator_context", return_value=(None, 250000)))
-        self.assertEqual(code, 0, out + err)
-        self.assertFalse([send for send in self.sends() if "handoff_coordinator" in send[2]], out + err)
-        self.assertIn("agy", err)
-
-    def test_detached_handoff_send_ends_the_run_before_a_slow_send(self):
-        payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"}}}
-        self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
-        self.write_state({"t33": self.term("t33", "tb-coord", app="claude-code", status_state="done", role="coordinator", pid=5104, fg_name="claude")},
-                         send_delay=3)
-        real = self.run_helper(payload)
-        actions, last = self.assert_real_stdout(real.stdout)
-        self.assertEqual((real.returncode, last["ok"], last["done"]), (0, True, 1), real.stdout + real.stderr)
-        # The run ended while the fake send still sleeps: the child has written no result yet.
-        self.assertFalse(os.path.exists(actions[0]["result"]))
-        result = self.wait_result(actions[0]["result"])
-        self.assertEqual((result["ok"], result["outcome"], result["terminal"]), (True, "ok", "t33"))
-        self.assertGreaterEqual(result["send_ms"], 2500)
-
-    def test_detached_handoff_send_failure_is_in_the_result_file(self):
-        payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"}}}
-        self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
-        self.write_state({"t33": self.term("t33", "tb-coord", app="claude-code", status_state="done", role="coordinator", pid=5104, fg_name="claude")},
-                         send_errors={"t33": ["blocked", 9]})
-        real = self.run_helper(payload)
-        self.assertEqual(real.returncode, 0, real.stdout + real.stderr)
-        result = self.handoff_result(real.stdout)
-        self.assertEqual((result["ok"], result["outcome"], bool(result.get("error"))), (False, "not_delivered", True))
-
-    def test_handoff_is_sent_in_the_run_when_the_background_terminal_fails(self):
-        payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"}}}
-        self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
-        self.write_state({"t33": self.term("t33", "tb-coord", app="claude-code", status_state="done", role="coordinator", pid=5104, fg_name="claude")},
-                         run_fails=True)
-        real = self.run_helper(payload)
-        actions, last = self.assert_real_stdout(real.stdout)
-        self.assertEqual((real.returncode, len(self.sends()), actions, last["ok"]),
-                         (0, 1, [{"version": 1, "action": "handoff", "terminal": "t33", "ok": True}], True), real.stdout + real.stderr)
-        times = json.loads(real.stdout.strip().splitlines()[-1])["times"]
-        self.assertEqual((times.get("send_fallback"), "send_detached" in times), (True, False))
-        self.assertEqual(os.listdir(os.path.join(self.state_dir, "role-set")), [])
+        # A live agy coordinator above 200000 tokens stages /handoff_coordinator with the choices of the set.
+        proc_root = os.path.join(self.root, "proc-agy-handoff")
+        agy_home = os.path.join(self.root, "agy-home-handoff")
+        self.write_agy_transcript(agy_home, "conv-handoff", [
+            {"type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 150000, "cache_read_tokens": 100000},
+        ])
+        self.write_proc_entry(proc_root, agy_home, 5105, "bash", children=[5106])
+        self.write_proc_entry(proc_root, agy_home, 5106, "agy", ppid=5105, lock_ids=("conv-handoff",))
+        self.write_state({"t34": self.term("t34", "tb-coord", app="antigravity", status_state="idle", role="coordinator",
+                                           pid=5105, fg_pid=5106, fg_name="agy")})
+        agy_payload = {"version": 1, "space": "sp-demo", "roles": {
+            "coordinator": {"model": "agy/neon", "thinking": "xhigh"},
+            "worker": {"model": "claude/opus", "thinking": "medium"},
+            "reviewer": {"model": "codex/astra", "thinking": "low"},
+        }}
+        code, out, err = self.run_inprocess(
+            agy_payload,
+            mock.patch.object(role_set, "PROC_ROOT", proc_root),
+            mock.patch.object(role_set, "AGY_HOME", agy_home),
+        )
+        self.assertEqual((code, self.assert_real_stdout(out)),
+                         (0, ([{"version": 1, "action": "handoff_staged", "terminal": "t34", "ok": True}],
+                              {"version": 1, "ok": True, "done": 1})), out + err)
+        want_words = ["/handoff_coordinator", "agy", "gemini-4-neon-xhigh",
+                      "roles=worker:claude:claude-opus-5-5:medium,reviewer:pi:astra:low"]
+        self.assert_staged("t34", want_words)
+        self.assertEqual("".join(part for _, part in self.typed()), " ".join(want_words) + " ")
+        self.assertTrue(any("--if-app=antigravity" in call for call in self.type_calls()), self.type_calls())
 
     NOTICE_ROLES = {"coordinator": {"model": "claude/fable", "thinking": "medium"},
                     "reviewer": {"model": "codex/astra", "thinking": "low"},
@@ -793,7 +862,7 @@ class RoleSetTests(unittest.TestCase):
         later = self.run_helper(payload)
         actions, _ = self.assert_real_stdout(later.stdout)
         self.assertTrue(self.wait_result(actions[0]["result"])["ok"])
-        self.assertEqual([(s[1], s[2]) for s in self.sends()], [("t33", self.NOTICE_TEXT)])
+        self.assertEqual([s[1] for s in self.sends()], ["t33"])
 
     def test_coordinator_tokens_reports_every_space_in_one_call_with_fallback(self):
         self.write_claude_transcript(6101, "sess-exp", 100000, 20000, 0)
@@ -847,7 +916,7 @@ class RoleSetTests(unittest.TestCase):
             proc = self.run_raw(["--coordinator-tokens"])
             self.assertEqual((proc.returncode, json.loads(proc.stdout.strip())), (0, {"version": 1, "ok": True, "spaces": {}}))
 
-    def test_dry_run_uses_coordinator_fallback_without_sending_handoff(self):
+    def test_start_hands_off_a_first_tab_coordinator_with_no_role_record(self):
         space = "sp-unlabeled"
         self.write_claude_transcript(6201, "sess-t1d7", 14662, 300000, 0)
         self.write_claude_transcript(6202, "sess-explicit", 50000, 0, 0)
@@ -858,24 +927,238 @@ class RoleSetTests(unittest.TestCase):
         dry = self.run_helper(payload, dry_run=True)
         self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
         out = json.loads(dry.stdout.strip())
-        self.assertEqual((out["ok"], out["coordinator_tokens"], out["handoff"], out["role_models"]), (True, 314662, False, False))
+        self.assertEqual((out["ok"], out["coordinator_tokens"], out["handoff"], out["role_models"]), (True, 314662, True, False))
         self.assert_no_mutation()
 
         real = self.run_helper(payload)
-        self.assertEqual((real.returncode, self.assert_real_stdout(real.stdout), self.sends()), (0, ([], {"version": 1, "ok": True, "done": 0}), []))
+        self.assertEqual((real.returncode, self.assert_real_stdout(real.stdout)),
+                         (0, ([{"version": 1, "action": "handoff_staged", "terminal": "t1d7", "ok": True}],
+                              {"version": 1, "ok": True, "done": 1})), real.stdout + real.stderr)
+        # The command is typed with a trailing space for the owner's text, and nothing presses Enter.
+        self.assert_staged("t1d7", ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-5", "max"])
+        self.assertEqual("".join(part for _, part in self.typed()), "/tenantext:handoff_coordinator claude claude-opus-5-5 max ")
 
         with self.subTest(case="second tab unlabeled is not a coordinator"):
             tab2 = self.term("t1d8", "tb-second", space=space, app="claude-code", status_state="idle", pid=6201, fg_name="claude", where="tenant-herdr / 2")
             self.write_state({"t1d8": tab2})
             dry2 = self.run_helper(payload, dry_run=True)
-            self.assertEqual((dry2.returncode, json.loads(dry2.stdout.strip())["coordinator_tokens"]), (0, None))
+            out2 = json.loads(dry2.stdout.strip())
+            self.assertEqual((dry2.returncode, out2["coordinator_tokens"], out2["handoff"]), (0, None, False))
 
         with self.subTest(case="explicit coordinator wins over fallback in dry run"):
             explicit = self.term("t1d9", "tb-second", space=space, app="claude-code", status_state="idle", role="coordinator", pid=6202, fg_name="claude", where="tenant-herdr / 2")
             explicit["created_ms"] -= 60000
             self.write_state({"t1d7": t1d7, "t1d9": explicit})
             dry3 = self.run_helper(payload, dry_run=True)
-            self.assertEqual((dry3.returncode, json.loads(dry3.stdout.strip())["coordinator_tokens"]), (0, 50000))
+            out3 = json.loads(dry3.stdout.strip())
+            self.assertEqual((dry3.returncode, out3["coordinator_tokens"], out3["handoff"]), (0, 50000, False))
+
+    def test_start_sends_nothing_to_a_first_tab_target_that_is_not_safe(self):
+        space = "sp-unlabeled"
+        payload = {"version": 1, "space": space,
+                   "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"},
+                             "worker": {"model": "claude/opus"}}}
+        self.write_claude_transcript(6201, "sess-6201", 14662, 300000, 0)
+        self.write_claude_transcript(6301, "sess-6301", 14662, 300000, 0)
+        self.write_claude_transcript(6302, "sess-6302", 50000, 200000, 0)
+        self.write_claude_transcript(6303, "sess-6303", 50000, 0, 0)
+        first = lambda addr, pid, **kw: self.term(addr, "tb-first", space=space, pid=pid, where="tenant-herdr / 1", **kw)
+        agent = lambda addr, pid, **kw: first(addr, pid, app="claude-code", fg_name="claude", **kw)
+
+        with self.subTest(case="roleless record with non-agent foreground gets nothing"):
+            self.write_state({"t1e1": first("t1e1", 6301, status_state="idle", fg_name="vim")})
+            self.put_record("t1e1", {"pane_id": "t1e1", "harness": "claude", "backend": "herdr-core", "created_at_epoch": time.time()})
+            dry = json.loads(self.run_helper(payload, dry_run=True).stdout.strip())
+            self.assertEqual((dry["coordinator_tokens"], dry["handoff"], dry["role_models"]), (None, False, False))
+            real = self.run_helper(payload)
+            self.assertEqual((real.returncode, self.delivered()), (0, []), real.stdout + real.stderr)
+
+        with self.subTest(case="shell foreground with stale app metadata gets nothing"):
+            self.write_state({"t1e3": first("t1e3", 6301, app="claude-code", status_state="idle", fg_name="bash")})
+            dry = json.loads(self.run_helper(payload, dry_run=True).stdout.strip())
+            self.assertEqual((dry["coordinator_tokens"], dry["handoff"], dry["role_models"]), (None, False, False))
+            real = self.run_helper(payload)
+            self.assertEqual((real.returncode, self.delivered()), (0, []), real.stdout + real.stderr)
+
+        with self.subTest(case="unknown app gets nothing"):
+            self.write_state({"t1e7": first("t1e7", 6301, app="vim", status_state="idle", fg_name="vim")})
+            dry = json.loads(self.run_helper(payload, dry_run=True).stdout.strip())
+            self.assertFalse(dry["role_models"])
+            real = self.run_helper(payload)
+            self.assertEqual((real.returncode, self.delivered()), (0, []), real.stdout + real.stderr)
+
+        with self.subTest(case="an agent in a turn gets nothing"):
+            turn = agent("t1d7", 6201, status_state="working")
+            turn["status"]["msg"] = "Run the tests"
+            self.write_state({"t1d7": turn})
+            real = self.run_helper(payload)
+            self.assert_action_fail(real.returncode, real.stdout, done=0)
+            self.assertEqual(self.delivered(), [])
+
+        with self.subTest(case="two first-tab fallback candidates of any harness suppress handoff and notice"):
+            older_claude = agent("t1e2", 6302, status_state="idle")
+            older_claude["created_ms"] -= 30000
+            newer_agy = first("t1e4", 6304, app="antigravity", status_state="idle", fg_name="agy")
+            older_agy = first("t1e5", 6305, app="antigravity", status_state="idle", fg_name="agy")
+            older_agy["created_ms"] -= 30000
+            for pair_name, terms, want_tokens in (
+                ("two claude", {"t1d7": agent("t1d7", 6201, status_state="idle"), "t1e2": older_claude}, 314662),
+                ("mixed agy and claude", {"t1e4": newer_agy, "t1e2": older_claude}, None),
+                ("two agy", {"t1e4": newer_agy, "t1e5": older_agy}, None),
+            ):
+                with self.subTest(pair=pair_name):
+                    self.write_state(terms)
+                    dry = json.loads(self.run_helper(payload, dry_run=True).stdout.strip())
+                    self.assertEqual((dry["handoff"], dry["role_models"]), (False, False))
+                    if want_tokens is not None:
+                        self.assertEqual(dry["coordinator_tokens"], want_tokens)
+                    real = self.run_helper(payload)
+                    self.assertEqual((real.returncode, self.delivered()), (0, []), real.stdout + real.stderr)
+
+        sole = agent("t1d7", 6201, status_state="idle")
+        peer = agent("t1e2", 6302, status_state="idle")
+        with self.subTest(case="the stage refuses when a second fallback candidate appears after planning"):
+            self.write_state({"t1d7": sole})
+            orig_check = role_set.validate_coordinator_transcript
+            def add_peer_after_plan(*a, **kw):
+                self.write_state({"t1d7": sole, "t1e2": peer})
+                return orig_check(*a, **kw)
+            code, out, err = self.run_inprocess(payload, mock.patch.object(role_set, "validate_coordinator_transcript", side_effect=add_peer_after_plan))
+            self.assertEqual((code, self.assert_real_stdout(out), self.delivered()), (0, ([], {"version": 1, "ok": True, "done": 0}), []), out + err)
+            self.assertIn("t1d7", err)
+
+        with self.subTest(case="detached child refuses when a second fallback candidate appears after planning"):
+            sole = agent("t1d7", 6303, status_state="idle")
+            self.write_state({"t1d7": sole})
+            orig_start = role_set.start_notice_send
+            def add_peer(*a, **kw):
+                self.write_state({"t1d7": sole, "t1e2": peer})
+                return orig_start(*a, **kw)
+            code, out, err = self.run_inprocess(payload, mock.patch.object(role_set, "start_notice_send", side_effect=add_peer))
+            actions, _ = self.assert_real_stdout(out)
+            self.assertEqual((code, [a["action"] for a in actions]), (0, ["role_models"]), out + err)
+            result = self.wait_result(actions[0]["result"])
+            self.assertEqual((result["ok"], result["outcome"], bool(result.get("error")), self.sends()),
+                             (False, "not_delivered", True, []), out + err)
+            # The refused notice was not sent: with the peer gone, the next Start plans it again.
+            self.write_state({"t1d7": sole})
+            dry = json.loads(self.run_helper(payload, dry_run=True).stdout.strip())
+            self.assertTrue(dry["role_models"], dry)
+
+    def test_a_fallback_coordinator_that_changes_before_the_stage_gets_nothing(self):
+        space = "sp-unlabeled"
+        payload = {"version": 1, "space": space, "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"}}}
+        self.write_claude_transcript(6201, "sess-6201", 14662, 300000, 0)
+        cwd = self.work_cwd
+        for label, patch in (
+                ("terminal pid", {"pid": 6299, "foreground": {"pid": 6299, "name": "claude", "cwd": cwd}}),
+                ("foreground pid", {"foreground": {"pid": 6298, "name": "claude", "cwd": cwd}}),
+                ("foreground program", {"foreground": {"pid": 6201, "name": "node", "cwd": cwd}})):
+            # After the plan: each later read sees the change. At the last read: only the read of the stage
+            # connection, directly before the typing, sees it.
+            for when, change in (("after the plan", {"mutations": {"t1d7": [patch]}}),
+                                 ("at the last read", {"stage_patches": {"t1d7": patch}})):
+                with self.subTest(case=f"{label} {when}"):
+                    t1d7 = self.term("t1d7", "tb-first", space=space, app="claude-code", status_state="idle", pid=6201,
+                                     fg_name="claude", where="tenant-herdr / 1")
+                    self.write_state({"t1d7": t1d7}, **change)
+                    real = self.run_helper(payload)
+                    self.assertEqual((real.returncode, self.assert_real_stdout(real.stdout), self.delivered()),
+                                     (0, ([], {"version": 1, "ok": True, "done": 0}), []), real.stdout + real.stderr)
+                    self.assertIn("t1d7", real.stderr)
+
+    def test_start_types_nothing_when_a_handoff_command_is_already_in_the_input(self):
+        payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"}}}
+        self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
+        coord = self.term("t33", "tb-coord", app="claude-code", status_state="idle", role="coordinator", pid=5104, fg_name="claude")
+        # The second form is the command of Pi and agy. An owner draft before the command and the wrap of the box keep it.
+        for draft in ("/tenantext:handoff_coordinator claude claude-opus-5-5 max ",
+                      "owner note first /handoff_coordinator pi sol high "):
+            with self.subTest(draft=draft):
+                self.write_state({"t33": coord}, screens={"t33": {"input": draft}})
+                real = self.run_helper(payload)
+                self.assertEqual((real.returncode, self.assert_real_stdout(real.stdout), self.delivered()),
+                                 (0, ([], {"version": 1, "ok": True, "done": 0}), []), real.stdout + real.stderr)
+                self.assertIn("already in the input", real.stderr)
+
+    def test_start_types_nothing_when_the_input_cannot_be_read_safely(self):
+        payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"}}}
+        self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
+        coord = self.term("t33", "tb-coord", app="claude-code", status_state="idle", role="coordinator", pid=5104, fg_name="claude")
+        rule = "\u2500" * 40
+        # Pi scrolled its editor: the command is in a row above the visible rows, and the top rule says so.
+        scrolled = "\n".join(["Pi transcript", "\u2500" * 17 + " \u2191 2 more " + "\u2500" * 13,
+                              "  draft row three", "  draft row four", rule, "  sol \u00b7 idle"])
+        for case, screen in (("an incomplete screen", {"complete": False}),
+                             ("no input box", {"text": "\u23fa Done.\n\u276f \n  claude-opus-5-5 \u00b7 idle"}),
+                             ("a scroll marker over a hidden command", {"text": scrolled})):
+            with self.subTest(case=case):
+                self.write_state({"t33": coord}, screens={"t33": screen})
+                real = self.run_helper(payload)
+                self.assertEqual((real.returncode, self.assert_real_stdout(real.stdout), self.delivered()),
+                                 (0, ([], {"version": 1, "ok": True, "done": 0}), []), real.stdout + real.stderr)
+                self.assertIn("type this command yourself", real.stderr)
+
+    def test_a_stage_whose_read_back_does_not_show_the_command_is_not_staged(self):
+        payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"}}}
+        self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
+        self.write_state({"t33": self.term("t33", "tb-coord", app="claude-code", status_state="idle", role="coordinator",
+                                           pid=5104, fg_name="claude")}, screens={"t33": {"no_echo": True}})
+        code, out, err = self.run_inprocess(payload, mock.patch.object(role_set, "STAGE_ECHO_SECONDS", 0.5))
+        actions, last = self.assert_action_fail(code, out, done=0)
+        self.assertEqual(actions, [], out + err)
+        self.assertIn("look at the coordinator terminal t33", last["error"])
+        # One write, and no second one in the same run.
+        self.assert_staged("t33", ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-5", "max"])
+
+    def stage_case(self, **state):
+        """A coordinator t33 at its prompt above 200000 tokens, the state of the fake `hc`, and the payload of a run."""
+        self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
+        self.write_state({"t33": self.term("t33", "tb-coord", app="claude-code", status_state="idle", role="coordinator",
+                                           pid=5104, fg_name="claude")}, **state)
+        return {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"}}}
+
+    def test_a_refusal_of_hc_type_types_nothing_by_another_path(self):
+        # blocked is a refusal of the run (exit 1); a status that changed after the last read of the helper, checked by
+        # the core as it types, and a held draft of an earlier `hc type` are skips (exit 0).
+        for case, state, failed in (
+                ("blocked", {"type_errors": {"t33": ["blocked", 9]}}, True),
+                ("a turn starts after the last read", {"type_patches": {"t33": {"status": {"app": "claude-code",
+                                                                                           "state": "working"}}}}, False),
+                ("a held draft", {"type_errors": {"t33": ["draft_present", 13]}}, False)):
+            with self.subTest(case=case):
+                real = self.run_helper(self.stage_case(**state))
+                if failed:
+                    self.assert_action_fail(real.returncode, real.stdout, done=0)
+                else:
+                    self.assertEqual((real.returncode, self.assert_real_stdout(real.stdout)),
+                                     (0, ([], {"version": 1, "ok": True, "done": 0})), real.stdout + real.stderr)
+                self.assertEqual((len(self.type_calls()), self.delivered()), (1, []))
+
+    def test_a_core_without_hc_type_stages_by_the_viewer_method(self):
+        real = self.run_helper(self.stage_case(type_errors={"t33": ["needs_update", 1]}))
+        actions, last = self.assert_real_stdout(real.stdout)
+        self.assertEqual((real.returncode, last), (0, {"version": 1, "ok": True, "done": 1}), real.stdout + real.stderr)
+        self.assertEqual([(a["action"], a.get("method"), bool(a.get("detail"))) for a in actions],
+                         [("handoff_staged", "viewer", True)])
+        self.assert_staged("t33", ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-5", "max"])
+        self.assertEqual((len(self.type_calls()), self.typed("hc type")), (1, []))
+
+    def test_an_hc_without_the_subcommand_type_stages_by_the_viewer_method(self):
+        # The core names type_draft in its hello, but this hc refuses the word type (usage, exit 2): the CLI alone
+        # decides, by a check that types nothing.
+        real = self.run_helper(self.stage_case(cli_no_type=True))
+        actions, last = self.assert_real_stdout(real.stdout)
+        self.assertEqual((real.returncode, last), (0, {"version": 1, "ok": True, "done": 1}), real.stdout + real.stderr)
+        self.assertEqual([(a["action"], a.get("method")) for a in actions], [("handoff_staged", "viewer")])
+        self.assert_staged("t33", ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-5", "max"])
+        self.assertEqual(len([c for c in self.type_calls() if "--help" not in c]), 1, self.type_calls())
+
+    def test_an_uncertain_hc_type_reply_types_nothing_more(self):
+        # unavailable can come after the core typed the text: a second `hc type` or the viewer method could double it.
+        real = self.run_helper(self.stage_case(type_errors={"t33": ["unavailable", 5]}))
+        self.assert_action_fail(real.returncode, real.stdout, done=0)
+        self.assertEqual((len(self.type_calls()), self.delivered()), (1, []))
 
     def test_coordinator_tokens_rejects_extra_args_and_handles_failures_and_deadline(self):
         for bad_args in (["--coordinator-tokens", "--dry-run"], ["--coordinator-tokens", "sp-1"], ["--models", "--coordinator-tokens"]):
@@ -1057,14 +1340,16 @@ class RoleSetTests(unittest.TestCase):
         ])
         self.write_proc_entry(proc_root, agy_home, 7000, "bash", children=[7001])
         self.write_proc_entry(proc_root, agy_home, 7001, "agy", ppid=7000, lock_ids=("conv-explicit",))
+        self.write_proc_entry(proc_root, agy_home, 7002, "python3", ppid=7001)
         self.write_proc_entry(proc_root, agy_home, 7100, "bash", children=[7101])
         self.write_proc_entry(proc_root, agy_home, 7101, "agy", ppid=7100, lock_ids=("conv-fallback",))
-        self.write_proc_entry(proc_root, agy_home, 7102, "python3", ppid=7101)
 
+        # The explicit coordinator has a tool child in the foreground (the agy child of the terminal PID gives the
+        # lock); a fallback coordinator needs the agy program itself in the foreground (FALLBACK_FOREGROUND).
         exp = self.term("t81", "tb-agy-exp", space="sp-agy-explicit", app="antigravity", status_state="done",
-                        role="coordinator", pid=7000, fg_pid=7001, fg_name="agy", where="exp / 2")
+                        role="coordinator", pid=7000, fg_pid=7002, fg_name="python3", where="exp / 2")
         fb = self.term("t82", "tb-agy-fb", space="sp-agy-fallback", app="antigravity", status_state="idle",
-                       pid=7100, fg_pid=7102, fg_name="python3", where="proj / 1")
+                       pid=7100, fg_pid=7101, fg_name="agy", where="proj / 1")
         self.write_state({"t81": exp, "t82": fb})
 
         code, out, err = self.run_coordinator_tokens_inprocess(

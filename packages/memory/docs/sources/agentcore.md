@@ -7,7 +7,7 @@ One exception exists: a source with the `review` setting can move a proposed rec
 
 ## Configuration
 
-Keep real values in the settings file of the user, `~/.config/tenant-artifacts/memory-sources.json`.
+Keep real values in the settings file of the user, `~/.config/tenant-servr/memory-sources.json`.
 This example uses synthetic names and paths:
 
 ```json

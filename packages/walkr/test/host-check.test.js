@@ -1,24 +1,32 @@
-import "./no-outer-config.js"; // First: no test reads the artifacts config of the outer user.
+import "./no-outer-config.js"; // First: no test reads the servr config of the outer user.
 import test from "./posix-only-mode.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createServer } from "../src/server.js";
-import { listen, request } from "./server-fixtures.js";
+import { listen, request, useScratchDir } from "./server-fixtures.js";
 import { tmpRoot } from "./tmp-root.js";
 
 // Exercise the request handler without binding an interface or trusting the host of the test machine.
 test("an allowed host opens Compare, not health; health also needs a loopback peer", async (t) => {
+  const dir = await fs.mkdtemp(path.join(tmpRoot, "walkr-host-"));
+  const stateDir = path.join(dir, "state");
+  await fs.mkdir(stateDir, { mode: 0o700 });
+  const scratch = useScratchDir(t, dir, { stateDir });
   const port = 4802;
   const host = `review.example:${port}`;
   const saved = process.env.HUMAN_REVIEW_ALLOWED_HOSTS;
+  const savedState = process.env.HUMAN_REVIEW_STATE_DIR;
   process.env.HUMAN_REVIEW_ALLOWED_HOSTS = host;
-  t.after(() => {
+  process.env.HUMAN_REVIEW_STATE_DIR = stateDir;
+  scratch.addCleanup(() => {
     if (saved === undefined) delete process.env.HUMAN_REVIEW_ALLOWED_HOSTS;
     else process.env.HUMAN_REVIEW_ALLOWED_HOSTS = saved;
+    if (savedState === undefined) delete process.env.HUMAN_REVIEW_STATE_DIR;
+    else process.env.HUMAN_REVIEW_STATE_DIR = savedState;
   });
-  const service = createServer();
-  t.after(() => service.dispose());
+  const service = createServer({ root: path.join(dir, "compare"), feedbackRoot: path.join(dir, "feedback") });
+  scratch.addCleanup(() => service.dispose());
   const [handle] = service.server.listeners("request");
   async function status(host, url, remoteAddress = "127.0.0.1") {
     let code;
@@ -36,18 +44,19 @@ test("an allowed host opens Compare, not health; health also needs a loopback pe
   assert.equal(await status(`localhost:${port}`, "/health", "198.51.100.8"), 403);
 });
 
-// The key walkrPublicOrigin of the artifacts config file (src/allowed-hosts.js): the public host reaches the page with
+// The key walkrPublicOrigin of the servr config file (src/allowed-hosts.js): the public host reaches the page with
 // the rules of the public origin; without the key it is refused as before.
 test("the public host needs the public Origin for a page write and never takes the agent token", async (t) => {
   const dir = await fs.mkdtemp(path.join(tmpRoot, "walkr-public-"));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  const config = path.join(dir, "config", "tenant-artifacts");
+  const stateDir = path.join(dir, "state");
+  const config = path.join(dir, "config", "tenant-servr");
   await fs.mkdir(config, { recursive: true });
-  await fs.mkdir(path.join(dir, "state"), { mode: 0o700 });
-  const f = { stateDir: path.join(dir, "state"), root: path.join(dir, "compare") };
+  await fs.mkdir(stateDir, { mode: 0o700 });
+  const scratch = useScratchDir(t, dir, { stateDir });
+  const f = { ...scratch, root: path.join(dir, "compare"), feedbackRoot: path.join(dir, "feedback") };
   const name = ["walkr", "example", "org"].join(".");
   const origin = `https://${name}`;
-  const env = { HUMAN_REVIEW_COMPARE_ROOT: f.root, XDG_CONFIG_HOME: path.join(dir, "config") };
+  const env = { HUMAN_REVIEW_COMPARE_ROOT: f.root, HUMAN_REVIEW_FEEDBACK_ROOT: f.feedbackRoot, XDG_CONFIG_HOME: path.join(dir, "config") };
   const write = (data) => fs.writeFile(path.join(config, "config.json"), JSON.stringify(data));
 
   await write({ walkrPublicOrigin: origin });

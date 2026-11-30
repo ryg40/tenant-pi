@@ -3,9 +3,9 @@ import type { CodexStatusSnapshot } from "../codex-accounts/status.ts";
 import type { CopilotStatusSnapshot } from "../copilot-usage/status.ts";
 import { CLOCK_SKEW_MS, parseZonedTimestamp } from "../../src/period-end.ts";
 import { ANTIGRAVITY_POLL_MS, checkAntigravity, type AntigravityOptions, type AntigravityResult } from "./antigravity.ts";
-import { checkArtifacts } from "./artifacts.ts";
+import { checkServr } from "./servr.ts";
 import { checkOkknow } from "./okknow.ts";
-import type { ArtifactsServer, DashboardSnapshot, IntegrationSnapshot, IntegrationSource, LimitsAccount, LimitsPeriod, LimitsSnapshot, LimitsWindow, OkknowState, StatusSnapshot, StatusState } from "./types.ts";
+import type { ServrServer, DashboardSnapshot, IntegrationSnapshot, IntegrationSource, LimitsAccount, LimitsPeriod, LimitsSnapshot, LimitsWindow, OkknowState, StatusSnapshot, StatusState } from "./types.ts";
 
 const states = new Set(["ok", "warning", "error", "unknown"]);
 export function state(value: unknown): StatusState {
@@ -249,18 +249,18 @@ export function antigravityStatus(result: AntigravityResult, lifetimeFloor = 0):
 
 export type HealthFetch = typeof fetch;
 export type OkknowCheck = typeof checkOkknow;
-export type ArtifactsCheck = typeof checkArtifacts;
+export type ServrCheck = typeof checkServr;
 export type AntigravityCheck = (track: (stop: () => void) => () => void, options: Pick<AntigravityOptions, "usage">) => Promise<AntigravityResult>;
 export class HealthAdapter {
   private controllers = new Set<AbortController>();
   private disposed = false;
   private fetcher: HealthFetch;
   private okknowCheck: OkknowCheck;
-  private artifactsCheck: ArtifactsCheck;
+  private servrCheck: ServrCheck;
   private antigravityCheck: AntigravityCheck;
   private stops = new Set<() => void>();
-  constructor(fetcher: HealthFetch = fetch, okknowCheck: OkknowCheck = checkOkknow, artifactsCheck: ArtifactsCheck = checkArtifacts, antigravityCheck: AntigravityCheck = checkAntigravity) {
-    this.fetcher = fetcher; this.okknowCheck = okknowCheck; this.artifactsCheck = artifactsCheck; this.antigravityCheck = antigravityCheck;
+  constructor(fetcher: HealthFetch = fetch, okknowCheck: OkknowCheck = checkOkknow, servrCheck: ServrCheck = checkServr, antigravityCheck: AntigravityCheck = checkAntigravity) {
+    this.fetcher = fetcher; this.okknowCheck = okknowCheck; this.servrCheck = servrCheck; this.antigravityCheck = antigravityCheck;
   }
   /** The Antigravity reading from `agy -p "/usage"`, in the background, through the shared reading of the computer. */
   async antigravity(usage: "auto" | "on" = "auto"): Promise<AntigravityResult> {
@@ -272,10 +272,10 @@ export class HealthAdapter {
     if (this.disposed) return undefined;
     return this.okknowCheck(stop => { this.stops.add(stop); return () => this.stops.delete(stop); });
   }
-  /** The artifact server state from the `artifacts` CLI, in the background. `undefined`: no CLI. */
-  async artifacts(): Promise<ArtifactsServer | undefined> {
+  /** The servr state from the `servr` CLI, in the background. `undefined`: no CLI. */
+  async servr(): Promise<ServrServer | undefined> {
     if (this.disposed) return undefined;
-    return this.artifactsCheck(stop => { this.stops.add(stop); return () => this.stops.delete(stop); });
+    return this.servrCheck(stop => { this.stops.add(stop); return () => this.stops.delete(stop); });
   }
   async check(source: "OK" | "OV", url: string, timeout: number, lifetime: number): Promise<IntegrationSnapshot> {
     const controller = new AbortController();

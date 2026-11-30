@@ -2,42 +2,79 @@
 """The kit component agy: rules, skills, hooks and the OpenViking parts of Antigravity CLI (agy) in ~/.gemini.
 
 Usage:
-  kit_agy.py plan   [--skill DIR]... [--artifacts] [--gemini DIR]
-  kit_agy.py apply  [--skill DIR]... [--artifacts] [--gemini DIR]
+  kit_agy.py plan   [--skill DIR]... [--artifactr] [--walkr] [--mcp-codemode PROFILE] [--gemini DIR]
+  kit_agy.py apply  [--skill DIR]... [--artifactr] [--walkr] [--mcp-codemode PROFILE] [--gemini DIR]
   kit_agy.py remove [--gemini DIR]
 
 --gemini is the agy user folder (default ~/.gemini). --skill names one skill folder of this kit (a folder with
-SKILL.md); install.sh passes the kit skills of the chosen modules. --artifacts says that the module artifacts is
-chosen. The kit is the repository that holds this script.
+SKILL.md); install.sh passes the kit skills of the chosen modules. --artifactr says that the module servr is
+chosen. --walkr says that the module walkr is chosen (see Walkr links); no --skill folder may then have the name of a
+Walkr skill. --mcp-codemode says that the module mcp-codemode is chosen, and names the Pi profile folder whose mcp.json
+holds the upstream servers (see Codemode). The kit is the repository that holds this script.
 
 Actions:
   plan    print one line for each action of apply, with the same words; change nothing
   apply   1. stop with one line and exit 0 when <gemini>/config is not a folder (agy never ran); create nothing
           2. link the rules style.md and tenant-kit.md of packages/agy/rules into <gemini>/config/rules/, and
-             tenant-kit-artifacts.md only with --artifacts (else remove that link while it points into the kit)
-          3. link each --skill folder as <gemini>/config/skills/<name>; remove each link there that points into
-             the kit and is not in the list
+             tenant-kit-artifactr.md only with --artifactr (else remove that link while it points into the kit)
+          3. link each --skill folder as <gemini>/config/skills/<name>; always link the command skills of
+             CORE_COMMAND_SKILLS (/ste and /ops-footer) from packages/agy/skills/; when herdr is in the list, also
+             link the command skills of HERDR_COMMAND_SKILLS from there; remove each link there that points into the
+             kit and is not in the list. With --walkr, link the three Walkr skills (see Walkr links); without it,
+             remove the Walkr links of the kit
           4. set the hooks.json key tenant-kit: the kit command rules for run_command
           5. with the OpenViking Claude Code plugin only: the hooks.json key openviking, mcpServers.openviking in
              mcp_config.json and three read-only allow rules in antigravity-cli/settings.json. Without the plugin,
-             remove the kit's own older ones and say so
+             remove the kit's own older ones and say so. With --mcp-codemode: the list file, mcpServers.codemode in
+             the same edit of mcp_config.json and the one allow rule of codemode_read (see Codemode); without it,
+             remove the kit's own codemode entry and rule
           6. the sandbox rules in permissions.allow of antigravity-cli/settings.json, by the chosen skills (see
              Sandbox rules); remove each rule of the record that is not wanted now (see Allow rules). In the same
              edit, set the key statusLine to the ops-footer status line of the kit (see Status line)
           7. run `herdr integration install antigravity-cli` when herdr is on PATH and --gemini is ~/.gemini
           8. warn when a shell start file holds the PATH line of the agy installer; change no shell file
   remove  delete the fixed names of the component while they are the kit's: the links in rules/ and skills/ that
-          point into the kit, the hooks.json keys tenant-kit and openviking when each command points into the kit,
-          mcpServers.openviking of the kit shape, each allow rule of the record (see Allow rules) and the key
-          statusLine while it equals the value of its record (see Status line); the allow-rules record then holds an
-          empty list and the statusLine record null. Each other file, key and rule stays.
+          point into the kit, the Walkr links of the kit (see Walkr links), the hooks.json keys tenant-kit and
+          openviking when each command points into the kit, mcpServers.openviking of the kit shape,
+          mcpServers.codemode while it equals the entry of its record (see Codemode), each allow rule of the record
+          (see Allow rules) and the key statusLine while it equals the value of its record (see Status line); the
+          allow-rules record then holds an empty list, and the codemode and statusLine records null. Each other file,
+          key and rule stays, also the codemode list file.
+
+Codemode: the module mcp-codemode gives agy the kit MCP server packages/agy-codemode/server.mjs under the name
+codemode. Its tool codemode_read runs a script that calls only the read-only tools of the list file; its tool codemode
+runs each script, and agy asks the user each time. apply writes:
+  - the list file <gemini>/config/tenant-kit-codemode.json with the defaults of CODEMODE_DEFAULTS, only when no file
+    or link has that name: a list file of the user is never written. It names the servers of <profile>/mcp.json that a
+    script reaches and, per server, the read-only tools.
+  - mcpServers.codemode = {"command": "node", "args": [<server.mjs>, "--list", <list file>, "--mcp",
+    <profile>/mcp.json]}. The record <gemini>/config/tenant-kit-codemode-entry.json, {"version": 1, "codemode":
+    <object or null>}, holds the exact entry that the kit wrote and that is still there. An entry codemode is the
+    kit's only when it equals that entry as JSON; with no record, no entry is the kit's. An entry codemode of the user
+    (also one of the same shape) stays, with one `skipped:` line that names the clash, and the kit then writes no
+    codemode entry and no codemode rule. The record is written after mcp_config.json, the same way and with the same
+    refusals as the statusLine record (see Status line): a record that is a link, invalid JSON or of another shape
+    gives one `skipped:` line, and the kit then writes and deletes no codemode entry and adds no codemode rule; the
+    codemode rule goes when the allow-rules record holds it (see Allow rules).
+  - the one allow rule mcp(codemode/codemode_read), by the rules of Allow rules. The kit never writes a rule for the
+    tool codemode.
+plan and apply report each entry of permissions.allow that lets agy run the tool codemode with no question with one
+`warning:` line, while the module is chosen or mcp_config.json has an entry codemode; the kit deletes no such rule
+of the user. The check takes each entry in one normal form (lower case, each white space removed) and reports
+mcp(<server>) and mcp(<server>/<tool>) when <server> matches codemode and <tool> matches codemode as a glob pattern
+(for example mcp(codemode), mcp(codemode/*), mcp(*/codemode), mcp(*), mcp(code*/*)). Other spellings that agy may
+accept are not checked.
+The server needs the node_modules of packages/agy-codemode (install.sh runs npm ci there when node cannot load the
+two dependencies); without them, one `warning:` line.
 
 Sandbox rules: the agy terminal sandbox hides ~/.config, the host processes and the network. The kit writes these
 rules into permissions.allow, one group per line of the plan:
   --skill herdr    read_file(<config home>/herdr-skill), write_file(<state home>/herdr-skill), write_file(<herdr-core
                    runtime folder>), and command(python3 <dir>/<script>) for each script of HERDR_SCRIPTS, with <dir>
                    the real folder of the skill in the kit and the link <gemini>/config/skills/herdr/scripts
-  --skill dummies  read_file(<config home>/dummies-skill), and command(python3 <dir>/page.py) in the two kinds of path
+  --skill dummies  read_file(<config home>/dummies-skill), and command(python3 <dir>/page.py) and
+                   command(python3 <dir>/state.py status) in the two kinds of path; no rule for state.py on, off, log
+                   or format, because they change the state file
   --skill okknow   command(okknow read), command(okknow ls), command(okknow search)
 <config home> is XDG_CONFIG_HOME when it is absolute, else ~/.config; <state home> is XDG_STATE_HOME when it is
 absolute, else ~/.local/state. The herdr-core runtime folder is <XDG_RUNTIME_DIR>/herdr-core when XDG_RUNTIME_DIR is
@@ -50,12 +87,12 @@ another path is not written: one line `skipped: ...` for that path. With a home 
 writes no sandbox rule and says so. An entry of permissions.allow that is not a string stays in its place.
 
 Allow rules: the record <gemini>/config/tenant-kit-allow-rules.json, {"version": 1, "rules": [...]}, holds each rule
-(the three OpenViking rules and the sandbox rules) that the kit itself put into permissions.allow and that is still
-there. For each wanted rule, apply keeps a rule that is in the list and in the record; leaves a rule that is in the
-list and not in the record (the user's; the kit never adopts a rule); and adds and records a rule that is not in the
-list. apply deletes each rule of the record that is not wanted now; remove deletes each rule of the record. A rule
-that is not in the record is never deleted, also when its text equals a rule of the kit; one line names how many such
-entries the kit leaves. A rule of the record that is no longer in the list leaves the record. With no record file
+(the three OpenViking rules, the sandbox rules and the codemode rule) that the kit itself put into permissions.allow
+and that is still there. For each wanted rule, apply keeps a rule that is in the list and in the record; leaves a
+rule that is in the list and not in the record (the user's; the kit never adopts a rule); and adds and records a rule
+that is not in the list. apply deletes each rule of the record that is not wanted now; remove deletes each rule of
+the record. A rule that is not in the record is never deleted, also when its text equals a rule of the kit; one line
+names how many such entries the kit leaves. A rule of the record that is no longer in the list leaves the record. With no record file
 (an older kit, or rules written by hand) the kit owns no rule. settings.json is written first and the record after
 it, so a stopped run can leave a rule of the kit as the user's, never a rule of the user in the record. When the
 edit of settings.json is skipped, the record stays as it is. A record that is a link, invalid JSON or of another
@@ -79,6 +116,12 @@ it.
 Links: a free place gets a link; a broken link or a link into the kit is replaced; each other file, folder or link
 stays byte-equal, with one line `skipped: ...`. A link is the kit's when its own target path (the first hop, not
 the end of a chain of links) lies in the kit folder. The kit writes through no link below <gemini>.
+Walkr links: the Walkr skills walkr, walkr-compare and walkr-feedback of the kit are templates with {{...}}
+placeholders. The Walkr setup (packages/walkr/src/setup.js) writes the rendered copies to ~/.agents/skills/<name>. With
+--walkr, apply links <gemini>/config/skills/<name> to that copy, by the rules of Links. A link there is also the
+kit's when its own target path is ~/.agents/skills/<the same name>, so apply keeps or replaces it and remove deletes
+it. A copy with no SKILL.md gets no link and one line `walkr: ...` (plan says that apply links it when it exists),
+and a Walkr link of the kit at that place is removed; the exit stays 0. With a home folder that is not absolute, the kit writes no Walkr link and says so.
 JSON files: an absent or empty file counts as {}; a link, invalid JSON, or a container of the kit of the wrong type
 is skipped with one line (mcpServers when the kit adds its entry; permissions and permissions.allow on each edit of
 settings.json, also with no wanted rule, so that file then gets no statusLine change either); each other key and the
@@ -100,6 +143,7 @@ sys.dont_write_bytecode = True
 
 import argparse  # noqa: E402
 import datetime  # noqa: E402
+import fnmatch  # noqa: E402
 import functools  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
@@ -114,7 +158,7 @@ import tempfile  # noqa: E402
 KIT = Path(__file__).resolve().parents[1]
 PACKAGE = KIT / "packages" / "agy"
 RULES = ("style.md", "tenant-kit.md")
-ARTIFACTS_RULE = "tenant-kit-artifacts.md"
+ARTIFACTR_RULE = "tenant-kit-artifactr.md"
 ALLOW = ("mcp(openviking/find)", "mcp(openviking/search)", "mcp(openviking/read)")
 HERDR_SKILL = KIT / "packages" / "tenantext" / "skills" / "herdr"
 DUMMIES_SKILL = KIT / "packages" / "tenantext" / "skills" / "coordinator-skills" / "dummies"
@@ -122,9 +166,20 @@ DUMMIES_SKILL = KIT / "packages" / "tenantext" / "skills" / "coordinator-skills"
 # words of the command literally, so each script needs its own rule; a folder rule would not match.
 HERDR_SCRIPTS = ("init.py", "panes.py", "spawn.py", "ask.py", "last-reply.py", "close.py", "handoff.py",
                  "resources.py")
+# The commands of the dummies skill that an agent pane runs outside the sandbox. The state check gets the word status
+# in its rule, so the words on, off, log and format of state.py, which change the state file, keep the normal approval.
+DUMMIES_COMMANDS = ("page.py", "state.py status")
 # The command-line scripts of the herdr skill that no agent pane runs: role_set.py is the Start helper of the Herdr
 # app (herdr-role-set) and runs with no pane terminal. They get no rule.
 HERDR_NOT_PANE = ("role_set.py",)
+# The agy command skills of packages/agy/skills/ that belong to the herdr skill.
+HERDR_COMMAND_SKILLS = ("handoff_coordinator", "spawn_agent")
+# The agy command skills of packages/agy/skills/ of the core of the component: /ste and /ops-footer. apply links them
+# always, also with no --skill.
+CORE_COMMAND_SKILLS = ("ste", "ops-footer")
+# The skills of the module walkr (SKILL_NAMES of packages/walkr/src/setup.js). Their kit folders are templates, so agy
+# gets a link to the copy that the Walkr setup renders into ~/.agents/skills/<name>.
+WALKR_SKILLS = ("walkr", "walkr-compare", "walkr-feedback")
 OKKNOW_RULES = ("command(okknow read)", "command(okknow ls)", "command(okknow search)")
 SANDBOX_SKILLS = ("herdr", "dummies", "okknow")
 PLUGIN_CACHE = Path(".claude", "plugins", "cache", "openviking", "openviking-memory")
@@ -134,6 +189,29 @@ OV_HOOKS = (("SessionStart", "openviking-session-start.mjs", 20),
             ("PreInvocation", "openviking-prompt-recall.mjs", 20),
             ("Stop", "openviking-capture.mjs", 30))
 STATUSLINE_SCRIPT = PACKAGE / "scripts" / "statusline-ops-footer.mjs"
+# The codemode server of the module mcp-codemode (see Codemode).
+CODEMODE_PACKAGE = KIT / "packages" / "agy-codemode"
+CODEMODE_SERVER = "codemode"
+CODEMODE_SCRIPT = Path("packages", "agy-codemode", "server.mjs")
+CODEMODE_TOOL = "codemode"
+CODEMODE_RULE = "mcp(codemode/codemode_read)"
+CODEMODE_LIST = "tenant-kit-codemode.json"
+CODEMODE_RECORD = "tenant-kit-codemode-entry.json"
+# An allow entry in the normal form of open_codemode_rules: mcp(<server>) or mcp(<server>/<tool>). An answer 3 on the
+# card of a codemode call writes mcp(codemode/codemode).
+MCP_RULE = re.compile(r"mcp\(([^/()]*)(?:/([^()]*))?\)")
+# The defaults of the list file: the servers okknow, donsetch and grep, and their tools that only read.
+CODEMODE_DEFAULTS = {
+    "version": 1,
+    "servers": ["okknow", "donsetch", "grep"],
+    "readOnly": {
+        "okknow": ["search", "audit", "links", "history"],
+        "donsetch": ["web_fetch", "web_search"],
+        "grep": ["searchGitHub"],
+    },
+}
+# The installed dependencies that the server imports.
+CODEMODE_DEPENDENCIES = ("@earendil-works/pi-codemode", "@earendil-works/pi-mcp")
 INSTALLER_MARK = "# Added by Antigravity CLI installer"
 SHELL_FILES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile")
 
@@ -159,6 +237,18 @@ def first_hop(link):
 def is_kit_link(path):
     """True when path is a link whose own target lies in this kit (a broken link too)."""
     return path.is_symlink() and in_kit(first_hop(path))
+
+
+def walkr_copy(home, name):
+    """The rendered copy of a Walkr skill that the Walkr setup writes: ~/.agents/skills/<name>."""
+    return home / ".agents" / "skills" / name
+
+
+def is_walkr_link(path, home):
+    """True when path is the kit's link to the rendered copy of its Walkr skill: the name is a Walkr skill and the own
+    target of the link (the first hop) is ~/.agents/skills/<the same name>, also when that copy is absent."""
+    return (path.name in WALKR_SKILLS and path.is_symlink()
+            and first_hop(path) == os.path.abspath(walkr_copy(home, path.name)))
 
 
 def node_command(path):
@@ -193,8 +283,11 @@ def hook_entry(path, timeout):
 
 
 def kit_hooks_key():
-    return {"PreToolUse": [{"matcher": "run_command",
-                            "hooks": hook_entry(PACKAGE / "hooks" / "pre-tool-use.mjs", 10)}]}
+    return {
+        "PreToolUse": [{"matcher": "run_command",
+                        "hooks": hook_entry(PACKAGE / "hooks" / "pre-tool-use.mjs", 10)}],
+        "SessionStart": hook_entry(PACKAGE / "hooks" / "travelr-job.mjs", 10),
+    }
 
 
 def ov_hooks_key():
@@ -243,6 +336,28 @@ def is_kit_mcp(value):
     return (isinstance(value, dict) and set(value) == {"command", "args"} and value["command"] == "node"
             and isinstance(value["args"], list) and len(value["args"]) == 1 and isinstance(value["args"][0], str)
             and value["args"][0].endswith("/" + PROXY.as_posix()))
+
+
+def codemode_entry(list_file, profile):
+    """The mcpServers.codemode value that apply writes."""
+    return {"command": "node", "args": [str(KIT / CODEMODE_SCRIPT), "--list", str(list_file), "--mcp",
+                                        str(profile / "mcp.json")]}
+
+
+def opens_codemode(rule):
+    """True when an allow entry lets agy run the tool codemode with no question. The entry is taken in one normal
+    form (lower case, each white space removed); a rule for the whole server (mcp(<server>)) counts, and each place
+    is a glob pattern."""
+    match = MCP_RULE.fullmatch(re.sub(r"\s+", "", rule).lower())
+    if not match:
+        return False
+    server, tool = match.group(1), match.group(2)
+    return fnmatch.fnmatchcase(CODEMODE_SERVER, server) and (tool is None or fnmatch.fnmatchcase(CODEMODE_TOOL, tool))
+
+
+def open_codemode_rules(allow):
+    """The entries of permissions.allow that let agy run the tool codemode with no question."""
+    return [rule for rule in allow if isinstance(rule, str) and opens_codemode(rule)] if isinstance(allow, list) else []
 
 
 def version_parts(name):
@@ -325,8 +440,8 @@ def sandbox_groups(home, gemini, env):
                   commands((link / "herdr" / "scripts", HERDR_SKILL / "scripts"), HERDR_SCRIPTS)))
     dummies = [("dummies mount", [("read_file(" + str(config_home / "dummies-skill") + ")",
                                    config_home / "dummies-skill")]),
-               ("dummies page.py (command, outside the sandbox)",
-                commands((link / "dummies" / "scripts", DUMMIES_SKILL / "scripts"), ("page.py",)))]
+               ("dummies page.py and state.py status (command, outside the sandbox)",
+                commands((link / "dummies" / "scripts", DUMMIES_SKILL / "scripts"), DUMMIES_COMMANDS))]
     okknow = [("okknow read ls search (command, outside the sandbox)", [(rule, None) for rule in OKKNOW_RULES])]
     return {"herdr": herdr, "dummies": dummies, "okknow": okknow}, notes
 
@@ -338,8 +453,8 @@ STATUSLINE_RECORD = "tenant-kit-statusline.json"
 def kit_rule_texts(groups):
     """Each allow rule text that the kit can write for the current paths: the three OpenViking rules and each
     sandbox rule of the three skills. The kit uses it only to count the entries of the user with such a text."""
-    return set(ALLOW) | {rule for skill in groups.values() for _, rules in skill for rule, path in rules
-                         if path is None or not unsafe(path)}
+    return set(ALLOW) | {CODEMODE_RULE} | {rule for skill in groups.values() for _, rules in skill
+                                           for rule, path in rules if path is None or not unsafe(path)}
 
 
 def link_place(gemini, name):
@@ -375,6 +490,7 @@ class Run:
         self.config = gemini / "config"
         self.record = self.config / RECORD
         self.statusline_record = self.config / STATUSLINE_RECORD
+        self.codemode_record = self.config / CODEMODE_RECORD
         self.stamp = utc_stamp()
 
     def say(self, line):
@@ -402,10 +518,10 @@ class Run:
 
     # Links ------------------------------------------------------------------------------------------------------
 
-    def link(self, src, dest):
+    def link(self, src, dest, owned=is_kit_link):
         if dest.is_symlink() and os.readlink(dest) == str(src):
             return
-        if dest.is_symlink() and dest.exists() and not is_kit_link(dest):
+        if dest.is_symlink() and dest.exists() and not owned(dest):
             self.say("skipped: " + str(dest) + " links to another place: " + os.readlink(dest))
             return
         if not dest.is_symlink() and dest.exists():
@@ -418,33 +534,62 @@ class Run:
         os.symlink(src, tmp)
         os.replace(tmp, dest)
 
-    def unlink_kit(self, dest):
-        if is_kit_link(dest):
+    def unlink_kit(self, dest, owned=is_kit_link):
+        if owned(dest):
             self.say("unlink: " + str(dest))
             if not self.dry:
                 dest.unlink()
 
-    def rules(self, artifacts):
+    def is_own_walkr(self, dest):
+        """A link at a Walkr place that the kit may replace or delete: a link into the kit or a Walkr link."""
+        return is_kit_link(dest) or is_walkr_link(dest, self.home)
+
+    def rules(self, artifactr):
         folder = self.config / "rules"
         if not self.safe_dir(folder, create=True):
             return
-        for name in RULES + ((ARTIFACTS_RULE,) if artifacts else ()):
+        for name in RULES + ((ARTIFACTR_RULE,) if artifactr else ()):
             self.link(PACKAGE / "rules" / name, folder / name)
-        if not artifacts:
-            self.unlink_kit(folder / ARTIFACTS_RULE)
+        if not artifactr:
+            self.unlink_kit(folder / ARTIFACTR_RULE)
 
-    def skills(self, skills):
+    def skills(self, skills, walkr):
         folder = self.config / "skills"
-        if not skills and not folder.is_dir():
-            return
         if not self.safe_dir(folder, create=True):
             return
-        names = {skill.name for skill in skills}
-        for skill in skills:
+        wanted = list(skills) + [PACKAGE / "skills" / name for name in CORE_COMMAND_SKILLS]
+        herdr = skill_src(skills, "herdr")
+        if herdr is not None:
+            # The command skills read files of the herdr link, so they come only when that place is the kit's.
+            if kit_place(self.gemini, folder / "herdr", herdr):
+                wanted += [PACKAGE / "skills" / name for name in HERDR_COMMAND_SKILLS]
+            else:
+                self.say("skipped: the command skills " + ", ".join(HERDR_COMMAND_SKILLS) + ": the place "
+                         + str(folder / "herdr") + " is not the kit's link")
+        names = {skill.name for skill in wanted}
+        for skill in wanted:
             self.link(skill, folder / skill.name)
         for entry in sorted(folder.iterdir()) if folder.is_dir() else ():
             if entry.name not in names:
                 self.unlink_kit(entry)
+        if walkr and not self.home.is_absolute():
+            self.say("skipped: walkr links: the home folder " + repr(str(self.home)) + " is not absolute; the kit "
+                     "writes no Walkr link")
+            walkr = False
+        for name in WALKR_SKILLS:
+            dest, copy = folder / name, walkr_copy(self.home, name)
+            if walkr and (copy / "SKILL.md").is_file():
+                self.link(copy, dest, owned=self.is_own_walkr)
+                continue
+            if walkr and self.dry:
+                # install.sh runs the Walkr setup after its plan and before the agy step, so apply can find the copy.
+                self.say("walkr: no rendered copy " + str(copy / "SKILL.md") + " yet; apply links " + str(dest)
+                         + " when it exists (install.sh writes it in the walkr step, before the agy step)")
+            elif walkr:
+                self.say("walkr: no rendered copy " + str(copy / "SKILL.md") + ", so no link " + str(dest) + "; the "
+                         "Walkr setup of install.sh --with walkr writes the copy")
+            # Without the module walkr or its copy: no Walkr link of the kit stays.
+            self.unlink_kit(dest, owned=lambda path: is_walkr_link(path, self.home))
 
     # JSON files -------------------------------------------------------------------------------------------------
 
@@ -526,19 +671,118 @@ class Run:
             return data
         self.edit_json(self.config / "hooks.json", change)
 
-    def mcp(self, plugin):
+    def mcp(self, plugin, codemode=None):
+        """One edit of mcp_config.json: mcpServers.openviking by the plugin, mcpServers.codemode by the profile of
+        --mcp-codemode and by the record of the codemode entry (see Codemode); then the record. Without the plugin
+        and --mcp-codemode (also for remove), it deletes the kit's own entries. True when mcpServers.codemode is the
+        kit's entry after the edit."""
+        found = self.read_value_record(self.codemode_record, "codemode", "the kit writes and deletes no mcpServers."
+                                       + CODEMODE_SERVER + " and adds no " + CODEMODE_RULE + " rule; that rule goes "
+                                       "when the allow-rules record " + str(self.record) + " holds it")
+        record_ok = found is not False
+        recorded, record_exists = found if record_ok else (None, False)
+        result = {"codemode": False, "record": recorded}
+
         def change(data, path):
             servers = data.get("mcpServers")
-            if plugin:
+            if plugin or (codemode and record_ok):
                 if "mcpServers" not in data:
                     servers = data["mcpServers"] = {}
                 elif not isinstance(servers, dict):
                     raise Skip("has mcpServers that is not a JSON object")
+            if plugin:
                 servers["openviking"] = {"command": "node", "args": [str(plugin / PROXY)]}
             elif isinstance(servers, dict) and is_kit_mcp(servers.get("openviking")):
                 del servers["openviking"]
+            if record_ok:
+                self.codemode_change(servers if isinstance(servers, dict) else {}, path, codemode, recorded, result)
             return data
-        self.edit_json(self.config / "mcp_config.json", change)
+        if not self.edit_json(self.config / "mcp_config.json", change):
+            return False
+        if record_ok:
+            self.write_value_record(self.codemode_record, "codemode", result["record"], recorded, record_exists)
+        return result["codemode"]
+
+    def codemode_change(self, servers, path, codemode, recorded, result):
+        """Set or delete mcpServers.codemode in the servers object in place; see Codemode. The entry is the kit's
+        only when it equals the entry of the record; result["record"] gets the kit's entry after the change."""
+        present = CODEMODE_SERVER in servers
+        owned = present and recorded is not None and same_json(servers[CODEMODE_SERVER], recorded)
+        result["record"] = None
+        if not codemode:
+            if owned:
+                del servers[CODEMODE_SERVER]
+            return
+        if present and not owned:
+            self.say("skipped: " + str(path) + " key mcpServers." + CODEMODE_SERVER + " is not the entry of the record "
+                     + str(self.codemode_record) + " (yours, a name clash); the kit leaves it and writes no codemode "
+                     "entry and no " + CODEMODE_RULE + " rule")
+            return
+        value = codemode_entry(self.config / CODEMODE_LIST, codemode)
+        if not (present and same_json(servers[CODEMODE_SERVER], value)):
+            self.say("codemode: mcpServers." + CODEMODE_SERVER + " runs node " + " ".join(value["args"]))
+        servers[CODEMODE_SERVER] = value
+        result["codemode"] = True
+        result["record"] = value
+
+    def codemode_parts(self, profile):
+        """The list file with the defaults when no file has its name, and one line for each missing part that the
+        server needs (see Codemode)."""
+        path = self.config / CODEMODE_LIST
+        if path.is_symlink():
+            self.say("skipped: " + str(path) + " is a link; the kit writes nothing through it")
+        elif path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, UnicodeDecodeError):
+                data = None
+            if is_version_1(data) and isinstance(data.get("servers"), list):
+                self.say("codemode: keep the list file " + str(path) + " (servers: "
+                         + ", ".join(str(name) for name in data["servers"]) + ")")
+            else:
+                self.say("warning: " + str(path) + " is not a list file of version 1; the kit keeps it, and the "
+                         "codemode server does not start until you repair it")
+        else:
+            self.say("write: " + str(path) + " (the default list: servers " + ", ".join(CODEMODE_DEFAULTS["servers"])
+                     + ")")
+            if not self.dry:
+                # O_EXCL: a list file that appears in the meantime is the user's and stays.
+                try:
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                except FileExistsError:
+                    self.say("skipped: " + str(path) + " appeared during the run; the kit keeps it")
+                else:
+                    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                        json.dump(CODEMODE_DEFAULTS, handle, indent=2)
+                        handle.write("\n")
+        if not (profile / "mcp.json").is_file():
+            self.say("warning: codemode: " + str(profile / "mcp.json") + " does not exist; a script reaches no server "
+                     "until it does")
+        missing = [name for name in CODEMODE_DEPENDENCIES
+                   if not (CODEMODE_PACKAGE / "node_modules" / name / "package.json").is_file()]
+        if missing:
+            self.say(("codemode: " if self.dry else "warning: codemode: ") + str(CODEMODE_PACKAGE)
+                     + " has no node_modules for " + ", ".join(missing) + "; the server needs npm ci --ignore-scripts "
+                     "--omit=dev in that folder (install.sh runs it before the agy step)")
+
+    def codemode_findings(self, codemode):
+        """One `warning:` line for each entry of permissions.allow that lets agy run the tool codemode with no
+        question, while the module is chosen or mcp_config.json has an entry codemode. Reads; writes nothing."""
+        def read(path):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+            except (OSError, ValueError, UnicodeDecodeError):
+                return None
+            return data if isinstance(data, dict) else None
+        servers = (read(self.config / "mcp_config.json") or {}).get("mcpServers")
+        if not codemode and not (isinstance(servers, dict) and CODEMODE_SERVER in servers):
+            return
+        settings = self.gemini / "antigravity-cli" / "settings.json"
+        permissions = (read(settings) or {}).get("permissions")
+        for rule in open_codemode_rules(permissions.get("allow") if isinstance(permissions, dict) else None):
+            self.say("warning: " + str(settings) + " permissions.allow holds " + rule + ": agy runs each codemode "
+                     "script with no question. Delete the rule, and answer the card of a codemode call with option 1 "
+                     "or 2, never 3")
 
     def sandbox(self, skills):
         """The wanted sandbox rules (in order) and the full set that the kit owns; print one line per group."""
@@ -580,8 +824,9 @@ class Run:
                 for note in notes:
                     self.say(note)
         if any(rule.startswith("command(") for rule in wanted):
-            self.say("warning: the command(...) rules let the named Herdr scripts, page.py and three read-only okknow "
-                     "commands leave the agy terminal sandbox with no question; they apply to a new agy session")
+            self.say("warning: the command(...) rules let the named Herdr scripts, page.py, state.py status and three "
+                     "read-only okknow commands leave the agy terminal sandbox with no question; they apply to a new agy "
+                     "session")
         if not wanted:
             self.say("sandbox: no herdr, dummies or okknow skill; no sandbox rules")
         return wanted, kit_rule_texts(groups)
@@ -607,33 +852,40 @@ class Run:
         self.say("skipped: " + str(path) + " " + refusal + "; the kit owns no allow rule, adds none and deletes none")
         return None
 
-    def read_statusline_record(self):
-        """The statusLine value of the record (None: the kit owns none) and whether the file exists; False when the
-        record is a link, invalid JSON or of another shape (the kit then touches no statusLine)."""
-        path = self.statusline_record
+    def read_value_record(self, path, key, refused):
+        """The value of a record {"version": 1, <key>: <object or null>} (None: the kit owns none) and whether the
+        file exists; False when the record is a link, invalid JSON or of another shape: one `skipped:` line that ends
+        with the text refused, and the kit then touches no such value."""
         if not (path.exists() or path.is_symlink()):
             return None, False
         data = None
         if path.is_symlink():
             refusal = "is a link"
         else:
-            refusal = "is not a record of version 1 with a statusLine object or null"
+            refusal = "is not a record of version 1 with a " + key + " object or null"
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError, UnicodeDecodeError):
                 refusal = "is not valid JSON"
-        if (is_version_1(data) and "statusLine" in data
-                and (data["statusLine"] is None or isinstance(data["statusLine"], dict))):
-            return data["statusLine"], True
-        self.say("skipped: " + str(path) + " " + refusal + "; the kit sets and deletes no statusLine")
+        if is_version_1(data) and key in data and (data[key] is None or isinstance(data[key], dict)):
+            return data[key], True
+        self.say("skipped: " + str(path) + " " + refusal + "; " + refused)
         return False
 
-    def write_statusline_record(self, value, old, exists):
-        """Write the statusLine record after settings.json; no write when it does not change, no new file for null."""
+    def write_value_record(self, path, key, value, old, exists):
+        """Write a value record after its JSON file; no write when it does not change, no new file for null."""
         if same_json(value, old) and (exists or value is None):
             return
-        self.say("write: " + str(self.statusline_record))
-        self.write_json(self.statusline_record, {"version": 1, "statusLine": value}, exists)
+        self.say("write: " + str(path))
+        self.write_json(path, {"version": 1, key: value}, exists)
+
+    def read_statusline_record(self):
+        """The statusLine value of the record; see read_value_record."""
+        return self.read_value_record(self.statusline_record, "statusLine", "the kit sets and deletes no statusLine")
+
+    def write_statusline_record(self, value, old, exists):
+        """Write the statusLine record after settings.json."""
+        self.write_value_record(self.statusline_record, "statusLine", value, old, exists)
 
     def write_record(self, rules, old, exists):
         """Write the record after settings.json; no write when it does not change, no new file for no rule."""
@@ -774,12 +1026,12 @@ class Run:
                 self.say("warning: " + str(path) + " holds the PATH line of the agy installer ('" + INSTALLER_MARK
                          + "'); it can put plain pi and claude before the kit shims. The kit changes no shell file.")
 
-    def apply(self, skills, artifacts):
+    def apply(self, skills, artifactr, walkr, codemode=None):
         if not self.config.is_dir():
             self.say("agy: " + str(self.config) + " is absent. Run agy one time and sign in, then run the installer again.")
             return
-        self.rules(artifacts)
-        self.skills(skills)
+        self.rules(artifactr)
+        self.skills(skills, walkr)
         plugin = plugin_root(self.home)
         if not plugin:
             self.say("openviking: no OpenViking Claude Code plugin in " + str(self.home / PLUGIN_CACHE)
@@ -787,12 +1039,20 @@ class Run:
         else:
             self.say("openviking: the hooks send the conversation of each agy session to your OpenViking server")
         config_ok = self.safe_dir(self.config, create=False)
+        codemode_ok = False
         if config_ok:
             self.hooks(plugin)
-            self.mcp(plugin)
+            if codemode:
+                self.codemode_parts(codemode)
+            codemode_ok = self.mcp(plugin, codemode)
         wanted, kit_texts = self.sandbox(skills)
         if config_ok:
-            self.cli_settings((list(ALLOW) if plugin else []) + wanted, kit_texts, "set")
+            if codemode_ok:
+                self.say("codemode: the allow rule " + CODEMODE_RULE + "; the tool codemode gets no rule, so agy asks "
+                         "for each codemode script")
+            self.cli_settings((list(ALLOW) if plugin else []) + wanted + ([CODEMODE_RULE] if codemode_ok else []),
+                              kit_texts | {CODEMODE_RULE}, "set")
+            self.codemode_findings(codemode)
         self.herdr()
         self.shell_warnings()
 
@@ -804,7 +1064,7 @@ class Run:
             folder = self.config / sub
             if folder.is_dir() and self.safe_dir(folder, create=False):
                 for entry in sorted(folder.iterdir()):
-                    self.unlink_kit(entry)
+                    self.unlink_kit(entry, owned=self.is_own_walkr if sub == "skills" else is_kit_link)
         if not self.safe_dir(self.config, create=False):
             return
 
@@ -814,17 +1074,14 @@ class Run:
                     del data[key]
             return data
 
-        def mcp(data, path):
-            servers = data.get("mcpServers")
-            if isinstance(servers, dict) and is_kit_mcp(servers.get("openviking")):
-                del servers["openviking"]
-            return data
         if (self.config / "hooks.json").exists() or (self.config / "hooks.json").is_symlink():
             self.edit_json(self.config / "hooks.json", hooks)
-        if (self.config / "mcp_config.json").exists() or (self.config / "mcp_config.json").is_symlink():
-            self.edit_json(self.config / "mcp_config.json", mcp)
+        # mcpServers.openviking of the kit shape and the codemode entry of the record; an absent file stays absent.
+        self.mcp(None)
         groups, _ = sandbox_groups(self.home, self.gemini, os.environ)
         self.cli_settings([], kit_rule_texts(groups), "remove")
+        if (self.config / CODEMODE_LIST).exists() or (self.config / CODEMODE_LIST).is_symlink():
+            self.say("keep: " + str(self.config / CODEMODE_LIST) + " (the codemode list file is yours)")
 
 
 def skill_src(skills, name):
@@ -850,15 +1107,32 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="kit_agy.py", description=__doc__.splitlines()[0])
     parser.add_argument("action", choices=("plan", "apply", "remove"))
     parser.add_argument("--skill", action="append", default=[], metavar="DIR")
-    parser.add_argument("--artifacts", action="store_true")
+    parser.add_argument("--artifactr", action="store_true")
+    parser.add_argument("--walkr", action="store_true")
+    parser.add_argument("--mcp-codemode", metavar="PROFILE")
     parser.add_argument("--gemini", metavar="DIR")
     args = parser.parse_args(argv)
-    if args.action == "remove" and (args.skill or args.artifacts):
+    if args.action == "remove" and (args.skill or args.artifactr or args.walkr or args.mcp_codemode):
         parser.error("remove takes only --gemini")
     home = Path.home()
     gemini = Path(os.path.abspath(os.path.expanduser(args.gemini))) if args.gemini else home / ".gemini"
+    # The profile folder of a new profile does not exist yet when install.sh prints its plan.
+    codemode = Path(os.path.abspath(os.path.expanduser(args.mcp_codemode))) if args.mcp_codemode else None
     try:
         skills = skill_folders(args.skill)
+        core_clash = [skill.name for skill in skills if skill.name in CORE_COMMAND_SKILLS]
+        if core_clash:
+            raise Usage("--skill " + core_clash[0] + " has the name of an agy command skill of the component; "
+                        "apply links that name to " + str(PACKAGE / "skills" / core_clash[0]))
+        clash = [skill.name for skill in skills if skill.name in WALKR_SKILLS] if args.walkr else []
+        if clash:
+            raise Usage("--skill " + clash[0] + " has the name of a Walkr skill; --walkr links that name to "
+                        + str(walkr_copy(home, clash[0])))
+        if skill_src(skills, "herdr") is not None:
+            herdr_clash = [skill.name for skill in skills if skill.name in HERDR_COMMAND_SKILLS]
+            if herdr_clash:
+                raise Usage("--skill " + herdr_clash[0] + " has the name of an agy command skill of herdr; "
+                            "--skill herdr links that name to " + str(PACKAGE / "skills" / herdr_clash[0]))
     except Usage as error:
         print("kit_agy.py: " + str(error), file=sys.stderr)
         return 2
@@ -866,7 +1140,7 @@ def main(argv=None):
     if args.action == "remove":
         run.remove()
     else:
-        run.apply(skills, args.artifacts)
+        run.apply(skills, args.artifactr, args.walkr, codemode)
     return 0
 
 

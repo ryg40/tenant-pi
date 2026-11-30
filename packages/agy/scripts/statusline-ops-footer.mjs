@@ -9,7 +9,7 @@
  *   - the folder and Git row (cwd, branch, changed files, worktrees, agent state, duration)
  *   - the context bar (sys, prompt, assistant, think, tools, free, the threshold marks)
  *   - the quota rows of the active Pi profile (Codex, Claude, Copilot, Antigravity)
- *   - the memory and service rows (OpenViking, OpenKnowledge through okknow, the artifact server)
+ *   - the memory and service rows (OpenViking, OpenKnowledge through okknow, servr)
  *
  * The script never opens <gemini>/antigravity-cli/settings.json or a login file of agy; antigravitySignInMtime of
  * antigravity.ts only calls statSync on the sign-in file. The transcript must be a regular file, not a link; below
@@ -17,6 +17,11 @@
  * run with --refresh-quota <meter> or --refresh-usage [slot] under an exclusive flock lock (see withLock). The cache folder
  * <XDG_CACHE_HOME or ~/.cache>/claude-pi-footer/ is shared with the Claude Code status line of the kit.
  * When tenantext or one of its modules cannot load, the script prints one plain line and exits 0.
+ *
+ * With --report the script prints the text of /ops-footer report (detailedReport of render.ts) and exits 0. It reads no
+ * standard input, starts no refresh run and writes no file. The session lines come from the last status-line run of agy
+ * in the current folder (see lastSession); the status line keeps those input fields in its session cache (see
+ * sessionInput). The skill ops-footer of packages/agy/skills/ runs this mode.
  *
  * Environment:
  *   PI_FOOTER_TENANTEXT  the tenantext package folder (default: ../../tenantext from the real path of this script)
@@ -51,6 +56,8 @@ const OV_STATE = join(process.env.OPENVIKING_HOME || join(HOME, ".openviking"), 
 const CACHE = join(process.env.XDG_CACHE_HOME || join(HOME, ".cache"), "claude-pi-footer");
 const CACHE_VERSION = 1;
 const NO_REFRESH = process.env.PI_FOOTER_NO_REFRESH === "1";
+// The report mode (--report) reads only: it starts no refresh run and writes no cache file.
+let READ_ONLY = false;
 
 const readJson = path => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return undefined; } };
 const num = value => typeof value === "number" && Number.isFinite(value) ? value : undefined;
@@ -61,15 +68,26 @@ const isFile = path => { try { return statSync(path).isFile(); } catch { return 
 const load = rel => import(pathToFileURL(join(TENANTEXT, rel)).href);
 
 /**
+ * The default Pi profile folder: ~/.pi/profiles/tenant-pi when it is a folder; else ~/.pi/profiles/tenant-pi-full
+ * (the folder of an older install) when it is a folder; else undefined.
+ */
+export function defaultProfileDir(home = HOME) {
+  const profiles = join(home, ".pi", "profiles");
+  return ["tenant-pi", "tenant-pi-full"].map(name => join(profiles, name)).find(isDir);
+}
+
+/**
  * The Pi profile folder of the quota rows: PI_FOOTER_PROFILE; else PI_CODING_AGENT_DIR (agy under a Pi pane);
- * else ~/.pi/profiles/tenant-pi-full; else the first profile in ~/.pi/profiles/ (by name) with
- * ops-footer/settings.json, then the first with settings.json; else ~/.pi/agent.
+ * else the default profile (defaultProfileDir: ~/.pi/profiles/tenant-pi, then ~/.pi/profiles/tenant-pi-full of an
+ * older install); else the first profile in ~/.pi/profiles/ (by name) with ops-footer/settings.json, then the first
+ * with settings.json; else ~/.pi/agent.
  */
 export function resolveProfileDir(env = process.env, home = HOME) {
   if (env.PI_FOOTER_PROFILE) return env.PI_FOOTER_PROFILE;
   if (env.PI_CODING_AGENT_DIR && isDir(env.PI_CODING_AGENT_DIR)) return env.PI_CODING_AGENT_DIR;
+  const preferred = defaultProfileDir(home);
+  if (preferred) return preferred;
   const profiles = join(home, ".pi", "profiles");
-  if (isDir(join(profiles, "tenant-pi-full"))) return join(profiles, "tenant-pi-full");
   let names = [];
   try { names = readdirSync(profiles).sort(); } catch { /* no profiles folder */ }
   for (const marker of [join("ops-footer", "settings.json"), "settings.json"]) {
@@ -84,20 +102,24 @@ const PROFILE = resolveProfileDir();
 const realOrResolved = path => { try { return realpathSync(path); } catch { return resolve(path); } };
 /**
  * The cache names of a profile-scoped meter (codex-usage, copilot-usage): a short SHA-256 key of the real profile path
- * (no secret). The default profile ~/.pi/profiles/tenant-pi-full keeps <base>.json; each other profile gets
- * <base>-<key>.json and its own lock. The key is also stored in the file.
+ * (no secret). The default profile (defaultProfileDir: ~/.pi/profiles/tenant-pi, else ~/.pi/profiles/tenant-pi-full of
+ * an older install), compared by real path, keeps <base>.json; each other profile gets <base>-<key>.json and its own
+ * lock. The key is also stored in the file, and profileReading accepts only a reading with that key.
  */
 export function profileCache(base, profile = PROFILE, home = HOME) {
   const key = createHash("sha256").update(realOrResolved(profile)).digest("hex").slice(0, 8);
-  const isDefault = realOrResolved(profile) === realOrResolved(join(home, ".pi", "profiles", "tenant-pi-full"));
+  const preferred = defaultProfileDir(home);
+  const isDefault = preferred !== undefined && realOrResolved(profile) === realOrResolved(preferred);
   const name = isDefault ? base : `${base}-${key}`;
   return { key, isDefault, name, file: `${name}.json` };
 }
-/** A stored reading of a profile-scoped meter, only when it is of that profile; an entry without key only for the default. */
+/**
+ * A stored reading of a profile-scoped meter, only when its profileKey equals the key of the cache, also under the
+ * plain name of the default profile. An entry without key or with another key is refused: it costs one refresh.
+ */
 export function profileReading(stored, cache) {
   if (!stored || typeof stored !== "object") return undefined;
-  if (stored.profileKey === cache.key) return stored;
-  return stored.profileKey === undefined && cache.isDefault ? stored : undefined;
+  return stored.profileKey === cache.key ? stored : undefined;
 }
 
 
@@ -321,7 +343,7 @@ export function inferEffort(input, modelId) {
 // --- Shared quota & health sources (same cache & rules as Pi and Claude Code) -----------------------------------
 
 function spawnScript(args) {
-  if (NO_REFRESH) return;
+  if (NO_REFRESH || READ_ONLY) return;
   try {
     const child = spawn(process.execPath, ["--no-warnings", SELF, ...args], { detached: true, stdio: "ignore" });
     // An async spawn error must not end the foreground footer.
@@ -495,7 +517,6 @@ async function codexRows(now, adapters, footer) {
   return adapters.codexStatus({ ...snapshot, accounts }, now, quotaFloor(pollMs / 1000));
 }
 
-const CODEX_CREDENTIAL_ERRORS = new Set(["Token file unreadable or expired", "OAuth access token not found", "HTTP 401"]);
 async function refreshCodex() {
   const found = await codexAccounts();
   if (!found?.present.length) return;
@@ -507,7 +528,12 @@ async function refreshCodex() {
     if (!quotaDue(Date.now(), previous, pollMs)) return;
     writeJson(quotaPath(cache.name), { ...previous, profileKey: cache.key, attemptAt: Date.now() });
     process.env.PI_CODING_AGENT_DIR = PROFILE;
-    const { createCodexStatus, collectLimitsFor, CACHED_LIMITS_MS, CODEX_STATUS_EVENT } = await load("extensions/codex-accounts/status.ts");
+    const { createCodexStatus, collectLimitsFor, CACHED_LIMITS_MS, CODEX_STATUS_EVENT, CREDENTIAL_ERRORS } = await load("extensions/codex-accounts/status.ts");
+    // An older tenantext (PI_FOOTER_TENANTEXT) has no CREDENTIAL_ERRORS: the snapshot is saved with no last reading kept.
+    const credentialErrors = typeof CREDENTIAL_ERRORS?.has === "function" ? CREDENTIAL_ERRORS : new Set();
+    if (credentialErrors !== CREDENTIAL_ERRORS && process.env.PI_FOOTER_DEBUG) {
+      console.error("statusline-ops-footer: the tenantext has no CREDENTIAL_ERRORS export; a Codex login error does not keep the last reading");
+    }
     let snapshot;
     const pi = { events: { emit: (event, value) => { if (event === CODEX_STATUS_EVENT) snapshot = value; }, on: () => () => {} }, on: () => {} };
     const status = createCodexStatus(pi, found.settings.accounts, collectLimitsFor(found.settings.explicit === true));
@@ -520,7 +546,7 @@ async function refreshCodex() {
       const last = previous.snapshot?.accounts?.find(a => a?.provider === account.provider && a.state !== "error" && a.login !== false);
       const lastAt = num(goodAt[account.provider]);
       const reset = last?.windows?.some(w => w.resetsAt !== undefined && Date.parse(w.resetsAt) <= at);
-      return CODEX_CREDENTIAL_ERRORS.has(error) && last && lastAt !== undefined && !reset && at - lastAt < CACHED_LIMITS_MS
+      return credentialErrors.has(error) && last && lastAt !== undefined && !reset && at - lastAt < CACHED_LIMITS_MS
         ? { ...last, state: "unknown", ...(account.subscription ? { subscription: account.subscription } : {}) } : account;
     });
     writeJson(quotaPath(cache.name), { profileKey: cache.key, attemptAt: Date.now(), at, goodAt, snapshot: { ...snapshot, accounts } });
@@ -619,23 +645,23 @@ async function refreshOkknow() {
   });
 }
 
-async function artifactsRow(now, showArtifactServer) {
-  if (showArtifactServer === false) return undefined;
-  const { artifactsCommand, ARTIFACTS_CACHE_MS } = await load("extensions/ops-footer/artifacts.ts");
-  if (!artifactsCommand()) return undefined;
-  const stored = readJson(quotaPath("artifacts"));
-  if (quotaDue(now, stored, ARTIFACTS_CACHE_MS)) spawnScript(["--refresh-quota", "artifacts"]);
+async function servrRow(now, showServr) {
+  if (showServr === false) return undefined;
+  const { servrCommand, SERVR_CACHE_MS } = await load("extensions/ops-footer/servr.ts");
+  if (!servrCommand()) return undefined;
+  const stored = readJson(quotaPath("servr"));
+  if (quotaDue(now, stored, SERVR_CACHE_MS)) spawnScript(["--refresh-quota", "servr"]);
   return stored?.server && typeof stored.server.state === "string" ? stored.server : undefined;
 }
 
-async function refreshArtifacts() {
-  const { checkArtifacts, ARTIFACTS_CACHE_MS } = await load("extensions/ops-footer/artifacts.ts");
-  await withLock("artifacts", async () => {
-    const previous = readJson(quotaPath("artifacts")) ?? {};
-    if (!quotaDue(Date.now(), previous, ARTIFACTS_CACHE_MS)) return;
-    writeJson(quotaPath("artifacts"), { ...previous, attemptAt: Date.now() });
-    const server = await checkArtifacts();
-    writeJson(quotaPath("artifacts"), { attemptAt: Date.now(), at: Date.now(), ...(server ? { server } : {}) });
+async function refreshServr() {
+  const { checkServr, SERVR_CACHE_MS } = await load("extensions/ops-footer/servr.ts");
+  await withLock("servr", async () => {
+    const previous = readJson(quotaPath("servr")) ?? {};
+    if (!quotaDue(Date.now(), previous, SERVR_CACHE_MS)) return;
+    writeJson(quotaPath("servr"), { ...previous, attemptAt: Date.now() });
+    const server = await checkServr();
+    writeJson(quotaPath("servr"), { attemptAt: Date.now(), at: Date.now(), ...(server ? { server } : {}) });
   });
 }
 
@@ -646,7 +672,7 @@ async function refreshQuota(meter) {
   else if (meter === "copilot") await refreshCopilot();
   else if (meter === "antigravity") await refreshAntigravity();
   else if (meter === "okknow") await refreshOkknow();
-  else if (meter === "artifacts") await refreshArtifacts();
+  else if (meter === "servr") await refreshServr();
   else if (meter === "health") await refreshHealth();
 }
 
@@ -676,7 +702,7 @@ async function refreshHealth() {
   await withLock("health", async () => {
     const path = join(CACHE, "health.json");
     const cached = readJson(path) ?? {};
-    const period = settings.healthPollSeconds * 1000, timeout = Math.min(settings.healthTimeoutMs, 1000);
+    const period = settings.healthPollSeconds * 1000, timeout = settings.healthTimeoutMs;
     let changed = false;
     await Promise.all(urls.map(async ([source, url]) => {
       if (cached[source]?.url === url && Date.now() - cached[source].at < period) return;
@@ -778,7 +804,7 @@ export function footerSettings(profile = PROFILE, home = HOME) {
     gitCacheMs: 1000, gitIdlePollSeconds: 15,
     showHealthyServices: footer.showHealthyServices === true,
     showUnavailableOptionalSources: footer.showUnavailableOptionalSources === true,
-    showArtifactServer: profileFooter.showArtifactServer ?? footer.showArtifactServer,
+    showServr: profileFooter.showServr ?? footer.showServr,
     quotaPollSeconds: clamp(profileFooter.healthPollSeconds, 10, 3600, 60),
     healthUrls: mergeHealthUrls(footer, profileFooter),
   };
@@ -786,23 +812,45 @@ export function footerSettings(profile = PROFILE, home = HOME) {
 
 // --- Compose ----------------------------------------------------------------------------------------------------
 
-async function main(raw) {
-  const input = raw.trim() ? JSON.parse(raw) : {};
-  const now = Date.now();
-  const [
-    { layouts, defaultLayout }, { ansiPaint, plainPaint }, { alertKeys, ALERT_DECAY_MS },
-    { snapshot, contextState }, { GitAdapter }, adapters,
-  ] = await Promise.all([
-    load("extensions/ops-footer/layouts/index.ts"),
-    load("extensions/ops-footer/paint.ts"),
-    load("extensions/ops-footer/render.ts"),
-    load("extensions/context-meter/snapshot.ts"),
-    load("extensions/ops-footer/git.ts"),
-    load("extensions/ops-footer/adapters.ts"),
-  ]);
-  try { mkdirSync(CACHE, { recursive: true, mode: 0o700 }); } catch { /* a read-only sandbox */ }
+/**
+ * The fields of the status-line input that the rows use. The status line keeps them in its session cache, so the report
+ * mode can show the last state of a session; no other field of the input is stored.
+ */
+export function sessionInput(input) {
+  const pick = (value, keys) => value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(keys.filter(key => value[key] !== undefined && (typeof value[key] !== "object" || value[key] === null)).map(key => [key, value[key]]))
+    : undefined;
+  const window = pick(input.context_window, ["context_window_size", "used_percentage", "total_input_tokens", "total_output_tokens"]);
+  const usage = pick(input.context_window?.current_usage, ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]);
+  const out = {
+    session_id: input.session_id, conversation_id: input.conversation_id, transcript_path: input.transcript_path,
+    workspace: pick(input.workspace, ["current_dir", "project_dir"]), cwd: input.cwd,
+    model: pick(input.model, ["id", "display_name", "effort"]),
+    effort: typeof input.effort === "string" ? input.effort : pick(input.effort, ["level"]), effort_level: input.effort_level,
+    thinking: pick(input.thinking, ["enabled"]),
+    context_window: window || usage ? { ...window, ...(usage ? { current_usage: usage } : {}) } : undefined,
+    cost: pick(input.cost, ["total_duration_ms", "total_cost_usd", "total_usd"]),
+    agent_state: input.agent_state, session_name: input.session_name, terminal_width: input.terminal_width,
+  };
+  return Object.fromEntries(Object.entries(out).filter(([, value]) => value !== undefined));
+}
 
-  const { showArtifactServer, quotaPollSeconds, ...settings } = footerSettings();
+/** The modules of tenantext that the rows and the report use. */
+const footerModules = () => Promise.all([
+  load("extensions/ops-footer/layouts/index.ts"),
+  load("extensions/ops-footer/paint.ts"),
+  load("extensions/ops-footer/render.ts"),
+  load("extensions/context-meter/snapshot.ts"),
+  load("extensions/ops-footer/git.ts"),
+  load("extensions/ops-footer/adapters.ts"),
+]);
+
+/** The data of the rows from the input: the same for the status line and the report. */
+async function collect(input, now, modules, cache) {
+  const [, , , { snapshot, contextState }, { GitAdapter }, adapters] = modules;
+  if (!READ_ONLY) try { mkdirSync(CACHE, { recursive: true, mode: 0o700 }); } catch { /* a read-only sandbox */ }
+
+  const { showServr, quotaPollSeconds, ...settings } = footerSettings();
   const quotaFooter = { healthPollSeconds: quotaPollSeconds };
   const meterFile = readJson(join(PROFILE, "context-meter", "settings.json"))
     ?? readJson(join(PI_AGENT, "context-meter", "settings.json")) ?? {};
@@ -818,10 +866,6 @@ async function main(raw) {
     60, 3600, 3600,
   ) * 1000;
 
-  const sessionId = String(input.session_id ?? input.conversation_id ?? "unknown").replace(/[^A-Za-z0-9_-]/g, "_");
-  const cachePath = join(CACHE, `agy-session-${sessionId}.json`);
-  const stored = readJson(cachePath);
-  const cache = stored?.version === CACHE_VERSION ? stored : { version: CACHE_VERSION, scan: null, alerts: {} };
   cache.scan = typeof input.transcript_path === "string" && input.transcript_path
     ? scanTranscript(input.transcript_path, cache.scan) : freshScan("");
   const scan = cache.scan;
@@ -831,13 +875,13 @@ async function main(raw) {
   const quiet = promise => promise.catch(error => { if (process.env.PI_FOOTER_DEBUG) console.error(error); return undefined; });
 
   const integrations = healthChecks(settings, now);
-  const [git, limits, copilot, antigravity, ok, artifacts] = await Promise.all([
+  const [git, limits, copilot, antigravity, ok, servr] = await Promise.all([
     new GitAdapter(1500, 1000).refresh(cwd, true),
     quiet(codexRows(now, adapters, quotaFooter)),
     quiet(copilotRows(now, adapters, quotaFooter)),
     quiet(antigravityRows(now, adapters, quotaFooter)),
     quiet(okknowRow(now)),
-    quiet(artifactsRow(now, showArtifactServer)),
+    quiet(servrRow(now, showServr)),
   ]);
   const claudeOff = loadMode(profileSettings("anthropic-usage")) === "off";
   const anthropic = claudeOff ? undefined : await quiet(anthropicRows(now, usagePollMs));
@@ -846,18 +890,16 @@ async function main(raw) {
   const used = currentWindowUsed(window, scan);
   const modelId = String(input.model?.id ?? input.model?.display_name ?? scan.model ?? "agy");
   const estimates = { sys: scan.sys ?? 0, ...scan.estimates };
-  const state = contextState(
-    snapshot(`antigravity/${modelId}`, used, num(window.context_window_size) || undefined, scan.sys ?? undefined, estimates, meter),
-    meter,
-  );
-  const context = { state: () => state, render: () => [], report: () => "", subscribe: () => () => {}, dispose() {} };
+  const snap = snapshot(`antigravity/${modelId}`, used, num(window.context_window_size) || undefined, scan.sys ?? undefined, estimates, meter);
+  const state = contextState(snap, meter);
+  const context = { state: () => state, render: () => [], report: () => contextReport(snap, meter), subscribe: () => () => {}, dispose() {} };
 
   const memory = {};
   if (integrations.some(s => s.source === "OV") || agyOpenVikingEnabled()) {
     memory.ov = openVikingMemory(input.session_id ?? input.conversation_id, now);
   }
   if (ok) memory.ok = ok;
-  if (artifacts) memory.artifacts = artifacts;
+  if (servr) memory.servr = servr;
 
   const startedAt = num(input.cost?.total_duration_ms) !== undefined
     ? now - num(input.cost.total_duration_ms)
@@ -884,19 +926,43 @@ async function main(raw) {
     integrations, extensionStatuses: 0, conflict: false,
     ...(Object.keys(memory).length ? { memory } : {}),
   };
+  return { data, context, settings };
+}
+
+/** The context lines of the report: the agy form of the context-meter report. */
+export function contextReport(snap, meter) {
+  const next = snap.percent === undefined ? undefined
+    : [meter.preparePercent, meter.transitionPercent, meter.criticalPercent].find(n => n > snap.percent);
+  return [
+    `Model: ${snap.model}`,
+    `Context window: ${snap.window ?? "unknown"} tokens`,
+    `Current context: ${snap.used ?? "unknown"} tokens (${snap.percent === undefined ? "?" : Math.floor(snap.percent * 100) / 100}%)`,
+    `Stage: ${snap.stage}; next threshold: ${next === undefined ? "none or unknown" : `${next}%`}`,
+    `System prompt: ${snap.system ?? "unknown"} estimated tokens (from the agy transcript).`,
+    `Source estimates: ${Object.entries(snap.estimates).map(([key, value]) => `${key}=${value}`).join(", ")}.`,
+  ].join("\n");
+}
+
+async function main(raw) {
+  const input = raw.trim() ? JSON.parse(raw) : {};
+  const now = Date.now();
+  const modules = await footerModules();
+  const [{ layouts, defaultLayout }, { ansiPaint, plainPaint }, { alertKeys, ALERT_DECAY_MS }] = modules;
+
+  const sessionId = String(input.session_id ?? input.conversation_id ?? "unknown").replace(/[^A-Za-z0-9_-]/g, "_");
+  const cachePath = join(CACHE, `agy-session-${sessionId}.json`);
+  const stored = readJson(cachePath);
+  const cache = stored?.version === CACHE_VERSION ? stored : { version: CACHE_VERSION, scan: null, alerts: {} };
+  const { data, context, settings } = await collect(input, now, modules, cache);
+  cache.input = sessionInput(input);
+  cache.inputAt = now;
 
   const keys = alertKeys(data, context, settings, now);
   cache.alerts = Object.fromEntries(keys.map(key => [key, cache.alerts?.[key] ?? now]));
   const aged = key => now - (cache.alerts[key] ?? now) >= ALERT_DECAY_MS;
 
   const theme = process.env.PI_FOOTER_THEME || (String(input.theme ?? "dark").startsWith("light") ? "light" : "dark");
-  const margin = process.env.PI_FOOTER_MARGIN !== undefined ? Number(process.env.PI_FOOTER_MARGIN) || 0 : 4;
-  const width = Number(process.env.PI_FOOTER_WIDTH) > 0
-    ? Number(process.env.PI_FOOTER_WIDTH)
-    : num(input.terminal_width) > 0
-      ? Math.max(20, num(input.terminal_width) - 2)
-      : Math.max(20, terminalColumns() - margin);
-  const { above, below } = layouts[defaultLayout](data, context, settings, width, footerPaint(theme, ansiPaint, plainPaint), now, aged);
+  const { above, below } = layouts[defaultLayout](data, context, settings, rowWidth(input), footerPaint(theme, ansiPaint, plainPaint), now, aged);
   process.stdout.write([...above, ...below].join("\n"));
 
   try { writeJson(cachePath, cache); } catch { /* optional */ }
@@ -907,6 +973,75 @@ async function main(raw) {
         try { if (now - statSync(join(CACHE, name)).mtimeMs > 14 * 86_400_000) rmSync(join(CACHE, name)); } catch { /* ignore */ }
       }
     } catch { /* ignore */ }
+  }
+}
+
+function rowWidth(input) {
+  const margin = process.env.PI_FOOTER_MARGIN !== undefined ? Number(process.env.PI_FOOTER_MARGIN) || 0 : 4;
+  return Number(process.env.PI_FOOTER_WIDTH) > 0
+    ? Number(process.env.PI_FOOTER_WIDTH)
+    : num(input.terminal_width) > 0
+      ? Math.max(20, num(input.terminal_width) - 2)
+      : Math.max(20, terminalColumns() - margin);
+}
+
+/**
+ * The newest session cache of the status line whose folder is cwd: the last status-line input of the agy session in
+ * that folder. undefined when no status line of agy ran there.
+ */
+export function lastSession(cwd = process.cwd(), cacheDir = CACHE) {
+  const real = realOrResolved(cwd);
+  let names = [];
+  try { names = readdirSync(cacheDir).filter(name => /^agy-session-.*\.json$/.test(name)); } catch { return undefined; }
+  let best;
+  for (const name of names) {
+    const path = join(cacheDir, name);
+    const stored = readJson(path);
+    const input = stored?.version === CACHE_VERSION && stored.input && typeof stored.input === "object" ? stored.input : undefined;
+    const at = num(stored?.inputAt);
+    const folder = input?.workspace?.current_dir || input?.cwd;
+    if (!input || at === undefined || typeof folder !== "string" || realOrResolved(folder) !== real) continue;
+    if (!best || at > best.at) best = { at, input, scan: stored.scan ?? null };
+  }
+  return best;
+}
+
+// The lines of the Pi report that are false for agy, with the agy text in their place ("" drops the line).
+const PI_ONLY_LINES = new Map([
+  ["Footer ownership: ops-footer when enabled; Pi default when disabled.",
+    "Footer: the statusLine key of ~/.gemini/antigravity-cli/settings.json runs this script; kit_agy.py apply sets it."],
+  ["Retry backoff has no public extension event. The state stays working until agent_settled.", ""],
+  ["ANTHROPIC not detected (see /anthropic-usage)", "ANTHROPIC not detected (no Claude reading of the Pi profile)"],
+  ["COPILOT not detected (see /copilot-usage)", "COPILOT not detected (no Copilot reading of the Pi profile)"],
+]);
+
+/**
+ * The text of /ops-footer report for agy: detailedReport of the Pi footer with the data of the status line. The session
+ * lines come from the last status-line run of agy in this folder; with none, they say that they need a live session.
+ * Reads only: no refresh run, no cache write, no standard input.
+ */
+export async function report(now = Date.now(), cwd = process.cwd()) {
+  const previous = READ_ONLY;
+  READ_ONLY = true;
+  try {
+    const modules = await footerModules();
+    const [, , { detailedReport }] = modules;
+    const last = lastSession(cwd);
+    const input = last ? { ...last.input } : {};
+    if (last && num(input.cost?.total_duration_ms) !== undefined) {
+      input.cost = { ...input.cost, total_duration_ms: input.cost.total_duration_ms + Math.max(0, now - last.at) };
+    }
+    const cache = { scan: last?.scan ?? null };
+    const { data, context, settings } = await collect(input, now, modules, cache);
+    const id = String(input.session_id ?? input.conversation_id ?? "unknown");
+    const head = last
+      ? `agy session lines: from the last status line of session ${id} in this folder, ${Math.max(0, Math.round((now - last.at) / 1000))}s ago.`
+      : "agy session lines: no status line of agy ran in this folder. The model, token, cost, context and OpenViking session lines need a live agy session with the kit status line.";
+    const body = detailedReport(data, context, now, last ? { settings, width: rowWidth(input) } : undefined)
+      .split("\n").map(line => PI_ONLY_LINES.has(line) ? PI_ONLY_LINES.get(line) : line).filter(Boolean).join("\n");
+    return `${head}\n${body}\n`;
+  } finally {
+    READ_ONLY = previous;
   }
 }
 
@@ -940,6 +1075,15 @@ async function cli(argv) {
     const slot = argv[at("--refresh-usage") + 1];
     try { await refreshUsage(slot && /^[0-9]$/.test(slot) ? slot : undefined); }
     catch (error) { if (process.env.PI_FOOTER_DEBUG) console.error(error); }
+    process.exit(0);
+  }
+  if (at("--report") >= 0) {
+    // No standard input: the report needs none, and agy runs the command with no status-line JSON.
+    try { process.stdout.write(await report()); }
+    catch (error) {
+      if (process.env.PI_FOOTER_DEBUG) console.error(error);
+      process.stdout.write("agy ops-footer report: the footer code of tenantext did not load.\n");
+    }
     process.exit(0);
   }
   let raw = "";

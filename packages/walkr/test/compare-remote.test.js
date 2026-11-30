@@ -1,4 +1,4 @@
-import "./no-outer-config.js"; // First: no test reads the artifacts config of the outer user.
+import "./no-outer-config.js"; // First: no test reads the servr config of the outer user.
 import test from "./posix-only-mode.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -7,9 +7,10 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { REMOTE_GRACE_MS, remoteCommand } from "../src/compare-remote.js";
+import { stopProcess, useScratchDir } from "./server-fixtures.js";
 import { tmpRoot } from "./tmp-root.js";
 
-// Remote mode with a fake ssh through the seam ARTIFACTS_SSH_COMMAND. The fake records its arguments and its
+// Remote mode with a fake ssh through the seam SERVR_SSH_COMMAND. The fake records its arguments and its
 // standard input, then runs the remote command line through a real `sh -c`, as the remote shell does. On the
 // "remote" PATH a fake walkr-compare records the words and the standard input that reach it.
 const CLI = fileURLToPath(new URL("../src/walkr-compare.js", import.meta.url));
@@ -22,10 +23,10 @@ async function setup(t, { remote = HOST } = {}) {
   const config = path.join(dir, "config");
   const bin = path.join(dir, "bin");
   const stateDir = path.join(dir, "state");
-  for (const folder of [home, path.join(config, "tenant-artifacts"), bin]) await fs.mkdir(folder, { recursive: true });
+  for (const folder of [home, path.join(config, "tenant-servr"), bin]) await fs.mkdir(folder, { recursive: true });
   await fs.mkdir(stateDir, { mode: 0o700 });
   const data = remote === null ? { port: 6790 } : { port: 6790, remote };
-  await fs.writeFile(path.join(config, "tenant-artifacts", "config.json"), JSON.stringify(data));
+  await fs.writeFile(path.join(config, "tenant-servr", "config.json"), JSON.stringify(data));
   const sshLog = path.join(dir, "ssh.json");
   const remoteLog = path.join(dir, "remote.json");
   // The fake ssh: FAKE_SSH=lost ends as a lost connection (exit 255).
@@ -48,15 +49,11 @@ process.stdout.write(argv[1] === "create" ? JSON.stringify({ sessionId: id, url:
 `, { mode: 0o755 });
   const env = {
     ...process.env, HOME: home, XDG_CONFIG_HOME: config, PATH: `${bin}:${process.env.PATH}`,
-    ARTIFACTS_SSH_COMMAND: `'${path.join(bin, "fake-ssh")}'`,
-    HUMAN_REVIEW_STATE_DIR: stateDir, HUMAN_REVIEW_COMPARE_ROOT: path.join(dir, "compare"), HUMAN_REVIEW_IDLE_MS: "0",
+    SERVR_SSH_COMMAND: `'${path.join(bin, "fake-ssh")}'`,
+    HUMAN_REVIEW_STATE_DIR: stateDir, HUMAN_REVIEW_COMPARE_ROOT: path.join(dir, "compare"), HUMAN_REVIEW_FEEDBACK_ROOT: path.join(dir, "feedback"), HUMAN_REVIEW_IDLE_MS: "0",
   };
   delete env.HUMAN_REVIEW_HOSTED;
-  t.after(async () => {
-    try { process.kill(JSON.parse(await fs.readFile(path.join(stateDir, "server.json"), "utf8")).pid); } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    await fs.rm(dir, { recursive: true, force: true });
-  });
+  const scratch = useScratchDir(t, dir, { stateDir });
   const read = async (file) => { try { return JSON.parse(await fs.readFile(file, "utf8")); } catch { return null; } };
   const cli = (args, extra = {}, input = "") => new Promise((resolve) => {
     const child = spawn(process.execPath, [CLI, ...args], { env: { ...env, ...extra } });
@@ -64,11 +61,14 @@ process.stdout.write(argv[1] === "create" ? JSON.stringify({ sessionId: id, url:
     let stderr = "";
     child.stdout.on("data", (chunk) => { stdout += chunk; });
     child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.once("close", (code) => resolve({ code, stdout, stderr }));
+    child.once("close", async (code) => {
+      await scratch.captureServerPid().catch(() => {});
+      resolve({ code, stdout, stderr });
+    });
     child.stdin.end(input);
   });
   return {
-    dir, stateDir, env, root: env.HUMAN_REVIEW_COMPARE_ROOT, cli, ssh: () => read(sshLog), remote: () => read(remoteLog),
+    ...scratch, env, root: env.HUMAN_REVIEW_COMPARE_ROOT, cli, ssh: () => read(sshLog), remote: () => read(remoteLog),
     server: () => existsSync(path.join(stateDir, "server.json")),
   };
 }
@@ -140,7 +140,7 @@ test("a lost connection exits 3, writes nothing to the local store and starts no
 test("a config that names an ssh option or is not JSON runs nothing: no ssh call and no local server", async (t) => {
   const option = await setup(t, { remote: "-oProxyCommand=x" });
   const broken = await setup(t);
-  await fs.writeFile(path.join(broken.env.XDG_CONFIG_HOME, "tenant-artifacts", "config.json"), "{ not json");
+  await fs.writeFile(path.join(broken.env.XDG_CONFIG_HOME, "tenant-servr", "config.json"), "{ not json");
   for (const f of [option, broken]) {
     const refused = await f.cli(["list"]);
     assert.notEqual(refused.code, 0, refused.stderr);
@@ -155,14 +155,18 @@ test("the answer of an ssh that ended comes complete and in time when a child of
   const pidFile = path.join(f.dir, "child.pid");
   const fake = path.join(f.dir, "bin", "exit-with-child");
   await fs.writeFile(fake, `#!/bin/sh\nprintf '%s\\n' '{"sessions":[]}'\nsleep 8 &\necho $! > '${pidFile}'\nexit 0\n`, { mode: 0o755 });
-  t.after(async () => { try { process.kill(Number(await fs.readFile(pidFile, "utf8"))); } catch {} });
+  f.addCleanup(async () => {
+    let pid;
+    try { pid = Number((await fs.readFile(pidFile, "utf8")).trim()); } catch { return; }
+    if (Number.isSafeInteger(pid) && pid > 1) await stopProcess(pid);
+  });
   const seconds = 1;
   const script = `import { runRemote } from ${JSON.stringify(MODULE)};
 try { await runRemote(${JSON.stringify(HOST)}, "list", ["list"], { seconds: ${seconds} }); }
 catch (error) { process.stderr.write(String(error.message)); process.exitCode = error.exitCode ?? 1; }`;
   const started = Date.now();
   const done = await new Promise((resolve) => {
-    const child = spawn(process.execPath, ["--input-type=module", "-e", script], { env: { ...f.env, ARTIFACTS_SSH_COMMAND: `'${fake}'` } });
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script], { env: { ...f.env, SERVR_SSH_COMMAND: `'${fake}'` } });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => { stdout += chunk; });

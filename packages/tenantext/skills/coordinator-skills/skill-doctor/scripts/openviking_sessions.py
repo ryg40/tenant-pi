@@ -765,9 +765,10 @@ def collect(args, repos, cutoff, env=None):
     """The sessions of the harnesses that OpenViking holds (Claude Code, Pi), when it can serve them.
 
     Returns (result, note). `result` is the tuple of read_sessions, or None when
-    the local files are the source of every harness; `note` is then the one line
-    to print for a fallback, or None. The local-only harnesses always come from
-    the local files, except with --source openviking.
+    the local files are the source of every harness; `note` holds the lines to
+    print (a fallback, the Pi source with --role), or None. The local-only
+    harnesses always come from the local files, except with --source openviking.
+    With --role, Pi is a local-only harness too.
 
     Raises OpenVikingError when the run must fail: with --source openviking for
     every failure, with --source auto for each failure that is not
@@ -776,21 +777,37 @@ def collect(args, repos, cutoff, env=None):
     if args.source == "local":
         return None, None
     harnesses = requested_harnesses(args.harness)
+    notes = []
+    # Kit change: OpenViking holds no role prompt. Only the local file of a Pi session holds its role,
+    # so with --role the Pi sessions come from the local files. A Claude Code session has no role in
+    # either source and counts as a coordinator session.
+    if getattr(args, "role", None) and "pi" in harnesses:
+        harnesses = [harness for harness in harnesses if harness != "pi"]
+        if args.source != "openviking":
+            notes.append("note: --role: the Pi sessions come from the local files, because OpenViking holds "
+                         "no role. The Pi sessions of other machines are left out.")
+        elif harnesses:
+            notes.append("warning: --role with --source openviking leaves out the Pi sessions, because "
+                         "OpenViking holds no role. Use --source auto or local to select Pi sessions by role.")
+        else:
+            raise OpenVikingError("--role cannot select Pi sessions from OpenViking, because OpenViking holds "
+                                  "no role. Use --source auto or local")
+    note = "\n".join(notes) or None
     if not harnesses:
         if args.source == "openviking":
             raise OpenVikingError(f"OpenViking holds no {args.harness} sessions")
-        return None, None  # a local-only harness: its local files are the source
+        return None, note  # a local-only harness: its local files are the source
     try:
         connection = load_connection(env)
         if connection is None:
             raise OpenVikingUnavailable("no OpenViking server is configured")
         client = Client(connection)
         check_identity(connection, client.health())
-        return read_sessions(client, harnesses, args, repos, cutoff), None
+        return read_sessions(client, harnesses, args, repos, cutoff), note
     except OpenVikingUnavailable as error:
         if args.source == "openviking":
             raise
-        return None, f"note: session source: local files ({error})"
+        return None, "\n".join(notes + [f"note: session source: local files ({error})"])
     except OpenVikingError:
         raise
     except Exception as error:

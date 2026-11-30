@@ -1,0 +1,27 @@
+[
+  {
+    "id": "local-server",
+    "name": "Local server and its pages",
+    "goal": "servr, artifactr, Walkr, Memory, Travelr"
+  },
+  {
+    "id": "herdr-workflow",
+    "name": "Herdr coordinator workflow",
+    "goal": "roles, handoff, rail, dummies"
+  },
+  {
+    "id": "portable-releases",
+    "name": "Portable kit releases",
+    "goal": "installer, pins, CI"
+  },
+  {
+    "id": "memory-knowledge",
+    "name": "Memory and knowledge",
+    "goal": "OpenViking, memory chain, OpenKnowledge"
+  },
+  {
+    "id": "secrets-security",
+    "name": "Secrets and host security",
+    "goal": "credsync, Vault, scans"
+  }
+]

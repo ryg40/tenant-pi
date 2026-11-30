@@ -24,7 +24,7 @@ export interface CodexStatusSnapshot {
 		blockedUntil?: string; quotaCacheSeconds?: number; summary?: string };
 }
 /** Errors that mean the login owner has not refreshed the token yet, not that the account is unusable. */
-const CREDENTIAL_ERRORS = new Set(["Token file unreadable or expired", "OAuth access token not found", "HTTP 401"]);
+export const CREDENTIAL_ERRORS = new Set(["Token file unreadable or expired", "OAuth access token not found", "HTTP 401"]);
 /** The account is configured but nobody logged in. This is not a failure: the footer shows `no login` and no alert. */
 export const NO_LOGIN_ERROR = "No login";
 /** The longest time a last good reading stands in for a credential failure. */

@@ -12,7 +12,7 @@
 // Every path prints {"decision":"stop"} and exits 0: agy always stops normally.
 import { readFile } from "node:fs/promises";
 import {
-	CLIENT_ID, dryReport, emit, isDryRun, isIdleStop, loadPlugin, newTurns, withDeadline, ovSessionId, parseInput,
+	CLIENT_ID, dryReport, emit, filteredState, isDryRun, isIdleStop, loadPlugin, newTurns, withDeadline, ovSessionId, parseInput,
 	parseTranscript, readState, readStdin, stepsToTurns, sweepIdleCommits, withStateLock, workspaceCwd, writeState,
 } from "./openviking-lib.mjs";
 
@@ -67,7 +67,8 @@ async function capture(input) {
 			return true;
 		}
 		if (!payloads.length) {
-			await writeState(conversationId, { ...state, lastUserStep: cursor });
+			// transcriptPath, as after a send: the sweep deletes a state file only when it knows the transcript activity.
+			await writeState(conversationId, { ...filteredState(state, cursor), transcriptPath });
 			return log("skip", { reason: "filtered", turns: fresh.length });
 		}
 

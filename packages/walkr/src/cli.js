@@ -21,7 +21,7 @@ Walkr has two modes: Compare and Feedback. Core, Double, Coinflip, Trainer and t
 
 Setup removes the skills and the prompts of the retired modes that an earlier setup wrote and that are unchanged.
 For a dry run and an explicit Pi profile, use installSkills in src/setup.js; see docs/modes.md.
-Everything runs on this computer, or with the key remote of the artifacts config file on that SSH host
+Everything runs on this computer, or with the key remote of the servr config file on that SSH host
 (walkr-compare --help, walkr-feedback --help). No account, no cloud, no database.
 `;
 

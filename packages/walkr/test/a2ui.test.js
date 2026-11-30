@@ -2,7 +2,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
-import { A2UI_BASIC_CATALOG, A2UI_DRAW, A2UI_HIDE_LABEL, A2UI_LIMITS, A2UI_OPTION_DETAILS, checkA2uiMessages, createA2uiHost } from "../src/a2ui.js";
+import {
+  A2UI_BASIC_CATALOG,
+  A2UI_CHAT_ROLE,
+  A2UI_COMPOSER,
+  A2UI_DISPLAY,
+  A2UI_DRAW,
+  A2UI_HIDE_LABEL,
+  A2UI_LIMITS,
+  A2UI_OPTION_DETAILS,
+  A2UI_READ_ONLY,
+  checkA2uiMessages,
+  createA2uiHost,
+} from "../src/a2ui.js";
 
 const create = (components, extra = {}, surfaceId = "main") => ({ version: "1.0", createSurface: { surfaceId, catalogId: A2UI_BASIC_CATALOG, components, ...extra } });
 const refused = (messages, name) => assert.equal(checkA2uiMessages(messages).ok, false, name);
@@ -226,4 +238,58 @@ test("walkr_hideLabel refuses invalid uses, moves the field label to aria-label,
   assert.equal(input.placeholder, "Comment on First (optional)");
   assert.equal(host.apply([{ version: "1.0", updateDataModel: { surfaceId: "main", path: "/hint", value: "No comment" } }]).ok, true);
   assert.equal(input.placeholder, "No comment");
+});
+
+test("Feedback A2UI extensions refuse wrong forms and accept valid forms", () => {
+  const ext = (values) => ({ "@metadata": { extensions: values } });
+  const col = (values) => create([{ id: "root", component: "Column", children: [], ...ext(values) }]);
+  const txt = (values) => create([{ id: "root", component: "Text", text: "Hi", ...ext(values) }]);
+
+  // walkr_chatRole: Column only, "agent" or "owner", mutually exclusive with walkr_fold and walkr_composer.
+  for (const bad of ["system", "", true, 1]) refused([col({ [A2UI_CHAT_ROLE]: bad })], `chatRole ${String(bad)}`);
+  refused([create([{ id: "root", component: "Row", children: [], ...ext({ [A2UI_CHAT_ROLE]: "agent" }) }])], "chatRole on Row");
+  refused([col({ [A2UI_CHAT_ROLE]: "agent", [A2UI_COMPOSER]: true })], "chatRole + composer");
+  refused([col({ [A2UI_CHAT_ROLE]: "owner", walkr_fold: "Fold" })], "chatRole + fold");
+  for (const ok of ["agent", "owner"]) assert.equal(checkA2uiMessages([col({ [A2UI_CHAT_ROLE]: ok })]).ok, true, `chatRole ${ok}`);
+
+  // walkr_composer: Column only, boolean true, mutually exclusive with walkr_fold.
+  for (const bad of [false, "yes", 1, { "@path": "/c" }]) refused([col({ [A2UI_COMPOSER]: bad })], `composer ${String(bad)}`);
+  refused([create([{ id: "root", component: "Row", children: [], ...ext({ [A2UI_COMPOSER]: true }) }])], "composer on Row");
+  refused([col({ [A2UI_COMPOSER]: true, walkr_fold: "Fold" })], "composer + fold");
+  assert.equal(checkA2uiMessages([col({ [A2UI_COMPOSER]: true })]).ok, true);
+
+  // walkr_display: Text only, known display kinds.
+  for (const bad of ["badge", "", true, 42]) refused([txt({ [A2UI_DISPLAY]: bad })], `display ${String(bad)}`);
+  refused([col({ [A2UI_DISPLAY]: "pill" })], "display on Column");
+  for (const ok of ["pill", "pill-accent", "pill-ok", "pill-warn", "code", "status"]) {
+    assert.equal(checkA2uiMessages([txt({ [A2UI_DISPLAY]: ok })]).ok, true, `display ${ok}`);
+  }
+
+  // walkr_optionDetails.content: valid target ID, no cycle, not on chips picker.
+  const pickerWith = (detail, extra = {}) => ({
+    id: "root", component: "ChoicePicker", variant: "mutuallyExclusive", label: "Choices",
+    options: [{ label: "A", value: "a" }], value: { "@path": "/pick" }, ...extra,
+    ...ext({ [A2UI_OPTION_DETAILS]: [{ value: "a", ...detail }] }),
+  });
+  refused([create([pickerWith({ content: "missing" })])], "optionDetails.content missing target");
+  refused([create([pickerWith({ content: "bad id!" })])], "optionDetails.content invalid id");
+  refused([create([pickerWith({ content: "body" }, { displayStyle: "chips" }), { id: "body", component: "Text", text: "Detail" }])], "optionDetails.content on chips");
+  refused([create([pickerWith({ content: "loop" }), { id: "loop", component: "Column", children: ["root"] }])], "optionDetails.content cycle");
+  assert.equal(checkA2uiMessages([create([pickerWith({ content: "body" }), { id: "body", component: "Text", text: "Detail" }])]).ok, true);
+
+  // walkr_readOnly on CheckBox and walkr_hideLabel on ChoicePicker.
+  refused([create([{ id: "root", component: "CheckBox", label: "Include", value: { "@path": "/inc" }, ...ext({ [A2UI_READ_ONLY]: "yes" }) }])], "readOnly bad value on CheckBox");
+  assert.equal(checkA2uiMessages([create([{ id: "root", component: "CheckBox", label: "Include", value: { "@path": "/inc" }, ...ext({ [A2UI_READ_ONLY]: { "@path": "/locked" } }) }])]).ok, true);
+  refused([create([{ id: "root", component: "ChoicePicker", options: [{ label: "A", value: "a" }], value: { "@path": "/p" }, ...ext({ [A2UI_HIDE_LABEL]: true }) }])], "hideLabel ChoicePicker without label");
+  refused([create([{ id: "root", component: "ChoicePicker", label: "   ", options: [{ label: "A", value: "a" }], value: { "@path": "/p" }, ...ext({ [A2UI_HIDE_LABEL]: true }) }])], "hideLabel ChoicePicker blank label");
+  assert.equal(checkA2uiMessages([create([{ id: "root", component: "ChoicePicker", label: "Choices", options: [{ label: "A", value: "a" }], value: { "@path": "/p" }, ...ext({ [A2UI_HIDE_LABEL]: true }) }])]).ok, true);
+
+  // WalkrFrame Feedback paths.
+  const base = `/_walkr/feedback/o/${"a".repeat(64)}/20260101T000000Z-0123456789ab/item-1`;
+  for (const bad of [base, `${base}/rounds/0/preview`, `${base}/rounds/1/preview/extra`, `${base}/preview?x=1`]) {
+    refused([create([{ id: "root", component: "WalkrFrame", label: "Preview", frame: bad }])], `WalkrFrame ${bad}`);
+  }
+  for (const ok of [`${base}/preview`, `${base}/opt-1`, `${base}/rounds/2/preview`, `${base}/rounds/2/opt-1`]) {
+    assert.equal(checkA2uiMessages([create([{ id: "root", component: "WalkrFrame", label: "Preview", frame: ok }])]).ok, true, `WalkrFrame ${ok}`);
+  }
 });

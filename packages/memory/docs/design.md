@@ -34,11 +34,11 @@ It changes these:
 
 ## Palette
 
-The viewer is one section of the local web app of the kit, beside Artifacts and Walkr. It has their theme: Torch Light by default, and Torch Dark when the reader chose a dark theme. One stored choice (the key `human-review:theme`) serves each section.
-`ui/theme.css` holds a copy of the Torch tokens; their source is `packages/walkr/src/theme.css` of the kit. `ui/app.css` gives its own names their Torch values in one block at its top.
-The top bar is the navy band of each section: the name of the section, the links Artifacts, Walkr and Memory, the search, and the Theme list.
+The viewer is one section of the local web app of the kit, beside Artifactr and Walkr. It has their eleven themes, with Torch Light by default. One stored choice (the key `human-review:theme`) serves each section.
+`ui/theme.css` holds a copy of the palettes; their source is `packages/walkr/src/theme.css` of the kit. `ui/app.css` gives its own names their theme values in one block at its top.
+The top bar is the band of each section, navy in the Torch themes: the name of the section, the links Artifactr, Walkr and Memory, the search, and the Theme list.
 
-The five source hues and the logos are the identity of a source, not theme colors. A logo sits on a white plate in both themes.
+The five source hues and the logos are the identity of a source, not theme colors. A logo sits on a white plate in each theme.
 A source hue marks a source only, as a 4 px rule and the color of its name.
 Each source name is always written in text. The hue never carries meaning alone.
 

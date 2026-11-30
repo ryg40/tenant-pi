@@ -1,0 +1,840 @@
+#!/usr/bin/env python3
+"""servr: start, stop and show the local server of this user, its login, and the one-time migration of a host.
+
+Commands: setup (the port, the Walkr public origin, the key store), start, off (alias stop), status, events,
+walkr-url, login (status, rotate), migrate and travelr (job, put, jobs, run, retry, issues, drafts). The server is the program `server/servr_server.py` of this package; it
+listens on 127.0.0.1 only and has the root page /, the artifactr page /artifactr, the Walkr page /walkr and, with
+the memory viewer of the kit, the section /memory/. off stops this server, its memory viewer and the live Walkr
+server (--keep-walkr leaves that one). The CLI `artifactr` of this package stores and lists the files.
+
+The pages of the server need a login: the user admin and a key. The first start makes the key, writes it into a
+password system (the key keyStore, `servr setup --key-store`) and then the verifier file with its hash. The
+server keeps only that hash. Each call of the CLI to a running server sends the local token of that server run.
+
+Exit codes: 0 done, 2 refused input (walkr-url: the session is unknown or the ID is not valid; migrate: a target
+that holds other files or is a link, or a config file that is not valid JSON), 3 the server did not start or answer,
+or a server still runs (migrate), or --stop-old has no proof of the old server, or travelr run/retry/issues hit a model or
+busy failure, 4 walkr-url: Walkr or Node is absent, or travelr put: refused job content,
+6 no password system can take the admin key, or the store did not take it.
+"""
+import argparse
+import fcntl
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+# The package root from the real path of this file, so the ~/.local/bin and ~/.claude/skills links work.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(os.path.realpath(__file__)).parents[3] / 'server'))
+import artifactr_store as store_lib  # noqa: E402
+import walkr_front  # noqa: E402
+import local_sockets  # noqa: E402
+import events as events_lib  # noqa: E402
+import memory_front  # noqa: E402
+import login as login_lib  # noqa: E402
+import key_store  # noqa: E402
+import migrate as migrate_lib  # noqa: E402
+import travelr_issue_jobs as travelr_issue_jobs_lib  # noqa: E402
+import travelr_job as travelr_job_lib  # noqa: E402
+import travelr_records as travelr_records_lib  # noqa: E402
+import travelr_runner as travelr_runner_lib  # noqa: E402
+from cli_shared import (HEALTH_TIMEOUT, SERVER, Stop, artifactr_url, config, earlier_server, health,  # noqa: E402
+                        index_url, port_free, port_of, remote_call, remote_of, run, valid_pid, walkr_page_url)
+
+HEALTH_WAIT = 30
+STOP_WAIT = 10
+
+
+# ---------------------------------------------------------------------------
+# The server: state, lock
+# ---------------------------------------------------------------------------
+def state_file():
+    return store_lib.state_dir() / 'server.json'
+
+
+def read_state():
+    try:
+        data = json.loads(state_file().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) and valid_pid(data.get('pid')) else {}
+
+
+def write_state(data):
+    fd, scratch = tempfile.mkstemp(dir=store_lib.state_dir(), prefix='.server-')
+    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+        handle.write(json.dumps(data) + '\n')
+    os.replace(scratch, state_file())
+
+
+def lock():
+    """An exclusive lock of the state directory for one start or off; it ends with the process."""
+    store_lib.state_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
+    handle = open(store_lib.state_dir() / 'lock', 'a')
+    fcntl.flock(handle, fcntl.LOCK_EX)
+    return handle
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, OverflowError):  # OverflowError: a number that is no PID of this system
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def log_tail(log, count=20):
+    try:
+        return '\n'.join(log.read_text(encoding='utf-8', errors='replace').splitlines()[-count:])
+    except OSError:
+        return ''
+
+
+# ---------------------------------------------------------------------------
+# The admin login: the key, its store and the verifier file
+# ---------------------------------------------------------------------------
+NO_STORE_FIX = ('Unlock a password system (for Bitwarden, run export BW_SESSION="$(bw unlock --raw)" in a terminal '
+                'with shell tracing off, then retry in that shell), or choose a store with servr setup --key-store keychain|bitwarden|vault|file')
+
+
+def verifier_path():
+    return store_lib.config_path().parent / login_lib.VERIFIER
+
+
+def key_store_setting(data):
+    try:
+        return store_lib.key_store_of(data)
+    except store_lib.ConfigError as error:
+        raise Stop(2, str(error)) from None
+
+
+ROTATE_NOT_DONE = ('The rotate did not finish: the key that the store holds works, the earlier one or the new one. '
+                   'Run servr login rotate to make it whole again (servr login rotate --fresh when the item '
+                   'cannot be read)')
+
+
+def kept_entry(old):
+    """The entry of the verifier `old` whose key its item holds now: 'active' or 'pending'. It reads the item of
+    `pending` when that entry exists and names an item that can be read, else the item of the active entry. A new
+    Bitwarden item has no id in `pending` (the id comes only after the create), so the active item counts then.
+    Raises Stop 6, with no change, when the read fails or the item holds a key that no entry takes."""
+    pending = old.get('pending')
+    item = pending['store'] if pending and key_store.addressable(pending['store']) else old['store']
+    way_out = ('nothing changed. Make the item readable and run servr login rotate again, or run servr login '
+               'rotate --fresh for a new key in a new item')
+    kind = item.get('kind')
+    if kind not in key_store.STORE:
+        raise Stop(6, f'the verifier names an unknown store ({kind}); {way_out}')
+    try:
+        held = key_store.STORE[kind][3](item)
+    except key_store.StoreError as error:
+        raise Stop(6, f'cannot read {key_store.describe(item)}: {error}; {way_out}') from None
+    if held is None:
+        raise Stop(6, f'cannot read {key_store.describe(item)}; {way_out}')
+    entry = login_lib.fitting_entry(old, held)
+    if entry is None:
+        raise Stop(6, f'{key_store.describe(item)} holds a key that the verifier does not take; {way_out}')
+    return entry
+
+
+def new_login(data, port, old, lost, fresh=False):
+    """Make a new key and write it into its store. Returns the item reference.
+
+    A first start (`old` is None): the store, the read-back, then the verifier file; on a failure, a Stop and no
+    verifier. A rotate: first it reads the item of the verifier and keeps the hash of the key that the item holds
+    (kept_entry; with `fresh`, it reads nothing and keeps the active hash). Then the verifier with that hash and the
+    `pending` entry of the new key (the sessions stay valid), then the store and the read-back, then the verifier
+    with the new key alone and a new generation. On a failure after the `pending` write, the `pending` entry stays, so
+    the key of the store works. With `fresh`, the key goes into a new item of the store of the setting, as at a first
+    start. `lost` says what did not happen on a failure before any write."""
+    if not login_lib.available():
+        raise Stop(3, 'this Python has no hashlib.scrypt (an OpenSSL build of Python has it; on macOS use the Python '
+                      f'of the macOS guide of the kit); {lost}')
+    setting = key_store_setting(data)
+    keep = 'active' if old is None or fresh else kept_entry(old)
+    current = None if old is None or fresh else (old['pending']['store'] if keep == 'pending' else old['store'])
+    # A plain rotate with the setting auto keeps the store of the item that holds the key now.
+    wanted = current.get('kind') if setting == 'auto' and current else setting
+    try:
+        kind = key_store.choose(wanted)
+    except key_store.StoreError as error:
+        raise Stop(6, f'the key store {wanted} is not usable now: {error}. {NO_STORE_FIX}; {lost}') from None
+    if kind is None:
+        if wanted == 'auto':
+            raise Stop(6, 'no password system can take the admin key: no unlocked Keychain (macOS), Bitwarden '
+                          f'session or Vault token. {NO_STORE_FIX}; {lost}')
+        raise Stop(6, f'the key store {wanted} is not usable now. {NO_STORE_FIX}; {lost}')
+    item = current if current and current.get('kind') == kind else \
+        key_store.new_item(kind, port, store_lib.config_path().parent)
+    key = login_lib.new_key()
+    if old is None:
+        try:
+            item = key_store.store_key(item, key)
+        except key_store.StoreError as error:
+            raise Stop(6, f'{error}. {NO_STORE_FIX}; {lost}') from None
+        login_lib.write_verifier(verifier_path(), login_lib.verifier(key, item, store_lib.iso(store_lib.now_utc())))
+        return item
+    try:
+        login_lib.write_verifier(verifier_path(), login_lib.with_pending(old, key, item, keep))
+    except OSError as error:
+        raise Stop(6, f'cannot write the verifier file {verifier_path()} ({type(error).__name__}); {lost}') from None
+    try:
+        item = key_store.store_key(item, key)
+        login_lib.write_verifier(verifier_path(), login_lib.verifier(key, item, store_lib.iso(store_lib.now_utc())))
+    except key_store.StoreError as error:
+        raise Stop(6, f'{error}. {ROTATE_NOT_DONE}') from None
+    except OSError as error:
+        raise Stop(6, f'cannot write the verifier file {verifier_path()} ({type(error).__name__}). '
+                      f'{ROTATE_NOT_DONE}') from None
+    return item
+
+
+def ensure_login(data, port):
+    """The first start: a new key when no verifier file exists. Returns the item of a new key, or None."""
+    if verifier_path().exists():
+        if login_lib.read_verifier(verifier_path()) is None:
+            raise Stop(2, f'the verifier file {verifier_path()} is not valid; run servr login rotate')
+        return None
+    return new_login(data, port, None, 'no server started')
+
+
+def cli_token(answer):
+    """The local token of the running server, only when its /healthz PID is the PID of the state file, else None."""
+    state = read_state()
+    if not answer or state.get('pid') != answer.get('pid'):
+        return None
+    try:
+        token = (store_lib.state_dir() / login_lib.CLI_TOKEN_FILE).read_text(encoding='ascii').strip()
+    except (OSError, ValueError):
+        return None
+    return token or None
+
+
+def server_json(port, answer, path):
+    """The JSON of a 200 answer of the running server of the state file to GET `path` with the local token, or
+    None."""
+    token = cli_token(answer)
+    if token is None:
+        return None
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=HEALTH_TIMEOUT)
+    try:
+        connection.request('GET', path, headers={login_lib.TOKEN_HEADER: token})
+        reply = connection.getresponse()
+        return json.loads(reply.read(4096).decode('utf-8')) if reply.status == 200 else None
+    except (OSError, http.client.HTTPException, ValueError, UnicodeDecodeError):
+        return None
+    finally:
+        connection.close()
+
+
+def server_login(port, answer, data):
+    """How the running server uses the verifier `data`: yes, another key, no server, or a server without login."""
+    if not answer:
+        return 'no server runs'
+    if 'login' not in answer:
+        return 'no: the server runs from before the login'
+    reply = server_json(port, answer, '/api/login')
+    if not isinstance(reply, dict):
+        return 'unknown: the server of the state file gave no answer to the local token'
+    if data and reply.get('generation') == data['generation']:
+        return 'yes'
+    return 'no: the server has no valid verifier' if reply.get('generation') is None else 'no: another key'
+
+
+LOGIN_NOTE = ('note: this server runs from before the login and its pages need none; run servr off and '
+              'servr start to get the login')
+
+
+def cmd_login(args):
+    data = config()
+    port = port_of(data)
+    if args.action == 'rotate':
+        with lock():
+            old = login_lib.read_verifier(verifier_path())
+            item = new_login(data, port, old, 'the old key stays valid', fresh=args.fresh)
+        print('rotated: the admin key is new; each browser session of the server ends')
+        print('login: admin key in ' + key_store.describe(item))
+        return 0
+    found = login_lib.read_verifier(verifier_path())
+    answer = health(port)
+    used = server_login(port, answer, found)
+    if args.json:
+        out = {'verifier': str(verifier_path()), 'present': found is not None, 'server': used}
+        if found:
+            out.update({'user': found['user'], 'store': found['store'], 'createdAt': found.get('createdAt'),
+                        'pending': 'pending' in found})
+        print(json.dumps(out))
+        return 0
+    if not found:
+        print(f'login: no valid verifier file {verifier_path()}; servr start or servr login rotate makes one')
+        return 0
+    print('user: ' + found['user'])
+    print('store: ' + key_store.describe(found['store']))
+    print('created: ' + str(found.get('createdAt')))
+    print('verifier: ' + str(verifier_path()))
+    if 'pending' in found:
+        print('pending: a rotate did not finish; the old key and the new key in '
+              + key_store.describe(found['pending']['store']) + ' both work, whichever one the store holds. '
+              'servr login rotate makes it whole')
+    print('server uses it: ' + used)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# The commands
+# ---------------------------------------------------------------------------
+def cmd_setup(args):
+    data = config()
+    public = args.walkr_public_origin and store_lib.valid_public_origin(args.walkr_public_origin)
+    if args.walkr_public_origin is not None and not public:
+        raise Stop(2, store_lib.PUBLIC_RULE + '; nothing written')
+    try:
+        old = store_lib.port_of(data)
+    except store_lib.ConfigError:
+        old = None  # setup --port N repairs a port that is not valid
+    port = args.port if args.port is not None else old or store_lib.DEFAULT_PORT
+    if not 1 <= port <= 65535:
+        raise Stop(2, 'the port is a number from 1 to 65535')
+    # A server of this home on the old port would stay out of reach of off, which asks the configured port. Setup
+    # asks the old port only when the state file of this home names that port and a live PID: with no config the old
+    # port is the default, the server of another home.
+    if old and port != old:
+        state = read_state()
+        if state.get('port') == old and alive(state['pid']):
+            answer = health(old)
+            if answer and answer['pid'] == state['pid']:
+                raise Stop(2, f'the server runs on port {old}: run servr off first, then setup, then start')
+    data['port'] = port
+    if public:
+        data[store_lib.PUBLIC_KEY] = public
+    elif args.no_walkr_public_origin:
+        data.pop(store_lib.PUBLIC_KEY, None)
+    if args.key_store is not None:
+        data[store_lib.KEY_STORE_KEY] = args.key_store
+    store_lib.write_config(data)
+    print('config: ' + str(store_lib.config_path()))
+    print(f'port: {port}')
+    if public or args.no_walkr_public_origin:
+        print('walkr public origin: ' + data.get(store_lib.PUBLIC_KEY, 'none (loopback only)'))
+        print('restart servr and the live Walkr server: they read the key at their start')
+    if args.key_store is not None:
+        print('key store: ' + args.key_store + ' (servr login rotate moves the key; a first start uses it)')
+    return 0
+
+
+def server_env():
+    """A small environment for the server: PATH, HOME and the XDG variables that are set. It is the environment of
+    `walkr-compare open` too, so the server and walkr-url use the same ~/.human-review."""
+    return walkr_front.child_env()
+
+
+def stop_child(process):
+    """Stop a server that this start began. Signal only through the Popen object, and only while the child is not
+    reaped: after poll() reaps it, its PID can belong to another program."""
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=STOP_WAIT)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def dump_stack(process):
+    """Ask a server that gives no /healthz answer to write the stack of each thread to its log (SIGUSR1)."""
+    if process.poll() is None:
+        process.send_signal(signal.SIGUSR1)
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def facts(port, answer):
+    """The pages, the modules and the Walkr socket of the server on `port`: from its /healthz answer when it runs,
+    else from walkr_front with the rule of the server. Each address is built from the configured port. No value of
+    the Walkr record goes in: `socket` is the word open or closed.
+
+    A server from before the root page (its answer has no `schema`) has no /artifactr and no /walkr, so `url` and
+    pages.artifactr are the root address, and `old` is True."""
+    root = index_url(port)
+    if answer and 'schema' not in answer:
+        return {'url': root, 'pages': {'root': root, 'artifactr': root}, 'modules': ['artifactr'], 'socket': None,
+                'old': True, 'events': None, 'memory': None}
+    if answer:
+        listed = answer.get('pages') if isinstance(answer.get('pages'), dict) else {}
+        walkr = 'walkr' in listed and isinstance(answer.get('walkr'), dict)
+        socket_word = answer['walkr'].get('socket') if walkr else None
+        if socket_word not in ('open', 'closed'):
+            walkr, socket_word = False, None
+        memory = answer['memory'].get('state') if 'memory' in listed and isinstance(answer.get('memory'), dict) \
+            else None
+        if memory not in ('running', 'stopped'):
+            memory = None
+        travelr = 'travelr' in listed
+    else:
+        walkr = walkr_front.installed()
+        socket_word = walkr_front.socket_state() if walkr else None
+        memory = 'stopped' if memory_front.installed() else None
+        travelr = True
+    pages = {'root': root, 'artifactr': artifactr_url(port)}
+    if walkr:
+        pages['walkr'] = walkr_page_url(port)
+    if memory:
+        pages['memory'] = f'http://127.0.0.1:{port}{memory_front.PREFIX}/'
+    if travelr:
+        pages['travelr'] = f'http://127.0.0.1:{port}/travelr'
+    # The event channel: only a running server that names it in /healthz has one. The token is never here; the
+    # answer names only its file, which only this user can read.
+    channel = answer.get('events') if answer and isinstance(answer.get('events'), dict) else {}
+    path = channel.get('path')
+    events_known = None
+    if isinstance(path, str) and re.fullmatch(r'/events/v[0-9]{1,3}', path) and type(channel.get('version')) is int:
+        events_known = {'url': f'http://127.0.0.1:{port}{path}', 'version': channel['version'],
+                        'token_file': str(store_lib.state_dir() / events_lib.TOKEN_FILE)}
+    modules = (['artifactr'] + (['walkr'] if walkr else []) + (['memory'] if memory else [])
+               + (['travelr'] if travelr else []))
+    return {'url': pages['artifactr'], 'pages': pages, 'modules': modules, 'socket': socket_word, 'old': False,
+            'events': events_known, 'memory': memory}
+
+
+OLD_SERVER_NOTE = ('note: this server runs from before the update and has no /artifactr page; '
+                   'servr off and servr start give the new pages')
+
+
+def page_lines(known):
+    """The lines `root:` and, with Walkr, `walkr:` of start, and the note for a server from before the update."""
+    lines = ['root: ' + known['pages']['root']]
+    if 'walkr' in known['pages']:
+        lines.append('walkr: ' + known['pages']['walkr'])
+    if 'memory' in known['pages']:
+        lines.append('memory: ' + known['pages']['memory'])
+    if 'travelr' in known['pages']:
+        lines.append('travelr: ' + known['pages']['travelr'])
+    if known['old']:
+        lines.append(OLD_SERVER_NOTE)
+    return lines
+
+
+def cmd_start(args):
+    data = config()
+    port = port_of(data)
+    with lock():
+        answer = health(port)
+        if answer:
+            known = facts(port, answer)
+            print(f'a server runs already (pid {answer["pid"]}); start starts no second one')
+            print('\n'.join(page_lines(known)))
+            if not known['old'] and 'login' not in answer:
+                print(LOGIN_NOTE)
+            print(known['url'])
+            return 0
+        if not port_free(port):
+            hint = earlier_server(port)
+            raise Stop(2, f'port {port} is in use by another program; choose another with servr setup --port N'
+                       + ('\nservr: ' + hint if hint else ''))
+        if not SERVER.is_file():
+            raise Stop(3, f'the server program {SERVER} is missing')
+        # The key comes before the server: a store that cannot take it starts no server.
+        made = ensure_login(data, port)
+        log = store_lib.state_dir() / 'server.log'
+        fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w') as out:
+            process = subprocess.Popen([sys.executable, '-B', str(SERVER), '--port', str(port)],
+                                       cwd=str(store_lib.state_dir()), env=server_env(), stdin=subprocess.DEVNULL,
+                                       stdout=out, stderr=out, start_new_session=True)
+        try:
+            # The state file comes before the health wait: when this command ends early, off can still stop the
+            # server.
+            write_state({'pid': process.pid, 'port': port, 'startedAt': store_lib.iso(store_lib.now_utc())})
+            deadline = time.monotonic() + HEALTH_WAIT
+            while True:
+                answer = health(port)
+                if answer and answer['pid'] == process.pid:
+                    break
+                ended = process.poll() is not None
+                if ended or time.monotonic() > deadline:
+                    if not ended:
+                        dump_stack(process)
+                    stop_child(process)
+                    tail = log_tail(log)
+                    if tail:
+                        print(tail, file=sys.stderr)
+                    why = 'the server ended before a /healthz answer' if ended else \
+                        f'the server gave no /healthz answer in {HEALTH_WAIT} s; it is stopped'
+                    raise Stop(3, f'{why}. Log: {log}')
+                time.sleep(0.1)
+        except BaseException:
+            # Each failure path of start stops the new server and removes its state file.
+            stop_child(process)
+            state_file().unlink(missing_ok=True)
+            raise
+        known = facts(port, answer)
+        print(f'started: pid {process.pid}, log {log}')
+        print('\n'.join(page_lines(known)))
+        if made:
+            print('login: user admin, new key in ' + key_store.describe(made))
+        print(known['url'])
+        return 0
+
+
+def cmd_off(args):
+    port = port_of(config())
+    with lock():
+        state = read_state()
+        answer = health(port)
+        stopped = left = 0
+        # Signal only the PID that both the state file and the /healthz answer name. No process list scan.
+        if state and answer and answer['pid'] == state['pid']:
+            pid = state['pid']
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            deadline = time.monotonic() + STOP_WAIT
+            while time.monotonic() < deadline and (health(port, timeout=1) or {}).get('pid') == pid:
+                time.sleep(0.1)
+            if (health(port, timeout=1) or {}).get('pid') == pid:
+                print(f'pid {pid} did not stop in {STOP_WAIT} s', file=sys.stderr)
+                left = 1
+            else:
+                stopped = 1
+        elif answer:
+            print(f'the server on port {port} (pid {answer["pid"]}) is not the one of the state file; '
+                  'no signal sent', file=sys.stderr)
+        # The state file goes when its server stopped or its PID is gone; else a later off can still use it.
+        if state and not left and (stopped or not alive(state['pid'])):
+            state_file().unlink(missing_ok=True)
+        # The live Walkr server is a part of the one local web app, so off stops it too. --keep-walkr leaves it: a
+        # walkr-compare wait that runs now then goes on.
+        if args.keep_walkr:
+            if walkr_front.socket_state() == 'open':
+                print('walkr: a live Walkr server still runs; --keep-walkr leaves it')
+        else:
+            walkr = stop_walkr()
+            if walkr == 'stopped':
+                print('walkr: stopped the live Walkr server; the saved sessions stay, and the next walkr-compare '
+                      'command starts a new server')
+            elif walkr == 'unproven':
+                print('walkr: cannot prove the listener belongs to your Walkr server; leaving it running. '
+                      'Stop it manually if needed.')
+            elif walkr == 'left':
+                print(f'walkr: the live Walkr server did not stop in {STOP_WAIT} s', file=sys.stderr)
+                left = 1
+        print(f'off: stopped {stopped} local server' + ('' if stopped == 1 else 's'))
+        return 3 if left else 0
+
+
+def stop_walkr():
+    """Stop only a current Walkr process that owns all listeners of its recorded port."""
+    record = walkr_front.read_record(protocol=True, private=True)
+    if record is None:
+        return 'unproven' if os.path.lexists(walkr_front.record_path()) else None
+    port, pid, protocol = record
+    if not valid_pid(pid) or not walkr_front.current(protocol):
+        return 'unproven'
+    if not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
+        return 'unproven'
+    try:
+        # Pin the process before checking its sockets. PID reuse cannot redirect the signal.
+        fd = os.pidfd_open(pid)
+        try:
+            owner = local_sockets.listener_owner(port, pid)
+            if owner == 'absent':
+                return None
+            if owner != 'owned' or not walkr_front.probe(port, pid):
+                return 'unproven'
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+        finally:
+            os.close(fd)
+    except ProcessLookupError:
+        return None
+    except (OSError, OverflowError):
+        return 'unproven'
+    deadline = time.monotonic() + STOP_WAIT
+    while time.monotonic() < deadline:
+        if not walkr_front.probe(port, pid):
+            return 'stopped'
+        time.sleep(0.1)
+    return 'left'
+
+
+def cmd_events(args):
+    """The test client of the event channel: print each message of the stream as one line, `<event> <JSON>`.
+
+    It reads the token from the token file of this user and sends it as a Bearer credential. --count N ends after N
+    messages; --last-id ID asks for the events after that ID. A beat line of the server prints nothing."""
+    port = port_of(config())
+    answer = health(port)
+    known = facts(port, answer)
+    if not answer or not known['events']:
+        raise Stop(3, f'no local server with an event channel runs on port {port}; start it with servr start')
+    if read_state().get('pid') != answer['pid']:
+        raise Stop(3, f'the server on port {port} (pid {answer["pid"]}) is not the one of the state file; '
+                      'the token goes to no other program')
+    try:
+        token = Path(known['events']['token_file']).read_text(encoding='ascii').strip()
+    except (OSError, ValueError):
+        raise Stop(3, 'the token file of the event channel cannot be read: ' + known['events']['token_file']) from None
+    headers = {'Authorization': 'Bearer ' + token, 'Accept': 'text/event-stream'}
+    if args.last_id:
+        headers['Last-Event-ID'] = args.last_id
+    # No read limit after the connect: the server sends a beat line every 15 seconds.
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=60)
+    try:
+        connection.request('GET', known['events']['url'].partition(f':{port}')[2], headers=headers)
+        reply = connection.getresponse()
+        if reply.status != 200:
+            raise Stop(3, f'the event channel answered {reply.status}: ' + plain(reply.read(300).decode('utf-8', 'replace')))
+        seen, event, data = 0, '', ''
+        for raw in reply:
+            line = raw.decode('utf-8', 'replace').rstrip('\r\n')
+            if line.startswith('event:'):
+                event = line[6:].strip()
+            elif line.startswith('data:'):
+                data += line[5:].strip()
+            elif not line and (event or data):
+                print(f'{event} {data}', flush=True)
+                seen, event, data = seen + 1, '', ''
+                if args.count and seen >= args.count:
+                    return 0
+        print('the event channel closed', file=sys.stderr)
+        return 0
+    except (OSError, http.client.HTTPException) as error:
+        raise Stop(3, f'the event channel ended: {type(error).__name__}') from None
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        connection.close()
+
+
+def cmd_status(args):
+    data = config()
+    port = port_of(data)
+    # status keeps its JSON and exit 0 with a bad remote value; that value is not shown.
+    value = data.get('remote')
+    remote = value if store_lib.valid_remote(value) else None
+    answer = health(port)
+    # Sheprd parses the two state words; another word is a parse error there.
+    state = 'running' if answer else 'stopped'
+    known = facts(port, answer)
+    if args.json:
+        out = {'state': state, 'url': known['url'], 'schema': 2}
+        if answer:
+            out['pid'] = answer['pid']
+        out.update({'port': port, 'host': '127.0.0.1', 'modules': known['modules'], 'pages': known['pages']})
+        if known['socket']:
+            out['walkr'] = {'socket': known['socket']}
+        if known['memory']:
+            out['memory'] = {'state': known['memory']}
+        if known['events']:
+            out['events'] = known['events']
+        if remote:
+            out['store_host'] = remote
+        print(json.dumps(out))
+        return 0
+    print('state: ' + state)
+    print('health: ' + (f'ok (pid {answer["pid"]})' if answer else f'no answer on 127.0.0.1:{port}'))
+    print('url: ' + known['url'])
+    print('root: ' + known['pages']['root'])
+    if known['socket']:
+        print(f'walkr: {known["pages"]["walkr"]} (live Walkr server: {known["socket"]})')
+    if known['memory']:
+        print(f'memory: {known["pages"]["memory"]} (memory viewer: {known["memory"]})')
+    if 'travelr' in known['pages']:
+        print('travelr: ' + known['pages']['travelr'])
+    if known['events']:
+        print(f'events: {known["events"]["url"]} (token file: {known["events"]["token_file"]})')
+    if known['old']:
+        print(OLD_SERVER_NOTE)
+    elif answer and 'login' not in answer:
+        print(LOGIN_NOTE)
+    elif answer:
+        print('login: the server uses the verifier: ' + server_login(port, answer,
+                                                                      login_lib.read_verifier(verifier_path())))
+    if value is not None and remote is None:
+        print('remote: the value in the configuration file is not a plain SSH destination')
+    return 0
+
+
+def cmd_walkr_url(args):
+    """Print the private address of the Walkr page on the origin of this server: one line on standard output.
+
+    walkr_front.open_page runs `walkr-compare --here open`, the same run as the page /walkr of the server. It starts the
+    live Walkr server when none runs and keeps the optional Sheprd link of Walkr off: Sheprd calls this command
+    itself and must not get the address of the Walkr port."""
+    port = port_of(config())
+    if not walkr_front.installed():
+        raise Stop(4, walkr_front.NOT_INSTALLED)
+    answer = health(port)
+    if not answer:
+        raise Stop(3, f'the local server does not run on port {port}; start it with servr start')
+    if facts(port, answer)['old']:
+        # A server from before the update has no Walkr pass: the address would not work on its port.
+        raise Stop(3, f'the local server on port {port} runs from before the update and has no Walkr pass; '
+                      'run servr off, then servr start')
+    try:
+        path = walkr_front.open_page(args.session, cwd=str(store_lib.state_dir()))
+    except walkr_front.OpenFailed as error:
+        # The CLI shows the error output of walkr-compare too; the server shows only the fixed message.
+        raise Stop(error.code, str(error) + (f' ({error.detail})' if error.detail else '')) from None
+    print(f'http://127.0.0.1:{port}{path}')
+    return 0
+
+
+def cmd_migrate(args):
+    """The one copy of a host from the folders of the server of an earlier kit version: see migrate.py."""
+    return migrate_lib.migrate(dry_run=args.dry_run, stop_old_server=args.stop_old)
+
+
+def remote_travelr_drafts(host):
+    """Run `servr --here travelr drafts` on `host` and relay only when it returns one valid drafts JSON object."""
+    done = remote_call(host, ['--here', 'travelr', 'drafts'], program='servr', lost='no drafts read')
+    try:
+        answer = json.loads(done.stdout.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError):
+        answer = None
+    if done.returncode == 0 and isinstance(answer, dict) and isinstance(answer.get('drafts'), list):
+        for mine, theirs in ((sys.stdout, done.stdout), (sys.stderr, done.stderr)):
+            mine.flush()
+            mine.buffer.write(theirs)
+            mine.buffer.flush()
+        return 0
+    sys.stderr.buffer.write(done.stderr)
+    sys.stderr.buffer.flush()
+    raise Stop(3, f'servr travelr drafts on {host} gave exit {done.returncode} and no drafts JSON; '
+                  'update servr there, or run servr --here travelr drafts for this computer')
+
+
+def cmd_travelr(args):
+    """Travelr session job queue, runner, tracker issue and draft commands: job, put, jobs, run, retry, issues, drafts."""
+    script = sys.argv[0] if sys.argv and sys.argv[0] else __file__
+    try:
+        if args.travelr_command == 'job':
+            stats = travelr_job_lib.run_job(
+                args.harness,
+                args.cwd,
+                session=args.session,
+                transcript=args.transcript,
+                here=args.here,
+            )
+            if stats.get('queued', 0) > 0:
+                travelr_runner_lib.spawn_runner_detached(script)
+            return 0
+        if args.travelr_command == 'put':
+            if args.source == '-':
+                raw = sys.stdin.buffer.read(travelr_job_lib.MAX_JOB_BYTES + 1)
+            else:
+                try:
+                    with open(args.source, 'rb') as handle:
+                        raw = handle.read(travelr_job_lib.MAX_JOB_BYTES + 1)
+                except OSError as error:
+                    raise Stop(2, f'cannot read {args.source}: {error.strerror or error}') from None
+            try:
+                outcome, _job = travelr_job_lib.put_job(raw)
+            except travelr_records_lib.JobError as error:
+                raise Stop(travelr_job_lib.REFUSED_EXIT, f'refused: {error}') from None
+            print(outcome, flush=True)
+            if outcome == 'stored':
+                travelr_runner_lib.spawn_runner_detached(script)
+            return 0
+        if args.travelr_command == 'jobs':
+            for item in travelr_job_lib.list_jobs():
+                print(f'{item["sessionKey"]}\t{item["endedAt"]}')
+            for item in travelr_records_lib.list_failed():
+                print(f'{item["sessionKey"]}\t{item["endedAt"]}\tfailed')
+            return 0
+        if args.travelr_command == 'run':
+            return travelr_runner_lib.run_queue(max_jobs=args.max)
+        if args.travelr_command == 'retry':
+            return travelr_runner_lib.retry_failed(args.session_key)
+        if args.travelr_command == 'issues':
+            return travelr_runner_lib.run_issues()
+        if args.travelr_command == 'drafts':
+            remote = None if args.here else remote_of(config())
+            if remote:
+                return remote_travelr_drafts(remote)
+            payload = travelr_issue_jobs_lib.export_drafts()
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+            return 0
+    except (travelr_records_lib.JobError, travelr_records_lib.StoreError, travelr_records_lib.StoreLockError) as error:
+        raise Stop(2, str(error)) from None
+    raise Stop(2, f'unknown travelr subcommand: {args.travelr_command}')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='servr', description=__doc__.split('\n')[0])
+    parser.add_argument('--json', action='store_true',
+                        help='status and login status: print one JSON object: state, url, pages, modules and more')
+    parser.add_argument('--here', action='store_true',
+                        help='travelr: use the store on this host and ignore remote')
+    sub = parser.add_subparsers(dest='command', required=True)
+    setup = sub.add_parser('setup', help='write the port and the other server keys into the configuration file; '
+                                         'keep each other key')
+    setup.add_argument('--port', type=int, help=f'the loopback port of the server (default {store_lib.DEFAULT_PORT})')
+    public = setup.add_mutually_exclusive_group()
+    public.add_argument('--walkr-public-origin', metavar='ORIGIN',
+                        help='write the key walkrPublicOrigin: the one https origin of a reverse proxy for the Walkr '
+                             'Compare page, for example https://walkr.example.org')
+    public.add_argument('--no-walkr-public-origin', action='store_true',
+                        help='remove the key walkrPublicOrigin: the Walkr page is loopback only')
+    setup.add_argument('--key-store', choices=store_lib.KEY_STORES,
+                       help='write the key keyStore: the password system of the admin key (default auto: the '
+                            'Keychain on macOS, else Bitwarden, else Vault; file only by this choice)')
+    sub.add_parser('start', help='start the local server when none runs; the last line is the /artifactr address')
+    off = sub.add_parser('off', aliases=['stop'], help='stop the local server of this user and the live Walkr server')
+    off.add_argument('--keep-walkr', action='store_true', help='leave the live Walkr server running')
+    watch = sub.add_parser('events', help='print the messages of the event channel of the local server, one line each')
+    watch.add_argument('--count', type=int, metavar='N', help='end after N messages')
+    watch.add_argument('--last-id', metavar='ID', help='ask for the events after this event ID')
+    sub.add_parser('status', help='running or stopped, the health and the page addresses')
+    walkr_url = sub.add_parser('walkr-url', help='print the private address of the Walkr page on this server; '
+                                                 'start the live Walkr server when none runs')
+    walkr_url.add_argument('session', nargs='?', metavar='SESSION-ID')
+    login = sub.add_parser('login', help='status: the store and the item of the admin key, never the value; '
+                                         'rotate: a new key, which ends each browser session')
+    login.add_argument('action', choices=('status', 'rotate'))
+    login.add_argument('--fresh', action='store_true',
+                       help='rotate: a new key in a new item of the store of the setting; reads no old item')
+    moving = sub.add_parser('migrate', help='copy the config files and the store of the server of an earlier kit '
+                                            'version into the folders of servr, one time on each host; '
+                                            'delete nothing')
+    moving.add_argument('--dry-run', action='store_true', help='print the plan and change nothing')
+    moving.add_argument('--stop-old', action='store_true',
+                        help='first stop the old server: only the process of this user that the old state file '
+                             f'names, whose /healthz reports service {migrate_lib.OLD_SERVICE} and the same PID, and '
+                             f'whose Python command line runs {migrate_lib.OLD_PROGRAM} (read from /proc: on a '
+                             'system without it, stop the old server by hand); else exit 3 and the manual steps')
+    travelr = sub.add_parser('travelr', help='session job queue, runner, tracker issues and drafts of Travelr: job, put, jobs, run, retry, issues and drafts')
+    travelr_sub = travelr.add_subparsers(dest='travelr_command', required=True)
+    t_job = travelr_sub.add_parser('job', help='write session jobs for earlier finished coordinator sessions of this repo')
+    t_job.add_argument('--harness', required=True, choices=travelr_job_lib.HARNESSES)
+    t_job.add_argument('--cwd', required=True, help='working directory of the starting session')
+    t_job.add_argument('--session', help='session id of the starting session to exclude')
+    t_job.add_argument('--transcript', help='transcript path of the starting session to exclude')
+    t_put = travelr_sub.add_parser('put', help='validate and store one session job from stdin (-) or a file')
+    t_put.add_argument('source', metavar='FILE|-', help='job JSON file, or - for standard input')
+    travelr_sub.add_parser('jobs', help='list queued and failed session jobs on this host')
+    t_run = travelr_sub.add_parser('run', help='process queued session jobs one by one')
+    t_run.add_argument('--max', type=int, metavar='N', help='stop after N jobs')
+    t_retry = travelr_sub.add_parser('retry', help='run one failed session again by hand')
+    t_retry.add_argument('session_key', metavar='SESSION-KEY', help='sessionKey of the failed session')
+    travelr_sub.add_parser('issues', help='read configured tracker issues for processed repositories now')
+    travelr_sub.add_parser('drafts', help='print shown read-only proposed tracker drafts as one JSON document')
+    args = parser.parse_args(argv)
+    commands = {'setup': cmd_setup, 'start': cmd_start, 'off': cmd_off, 'stop': cmd_off, 'status': cmd_status,
+                'walkr-url': cmd_walkr_url, 'events': cmd_events, 'login': cmd_login, 'migrate': cmd_migrate,
+                'travelr': cmd_travelr}
+    return run('servr', lambda: commands[args.command](args))
+
+
+if __name__ == '__main__':
+    sys.exit(main())

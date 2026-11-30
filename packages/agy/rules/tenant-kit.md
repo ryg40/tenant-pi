@@ -1,6 +1,6 @@
 ---
 trigger: always_on
-description: Rules of the tenant-pi kit for Antigravity CLI - the terms line and the kit skills
+description: Rules of the tenant-pi kit for Antigravity CLI - the terms line, the skill folders, the sandbox use of the kit scripts and two coordinator rules
 ---
 ## Terms of the Antigravity service
 
@@ -9,11 +9,19 @@ description: Rules of the tenant-pi kit for Antigravity CLI - the terms line and
 ## Kit skills
 
 - The skills of the tenant-pi kit are in the skills folder `~/.gemini/config/skills/`. Read the `SKILL.md` of a skill before you use it.
+- More skills of this host are in `~/.agents/skills/`.
 
 ## Kit scripts and the terminal sandbox
 
 - The scripts of the herdr skill that control panes check that they descend from the terminal of this pane. The terminal sandbox hides that process, so inside the sandbox these scripts stop.
 - Run each script of the herdr skill with `BypassSandbox` set to true. Write it as one plain command with the interpreter and the absolute path of the script: `python3 <absolute path>/<script>`, for example `python3 ~/.gemini/config/skills/herdr/scripts/<script>` with your real home folder in place of `~`. Use no shell variable for the path and chain no other command to it: the allow rule matches the words of the command.
 - Run `okknow read`, `okknow ls`, `okknow search` and `page.py` of the dummies skill the same way. They read settings that the sandbox hides, and they need the network. The kit adds no rule for another `okknow` command, so the normal approval applies.
+- Run the state check of the dummies skill the same way, with the word `status`: `python3 <absolute path>/state.py status`. The sandbox hides the kit clone when the workspace is another repository. The allow rule holds the word `status`, so `state.py on`, `off`, `log` and `format` keep the normal approval: they change the state file.
 - `ask.py` waits for the reply of the other pane. Give it `--timeout`, and start it as a background command when the wait is longer than your command limit.
+- To wait for a pane, run `ask.py <pane-id> --wait-only --timeout <s>` as one background command. Do not poll the pane with `hc`.
 - Each other command follows the normal sandbox and approval rules.
+
+## Coordinator work in agy
+
+- For a lookup that needs more than about five file reads, start a scout pane with `spawn.py`, not an agy subagent.
+- A coordinator puts its scratch scripts into its session folder in `.local/`, where a later coordinator of another harness finds them.

@@ -76,6 +76,7 @@ The suite loads these stable resources:
 | cross-session-recall | `extensions/cross-session-recall/index.ts` |
 | command-rules | `extensions/command-rules/index.ts` |
 | herdr skill | `skills/herdr/SKILL.md` |
+| side-browser skill (the `side-browser` command of the Herdr app) | `skills/side-browser/SKILL.md` |
 | coordinator skills (the table in [skills/coordinator-skills/README.md](skills/coordinator-skills/README.md)) | `skills/coordinator-skills/<skill>/SKILL.md` |
 | knowledge skills (the table in [skills/knowledge-skills/README.md](skills/knowledge-skills/README.md)) | `skills/knowledge-skills/<skill>/SKILL.md` |
 
@@ -609,9 +610,10 @@ Files:
 | --- | --- |
 | `.claude-plugin/marketplace.json` | Marketplace manifest at the package root (`packages/tenantext`) |
 | `claude-code/.claude-plugin/plugin.json` | Plugin manifest |
-| `claude-code/hooks/hooks.json` | `SessionStart` hook, matcher `startup\|resume\|clear\|compact`; `PreToolUse` hook for `Bash`; opt-in `Stop` (`async: true`) and `UserPromptSubmit` hooks for the owner-task rail |
+| `claude-code/hooks/hooks.json` | `SessionStart` hooks, matcher `startup\|resume\|clear\|compact` (Simplified English injection and detached Travelr session job launcher); `PreToolUse` hook for `Bash`; opt-in `Stop` (`async: true`) and `UserPromptSubmit` hooks for the owner-task rail |
 | `claude-code/scripts/owner-popup-hook.mjs` | Opt-in launcher for the owner-task rail (`owner-popup/`); silent exit 0 unless `~/.config/owner-popup/settings.json` enables it |
 | `claude-code/scripts/session-start.mjs` | Emits the rule block as `additionalContext`, records the run, exits 0 on every path |
+| `claude-code/scripts/travelr-job.mjs` | `SessionStart` launcher for Travelr (`startup` and `clear` only): starts `servr travelr job` detached when `servr` is on `PATH`, prints nothing, exits 0 on every path |
 | `claude-code/scripts/ste.mjs` | Backs `/ste` |
 | `claude-code/scripts/permission-profile.mjs` | Shared mode state and launch validation |
 | `claude-code/scripts/claude-mode.mjs` | Controller used by the user-only `/claude-mode` command |

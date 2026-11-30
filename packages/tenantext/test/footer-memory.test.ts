@@ -4,7 +4,7 @@ import { stripVTControlCharacters } from "node:util";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { MemoryTracker, vikingCounters, wikiModel, wikiStatus } from "../extensions/ops-footer/memory.ts";
 import { okknowState } from "../extensions/ops-footer/okknow.ts";
-import { artifactsCommand, artifactsStatus } from "../extensions/ops-footer/artifacts.ts";
+import { servrCommand, servrStatus } from "../extensions/ops-footer/servr.ts";
 import { memoryGroups } from "../extensions/ops-footer/view.ts";
 import { ansiPaint, plainPaint } from "../extensions/ops-footer/paint.ts";
 import { dashboardSections, detailedReport } from "../extensions/ops-footer/render.ts";
@@ -154,38 +154,38 @@ test("okknow doctor states map to the OpenKnowledge row; no origin gives no row;
   assert.equal(tracker.snapshot(new Map(), [], "connected").ok?.last, "exec");
 });
 
-const artifactsUrl = "http://127.0.0.1:8799/browse";
-const artifactsRow = (data: ReturnType<typeof healthy>) => memoryGroups(data, NOW).find(g => g.key.startsWith("memory:artifacts:"));
+const servrUrl = "http://127.0.0.1:8799/browse";
+const servrRow = (data: ReturnType<typeof healthy>) => memoryGroups(data, NOW).find(g => g.key.startsWith("memory:servr:"));
 
-test("artifact server row: no row without the CLI or with the state unconfigured", () => {
+test("servr row: no row without the CLI or with the state unconfigured", () => {
   // A PATH and a home without the CLI: no command, so the footer runs nothing and shows no row.
-  assert.equal(artifactsCommand({ PATH: "" }, "/nonexistent-home-for-test"), undefined);
-  assert.equal(artifactsStatus(JSON.stringify({ state: "unconfigured", url: null })), undefined);
+  assert.equal(servrCommand({ PATH: "" }, "/nonexistent-home-for-test"), undefined);
+  assert.equal(servrStatus(JSON.stringify({ state: "unconfigured", url: null })), undefined);
 });
 
-test("artifact server row: the state word comes from the JSON of the CLI; an unknown word or a bad JSON is error", () => {
-  assert.deepEqual(artifactsStatus(JSON.stringify({ state: "stopped", url: artifactsUrl })), { state: "stopped", url: artifactsUrl });
-  assert.deepEqual(artifactsStatus(JSON.stringify({ state: "sleeping", url: artifactsUrl })), { state: "error" });
-  assert.deepEqual(artifactsStatus("not json"), { state: "error" });
-  const row = artifactsRow({ ...healthy(), memory: { artifacts: { state: "stopped", url: artifactsUrl } } });
-  assert.equal(row?.url, artifactsUrl);
+test("servr row: the state word comes from the JSON of the CLI; an unknown word or a bad JSON is error", () => {
+  assert.deepEqual(servrStatus(JSON.stringify({ state: "stopped", url: servrUrl })), { state: "stopped", url: servrUrl });
+  assert.deepEqual(servrStatus(JSON.stringify({ state: "sleeping", url: servrUrl })), { state: "error" });
+  assert.deepEqual(servrStatus("not json"), { state: "error" });
+  const row = servrRow({ ...healthy(), memory: { servr: { state: "stopped", url: servrUrl } } });
+  assert.equal(row?.url, servrUrl);
 });
 
-test("artifact server row: the status JSON of the combined server parses; the other keys are ignored", () => {
+test("servr row: the status JSON of the combined server parses; the other keys are ignored", () => {
   const port = 8799;
   const page = (path: string) => `http://127.0.0.1:${port}${path}`;
   const status = {
-    state: "running", url: page("/artifacts"), schema: 2, pid: 4242, port, host: "127.0.0.1", modules: ["artifacts", "walkr"],
-    pages: { root: page("/"), artifacts: page("/artifacts"), walkr: page("/walkr") }, walkr: { socket: "open" }, store_host: "store-marker",
+    state: "running", url: page("/artifactr"), schema: 2, pid: 4242, port, host: "127.0.0.1", modules: ["artifactr", "walkr"],
+    pages: { root: page("/"), artifactr: page("/artifactr"), walkr: page("/walkr") }, walkr: { socket: "open" }, store_host: "store-marker",
   };
-  assert.deepEqual(artifactsStatus(JSON.stringify(status)), { state: "running", url: page("/artifacts") });
+  assert.deepEqual(servrStatus(JSON.stringify(status)), { state: "running", url: page("/artifactr") });
 });
 
-test("artifact server row: the footer width does not count the hyperlink sequences", () => {
+test("servr row: the footer width does not count the hyperlink sequences", () => {
   const osc8 = /\x1b\]8;;[^\x1b]*\x1b\\/g;
   for (const width of [160, 100, 60]) {
-    const linked = { ...healthy(), memory: { artifacts: { state: "running" as const, url: artifactsUrl } } };
-    const plain = { ...healthy(), memory: { artifacts: { state: "running" as const } } };
+    const linked = { ...healthy(), memory: { servr: { state: "running" as const, url: servrUrl } } };
+    const plain = { ...healthy(), memory: { servr: { state: "running" as const } } };
     const withLink = dashboardSections(linked, contextStub(), defaults, width, ansiPaint, NOW).below;
     const without = dashboardSections(plain, contextStub(), defaults, width, ansiPaint, NOW).below;
     assert.ok(withLink.some(row => new RegExp(osc8.source).test(row)), `link at ${width}`);

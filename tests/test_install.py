@@ -546,35 +546,35 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
                     self.assertTrue((self.home / '.local/bin/okknow').is_symlink())
                 (self.profile / 'calls.jsonl').write_text('')
 
-    def test_artifacts_links_the_cli_and_the_two_skills_and_writes_no_config(self):
+    def test_servr_links_the_two_clis_and_the_two_skills_and_writes_no_config(self):
         (self.home / '.claude').mkdir()
-        self.success(self.install(shell='none', modules='artifacts'))
-        package = ROOT / 'packages/artifacts'
-        self.assertEqual((package / 'skills/artifacts/scripts/artifacts').resolve(),
-                         (self.home / '.local/bin/artifacts').resolve())
-        for skill in ('artifacts', 'artifacts-server'):
-            self.assertEqual((package / 'skills' / skill).resolve(), (self.home / '.claude/skills' / skill).resolve())
-        self.assertFalse(os.path.lexists(self.home / '.config/tenant-artifacts'))
+        self.success(self.install(shell='none', modules='servr'))
+        package = ROOT / 'packages/servr'
+        for name in ('servr', 'artifactr'):
+            self.assertEqual((package / f'skills/{name}/scripts/{name}').resolve(),
+                             (self.home / '.local/bin' / name).resolve())
+            self.assertEqual((package / 'skills' / name).resolve(), (self.home / '.claude/skills' / name).resolve())
+        self.assertFalse(os.path.lexists(self.home / '.config/tenant-servr'))
         packages = json.loads((self.profile / 'settings.json').read_text())['packages']
-        self.assertIn(str(ROOT / 'packages/artifacts'), [entry.get('source') if isinstance(entry, dict) else entry
-                                                         for entry in packages])
+        self.assertIn(str(ROOT / 'packages/servr'), [entry.get('source') if isinstance(entry, dict) else entry
+                                                     for entry in packages])
         # A repeat run changes no file; calls.jsonl is the log of the fake Pi.
         calls = str((self.profile / 'calls.jsonl').relative_to(self.home))
         before = self.snapshot()
-        self.success(self.install(mode='upgrade', shell='none', modules='artifacts'))
+        self.success(self.install(mode='upgrade', shell='none', modules='servr'))
         self.assertEqual({k: v for k, v in before.items() if k != calls},
                          {k: v for k, v in self.snapshot().items() if k != calls})
 
     def test_agy_without_agy_config_writes_nothing_for_agy_and_installs_the_rest(self):
-        # agy never ran for this user: no ~/.gemini/config. The run skips agy with one line and finishes artifacts.
-        result = self.install(shell='none', modules='artifacts,agy')
+        # agy never ran for this user: no ~/.gemini/config. The run skips agy with one line and finishes servr.
+        result = self.install(shell='none', modules='servr,agy')
         self.success(result)
         self.assertFalse(os.path.lexists(self.home / '.gemini'))
-        self.assertTrue((self.home / '.local/bin/artifacts').is_symlink())
+        self.assertTrue((self.home / '.local/bin/servr').is_symlink())
         self.assertTrue((self.profile / 'settings.json').is_file())
 
-    def test_memory_needs_artifacts_and_node_24(self):
-        # The memory viewer is a section of the local artifacts server: alone it is refused before the first write.
+    def test_memory_needs_servr_and_node_24(self):
+        # The memory viewer is a section of servr, the local server: alone it is refused before the first write.
         alone = self.install(shell='none', modules='memory')
         self.assertEqual(2, alone.returncode)
         self.assertFalse(self.profile.exists())
@@ -582,7 +582,7 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         # nothing: the memory step fails with its reason, after the profile step.
         self.command('node', 'exit 3\n')
         self.command('npm', 'exit 0\n')
-        result = self.install(shell='none', modules='artifacts,memory')
+        result = self.install(shell='none', modules='servr,memory')
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
 
     @unittest.skipUnless(shutil.which('node'), 'the Walkr setup needs node')

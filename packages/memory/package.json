@@ -2,7 +2,7 @@
   "name": "tenant-memory",
   "version": "0.1.0",
   "private": true,
-  "description": "Read-only web app for the memories of several agent memory systems. In the tenant-pi kit it runs as the section /memory of the local server of packages/artifacts.",
+  "description": "Read-only web app for the memories of several agent memory systems. In the tenant-pi kit it runs as the section /memory of servr, the local server of packages/servr.",
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -14,7 +14,7 @@
     "check:readonly": "node check-readonly.mjs"
   },
   "dependencies": {
-    "@aws-sdk/client-bedrock-agentcore": "3.1166.0",
-    "@aws-sdk/credential-provider-ini": "3.973.29"
+    "@aws-sdk/client-bedrock-agentcore": "3.1180.0",
+    "@aws-sdk/credential-provider-ini": "3.973.32"
   }
 }

@@ -308,7 +308,8 @@ def unit_summary(result):
 def checks(root, tier, jobs, shard_timeout=900, everything=False):
     # macOS links /tmp and /var into /private. The kit refuses a linked parent, so the tests get the resolved form.
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", TENANT_PI_TIER=tier,
-               TMPDIR=os.path.realpath(tempfile.gettempdir()))
+               TMPDIR=os.path.realpath(tempfile.gettempdir()),
+               SERVR_TRAVELR_NO_JOB="1")
     in_git = (root / ".git").exists()
     before = clean_tree(root) if in_git else None
     started = time.monotonic()

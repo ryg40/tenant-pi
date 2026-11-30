@@ -1,6 +1,6 @@
 {
   "name": "walkr",
-  "version": "0.9.3",
+  "version": "0.10.0",
   "description": "Local tool for side-by-side option reviews (Compare) and fast component, decision-tree, and grilling feedback sessions (Feedback).",
   "author": "Peter Yang",
   "type": "module",

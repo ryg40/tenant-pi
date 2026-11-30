@@ -48,7 +48,7 @@ entry of `contract.json`. Report the line to the user.
 | "the pane to the right", "the other pane", "that session", "the existing agent", "use the pane" | A. Use a pane that exists. Do not start a pane. |
 | "read the pane", "what is that agent doing" | A, steps A1 and A3 only. Send no input. |
 | "spawn", "launch", "start", "new pane", "delegate", "fan out", "task session", "herdr fable", "herdr opus" | B. Start a new agent. |
-| "handoff to a new <model> coordinator", "hand off" | Write the handoff file, then run `python3 $S/handoff.py --file <handoff.md> --model <model>` in Claude Code (`run_in_background: true`) and in Pi. It closes your pane after a confirmed handoff; on herdr-core it ends your terminal (the app then closes its pane). See `SPAWN.md`, "Coordinator handoff". |
+| "handoff to a new <model> coordinator", "hand off" | Write the handoff file, then run `python3 $S/handoff.py --file <handoff.md> --model <model>` in Claude Code (`run_in_background: true`), in Pi, or in `agy` (as one plain background command with `BypassSandbox` set to true). It closes your pane after a confirmed handoff; on herdr-core it ends your terminal (the app then closes its pane). See `SPAWN.md`, "Coordinator handoff". |
 | "solo", "no task sessions", "do it yourself" | Neither. Do the work yourself. |
 
 A direction ("right", "left", "below") or the name of a pane always points to a
@@ -199,6 +199,7 @@ with `python3 $S/close.py <name>`. Details are in `SPAWN.md`.
 | `herdr pane split`, `herdr tab create` or `herdr pane rename` by hand | `spawn.py` | The layout and the names follow `LAYOUT.md`. |
 | Write "use only X, no replacement" in a task | "Prefer X. If X fails, use Y and say so." | An agent stops with no result when the task and the role each forbid the other method. |
 | Ask the user at the first blocker of an agent | Read the error, correct the task or the method, send it again | The agent often has a fallback that the task forbade. |
+| Report a Herdr app terminal with `finished`, `reason killed`, `signal 1` as a crash of Pi | Tell the owner that herdr-core recorded a kill and no caller. Start the session again only on the owner's word: a new terminal, the usual launcher, `--session <file>`, and no other Pi on that file | `killed` comes from a kill request or from the exit of a parent terminal, not from a crash. `--keep` does not start a killed terminal again. |
 
 ## Direct CLI use
 

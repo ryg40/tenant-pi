@@ -3,12 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 
-// Remote mode of walkr-compare (docs/compare.md, "Remote mode"). The key `remote` of the artifacts config file names
+// Remote mode of walkr-compare (docs/compare.md, "Remote mode"). The key `remote` of the servr config file names
 // an SSH host; a command then runs there as `walkr-compare --here <words>` through one ssh call. The rules follow
-// `remote_call` of the artifacts CLI (packages/artifacts/skills/artifacts/scripts/artifacts).
+// `remote_call` of the artifactr CLI (packages/servr/skills/artifactr/scripts/artifactr).
 
-// A test seam, not a setting: the artifacts CLI reads the same name. A command line (shlex form) that replaces ssh.
-export const SSH_ENV = "ARTIFACTS_SSH_COMMAND";
+// A test seam, not a setting: the artifactr CLI reads the same name. A command line (shlex form) that replaces ssh.
+export const SSH_ENV = "SERVR_SSH_COMMAND";
 export const SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-T", "-a", "-x"];
 // A remote command that is not `wait` gets this many seconds; `wait` gets its own timeout and this much more.
 export const REMOTE_TIMEOUT_S = 60;
@@ -26,17 +26,18 @@ export function remoteScript(program = "walkr-compare") {
     + "exit 127";
 }
 export const REMOTE_SCRIPT = remoteScript("walkr-compare");
-// The value rule of the key `remote` in artifacts_store.py (REMOTE): no value starts with "-" or holds a shell character.
+// The value rule of the key `remote` in packages/servr/server/artifactr_store.py (REMOTE): no value starts with "-" or
+// holds a shell character.
 const REMOTE = /^(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,31}@)?[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/;
 // The refusal of a walkr-compare older than remote mode: it reads `--here` as an unknown command.
 const OLD_REFUSAL = "Invalid Compare arguments.";
 
 const stop = (message, exitCode = 1) => { throw Object.assign(new Error(message), { exitCode }); };
 
-/** The config file of the artifacts CLI: $XDG_CONFIG_HOME (an absolute value only) or ~/.config. */
+/** The servr config file: $XDG_CONFIG_HOME (an absolute value only) or ~/.config. */
 export function configPath(env = process.env) {
   const base = path.isAbsolute(env.XDG_CONFIG_HOME || "") ? env.XDG_CONFIG_HOME : path.join(os.homedir(), ".config");
-  return path.join(base, "tenant-artifacts", "config.json");
+  return path.join(base, "tenant-servr", "config.json");
 }
 
 /** The SSH host of the key `remote`, or null for this computer. A file that cannot be read is an error, not local. */
@@ -113,7 +114,7 @@ const write = (stream, data) => new Promise((resolve) => { if (!data.length) res
 // What a lost call of each command means, and what to do next.
 function advice(command, host, reached) {
   if (command === "wait") return "Run wait again; it is safe to repeat.";
-  if (reached && (command === "create" || command === "outcome" || command === "patch")) {
+  if (reached && (command === "create" || command === "outcome" || command === "patch" || command === "round")) {
     return `The request may have reached ${host}. A retry with the exact same file and action ID is safe.`;
   }
   if (command === "received") return "Run received again; it is safe to repeat.";

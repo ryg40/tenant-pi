@@ -1,0 +1,845 @@
+{
+  "schemaVersion": 3,
+  "generatedAt": "2026-11-28T21:00:00Z",
+  "staleIssueDays": 14,
+  "sessions": [
+    {
+      "sessionKey": "server-a:agy:20261128-2038",
+      "endedAt": "2026-11-28T20:38:00Z",
+      "repo": "tenant-pi",
+      "host": "server-a",
+      "outcome": "Implemented Travelr server page with per-initiative path trees and folded repo tracks.",
+      "state": "ok",
+      "source": {
+        "kind": "commit",
+        "label": "a71c20e",
+        "href": "https://forgejo.example/owner/tenant-pi/commit/a71c20e"
+      }
+    },
+    {
+      "sessionKey": "server-a:claude:20261128-1950",
+      "endedAt": "2026-11-28T19:50:00Z",
+      "repo": "tenant-herdr",
+      "host": "server-a",
+      "outcome": "Merged atomic pane spawn lock after passing 64 unit tests.",
+      "state": "ok",
+      "source": {
+        "kind": "merge",
+        "label": "merge !68",
+        "href": "https://forgejo.example/owner/tenant-herdr/pulls/68"
+      }
+    },
+    {
+      "sessionKey": "desktop-b:claude:20261128-1815",
+      "endedAt": "2026-11-28T18:15:00Z",
+      "repo": "herdr-app",
+      "host": "desktop-b",
+      "outcome": "Fixed 420px side panel scrolling for embedded servr web views.",
+      "state": "ok",
+      "source": {
+        "kind": "commit",
+        "label": "d4b92e1",
+        "href": "https://forgejo.example/owner/herdr-app/commit/d4b92e1"
+      }
+    },
+    {
+      "sessionKey": "desktop-b:pi:20261128-1620",
+      "endedAt": "2026-11-28T16:20:00Z",
+      "repo": "tenant-docsite",
+      "host": "desktop-b",
+      "outcome": "Model record failed schema check on missing stageEvidence after retry.",
+      "state": "update failed",
+      "source": null
+    },
+    {
+      "sessionKey": "server-a:claude:20261128-1430",
+      "endedAt": "2026-11-28T14:30:00Z",
+      "repo": "tenant-pi",
+      "host": "server-a",
+      "outcome": "Drafted servr route redirect table and updated CLI alias tests.",
+      "state": "ok",
+      "source": {
+        "kind": "commit",
+        "label": "8f3c1a2",
+        "href": "https://forgejo.example/owner/tenant-pi/commit/8f3c1a2"
+      }
+    },
+    {
+      "sessionKey": "server-a:pi:20261128-1340",
+      "endedAt": "2026-11-28T13:40:00Z",
+      "repo": "litellm",
+      "host": "server-a",
+      "outcome": "Tested v1.74 staging upgrade; two Redis quota checks failed.",
+      "state": "ok",
+      "source": {
+        "kind": "commit",
+        "label": "5e8d209",
+        "href": "https://forgejo.example/owner/litellm/commit/5e8d209"
+      }
+    },
+    {
+      "sessionKey": "desktop-b:claude:20261127-2105",
+      "endedAt": "2026-11-27T21:05:00Z",
+      "repo": "tenant-docsite",
+      "host": "desktop-b",
+      "outcome": "Drafted servr and artifactr migration guide with route redirect table.",
+      "state": "ok",
+      "source": {
+        "kind": "commit",
+        "label": "c702b4f",
+        "href": "https://forgejo.example/owner/tenant-docsite/commit/c702b4f"
+      }
+    },
+    {
+      "sessionKey": "server-a:claude:20261127-1810",
+      "endedAt": "2026-11-27T18:10:00Z",
+      "repo": "tenant-pi",
+      "host": "server-a",
+      "outcome": "Merged first-tab coordinator start handoff fix into main.",
+      "state": "ok",
+      "source": {
+        "kind": "merge",
+        "label": "merge !63",
+        "href": "https://forgejo.example/owner/tenant-pi/pulls/63"
+      }
+    },
+    {
+      "sessionKey": "server-a:pi:20261126-1500",
+      "endedAt": "2026-11-26T15:00:00Z",
+      "repo": "tenant-pi",
+      "host": "server-a",
+      "outcome": "Indexed OpenKnowledge project pages into memory viewer search adapter.",
+      "state": "ok",
+      "source": {
+        "kind": "commit",
+        "label": "2b18fa4",
+        "href": "https://forgejo.example/owner/tenant-pi/commit/2b18fa4"
+      }
+    },
+    {
+      "sessionKey": "server-a:claude:20261102-1620",
+      "endedAt": "2026-11-02T16:20:00Z",
+      "repo": "tenant-ops",
+      "host": "server-a",
+      "outcome": "Deployed Vault AppRole lease renewal timers with bounded jitter.",
+      "state": "ok",
+      "source": {
+        "kind": "release",
+        "label": "v2.3.0",
+        "href": "https://forgejo.example/owner/tenant-ops/releases/tag/v2.3.0"
+      }
+    }
+  ],
+  "initiatives": [
+    {
+      "id": "local-server",
+      "name": "Local server and its pages",
+      "goal": "Ship servr, artifactr, Walkr Compare, Memory, and Travelr on one local origin."
+    },
+    {
+      "id": "herdr-workflow",
+      "name": "Herdr coordinator workflow",
+      "goal": "Reliable first-tab handoff, atomic pane spawn locks, socket cleanup, and shared theme sync."
+    },
+    {
+      "id": "portable-releases",
+      "name": "Portable kit releases",
+      "goal": "Signed builds, self-contained kit archives, and zero-config daemon startup."
+    },
+    {
+      "id": "memory-knowledge",
+      "name": "Memory and knowledge",
+      "goal": "Unified search across OpenViking, memory chain, and OpenKnowledge pages."
+    },
+    {
+      "id": "secrets-security",
+      "name": "Secrets and host security",
+      "goal": "Credential renewal timers, secret scans, and Vault lease checks."
+    }
+  ],
+  "workstreams": [
+    {
+      "id": "pi-walkr-compare",
+      "title": "Walkr Compare",
+      "purpose": "Show two or three options of one change with star ratings and comments.",
+      "stage": "released",
+      "stageNote": null,
+      "initiative": "local-server",
+      "repos": ["tenant-pi"],
+      "milestone": "Shipped option ratings and comments in v0.14.2",
+      "milestoneDate": "2026-11-24",
+      "milestoneSource": {
+        "kind": "release",
+        "label": "v0.14.2",
+        "href": "https://forgejo.example/owner/tenant-pi/releases/tag/v0.14.2"
+      },
+      "nextStep": "Close the merged star rating issue after verifying star persistence",
+      "updatedAt": "2026-11-24T19:00:00Z",
+      "issues": [
+        {
+          "number": 89,
+          "title": "Side-by-side layout for two or three Walkr options",
+          "state": "closed",
+          "labels": ["walkr", "ui"],
+          "updatedAt": "2026-11-24",
+          "comments": 5,
+          "href": "https://forgejo.example/owner/tenant-pi/issues/89",
+          "stale": null
+        },
+        {
+          "number": 92,
+          "title": "Persist Walkr Compare star ratings across reloads",
+          "state": "open",
+          "labels": ["walkr"],
+          "updatedAt": "2026-11-23",
+          "comments": 3,
+          "href": "https://forgejo.example/owner/tenant-pi/issues/92",
+          "stale": {
+            "kind": "merged",
+            "reason": "open, but its work is merged",
+            "detail": "Shipped in v0.14.2",
+            "evidence": {
+              "kind": "commit",
+              "label": "commit a4c91f0",
+              "href": "https://forgejo.example/owner/tenant-pi/commit/a4c91f0"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "pi-travelr",
+      "title": "Travelr overview page",
+      "purpose": "Track workstreams, initiatives, path trees, and stale issues across repositories.",
+      "stage": "in progress",
+      "stageNote": null,
+      "initiative": "local-server",
+      "repos": ["tenant-pi"],
+      "milestone": "Built /travelr HTML renderer with folded repo tracks",
+      "milestoneDate": "2026-11-28",
+      "milestoneSource": {
+        "kind": "commit",
+        "label": "a71c20e",
+        "href": "https://forgejo.example/owner/tenant-pi/commit/a71c20e"
+      },
+      "nextStep": "Use the folded records to build page.json",
+      "updatedAt": "2026-11-28T20:38:00Z",
+      "issues": [
+        {
+          "number": 112,
+          "title": "Show stage track rows with readable issue lines at 420px",
+          "state": "open",
+          "labels": ["travelr", "design"],
+          "updatedAt": "2026-11-28",
+          "comments": 6,
+          "href": "https://forgejo.example/owner/tenant-pi/issues/112",
+          "stale": null
+        },
+        {
+          "number": 115,
+          "title": "Travelr overview layout and issue tracker integration",
+          "state": "open",
+          "labels": ["travelr", "issues"],
+          "updatedAt": "2026-11-27",
+          "comments": 2,
+          "href": "https://forgejo.example/owner/tenant-pi/issues/115",
+          "stale": {
+            "kind": "drift",
+            "reason": "the text no longer fits the work",
+            "detail": "Issue still asks for compact tiles; design moved to wide initiative rows with branch trees.",
+            "evidence": {
+              "kind": "commit",
+              "label": "a71c20e",
+              "href": "https://forgejo.example/owner/tenant-pi/commit/a71c20e"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "rename-artifactr-servr",
+      "title": "Rename to artifactr and servr",
+      "purpose": "Rename the old file CLI, local server routes, and migration docs cleanly.",
+      "stage": "in progress",
+      "stageNote": null,
+      "initiative": "local-server",
+      "repos": ["tenant-pi", "tenant-docsite"],
+      "milestone": "Drafted route redirect table and CLI alias tests",
+      "milestoneDate": "2026-11-28",
+      "milestoneSource": {
+        "kind": "commit",
+        "label": "8f3c1a2",
+        "href": "https://forgejo.example/owner/tenant-pi/commit/8f3c1a2"
+      },
+      "nextStep": "Merge rename branch after docsite redirect review",
+      "updatedAt": "2026-11-28T14:30:00Z",
+      "issues": [
+        {
+          "number": 104,
+          "repo": "tenant-pi",
+          "title": "Add HTTP 308 redirects from the old page path to /artifactr",
+          "state": "open",
+          "labels": ["servr", "cli"],
+          "updatedAt": "2026-11-28",
+          "comments": 4,
+          "href": "https://forgejo.example/owner/tenant-pi/issues/104",
+          "stale": null
+        },
+        {
+          "number": 107,
+          "repo": "tenant-pi",
+          "title": "Keep legacy /brief route working during server rename",
+          "state": "open",
+          "labels": ["servr", "routes"],
+          "updatedAt": "2026-11-21",
+          "comments": 3,
+          "href": "https://forgejo.example/owner/tenant-pi/issues/107",
+          "stale": {
+            "kind": "drift",
+            "reason": "the text no longer fits the work",
+            "detail": "Text plans a single /brief alias; work switched to separate /artifactr and /travelr routes.",
+            "evidence": {
+              "kind": "commit",
+              "label": "8f3c1a2",
+              "href": "https://forgejo.example/owner/tenant-pi/commit/8f3c1a2"
+            }
+          }
+        },
+        {
+          "number": 28,
+          "repo": "tenant-docsite",
+          "title": "Publish servr and artifactr migration guide with redirect map",
+          "state": "open",
+          "labels": ["docs", "servr"],
+          "updatedAt": "2026-11-27",
+          "comments": 3,
+          "href": "https://forgejo.example/owner/tenant-docsite/issues/28",
+          "stale": null
+        }
+      ]
+    },
+    {
+      "id": "app-panels",
+      "title": "Herdr app panels for servr",
+      "purpose": "Embed Travelr, Walkr, and Artifactr cleanly in the 420px Sheprd side panel.",
+      "stage": "in progress",
+      "stageNote": null,
+      "initiative": "local-server",
+      "repos": ["herdr-app"],
+      "milestone": "Fixed 420px scrollbar clipping in embedded view",
+      "milestoneDate": "2026-11-28",
+      "milestoneSource": {
+        "kind": "commit",
+        "label": "d4b92e1",
+        "href": "https://forgejo.example/owner/herdr-app/commit/d4b92e1"
+      },
+      "nextStep": "Remember last opened Travelr anchor inside docked side panel",
+      "updatedAt": "2026-11-28T18:15:00Z",
+      "issues": [
+        {
+          "number": 53,
+          "title": "Remember last opened Travelr anchor inside docked side panel",
+          "state": "open",
+          "labels": ["panel", "ui"],
+          "updatedAt": "2026-11-28",
+          "comments": 5,
+          "href": "https://forgejo.example/owner/herdr-app/issues/53",
+          "stale": null
+        },
+        {
+          "number": 55,
+          "title": "Fix 420px scrollbar clipping on embedded servr web view",
+          "state": "closed",
+          "labels": ["panel", "bug"],
+          "updatedAt": "2026-11-28",
+          "comments": 2,
+          "href": "https://forgejo.example/owner/herdr-app/issues/55",
+          "stale": null
+        }
+      ]
+    },
+    {
+      "id": "pi-md-export",
+      "title": "Static Markdown summary export",
+      "purpose": "Write a daily Markdown status digest before Travelr became a live HTML page.",
+      "stage": "dropped",
+      "stageNote": null,
+      "initiative": "local-server",
+      "repos": ["tenant-pi"],
+      "milestone": "Dropped in favor of live Travelr HTML page",
+      "milestoneDate": "2026-11-04",
+      "milestoneSource": {
+        "kind": "session",
+        "label": "sess-1104",
+        "href": "/v/sample-md-drop"
+      },
+      "nextStep": "unknown",
+      "updatedAt": "2026-11-04T12:00:00Z",
+      "issues": [
+        {
+          "number": 96,
+          "title": "Render Markdown table of repo commits for daily digest",
+          "state": "closed",
+          "labels": ["travelr", "wontfix"],
+          "updatedAt": "2026-11-04",
+          "comments": 2,
+          "href": "https://forgejo.example/owner/tenant-pi/issues/96",
+          "stale": null
+        },
+        {
+          "number": 98,
+          "title": "Generate static Markdown summary file on cron",
+          "state": "open",
+          "labels": ["travelr"],
+          "updatedAt": "2026-11-03",
+          "comments": 1,
+          "href": "https://forgejo.example/owner/tenant-pi/issues/98",
+          "stale": {
+            "kind": "inactive",
+            "reason": "no activity for 25 days",
+            "days": 25,
+            "detail": "Last change on 2026-11-03; branch was dropped."
+          }
+        }
+      ]
+    },
+    {
+      "id": "herdr-idle-cleanup",
+      "title": "Idle pane detector and socket cleanup",
+      "purpose": "Reclaim stale worker sockets automatically without interrupting live tabs.",
+      "stage": "released",
+      "stageNote": null,
+      "initiative": "herdr-workflow",
+      "repos": ["tenant-herdr"],
+      "milestone": "Released in v1.4.0 after 20-pane soak test",
+      "milestoneDate": "2026-11-25",
+      "milestoneSource": {
+        "kind": "release",
+        "label": "v1.4.0",
+        "href": "https://forgejo.example/owner/tenant-herdr/releases/tag/v1.4.0"
+      },
+      "nextStep": "unknown",
+      "updatedAt": "2026-11-25T16:00:00Z",
+      "issues": [
+        {
+          "number": 39,
+          "title": "Detect dead worker panes and unlink orphaned Unix sockets",
+          "state": "closed",
+          "labels": ["daemon"],
+          "updatedAt": "2026-11-25",
+          "comments": 7,
+          "href": "https://forgejo.example/owner/tenant-herdr/issues/39",
+          "stale": null
+        }
+      ]
+    },
+    {
+      "id": "herdr-spawn-lock",
+      "title": "Atomic pane spawn lock",
+      "purpose": "Prevent slot collisions when two workers launch at the same time.",
+      "stage": "merged",
+      "stageNote": null,
+      "initiative": "herdr-workflow",
+      "repos": ["tenant-herdr"],
+      "milestone": "Merged advisory flock fix with 64 unit tests",
+      "milestoneDate": "2026-11-28",
+      "milestoneSource": {
+        "kind": "merge",
+        "label": "merge !68",
+        "href": "https://forgejo.example/owner/tenant-herdr/pulls/68"
+      },
+      "nextStep": "Tag v1.5.0 and close the merged slot issue",
+      "updatedAt": "2026-11-28T19:50:00Z",
+      "issues": [
+        {
+          "number": 44,
+          "title": "Parallel spawn allocates duplicate slot IDs under load",
+          "state": "open",
+          "labels": ["bug", "concurrency"],
+          "updatedAt": "2026-11-27",
+          "comments": 5,
+          "href": "https://forgejo.example/owner/tenant-herdr/issues/44",
+          "stale": {
+            "kind": "merged",
+            "reason": "open, but its work is merged",
+            "detail": "Advisory flock merged in merge !68",
+            "evidence": {
+              "kind": "merge",
+              "label": "merge !68",
+              "href": "https://forgejo.example/owner/tenant-herdr/pulls/68"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "pi-start-handoff",
+      "title": "Start handoff for first-tab coordinator",
+      "purpose": "Deliver the startup prompt cleanly when a first-tab coordinator launches.",
+      "stage": "merged",
+      "stageNote": null,
+      "initiative": "herdr-workflow",
+      "repos": ["tenant-pi"],
+      "milestone": "Merged cold-start handoff fix into main",
+      "milestoneDate": "2026-11-27",
+      "milestoneSource": {
+        "kind": "merge",
+        "label": "merge !63",
+        "href": "https://forgejo.example/owner/tenant-pi/pulls/63"
+      },
+      "nextStep": "Close the merged handoff issue after release cut",
+      "updatedAt": "2026-11-27T18:10:00Z",
+      "issues": [
+        {
+          "number": 102,
+          "title": "First-tab coordinator drops startup prompt on cold launch",
+          "state": "open",
+          "labels": ["herdr", "bug"],
+          "updatedAt": "2026-11-26",
+          "comments": 4,
+          "href": "https://forgejo.example/owner/tenant-pi/issues/102",
+          "stale": {
+            "kind": "merged",
+            "reason": "open, but its work is merged",
+            "detail": "Landed on main via merge !63",
+            "evidence": {
+              "kind": "merge",
+              "label": "merge !63",
+              "href": "https://forgejo.example/owner/tenant-pi/pulls/63"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "pi-portable-script",
+      "title": "Portable kit release archive",
+      "purpose": "Bundle skills, scripts, and servr into one versioned release tarball.",
+      "stage": "planned",
+      "stageNote": null,
+      "initiative": "portable-releases",
+      "repos": ["tenant-pi"],
+      "milestone": "Scoped single-archive install layout and manifest",
+      "milestoneDate": "2026-11-26",
+      "milestoneSource": {
+        "kind": "session",
+        "label": "sess-1126",
+        "href": "/v/sample-portable-plan"
+      },
+      "nextStep": "Write tarball manifest generator and checksum check",
+      "updatedAt": "2026-11-26T18:00:00Z",
+      "issues": []
+    },
+    {
+      "id": "herdr-bootstrap",
+      "title": "Zero-config daemon bootstrap",
+      "purpose": "Start the herdr daemon on fresh machines without manual shell setup.",
+      "stage": "idea",
+      "stageNote": null,
+      "initiative": "portable-releases",
+      "repos": ["tenant-herdr"],
+      "milestone": "Noted default socket path and launch requirements",
+      "milestoneDate": "2026-11-25",
+      "milestoneSource": null,
+      "nextStep": "unknown",
+      "updatedAt": "2026-11-25T11:00:00Z",
+      "issues": []
+    },
+    {
+      "id": "mem-ok-adapter",
+      "title": "OpenKnowledge search adapter",
+      "purpose": "Surface OpenKnowledge project notes inside the Memory viewer search results.",
+      "stage": "in progress",
+      "stageNote": "stage claim not proven",
+      "initiative": "memory-knowledge",
+      "repos": ["tenant-pi"],
+      "milestone": "Indexed project pages into memory viewer search adapter",
+      "milestoneDate": "2026-11-26",
+      "milestoneSource": {
+        "kind": "commit",
+        "label": "2b18fa4",
+        "href": "https://forgejo.example/owner/tenant-pi/commit/2b18fa4"
+      },
+      "nextStep": "Add incremental refresh cache and merge to main",
+      "updatedAt": "2026-11-26T15:00:00Z",
+      "issues": [
+        {
+          "number": 118,
+          "title": "Cache OpenKnowledge page index between Memory searches",
+          "state": "open",
+          "labels": ["memory", "okknow"],
+          "updatedAt": "2026-11-26",
+          "comments": 2,
+          "href": "https://forgejo.example/owner/tenant-pi/issues/118",
+          "stale": null
+        }
+      ]
+    },
+    {
+      "id": "ops-vault-timers",
+      "title": "Vault AppRole lease renewal timers",
+      "purpose": "Rotate stack credentials automatically with bounded renewal jitter.",
+      "stage": "released",
+      "stageNote": null,
+      "initiative": "secrets-security",
+      "repos": ["tenant-ops"],
+      "milestone": "Deployed v2.3.0 and verified renewal logs",
+      "milestoneDate": "2026-11-02",
+      "milestoneSource": {
+        "kind": "release",
+        "label": "v2.3.0",
+        "href": "https://forgejo.example/owner/tenant-ops/releases/tag/v2.3.0"
+      },
+      "nextStep": "Run scheduled token renewal audit on 2026-12-05",
+      "updatedAt": "2026-11-02T16:20:00Z",
+      "issues": [
+        {
+          "number": 11,
+          "title": "Add bounded jitter to Vault AppRole renewal timers",
+          "state": "closed",
+          "labels": ["vault", "ops"],
+          "updatedAt": "2026-11-02",
+          "comments": 4,
+          "href": "https://forgejo.example/owner/tenant-ops/issues/11",
+          "stale": null
+        }
+      ]
+    },
+    {
+      "id": "ops-backup-verify",
+      "title": "Nightly backup restore check",
+      "purpose": "Confirm encrypted backups restore cleanly into a scratch volume weekly.",
+      "stage": "parked",
+      "stageNote": null,
+      "initiative": "secrets-security",
+      "repos": ["tenant-ops"],
+      "milestone": "Paused while scratch volume quota expands",
+      "milestoneDate": "2026-10-30",
+      "milestoneSource": null,
+      "nextStep": "unknown",
+      "updatedAt": "2026-10-30T09:00:00Z",
+      "issues": [
+        {
+          "number": 15,
+          "title": "Run weekly encrypted backup restore drill into scratch volume",
+          "state": "open",
+          "labels": ["backups"],
+          "updatedAt": "2026-10-30",
+          "comments": 2,
+          "href": "https://forgejo.example/owner/tenant-ops/issues/15",
+          "stale": {
+            "kind": "inactive",
+            "reason": "no activity for 29 days",
+            "days": 29,
+            "detail": "Last change on 2026-10-30; workstream is parked."
+          }
+        }
+      ]
+    },
+    {
+      "id": "litellm-174",
+      "title": "Proxy v1.74 upgrade and quota check",
+      "purpose": "Upgrade proxy image to v1.74 while keeping Redis budget enforcement intact.",
+      "stage": "in progress",
+      "stageNote": null,
+      "initiative": "unsorted",
+      "repos": ["litellm"],
+      "milestone": "Two Redis quota checks failed on staging rc2",
+      "milestoneDate": "2026-11-28",
+      "milestoneSource": {
+        "kind": "commit",
+        "label": "5e8d209",
+        "href": "https://forgejo.example/owner/litellm/commit/5e8d209"
+      },
+      "nextStep": "Re-run Redis quota checks once upstream v1.74.1 publishes",
+      "updatedAt": "2026-11-28T13:40:00Z",
+      "issues": [
+        {
+          "number": 18,
+          "title": "Staging rc2 drops Retry-After header on Redis burst cap",
+          "state": "open",
+          "labels": ["upgrade", "redis"],
+          "updatedAt": "2026-11-28",
+          "comments": 8,
+          "href": "https://forgejo.example/owner/litellm/issues/18",
+          "stale": null
+        }
+      ]
+    },
+    {
+      "id": "app-phone-mirror",
+      "title": "Remote phone control viewer",
+      "purpose": "View and steer active desktop panes from a phone on the local network.",
+      "stage": "parked",
+      "stageNote": null,
+      "initiative": "unsorted",
+      "repos": ["herdr-app"],
+      "milestone": "Paused after LAN tunnel latency spike",
+      "milestoneDate": "2026-11-18",
+      "milestoneSource": null,
+      "nextStep": "unknown",
+      "updatedAt": "2026-11-18T10:00:00Z",
+      "issues": [
+        {
+          "number": 51,
+          "title": "Reduce LAN tunnel lag for phone remote viewer",
+          "state": "open",
+          "labels": ["remote", "network"],
+          "updatedAt": "2026-10-30",
+          "comments": 6,
+          "href": "https://forgejo.example/owner/herdr-app/issues/51",
+          "stale": {
+            "kind": "inactive",
+            "reason": "no activity for 29 days",
+            "days": 29,
+            "detail": "Last change on 2026-10-30; workstream is parked."
+          }
+        }
+      ]
+    }
+  ],
+  "repos": [
+    {
+      "name": "tenant-pi",
+      "lastSessionAt": "2026-11-28T20:38:00Z",
+      "unsortedIssues": [
+        {
+          "number": 119,
+          "title": "Trim stale temporary fixtures under test/scratch",
+          "state": "open",
+          "labels": ["chore"],
+          "updatedAt": "2026-11-26",
+          "comments": 1,
+          "href": "https://forgejo.example/owner/tenant-pi/issues/119",
+          "stale": null
+        }
+      ],
+      "issuesReadAt": "2026-11-28T20:55:00Z"
+    },
+    {
+      "name": "tenant-herdr",
+      "lastSessionAt": "2026-11-28T19:50:00Z",
+      "unsortedIssues": [
+        {
+          "number": 33,
+          "title": "Document systemd user unit paths for multi-user Linux hosts",
+          "state": "open",
+          "labels": ["docs"],
+          "updatedAt": "2026-10-25",
+          "comments": 2,
+          "href": "https://forgejo.example/owner/tenant-herdr/issues/33",
+          "stale": {
+            "kind": "inactive",
+            "reason": "no activity for 34 days",
+            "days": 34,
+            "detail": "Last change on 2026-10-25."
+          }
+        }
+      ],
+      "issuesReadAt": "2026-11-28T20:55:00Z"
+    },
+    {
+      "name": "herdr-app",
+      "lastSessionAt": "2026-11-28T18:15:00Z",
+      "unsortedIssues": [],
+      "issuesReadAt": "2026-11-28T20:55:00Z"
+    },
+    {
+      "name": "tenant-docsite",
+      "lastSessionAt": "2026-11-28T16:20:00Z",
+      "unsortedIssues": [],
+      "issuesReadAt": "2026-11-28T20:55:00Z"
+    },
+    {
+      "name": "litellm",
+      "lastSessionAt": "2026-11-28T13:40:00Z",
+      "unsortedIssues": [
+        {
+          "number": 14,
+          "title": "Rotate proxy access log daily on server-a",
+          "state": "open",
+          "labels": ["logging"],
+          "updatedAt": "2026-11-20",
+          "comments": 1,
+          "href": "https://forgejo.example/owner/litellm/issues/14",
+          "stale": null
+        }
+      ],
+      "issuesReadAt": "2026-11-28T20:55:00Z"
+    },
+    {
+      "name": "tenant-ops",
+      "lastSessionAt": "2026-11-02T16:20:00Z",
+      "unsortedIssues": [],
+      "issuesReadAt": "2026-11-28T20:55:00Z"
+    }
+  ],
+  "proposedUpdates": [
+    {
+      "id": "prop-1",
+      "kind": "close with evidence",
+      "repo": "tenant-pi",
+      "issueNumber": 92,
+      "issueTitle": "Persist Walkr Compare star ratings across reloads",
+      "staleReason": "open, but its work is merged",
+      "evidence": {
+        "kind": "release",
+        "label": "v0.14.2 / a4c91f0",
+        "href": "https://forgejo.example/owner/tenant-pi/releases/tag/v0.14.2"
+      },
+      "draftLines": "Closing as completed. Star ratings and comments shipped in v0.14.2 (commit a4c91f0), verified across reloads and dark themes."
+    },
+    {
+      "id": "prop-2",
+      "kind": "close with evidence",
+      "repo": "tenant-pi",
+      "issueNumber": 102,
+      "issueTitle": "First-tab coordinator drops startup prompt on cold launch",
+      "staleReason": "open, but its work is merged",
+      "evidence": {
+        "kind": "merge",
+        "label": "merge !63",
+        "href": "https://forgejo.example/owner/tenant-pi/pulls/63"
+      },
+      "draftLines": "Closing after merge !63. Cold-start prompt delivery now waits for tab readiness and passed the regression check."
+    },
+    {
+      "id": "prop-3",
+      "kind": "new text",
+      "repo": "tenant-pi",
+      "issueNumber": 115,
+      "issueTitle": "Travelr overview layout and issue tracker integration",
+      "staleReason": "the text no longer fits the work",
+      "evidence": {
+        "kind": "commit",
+        "label": "a71c20e",
+        "href": "https://forgejo.example/owner/tenant-pi/commit/a71c20e"
+      },
+      "draftLines": "Updated scope: keep the 5-stage horizontal workstream track, add wide initiative rows with per-initiative path trees, fold repo issues under details, and show read-only proposed updates."
+    },
+    {
+      "id": "prop-4",
+      "kind": "progress comment",
+      "repo": "herdr-app",
+      "issueNumber": 51,
+      "issueTitle": "Reduce LAN tunnel lag for phone remote viewer",
+      "staleReason": "no activity for 29 days",
+      "evidence": null,
+      "draftLines": "Status check after 29 days without updates: Remote phone control viewer is parked while desktop side panels finish. Confirm if this stays parked or can close."
+    },
+    {
+      "id": "prop-5",
+      "kind": "progress comment",
+      "repo": "tenant-pi",
+      "issueNumber": 98,
+      "issueTitle": "Generate static Markdown summary file on cron",
+      "staleReason": "no activity for 25 days",
+      "evidence": {
+        "kind": "session",
+        "label": "sess-1104",
+        "href": "/v/sample-md-drop"
+      },
+      "draftLines": "Status check after 25 days: Static Markdown summary export was dropped in favor of the live HTML Travelr page. Recommend closing as superseded."
+    }
+  ]
+}

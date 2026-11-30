@@ -3,7 +3,7 @@
 Walkr has two modes: Compare and Feedback.
 
 - **Compare** shows 2 or 3 prepared options of one change in your browser, side by side. The options are versions of a code change or of a short text.
-- **Feedback** renders smaller chunks of work — a single component preview, a series of decisions in a tree layout, or a grill-me session where Option 1 starts with a rich explanation and small HTML concept overview and clicking Expand populates Options 2 and 3 on demand via a fast runner worker.
+- **Feedback** renders smaller chunks of work — a single component preview, a series of decisions in a tree layout, or a grill-me session where Option 1 starts with a rich explanation and small HTML concept overview and clicking Expand populates Options 2 and 3 on demand via a fast runner worker. Follow-up rounds render in the same session below earlier rounds so the session list keeps one row per thread.
 
 You pick or comment, submit or ask for another round, and rate the session with stars. Everything runs on your computer. Walkr needs no account, cloud service or database.
 
@@ -42,7 +42,7 @@ You seldom type these commands yourself. The agent skills tell the agent to run 
 | A read-only page for the sessions of several computers | [Mirror](mirror/README.md) |
 | The words | [Glossary](GLOSSARY.md) |
 
-The artifacts server of the kit shows the Compare page in its section Walkr, on its own port. See `packages/artifacts/README.md` of the kit.
+servr, the local server of the kit, shows the Compare page in its section Walkr, on its own port. See `packages/servr/README.md` of the kit.
 
 ## Credits
 

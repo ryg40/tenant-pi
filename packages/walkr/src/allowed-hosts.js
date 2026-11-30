@@ -10,9 +10,9 @@ export function allowedHosts(value = process.env.HUMAN_REVIEW_ALLOWED_HOSTS) {
   return String(value || "").split(",").map((item) => item.trim().toLowerCase()).filter((item) => /^[a-z0-9.-]+:\d{1,5}$|^\[[0-9a-f:]+\]:\d{1,5}$/.test(item));
 }
 
-// The key `walkrPublicOrigin` of the artifacts config file: the one public origin of the Compare page behind a reverse
+// The key `walkrPublicOrigin` of the servr config file: the one public origin of the Compare page behind a reverse
 // proxy, exactly `https://<name>` or `https://<name>:<port>`. The copy of PUBLIC_ORIGIN in
-// packages/artifacts/server/artifacts_store.py has the same rule: a DNS name (no IP address, no loopback name), no path,
+// packages/servr/server/artifactr_store.py has the same rule: a DNS name (no IP address, no loopback name), no path,
 // no query, no user part, a port from 1 to 65535 and not 443 (a browser sends no port for 443).
 const LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
 const PUBLIC_ORIGIN = new RegExp(`^https://(${LABEL}(?:\\.${LABEL})*)(?::([1-9][0-9]{0,4}))?$`);
@@ -32,7 +32,7 @@ export function parsePublicOrigin(value) {
 }
 
 /**
- * The public origin of the key walkrPublicOrigin in the artifacts config file `file`, or null without the key. A
+ * The public origin of the key walkrPublicOrigin in the servr config file `file`, or null without the key. A
  * file that cannot be read or a value that does not fit the rule gives null and one line to `warn` (fail closed).
  */
 export function publicOrigin(file, warn = () => {}) {

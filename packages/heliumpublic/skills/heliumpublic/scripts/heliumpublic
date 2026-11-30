@@ -296,7 +296,7 @@ def build_screenshot_remote_cmd(cdp_port: int, browser_args: list[str], plan: Sc
         "rc=$?\n"
         'if [ "$rc" -eq 0 ] && [ -f "$f" ] && [ ! -L "$f" ]; then\n'
         f"  printf '%s\\n' {shlex.quote(begin_mark)}\n"
-        '  base64 "$f" || exit 1\n'
+        '  base64 < "$f" || exit 1\n'
         f"  printf '\\n%s\\n' {shlex.quote(end_mark)}\n"
         "fi\n"
         'exit "$rc"'

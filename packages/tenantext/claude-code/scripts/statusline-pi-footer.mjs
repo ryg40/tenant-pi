@@ -10,8 +10,9 @@
  * (Codex accounts, Claude, Copilot, Antigravity) with OpenViking status, then services with a problem. Rows that Pi
  * fills from Pi-only sources (LLM Wiki, MCP, work queue) have no source here and stay absent.
  *
- * Quota rows of the Pi profile (PI_FOOTER_PROFILE, default ~/.pi/profiles/tenant-pi-full): a meter gets a row only
- * when that profile loads its extension (<profile>/settings.json `packages`), is logged in for it and has the meter on,
+ * Quota rows of the Pi profile: PI_FOOTER_PROFILE when set; else ~/.pi/profiles/tenant-pi when it is a folder; else
+ * ~/.pi/profiles/tenant-pi-full (the folder of an older install). PI_CODING_AGENT_DIR does not select it. A meter gets a
+ * row only when that profile loads its extension (<profile>/settings.json `packages`), is logged in for it and has the meter on,
  * by the decision of the Pi extension. A meter with no
  * login, or turned off, gets no row, no placeholder and no request. This script never starts a login and never writes
  * a login file.
@@ -54,7 +55,8 @@
  *
  * Environment:
  *   PI_FOOTER_TENANTEXT  tenantext package root (default: ../.. from the real path of this script)
- *   PI_FOOTER_PROFILE    Pi profile folder for the quota rows (default ~/.pi/profiles/tenant-pi-full)
+ *   PI_FOOTER_PROFILE    Pi profile folder for the quota rows (default ~/.pi/profiles/tenant-pi when it is a folder,
+ *                        else ~/.pi/profiles/tenant-pi-full)
  *   PI_FOOTER_CODEX_POLL Codex poll period in seconds (default 300, at least 60)
  *   PI_FOOTER_THEME      light | dark (default: the Claude Code `theme` setting)
  *   PI_FOOTER_WIDTH      fixed row width in columns (default: terminal width minus PI_FOOTER_MARGIN)
@@ -73,7 +75,9 @@ const SELF = realpathSync(fileURLToPath(import.meta.url));
 const HOME = homedir();
 const TENANTEXT = process.env.PI_FOOTER_TENANTEXT || resolve(dirname(SELF), "..", "..");
 const PI_AGENT = process.env.PI_CODING_AGENT_DIR || join(HOME, ".pi", "agent");
-const PROFILE = process.env.PI_FOOTER_PROFILE || join(HOME, ".pi", "profiles", "tenant-pi-full");
+const isDir = path => { try { return statSync(path).isDirectory(); } catch { return false; } };
+const PROFILE = process.env.PI_FOOTER_PROFILE
+  || join(HOME, ".pi", "profiles", isDir(join(HOME, ".pi", "profiles", "tenant-pi")) ? "tenant-pi" : "tenant-pi-full");
 const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || join(HOME, ".claude");
 const OV_STATE = join(process.env.OPENVIKING_HOME || join(HOME, ".openviking"), "state");
 const CACHE = join(process.env.XDG_CACHE_HOME || join(HOME, ".cache"), "claude-pi-footer");

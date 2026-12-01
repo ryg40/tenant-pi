@@ -47,7 +47,7 @@ function writeTenantextStub(root: string): string {
 	return stub;
 }
 
-function runStatusline(root: string, stub: string, input: Record<string, unknown>) {
+function runStatusline(root: string, stub: string, input: Record<string, unknown>, overrides: NodeJS.ProcessEnv = {}) {
 	const home = join(root, "home");
 	const cacheHome = join(root, "cache");
 	const claudeDir = join(home, ".claude");
@@ -63,6 +63,7 @@ function runStatusline(root: string, stub: string, input: Record<string, unknown
 		PI_FOOTER_NO_REFRESH: "1",
 		PI_FOOTER_WIDTH: "100",
 		NO_COLOR: "1",
+		...overrides,
 	};
 	const result = spawnSync(process.execPath, ["--no-warnings", statuslineScript], {
 		input: JSON.stringify(input),
@@ -168,6 +169,45 @@ test("session cache writes no window value when the size is absent or invalid", 
 	const cleared = JSON.parse(readFileSync(join(cacheDir, "session-zero-used.json"), "utf8"));
 	assert.equal(cleared.input, undefined);
 	assert.equal(cleared.inputAt, undefined);
+});
+
+test("the Pi profile is PI_FOOTER_PROFILE, else tenant-pi when it is a folder, else tenant-pi-full", (t) => {
+	const root = scratch(t);
+	const stub = writeTenantextStub(root);
+	// The row budget of the chosen profile shows which folder the script reads.
+	writeFileSync(
+		join(stub, "extensions", "ops-footer", "layouts", "index.ts"),
+		'export const defaultLayout = "v4";\nexport const layouts = { v4: (_d: any, _c: any, s: any) => ({ above: [], below: [String(s.maximumRows)] }) };\n',
+	);
+	const pi = join(root, "home", ".pi");
+	const profiles = join(pi, "profiles");
+	const writeRows = (dir: string, maximumRows: number) => {
+		mkdirSync(join(dir, "ops-footer"), { recursive: true });
+		writeFileSync(join(dir, "ops-footer", "settings.json"), JSON.stringify({ maximumRows }));
+	};
+	const rows = (profile?: string) =>
+		runStatusline(root, stub, { session_id: "profile" }, { PI_FOOTER_PROFILE: profile }).result.stdout;
+
+	// No profile folder: the row budget of PI_CODING_AGENT_DIR is the fallback of the profile budget.
+	writeRows(join(pi, "agent"), 9);
+	assert.equal(rows(), "9");
+
+	// Only the folder of an older install; PI_CODING_AGENT_DIR is also a folder and does not select the profile.
+	writeRows(join(profiles, "tenant-pi-full"), 7);
+	assert.equal(rows(), "7");
+
+	// A file with the name tenant-pi is no profile.
+	writeFileSync(join(profiles, "tenant-pi"), "");
+	assert.equal(rows(), "7");
+	rmSync(join(profiles, "tenant-pi"));
+
+	writeRows(join(profiles, "tenant-pi"), 6);
+	assert.equal(rows(), "6");
+
+	writeRows(join(root, "chosen"), 5);
+	assert.equal(rows(join(root, "chosen")), "5");
+	// An empty value counts as not set.
+	assert.equal(rows(""), "6");
 });
 
 test("install-statusline writes the kit statusLine with record and backup, updates on clone move, and removes only its own", (t) => {

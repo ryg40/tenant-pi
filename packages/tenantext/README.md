@@ -617,7 +617,7 @@ Environment variables:
 | Variable | Effect |
 | --- | --- |
 | `PI_FOOTER_TENANTEXT` | Tenantext package root (default: `../..` from the real path of the script) |
-| `PI_FOOTER_PROFILE` | Pi profile folder for quota rows (default: `~/.pi/profiles/tenant-pi-full`) |
+| `PI_FOOTER_PROFILE` | Pi profile folder for quota rows (default: `~/.pi/profiles/tenant-pi` when it is a folder, else `~/.pi/profiles/tenant-pi-full` of an older install). `PI_CODING_AGENT_DIR` does not select it |
 | `PI_FOOTER_CODEX_POLL` | Codex poll period in seconds (default: `300`, minimum `60`) |
 | `PI_FOOTER_THEME` | `light` or `dark` (default: Claude Code `theme` setting) |
 | `PI_FOOTER_WIDTH` | Fixed row width in columns (default: terminal width minus `PI_FOOTER_MARGIN`) |

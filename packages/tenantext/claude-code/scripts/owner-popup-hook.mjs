@@ -7,7 +7,7 @@
 // Prints nothing and exits 0 on every path so a failure here can never block Claude Code.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -47,7 +47,11 @@ const PRODUCER_ENV_KEYS = [
 	"HC_SCOPE",
 	"HC_RUNTIME_DIR",
 	"HC_DRAFT_MS",
+	"PI_CODING_AGENT_DIR",
 	"DECISION_API_KEY",
+];
+
+const PRODUCER_GATEWAY_ENV_KEYS = [
 	"TENANTEXT_LITELLM_BASE_URL",
 	"TENANTEXT_LITELLM_API_KEY",
 ];
@@ -115,15 +119,44 @@ function readTrustedSettings(settingsPath) {
 	}
 }
 
-function buildProducerEnv(source) {
+function buildProducerEnv(source, includeGatewayEnv = false) {
 	const out = {};
 	for (const key of PRODUCER_ENV_KEYS) {
 		if (source[key] !== undefined) out[key] = source[key];
+	}
+	if (includeGatewayEnv) {
+		for (const key of PRODUCER_GATEWAY_ENV_KEYS) {
+			if (source[key] !== undefined) out[key] = source[key];
+		}
 	}
 	if (source.OWNER_POPUP_STATE_DIR && isAbsolute(source.OWNER_POPUP_STATE_DIR)) {
 		out.OWNER_POPUP_STATE_DIR = source.OWNER_POPUP_STATE_DIR;
 	}
 	return out;
+}
+
+function appendHookEvent(stateDir, entry) {
+	const logPath = join(stateDir, "producer-events.jsonl");
+	let fd;
+	try {
+		const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0);
+		fd = openSync(logPath, flags, 0o600);
+		const st = fstatSync(fd);
+		if (!st.isFile()) return;
+		if (typeof process.getuid === "function" && st.uid !== process.getuid()) return;
+		if ((st.mode & 0o022) !== 0) return;
+		writeSync(fd, `${JSON.stringify(entry)}\n`);
+	} catch {
+		// Never fail or emit noise into Claude Code hooks.
+	} finally {
+		if (fd !== undefined) {
+			try {
+				closeSync(fd);
+			} catch {
+				// ignore
+			}
+		}
+	}
 }
 
 function readBoundedStdinJson(maxBytes = MAX_STDIN_BYTES, timeoutMs = MAX_STDIN_MS) {
@@ -258,10 +291,54 @@ try {
 	if (typeof settings.lockFile === "string" && isAbsolute(settings.lockFile)) {
 		args.push("--lock-file", settings.lockFile);
 	}
+	const invalidWriterKeys = [];
+	let validPiBin;
+	let validPiAgentDir;
+	let validWriterModel;
+	if (Object.hasOwn(settings, "piBin")) {
+		if (typeof settings.piBin === "string" && isAbsolute(settings.piBin) && !/[\x00-\x1f\x7f]/.test(settings.piBin)) {
+			validPiBin = settings.piBin;
+		} else {
+			invalidWriterKeys.push("piBin");
+		}
+	}
+	if (Object.hasOwn(settings, "piAgentDir")) {
+		if (typeof settings.piAgentDir === "string" && isAbsolute(settings.piAgentDir) && !/[\x00-\x1f\x7f]/.test(settings.piAgentDir)) {
+			validPiAgentDir = settings.piAgentDir;
+		} else {
+			invalidWriterKeys.push("piAgentDir");
+		}
+	}
+	if (Object.hasOwn(settings, "writerModel")) {
+		if (typeof settings.writerModel === "string") {
+			const writerModel = settings.writerModel.trim();
+			if (writerModel && !writerModel.startsWith("-") && !/[\s\x00-\x1f\x7f]/.test(writerModel)) {
+				validWriterModel = writerModel;
+			} else {
+				invalidWriterKeys.push("writerModel");
+			}
+		} else {
+			invalidWriterKeys.push("writerModel");
+		}
+	}
+	const includeGatewayEnv = invalidWriterKeys.length === 0 && Boolean(validWriterModel?.startsWith("litellm-codex/"));
+	if (invalidWriterKeys.length > 0) {
+		args.push("--no-writer");
+		appendHookEvent(stateDir, {
+			at: new Date(timeMs).toISOString(),
+			event: "writer",
+			address,
+			result: `invalid settings (${invalidWriterKeys.join(", ")}); writer disabled`,
+		});
+	} else {
+		if (validPiBin) args.push("--pi-bin", validPiBin);
+		if (validPiAgentDir) args.push("--pi-agent-dir", validPiAgentDir);
+		if (validWriterModel) args.push("--writer-model", validWriterModel);
+	}
 	const child = spawn(process.execPath, args, {
 		detached: true,
 		stdio: "ignore",
-		env: buildProducerEnv(process.env),
+		env: buildProducerEnv(process.env, includeGatewayEnv),
 	});
 	child.unref();
 } catch {

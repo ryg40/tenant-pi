@@ -354,7 +354,7 @@ For each job, the runner:
 3. Runs `pi -p --no-session --no-tools --no-extensions [-e <extension> ...] --no-skills --no-prompt-templates --no-context-files --no-mcp --no-approve --model <model> --thinking <thinking> --system-prompt <task role>` in a new empty private scratch directory with `PI_STDIN_TIMEOUT_MS=0`, writing the fixed prompt and compact JSON input to standard input.
 4. Accepts only one UTF-8 JSON object up to 64 KiB (leading and trailing whitespace allowed; no code fence stripping) and validates it with `check_record`.
 5. On a broken answer, retries once in a fresh `pi` process with the list of broken rules appended. A valid answer calls `add_record`, unlinks the job file under `store_lock` when unchanged, and calls `write_page`. A second broken answer (or a broken answer followed by a failed retry call) calls `mark_failed`, moves the job to `jobs/failed/<name>.json`, and calls `write_page`.
-6. On a process failure (missing program, non-zero exit, timeout, or empty answer), retries once. Two consecutive process failures stop the run with exit `3`, leave the job in `jobs/`, and mark nothing as failed.
+6. On a process failure (missing program, non-zero exit, missing provider login, authentication failure, timeout, or empty answer), retries once. Two consecutive process failures stop the run with exit `3`, leave the job in `jobs/`, and mark nothing as failed. When Pi reports that the agent directory has no login for the provider or that authentication failed (login failed or expired, or no network), the error message (and the retry rule in `failed.jsonl` when attempt 1 broke validation rules) names the model and the agent directory without including raw stderr, model output, or secrets.
 7. After the job queue finishes (still under `runner.lock`), refreshes tracker issues for each due configured processed repository whose last attempt is at least `issueRefreshMinutes` old, runs pending drift checks and stale-issue drafts under the call limits, and rebuilds `page.json`. Any tracker error, failed model call, bad answer, broken cache, or store error in those steps never fails a session record and never makes `servr travelr run` exit non-zero.
 8. If a new session job file arrived in `jobs/` while tracker refresh or issue jobs ran, drains the session queue one more time before releasing `runner.lock` (with no second pass of tracker refresh or issue jobs).
 
@@ -367,7 +367,7 @@ Optional runner and tracker settings live under the `travelr` object in `~/.conf
 ```json
 {
   "travelr": {
-    "model": "codex-auto/luna",
+    "model": "openai-codex/gpt-6-luna",
     "thinking": "xhigh",
     "piCommand": "pi",
     "timeoutSeconds": 300,
@@ -386,11 +386,11 @@ Optional runner and tracker settings live under the `travelr` object in `~/.conf
 
 | Key | Type | Default | Rule |
 | --- | --- | --- | --- |
-| `model` | `string` | `codex-auto/luna` | Non-empty single-line route name passed to `--model`. |
+| `model` | `string` | `openai-codex/gpt-6-luna` | Non-empty single-line route name passed to `--model`. Printed in diagnostics; must hold no secret. |
 | `thinking` | `string` | `xhigh` | One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. |
-| `piAgentDir` | `string` | unset | Optional value for `PI_CODING_AGENT_DIR` in the model subprocess environment. |
-| `piCommand` | `string` | `pi` | Non-empty single-line executable name or path. |
-| `piExtensions` | `string[]` | `[]` | Absolute paths of Pi extensions that the call loads with `-e`, after `--no-extensions`. Name here the one extension that registers the provider of `model`, when an extension registers it. With a route that no loaded part knows, `pi` exits 1 and the run stops with exit 3. |
+| `piAgentDir` | `string` | unset | Optional value for `PI_CODING_AGENT_DIR` in the model subprocess environment (use a literal absolute path; printed in diagnostics and must hold no secret). Omit the key to leave it unset (JSON `null` is refused with exit `2`); when omitted, Pi uses its default agent directory (`<HOME>/.pi/agent`, or an inherited `PI_CODING_AGENT_DIR`). |
+| `piCommand` | `string` | `pi` | Non-empty single-line executable name or literal absolute path (`~` is not expanded). On a host where `pi` on `PATH` is a profile launcher wrapper that overwrites `PI_CODING_AGENT_DIR` or requires extra host variables, point `piCommand` at the raw Pi runtime (for example `/home/user/.local/bin/pi-bolt`). |
+| `piExtensions` | `string[]` | `[]` | Literal absolute paths of Pi extensions that the call loads with `-e`, after `--no-extensions` (`~` is not expanded). The default native model (`openai-codex/gpt-6-luna`) needs no extension. Name here the one extension that registers the provider of `model`, when an extension registers it (for example `/path/to/tenant-pi/packages/tenantext/extensions/codex-accounts/index.ts` for a `litellm-codex/*` gateway model). With a route that no loaded part knows, `pi` exits 1 and the run stops with exit 3. |
 | `timeoutSeconds` | `integer` | `300` | Allowed range `30` to `1800`. |
 | `trackers` | `object` | `{}` | Maps repository name to `{"api": "<url>"}`. `api` must use `https` (or `http` for a loopback address), have path form `/api/v1/repos/<owner>/<repo>`, and contain no user part, query, fragment, whitespace, or control character. Unknown keys are refused. |
 | `staleIssueDays` | `integer` | `14` | Days without tracker change before an open issue gets the `inactive` stale mark. Allowed range `1` to `3650`. |
@@ -398,6 +398,11 @@ Optional runner and tracker settings live under the `travelr` object in `~/.conf
 | `issueJobCallsPerRun` | `integer` | `5` | Maximum model calls (including retries) for issue drift checks and drafts in one `run` invocation. Allowed range `0` to `100` (`0` turns both jobs off). |
 | `issueJobCallsPerDay` | `integer` | `20` | Maximum model calls (including retries) for issue drift checks and drafts per UTC day across runs. Allowed range `0` to `1000` (`0` turns both jobs off). |
 | `trackerTokenFile` | `string` | unset | Optional absolute single-line path to the tracker token file (default `<config dir>/tracker-token`, mode `0600` or `0400`). |
+
+The default model (`openai-codex/gpt-6-luna`) uses Pi's native `openai-codex` provider with no extension. Travelr writes nothing into the Pi agent directory itself; Pi itself can create its auth file in an existing empty agent directory, as well as refresh its OAuth login token there, as any Pi session of that directory does. The `model`, `piAgentDir`, and `piCommand` setting values can appear in diagnostics and must hold no secret. On a host with no native `openai-codex` login, choose one of two setups:
+
+1. Sign in to `openai-codex` in the Pi agent directory that the runner uses (`/login` in Pi), and set `travelr.piAgentDir` to a literal absolute path (for example `/home/user/.pi/profiles/tenant-pi`) if that login lives in a named profile directory rather than `<HOME>/.pi/agent`.
+2. Set an explicit gateway model (for example `"model": "litellm-codex/codex-auto/luna"`), list the literal absolute path of `packages/tenantext/extensions/codex-accounts/index.ts` (for example `/path/to/tenant-pi/packages/tenantext/extensions/codex-accounts/index.ts`) in `travelr.piExtensions`, and export `TENANTEXT_LITELLM_BASE_URL` and `TENANTEXT_LITELLM_API_KEY` in the runner environment.
 
 Test seams (environment variables, not settings): `SERVR_TRAVELR_MODEL_COMMAND` (shlex command line replacing the `pi` call), `SERVR_TRAVELR_NO_RUN=1` (suppresses detached runner launch from `put` and `job`), and `SERVR_TRAVELR_NO_JOB=1` (suppresses detached `servr travelr job` launch in the session-start hooks).
 

@@ -11,6 +11,12 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+SERVER_DIR = ROOT / 'packages/servr/server'
+if str(SERVER_DIR) not in sys.path:
+    sys.path.insert(0, str(SERVER_DIR))
+
+import travelr_runner as runner  # noqa: E402
+
 SERVR = ROOT / 'packages/servr/skills/servr/scripts/servr'
 
 FAKE_MODEL_SCRIPT = """import json
@@ -252,6 +258,107 @@ class TravelrRunnerTests(unittest.TestCase):
         self.assertEqual(1, self.call_count())
         records = [json.loads(line) for line in (self.travelr_dir / 'records.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()]
         self.assertEqual(1, len(records))
+
+    def test_default_command_uses_native_codex_and_reports_no_login(self):
+        cmd = runner.build_pi_command(runner.load_runner_config({}))
+        self.assertEqual('openai-codex/gpt-6-luna', cmd[cmd.index('--model') + 1])
+        self.assertTrue('--no-extensions' in cmd or '-ne' in cmd)
+        self.assertFalse('-e' in cmd or '--extension' in cmd)
+
+        session_key = 'workstation:pi:no-login-1'
+        self.put_job(_session_job(session_key))
+        queued_job = next((self.travelr_dir / 'jobs').glob('*.json'))
+        agent_dir = self.base / 'empty-agent'
+        agent_dir.mkdir(mode=0o700)
+        canary = 'DIAG_CANARY_9911'
+        fake_pi = self.model_dir / 'fake_nologin_pi.sh'
+        fake_pi.write_text(
+            f'#!/bin/sh\n'
+            f'printf "No API key found for openai-codex.\\n\\nUse /login to log into a provider.\\n{canary}\\n" >&2\n'
+            f'exit 1\n',
+            encoding='utf-8',
+        )
+        fake_pi.chmod(0o755)
+        cfg_dir = self.home / '.config' / 'tenant-servr'
+        cfg_dir.mkdir(parents=True, mode=0o700)
+        (cfg_dir / 'config.json').write_text(
+            json.dumps({'travelr': {'piCommand': str(fake_pi), 'piAgentDir': str(agent_dir)}}),
+            encoding='utf-8',
+        )
+
+        env = dict(self.env)
+        env.pop('SERVR_TRAVELR_MODEL_COMMAND', None)
+        done = subprocess.run(
+            [sys.executable, '-B', str(SERVR), 'travelr', 'run'],
+            capture_output=True,
+            env=env,
+            timeout=60,
+        )
+        self.assertEqual(3, done.returncode)
+        stderr_text = done.stderr.decode('utf-8', 'replace')
+        self.assertIn('openai-codex/gpt-6-luna', stderr_text)
+        self.assertIn(str(agent_dir), stderr_text)
+        self.assertNotIn(canary, stderr_text)
+        self.assertTrue(queued_job.exists())
+        self.assertFalse((self.travelr_dir / 'records.jsonl').exists())
+
+    def test_no_login_reported_across_4096_boundary_with_trailing_stderr(self):
+        session_key = 'workstation:pi:late-no-login-1'
+        self.put_job(_session_job(session_key))
+        agent_dir = self.base / 'empty-agent-late'
+        agent_dir.mkdir(mode=0o700)
+        canary = 'LATE_STDERR_CANARY_452'
+        base_prefix = ('diag-prefix\n' * 338) + canary + '\n'
+        prefix = base_prefix + ('.' * (4089 - len(base_prefix))) + '\n'
+        suffix = 'diag-suffix\n' * 420
+        fake_pi = self.model_dir / 'fake_late_nologin_pi.py'
+        fake_pi.write_text(
+            f'#!{sys.executable}\n'
+            f'import sys\n'
+            f'sys.stderr.write({prefix!r})\n'
+            f'sys.stderr.write("No API key found for openai-codex.\\nUse /login to log into a provider.\\n")\n'
+            f'sys.stderr.write({suffix!r})\n'
+            f'sys.exit(1)\n',
+            encoding='utf-8',
+        )
+        fake_pi.chmod(0o755)
+        cfg_dir = self.home / '.config' / 'tenant-servr'
+        cfg_dir.mkdir(parents=True, mode=0o700)
+        (cfg_dir / 'config.json').write_text(
+            json.dumps({'travelr': {'piCommand': str(fake_pi), 'piAgentDir': str(agent_dir)}}),
+            encoding='utf-8',
+        )
+
+        env = dict(self.env)
+        env.pop('SERVR_TRAVELR_MODEL_COMMAND', None)
+        done = subprocess.run(
+            [sys.executable, '-B', str(SERVR), 'travelr', 'run'],
+            capture_output=True,
+            env=env,
+            timeout=60,
+        )
+        self.assertEqual(3, done.returncode)
+        stderr_text = done.stderr.decode('utf-8', 'replace')
+        self.assertIn('no login', stderr_text.lower())
+        self.assertNotIn(canary, stderr_text)
+
+    def test_oversized_whitespace_prefix_answer_fails_validation_not_empty(self):
+        session_key = 'workstation:pi:oversized-ws-1'
+        self.put_job(_session_job(session_key))
+        oversized_answer = (' ' * runner.MAX_ANSWER_BYTES) + 'x'
+        self.set_answers([oversized_answer, oversized_answer])
+
+        done = self.run_servr('travelr', 'run')
+        self.assertEqual(0, done.returncode, done.stderr.decode('utf-8', 'replace'))
+        self.assertEqual(f'{session_key}\tfailed', done.stdout.decode('utf-8').strip())
+        self.assertEqual([], list((self.travelr_dir / 'jobs').glob('*.json')))
+        failed_lines = [
+            json.loads(line)
+            for line in (self.travelr_dir / 'failed.jsonl').read_text(encoding='utf-8').splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(1, len(failed_lines))
+        self.assertTrue(any('exceeds' in rule.lower() for rule in failed_lines[0]['rules']))
 
 
 if __name__ == '__main__':

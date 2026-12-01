@@ -1612,7 +1612,7 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 
 		const pendingWrittenScores: Promise<void>[] = [];
 		if (writerCfg) {
-			await runWriter(
+			const writerResult = await runWriter(
 				group.excerpt,
 				openItems.map((item) => item.row),
 				writerCfg,
@@ -1633,6 +1633,10 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 					pendingWrittenScores.push(scoreWrittenItem(item));
 				},
 			);
+			if (writerResult.reason) {
+				logEvent("writer", address, group.reportDigest, writerResult.reason);
+				if (demoMode) process.stderr.write(`owner-popup writer: ${writerResult.reason}\n`);
+			}
 			await Promise.all(pendingWrittenScores);
 		}
 
@@ -1947,6 +1951,13 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		onActivity: touch,
 	});
 
+	if (eventLogPath) {
+		try {
+			mkdirSync(dirname(eventLogPath), { recursive: true, mode: 0o700 });
+		} catch {
+			// A failure to prepare the log directory never stops the producer.
+		}
+	}
 	sweepExpiredReceipts(receiptStateDir);
 
 	if (options.eventsDir) {
@@ -2168,8 +2179,8 @@ async function main(argv: readonly string[]): Promise<number> {
 		process.stdout.write(
 			[
 				"Usage:",
-				"  Demo producer: node packages/tenantext/owner-popup/producer.ts --demo <fixture> --parent <address> [--name <name>] [--port <port>] [--print] [--no-decider] [--no-writer]",
-				"  Event daemon:  node packages/tenantext/owner-popup/producer.ts --events-dir <dir> [--state-dir <dir>] [--port <port>]",
+				"  Demo producer: node packages/tenantext/owner-popup/producer.ts --demo <fixture> --parent <address> [--name <name>] [--port <port>] [--print] [--no-decider] [--no-writer] [--pi-bin <path>] [--pi-agent-dir <dir>] [--writer-model <model>]",
+				"  Event daemon:  node packages/tenantext/owner-popup/producer.ts --events-dir <dir> [--state-dir <dir>] [--port <port>] [--pi-bin <path>] [--pi-agent-dir <dir>] [--writer-model <model>]",
 				"  Demo client:   node packages/tenantext/owner-popup/producer.ts --client [--port <port>] [--action choose|other|toggle|confirm|send|close] [--coordinator <addr>] [--row <label>] [--pick <optionId>] [--other <text>] [--listen]",
 			].join("\n") + "\n",
 		);
@@ -2190,6 +2201,9 @@ async function main(argv: readonly string[]): Promise<number> {
 	let noWriter = false;
 	let deciderUrl: string | undefined;
 	let lockFile: string | undefined;
+	let piBin: string | undefined;
+	let piAgentDir: string | undefined;
+	let writerModel: string | undefined;
 
 	for (let i = 0; i < argv.length; i += 1) {
 		const arg = argv[i];
@@ -2204,6 +2218,9 @@ async function main(argv: readonly string[]): Promise<number> {
 		else if (arg === "--no-writer") noWriter = true;
 		else if (arg === "--decider-url" && argv[i + 1]) deciderUrl = argv[++i];
 		else if (arg === "--lock-file" && argv[i + 1]) lockFile = argv[++i];
+		else if (arg === "--pi-bin" && argv[i + 1]) piBin = argv[++i];
+		else if (arg === "--pi-agent-dir" && argv[i + 1]) piAgentDir = argv[++i];
+		else if (arg === "--writer-model" && argv[i + 1]) writerModel = argv[++i];
 	}
 
 	const resolvedState = stateDir && isAbsolute(stateDir) ? stateDir : defaultStateDir();
@@ -2224,7 +2241,9 @@ async function main(argv: readonly string[]): Promise<number> {
 		decider: noDecider
 			? false
 			: { ...(deciderUrl ? { baseUrl: deciderUrl } : {}), ...(lockFile ? { lockFile } : {}) },
-		writer: noWriter ? false : {},
+		writer: noWriter
+			? false
+			: { ...(piBin ? { piBin } : {}), ...(piAgentDir ? { piAgentDir } : {}), ...(writerModel ? { model: writerModel } : {}) },
 		onIdleShutdown: () => {
 			process.exit(0);
 		},

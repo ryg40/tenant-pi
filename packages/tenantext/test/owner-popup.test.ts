@@ -12,7 +12,8 @@ import { fileURLToPath } from "node:url";
 import { checkA2uiMessages } from "../../walkr/src/a2ui.js";
 import { buildSurfaceSpec, effectiveAnswer, renderedButtonSpecs, surfaceIdFor, toCreateSurfaceMessages, type A2uiComponent, type CoordinatorGroup, type RowViewState, type SurfaceState } from "../owner-popup/a2ui.ts";
 import { createHcClient, createProducer, roleOfTerminal, spaceOfTerminal, type HcClient, type TerminalRecord } from "../owner-popup/producer.ts";
-import { extractExcerpt, extractOwnerRows, isRiskyByWords, splitChoices } from "../owner-popup/rows.ts";
+import { extractExcerpt, extractOwnerRows, FIXED_DECISION_OPTIONS, isRiskyByWords, splitChoices } from "../owner-popup/rows.ts";
+import { DEFAULT_CODEX_EXTENSION, runWriter, WRITER_MODEL } from "../owner-popup/suggest.ts";
 
 // The eight harm-guarding tests of PLAN-3 section 5, and test 9 for the receipt of a delivered answer.
 // Uses local fake servers, fake executables / in-memory fakes, and in-process WebSocket clients.
@@ -316,10 +317,14 @@ function parseHcSendArgs(args: readonly string[]): { target: string; message: st
 }
 
 /** Executable fake `pi` that captures argv, stdin, cwd, agentDir, and env var names (never values). */
-function makeFakePi(dir: string, deltas: readonly string[]): { binPath: string; captureFile: string } {
-	const binDir = join(dir, "pi-bin");
+function makeFakePi(
+	dir: string,
+	deltas: readonly string[],
+	opts: { stderr?: string; exitCode?: number; name?: string } = {},
+): { binPath: string; captureFile: string } {
+	const binDir = join(dir, opts.name ? `pi-bin-${opts.name}` : "pi-bin");
 	mkdirSync(binDir, { recursive: true });
-	const captureFile = join(dir, "pi-capture.json");
+	const captureFile = join(dir, opts.name ? `pi-capture-${opts.name}.json` : "pi-capture.json");
 	const binPath = join(binDir, "pi");
 	writeFileSync(
 		binPath,
@@ -328,6 +333,8 @@ function makeFakePi(dir: string, deltas: readonly string[]): { binPath: string; 
 			'import { writeFileSync } from "node:fs";',
 			`const captureFile = ${JSON.stringify(captureFile)};`,
 			`const deltas = ${JSON.stringify(deltas)};`,
+			`const stderrText = ${JSON.stringify(opts.stderr ?? "")};`,
+			`const exitCode = ${JSON.stringify(opts.exitCode ?? 0)};`,
 			"const chunks = [];",
 			"for await (const chunk of process.stdin) chunks.push(chunk);",
 			'const stdin = Buffer.concat(chunks).toString("utf8");',
@@ -335,6 +342,8 @@ function makeFakePi(dir: string, deltas: readonly string[]): { binPath: string; 
 			"for (const delta of deltas) {",
 			'  process.stdout.write(JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta } }) + "\\n");',
 			"}",
+			"if (stderrText) process.stderr.write(stderrText);",
+			"if (exitCode !== 0) process.exit(exitCode);",
 		].join("\n") + "\n",
 		{ mode: 0o755 },
 	);
@@ -961,6 +970,8 @@ test("4. a marker in Checks and unrelated environment variables reach no sink, l
 		);
 	});
 
+	const fakeAgentDir = join(dir, "pi-profile");
+	mkdirSync(fakeAgentDir, { mode: 0o700 });
 	const fakePi = makeFakePi(dir, [
 		`${JSON.stringify({ label: "D", options: ["Only fixes", "Fixes plus footer", "Hold release"] })}\n`,
 	]);
@@ -968,8 +979,10 @@ test("4. a marker in Checks and unrelated environment variables reach no sink, l
 	const pollutedEnv: NodeJS.ProcessEnv = {
 		...process.env,
 		[CANARY_ENV]: "unrelated-session-marker",
+		PI_CODING_AGENT_DIR: fakeAgentDir,
 		HC_TERMINAL_ID: "t99x",
 		DECISION_API_KEY: "test",
+		TENANTEXT_LITELLM_BASE_URL: "test",
 		TENANTEXT_LITELLM_API_KEY: "test",
 	};
 
@@ -1027,12 +1040,15 @@ test("4. a marker in Checks and unrelated environment variables reach no sink, l
 	assert.equal(JSON.stringify(piCapture.argv).includes(MARKER), false);
 	assert.equal(piCapture.stdin.includes(MARKER), false);
 	assert.equal(existsSync(piCapture.cwd), false);
-	assert.equal(existsSync(piCapture.agentDir), false);
+	assert.equal(piCapture.agentDir, fakeAgentDir);
+	assert.deepEqual(readdirSync(fakeAgentDir), []);
 
-	// Child environment isolation: made-up variable and cross-child variables must not reach pi or hc.
+	// Child environment isolation: made-up variable, cross-child variables, and gateway keys must not reach default native pi.
 	assert.equal(piCapture.envKeys.includes(CANARY_ENV), false);
 	assert.equal(piCapture.envKeys.includes("DECISION_API_KEY"), false);
 	assert.equal(piCapture.envKeys.includes("HC_TERMINAL_ID"), false);
+	assert.equal(piCapture.envKeys.includes("TENANTEXT_LITELLM_BASE_URL"), false);
+	assert.equal(piCapture.envKeys.includes("TENANTEXT_LITELLM_API_KEY"), false);
 
 	const hcCalls = fakeHc.readCalls();
 	assert.ok(hcCalls.length > 0);
@@ -1073,6 +1089,8 @@ test("5. every producer A2UI message for the fixtures passes checkA2uiMessages a
 			),
 		);
 	});
+	const fakeAgentDir = join(dir, "pi-profile");
+	mkdirSync(fakeAgentDir, { mode: 0o700 });
 	const fakePi = makeFakePi(dir, [
 		`${JSON.stringify({ label: "D", options: ["Only fixes", "Fixes and footer", "Defer release"] })}\n`,
 	]);
@@ -1082,7 +1100,7 @@ test("5. every producer A2UI message for the fixtures passes checkA2uiMessages a
 		printOnly: true,
 		onPrint: () => {},
 		decider: { baseUrl: fakeDecider.url },
-		writer: { piBin: fakePi.binPath },
+		writer: { piBin: fakePi.binPath, piAgentDir: fakeAgentDir },
 	});
 	t.after(() => producer.close());
 
@@ -1254,11 +1272,13 @@ test("6. broken writer output and down, slow, or malformed decider keep earlier 
 		if (!res.writableEnded) sendJson(res, {});
 	});
 
+	const fakeAgentDir = join(dir, "pi-profile");
+	mkdirSync(fakeAgentDir, { mode: 0o700 });
 	const producer = await createProducer({
 		port: 0,
 		printOnly: true,
 		decider: { baseUrl: flakyDecider.url, rowTimeoutMs: 60, phaseTimeoutMs: 150 },
-		writer: { piBin: fakePi.binPath, maxChars: 4000, timeoutMs: 5000 },
+		writer: { piBin: fakePi.binPath, piAgentDir: fakeAgentDir, maxChars: 4000, timeoutMs: 5000 },
 	});
 	t.after(() => producer.close());
 
@@ -2544,4 +2564,613 @@ test("29. the header title is the space from hc get, else Owner tasks, and the c
 	await producer.addReport({ address: "t29n", reportText: MOCKUP_FIXTURE });
 	assert.equal(header("t29n").title?.text, "Owner tasks");
 	assert.equal(header("t29n").coord?.text, "t29n");
+});
+
+// Test 30: writer defaults to native Codex with caller/configured agent dir and no extension; gateway model keeps extension and keys.
+test("30. writer uses native model and profile agent dir with no extension, and keeps gateway extension and keys for litellm-codex", async (t) => {
+	const dir = makeTempDir(t, "owner-popup-t30-");
+	const callerAgentDir = join(dir, "caller-profile");
+	const overrideAgentDir = join(dir, "override-profile");
+	mkdirSync(callerAgentDir, { mode: 0o700 });
+	mkdirSync(overrideAgentDir, { mode: 0o700 });
+	const openRows = [{ label: "D", text: "What should the release include?" }];
+	const rowJson = `${JSON.stringify({ label: "D", options: ["Only fixes", "Fixes plus docs", "Hold release"] })}\n`;
+	const callerEnv: NodeJS.ProcessEnv = {
+		PATH: process.env.PATH,
+		HOME: dir,
+		PI_CODING_AGENT_DIR: callerAgentDir,
+		TENANTEXT_LITELLM_BASE_URL: "test",
+		TENANTEXT_LITELLM_API_KEY: "test",
+	};
+
+	// Default native call: native model and extensions disabled.
+	const nativePi = makeFakePi(dir, [rowJson], { name: "native" });
+	const nativeRes = await runWriter("Release prep.", openRows, { piBin: nativePi.binPath, env: callerEnv });
+	assert.equal(nativeRes.reason, undefined);
+	assert.equal(nativeRes.suggestions.has("D"), true);
+	const nativeCap = JSON.parse(readFileSync(nativePi.captureFile, "utf8")) as { argv: string[] };
+	assert.equal(nativeCap.argv[nativeCap.argv.indexOf("--model") + 1], "openai-codex/gpt-6-luna");
+	assert.equal(nativeCap.argv.includes("-ne") || nativeCap.argv.includes("--no-extensions"), true);
+	assert.equal(nativeCap.argv.includes("-e") || nativeCap.argv.includes("--extension"), false);
+	assert.equal(nativeCap.argv.includes(DEFAULT_CODEX_EXTENSION), false);
+
+	// Configured piAgentDir overrides caller PI_CODING_AGENT_DIR.
+	const overridePi = makeFakePi(dir, [rowJson], { name: "override" });
+	const overrideRes = await runWriter("Release prep.", openRows, { piBin: overridePi.binPath, piAgentDir: overrideAgentDir, env: callerEnv });
+	assert.equal(overrideRes.reason, undefined);
+	const overrideCap = JSON.parse(readFileSync(overridePi.captureFile, "utf8")) as { agentDir: string };
+	assert.equal(overrideCap.agentDir, overrideAgentDir);
+
+	// Explicit gateway model loads codex-accounts extension and forwards gateway keys.
+	const gatewayModel = "litellm-codex/codex-auto/luna";
+	const gatewayPi = makeFakePi(dir, [rowJson], { name: "gateway" });
+	const gatewayRes = await runWriter("Release prep.", openRows, { piBin: gatewayPi.binPath, model: gatewayModel, env: callerEnv });
+	assert.equal(gatewayRes.reason, undefined);
+	const gatewayCap = JSON.parse(readFileSync(gatewayPi.captureFile, "utf8")) as { argv: string[]; envKeys: string[] };
+	assert.equal(gatewayCap.argv[gatewayCap.argv.indexOf("--model") + 1], gatewayModel);
+	assert.equal(gatewayCap.argv.includes(DEFAULT_CODEX_EXTENSION), true);
+	assert.equal(gatewayCap.envKeys.includes("TENANTEXT_LITELLM_BASE_URL"), true);
+	assert.equal(gatewayCap.envKeys.includes("TENANTEXT_LITELLM_API_KEY"), true);
+
+	// Settings file piAgentDir and writerModel plus PI_CODING_AGENT_DIR flow through the hook to producer.ts.
+	const fakeKit = join(dir, "kit");
+	const fakeProducerDir = join(fakeKit, "packages", "tenantext", "owner-popup");
+	mkdirSync(fakeProducerDir, { recursive: true, mode: 0o700 });
+	const hookCaptureFile = join(dir, "hook-producer.json");
+	writeFileSync(
+		join(fakeProducerDir, "producer.ts"),
+		`import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(hookCaptureFile)}, JSON.stringify({ argv: process.argv.slice(2), piAgentDirEnv: process.env.PI_CODING_AGENT_DIR ?? null }));\n`,
+		{ mode: 0o600 },
+	);
+	const settingsFile = join(dir, "settings.json");
+	writeFileSync(
+		settingsFile,
+		JSON.stringify({ enabled: true, kitRoot: fakeKit, piBin: nativePi.binPath, piAgentDir: overrideAgentDir, writerModel: gatewayModel }),
+		{ mode: 0o600 },
+	);
+	chmodSync(settingsFile, 0o600);
+	const hookRes = spawnSync(process.execPath, [HOOK_SCRIPT, "stop"], {
+		input: JSON.stringify({ stop_hook_active: false, last_assistant_message: MOCKUP_FIXTURE }),
+		env: {
+			...process.env,
+			HC_TERMINAL_ID: "t30h",
+			OWNER_POPUP_SETTINGS: settingsFile,
+			OWNER_POPUP_STATE_DIR: join(dir, "hook-state"),
+			PI_CODING_AGENT_DIR: callerAgentDir,
+			CLAUDE_CODE_ENTRYPOINT: "cli",
+		},
+		encoding: "utf8",
+		timeout: 5000,
+	});
+	assert.equal(hookRes.status, 0);
+	await waitUntil(() => existsSync(hookCaptureFile), "hook spawned stub producer");
+	const hookCap = JSON.parse(readFileSync(hookCaptureFile, "utf8")) as { argv: string[]; piAgentDirEnv: string | null };
+	assert.equal(hookCap.piAgentDirEnv, callerAgentDir);
+	assert.equal(hookCap.argv[hookCap.argv.indexOf("--pi-bin") + 1], nativePi.binPath);
+	assert.equal(hookCap.argv[hookCap.argv.indexOf("--pi-agent-dir") + 1], overrideAgentDir);
+	assert.equal(hookCap.argv[hookCap.argv.indexOf("--writer-model") + 1], gatewayModel);
+});
+
+// Test 31: missing agent dir or Pi "no login" error gives no suggestions and a clear diagnostic naming dir and model.
+test("31. missing agent directory or Pi no-login error gives no suggestions and a clear reason without leaking stderr", async (t) => {
+	const dir = makeTempDir(t, "owner-popup-t31-");
+	const openRows = [{ label: "D", text: "What should the release include?" }];
+
+	// Missing agent directory: pi is never started and the directory is never created.
+	const missingAgentDir = join(dir, "missing-profile");
+	const uncalledPi = makeFakePi(dir, [], { name: "uncalled" });
+	const missingRes = await runWriter("Release prep.", openRows, {
+		piBin: uncalledPi.binPath,
+		piAgentDir: missingAgentDir,
+		env: { PATH: process.env.PATH, HOME: dir },
+	});
+	assert.equal(missingRes.suggestions.size, 0);
+	assert.equal(existsSync(uncalledPi.captureFile), false);
+	assert.equal(existsSync(missingAgentDir), false);
+	assert.ok(missingRes.reason);
+	assert.equal(missingRes.reason.includes(missingAgentDir), true);
+	assert.equal(missingRes.reason.includes(WRITER_MODEL), true);
+
+	// Existing agent dir with Pi reporting no login: producer falls back to fixed options and logs reason without stderr canary.
+	const emptyAgentDir = join(dir, "empty-profile");
+	mkdirSync(emptyAgentDir, { mode: 0o700 });
+	const canary = "DIAG_CANARY_9911";
+	const noLoginPi = makeFakePi(dir, [], {
+		name: "nologin",
+		stderr: `No API key found for openai-codex.\n\nUse /login to log into a provider via OAuth or API key.\n${canary}\n`,
+		exitCode: 1,
+	});
+
+	// Non-login wrapper error mentioning "no credentials were printed" is not misclassified as no-login.
+	const wrapperFailPi = makeFakePi(dir, [], {
+		name: "wrapper-fail",
+		stderr: "tenant-pi: cannot load the existing host integration configuration; no credentials were printed.\n",
+		exitCode: 2,
+	});
+	const wrapperFailRes = await runWriter("Release prep.", openRows, {
+		piBin: wrapperFailPi.binPath,
+		piAgentDir: emptyAgentDir,
+		env: { PATH: process.env.PATH, HOME: dir },
+	});
+	assert.equal(wrapperFailRes.suggestions.size, 0);
+	assert.ok(wrapperFailRes.reason);
+	assert.equal(wrapperFailRes.reason.toLowerCase().includes("no login"), false);
+
+	const stateDir = join(dir, "state");
+	const producer = await createProducer({
+		port: 0,
+		stateDir,
+		printOnly: true,
+		decider: false,
+		writer: { piBin: noLoginPi.binPath, piAgentDir: emptyAgentDir, env: { PATH: process.env.PATH, HOME: dir } },
+	});
+	t.after(() => producer.close());
+	const added = await producer.addReport({
+		address: "t31w",
+		reportText: "Release prep.\n\n## Next\n\n- **[A]** Owner decides: What should the release include?",
+		skipRoleCheck: true,
+	});
+	assert.equal(added.accepted, true);
+	await producer.waitForPendingWork();
+	const rowA = rowByLabel(producer.getState(), "A", "t31w");
+	assert.equal(rowA.row.writing, false);
+	assert.deepEqual(
+		rowA.row.options.map((o) => o.text),
+		[...FIXED_DECISION_OPTIONS],
+	);
+	const eventLines = readFileSync(join(stateDir, "producer-events.jsonl"), "utf8")
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line) as { event: string; result?: string });
+	const writerEvent = eventLines.find((ev) => ev.event === "writer");
+	assert.ok(writerEvent?.result);
+	assert.equal(writerEvent.result.includes(emptyAgentDir), true);
+	assert.equal(writerEvent.result.includes(WRITER_MODEL), true);
+	assert.equal(writerEvent.result.includes(canary), false);
+});
+
+// Test 32: invalid explicit piAgentDir or writerModel in settings disables the writer instead of falling back to defaults.
+test("32. invalid explicit piAgentDir or writerModel in settings disables the writer instead of falling back", async (t) => {
+	const dir = makeTempDir(t, "owner-popup-t32-");
+	const fakeKit = join(dir, "kit");
+	const fakeProducerDir = join(fakeKit, "packages", "tenantext", "owner-popup");
+	mkdirSync(fakeProducerDir, { recursive: true, mode: 0o700 });
+	const validAgentDir = join(dir, "valid-profile");
+	mkdirSync(validAgentDir, { mode: 0o700 });
+
+	const runCase = async (
+		caseName: string,
+		extraSettings: Record<string, unknown>,
+		expectedKey: string,
+		forbiddenCanary: string,
+	) => {
+		const captureFile = join(dir, `capture-${caseName}.json`);
+		const stateDir = join(dir, `state-${caseName}`);
+		const settingsFile = join(dir, `settings-${caseName}.json`);
+		writeFileSync(
+			join(fakeProducerDir, "producer.ts"),
+			`import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(captureFile)}, JSON.stringify({ argv: process.argv.slice(2), envKeys: Object.keys(process.env).sort() }));\n`,
+			{ mode: 0o600 },
+		);
+		writeFileSync(
+			settingsFile,
+			JSON.stringify({ enabled: true, kitRoot: fakeKit, ...extraSettings }),
+			{ mode: 0o600 },
+		);
+		chmodSync(settingsFile, 0o600);
+		const res = spawnSync(process.execPath, [HOOK_SCRIPT, "stop"], {
+			input: JSON.stringify({ stop_hook_active: false, last_assistant_message: MOCKUP_FIXTURE }),
+			env: {
+				...process.env,
+				HC_TERMINAL_ID: "t32h",
+				OWNER_POPUP_SETTINGS: settingsFile,
+				OWNER_POPUP_STATE_DIR: stateDir,
+				PI_CODING_AGENT_DIR: validAgentDir,
+				DECISION_API_KEY: "test",
+				TENANTEXT_LITELLM_BASE_URL: "test",
+				TENANTEXT_LITELLM_API_KEY: "test",
+				CLAUDE_CODE_ENTRYPOINT: "cli",
+			},
+			encoding: "utf8",
+			timeout: 5000,
+		});
+		assert.equal(res.status, 0);
+		assert.equal(res.stdout, "");
+		assert.equal(res.stderr, "");
+		await waitUntil(() => existsSync(captureFile), `stub producer spawned for ${caseName}`);
+		const cap = JSON.parse(readFileSync(captureFile, "utf8")) as { argv: string[]; envKeys: string[] };
+		assert.equal(cap.argv.includes("--no-writer"), true);
+		assert.equal(cap.argv.includes("--pi-bin"), false);
+		assert.equal(cap.argv.includes("--pi-agent-dir"), false);
+		assert.equal(cap.argv.includes("--writer-model"), false);
+		assert.equal(cap.envKeys.includes("DECISION_API_KEY"), true);
+		assert.equal(cap.envKeys.includes("TENANTEXT_LITELLM_BASE_URL"), false);
+		assert.equal(cap.envKeys.includes("TENANTEXT_LITELLM_API_KEY"), false);
+
+		const logLines = readFileSync(join(stateDir, "producer-events.jsonl"), "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line) as { event: string; result?: string });
+		const writerEvent = logLines.find((ev) => ev.event === "writer");
+		assert.ok(writerEvent?.result);
+		assert.equal(writerEvent.result.includes(expectedKey), true);
+		assert.equal(writerEvent.result.includes(forbiddenCanary), false);
+	};
+
+	await runCase(
+		"bad-agent-dir",
+		{ piAgentDir: "~/bad-profile-CANARY_PATH_32", writerModel: "litellm-codex/codex-auto/luna" },
+		"piAgentDir",
+		"CANARY_PATH_32",
+	);
+	await runCase(
+		"bad-writer-model",
+		{ piAgentDir: validAgentDir, writerModel: "--bad-CANARY_MODEL_32" },
+		"writerModel",
+		"CANARY_MODEL_32",
+	);
+});
+
+// Test 33: a relative agent directory resolves once in the caller and reaches Pi as the same absolute directory.
+test("33. relative agent directory reaches Pi as the same absolute directory that the writer checked", async (t) => {
+	const dir = makeTempDir(t, "owner-popup-t33-");
+	const openRows = [{ label: "D", text: "What should the release include?" }];
+	const rowJson = `${JSON.stringify({ label: "D", options: ["Only fixes", "Fixes plus docs", "Hold release"] })}\n`;
+	const prevCwd = process.cwd();
+	process.chdir(dir);
+	try {
+		const callerCwd = process.cwd();
+		const relProfile = "relative-profile ";
+		const expectedAbsDir = join(callerCwd, relProfile);
+		mkdirSync(expectedAbsDir, { mode: 0o700 });
+
+		const configPi = makeFakePi(dir, [rowJson], { name: "rel-config" });
+		const configRes = await runWriter("Release prep.", openRows, {
+			piBin: configPi.binPath,
+			piAgentDir: relProfile,
+			env: { PATH: process.env.PATH, HOME: dir },
+		});
+		assert.equal(configRes.reason, undefined);
+		assert.equal(configRes.suggestions.has("D"), true);
+		const configCap = JSON.parse(readFileSync(configPi.captureFile, "utf8")) as { cwd: string; agentDir: string };
+		assert.equal(configCap.agentDir, expectedAbsDir);
+		assert.notEqual(configCap.cwd, callerCwd);
+
+		const envPi = makeFakePi(dir, [rowJson], { name: "rel-env" });
+		const envRes = await runWriter("Release prep.", openRows, {
+			piBin: envPi.binPath,
+			env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: relProfile },
+		});
+		assert.equal(envRes.reason, undefined);
+		const envCap = JSON.parse(readFileSync(envPi.captureFile, "utf8")) as { cwd: string; agentDir: string };
+		assert.equal(envCap.agentDir, expectedAbsDir);
+		assert.notEqual(envCap.cwd, callerCwd);
+	} finally {
+		process.chdir(prevCwd);
+	}
+});
+
+// Test 34: a child holding stderr past the deadline, or left in the group on normal exit, does not stall or survive.
+test("34. writer deadline holds on held stderr, settles promptly on wrapper exit, ends group children, and producer falls back to fixed answers", async (t) => {
+	const pidDir = mkdtempSync(join(tmpdir(), "owner-popup-t34-pids-"));
+	const pidFiles: string[] = [];
+	const trackedPids = new Set<number>();
+	const shQuote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`;
+
+	const isPidAlive = (pid: number): boolean => {
+		try {
+			process.kill(pid, 0);
+		} catch (err) {
+			return (err as NodeJS.ErrnoException)?.code !== "ESRCH";
+		}
+		if (process.platform === "linux") {
+			try {
+				const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+				const closeParen = stat.lastIndexOf(")");
+				const state = closeParen >= 0 ? stat.slice(closeParen + 1).trim()[0] : "";
+				if (state === "Z" || state === "X") return false;
+			} catch {
+				return false;
+			}
+		}
+		return true;
+	};
+	const readPid = (pidFile: string): number | null => {
+		if (!existsSync(pidFile)) return null;
+		const parsed = Number.parseInt(readFileSync(pidFile, "utf8").trim(), 10);
+		return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+	};
+	// Keep PID files outside makeTempDir and kill tracked children before deleting pidDir.
+	t.after(() => {
+		t.mock.timers.reset();
+		for (const pidFile of pidFiles) {
+			const pid = readPid(pidFile);
+			if (pid !== null) trackedPids.add(pid);
+		}
+		for (const pid of trackedPids) {
+			if (isPidAlive(pid)) {
+				try {
+					process.kill(pid, "SIGKILL");
+				} catch {
+					// ignore
+				}
+			}
+		}
+		try {
+			rmSync(pidDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+		} catch (error) {
+			t.diagnostic(`pid directory not removed: ${String(error)}`);
+		}
+	});
+
+	const waitUntilReal = (ready: () => boolean, label: string, timeoutMs = 15_000): Promise<void> =>
+		new Promise((resolveReady, rejectReady) => {
+			if (ready()) {
+				resolveReady();
+				return;
+			}
+			const deadline = Date.now() + timeoutMs;
+			const poll = setInterval(() => {
+				if (ready()) {
+					clearInterval(poll);
+					resolveReady();
+					return;
+				}
+				if (Date.now() >= deadline) {
+					clearInterval(poll);
+					rejectReady(new Error(`Timed out waiting for ${label}`));
+				}
+			}, 15);
+		});
+
+	const dir = makeTempDir(t, "owner-popup-t34-");
+	const agentDir = join(dir, "profile");
+	mkdirSync(agentDir, { mode: 0o700 });
+	const openRows = [{ label: "D", text: "What should the release include?" }];
+
+	// Case A: wrapper starts a child that holds only stderr open, signals ready, then exits 0.
+	// Mock setTimeout removes any fixed startup window so high host load cannot trigger the deadline early.
+	const exitWrapperPidFile = join(pidDir, "exit-wrapper.pid");
+	const exitReadyFile = join(pidDir, "held-exit.pid");
+	const exitFifo = join(dir, "exit-ready.fifo");
+	pidFiles.push(exitWrapperPidFile, exitReadyFile);
+	const exitWrapper = join(dir, "wrapper-exit-held-stderr.sh");
+	writeFileSync(
+		exitWrapper,
+		[
+			"#!/bin/sh",
+			`printf '%s\\n' "$$" > ${shQuote(`${exitWrapperPidFile}.tmp`)} && mv ${shQuote(`${exitWrapperPidFile}.tmp`)} ${shQuote(exitWrapperPidFile)}`,
+			`mkfifo ${shQuote(exitFifo)}`,
+			`sh -c 'printf "%s\\n" "$$" > "$1.tmp" && mv "$1.tmp" "$1" && printf "ok\\n" > "$2" && exec sleep 30' _ ${shQuote(exitReadyFile)} ${shQuote(exitFifo)} </dev/null >/dev/null &`,
+			`read _ < ${shQuote(exitFifo)}`,
+			"exit 0",
+		].join("\n") + "\n",
+		{ mode: 0o755 },
+	);
+	chmodSync(exitWrapper, 0o755);
+
+	let exitSettled = false;
+	let exitSettledAt = 0;
+	let exitReadyAt = 0;
+	let exitMockElapsed = 0;
+	let exitRes: Awaited<ReturnType<typeof runWriter>>;
+	let exitChildPid: number | null = null;
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	try {
+		const exitPromise = runWriter("Release prep.", openRows, {
+			piBin: exitWrapper,
+			piAgentDir: agentDir,
+			timeoutMs: 10_000,
+			env: { PATH: process.env.PATH, HOME: dir },
+		}).then((res) => {
+			exitSettled = true;
+			exitSettledAt = performance.now();
+			return res;
+		});
+
+		await waitUntilReal(
+			() => (existsSync(exitReadyFile) && existsSync(exitWrapperPidFile)) || exitSettled,
+			"case A held child ready",
+		);
+		const exitWrapperPid = readPid(exitWrapperPidFile);
+		exitChildPid = readPid(exitReadyFile);
+		assert.ok(exitWrapperPid !== null, "wrapper recorded its pid");
+		assert.ok(exitChildPid !== null, "held child wrote its ready pid");
+		trackedPids.add(exitWrapperPid);
+		trackedPids.add(exitChildPid);
+
+		await waitUntilReal(() => !isPidAlive(exitWrapperPid) || exitSettled, "case A wrapper exited");
+		exitReadyAt = performance.now();
+		await new Promise<void>((resolveLoop, rejectLoop) => {
+			let done = false;
+			const finishLoop = (err?: Error) => {
+				if (done) return;
+				done = true;
+				clearInterval(ticker);
+				if (err) rejectLoop(err);
+				else resolveLoop();
+			};
+			const step = () => {
+				if (exitSettled) {
+					finishLoop();
+					return;
+				}
+				if (exitMockElapsed >= 4000) {
+					finishLoop(new Error("case A did not settle early via stderr drain before deadline"));
+					return;
+				}
+				t.mock.timers.tick(50);
+				exitMockElapsed += 50;
+			};
+			const ticker = setInterval(step, 50);
+			void exitPromise.then(
+				() => finishLoop(),
+				(err) => finishLoop(err instanceof Error ? err : new Error(String(err))),
+			);
+			setImmediate(step);
+		});
+		exitRes = await exitPromise;
+	} finally {
+		t.mock.timers.reset();
+	}
+	assert.equal(exitRes.suggestions.size, 0);
+	assert.equal(exitRes.timings.timedOut, false);
+	assert.equal(exitRes.timings.exitCode, 0);
+	const exitAfterReadyMs = Math.max(0, exitSettledAt - exitReadyAt);
+	assert.equal(exitAfterReadyMs < 5000, true, `expected prompt early settle after ready, got ${exitAfterReadyMs.toFixed(1)} ms`);
+	assert.ok(exitChildPid !== null);
+	await waitUntil(() => !isPidAlive(exitChildPid!), "held child ended after wrapper exit", 4000);
+
+	// Case B: wrapper and child hold stderr past the deadline; producer returns promptly with fixed answers.
+	const waitWrapperPidFile = join(pidDir, "wait-wrapper.pid");
+	const waitReadyFile = join(pidDir, "held-wait.pid");
+	pidFiles.push(waitWrapperPidFile, waitReadyFile);
+	const waitWrapper = join(dir, "wrapper-wait-held-stderr.sh");
+	writeFileSync(
+		waitWrapper,
+		[
+			"#!/bin/sh",
+			`printf '%s\\n' "$$" > ${shQuote(`${waitWrapperPidFile}.tmp`)} && mv ${shQuote(`${waitWrapperPidFile}.tmp`)} ${shQuote(waitWrapperPidFile)}`,
+			`sh -c 'printf "%s\\n" "$$" > "$1.tmp" && mv "$1.tmp" "$1" && exec sleep 30' _ ${shQuote(waitReadyFile)} </dev/null >/dev/null &`,
+			"wait",
+		].join("\n") + "\n",
+		{ mode: 0o755 },
+	);
+	chmodSync(waitWrapper, 0o755);
+
+	const stateDir = join(dir, "state");
+	const producer = await createProducer({
+		port: 0,
+		stateDir,
+		printOnly: true,
+		decider: false,
+		writer: {
+			piBin: waitWrapper,
+			piAgentDir: agentDir,
+			timeoutMs: 300,
+			env: { PATH: process.env.PATH, HOME: dir },
+		},
+	});
+	t.after(() => producer.close());
+
+	let waitDone = false;
+	let waitDoneAt = 0;
+	let waitReadyAt = 0;
+	let waitChildPid: number | null = null;
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	try {
+		const added = await producer.addReport({
+			address: "t34w",
+			reportText: "Release prep.\n\n## Next\n\n- **[A]** Owner decides: What should the release include?",
+			skipRoleCheck: true,
+		});
+		assert.equal(added.accepted, true);
+		const waitPending = producer.waitForPendingWork().then(() => {
+			waitDone = true;
+			waitDoneAt = performance.now();
+		});
+
+		await waitUntilReal(() => existsSync(waitReadyFile) || waitDone, "case B held child ready");
+		const waitWrapperPid = readPid(waitWrapperPidFile);
+		if (waitWrapperPid !== null) trackedPids.add(waitWrapperPid);
+		waitChildPid = readPid(waitReadyFile);
+		assert.ok(waitChildPid !== null, "waiting child wrote its ready pid");
+		trackedPids.add(waitChildPid);
+		assert.equal(waitDone, false, "writer must not settle before deadline while stderr is held");
+
+		waitReadyAt = performance.now();
+		t.mock.timers.tick(299);
+		await new Promise<void>((done) => setImmediate(done));
+		assert.equal(waitDone, false, "writer must wait until deadline");
+		t.mock.timers.tick(1);
+		await waitPending;
+	} finally {
+		t.mock.timers.reset();
+	}
+	const waitAfterReadyMs = Math.max(0, waitDoneAt - waitReadyAt);
+	assert.equal(waitAfterReadyMs < 5000, true, `expected producer fallback at deadline, got ${waitAfterReadyMs.toFixed(1)} ms`);
+
+	const rowA = rowByLabel(producer.getState(), "A", "t34w");
+	assert.equal(rowA.row.writing, false);
+	assert.deepEqual(
+		rowA.row.options.map((o) => o.text),
+		[...FIXED_DECISION_OPTIONS],
+	);
+	assert.ok(waitChildPid !== null);
+	await waitUntil(() => !isPidAlive(waitChildPid!), "held child ended at deadline", 4000);
+
+	const eventLines = readFileSync(join(stateDir, "producer-events.jsonl"), "utf8")
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line) as { event: string; result?: string });
+	const writerEvent = eventLines.find((ev) => ev.event === "writer");
+	assert.ok(writerEvent?.result);
+
+	// Case C: after normal completion, a child that the wrapper left in the group is ended.
+	const normalReadyFile = join(pidDir, "normal-left-child.pid");
+	const normalFifo = join(dir, "normal-ready.fifo");
+	pidFiles.push(normalReadyFile);
+	const normalRowJson = JSON.stringify({ label: "D", options: ["Only fixes", "Fixes plus docs", "Hold release"] });
+	const normalWrapper = join(dir, "wrapper-normal-child.sh");
+	writeFileSync(
+		normalWrapper,
+		[
+			"#!/bin/sh",
+			`mkfifo ${shQuote(normalFifo)}`,
+			`sh -c 'printf "%s\\n" "$$" > "$1.tmp" && mv "$1.tmp" "$1" && printf "ok\\n" > "$2" && exec sleep 30' _ ${shQuote(normalReadyFile)} ${shQuote(normalFifo)} </dev/null >/dev/null 2>/dev/null &`,
+			`read _ < ${shQuote(normalFifo)}`,
+			`printf '%s\\n' ${shQuote(normalRowJson)}`,
+			"exit 0",
+		].join("\n") + "\n",
+		{ mode: 0o755 },
+	);
+	chmodSync(normalWrapper, 0o755);
+
+	let normalRes: Awaited<ReturnType<typeof runWriter>>;
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	try {
+		normalRes = await runWriter("Release prep.", openRows, {
+			piBin: normalWrapper,
+			piAgentDir: agentDir,
+			timeoutMs: 10_000,
+			env: { PATH: process.env.PATH, HOME: dir },
+		});
+	} finally {
+		t.mock.timers.reset();
+	}
+	assert.equal(normalRes.suggestions.has("D"), true);
+	assert.equal(normalRes.reason, undefined);
+	assert.equal(normalRes.timings.timedOut, false);
+	assert.equal(normalRes.timings.exitCode, 0);
+	const normalChildPid = readPid(normalReadyFile);
+	assert.ok(normalChildPid !== null, "normal wrapper child wrote its ready pid");
+	trackedPids.add(normalChildPid);
+	await waitUntil(() => !isPidAlive(normalChildPid), "child left in group after normal completion ended", 4000);
+});
+
+// Test 35: a Pi login error spanning offset 4,096 followed by more than 4,096 chars of stderr is still reported as a missing login.
+test("35. writer reports a missing login across offset 4096 followed by more than 4096 chars without leaking stderr", async (t) => {
+	const dir = makeTempDir(t, "owner-popup-t35-");
+	const emptyAgentDir = join(dir, "empty-profile");
+	mkdirSync(emptyAgentDir, { mode: 0o700 });
+	const openRows = [{ label: "D", text: "What should the release include?" }];
+	const canary = "LATE_STDERR_CANARY_452";
+	const basePrefix = `${"diag-prefix\n".repeat(338)}${canary}\n`;
+	const prefix = `${basePrefix}${".".repeat(4089 - basePrefix.length)}\n`;
+	const suffix = "diag-suffix\n".repeat(420);
+	const latePi = makeFakePi(dir, [], {
+		name: "late-nologin",
+		stderr: `${prefix}No API key found for openai-codex.\nUse /login to log into a provider.\n${suffix}`,
+		exitCode: 1,
+	});
+
+	const res = await runWriter("Release prep.", openRows, {
+		piBin: latePi.binPath,
+		piAgentDir: emptyAgentDir,
+		env: { PATH: process.env.PATH, HOME: dir },
+	});
+	assert.equal(res.suggestions.size, 0);
+	assert.ok(res.reason);
+	assert.equal(res.reason.toLowerCase().includes("no login"), true);
+	assert.equal(res.reason.includes(canary), false);
 });

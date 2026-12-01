@@ -10,12 +10,15 @@ limits, rebuilds `page.json`, and drains any newly arrived session jobs once.
 
 Python 3 standard library only.
 """
+import codecs
 from contextlib import contextmanager
 import errno
 import fcntl
 import json
 import os
 from pathlib import Path
+import re
+import selectors
 import shlex
 import shutil
 import signal
@@ -23,6 +26,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 import artifactr_store as store_lib
 import cli_shared
@@ -36,12 +40,17 @@ FAILED_JOBS_DIR = 'failed'
 BAD_JOBS_DIR = 'bad'
 MAX_ANSWER_BYTES = 64 * 1024
 
-DEFAULT_MODEL = 'codex-auto/luna'
+DEFAULT_MODEL = 'openai-codex/gpt-6-luna'
 DEFAULT_THINKING = 'xhigh'
 DEFAULT_PI_COMMAND = 'pi'
 DEFAULT_TIMEOUT_SECONDS = 300
 MIN_TIMEOUT_SECONDS = 30
 MAX_TIMEOUT_SECONDS = 1800
+STDERR_SCAN_CARRY_CHARS = 64
+NO_LOGIN_RE = re.compile(r'\bno api key(?: found)? for\s+\S+', re.IGNORECASE)
+AUTH_FAILED_RE = re.compile(r'\bauthentication failed for\s+\S+', re.IGNORECASE)
+_WORD_CHAR_RE = re.compile(r'\w')
+_MULTI_WS_RE = re.compile(r'\s{2,}')
 THINKING_LEVELS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 CONFIG_KEYS = (
     frozenset({'model', 'thinking', 'piAgentDir', 'piCommand', 'piExtensions', 'timeoutSeconds'})
@@ -395,7 +404,7 @@ def _kill_process_group(proc):
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
-        return
+        pass
     except OSError:
         try:
             proc.kill()
@@ -413,11 +422,181 @@ def _kill_process_group(proc):
         pass
 
 
+def _agent_dir_label(cfg, env):
+    if cfg['piAgentDir'] is not None:
+        return cfg['piAgentDir']
+    from_env = env.get('PI_CODING_AGENT_DIR', '').strip()
+    if from_env:
+        cleaned = re.sub(r'[\x00-\x1f\x7f]+', ' ', from_env).strip()
+        if cleaned:
+            return cleaned
+    return 'default (~/.pi/agent)'
+
+
+def _no_login_error_message(cfg, env):
+    model = cfg['model']
+    agent_label = _agent_dir_label(cfg, env)
+    if '/' in model:
+        provider = model.split('/', 1)[0]
+        return f'model {model}: Pi agent directory {agent_label} has no login for provider {provider}'
+    return f'model {model}: Pi agent directory {agent_label} has no login for the provider'
+
+
+def _auth_failed_error_message(cfg, env):
+    model = cfg['model']
+    agent_label = _agent_dir_label(cfg, env)
+    if '/' in model:
+        provider = model.split('/', 1)[0]
+        return (
+            f'model {model}: authentication failed for provider {provider} in Pi agent directory '
+            f'{agent_label} (login failed or expired, or no network)'
+        )
+    return (
+        f'model {model}: authentication failed for the provider in Pi agent directory '
+        f'{agent_label} (login failed or expired, or no network)'
+    )
+
+
+class _LoginErrorScanner:
+    """Incrementally scan UTF-8 stderr bytes for login errors with bounded carry state."""
+
+    def __init__(self, carry_chars=STDERR_SCAN_CARRY_CHARS):
+        self._carry_chars = carry_chars
+        self._decoder = codecs.getincrementaldecoder('utf-8')('replace')
+        self._carry = ''
+        self._carry_after_word = False
+        self.no_login = False
+        self.auth_failed = False
+
+    def _scan_text(self, text):
+        if not text or (self.no_login and self.auth_failed):
+            return
+        prefix = '_' if self._carry_after_word else ''
+        normalized = _MULTI_WS_RE.sub('  ', prefix + self._carry + text)
+        if not self.no_login and NO_LOGIN_RE.search(normalized):
+            self.no_login = True
+        if not self.auth_failed and AUTH_FAILED_RE.search(normalized):
+            self.auth_failed = True
+        if self.no_login and self.auth_failed:
+            self._carry = ''
+            self._carry_after_word = False
+            return
+        if len(normalized) > self._carry_chars:
+            cut = len(normalized) - self._carry_chars
+            self._carry_after_word = bool(_WORD_CHAR_RE.match(normalized[cut - 1]))
+            self._carry = normalized[cut:]
+        elif self._carry_after_word:
+            self._carry = normalized[1:]
+        else:
+            self._carry = normalized
+
+    def push_bytes(self, chunk):
+        if not chunk or (self.no_login and self.auth_failed):
+            return
+        self._scan_text(self._decoder.decode(chunk, final=False))
+
+    def finish(self):
+        if self.no_login and self.auth_failed:
+            return
+        self._scan_text(self._decoder.decode(b'', final=True))
+        self._carry = ''
+        self._carry_after_word = False
+
+
+def _communicate_bounded(proc, input_bytes, timeout):
+    """Write `input_bytes` to stdin while reading bounded stdout and scanning stderr incrementally."""
+    deadline = time.monotonic() + timeout
+    stdout_buf = bytearray()
+    stdout_truncated = False
+    stdout_has_non_ws = False
+    stderr_scanner = _LoginErrorScanner(STDERR_SCAN_CARRY_CHARS)
+    mv = memoryview(input_bytes)
+    stdin_offset = 0
+
+    with selectors.DefaultSelector() as sel:
+        if proc.stdin is not None:
+            if not input_bytes:
+                try:
+                    proc.stdin.close()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            else:
+                os.set_blocking(proc.stdin.fileno(), False)
+                sel.register(proc.stdin, selectors.EVENT_WRITE, 'stdin')
+        if proc.stdout is not None:
+            os.set_blocking(proc.stdout.fileno(), False)
+            sel.register(proc.stdout, selectors.EVENT_READ, 'stdout')
+        if proc.stderr is not None:
+            os.set_blocking(proc.stderr.fileno(), False)
+            sel.register(proc.stderr, selectors.EVENT_READ, 'stderr')
+
+        while sel.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            events = sel.select(timeout=remaining)
+            if not events:
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(proc.args, timeout)
+                continue
+            for key, _mask in events:
+                stream = key.fileobj
+                kind = key.data
+                if kind == 'stdin':
+                    try:
+                        written = os.write(stream.fileno(), mv[stdin_offset:stdin_offset + 65536])
+                    except BlockingIOError:
+                        continue
+                    except (BrokenPipeError, ConnectionResetError):
+                        sel.unregister(stream)
+                        try:
+                            stream.close()
+                        except (BrokenPipeError, ConnectionResetError):
+                            pass
+                        continue
+                    stdin_offset += written
+                    if stdin_offset >= len(mv):
+                        sel.unregister(stream)
+                        try:
+                            stream.close()
+                        except (BrokenPipeError, ConnectionResetError):
+                            pass
+                else:
+                    try:
+                        chunk = os.read(stream.fileno(), 8192)
+                    except BlockingIOError:
+                        continue
+                    if not chunk:
+                        sel.unregister(stream)
+                        stream.close()
+                        continue
+                    if kind == 'stdout':
+                        if not stdout_has_non_ws and chunk.strip():
+                            stdout_has_non_ws = True
+                        if not stdout_truncated:
+                            space = MAX_ANSWER_BYTES - len(stdout_buf)
+                            if len(chunk) > space:
+                                if space > 0:
+                                    stdout_buf.extend(chunk[:space])
+                                stdout_truncated = True
+                            else:
+                                stdout_buf.extend(chunk)
+                    else:
+                        stderr_scanner.push_bytes(chunk)
+
+    stderr_scanner.finish()
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 and proc.poll() is None:
+        raise subprocess.TimeoutExpired(proc.args, timeout)
+    proc.wait(timeout=max(0.0, remaining))
+    return bytes(stdout_buf), stdout_truncated, stdout_has_non_ws, stderr_scanner.no_login, stderr_scanner.auth_failed
+
+
 def call_model(prompt, cfg):
     """Run the model command with `prompt` on stdin in an empty private scratch directory.
 
     Returns `(raw_stdout_bytes, truncated)`. Raises `_ModelCallError` on process failures
-    (missing program, non-zero exit, timeout, or empty answer).
+    (missing program, non-zero exit, missing login, timeout, or empty answer).
     """
     command = model_command(cfg)
     env = dict(os.environ)
@@ -440,31 +619,43 @@ def call_model(prompt, cfg):
                 close_fds=True,
             )
         except FileNotFoundError:
-            raise _ModelCallError('model program not found') from None
+            raise _ModelCallError(f'model {cfg["model"]}: model program not found') from None
         except OSError as error:
-            raise _ModelCallError(f'cannot start model program ({type(error).__name__})') from None
+            raise _ModelCallError(f'model {cfg["model"]}: cannot start model program ({type(error).__name__})') from None
 
         try:
-            stdout, _stderr = proc.communicate(
-                input=prompt.encode('utf-8'),
+            stdout, truncated, stdout_has_non_ws, no_login, auth_failed = _communicate_bounded(
+                proc,
+                prompt.encode('utf-8'),
                 timeout=cfg['timeoutSeconds'],
             )
         except subprocess.TimeoutExpired:
             _kill_process_group(proc)
-            raise _ModelCallError(f'model call timed out after {cfg["timeoutSeconds"]}s') from None
+            raise _ModelCallError(f'model {cfg["model"]}: model call timed out after {cfg["timeoutSeconds"]}s') from None
+        except OSError as error:
+            _kill_process_group(proc)
+            raise _ModelCallError(
+                f'model {cfg["model"]}: model process I/O failed ({type(error).__name__})'
+            ) from None
         except BaseException:
             _kill_process_group(proc)
             raise
 
         if proc.returncode != 0:
             if proc.returncode < 0:
-                raise _ModelCallError(f'model process ended by signal {-proc.returncode}')
-            raise _ModelCallError(f'model process exited with code {proc.returncode}')
-        if not stdout or not stdout.strip():
-            raise _ModelCallError('model returned empty answer')
-        if len(stdout) > MAX_ANSWER_BYTES:
-            return stdout[:MAX_ANSWER_BYTES], True
-        return stdout, False
+                raise _ModelCallError(f'model {cfg["model"]}: model process ended by signal {-proc.returncode}')
+            if no_login:
+                raise _ModelCallError(_no_login_error_message(cfg, env))
+            if auth_failed:
+                raise _ModelCallError(_auth_failed_error_message(cfg, env))
+            raise _ModelCallError(f'model {cfg["model"]}: model process exited with code {proc.returncode}')
+        if not stdout_has_non_ws:
+            if no_login:
+                raise _ModelCallError(_no_login_error_message(cfg, env))
+            if auth_failed:
+                raise _ModelCallError(_auth_failed_error_message(cfg, env))
+            raise _ModelCallError(f'model {cfg["model"]}: model returned empty answer')
+        return stdout, truncated
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

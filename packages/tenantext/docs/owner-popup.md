@@ -56,7 +56,7 @@ The feature is opt-in and runs from the kit checkout. Without its settings file,
 | Row kind | Source of options | Model calls |
 | --- | --- | --- |
 | `Owner decides` with named choices | Strict splitter on the first sentence (after the last `: ` when present, split on `, `, `, or `, or ` or `; 2 to 4 parts of 2 to 120 characters; splits explicit 3- or 4-term uniform-case single-word lists after `: ` such as `JSON, YAML or TOML`, and refuses ambiguous comma + bare `or` mixes such as `Paris, France or London`, two-part comma pairs with no `or`, and fragments with no standalone verb or noun; a comma or `or` inside balanced `( )`, `[ ]` or a backtick code span is not a split point) plus the two fixed answers `"Not now: ask me again later"` and `"Explain the trade-off first"`. | Decider only (loopback) |
-| `Owner decides` with no split | Isolated Pi writer (`litellm-codex/codex-auto/luna`, thinking `medium`) writes candidate answers; the fixed answers join them. | Writer, then decider |
+| `Owner decides` with no split | Isolated Pi writer (`openai-codex/gpt-6-luna`, thinking `medium`) writes candidate answers; the fixed answers join them. | Writer, then decider |
 | `Owner decides` with `"needs a grilling round"` | `"Start a grilling round"` first, then any split choices as text. | None |
 | `Owner` (owner step) | Fixed: `"Done"`, `"Not now"`, `"Ask the coordinator for another way"`. Never gets a recommended mark. | None |
 
@@ -77,7 +77,7 @@ Warning: through this forward, the report excerpts cross the network in plain HT
 | Path | Text | Where it goes |
 | --- | --- | --- |
 | Decider | Bounded excerpt (at most 800 characters; see exact rule below) and one task text per request; never `## Checks` or any other `## ` section, code fence, `>` quote line, or transcript | Loopback (`http://127.0.0.1:9301`), local container, no gateway |
-| Writer | The same bounded excerpt and the task texts of unsplit `Owner decides` rows only | The LiteLLM gateway, then the configured Codex model (`TENANTEXT_LITELLM_BASE_URL`, `TENANTEXT_LITELLM_API_KEY`) |
+| Writer | The same bounded excerpt and the task texts of unsplit `Owner decides` rows only | The native `openai-codex` provider (`openai-codex/gpt-6-luna`) by default; or the LiteLLM gateway (`TENANTEXT_LITELLM_BASE_URL`, `TENANTEXT_LITELLM_API_KEY`) when configured with a `litellm-codex/*` model |
 
 How the bounded excerpt is extracted (`rows.ts:extractExcerpt`):
 
@@ -139,17 +139,37 @@ Both hooks stay silent and exit 0 unless `~/.config/owner-popup/settings.json` a
 ```json
 {
   "enabled": true,
-  "kitRoot": "/path/to/tenant-pi"
+  "kitRoot": "/path/to/tenant-pi",
+  "piAgentDir": "/path/to/pi-profile"
 }
 ```
+
+Optional keys in `~/.config/owner-popup/settings.json` (forwarded to `producer.ts` by the hook; JSON path values must be literal absolute paths and do not expand `~`):
+
+- `port`: integer TCP port on `127.0.0.1` (`--port`, default `18766`).
+- `lockFile`: absolute path to an optional decider GPU lock file (`--lock-file`).
+- `piBin`: absolute path to the Pi binary for the writer (`--pi-bin`, `WriterConfig.piBin`, default `pi`). Set this to the raw Pi runtime (for example `/home/user/.local/bin/pi-bolt`) on a host where `pi` on `PATH` is a profile launcher wrapper that overrides `PI_CODING_AGENT_DIR` or requires gateway variables.
+- `piAgentDir`: absolute path to the Pi profile agent directory used by the writer (`--pi-agent-dir`, `WriterConfig.piAgentDir`). When omitted, the writer uses the producer's `PI_CODING_AGENT_DIR` (forwarded from the hook when set), else `<HOME>/.pi/agent`.
+- `writerModel`: explicit model route for the writer (`--writer-model`, `WriterConfig.model`, default `openai-codex/gpt-6-luna`).
+
+When `piBin`, `piAgentDir`, or `writerModel` is present in `settings.json` with an invalid value (such as a relative path, a `~` path, a non-string, or `null`), the hook does not start the writer on default settings: it passes `--no-writer` to `producer.ts` and appends one `writer` event naming only the invalid setting key(s) (never their values) to `<state dir>/producer-events.jsonl`. The model and path values of valid settings (`piBin`, `piAgentDir`, `writerModel`) are printed in writer diagnostics and must hold no secret. A running producer keeps the settings it was started with until it exits (after 10 minutes idle, or when stopped).
+
+The writer runs Pi with extensions (`-ne`), skills, prompt templates, context files, tools, MCP, and themes off, plus `--no-session`, `--offline`, and `--no-approve`. It uses the profile agent directory directly: no credential file is copied or linked, and the writer writes nothing into that directory itself (no session file, no settings change). Pi itself can create its auth file in an existing empty agent directory, as well as refresh its OAuth login token there, as each Pi session of the profile does. For the default native model (`openai-codex/gpt-6-luna`), the writer loads no extension and does not forward `TENANTEXT_LITELLM_BASE_URL` or `TENANTEXT_LITELLM_API_KEY`.
+
+On a host with no native `openai-codex` login, choose one of two setups:
+
+1. Sign in to `openai-codex` in the profile agent directory that the writer uses (`/login` in Pi), and point `piAgentDir` (or `PI_CODING_AGENT_DIR`) at that directory.
+2. Configure an explicit gateway model such as `"writerModel": "litellm-codex/codex-auto/luna"` in `~/.config/owner-popup/settings.json` (or `--writer-model` / `WriterConfig.model`) with `TENANTEXT_LITELLM_BASE_URL` and `TENANTEXT_LITELLM_API_KEY` in the environment. When the configured model starts with `litellm-codex/`, the writer loads the `codex-accounts` extension (`-e`, overrideable via `WriterConfig.codexExtensionPath`) and forwards those two gateway variables. The gateway route still requires an existing Pi agent directory (`piAgentDir`, `PI_CODING_AGENT_DIR`, or `<HOME>/.pi/agent`).
+
+When the agent directory is missing, Pi reports that the provider has no login, or Pi reports an authentication failure (login failed or expired, or no network), the writer returns no suggestions with a clear reason naming the agent directory and the model (never printing or logging raw stderr, token, or secret text). The producer logs a `writer` event in `producer-events.jsonl` and shows only the fixed answers.
 
 The producer takes only files matching the two hook event file name forms or its own reader-taken form (`reading-<pid>-<12 lowercase hex>.json`, left behind if an earlier producer crashed) in `events/` (never opening, renaming, or removing temporary files or unrelated files such as `notes.json`), renaming each matched file to a fresh private reader name before reading and removing it. It drains pending events on startup and directly before each send decision ordered by event time rather than by filename. The time of an event is its `timeMs` value, else its `at` value, else the modification time of its file. For each coordinator address, the producer tracks the time of the latest applied event (Stop or turn-start) and ignores any older event before removing receipts or changing rows; a newer Stop always replaces any previous rows for its address before eligibility checks (dropping Stop events older than 10 minutes without a surface), checks that `dummies` is `on` for `claude`, and checks that `hc get <address> --json` reports the coordinator role (`skill.role=coordinator`, a `-coordinator-<n>` name, or, with neither a role label nor a role name, a `where` label that ends in ` / coordinator` or ` / 1`, the first tab of a Herdr app space). Task sessions and unknown roles get no surface.
 
 Child processes receive minimal allowlisted environments:
 
-- Hook -> producer: `PATH`, `HOME`, locale/temp/XDG/CA paths, herdr-core routing variables (`HC_SOCKET`, `HC_SCOPE`, `HC_RUNTIME_DIR`, `HC_DRAFT_MS`), `DECISION_API_KEY`, and `TENANTEXT_LITELLM_*` (never `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, or unrelated session credentials).
+- Hook -> producer: `PATH`, `HOME`, locale/temp/XDG/CA paths, herdr-core routing variables (`HC_SOCKET`, `HC_SCOPE`, `HC_RUNTIME_DIR`, `HC_DRAFT_MS`), `PI_CODING_AGENT_DIR`, and `DECISION_API_KEY` (never `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, or unrelated session credentials); `TENANTEXT_LITELLM_BASE_URL` and `TENANTEXT_LITELLM_API_KEY` are forwarded only when the validated `writerModel` starts with `litellm-codex/`.
 - Producer -> `hc`: `PATH`, `HOME`, locale/temp/XDG paths, and herdr-core routing variables only (never `HC_TERMINAL_ID`, `DECISION_API_KEY`, or `TENANTEXT_LITELLM_*`).
-- Producer -> `pi` writer: `PATH`, `HOME`, locale/temp/XDG/CA paths, `TENANTEXT_LITELLM_BASE_URL`, `TENANTEXT_LITELLM_API_KEY`, and a fresh empty `PI_CODING_AGENT_DIR` (never `DECISION_API_KEY` or `HC_*`).
+- Producer -> `pi` writer: `PATH`, `HOME`, locale/temp/XDG/CA paths, and the profile's `PI_CODING_AGENT_DIR` (never `DECISION_API_KEY` or `HC_*`); `TENANTEXT_LITELLM_BASE_URL` and `TENANTEXT_LITELLM_API_KEY` are forwarded only when the configured writer model starts with `litellm-codex/`.
 - Producer -> `flock`: `PATH`, `HOME`, locale/temp paths only.
 
 ## Demo mode and CLI client
@@ -230,13 +250,13 @@ passing the received line on stdin (`<kitRoot>` is the `kitRoot` value of `~/.co
 
 A receipt proves that the owner-task producer of this user prepared this line for this coordinator, and it is no defense against a process that runs as the same user and can write the receipt folder. It is no proof of delivery, and after a crash between the write and the send a receipt can exist for a line that never arrived (it expires after 10 minutes).
 
-The producer also appends one JSON line for each event to `<state dir>/producer-events.jsonl` (mode `0600`): the time, the event (`stop`, `turn-start`, `receipt`, `send`, `delivery`, `receipts-removed`, `terminal-gone`), the address, the first 12 hex characters of the report digest, and the result or reason. It writes no report text, answer text, row text or receipt ID. At producer start, a log larger than 1 MiB becomes `producer-events.jsonl.1` (it replaces an older `.1`), and a failure to write the log never stops the producer.
+The producer also appends one JSON line for each event to `<state dir>/producer-events.jsonl` (mode `0600`): the time, the event (`stop`, `turn-start`, `writer`, `receipt`, `send`, `delivery`, `receipts-removed`, `terminal-gone`), the address, the first 12 hex characters of the report digest, and the result or reason. It writes no report text, answer text, row text or receipt ID. At producer start, a log larger than 1 MiB becomes `producer-events.jsonl.1` (it replaces an older `.1`), and a failure to write the log never stops the producer.
 
 On `send` or `close` in daemon mode, the producer appends one JSON line to `~/.local/state/owner-popup/picks.jsonl` (mode `0600`) with only the timestamp, row count, and per-row kind, decider word (`decider` or `no decider`), and picked rank (`1`, `2`, `3`, `custom`, or `none`). A send writes only the sent rows; a `Close` writes all rows. No report text, option text, or custom answer text is written.
 
 ## Limits
 
-- Pi has no command-line flag for an output token limit and no separate thinking token cap. The writer reader stops the Pi process after 4,000 characters of assistant text or 10 seconds, keeping any complete rows already parsed.
+- Pi has no command-line flag for an output token limit and no separate thinking token cap. The writer reader stops the Pi process after 4,000 characters of assistant text or 10 seconds, keeping any complete rows already parsed. On Linux and macOS the writer ends the process group of `pi` at the end of each call; on Windows only the `pi` process itself.
 - A turn that starts between the last events drain and `hc send` remains a limit. The send has no `--if`, so the line arrives during that turn; Claude Code keeps it as a message for the running turn.
 - One press holds the action queue of the producer until `hc send` returns, so actions on other surfaces wait too, up to the 60-second draft hold.
 - A stop of the producer during a send loses the rows and the outcome of that send: the producer keeps no state on disk.

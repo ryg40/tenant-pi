@@ -604,6 +604,43 @@ Not verified: a live slash invocation, classifier behavior, native bypass accept
 
 `/ste` is a slash command backed by a script, so Claude Code sends its output through the model once. The command tells the model to print it verbatim.
 
+### Claude Code status line
+
+`claude-code/scripts/statusline-pi-footer.mjs` renders the Pi operations footer (layout v4) as the Claude Code status line. It reads the Claude Code status line JSON on standard input, the session transcript, Git state, configured health URLs and the quota meters of one Pi profile, and passes them to `extensions/ops-footer` of this package.
+
+By default, the script locates `packages/tenantext` relative to its own real path (`import.meta.url`). Setting `PI_FOOTER_TENANTEXT` overrides that path.
+
+The script keeps one cache file per session at `<XDG_CACHE_HOME or ~/.cache>/claude-pi-footer/session-<id>.json` with `version` (`1`), `scan` and `alerts`. When finite positive numbers are available, it also writes `input.context_window` (`context_window_size` and the computed `used_tokens`) with `inputAt` (epoch milliseconds), matching the `agy` status line shape so external readers can draw a context meter. Older version-1 cache files without `input` or `inputAt` continue to load.
+
+Environment variables:
+
+| Variable | Effect |
+| --- | --- |
+| `PI_FOOTER_TENANTEXT` | Tenantext package root (default: `../..` from the real path of the script) |
+| `PI_FOOTER_PROFILE` | Pi profile folder for quota rows (default: `~/.pi/profiles/tenant-pi-full`) |
+| `PI_FOOTER_CODEX_POLL` | Codex poll period in seconds (default: `300`, minimum `60`) |
+| `PI_FOOTER_THEME` | `light` or `dark` (default: Claude Code `theme` setting) |
+| `PI_FOOTER_WIDTH` | Fixed row width in columns (default: terminal width minus `PI_FOOTER_MARGIN`) |
+| `PI_FOOTER_MARGIN` | Columns kept around the status line (default: `4`) |
+| `PI_FOOTER_SYS_WARN` | `sys!` threshold in tokens (default: `60000`) |
+| `PI_FOOTER_NO_REFRESH` | `1`: start no background refresh child (for offline tests) |
+| `PI_FOOTER_DEBUG` | `1`: print errors to stderr before running `~/.claude/statusline.sh` fallback |
+
+Install or remove the `statusLine` key in `<claude-dir>/settings.json` with the standalone opt-in script from the kit root:
+
+```sh
+node packages/tenantext/claude-code/install-statusline.mjs plan   [--claude-dir DIR] [--replace]
+node packages/tenantext/claude-code/install-statusline.mjs apply  [--claude-dir DIR] [--replace]
+node packages/tenantext/claude-code/install-statusline.mjs remove [--claude-dir DIR]
+```
+
+- `--claude-dir DIR` selects the Claude Code config folder (default: `CLAUDE_CONFIG_DIR` or `~/.claude`).
+- `apply` writes `{"type": "command", "command": "node --no-warnings '<clone>/packages/tenantext/claude-code/scripts/statusline-pi-footer.mjs'", "padding": 0, "refreshInterval": 10}` to `<claude-dir>/settings.json` and records that exact object in `<claude-dir>/tenantext/tenant-kit-statusline.json` (mode `0600`, no backup).
+- Before modifying an existing `settings.json`, the installer writes a backup `settings.json.bak-<UTC time>` (`O_EXCL`, never overwrites) and preserves other keys and indentation.
+- Ownership follows `scripts/kit_agy.py`: an existing `statusLine` is replaced only when it equals the recorded object as JSON (for example after moving the clone), or when `--replace` is passed. Otherwise `apply` prints a `skipped:` line and changes nothing.
+- `remove` deletes `statusLine` only while it equals the record and writes `{"version": 1, "statusLine": null}` to the record. To restore an older `statusLine` replaced with `--replace`, restore from the `.bak-<UTC time>` backup.
+- The main `install.sh` does not install it.
+
 Files:
 
 | Path | Content |
@@ -619,6 +656,8 @@ Files:
 | `claude-code/scripts/claude-mode.mjs` | Controller used by the user-only `/claude-mode` command |
 | `claude-code/bin/tenant-claude.mjs` | Separate shell selection and launch actions |
 | `claude-code/install-launcher.mjs` | Standalone, collision-preserving launcher installation. `--account` links `claude-account`. `--slots` links `claude1` and `claude2` |
+| `claude-code/install-statusline.mjs` | Standalone opt-in installer (`plan`, `apply`, `remove`) for the Claude Code `statusLine` key in `settings.json` with backup and ownership record |
+| `claude-code/scripts/statusline-pi-footer.mjs` | Claude Code `statusLine` script rendering `extensions/ops-footer` and caching context window metadata in `session-<id>.json` |
 | `claude-code/bin/claude-slot.sh` | The `claude1` and `claude2` launchers: Claude Code with the login of one account slot and the shared setup of `~/.claude`. See [Claude accounts](docs/claude-accounts.md#claude1-and-claude2) |
 | `claude-code/bin/claude-slot.mjs` | The checks and the mirror of `claude1` and `claude2`, before `claude-slot.sh` starts `claude` |
 | `claude-code/bin/claude-account.mjs` | The `claude-account` command: log in two Claude accounts and switch the live login. See [Claude accounts](docs/claude-accounts.md) |

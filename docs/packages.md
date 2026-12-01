@@ -82,6 +82,18 @@ node packages/tenantext/claude-code/install-launcher.mjs --slots
 
 See [Claude accounts](../packages/tenantext/docs/claude-accounts.md) for the commands, the store, the two launchers and the quota rows.
 
+### Claude status line
+
+`packages/tenantext/claude-code/scripts/statusline-pi-footer.mjs` renders the Pi operations footer as the Claude Code status line and saves the session context window metadata in `~/.cache/claude-pi-footer/session-<id>.json`. Install or remove it with the standalone opt-in script from the kit root:
+
+```sh
+node packages/tenantext/claude-code/install-statusline.mjs plan
+node packages/tenantext/claude-code/install-statusline.mjs apply
+node packages/tenantext/claude-code/install-statusline.mjs remove
+```
+
+It backs up an existing `settings.json`, records ownership in `tenantext/tenant-kit-statusline.json`, and keeps any user-owned `statusLine` unless `--replace` is passed. The main `install.sh` remains unchanged. See [Claude Code status line](../packages/tenantext/README.md#claude-code-status-line).
+
 ### Publish set
 
 `PUBLISH_DIRS` in `scripts/publish_check.py` publishes tracked package files except installed dependencies and build output.

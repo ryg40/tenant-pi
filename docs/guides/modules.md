@@ -551,6 +551,7 @@ The Pi profile is the reference. The Claude Code form of the kit carries each co
 | Component | Claude Code form | Source of the form |
 | --- | --- | --- |
 | `tenantext` | The `SessionStart` hook of the Simplified English rules, and `/ste` | The `tenantext` plugin |
+| `ops-footer`, `context-meter`, `codex-accounts`, `copilot-usage`, `anthropic-usage` | The `ops-footer` status line `packages/tenantext/claude-code/scripts/statusline-pi-footer.mjs` | Opt-in installer `node packages/tenantext/claude-code/install-statusline.mjs apply`; see [Claude Code status line](../../packages/tenantext/README.md#claude-code-status-line) |
 | `herdr` | The skill, `/spawn_agent` and `/handoff_coordinator` | The skill: a link of `install.sh`, or the plugin. The command: the plugin |
 | `coordinator-skills`, `knowledge-skills`, `tracker-site`, `side-browser` | The skills | The links of `install.sh`, or the plugin |
 | `okknow` | The skill; the MCP server is a step of the user | The link of `install.sh --with okknow` |
@@ -570,7 +571,7 @@ The plugin skills are for a host that does not keep the kit clone, because the l
 
 The Claude Code form has these gaps today:
 
-- `ops-footer`, `context-meter`, `codex-accounts`, `copilot-usage` and `anthropic-usage` have no Claude Code form in the kit. A Claude Code status line could show them.
+- The `ops-footer` status line for Claude Code is standalone and opt-in (`install-statusline.mjs`), not installed by `install.sh` or the plugin.
 - `agentcore` is not in the marketplace file. Its plugin `packages/agentcore-claude` loads in place with `claude --plugin-dir`.
 - The memory chain `packages/memory-chain` is not a component yet. Its plugin loads in place with `claude --plugin-dir`. Its on-demand search has a Pi form (the tool `memory_find`, which calls the native store tools of OpenViking and Hermes and reads the personal wiki `~/.llm-wiki` itself, with `wiki_recall` and its layered vault only as the fallback, and the skill `memory-search`) and a Claude Code form (the command `scripts/search.mjs` and the plugin skill `memory-search`); see [in-tree packages](../packages.md#memory-chain-packagesmemory-chain).
 

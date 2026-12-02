@@ -1,6 +1,6 @@
 # servr
 
-The optional kit module `servr`: servr, a small web server on `127.0.0.1` with the CLI `servr`, and artifactr, a local store of HTML and Markdown files with the CLI `artifactr`. servr is the one local web app of the kit, with four sections: the artifactr page `/artifactr` with the stored pages, the Walkr page `/walkr`, the memory viewer `/memory/` and the progress overview `/travelr` (see [One web app, four sections](#one-web-app-four-sections)). It also has one event channel for a desktop app. The archive and restore routes change only the archive status in the store. The Walkr pass sends Compare and Feedback page writes to the live Walkr server, and the Memory pass one review write to the memory viewer. servr and artifactr are Python 3, standard library only: no Node, no npm step and no database. The Walkr pass needs Walkr, and the Memory section needs the memory viewer; both run on Node.
+The optional kit module `servr`: servr, a small web server on `127.0.0.1` with the CLI `servr`, and artifactr, a local store of HTML and Markdown files with the CLI `artifactr`. servr is the one local web app of the kit, with five sections: the artifactr page `/artifactr` with the stored pages, the Walkr page `/walkr`, the memory viewer `/memory/`, the progress overview `/travelr` and the Chatr page `/chat` (see [One web app, five sections](#one-web-app-five-sections)). It also has one event channel for a desktop app. The archive and restore routes change only the archive status in the store. The Walkr pass sends Compare and Feedback page writes to the live Walkr server, and the Memory pass one review write to the memory viewer. servr and artifactr are Python 3, standard library only: no Node, no npm step and no database. The Walkr pass needs Walkr, and the Memory section needs the memory viewer; both run on Node.
 
 | Path | What |
 |---|---|
@@ -18,6 +18,9 @@ The optional kit module `servr`: servr, a small web server on `127.0.0.1` with t
 | `server/events.py` | The event channel for a desktop app: the watcher, the kept events and the stream. |
 | `docs/events.md` | The contract of the event channel. |
 | `server/memory_front.py` | The Memory section: the memory viewer of `packages/memory` as a child process, and the pass to it. |
+| `server/chat_front.py` | The list page `/chat` of the terminals of the Herdr app, the thread page `/chat/t/<address>` of one terminal, its WebSocket `/chat/ws/<address>`, and the program `herdr-chat-bridge` as a child process of each socket and, for a short time, of the list page. |
+| `server/websocket.py` | The WebSocket protocol (RFC 6455) of the thread page: the handshake checks, the frames and the close handshake. |
+| `docs/chat-websocket.md` | The contract of the chat WebSocket: the address, the sign-in, the refusals, the frames of servr, the limits and the bridge as a child process. |
 | `server/travelr_page.py` | The Travelr overview page (`/travelr`): reads `travelr/page.json`, derives counts and trees, and renders static HTML. |
 | `server/travelr_records.py` | The Travelr append-only record store, record validator and `page.json` fold. |
 | `server/travelr_job.py` | The Travelr session job builder, secret scrub, queue/outbox/seen store and SSH push for `servr travelr`. |
@@ -26,7 +29,7 @@ The optional kit module `servr`: servr, a small web server on `127.0.0.1` with t
 | `server/travelr_issue_jobs.py` | The Travelr issue model jobs: drift checks, read-only stale-issue drafts, `travelr/issue-jobs.json` cache with call limits, and `servr travelr drafts` JSON export. |
 | `docs/travelr-records.md` | The contract of the Travelr store, session job file, record schema, runner settings and `servr travelr` commands. |
 | `docs/travelr-sample.json` | Sample schemaVersion 3 data for `/travelr`. |
-| `server/web/` | The style and the scripts of the pages: the Torch tokens (`theme.css`), the theme script (`theme.js`), the index page, the viewer page, the Travelr page (`travelr.css`), and the Markdown view, and the vendored `marked` and `highlight.js` (see `THIRD_PARTY_NOTICES.md`). |
+| `server/web/` | The style and the scripts of the pages: the Torch tokens (`theme.css`), the theme script (`theme.js`), the index page, the viewer page, the Travelr page (`travelr.css`), the thread page (`chat.js`, `chat-markdown.js`, `chat.css`), and the Markdown view, and the vendored `marked` and `highlight.js` (see `THIRD_PARTY_NOTICES.md`). |
 
 The package is separate from `packages/tenantext`, because Pi loads every skill of a package entry. Each CLI finds the server from its own real path, so a link to it (for example `~/.local/bin/artifactr` and `~/.local/bin/servr`) works. See the module guide `docs/guides/modules.md` of the kit.
 
@@ -56,9 +59,10 @@ The folders of an earlier kit version stay as they are. `servr migrate` copies t
 
 ```json
 {"state": "running", "url": "http://127.0.0.1:6790/artifactr", "schema": 2, "pid": 12345, "port": 6790,
- "host": "127.0.0.1", "modules": ["artifactr", "walkr", "memory", "travelr"],
+ "host": "127.0.0.1", "modules": ["artifactr", "walkr", "memory", "travelr", "chat"],
  "pages": {"root": "http://127.0.0.1:6790/", "artifactr": "http://127.0.0.1:6790/artifactr", "walkr": "http://127.0.0.1:6790/walkr",
-           "memory": "http://127.0.0.1:6790/memory/", "travelr": "http://127.0.0.1:6790/travelr"},
+           "memory": "http://127.0.0.1:6790/memory/", "travelr": "http://127.0.0.1:6790/travelr",
+           "chat": "http://127.0.0.1:6790/chat"},
  "walkr": {"socket": "open"}, "memory": {"state": "running"},
  "events": {"url": "http://127.0.0.1:6790/events/v2", "version": 2, "token_file": "/home/me/.local/state/tenant-servr/events-token"},
  "store_host": "HOST"}
@@ -69,6 +73,7 @@ The folders of an earlier kit version stay as they are. `servr migrate` copies t
 - `pid` is present only when the server runs. `store_host` is present only when the key `remote` is set.
 - `modules`, `pages.walkr` and `walkr` come from the `/healthz` answer when the server runs. When it is stopped, the CLI finds them with the same rule as the server. Without Walkr, `pages.walkr` and `walkr` are absent.
 - `modules` has `memory`, with `pages.memory` and `memory.state` (`running` or `stopped`), when the memory viewer can start. See [The Memory section](#the-memory-section).
+- `modules` has `chat`, with `pages.chat`, when the program `herdr-chat-bridge` is on the `PATH`. See [The Chatr section](#the-chatr-section).
 - `events` is present only when the server runs and has the event channel. It names the address of the channel and the file that holds its token, never the token. See [The event channel](#the-event-channel).
 - The CLI builds each URL of `pages` from the configured port. No value of the Walkr record (no token, no port of the live Walkr server) is in the output.
 
@@ -82,7 +87,7 @@ The server answers `GET` and `HEAD`, archive and restore writes, and the request
 
 | Path | Answer |
 |---|---|
-| `/` | The root page: a link to `/artifactr` and a link to `/walkr`. |
+| `/` | The root page: one link for each section. |
 | `/artifactr/archive` | A plain list of archived items, newest first. It links to each viewer and loads no artifact or preview. Choose `Restore` to return an item to the index. |
 | `/artifactr` | The index page: a table of the items outside the archive. Each row has an `Archive` button. The band links to the archive when it has items. The index has sortable columns, a filter and the retention setting. The page holds no frame when it loads: a preview is a whole page, so the index makes one only on demand, and each row shows a static tile with the type. In the table, the row under the pointer or with the keyboard focus (on its tile or its title) shows one live preview in a card near the row. The switch `Table` / `Gallery` shows the same artifacts as a grid of cards with the title, the type, the repo and the created time; a click on a card opens the viewer, and a `Sort` list sets the sort. The gallery shows a live preview only for the cards in view, at most 12 at one time, and removes a preview that leaves the view. At most 2 previews start at one time. A preview that needs more than 4 seconds frees its place for the next one and continues to load. A page above 1 MiB gets its preview only when the pointer or the focus rests on its card; the preview then stays while the card is in view. A narrow window gives one column. The `Repo` list shows a count for each repo. Choose a repo, or click its name in a row, to filter both views without clearing the text filter. A `repo:` word matches only the repo of that name, also typed by hand; for a name with spaces, write `repo:"<name>"`. Each other word matches a part of the title, the file name, the repo or the type. The view, the sort, the repo and the text filter are in the URL fragment, so a reload and a bookmark keep them; with no fragment, the page shows the table. The page asks `/api/state` every 3 seconds while it is visible, and takes the new rows when the value changes. A preview frame asks `/a/<slug>?thumb`; it has the `sandbox` attribute with no `allow-same-origin`, as the answer has the policy below. `/browse` redirects to `/artifactr`. |
 | `/v/<slug>` | The viewer page. A bar shows a link to the index, the title, the file name, the type, the repo and the times, and the links `Newer`, `Older` and `Open alone`. `Newer` and `Older` skip archived items. An archived viewer shows `Archived` instead of these links. Below the bar, a frame shows the artifact with the sandbox tokens of `/a/<slug>`. When the artifact has a new version, the bar shows a note with a `Reload` button; the frame does not load again by itself. When the artifact is gone, the bar says so. The frame of a Markdown artifact gets its address from the script of the page, with the theme of the page in the query `theme`; with no script, the page shows the frame in Torch Light. |
@@ -90,7 +95,8 @@ The server answers `GET` and `HEAD`, archive and restore writes, and the request
 | `/api/state` | `{"state": <text>, "count": <number>}`. The state is a hash of the slugs, their created times, their versions, their archive status and the retention setting. The version is the time of the last change, then ` r<revision>` when `revision` is above 0, so two changes in one second give two versions. `/api/state/<slug>` adds `"artifact": {"version": <text>}`, or `"artifact": null` when the artifact is gone. The answer can be up to 2 seconds old: the server keeps its last read of the store for 2 seconds, so many open pages cost one read. |
 | `/walkr` | `303 See Other` to the Walkr Compare page on this origin, `Location: /_walkr/compare/g/<secret>`. The server first runs `walkr-compare --here open`, which starts the live Walkr server when none runs. A text page instead when Walkr is not installed (200), when the request comes from a foreign page or, on Linux, not provably from the user of the server (403), or when the program on the port of the Walkr record is not the recorded server or no address came (503). See [the page /walkr](#the-page-walkr). The secret is not a field of the Walkr record, and the answer holds no field of the record (no port, no PID, no agent token). |
 | `/travelr` | Read-only progress overview drawn from `~/.local/state/tenant-servr/travelr/page.json` (schemaVersion 3). Shows recent sessions, initiatives with per-initiative path trees, stale issues, proposed tracker updates, and folded repository stage tracks. Behind the login. See [The Travelr page](#the-travelr-page). |
-| `/healthz` | `{"status": "ok", "service": "tenant-servr", "pid": <pid>, "uid": <user ID>, "schema": 2, "port": <port>, "modules": [...], "pages": {...}, "login": {"path": "/login"}}`. Outside the login. `pages` holds paths: `root`, `artifactr`, `travelr` and, with Walkr, `walkr`. `modules` always has `artifactr` and `travelr`. With Walkr, `modules` has `walkr` and the key `walkr` is `{"socket": "open"}` or `{"socket": "closed"}`. |
+| `/chat` | The list of the Herdr terminals that run an agent, with a link to the thread page `/chat/t/<address>` of each one with a possible chat. Behind the login. See [The Chatr section](#the-chatr-section). |
+| `/healthz` | `{"status": "ok", "service": "tenant-servr", "pid": <pid>, "uid": <user ID>, "schema": 2, "port": <port>, "modules": [...], "pages": {...}, "login": {"path": "/login"}}`. Outside the login. `pages` holds paths: `root`, `artifactr`, `travelr` and, with Walkr, `walkr`. `modules` always has `artifactr` and `travelr`. With the chat bridge, `modules` and `pages` have `chat`. With Walkr, `modules` has `walkr` and the key `walkr` is `{"socket": "open"}` or `{"socket": "closed"}`. |
 | `/d/<slug>` | The download of an artifact: the stored file, unchanged, with `Content-Disposition: attachment` and the empty sandbox policy. The file name is the last path part of the original name with control characters removed and a quote as `_`; a name that is hidden, ends with a dot, or is longer than 200 bytes becomes the slug with the extension of the content type; a name that is not ASCII also goes into `filename*`. |
 | `/_walkr/compare/...`, `/_walkr/feedback/...`, `/theme.css`, `/theme.js` | The Walkr Compare page, passed to the live Walkr server (see [The Walkr pass](#the-walkr-pass)). |
 | `/static/<file>` | The style and script files of `server/web/`. Each answer has `Cache-Control: no-cache` and an `ETag` of the content: the browser asks each time, so a new kit version shows at once, and a matching `If-None-Match` gets 304 with no body. Chrome does not cache the files that a sandboxed artifact page loads, so these files come in full each time. |
@@ -147,6 +153,18 @@ The command line: each run of the server writes a new local token to `~/.local/s
 The pages of the server origin (the root page, the index, the viewer, the text pages of `/walkr` and the page of an unknown address) have the design of Walkr: the band at the top with the mark of the page, and the same chips, fields and focus ring. The default theme is Torch Light: the navy band, the yellow mark, teal actions. The Markdown view of an artifact has the same colors. An HTML artifact keeps its own colors inside its frame.
 
 - The colors and the fonts are the tokens of the eleven themes in `server/web/theme.css`. The values are a copy of the palettes of `packages/walkr/src/theme.css`, the source of the values. The package has its own copy because it works with no Walkr. A test of `tests/test_servr.py` compares the palette of each theme in the two files when both exist: change the values in Walkr first, then in the copy.
+- Four themes also have the chat tokens, the 63 colors of a chat view: Torch Light (`torch-light`), Statue Light (`statue-light`), Statue Dark (`statue-dark`) and Soft Day (`day`). In the two files, they are one block at the end of the own rule of each of these themes. Another repository reads these blocks with a small parser and keeps a copy of the values, so the form of the block is fixed, and a change of the form needs a change there:
+  - The own rule of a theme is the rule whose selector list holds `:root[data-theme="<theme>"]`. In `server/web/theme.css`, the rule of Torch Light has the selector list `:root, :root[data-theme="torch-light"]`; each other rule with a block has that one selector alone.
+  - The marks are these two lines, each with two spaces before it and nothing after it:
+
+    ```css
+      /* chat-tokens:start */
+      /* chat-tokens:end */
+    ```
+
+  - Between the marks there are 63 lines and no other line. Each line holds one token and matches `^  --chat-[a-z0-9-]+: (var\(--[a-z0-9-]+\)|#[0-9a-f]{3,8});$`. The name is the name of the token in the chat design with each `_` as `-`: `primary_hover` is `--chat-primary-hover`. Each block has the same tokens in the same order, the order of the chat design.
+  - The value has one of two forms. `var(--<token>)` names a palette token of the same file; its color for the theme comes from the rules of that file that apply to the theme. Else the value is a hex color in lower case: a color that no palette token has, or a color whose palette token one of the two files leaves out. A value has no `color-mix()`, and a `var()` has no second argument.
+  - The other seven themes have no block. The rule of Torch Light in `server/web/theme.css` is also the bare `:root` rule, so a chat token in one of these themes has the Torch Light declaration there; in the Walkr file it has no value.
 - The `Theme` list of the band has the eleven themes of Walkr, with the same values, names and order. The choice is the value of the browser storage key `human-review:theme`, the key of Walkr. The Walkr page runs on this origin, so one choice serves both. A page applies the stored value as it is and writes the chosen value as it is. With no value or an unknown value, a page shows Torch Light and writes nothing. The system setting of the reader (`prefers-color-scheme`) does not count.
 - `theme.js` is a plain script in the head of each page, before the styles. It sets the theme before the first paint, so a page never shows the other theme first. With no script, a page shows Torch Light.
 - An artifact answer is sandboxed and has no storage. So the page that frames a Markdown view gives it the theme in the query `theme`, and the viewer sends the new name as a message when the reader changes the theme.
@@ -188,9 +206,9 @@ For tests only, not settings. Each variable holds a command line (shell words, p
 - `ARTIFACTR_SCAN_COMMAND` replaces the kit scanner. The command runs in the scratch repository; exit 0 is a clean scan, exit 1 is a finding, and another exit is a scanner that could not run.
 - `SERVR_SSH_COMMAND` replaces the program `ssh` of the remote store. It gets the same arguments as `ssh`: the options, `--`, the host and the remote command line.
 
-## One web app, four sections
+## One web app, five sections
 
-The server is the one local web app of the kit. It has four sections on one port, and each page shows the same band: the four links Artifactr, Walkr, Memory and Travelr, and the Theme list.
+The server is the one local web app of the kit. It has five sections on one port, and each page shows the same band: the five links Artifactr, Walkr, Memory, Travelr and Chatr, and the Theme list.
 
 | Section | Address | Who answers |
 |---|---|---|
@@ -198,10 +216,11 @@ The server is the one local web app of the kit. It has four sections on one port
 | Walkr | `/walkr`, then the shared page under `/_walkr/compare/`, with Feedback routes under `/_walkr/feedback/` | The live Walkr server, a Node process of `packages/walkr`, through [the Walkr pass](#the-walkr-pass). |
 | Memory | `/memory/` | The memory viewer of `packages/memory`, a Node child process of this server, through [the Memory pass](#the-memory-section). |
 | Travelr | `/travelr` | This server, from `travelr/page.json` in the state folder. |
+| Chatr | `/chat`, `/chat/t/<address>` | This server, with the program `herdr-chat-bridge` of the Herdr app (see [The Chatr section](#the-chatr-section)). |
 
-- Each section draws the band itself, from the same small markup (`nav.app-nav` with the four links) and the same token names. No section is inside a frame of another one.
+- Each section draws the band itself, from the same small markup (`nav.app-nav` with the five links) and the same token names. No section is inside a frame of another one.
 - Each section has the eleven themes of Walkr, with Torch Light by default. One stored choice (the `localStorage` key `human-review:theme`, the key of Walkr) serves each section. The themes apply to the pages of the sections and to the Markdown views; a stored HTML artifact keeps its own colors.
-- The Walkr page has the four links only when it comes through this server. On the own port of the Walkr server it has none, because the other sections are not there.
+- The Walkr page has the five links only when it comes through this server. On the own port of the Walkr server it has none, because the other sections are not there.
 - `servr start` starts the web app and the memory viewer. The live Walkr server starts with the first use of `/walkr` or of a `walkr-compare` command. `servr off` stops all three.
 - A section whose package is absent stays in the band: its page says in one sentence what is missing.
 
@@ -229,6 +248,32 @@ Warning: with a settings file, `/memory/` shows private memory. It is behind [th
 - A missing `page.json` answers 200 with "No session is processed yet." Invalid JSON or a file without `schemaVersion` 3 answers 200 with one error line naming the file path.
 - `/travelr` is behind [the login](#the-login) and closed to public `walkrPublicOrigin` requests. Sample data lives in `docs/travelr-sample.json`.
 - Session jobs are queued by `servr travelr job --harness <claude|pi|agy> --cwd <dir> [--session <id>] [--transcript <file>]` (started detached by the session-start hooks of Claude Code, Pi and `agy`), received on the `servr` host by `servr travelr put -`, listed with `servr travelr jobs`, processed by `servr travelr run [--max N]` (started detached after `put` or local `job`; also refreshes due tracker issues and runs drift checks and read-only drafts under call limits), retried by hand with `servr travelr retry <sessionKey>`, refreshed against configured trackers on demand with `servr travelr issues`, and exported as read-only JSON drafts with `servr travelr drafts`. With `remote` configured, `job` writes into `travelr/outbox/` and pushes over SSH with `servr --here travelr put -`, and `drafts` reads from the remote host over SSH with `servr --here travelr drafts`; `--here` ignores `remote` for one call. Runner, tracker, and issue-job settings live under `travelr` in `~/.config/tenant-servr/config.json`, with the read-only tracker token in `~/.config/tenant-servr/tracker-token` (mode `0600` or `0400`). Travelr posts nothing to the tracker. See `docs/travelr-records.md`.
+
+## The Chatr section
+
+`GET /chat` lists the Herdr terminals that run an agent: the name and the address, the agent, its state, the folder and the chat state (`record` or `guessed`). A terminal with a possible chat links to its thread page `/chat/t/<address>`. Each other terminal shows `no chat` and has no link.
+
+- The list comes from `herdr-chat-bridge list`, a short child process with a limit of 5 seconds and 256 KiB of output. One child runs at a time, and its answer serves each request of the next 2 seconds. At the limit, the server kills the child with its process group.
+- A list that fails or runs over its limit answers 200 with one line in place of the list. The line names the error code of the bridge when it is one of the known codes.
+- With no `herdr-chat-bridge` on the `PATH` of the server, the list page and the thread page say that the bridge is not installed, and a socket gets `servr.closed` with `bridge_missing`. `servr --json status`, `/healthz` and the event channel then have no `chat`. Each other section works as before.
+- To install the bridge, run `scripts/mods-local install --with-chat-bridge` in a checkout of the Herdr app (`herdr-app`). It writes the launcher `~/.local/bin/herdr-chat-bridge`, which runs the bridge with `node`. `~/.local/bin` and `node` must be on the `PATH` of the shell that runs `servr start`. servr looks for the bridge at each request, so it needs no restart when that folder is already on its `PATH`. `scripts/mods-local rollback` removes the launcher only while it is the file that the install placed, and names each other file at that path. Run it with the `HOME` of the install: with another `HOME`, it leaves the launcher.
+- Each text of the list is HTML-escaped. `/chat` is behind [the login](#the-login) and closed to public `walkrPublicOrigin` requests. No child starts for a request that has not passed the login.
+
+When the bridge is installed, the thread page `/chat/t/<address>` opens one WebSocket, `/chat/ws/<address>`. For each socket, the server starts `herdr-chat-bridge stream <address>` and sends each line of the bridge to the page unchanged. A socket whose bridge does not start ends with `servr.closed`. The lines follow the chat stream contract of the Herdr app. [The contract of the chat WebSocket](docs/chat-websocket.md) has the address, the sign-in, each refusal, the frames of servr, the limits and the rules of the child process.
+
+- The page shows a header with the agent, the model and the state of the session, and a live chip with the round trip time. Below it is the thread: the prompts, the messages of the agent in Markdown, folded rows for thinking and for each tool call with its result, and an open question with the line "Answer in the terminal". A line with a known turn and item replaces that item. A new session drops the thread, and the thread of a snapshot shows when the snapshot is complete. The page ignores a line of an unknown type.
+- The composer below the thread sends a prompt to the agent. Enter sends, and Shift+Enter adds a line. The Stop button shows only while the state of the agent is `working`: after a new connection or a new session, only when a state of the new one says so. The tray above the text shows the model, the thinking level, the folder and the address of the terminal.
+- The page fills the window, and the thread scrolls in its own area: the header stays at the top and the composer at the bottom. The thread area keeps at least 120 px, or a fifth of a low window. In a low window, a long text scrolls inside the composer sooner, and when the composer still does not fit, the composer scrolls. While you are at the end of the thread, each new line keeps the view at the end. After you scroll up or open a row, the view stays where it is, also when the page connects again, and the button "Go to the end of the chat" at the lower right of the thread goes back to the end. A new session starts at its end.
+- Each press sends one frame: `prompt.send` with a new text `id` and the text, or `turn.stop` with a new `id`. The bridge decides each command: servr and the page keep no rule of a send. The page matches each `command.result` to its command by the `id`.
+- While a command waits for its answer, the composer says so, and a second press of the same kind sends nothing. A held Enter key sends one time. The prompt and Stop each have their own status line, so the answer to Stop never hides the answer to a prompt. Only an accepted prompt clears the text. `refused` shows the reason of the bridge, and the text stays. `unconfirmed`, and a socket that ends before the answer, say that the command may have gone out: look at the terminal before you send again. The page never sends a command again by itself.
+- When the bridge says that the connection cannot send (`can_send` false), the composer is off and shows the reason.
+- servr passes a frame of the page to the bridge only when it is one of these two commands. A text frame above 64 KiB, or one that is not valid UTF-8, closes the socket. Each other text frame gets `servr.error` (see [the frames of the page](docs/chat-websocket.md#the-frames-of-the-page)). So the page sends no frame above 64 KiB: it shows a line in its place.
+- When the login session of the page ends (a logout, a new key, or the end of its time), servr closes the socket with `servr.closed` and the reason `session_end`, and the bridge ends. The page then shows a link to the login and does not connect again by itself.
+- Text of the session goes into the page as text. Only a prompt and a message go through Markdown (`server/web/chat-markdown.js` with the vendored `marked`). There, raw HTML stays text, a link keeps only an `http`, `https`, `mailto` or `#` address, and an image becomes a link with its alt text.
+- A socket can close with no `servr.closed` line, or with the reason `ping_timeout` or `server_stop`. Then the chip shows `Reconnecting`, and the page connects again after 1, 2, 4 and up to 30 seconds. Before each new try, it asks `/api/login`. A restart of the server ends each login session, so the page then stops and shows a link to the login.
+- After the end of the bridge (`exit` or a fatal `error`), or after `servr.closed` with `bridge_exit`, `line_too_long` or `bridge_missing`, the page shows the reason in one line. It does not connect again by itself.
+- The colors are the chat tokens of [the look](#the-look). A theme with no chat tokens of its own gets the chat tokens of Torch Light, which mostly refer to the palette of that theme.
+- For tests only, not a setting: `SERVR_CHAT_PING_SECONDS` sets a shorter time between two pings of a chat socket, from 0.1 to 15 seconds. `servr start` gives it to the server and prints one warning line. The bridge does not get it.
 
 ## The event channel
 

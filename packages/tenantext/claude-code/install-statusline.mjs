@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Install, preview or remove the tracked Claude Code status line in <claude-dir>/settings.json.
+ * Install, preview or remove the tracked Claude Code status line in <claude-dir>/settings.json and the key bindings
+ * of the kit panel (hooks/panel.tsx of the plugin) in <claude-dir>/keybindings.json.
  *
  * Usage:
  *   node packages/tenantext/claude-code/install-statusline.mjs plan   [--claude-dir DIR] [--replace]
@@ -11,6 +12,15 @@
  * holds {"version": 1, "statusLine": <object or null>}. A statusLine in settings.json is the kit's only while it
  * equals the recorded object as JSON. Without --replace, a user's statusLine stays untouched. Before modifying an
  * existing settings.json, one backup settings.json.bak-<UTC time> is created with O_EXCL.
+ *
+ * The key bindings: the record <claude-dir>/tenantext/tenant-kit-keybindings.json holds {"version": 1, "bindings":
+ * [{context, key, action}]}, the panel bindings that the kit added; a record that names any other binding stops this
+ * part. Keys compare as Claude Code parses them (`alt+e` is `meta+e`; modifier order and case do not count). apply
+ * adds a panel binding only when no block binds the same chord or a prefix of it (one `skipped:` line otherwise), and
+ * never deletes a binding. It writes the record before the key file. remove deletes a recorded binding only when it
+ * is the one `Global` binding of its chord and holds the kit action, else it leaves the key and says so; it writes
+ * the key file before the record. --replace does not apply to them. A change of an existing keybindings.json makes
+ * one backup keybindings.json.bak-<UTC time>.
  *
  * Exit codes: 0 done or user-owned statusLine skipped, 1 refused target or I/O error, 2 usage error.
  */
@@ -26,6 +36,13 @@ const SELF = realpathSync(fileURLToPath(import.meta.url));
 export const STATUSLINE_SCRIPT = join(dirname(SELF), "scripts", "statusline-pi-footer.mjs");
 export const RECORD_SUBDIR = "tenantext";
 export const RECORD_NAME = "tenant-kit-statusline.json";
+export const KEYBINDINGS_NAME = "keybindings.json";
+export const KEYBINDINGS_RECORD_NAME = "tenant-kit-keybindings.json";
+/** The keys of the kit panel (hooks/panel.tsx): its effort switch takes the chords of this engine action. */
+export const PANEL_BINDINGS = Object.freeze([
+  Object.freeze({ context: "Global", key: "meta+e", action: "app:toggleDiffPreSession" }),
+  Object.freeze({ context: "Global", key: "ctrl+x e", action: "app:toggleDiffPreSession" }),
+]);
 
 const USAGE = `Usage:
   node packages/tenantext/claude-code/install-statusline.mjs plan   [--claude-dir DIR] [--replace]
@@ -280,8 +297,168 @@ function writeRecord(stateDir, recordPath, value, oldValue, exists, mode, dry, s
   atomicWriteJson(recordPath, { version: 1, statusLine: value }, 2, exists ? mode : 0o600, undefined);
 }
 
-export function runInstall({ action, claudeDir, replace = false, script = STATUSLINE_SCRIPT, say = line => console.log(line) }) {
+const sameBinding = (a, b) => a.context === b.context && a.key === b.key && a.action === b.action;
+
+const KEY_NAMES = { esc: "escape", return: "enter", del: "delete", space: " ", "↑": "up", "↓": "down", "←": "left", "→": "right" };
+
+/**
+ * A key of keybindings.json as the parser of Claude Code 2.1.334 reads it: one entry per keystroke of the chord, each
+ * `ctrl+alt+shift+super+<key>` in this order and in lower case. `alt`, `opt`, `option` and `meta` are one modifier,
+ * as the key match of Claude Code treats them; `control` is `ctrl`; `cmd`, `command` and `win` are `super`.
+ */
+export function chordOf(text) {
+  const strokes = text === " " ? ["space"] : text.trim().split(/\s+/);
+  return strokes.map(stroke => {
+    const mods = new Set();
+    let key = "";
+    for (const part of stroke.split("+")) {
+      const name = part.toLowerCase();
+      if (name === "ctrl" || name === "control") mods.add("ctrl");
+      else if (name === "alt" || name === "opt" || name === "option" || name === "meta") mods.add("alt");
+      else if (name === "shift") mods.add("shift");
+      else if (name === "cmd" || name === "command" || name === "super" || name === "win") mods.add("super");
+      else key = KEY_NAMES[name] ?? name;
+    }
+    return [...["ctrl", "alt", "shift", "super"].filter(mod => mods.has(mod)), key].join("+");
+  });
+}
+
+const sameChord = (a, b) => a.length === b.length && a.every((stroke, n) => stroke === b[n]);
+const isPrefix = (short, long) => short.length < long.length && short.every((stroke, n) => stroke === long[n]);
+
+/** The blocks of a keybindings.json object that hold a `bindings` object. */
+function bindingBlocks(data) {
+  return (Array.isArray(data.bindings) ? data.bindings : []).filter(block => isPlainObject(block) && isPlainObject(block.bindings));
+}
+
+/** Every binding of a keybindings.json object: {block, context, key, action, chord}. */
+function allBindings(data) {
+  return bindingBlocks(data).flatMap(block => Object.entries(block.bindings)
+    .map(([key, action]) => ({ block, context: block.context, key, action, chord: chordOf(key) })));
+}
+
+/**
+ * Plan the panel bindings for a copy of a keybindings.json object; `recorded` holds only panel bindings.
+ *
+ * apply: a binding is added only when no block binds the same chord or a prefix of it, in any context. Claude Code
+ * 2.1.334 takes the last matching binding of the file over all active contexts, and starts a longer chord before it
+ * takes a shorter one, so a kit binding after a `Chat` binding of the key would hide it at the prompt. A chord that
+ * only the kit action holds in `Global` stays: the kit's while recorded, else the user's. apply never deletes.
+ *
+ * remove: a recorded binding goes only when it is the one `Global` binding of its chord, with its recorded key and
+ * the kit action. Each other case leaves the file as it is, with one line.
+ *
+ * Returns the new object, the bindings the kit owns after the run, and one line per decision.
+ */
+export function planBindings(data, action, recorded) {
+  const next = structuredClone(data);
+  const owned = [];
+  const lines = [];
+  const isRecorded = entry => recorded.some(item => sameBinding(item, entry));
+  for (const entry of PANEL_BINDINGS) {
+    const chord = chordOf(entry.key);
+    const bindings = allBindings(next);
+    const same = bindings.filter(item => item.context === entry.context && sameChord(item.chord, chord));
+    if (action === "remove") {
+      if (!isRecorded(entry)) continue;
+      const [only] = same;
+      if (same.length === 1 && only.key === entry.key && only.action === entry.action) {
+        delete only.block.bindings[only.key];
+        if (Object.keys(only.block.bindings).length === 0 && Object.keys(only.block).every(key => key === "context" || key === "bindings")) {
+          next.bindings = next.bindings.filter(block => block !== only.block);
+        }
+        lines.push(`keybindings: remove ${entry.key} -> ${entry.action} (${entry.context})`);
+      } else {
+        lines.push(`skipped: ${entry.key} has ${same.length} ${entry.context} bindings in the file, not the one binding to ${entry.action} that the kit added; the kit leaves the file as it is for this key`);
+      }
+      continue;
+    }
+    const conflict = bindings.find(item => (sameChord(item.chord, chord) && (item.context !== entry.context || item.action !== entry.action))
+      || isPrefix(item.chord, chord));
+    if (conflict) {
+      const how = isPrefix(conflict.chord, chord) ? `its prefix ${conflict.key}` : conflict.key;
+      lines.push(`skipped: ${entry.key}: ${how} is bound to ${JSON.stringify(conflict.action)} in the context ${JSON.stringify(conflict.context)}; the kit adds no ${entry.action} binding for it`);
+      // A kit binding that is still in the file stays the kit's, so that remove can find it.
+      if (isRecorded(entry) && same.some(item => item.key === entry.key && item.action === entry.action)) owned.push(entry);
+    } else if (same.length) {
+      if (isRecorded(entry)) owned.push(entry);
+      else lines.push(`keybindings: ${entry.key} -> ${entry.action} (${entry.context}) is the user's binding; the kit leaves it`);
+    } else {
+      if (!Array.isArray(next.bindings)) next.bindings = [];
+      let block = bindingBlocks(next).find(item => item.context === entry.context);
+      if (!block) {
+        block = { context: entry.context, bindings: {} };
+        next.bindings.push(block);
+      }
+      block.bindings[entry.key] = entry.action;
+      owned.push(entry);
+      lines.push(`keybindings: add ${entry.key} -> ${entry.action} (${entry.context})`);
+    }
+  }
+  return { next, owned, lines };
+}
+
+function readBindingsRecord(stateDir, recordPath) {
+  const dirInfo = statOrNull(stateDir);
+  if (dirInfo && (dirInfo.isSymbolicLink() || !dirInfo.isDirectory())) {
+    throw new RefusalError(`skipped: ${stateDir} is not a folder; the kit changes no key binding`);
+  }
+  const info = statOrNull(recordPath);
+  if (!info) return { exists: false, value: [], mode: 0o600 };
+  const refuse = () => new RefusalError(`skipped: ${recordPath} is not a regular record of version 1 with a bindings list; the kit changes no key binding`);
+  if (info.isSymbolicLink() || !info.isFile()) throw refuse();
+  let data;
+  try {
+    data = JSON.parse(readFileSync(recordPath, "utf8"));
+  } catch {
+    throw refuse();
+  }
+  const isEntry = item => isPlainObject(item) && ["context", "key", "action"].every(name => typeof item[name] === "string");
+  if (!isPlainObject(data) || data.version !== 1 || !Array.isArray(data.bindings) || !data.bindings.every(isEntry)) throw refuse();
+  // The kit adds only the panel bindings, so a record that names another binding is not the kit's.
+  const foreign = data.bindings.find(item => !PANEL_BINDINGS.some(entry => sameBinding(entry, item)));
+  if (foreign) {
+    throw new RefusalError(`skipped: ${recordPath} names ${foreign.key} -> ${foreign.action} (${foreign.context}), not a key of the kit panel; the kit changes no key binding`);
+  }
+  return { exists: true, value: PANEL_BINDINGS.filter(entry => data.bindings.some(item => sameBinding(entry, item))), mode: info.mode & 0o777 };
+}
+
+/**
+ * The key bindings of the kit panel in <claude-dir>/keybindings.json, with the record tenant-kit-keybindings.json.
+ * The record never names less than the file holds of the kit: apply writes it before the key file, remove after it.
+ */
+function installKeybindings({ action, claudeDir, stamp, say }) {
   const dry = action === "plan";
+  const path = join(claudeDir, KEYBINDINGS_NAME);
+  const stateDir = join(claudeDir, RECORD_SUBDIR);
+  const recordPath = join(stateDir, KEYBINDINGS_RECORD_NAME);
+  const file = readSettings(path);
+  if (Object.hasOwn(file.data, "bindings") && !Array.isArray(file.data.bindings)) {
+    throw new RefusalError(`skipped: ${path} key bindings is not a list; the kit changes no key binding`);
+  }
+  const record = readBindingsRecord(stateDir, recordPath);
+  const { next, owned, lines } = planBindings(file.data, action === "remove" ? "remove" : "apply", record.value);
+  for (const line of lines) say(line);
+  const saveRecord = () => {
+    if (sameJson(owned, record.value) && (record.exists || owned.length === 0)) return;
+    say(`write: ${recordPath}`);
+    if (dry) return;
+    if (!statOrNull(stateDir)) mkdirSync(stateDir, { mode: 0o700 });
+    atomicWriteJson(recordPath, { version: 1, bindings: owned }, 2, record.exists ? record.mode : 0o600, undefined);
+  };
+  if (action !== "remove") saveRecord();
+  if (sameJson(next, file.data)) {
+    say(`keybindings: unchanged (${path})`);
+  } else {
+    say(`write: ${path}`);
+    if (file.exists) say(`backup: ${createBackup(path, file.rawBytes, file.mode, stamp, dry)}`);
+    if (!dry) atomicWriteJson(path, next, jsonIndent(file.rawText), file.mode, file.exists ? file.rawBytes : null);
+  }
+  if (action === "remove") saveRecord();
+}
+
+/** Install, preview or remove both parts. A refused part does not stop the other; the run then ends with exit 1. */
+export function runInstall({ action, claudeDir, replace = false, script = STATUSLINE_SCRIPT, say = line => console.log(line) }) {
   const dirInfo = statOrNull(claudeDir);
   if (!dirInfo) {
     if (action === "remove") {
@@ -296,13 +473,28 @@ export function runInstall({ action, claudeDir, replace = false, script = STATUS
   if (!dirInfo.isDirectory()) {
     throw new RefusalError(`skipped: ${claudeDir} is not a folder`);
   }
+  const stamp = utcStamp();
+  const refused = [];
+  for (const part of [installStatusLine, installKeybindings]) {
+    try {
+      part({ action, claudeDir, replace, script, stamp, say });
+    } catch (error) {
+      if (!(error instanceof RefusalError)) throw error;
+      refused.push(error.message);
+    }
+  }
+  if (refused.length) throw new RefusalError(refused.join("\n"));
+  return 0;
+}
 
+/** The `statusLine` key of <claude-dir>/settings.json, with the record tenant-kit-statusline.json. */
+function installStatusLine({ action, claudeDir, replace, script, stamp, say }) {
+  const dry = action === "plan";
   const settingsPath = join(claudeDir, "settings.json");
   const stateDir = join(claudeDir, RECORD_SUBDIR);
   const recordPath = join(stateDir, RECORD_NAME);
   const settings = readSettings(settingsPath);
   const record = readRecord(stateDir, recordPath);
-  const stamp = utcStamp();
   const present = Object.hasOwn(settings.data, "statusLine");
   const owned = present && record.value !== null && sameJson(settings.data.statusLine, record.value);
 

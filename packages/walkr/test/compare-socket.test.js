@@ -658,3 +658,48 @@ test("a repeated submit of a submitted session during each scan does not keep it
   await waitUntil(() => client.messages.some((m) => m.deleteSurface?.surfaceId === sessionId), "the surface is deleted");
   assert.equal(repeats < 5, true, `the delete waited for ${repeats} repeated submits`);
 });
+
+test("a 4-option open session streams over the A2UI WebSocket and submits option 4 cleanly", async (t) => {
+  const f = await setup(t);
+  const s = await serve(t, f);
+  const info = await pageInfo(s);
+  const made = await created(s, {
+    ...textRequest("ws-four-options"),
+    options: [
+      { optionId: "a", label: "Option A", format: "text", content: "First option text." },
+      { optionId: "b", label: "Option B", format: "text", content: "Second option text." },
+      { optionId: "c", label: "Option C", format: "text", content: "Third option text." },
+      { optionId: "d", label: "Option D", format: "text", content: "Fourth option text." },
+    ],
+  });
+  const sessionId = made.result.sessionId;
+
+  const client = await connectSocket(t, f, s.port, info.socketPath);
+  await waitUntil(
+    () => client.messages.some((m) => m.createSurface?.surfaceId === sessionId),
+    "4-option session surface arrives on socket",
+  );
+  assert.equal(checkA2uiMessages(client.frames[0]).ok, true);
+  const surface = client.messages.find((m) => m.createSurface?.surfaceId === sessionId).createSurface;
+  const pick = surface.components.find((c) => c.id === "pick");
+  assert.deepEqual(pick.options.map((o) => o.value), ["a", "b", "c", "d", ""]);
+
+  client.ws.send(JSON.stringify({
+    version: "1.0",
+    action: {
+      name: "submit",
+      surfaceId: sessionId,
+      sourceComponentId: "submit",
+      timestamp: new Date().toISOString(),
+      context: { sessionId, button: "submit", pick: ["d"], note: "Picked fourth option" },
+    },
+  }));
+  await waitUntil(
+    () => client.messages.some((m) => m.deleteSurface?.surfaceId === sessionId),
+    "4-option session surface is deleted after submit",
+  );
+  const saved = (await s.agent(`sessions/${sessionId}`)).json.view;
+  assert.equal(saved.status, "submitted");
+  assert.equal(saved.result.pick, "d");
+  assert.equal(saved.result.note, "Picked fourth option");
+});

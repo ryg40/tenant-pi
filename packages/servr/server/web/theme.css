@@ -5,6 +5,9 @@
    tests/test_servr.py compares the palette of each theme in the two files when both exist. theme.js sets
    data-theme on the root element to the theme that the reader chose.
 
+   The rules of Torch Light, Statue Light, Statue Dark and Soft Day end with a block of chat tokens between two marks.
+   Another repository reads these blocks; the README of servr describes their form.
+
    Torch Light is the theme of a page with no data-theme and with an unknown one, so a page shows it also with no
    script. In Walkr, the bare :root block is Original Light, and each other theme starts from it. Here the bare :root
    block is Torch Light, so the block of Original Light names each theme that starts from it. */
@@ -86,6 +89,71 @@
   --amber: #865600; --green: #0c6a5b;
   --btn-bg: #5cc2ae; --btn-fg: #13202b;
   --accent: #0c6a5b; --accent-soft: #d3eee8; --shadow: #1b25322e;
+  /* chat-tokens:start */
+  --chat-background: var(--canvas);
+  --chat-foreground: var(--txt);
+  --chat-strong: var(--strong-txt);
+  --chat-surface: var(--card);
+  --chat-muted: var(--rail);
+  --chat-muted-foreground: var(--mute);
+  --chat-faint: var(--faint);
+  --chat-primary: var(--btn-bg);
+  --chat-primary-hover: #4db6a1;
+  --chat-primary-foreground: var(--btn-fg);
+  --chat-secondary: #c5e6de;
+  --chat-accent: var(--accent-soft);
+  --chat-accent-foreground: var(--accent);
+  --chat-select: var(--accent);
+  --chat-border: var(--hair);
+  --chat-border-strong: var(--strong-border);
+  --chat-dash: #93a1b1;
+  --chat-input: #6b7b8f;
+  --chat-ring: var(--focus);
+  --chat-selection: #c5e6de;
+  --chat-destructive: var(--danger);
+  --chat-destructive-soft: var(--danger-soft);
+  --chat-live: var(--btn-bg);
+  --chat-live-ink: var(--btn-fg);
+  --chat-live-hover: #74cfbd;
+  --chat-live-line: var(--accent);
+  --chat-run: var(--btn-fg);
+  --chat-warn-ink: var(--amber);
+  --chat-warn-soft: #fbeccb;
+  --chat-band: var(--rail);
+  --chat-band-foreground: var(--strong-txt);
+  --chat-band-muted: var(--mute-2);
+  --chat-band-soft: var(--chip);
+  --chat-band-on: var(--card);
+  --chat-band-ok: var(--green);
+  --chat-band-warn: var(--amber);
+  --chat-band-line: var(--hair);
+  --chat-band-ring: var(--focus);
+  --chat-ask: var(--btn-bg);
+  --chat-ask-foreground: var(--btn-fg);
+  --chat-ask-label: var(--btn-fg);
+  --chat-ask-muted: var(--btn-fg);
+  --chat-code: var(--card);
+  --chat-code-band: var(--soft);
+  --chat-code-edge: var(--card-border);
+  --chat-line-no: var(--faint);
+  --chat-add: var(--chip);
+  --chat-add-ink: var(--green);
+  --chat-del: var(--danger-soft);
+  --chat-del-ink: var(--danger);
+  --chat-syn-key: var(--strong-txt);
+  --chat-syn-num: var(--accent);
+  --chat-seg-sys: var(--strong-txt);
+  --chat-seg-prompt: #2b4768;
+  --chat-seg-assistant: var(--accent);
+  --chat-seg-think: #2a967e;
+  --chat-seg-tools: var(--faint);
+  --chat-seg-free: var(--input-bg);
+  --chat-seg-ink: var(--card);
+  --chat-seg-ink-think: var(--btn-fg);
+  --chat-stage: var(--hair-2);
+  --chat-meter: #a6ddd1;
+  --chat-meter-low: #f8d0d6;
+  /* chat-tokens:end */
 }
 /* The Statue palettes: yellow, navy, teal and cool whites. */
 :root[data-theme="statue-light"] {
@@ -101,6 +169,71 @@
   --btn-bg: #007b92; --btn-fg: #ffffff;
   --accent: #006e82; --accent-soft: #e0f2f4; --shadow: #1a14461a;
   --brand: #ffd000; --brand-ink: #1a1446;
+  /* chat-tokens:start */
+  --chat-background: var(--canvas);
+  --chat-foreground: var(--txt);
+  --chat-strong: var(--strong-txt);
+  --chat-surface: var(--card);
+  --chat-muted: var(--soft);
+  --chat-muted-foreground: var(--mute);
+  --chat-faint: var(--faint);
+  --chat-primary: var(--btn-bg);
+  --chat-primary-hover: var(--accent);
+  --chat-primary-foreground: var(--btn-fg);
+  --chat-secondary: #cfe6ea;
+  --chat-accent: var(--accent-soft);
+  --chat-accent-foreground: var(--accent);
+  --chat-select: var(--btn-bg);
+  --chat-border: var(--hair);
+  --chat-border-strong: #b9d0d6;
+  --chat-dash: var(--dash);
+  --chat-input: var(--strong-border);
+  --chat-ring: var(--focus);
+  --chat-selection: #cfe6ea;
+  --chat-destructive: var(--danger);
+  --chat-destructive-soft: var(--danger-soft);
+  --chat-live: var(--brand);
+  --chat-live-ink: var(--brand-ink);
+  --chat-live-hover: #ffdc40;
+  --chat-live-line: var(--strong-txt);
+  --chat-run: var(--strong-txt);
+  --chat-warn-ink: var(--amber);
+  --chat-warn-soft: #fff6cc;
+  --chat-band: var(--rail);
+  --chat-band-foreground: var(--strong-txt);
+  --chat-band-muted: var(--mute-2);
+  --chat-band-soft: var(--chip);
+  --chat-band-on: var(--card);
+  --chat-band-ok: var(--green);
+  --chat-band-warn: var(--amber);
+  --chat-band-line: var(--hair);
+  --chat-band-ring: var(--focus);
+  --chat-ask: var(--brand);
+  --chat-ask-foreground: var(--brand-ink);
+  --chat-ask-label: var(--brand-ink);
+  --chat-ask-muted: var(--txt);
+  --chat-code: var(--card);
+  --chat-code-band: var(--soft);
+  --chat-code-edge: var(--card-border);
+  --chat-line-no: var(--faint);
+  --chat-add: #dff4ec;
+  --chat-add-ink: var(--green);
+  --chat-del: #fde6e8;
+  --chat-del-ink: var(--danger);
+  --chat-syn-key: var(--strong-txt);
+  --chat-syn-num: var(--accent);
+  --chat-seg-sys: var(--strong-txt);
+  --chat-seg-prompt: #4b4391;
+  --chat-seg-assistant: var(--btn-bg);
+  --chat-seg-think: #5197a6;
+  --chat-seg-tools: var(--strong-border);
+  --chat-seg-free: var(--card);
+  --chat-seg-ink: var(--btn-fg);
+  --chat-seg-ink-think: var(--strong-txt);
+  --chat-stage: var(--hair-2);
+  --chat-meter: #b5dde3;
+  --chat-meter-low: #f9d5d9;
+  /* chat-tokens:end */
 }
 :root[data-theme="statue-dark"] {
   color-scheme: dark;
@@ -115,6 +248,71 @@
   --btn-bg: #ffd000; --btn-fg: #1a1446;
   --accent: #8cdeea; --accent-soft: #133b49; --shadow: #0006;
   --brand: #ffd000; --brand-ink: #1a1446;
+  /* chat-tokens:start */
+  --chat-background: var(--canvas);
+  --chat-foreground: var(--txt);
+  --chat-strong: var(--strong-txt);
+  --chat-surface: var(--card);
+  --chat-muted: var(--rail);
+  --chat-muted-foreground: var(--mute);
+  --chat-faint: var(--faint);
+  --chat-primary: var(--btn-bg);
+  --chat-primary-hover: #ffdc40;
+  --chat-primary-foreground: var(--btn-fg);
+  --chat-secondary: var(--chip);
+  --chat-accent: var(--accent-soft);
+  --chat-accent-foreground: var(--accent);
+  --chat-select: var(--accent);
+  --chat-border: var(--hair-2);
+  --chat-border-strong: var(--card-border);
+  --chat-dash: var(--dash);
+  --chat-input: var(--strong-border);
+  --chat-ring: var(--focus);
+  --chat-selection: var(--chip);
+  --chat-destructive: var(--danger);
+  --chat-destructive-soft: var(--danger-soft);
+  --chat-live: var(--brand);
+  --chat-live-ink: var(--brand-ink);
+  --chat-live-hover: #ffdc40;
+  --chat-live-line: #c3a109;
+  --chat-run: var(--soft);
+  --chat-warn-ink: var(--amber);
+  --chat-warn-soft: #3a3214;
+  --chat-band: var(--rail);
+  --chat-band-foreground: var(--strong-txt);
+  --chat-band-muted: var(--mute-2);
+  --chat-band-soft: var(--canvas);
+  --chat-band-on: var(--card-border);
+  --chat-band-ok: var(--green);
+  --chat-band-warn: var(--amber);
+  --chat-band-line: var(--hair);
+  --chat-band-ring: var(--focus);
+  --chat-ask: #005f70;
+  --chat-ask-foreground: var(--strong-txt);
+  --chat-ask-label: var(--brand);
+  --chat-ask-muted: #d3eaee;
+  --chat-code: var(--rail);
+  --chat-code-band: var(--card);
+  --chat-code-edge: var(--card-border);
+  --chat-line-no: var(--faint);
+  --chat-add: #1b4440;
+  --chat-add-ink: #7fdca4;
+  --chat-del: var(--danger-soft);
+  --chat-del-ink: #ff9a9a;
+  --chat-syn-key: var(--strong-txt);
+  --chat-syn-num: var(--accent);
+  --chat-seg-sys: var(--mute);
+  --chat-seg-prompt: #9a90e0;
+  --chat-seg-assistant: var(--accent);
+  --chat-seg-think: #3f8f9c;
+  --chat-seg-tools: var(--faint);
+  --chat-seg-free: var(--input-bg);
+  --chat-seg-ink: #10131c;
+  --chat-seg-ink-think: #10131c;
+  --chat-stage: var(--card);
+  --chat-meter: #2a7384;
+  --chat-meter-low: #7a3040;
+  /* chat-tokens:end */
 }
 /* The Torch palettes: teal actions (#06748C), yellow accents (#FFD000), pale aqua panels (#F2FCFC), light aqua details
    (#D9E8EA), charcoal text (#343741) and the navy band (#1A1446). Torch Light is the default. */
@@ -134,6 +332,71 @@
   --band: #1a1446; --band-txt: #ffffff; --band-mute: #d9e8ea; --band-line: #1a1446;
   --band-soft: #2f2866; --band-danger: #ffadb7; --band-ok: #8fe0c8; --band-focus: #ffd000;
   --stage: #eef5f6;
+  /* chat-tokens:start */
+  --chat-background: var(--canvas);
+  --chat-foreground: var(--txt);
+  --chat-strong: var(--strong-txt);
+  --chat-surface: var(--card);
+  --chat-muted: var(--rail);
+  --chat-muted-foreground: var(--mute);
+  --chat-faint: var(--faint);
+  --chat-primary: var(--btn-bg);
+  --chat-primary-hover: var(--accent);
+  --chat-primary-foreground: var(--btn-fg);
+  --chat-secondary: var(--chip);
+  --chat-accent: var(--accent-soft);
+  --chat-accent-foreground: var(--accent);
+  --chat-select: var(--btn-bg);
+  --chat-border: var(--hair);
+  --chat-border-strong: var(--card-border);
+  --chat-dash: var(--dash);
+  --chat-input: var(--strong-border);
+  --chat-ring: var(--focus);
+  --chat-selection: var(--chip);
+  --chat-destructive: var(--danger);
+  --chat-destructive-soft: var(--danger-soft);
+  --chat-live: var(--brand);
+  --chat-live-ink: var(--brand-ink);
+  --chat-live-hover: #ffdc40;
+  --chat-live-line: var(--band);
+  --chat-run: var(--band);
+  --chat-warn-ink: var(--amber);
+  --chat-warn-soft: #fff6cc;
+  --chat-band: var(--band);
+  --chat-band-foreground: var(--band-txt);
+  --chat-band-muted: var(--band-mute);
+  --chat-band-soft: var(--band-soft);
+  --chat-band-on: var(--card);
+  --chat-band-ok: var(--band-ok);
+  --chat-band-warn: var(--brand);
+  --chat-band-line: var(--band-line);
+  --chat-band-ring: var(--band-focus);
+  --chat-ask: var(--band);
+  --chat-ask-foreground: var(--band-txt);
+  --chat-ask-label: var(--brand);
+  --chat-ask-muted: var(--band-mute);
+  --chat-code: var(--rail);
+  --chat-code-band: var(--hair-2);
+  --chat-code-edge: var(--card-border);
+  --chat-line-no: var(--faint);
+  --chat-add: #e3f7f1;
+  --chat-add-ink: var(--green);
+  --chat-del: var(--danger-soft);
+  --chat-del-ink: var(--danger);
+  --chat-syn-key: var(--strong-txt);
+  --chat-syn-num: var(--btn-bg);
+  --chat-seg-sys: var(--band);
+  --chat-seg-prompt: #4b4391;
+  --chat-seg-assistant: var(--btn-bg);
+  --chat-seg-think: #569aa9;
+  --chat-seg-tools: #4f6f77;
+  --chat-seg-free: var(--stage);
+  --chat-seg-ink: var(--btn-fg);
+  --chat-seg-ink-think: var(--strong-txt);
+  --chat-stage: var(--stage);
+  --chat-meter: #b9dde4;
+  --chat-meter-low: #f6cbd3;
+  /* chat-tokens:end */
 }
 :root[data-theme="torch-dark"] {
   color-scheme: dark;

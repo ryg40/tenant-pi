@@ -772,6 +772,17 @@ print('dummies: on for pi | autostart: AGENTS.md')
         self.success(self.install(mode='upgrade', shell='none'))
         self.assertEqual(str(self.profile) + ' integration install pi\n', (self.home / 'herdr-calls').read_text())
 
+    def test_the_profile_gets_the_herdr_commands_under_both_names(self):
+        # Pi names a prompt after its file and loads one prompt for each real file, so the two names need two files.
+        self.success(self.install(shell='none'))
+        for command in ('handoff_coordinator', 'spawn_agent'):
+            text = (ROOT / 'packages/tenantext/skills/herdr/commands' / (command + '.md')).read_text()
+            links = [self.profile / 'prompts' / (name + '.md') for name in (command, 'tenantext:' + command)]
+            for link in links:
+                self.assertTrue(link.is_symlink(), link.name)
+                self.assertEqual(text, link.read_text(), link.name)
+            self.assertNotEqual(links[0].resolve(), links[1].resolve(), command)
+
     def test_dry_run_and_inventory_write_nothing(self):
         # A moved package entry: the plan proposes a settings change, and the dry run still writes nothing.
         self.command('uname', 'echo Linux\n')

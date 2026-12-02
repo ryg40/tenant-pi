@@ -185,6 +185,10 @@ time { white-space: nowrap; font-variant-numeric: tabular-nums; }
   white-space: nowrap;
 }
 .band a.mark:hover { text-decoration: underline; }
+/* The last letter of the mark: the brand color, the yellow of the top line of a card in Torch Light. The band of
+   Statue Light is light, and its brand yellow has a contrast under 3 to 1 there; that theme takes its amber. */
+.band .mark-r { color: var(--brand); }
+:root[data-theme="statue-light"] .band .mark-r { color: var(--amber); }
 
 .app-nav { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; }
 .app-nav a {

@@ -11,7 +11,7 @@ import { connect, disconnect } from "./sheprd-link.js";
 import { REMOTE_TIMEOUT_S, configPath, remoteHost, runRemote } from "./compare-remote.js";
 
 const HELP = `walkr-compare [--here] <command> (compatibility: walkr compare)
-  create <absolute-request.json>|-             Submit { actionId, workflow, title, brief, options } with 2 or 3 options;
+  create <absolute-request.json>|-             Submit { actionId, workflow, title, brief, options } with 2 to 4 options;
                                                print JSON with the session ID and the private page URL.
                                                With -, the JSON request comes on standard input.
                                                With the key walkrPublicOrigin of the servr config file,

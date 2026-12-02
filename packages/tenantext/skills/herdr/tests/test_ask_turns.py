@@ -242,6 +242,29 @@ class WaitOnly(unittest.TestCase):
         self.assertEqual(pane.calls, [])
 
 
+class WatchRecord(unittest.TestCase):
+    def test_a_wait_writes_a_record_that_names_the_target_and_the_end_removes_it(self):
+        pane = Pane(self, lines=[entry("user", "earlier task")])
+        pane.info = lambda target: dict(Pane.info(pane, target), name="proj-worker-1")
+        seen, at_exit = {}, []
+
+        def on_prompt():
+            seen["folder"] = folder = _common.watch_dir()
+            seen["records"] = [json.load(open(os.path.join(folder, n))) for n in os.listdir(folder)]
+            pane.write(entry("user", "do the task"), entry("assistant", "Status: complete"))
+            return 0, {}, ""
+        pane.on_prompt = on_prompt
+        with mock.patch.object(_common.atexit, "register", lambda *call: at_exit.append(call)):
+            code, _ = pane.run("--text", "do the task")
+        self.assertEqual(code, 0)
+        self.assertEqual([(r["watcher"], r["target"], r["name"], r["pid"]) for r in seen["records"]],
+                         [("p-1", "p-2", "proj/worker1", os.getpid())])
+        self.assertNotIn("do the task", json.dumps(seen["records"]))
+        for call in at_exit:  # the interpreter runs these when ask.py ends
+            call[0](*call[1:])
+        self.assertEqual(os.listdir(seen["folder"]), [])
+
+
 def stamp(epoch):
     return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 

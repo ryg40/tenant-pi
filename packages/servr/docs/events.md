@@ -4,6 +4,8 @@ servr, the local server of `packages/servr`, has one live channel for a desktop 
 
 The channel goes one way: from the server to the app. It is an event stream over plain HTTP (`text/event-stream`, Server-Sent Events). This document is the contract. Its version is 2.
 
+The live chat of the section Chatr is another channel: a WebSocket of the signed-in thread page, with its own contract, [the chat WebSocket](chat-websocket.md).
+
 ## Address
 
 ```text
@@ -73,7 +75,7 @@ The present state: the counts and the open items.
  "artifactr": {"count": 3},
  "compare": {"waiting": 1, "unreceived": 0,
              "sessions": [{"id": "20261123T101400Z-0a1b2c3d4e5f", "title": "Which layout?", "createdAt": "2026-11-23T10:14:00.000Z", "workflow": "layout-options", "repo": "example-app"}]},
- "modules": {"artifactr": "running", "travelr": "running", "walkr": "running", "memory": "stopped"}}
+ "modules": {"artifactr": "running", "travelr": "running", "walkr": "running", "memory": "stopped", "chat": "running"}}
 ```
 
 | Field | Meaning |
@@ -82,7 +84,7 @@ The present state: the counts and the open items.
 | `compare.waiting` | The count of Compare sessions that wait for a pick (status `open`). |
 | `compare.unreceived` | The count of submitted results that the agent did not confirm yet and that have no outcome. |
 | `compare.sessions` | The waiting sessions, the newest first, at most 100. `repo` is present only when the session names a repository. |
-| `modules` | Each installed module with `running` or `stopped`. `walkr` is `running` while the live Walkr server answers. A module that is not installed is absent. |
+| `modules` | Each installed module with `running` or `stopped`. `walkr` is `running` while the live Walkr server answers, and `chat` while the chat bridge is installed. A module that is not installed is absent. |
 
 ### Events
 
@@ -98,7 +100,7 @@ Each event has `kind`, `id`, `time` (UTC, to the second) and `seq`. Some have mo
 | `compare.waiting` | The session ID | `title`, `createdAt`, `workflow`, `repo` (only when named) | A Compare session was created and waits for a pick. |
 | `compare.submitted` | The session ID | `title` | The user submitted the result of a session. |
 | `compare.received` | The session ID | None | The agent confirmed that it received the result. |
-| `module.started` | The module name | None | A module started: `walkr`, `memory`. |
+| `module.started` | The module name | None | A module started: `walkr`, `memory`, `chat`. |
 | `module.stopped` | The module name | None | A module stopped. `artifactr` is the server itself: the stream ends after it. |
 
 ```text

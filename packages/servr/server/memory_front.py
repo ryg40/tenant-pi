@@ -25,6 +25,8 @@ import subprocess
 import threading
 import time
 
+import walkr_front
+
 # The package of the viewer in this kit, from the real path of this file. The servr package works without it.
 PACKAGE = Path(__file__).resolve().parents[2] / 'memory'
 ENTRY = PACKAGE / 'server.mjs'
@@ -109,7 +111,8 @@ def node_major(path):
     key = (info.st_ino, info.st_mtime_ns)
     if _versions.get(path, (None, None))[0] != key:
         try:
-            done = subprocess.run([path, '--version'], capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
+            done = subprocess.run([path, '--version'], capture_output=True, timeout=10,
+                                  stdin=subprocess.DEVNULL, env=walkr_front.child_env())
             match = re.fullmatch(r'v([0-9]{1,3})\.[0-9.]+\s*', done.stdout.decode('ascii', 'replace'))
         except (OSError, subprocess.SubprocessError):
             match = None

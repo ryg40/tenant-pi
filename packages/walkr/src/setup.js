@@ -26,12 +26,18 @@ const LEGACY_SKILL_HASH = "e919a34c4fbe8fb6f5f446fbf64d2492d3e07d094fcb858d9da15
 const LEGACY_AGENTS_HASH = "1389b703c97b0ad6f9e05171c96dddf799dc1b0243104c8f43be9bdfcece3d68";
 export const AGENTS_BLOCK = `## Walkr Compare and Feedback
 
-To let the owner pick among 2 or 3 prepared options side by side, read the installed walkr-compare skill.
+To let the owner pick among 2 to 4 prepared options side by side, read the installed walkr-compare skill.
 For quick feedback on a component chunk, a decision tree, or a grill-me session with expandable options, read the installed walkr-feedback skill.
 Use walkr when a request names Walkr and no mode. Core, Double, Coinflip and Trainer are retired.
 Skill invocation does not authorize deployment or a chat connection.`;
 /** Earlier blocks that setup wrote. Setup replaces them automatically; any other text between the markers stays. */
 const PRIOR_AGENTS_BLOCKS = [
+  `## Walkr Compare and Feedback
+
+To let the owner pick among 2 or 3 prepared options side by side, read the installed walkr-compare skill.
+For quick feedback on a component chunk, a decision tree, or a grill-me session with expandable options, read the installed walkr-feedback skill.
+Use walkr when a request names Walkr and no mode. Core, Double, Coinflip and Trainer are retired.
+Skill invocation does not authorize deployment or a chat connection.`,
   `## Walkr Compare
 
 To let the owner pick among 2 or 3 prepared options, read the installed walkr-compare skill.

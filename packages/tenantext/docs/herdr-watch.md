@@ -113,6 +113,28 @@ Each session that starts a watch makes one state directory `herdr-watch-<random>
 
 The extension passes `--max-chars 1000000` to `ask.py`. Without it, `ask.py` clips the reply at 8000 characters. The extension does not delete the state directory.
 
+## The watch row of Claude Code and agy
+
+Claude Code and `agy` have no watch tool: a coordinator there waits with `ask.py` or `watch.py` of the herdr skill in a background shell. While such a wait runs, one row names each wait, for example `watch: tenant-pi/worker1 12m · tenant-pi/reviewer1 3m`. With more than three waits, the row gives the count and the longest time. With no wait, the row is absent.
+
+- In Claude Code, the row is the first row of the kit panel above the prompt: the module `claude-code/hooks/panel.tsx` of the `tenantext` plugin, see [the Claude Code panel](../README.md#claude-code-panel). The panel reads the record folder when the session starts and then every 10 seconds, so the age stays current. The kit status line of Claude Code has no watch row.
+- In `agy`, the row is the last row of the kit status line, `statusline-ops-footer.mjs`. Each run of the status line reads the folder one time (one `readdir`).
+
+The waits write the records:
+
+- `ask.py` writes one record when its wait begins (with a prompt: before the send, because the send already waits for the turn; with `--wait-only`: at the start of the wait), on both backends.
+- `watch.py --pane <id> --file <path> [--timeout <seconds>]` writes the same record, waits until the file is a regular file and not empty, and exits 0 (124 after the timeout, 3600 seconds by default).
+- Each one removes its record when it ends, on each exit path. A kill by a signal leaves the file. The status line, or the next wait in the same pane, then removes it, because its process is gone.
+
+| Part | Value |
+| --- | --- |
+| Path | `<state>/watches/<HC_TERMINAL_ID>+<HERDR_PANE_ID>/<pid>.json`: `<state>` is `HERDR_SKILL_STATE_DIR`, else `<XDG_STATE_HOME or ~/.local/state>/herdr-skill`. An unset variable is empty in the key, and each character other than `A-Z`, `a-z`, `0-9`, `_` and `-` becomes `_`. New folders mode `0700`, file mode `0600` |
+| Fields | `watcher` (the pane variable of the writer), `target` (the watched pane), `name` (the `say` name of the target, else its name or ID), `started` (epoch seconds), `pid`, `timeout` (seconds). No prompt text and no reply text |
+
+The key holds both pane variables because the panel and the status line know their pane only from the environment. The Claude Code panel reads the environment of the Claude Code process. `agy` starts its status line command with its own environment. So both have the same `HC_TERMINAL_ID` (a pane of the Herdr app) or `HERDR_PANE_ID` (a Herdr 1 pane) as the `ask.py` that the agent runs (not verified in a live `agy` session). The status line input on stdin names no pane. A pane of one backend inside a terminal of the other inherits the outer variable, and the second variable keeps its key apart. A reader reads only the folder of its own key, so it never shows the wait of another pane. It removes a record whose process is gone, or whose start is more than its timeout plus 10 minutes ago, and leaves every other file. The panel checks a process on Linux with `/proc/<pid>`, and elsewhere with `kill -0` (not verified on macOS).
+
+In Pi, `herdr_watch_start` and `herdr_spawn` run `ask.py` too, so the same record exists during a Pi watch. No Pi row reads it. When `session_shutdown` stops a watch with `SIGTERM`, its record stays in the folder of the Pi pane until the next wait, the Claude Code panel or the `agy` status line in that pane removes it.
+
 ## The notification
 
 ```text

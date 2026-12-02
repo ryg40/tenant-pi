@@ -1,5 +1,5 @@
 {
-  "comment": "The contract of the scripts of this skill: the exit codes of ask.py, spawn.py, handoff.py and role_set.py with a short meaning, the marker lines of ask.py, and the backend refusal codes of each script. ask.py, spawn.py, handoff.py, role_set.py and the herdr-watch extension read this file. The roles are in roles.json. The tables in SKILL.md and SPAWN.md tell an agent what to do for each code.",
+  "comment": "The contract of the scripts of this skill: the exit codes of ask.py, spawn.py, handoff.py and role_set.py with a short meaning, the marker lines of ask.py (on exit 3 or 4, a line that starts with not_sent_line_prefix: the prompt was not sent; on exit 4, a line that starts with blocked_line_prefix: the prompt was sent, then the target stopped on a question or an approval), and the backend refusal codes of each script. ask.py, spawn.py, handoff.py, role_set.py and the herdr-watch extension read this file. The roles are in roles.json. The tables in SKILL.md and SPAWN.md tell an agent what to do for each code.",
   "ask": {
     "exit": {
       "reply": { "code": 0, "meaning": "reply" },
@@ -14,7 +14,9 @@
     "no_new_reply_line": "NO NEW REPLY in the transcript",
     "no_transcript_line": "NO TRANSCRIPT PATH from Herdr for this pane",
     "api_error_note": "note: reply was an API error",
-    "no_block_note": "note: no result block; the pane may not be done. Read the screen."
+    "no_block_note": "note: no result block; the pane may not be done. Read the screen.",
+    "not_sent_line_prefix": "NOT SENT:",
+    "blocked_line_prefix": "BLOCKED:"
   },
   "spawn": {
     "exit": {
@@ -33,7 +35,7 @@
       "startup_question": { "code": 4, "meaning": "the new coordinator stopped at a startup question, both panes stay open" },
       "not_accepted": { "code": 5, "meaning": "no confirmed reply from the new coordinator, both panes stay open" },
       "record_failed": { "code": 6, "meaning": "the record of the handoff was not written, both panes stay open" },
-      "send_failed": { "code": 7, "meaning": "the second prompt failed: the new coordinator is blocked on a question, busy, started no turn, gave no new reply or an API error, or ask.py did not end, both panes stay open" },
+      "send_failed": { "code": 7, "meaning": "the second prompt failed: it was not sent because the new coordinator waits on a question, or the new coordinator is busy, started no turn, gave no new reply or an API error, or ask.py did not end, both panes stay open" },
       "close_failed": { "code": 8, "meaning": "the handoff is done, but Herdr did not close the previous coordinator pane" }
     },
     "accepted_marker": "HANDOFF-ACCEPTED"

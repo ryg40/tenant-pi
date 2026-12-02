@@ -34,10 +34,28 @@ class InstallLink(unittest.TestCase):
             with open(os.path.join(backups[0], "note.txt"), encoding="utf-8") as f:
                 self.assertEqual(f.read(), "a user file")
             self.assertEqual(os.path.realpath(os.path.join(home, ".pi/agent/skills/herdr")), os.path.realpath(SKILL))
-            # A second run replaces the link and makes no new backup.
+            prompt = os.path.join(home, ".pi/agent/prompts/handoff_coordinator.md")
+            self.assertTrue(os.path.islink(prompt))
+            self.assertEqual(os.path.realpath(prompt), os.path.join(os.path.realpath(SKILL), "commands/handoff_coordinator.md"))
+            # A second run replaces the links and makes no new backup.
             self.assertNotIn("backup:", install(home))
             self.assertTrue(os.path.islink(dest))
             self.assertEqual(len(glob.glob(dest + ".backup-*")), 1)
+
+    def test_a_link_to_a_file_of_the_user_at_a_command_path_stays(self):
+        with tempfile.TemporaryDirectory(prefix="herdr-install-test-") as home:
+            commands = os.path.join(home, ".claude/commands")
+            os.makedirs(commands)
+            mine = os.path.join(home, "my-command.md")
+            with open(mine, "w", encoding="utf-8") as f:
+                f.write("my command")
+            command = os.path.join(commands, "handoff_coordinator.md")
+            os.symlink(mine, command)
+            install(home)
+            self.assertEqual(os.readlink(command), mine)
+            with open(mine, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "my command")
+            self.assertEqual(glob.glob(command + ".backup-*"), [])
 
 
 if __name__ == "__main__":

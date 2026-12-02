@@ -10,6 +10,8 @@
  *   - the context bar (sys, prompt, assistant, think, tools, free, the threshold marks)
  *   - the quota rows of the active Pi profile (Codex, Claude, Copilot, Antigravity)
  *   - the memory and service rows (OpenViking, OpenKnowledge through okknow, servr)
+ *   - while ask.py or watch.py of the herdr skill waits on another pane for this pane: one row that names each wait
+ *     (see watchLine)
  *
  * The script never opens <gemini>/antigravity-cli/settings.json or a login file of agy; antigravitySignInMtime of
  * antigravity.ts only calls statSync on the sign-in file. The transcript must be a regular file, not a link; below
@@ -943,6 +945,43 @@ export function contextReport(snap, meter) {
   ].join("\n");
 }
 
+/**
+ * The watch line: the running waits of `ask.py` and `watch.py` of the herdr skill in the pane of this session, for
+ * example `watch: tenant-pi/worker1 12m`, else undefined. agy gives its status line its own environment, so
+ * HC_TERMINAL_ID and HERDR_PANE_ID name the pane; the folder key is the one of watch_dir in the skill's _common.py.
+ * One readdir. Only a regular file whose JSON object names its own process ID and a start is a record: a record whose
+ * process is gone, or that is far past its timeout, is removed; every other entry is skipped and stays.
+ */
+export function watchLine(env = process.env, now = Date.now()) {
+  const ids = [env.HC_TERMINAL_ID || "", env.HERDR_PANE_ID || ""];
+  if (!ids[0] && !ids[1]) return undefined;
+  const state = env.HERDR_SKILL_STATE_DIR || join(env.XDG_STATE_HOME || join(HOME, ".local", "state"), "herdr-skill");
+  const folder = join(state, "watches", ids.map(id => id.replace(/[^A-Za-z0-9_-]/g, "_")).join("+"));
+  let names = [];
+  try { names = readdirSync(folder).filter(name => /^\d+\.json$/.test(name)); } catch { return undefined; }
+  const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error?.code === "EPERM"; } };
+  const watches = [];
+  for (const name of names) {
+    const path = join(folder, name);
+    const record = (() => { try { return lstatSync(path).isFile() ? readJson(path) : undefined; } catch { return undefined; } })();
+    const pid = Number(name.slice(0, -5));
+    const started = num(record?.started);
+    const timeout = num(record?.timeout);
+    if (record?.pid !== pid || started === undefined) continue; // Not a record of the skill: never shown, never removed.
+    if (!alive(pid) || (timeout !== undefined && now / 1000 > started + timeout + 600)) {
+      try { unlinkSync(path); } catch { /* Another run removed it. */ }
+      continue;
+    }
+    const shown = typeof record.name === "string" ? record.name : typeof record.target === "string" ? record.target : "?";
+    // eslint-disable-next-line no-control-regex
+    watches.push({ name: shown.replace(/[\x00-\x1f\x7f-\x9f]/g, "").slice(0, 40), seconds: Math.max(0, now / 1000 - started) });
+  }
+  if (!watches.length) return undefined;
+  const age = s => s < 60 ? `${Math.floor(s)}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}m`;
+  watches.sort((a, b) => b.seconds - a.seconds);
+  return `watch: ${watches.length > 3 ? `${watches.length} running, longest ${age(watches[0].seconds)}` : watches.map(w => `${w.name} ${age(w.seconds)}`).join(" · ")}`;
+}
+
 async function main(raw) {
   const input = raw.trim() ? JSON.parse(raw) : {};
   const now = Date.now();
@@ -962,8 +1001,15 @@ async function main(raw) {
   const aged = key => now - (cache.alerts[key] ?? now) >= ALERT_DECAY_MS;
 
   const theme = process.env.PI_FOOTER_THEME || (String(input.theme ?? "dark").startsWith("light") ? "light" : "dark");
-  const { above, below } = layouts[defaultLayout](data, context, settings, rowWidth(input), footerPaint(theme, ansiPaint, plainPaint), now, aged);
-  process.stdout.write([...above, ...below].join("\n"));
+  const paint = footerPaint(theme, ansiPaint, plainPaint);
+  const width = rowWidth(input);
+  const { above, below } = layouts[defaultLayout](data, context, settings, width, paint, now, aged);
+  let watch;
+  try { // The watch row is optional: a failure gives no row and keeps the other rows.
+    const line = watchLine(process.env, now);
+    if (line) watch = paint.fg("accent", (await load("extensions/ops-footer/widgets.ts")).fit(line, width));
+  } catch { watch = undefined; }
+  process.stdout.write([...above, ...below, ...(watch ? [watch] : [])].join("\n"));
 
   try { writeJson(cachePath, cache); } catch { /* optional */ }
   if (now % 100 === 0) {

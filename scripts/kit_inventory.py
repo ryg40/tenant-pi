@@ -908,7 +908,7 @@ def tenantext_state(inv, cid, component):
                 cmd_in_kit = cmd_link.resolve().is_relative_to(inv.kit.resolve())
             except (OSError, RuntimeError):
                 cmd_in_kit = False
-        # As herdr_role_set_link_state of install.sh: keep a command or foreign link (also dangling).
+        # As herdr_link_state of install.sh: keep a command or foreign link (also dangling).
         cmd_kept = (cmd_link.exists() or cmd_link.is_symlink()) and not cmd_ok and not cmd_in_kit
         if cmd_link.exists() or cmd_link.is_symlink():
             sources.append(cmd_link)

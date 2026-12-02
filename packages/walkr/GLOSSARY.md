@@ -5,7 +5,7 @@ Walkr has two modes: Compare and Feedback. The words of the retired modes (Core,
 
 ## Compare
 
-[Compare](docs/compare.md) shows 2 or 3 prepared options of one change for one pick.
+[Compare](docs/compare.md) shows 2 to 4 prepared options of one change for one pick.
 
 **Option**:
 One complete prepared alternative of a Compare session: a rendered HTML document or a text.

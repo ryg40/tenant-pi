@@ -1,4 +1,5 @@
 """Shared helpers for the herdr skill scripts. Standard library only."""
+import atexit
 import datetime
 import glob
 import hashlib
@@ -935,7 +936,7 @@ def record_path(pane_id):
 def read_record(pane_id):
     try:
         return json.load(open(record_path(pane_id)))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # ValueError: bad JSON or bytes that are not UTF-8
         return None
 
 
@@ -959,6 +960,70 @@ def write_record(pane_id, data):
 def remove_record(pane_id):
     try:
         os.remove(record_path(pane_id))
+    except OSError:
+        pass
+
+
+def watch_dir(env=None):
+    """The folder of the watch records of the caller's pane, or None outside a pane.
+
+    The key holds both pane variables, `<HC_TERMINAL_ID>+<HERDR_PANE_ID>`, each one empty when unset: the reader of an
+    agent has the environment of the agent, and a pane of one backend inside a terminal of the other still gets its own
+    key. The panel of the tenantext Claude Code plugin and the agy status line build the same key.
+    """
+    env = os.environ if env is None else env
+    ids = [env.get("HC_TERMINAL_ID") or "", env.get("HERDR_PANE_ID") or ""]
+    if not any(ids):
+        return None
+    return os.path.join(STATE_DIR, "watches", "+".join(re.sub(r"[^A-Za-z0-9_-]", "_", i) for i in ids))
+
+
+def begin_watch(target, name, timeout, watcher=None):
+    """Write the watch record of this process, `<watch_dir>/<pid>.json`, and remove it at exit. Return its path or None.
+
+    The record holds the watcher pane, the target pane, the shown name of the target, the start, the process ID and
+    the timeout: no prompt and no reply. A failure to write it never stops the wait. A kill by a signal leaves the
+    file; the Claude Code panel or the agy status line drops it because the process is gone, and the next call in
+    this pane removes it first.
+    """
+    folder = watch_dir()
+    if not folder:
+        return None
+    path = os.path.join(folder, f"{os.getpid()}.json")
+    tmp = f"{path}.tmp"
+    record = {"watcher": watcher or os.environ.get("HC_TERMINAL_ID") or os.environ.get("HERDR_PANE_ID"),
+              "target": target, "name": name or target, "started": time.time(), "pid": os.getpid(),
+              "timeout": timeout}
+    created = False
+    try:
+        os.makedirs(os.path.dirname(folder), mode=0o700, exist_ok=True)
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        for entry in os.listdir(folder):  # the records and temporary files of dead processes of this pane
+            match = re.fullmatch(r"([0-9]+)\.json(\.tmp)?", entry)
+            try:
+                if match:
+                    os.kill(int(match.group(1)), 0)
+            except ProcessLookupError:
+                end_watch(os.path.join(folder, entry))
+            except (OSError, OverflowError):
+                pass
+        # O_EXCL: never write into a file that this call did not create; O_NOFOLLOW: never through a link.
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        created = True
+        with os.fdopen(fd, "w") as f:
+            json.dump(record, f)
+        os.replace(tmp, path)
+    except (OSError, TypeError, ValueError):
+        if created:
+            end_watch(tmp)
+        return None
+    atexit.register(end_watch, path)
+    return path
+
+
+def end_watch(path):
+    try:
+        os.remove(path)
     except OSError:
         pass
 

@@ -21,8 +21,10 @@ Usage: handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2] 
    appends the record to handoffs.jsonl beside the handoff file (status "recorded", key "roles" with the
    raw --roles value and key "account" when given), sends the second
    prompt with ask.py --timeout 45, prints the result line, and closes this pane by its ID as the last
-   step. The second send succeeds on ask.py exit 124 (the turn still works) or exit 0 with a new reply
-   that is no API error. A hung or missing ask.py is a failure.
+   step. The second send succeeds on ask.py exit 124 (the turn still works), exit 0 with a new reply
+   that is no API error, or exit 4 after a sent prompt (the line prefix blocked_line_prefix of contract.json):
+   the new coordinator asks the owner, and the result line says so. Exit 4 with the prefix not_sent_line_prefix
+   (the prompt was not sent) and a hung or missing ask.py are failures.
    Any failure closes nothing and leaves both panes open. A failed second send appends a line with
    status "failed" and the cause.
 
@@ -58,6 +60,10 @@ MARKER = CONTRACT["handoff"]["accepted_marker"]
 ASK_EXIT = exit_codes("ask")
 NO_REPLY_LINES = (CONTRACT["ask"]["no_new_reply_line"], CONTRACT["ask"]["no_transcript_line"])
 API_ERROR_NOTE = CONTRACT["ask"]["api_error_note"]
+# On ask.py exit 4, the first word of its line before the screen: the prompt was not sent, or it was sent and the
+# target then stopped on a question or an approval.
+NOT_SENT_PREFIX = CONTRACT["ask"]["not_sent_line_prefix"]
+BLOCKED_PREFIX = CONTRACT["ask"]["blocked_line_prefix"]
 REPLY_LINE = "--- reply ---\n"
 HARNESSES = ("claude", "pi", "agy")
 # The values of --account: the values of spawn.py --account (claude1 or claude2 in place of claude).
@@ -416,10 +422,12 @@ def second_prompt(path, record_file, me):
 
 
 def send_second(pane, prompt):
-    """Send the prompt with ask.py. Return (True, "") when the new coordinator works on it.
+    """Send the prompt with ask.py. Return (True, "") when the new coordinator works on it, and (True, "question")
+    when it has the prompt and waits on a question or an approval.
 
-    Success: exit 124 (delivered, the turn still works after SEND_SECONDS) or exit 0 with a new reply.
-    A blocked pane (4), a busy pane (3), no turn (5), an API error (6 or the note of exit 0), a hung or
+    Success: exit 124 (delivered, the turn still works after SEND_SECONDS), exit 0 with a new reply, or exit 4 whose
+    first prefixed line starts with BLOCKED_PREFIX (sent, then a question). Exit 4 with NOT_SENT_PREFIX or with
+    neither prefix (not sent), a busy pane (3), no turn (5), an API error (6 or the note of exit 0), a hung or
     missing ask.py and every other result are failures. The markers count only before the reply line.
     """
     code, out = ask(pane, prompt, SEND_SECONDS)
@@ -435,6 +443,11 @@ def send_second(pane, prompt):
             return False, "ask.py exit 0, the reply is an API error"
         return True, ""
     if code == ASK_EXIT["blocked"]:
+        # ask.py prints its prefixed line before the screen tail, so the first one decides.
+        head = out.partition(REPLY_LINE)[0]
+        first = next((line for line in head.splitlines() if line.startswith((NOT_SENT_PREFIX, BLOCKED_PREFIX))), "")
+        if first.startswith(BLOCKED_PREFIX):
+            return True, "question"
         return False, "ask.py exit 4, the new coordinator waits on a question or an approval"
     return False, f"ask.py exit {code}"
 
@@ -534,8 +547,9 @@ def main():
         fail(f"the second prompt failed ({why}); {new}. Read the new pane with `last-reply.py {pane}`.",
              EXIT["send_failed"])
 
+    waits = f" The new coordinator {pane} waits on a question or an approval." if why else ""
     print(f"handoff done: old pane {me}, new pane {pane} {name}{f' ({say})' if say else ''}, record {record_file}. "
-          f"Closing {me}.", flush=True)
+          f"Closing {me}.{waits}", flush=True)
     own = read_record(me)
     remove_record(me)  # as close.py does: a later pane with this ID is no coordinator
     # The last step: this is the pane of the caller, so the close ends this command.

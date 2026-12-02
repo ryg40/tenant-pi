@@ -17,7 +17,7 @@ const WORKFLOW = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const REPO = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const FORMATS = new Set(["html", "text", "markdown"]);
 // `preview`: the bytes of the content of one next round preview.
-export const LIMITS = { options: [2, 3], content: 1024 * 1024, preview: 16 * 1024, text: 8000, short: 200, clarifications: 12, nextRounds: 4, rounds: 20, pickr: PICKR_LIMITS.marks, pickrPath: PICKR_LIMITS.path };
+export const LIMITS = { options: [2, 4], content: 1024 * 1024, preview: 16 * 1024, text: 8000, short: 200, clarifications: 12, nextRounds: 4, rounds: 20, pickr: PICKR_LIMITS.marks, pickrPath: PICKR_LIMITS.path };
 /**
  * The `nextRound` of a submit that asks for one more round from the pick, the comments and the note. The character "@"
  * is not valid in a roundId, so no suggestion can have this name.
@@ -111,7 +111,7 @@ function normalizeCreate(body) {
     out.source = { label: text(body.source.label, "Source label", { max: LIMITS.short, optional: true }) ?? "Original", ...content(body.source, "Source") };
   }
   const [min, max] = LIMITS.options;
-  if (!Array.isArray(body.options) || body.options.length < min || body.options.length > max) fail("INVALID_REQUEST", `Supply ${min} or ${max} options.`);
+  if (!Array.isArray(body.options) || body.options.length < min || body.options.length > max) fail("INVALID_REQUEST", `Supply ${min} to ${max} options.`);
   const seen = new Set(), bytes = new Set();
   out.options = body.options.map((option) => {
     shape(option, ["optionId", "label", "format", "content"], ["summary"]);
@@ -396,7 +396,7 @@ export class CompareStore {
     });
   }
 
-  /** Agent: create a session from 2 or 3 prepared options. */
+  /** Agent: create a session from 2 to 4 prepared options. */
   async create(input) {
     const body = capture(input);
     const fields = normalizeCreate(body);

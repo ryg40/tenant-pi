@@ -388,6 +388,13 @@ try:
     heliumpublic_link = home / '.local/bin/heliumpublic'
     herdr_role_set_script = kit / 'packages/tenantext/skills/herdr/scripts/role_set.py'
     herdr_role_set_link = home / '.local/bin/herdr-role-set'
+    # The Pi commands of the herdr skill: Pi names a prompt after its file, so each command gets a link under its plain
+    # name and one under the name of the Claude Code plugin, tenantext:<command>. Pi loads one prompt for each real file,
+    # so the plain name links to the file of the skill and the plugin name to the command file of the plugin; a test of
+    # the package keeps the two files equal.
+    herdr_prompt_links = {profile / 'prompts' / (prefix + command + '.md'): kit / 'packages/tenantext' / folder / (command + '.md')
+                          for command in ('handoff_coordinator', 'spawn_agent')
+                          for prefix, folder in (('', 'skills/herdr/commands'), ('tenantext:', 'claude-code/commands'))}
     choice = os.environ['runtime_choice']
     if any(ord(c) < 32 or ord(c) == 127 for c in choice):
         fail('runtime path has a control character')
@@ -603,17 +610,30 @@ try:
             return None
         return 'skipped: ' + str(heliumpublic_link) + ' exists and is not a link of this kit'
 
-    def herdr_role_set_link_state():
-        # Make or replace only a link into this kit (also dangling); keep another herdr-role-set command.
-        if not herdr_role_set_link.exists() and not herdr_role_set_link.is_symlink():
+    def herdr_link_state(link):
+        # Make or replace only a link into this kit (also dangling); keep another command, prompt or link.
+        if not link.exists() and not link.is_symlink():
             return None
-        if herdr_role_set_link.is_symlink():
+        if link.is_symlink():
             try:
-                if herdr_role_set_link.resolve().is_relative_to(kit.resolve()):
+                if link.resolve().is_relative_to(kit.resolve()):
                     return None
             except (OSError, RuntimeError):
                 pass
-        return 'skipped: ' + str(herdr_role_set_link) + ' exists and is not a link of this kit'
+        return 'skipped: ' + str(link) + ' exists and is not a link of this kit'
+
+    def herdr_prompts_state():
+        # The Pi command links go only into a missing prompts folder or a folder inside the profile; another path
+        # (a file, a dangling link or a link out of the profile) stays as it is.
+        prompts = profile / 'prompts'
+        if not prompts.exists() and not prompts.is_symlink():
+            return None
+        try:
+            if prompts.is_dir() and prompts.resolve().is_relative_to(profile.resolve()):
+                return None
+        except (OSError, RuntimeError):
+            pass
+        return 'skipped: ' + str(prompts) + ' is not a folder of the profile, so no Pi command link'
     adapter_path = profile / 'mcp-adapter.json'
     native_path = profile / 'mcp.json'
     mcp_path = native_path if 'mcp-codemode' in modules else adapter_path
@@ -669,7 +689,12 @@ try:
             print('herdr: Pi integration in ' + str(profile / 'extensions'))
         if herdr_role_set_script.is_file():
             print('herdr: CLI link ' + str(herdr_role_set_link)
-                  + (' (' + herdr_role_set_link_state() + ')' if herdr_role_set_link_state() else ''))
+                  + (' (' + herdr_link_state(herdr_role_set_link) + ')' if herdr_link_state(herdr_role_set_link) else ''))
+        if herdr_prompts_state():
+            print('herdr: Pi command links (' + herdr_prompts_state() + ')')
+        else:
+            for link in herdr_prompt_links:
+                print('herdr: Pi command link ' + str(link) + (' (' + herdr_link_state(link) + ')' if herdr_link_state(link) else ''))
         if settings_path.exists() and changed:
             print('Proposed settings.json change:')
             for key in ('theme', 'packages', 'skills', 'pi-computer-use', 'extensions', 'defaultTools'):
@@ -806,17 +831,22 @@ try:
                 heliumpublic_link.unlink()
             heliumpublic_link.symlink_to(heliumpublic_script)
             print('heliumpublic: ' + str(heliumpublic_link))
-    elif action == 'herdr-cli':
-        if herdr_role_set_script.is_file():
-            state = herdr_role_set_link_state()
+    elif action == 'herdr-links':
+        links = [(herdr_role_set_link, herdr_role_set_script)] if herdr_role_set_script.is_file() else []
+        if herdr_prompts_state():
+            print(herdr_prompts_state(), file=sys.stderr)
+        else:
+            links += list(herdr_prompt_links.items())
+        for link, target in links:
+            state = herdr_link_state(link)
             if state:
                 print(state, file=sys.stderr)
-            else:
-                herdr_role_set_link.parent.mkdir(parents=True, exist_ok=True)
-                if herdr_role_set_link.is_symlink():
-                    herdr_role_set_link.unlink()
-                herdr_role_set_link.symlink_to(herdr_role_set_script)
-                print('herdr:   ' + str(herdr_role_set_link))
+                continue
+            link.parent.mkdir(parents=True, exist_ok=True)
+            if link.is_symlink():
+                link.unlink()
+            link.symlink_to(target)
+            print('herdr:   ' + str(link))
     elif action == 'agy':
         agy_step('apply')
     elif action == 'okknow-mcp':
@@ -987,9 +1017,9 @@ elif command -v herdr >/dev/null 2>&1; then
 else
   echo "herdr:   no herdr command on PATH, so no Herdr Pi integration"
 fi
-# herdr-role-set: the Start helper of the Herdr app, linked with the herdr skill.
-herdr_cli_failed=no
-helper herdr-cli || herdr_cli_failed=yes
+# The links of the herdr skill: herdr-role-set (the Start helper of the Herdr app) and the Pi commands of the profile.
+herdr_links_failed=no
+helper herdr-links || herdr_links_failed=yes
 # okknow: the CLI link, then the setup wizard writes the user config, then the MCP entry.
 okknow_failed=no
 case ,$modules, in
@@ -1174,8 +1204,8 @@ if [ "$okknow_failed" = yes ]; then
   echo 'install: an okknow step failed; the profile and the alias are in place. Run okknow setup' >&2
   exit 1
 fi
-if [ "$herdr_cli_failed" = yes ]; then
-  echo 'install: the herdr-role-set CLI link failed; the profile and the alias are in place' >&2
+if [ "$herdr_links_failed" = yes ]; then
+  echo 'install: the herdr links (herdr-role-set and the Pi commands) failed; the profile and the alias are in place' >&2
   exit 1
 fi
 if [ "$servr_failed" = yes ]; then

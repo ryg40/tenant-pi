@@ -62,6 +62,10 @@ code {
 }
 
 .band a.mark:hover { text-decoration: underline; }
+/* The last letter of the mark: the brand color, the yellow of the top line of a card in Torch Light. The band of
+   Statue Light is light, and its brand yellow has a contrast under 3 to 1 there; that theme takes its amber. */
+.band .mark-r { color: var(--brand); }
+:root[data-theme="statue-light"] .band .mark-r { color: var(--amber); }
 /* The links to the sections of the web app (section_links in servr_server.py). The same small block is in the
    style of the Walkr Compare page and of the memory viewer of the kit, with the same token names. */
 .app-nav { display: flex; gap: 2px; align-items: center; }

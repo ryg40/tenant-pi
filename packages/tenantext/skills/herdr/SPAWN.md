@@ -319,7 +319,9 @@ An overview for people, with a picture of the Herdr app, is in
   the end and submits it. The command is
   `/tenantext:handoff_coordinator <harness> <model> [<thinking>] [roles=...]`
   for Claude Code and `/handoff_coordinator <harness> <model> [<thinking>]
-  [roles=...]` for Pi and `agy`, with one space at the end. The coordinator is the live agent
+  [roles=...]` for Pi and `agy`, with one space at the end. A Pi profile of
+  the kit has both names. The staging keeps the plain name for a session that
+  has only that name, for example an `agy` session. The coordinator is the live agent
   with the coordinator record or label (newest if more than one). A space with
   no explicit coordinator uses a fallback coordinator: a live agent whose live
   `hc` agent metadata (`status.app` or top-level `agent`) gives a supported
@@ -664,7 +666,7 @@ In Claude Code, run it with `run_in_background: true`, because the wait can pass
 | Panes | It appends the section "Open panes at the handoff" to the file: each open task pane of the workspace. A rerun replaces the section. With `--roles` it also writes the section "Role models of the owner": the `spawn.py` inputs of each role, which the new coordinator uses for each pane of these roles. Without `--roles` it removes that section. |
 | Start | `spawn.py --role coordinator` with your inputs (and `--account` when given), else `models.json`. The harness defaults to yours. The new pane appears below yours with the next number. |
 | Confirm | `ask.py` sends the start prompt and waits for a reply line that starts with `HANDOFF-ACCEPTED` (the marker of `contract.json`). |
-| Success | It appends the record to `handoffs.jsonl` beside the file (`"status": "recorded"`, `"roles"` with the raw `--roles` value and `"account"` when given), sends the second prompt with `ask.py --timeout 45`, prints one result line, and closes your pane by its ID. The second send succeeds on `ask.py` exit 124 (the turn still works) or exit 0 with a new reply. Exit 0 with the line `note: reply was an API error` before the reply is a failure. |
+| Success | It appends the record to `handoffs.jsonl` beside the file (`"status": "recorded"`, `"roles"` with the raw `--roles` value and `"account"` when given), sends the second prompt with `ask.py --timeout 45`, prints one result line, and closes your pane by its ID. The second send succeeds on `ask.py` exit 124 (the turn still works), exit 0 with a new reply, or exit 4 with a line that starts with `BLOCKED:` (the prompt was sent, then the new coordinator opened a question or an approval; the result line says that the new pane waits on it). Exit 0 with the line `note: reply was an API error` before the reply is a failure. |
 | Failure | It closes nothing, leaves both panes open, and prints the cause with the pane ID and the name of the new pane. A failed second send appends one more line for the same handoff with `"status": "failed"` and the cause. |
 
 On herdr-core (a pane of the Herdr app) the steps and the exits are the same, with these points:
@@ -688,7 +690,7 @@ The command closes your own pane after a confirmed handoff; do not close it your
 | 4 | The new coordinator stopped at a startup question | Show the question to the user (`herdr agent read <pane-id> --source visible`, in the Herdr app `hc read <address>`). |
 | 5 | No reply with the marker | Read the new pane with `last-reply.py <pane-id>`. Tell the user; both panes stay open. |
 | 6 | The record was not written | Tell the user the line; both panes stay open. |
-| 7 | The second prompt failed: the new coordinator waits on a question (`ask.py` exit 4), is busy, started no turn, gave no new reply, gave an API error (also exit 0 with the note `note: reply was an API error`), or `ask.py` did not end or did not start | Show the new pane to the user (`herdr agent read <pane-id> --source visible`, in the Herdr app `hc read <address>`); both panes stay open. |
+| 7 | The second prompt failed: the new coordinator waits on a question and the prompt was not sent (`ask.py` exit 4 with a line that starts with `NOT SENT:`), is busy, started no turn, gave no new reply, gave an API error (also exit 0 with the note `note: reply was an API error`), or `ask.py` did not end or did not start | Show the new pane to the user (`herdr agent read <pane-id> --source visible`, in the Herdr app `hc read <address>`); both panes stay open. |
 | 8 | Herdr did not close your pane | The handoff is done. Tell the user; stop work in this pane. |
 
 The exits of `spawn.py`:

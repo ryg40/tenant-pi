@@ -52,7 +52,7 @@ The tools of the computer-use modules: `computer_use_linux_*` (Linux) and `compu
 The Herdr read roles start without them.
 
 **servr**:
-The local web server of the optional module `servr`: one web app on `127.0.0.1` with the pages Artifactr, Walkr and Memory.
+The local web server of the optional module `servr`: one web app on `127.0.0.1` with the pages Artifactr, Walkr, Memory, Travelr and Chatr.
 See [servr](docs/guides/modules.md#servr).
 _Avoid_: artifacts server
 

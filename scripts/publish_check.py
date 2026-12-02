@@ -41,6 +41,9 @@ PUBLISH = (
 # Exact local artifacts, never part of the portable inventory or a tracked source tree. The pages are
 # built on demand with `scripts/architecture_build.py`.
 LOCAL_FILES = ("docs/architecture-local.html", "docs/architecture/local-values.json", "docs/architecture.html")
+# Exact local paths that Claude Code writes when it loads the plugin from a checkout (`claude --plugin-dir`). The same
+# rules as for LOCAL_FILES; a path that ends in "/" stands for each file of that folder.
+PLUGIN_LOCAL = ("packages/tenantext/claude-code/tsconfig.json", "packages/tenantext/claude-code/.claude-plugin/types/")
 
 # Directory rules: (directory, technical excludes relative to that directory).
 # Private-copy exclusions belong in the optional list, not in published source text.
@@ -295,10 +298,16 @@ def node_modules_guard(tracked):
             fail("tracked_in_node_modules", name)
 
 
+def is_local(name):
+    """A repository-relative path of LOCAL_FILES or PLUGIN_LOCAL."""
+    return name in LOCAL_FILES or any(name == path or (path.endswith("/") and name.startswith(path))
+                                      for path in PLUGIN_LOCAL)
+
+
 def build_output_guard(tracked):
     """Fail on a tracked local file: the inventory skips those files."""
     for name in sorted(tracked):
-        if name in LOCAL_FILES:
+        if is_local(name):
             fail("tracked_local_file", name)
 
 
@@ -323,7 +332,7 @@ def inventory_files(root):
         dirs[:] = [name for name in dirs if name not in {".local", ".git", "__pycache__", "node_modules"}]
         found.update((relative / name).as_posix() for name in files if (Path(directory) / name).is_file()
                      and name not in {".git", ".local", "__pycache__", "node_modules"}
-                     and (relative / name).as_posix() not in LOCAL_FILES)
+                     and not is_local((relative / name).as_posix()))
     return found
 
 

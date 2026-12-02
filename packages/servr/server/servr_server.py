@@ -2,7 +2,8 @@
 
 `servr start` runs this file: `python3 -B servr_server.py --port N`. The root page links to the artifactr page, the
 index of the artifacts (/artifactr), and to /walkr, which redirects to the Walkr Compare page on this origin. The server answers
-GET and HEAD, the archive and restore writes, and the requests that it passes to Walkr and Memory. It admits only a loopback peer with a loopback name in the Host header, and runs a retention
+GET and HEAD, the archive and restore writes, the WebSocket of a chat page (chat_front.py), and the requests that it
+passes to Walkr and Memory. It admits only a loopback peer with a loopback name in the Host header, and runs a retention
 sweep at its start and then once an hour. With the config key walkrPublicOrigin, a loopback peer with the host of
 that origin in the Host header is a public request (a reverse proxy sends it through an SSH forward): it reaches only
 /walkr and the pass of the Compare page (`public_route`). Each other local request but /login, /logout, /healthz,
@@ -33,6 +34,7 @@ import unicodedata
 from urllib.parse import parse_qs, quote, urlsplit
 
 import artifactr_store as store_lib
+import chat_front
 import walkr_front
 import events
 import local_sockets
@@ -68,6 +70,9 @@ STATIC = {
     'markdown.css': 'text/css; charset=utf-8',
     'markdown.js': 'text/javascript; charset=utf-8',
     'travelr.css': 'text/css; charset=utf-8',
+    'chat.css': 'text/css; charset=utf-8',
+    'chat.js': 'text/javascript; charset=utf-8',
+    'chat-markdown.js': 'text/javascript; charset=utf-8',
     'vendor/marked.umd.js': 'text/javascript; charset=utf-8',
     'vendor/highlight.min.js': 'text/javascript; charset=utf-8',
 }
@@ -199,6 +204,12 @@ def index_row(meta):
             '</tr>')
 
 
+SERVER_NAME = 'servr'
+# The name of the server in the mark of the band. Its last letter has the brand color (.mark-r in web/index.css). The
+# letters stay one word with no space, so a screen reader and a copy get the plain name.
+MARK_NAME = f'{SERVER_NAME[:-1]}<span class="mark-r">{SERVER_NAME[-1]}</span>'
+
+
 # The head of each page of the server origin. theme.js is a plain script before the styles: it sets the theme before
 # the first paint (web/theme.js). `scripts` holds the module script of the page, or nothing.
 PAGE_HEAD = """<!doctype html>
@@ -222,11 +233,12 @@ LOGOUT = '<a class="logout" href="/logout">Log out</a>'
 
 
 def section_links(current=None):
-    """The links to the four sections of the web app, for the band of a page: Artifactr, Walkr, Memory and Travelr.
+    """The links to the sections of the web app, for the band of a page: Artifactr, Walkr, Memory, Travelr and Chatr.
     The Walkr page (packages/walkr/src/compare-server.js) and the memory viewer (packages/memory/ui/index.html) draw
     the same small markup themselves. The links are paths only. `current` marks the section of the page."""
     links = (('artifactr', '/artifactr', 'Artifactr'), ('walkr', '/walkr', 'Walkr'),
-             ('memory', memory_front.PREFIX + '/', 'Memory'), ('travelr', '/travelr', 'Travelr'))
+             ('memory', memory_front.PREFIX + '/', 'Memory'), ('travelr', '/travelr', 'Travelr'),
+             ('chat', chat_front.LIST_PATH, 'Chatr'))
     return ('<nav class="app-nav" aria-label="Sections">'
             + ''.join(f'<a href="{path}"' + (' aria-current="page"' if name == current else '') + f'>{label}</a>'
                       for name, path, label in links) + '</nav>')
@@ -235,7 +247,7 @@ def section_links(current=None):
 LIST_BAND = """\
 <body data-state="{state}">
 <header class="band">
-<a class="mark" href="/">servr</a>
+<a class="mark" href="/">""" + MARK_NAME + """</a>
 """ + section_links('artifactr') + """
 <h1 class="page-name">{title}</h1>
 <p class="facts">{facts}</p>
@@ -341,7 +353,7 @@ def archive_page(handler, match):
 VIEWER_BODY = """\
 <body class="viewer" data-slug="{slug}" data-version="{version}">
 <header class="band">
-<a class="mark" href="/">servr</a>
+<a class="mark" href="/">""" + MARK_NAME + """</a>
 """ + section_links('artifactr') + """
 <span class="page-name">{label}</span>
 <h1 class="name">{title}</h1>
@@ -428,23 +440,23 @@ SIMPLE_BODY = """\
 {sections}
 <span class="band-end">""" + THEME_LIST + LOGOUT + """</span>
 </header>
-<main class="plain">
+<main class="{main}">
 {body}
 </main>
 </body>
 </html>
 """
-SERVER_NAME = 'servr'
 
 
-def simple_page(title, body, status=200, section=None):
-    """A page with the band and `body` (HTML). The band shows the name of the server, the links to the three
-    sections (`section` marks the one of this page) and the title of the page."""
+def simple_page(title, body, status=200, section=None, scripts='', main='plain'):
+    """A page with the band and `body` (HTML). The band shows the name of the server, the links to the
+    sections (`section` marks the one of this page) and the title of the page. `scripts` goes into the head, and
+    `main` is the class of the main element."""
     e = html.escape
-    name = (f'<h1 class="mark">{SERVER_NAME}</h1>' if title == SERVER_NAME
-            else f'<a class="mark" href="/">{SERVER_NAME}</a>\n<h1 class="page-name">{e(title)}</h1>')
-    return page(PAGE_HEAD.format(title=e(title), scripts='')
-                + SIMPLE_BODY.format(name=name, sections=section_links(section), body=body), status)
+    name = (f'<h1 class="mark">{MARK_NAME}</h1>' if title == SERVER_NAME
+            else f'<a class="mark" href="/">{MARK_NAME}</a>\n<h1 class="page-name">{e(title)}</h1>')
+    return page(PAGE_HEAD.format(title=e(title), scripts=scripts)
+                + SIMPLE_BODY.format(name=name, sections=section_links(section), body=body, main=main), status)
 
 
 def not_found():
@@ -460,6 +472,7 @@ def root(handler, match):
             '<li><a href="/walkr">Walkr</a> <span>The review page: compare options, pick one and comment.</span></li>\n'
             '<li><a href="/memory/">Memory</a> <span>The memory viewer: the memories of your agent memory systems.</span></li>\n'
             '<li><a href="/travelr">Travelr</a> <span>The progress overview: recent sessions, initiatives, workstreams and stale issues.</span></li>\n'
+            f'<li><a href="{chat_front.LIST_PATH}">Chatr</a> <span>The agent terminals of the Herdr app, and the live chat of each one.</span></li>\n'
             '</ul>')
     return simple_page(SERVER_NAME, body)
 
@@ -469,6 +482,40 @@ def travelr(handler, match):
     body = travelr_page.render_file(travelr_page.page_path(store_lib.state_dir()),
                                     SERVER_NAME, section_links('travelr'), THEME_LIST, LOGOUT)
     return page(body)
+
+
+def chat_list(handler, match):
+    """The start page of the section Chatr (chat_front.py): the terminals that the chat bridge lists."""
+    return simple_page('Chatr', handler.server.terminals.body(), section='chat')
+
+
+def chat_page(handler, match):
+    """The thread page of one terminal address (chat_front.py): the live thread of its chat bridge."""
+    head, body = chat_front.page(match.group('address'))
+    return simple_page('Chatr', body, section='chat', scripts=head, main='chat' if head else 'plain')
+
+
+def chat_socket(handler, match):
+    """The WebSocket of a thread page. Admission ran in Handler.route; here come the live admin session (the local CLI
+    token alone does not pass), the method, the origin, the handshake headers and a free socket. Each refusal is a
+    plain answer and starts no bridge. The socket is the whole answer of this request, so this function then returns
+    None. The socket lives only as long as the login session of its handshake: it checks the session at each ping
+    and before each command goes to the bridge."""
+    if not handler.has_session and not live_session(handler):
+        return json_error(401, 'UNAUTHORIZED', 'Log in on /login first.')
+    if handler.command != 'GET':
+        return Answer(405, b'method not allowed\n', headers={'Allow': 'GET'})
+    foreign = same_origin_refusal(handler, origin_needed=True)
+    if foreign:
+        return json_error(403, 'FORBIDDEN', foreign)
+    sid, logins = session_id(handler), handler.server.logins
+    refused = chat_front.serve(handler, match.group('address'), handler.server.chats, lambda: logins.alive(sid))
+    if refused is None:
+        return None
+    status, code, message, headers = refused
+    answer = json_error(status, code, message)
+    answer.headers.update(headers)
+    return answer
 
 
 # At most CHECKS requests of the Walkr page and the Memory pass run the user check at one time. The check does not wait for a slot: a request
@@ -702,6 +749,9 @@ def healthz(handler, match):
         data['pages']['memory'] = memory_front.PREFIX + '/'
         data['memory'] = {'state': 'running' if handler.server.memory.running() else 'stopped'}
     data['modules'].append('travelr')
+    if chat_front.installed():
+        data['modules'].append('chat')
+        data['pages']['chat'] = chat_front.LIST_PATH
     return Answer(200, json.dumps(data).encode('utf-8'), 'application/json')
 
 
@@ -964,7 +1014,7 @@ def static(handler, match):
 LOGIN_BODY = """\
 <body>
 <header class="band">
-<span class="mark">""" + SERVER_NAME + """</span>
+<span class="mark">""" + MARK_NAME + """</span>
 <h1 class="page-name">Log in</h1>
 <span class="band-end">""" + THEME_LIST + """</span>
 </header>
@@ -1111,15 +1161,25 @@ def open_path(path):
 
 
 def page_request(handler, path, raw):
-    """True for a request of a page, which gets a redirect to /login; False for a JSON, download, write or pass
-    request, which gets 401."""
-    if handler.command not in ('GET', 'HEAD') or path.startswith(('/api/', '/a/', '/d/')):
+    """True for a request of a page, which gets a redirect to /login; False for a JSON, download, write, WebSocket or
+    pass request, which gets 401."""
+    if handler.command not in ('GET', 'HEAD') or path.startswith(('/api/', '/a/', '/d/', chat_front.SOCKET_PREFIX)):
         return False
     if walkr_front.listed(handler.command, handler.path):
         return walkr_front.PAGE.fullmatch(handler.path) is not None
     if memory_front.listed(handler.command, raw):
         return raw == memory_front.PREFIX + '/'
     return True
+
+
+def live_session(handler):
+    """True when the request carries a live admin session; sets handler.has_session and, on renewal, handler.cookie."""
+    live, renewed = handler.server.logins.session(session_id(handler))
+    if live:
+        handler.has_session = True
+        if renewed:
+            handler.cookie = set_cookie(handler, renewed)
+    return live
 
 
 def login_refusal(handler, path, raw):
@@ -1133,11 +1193,7 @@ def login_refusal(handler, path, raw):
                                                                  expected):
             return None
         return json_error(401, 'UNAUTHORIZED', 'The local token is not the one of this server run.')
-    sid = session_id(handler)
-    live, renewed = handler.server.logins.session(sid)
-    if live:
-        if renewed:
-            handler.cookie = set_cookie(handler, renewed)
+    if live_session(handler):
         return None
     if page_request(handler, path, raw):
         return Answer(303, b'', headers={'Location': '/login?next=' + quote(handler.path, safe='/')})
@@ -1157,6 +1213,9 @@ ROUTES = (
     (re.compile(r'/walkr'), walkr_page),
     (re.compile(r'/memory'), memory_root),
     (re.compile(r'/travelr'), travelr),
+    (re.compile(chat_front.LIST_PATH), chat_list),
+    (chat_front.PAGE_PATH, chat_page),
+    (chat_front.SOCKET_PATH, chat_socket),
     (re.compile(r'/healthz'), healthz),
     (re.compile(r'/a/(?P<slug>[^/]*)'), artifact),
     (re.compile(r'/v/(?P<slug>[^/]*)'), viewer),
@@ -1221,6 +1280,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     public = None
     # The Set-Cookie value that renews the session cookie of this answer, else None.
     cookie = None
+    # True when this request already proved a live admin session (not only the local CLI token).
+    has_session = False
 
     def version_string(self):
         return store_lib.SERVICE
@@ -1245,6 +1306,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def route(self):
         self.cookie = None
+        self.has_session = False
         kind = admitted(self)
         if kind is None:
             return text(403, 'forbidden: only a loopback peer with Host 127.0.0.1, localhost or [::1]')
@@ -1332,6 +1394,9 @@ class Server(http.server.ThreadingHTTPServer):
         # The event channel (events.py) and the child process of the Memory section (memory_front.py).
         self.hub = hub
         self.memory = memory
+        # The open chat sockets and the list of the terminals (chat_front.py).
+        self.chats = chat_front.Chats(log)
+        self.terminals = chat_front.Terminals(log)
         # The last read of the store (see listing).
         self.listing_lock = threading.Lock()
         self.listed = None
@@ -1376,13 +1441,15 @@ def artifact_facts(store):
 
 
 def module_states(memory):
-    """{module name: True when it runs} for the event channel: this server, and Walkr and the memory viewer when they
-    are installed."""
+    """{module name: True when it runs} for the event channel: this server, and Walkr, the memory viewer and the chat
+    bridge when they are installed. The bridge is no server: it counts as running while it is installed."""
     states = {'artifactr': True, 'travelr': True}
     if walkr_front.installed():
         states['walkr'] = walkr_front.socket_state() == 'open'
     if memory_front.installed():
         states['memory'] = memory.running()
+    if chat_front.installed():
+        states['chat'] = True
     return states
 
 
@@ -1431,11 +1498,13 @@ def main(argv=None):
         server.serve_forever()
     finally:
         stop.set()
+        server.terminals.stop()
         # Each client of the event channel gets the stop event; its thread has a moment to send it.
         watched = hub.watched()
         hub.close()
         if watched:
             time.sleep(0.3)
+        server.chats.stop()
         memory.stop()
         server.server_close()
         log('stopped')

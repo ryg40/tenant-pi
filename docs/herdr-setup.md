@@ -8,11 +8,23 @@ Status: offline implementation, not a qualified runtime. This document gives the
 | --- | --- | --- |
 | Herdr application | A host tool: the `herdr` command and its server. It is not an npm package and not a package of a profile. | The kit does not install, update or start it. |
 | Herdr Pi integration | The Pi extension `herdr-agent-state.ts` of Herdr. It reports the state and the transcript path of a Pi pane to Herdr. | When `herdr` is on `PATH` and the runtime is not Pi-Bolt, `install.sh` writes it into `<profile>/extensions`; see [the Herdr Pi integration](#the-herdr-pi-integration). |
-| Herdr skill | The skill directory `packages/tenantext/skills/herdr` of this kit. | The core install loads it in the profile, and `install.sh` links it into `~/.claude/skills`. The installer of the skill, `packages/tenantext/skills/herdr/install.sh`, is the separate option that also makes `~/.agents/skills/herdr`. |
+| Herdr skill | The skill directory `packages/tenantext/skills/herdr` of this kit. | The core install loads it in the profile, and `install.sh` links it into `~/.claude/skills`. `install.sh` also links its commands into `<profile>/prompts`; see [the commands of the herdr skill](#the-commands-of-the-herdr-skill). The installer of the skill, `packages/tenantext/skills/herdr/install.sh`, is the separate option that also makes `~/.agents/skills/herdr`. |
 | Side-browser skill | The skill directory `packages/tenantext/skills/side-browser` of this kit. It teaches the `side-browser` command of the Herdr app: a web page or a local HTML file in the browser block beside the terminal of the agent. The command is `mods/browser/side-browser` in the app home; it needs a Herdr app built with the `servo` feature on Linux and its browser mod. | The core install loads it in the profile, and `install.sh` links it into `~/.claude/skills`. The kit does not install the Herdr app, its browser mod or the command. |
 | Question extension | The npm package `@juicesharp/rpiv-ask-user-question`. It gives Pi the `ask_user_question` tool. | The settings template declares it at the exact version of `config/manifest.json`. Pi installs it at the first start. |
 
 The question extension is a Pi extension. Claude Code has its own question tool. The kit installs no Pi extension into Claude Code.
+
+## The commands of the herdr skill
+
+The skill has two commands: `handoff_coordinator` hands the work of a coordinator to a new coordinator pane, and `spawn_agent` starts a new agent pane. One file holds the text of each command: `packages/tenantext/skills/herdr/commands/<command>.md`.
+
+| Harness | Command names | Source | Install step |
+| --- | --- | --- | --- |
+| Claude Code | `/tenantext:handoff_coordinator`, `/tenantext:spawn_agent` | The commands of the `tenantext` plugin. A test keeps them equal to the files of the skill. | The install of the plugin; see [the package README](../packages/tenantext/README.md#claude-code-plugin) |
+| Pi | `/handoff_coordinator`, `/tenantext:handoff_coordinator`, `/spawn_agent`, `/tenantext:spawn_agent` | Links in `<profile>/prompts`. Pi names a prompt after its file and loads one prompt for each real file. So the plain name links to the file of the skill, and the `tenantext:` name links to the command file of the plugin. A test keeps the two files equal. | `install.sh`, at each new install and each upgrade |
+| `agy` | `/handoff_coordinator`, `/spawn_agent` | The skills `handoff_coordinator` and `spawn_agent` of `packages/agy`. Each one reads the file of the skill. | `install.sh --with agy`; see [agy](guides/modules.md#agy) |
+
+The Pi links replace a link into the clone and keep each other file or link, with one `skipped:` line. When `<profile>/prompts` is not a folder inside the profile, the step makes no Pi command link and prints one `skipped:` line. After a move of the clone, the links point into the old path, and an upgrade does not repair them: it keeps them as links of another place. Move those stale links aside first, then run an upgrade of the profile. Pi loads a new link at the start of a session or after `/reload`. When the target of a link is gone, Pi skips the link. `agy` gets no `tenantext:` name: its documents and `agy plugin validate` do not show that a skill name with a colon gives a slash command. Without the plugin, `packages/tenantext/skills/herdr/install.sh` links `/spawn_agent` and `/handoff_coordinator` into `~/.claude/commands`.
 
 The third-party package `@ogulcancelik/pi-herdr` is not a part of this kit.
 

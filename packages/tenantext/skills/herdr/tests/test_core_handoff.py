@@ -53,7 +53,9 @@ class FakeScripts:
             out = json.dumps({"pane_id": "t9", "name": "proj-coordinator-2"})
             return types.SimpleNamespace(returncode=0, stdout=out + "\n", stderr="")
         code, reply = self.replies.pop(0)
-        return types.SimpleNamespace(returncode=code, stdout=f"pane=t9\n--- reply ---\n{reply}\n", stderr="")
+        # Exit 4 prints its result line and no reply, as ask.py does.
+        out = f"pane=t9\n{reply}\n" if code == 4 else f"pane=t9\n--- reply ---\n{reply}\n"
+        return types.SimpleNamespace(returncode=code, stdout=out, stderr="")
 
 
 def coordinator_record(address, space="sp1", **extra):
@@ -120,6 +122,16 @@ class CoreHandoff(CoreCase):
         self.assertEqual(core.calls[-1][:2], ("kill", "t1"))
         self.assertIsNone(_common.read_record("t1"))
         self.assertIn(("t1", "sp1"), [(h.address, h.space) for h in self.helpers if not h.after_kill])
+
+    def test_a_second_prompt_that_was_sent_and_then_met_a_question_kills_the_own_terminal(self):
+        coordinator_record("t1")
+        core = FakeCore(terminal("t1", role="coordinator"), terminal("t2"))
+        blocked = _common.CONTRACT["ask"]["blocked_line_prefix"] + " the target stopped on a question or an approval."
+        code, _ = self.handoff(core, replies=((0, f"{MARKER} first step"), (4, blocked)))
+        self.assertEqual(code, EXIT["done"])
+        self.assertEqual([c[:2] for c in core.did("kill")], [("kill", "t1")])
+        with open(os.path.join(self.home, "handoffs.jsonl"), encoding="utf-8") as f:
+            self.assertEqual([json.loads(line)["status"] for line in f], ["recorded"])
 
     def test_a_failed_kill_of_the_own_terminal_writes_the_record_back(self):
         for case, answer in (("exit 1", (1, None, "kill failed")),

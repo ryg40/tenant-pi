@@ -94,6 +94,8 @@ node packages/tenantext/claude-code/install-statusline.mjs remove
 
 It backs up an existing `settings.json`, records ownership in `tenantext/tenant-kit-statusline.json`, and keeps any user-owned `statusLine` unless `--replace` is passed. The main `install.sh` remains unchanged. See [Claude Code status line](../packages/tenantext/README.md#claude-code-status-line).
 
+The same script adds the keys of the Claude Code panel of the `tenantext` plugin to `<claude-dir>/keybindings.json`: `meta+e` (alt+e) and `ctrl+x e` for the effort switch. It keeps each binding of the user, adds no binding for a key that is bound to another action, and records its own bindings in `tenantext/tenant-kit-keybindings.json`; `remove` deletes only those. The panel shows the waits of the herdr skill above the prompt; the Claude status line has no watch row. See [Claude Code panel](../packages/tenantext/README.md#claude-code-panel).
+
 ### Publish set
 
 `PUBLISH_DIRS` in `scripts/publish_check.py` publishes tracked package files except installed dependencies and build output.

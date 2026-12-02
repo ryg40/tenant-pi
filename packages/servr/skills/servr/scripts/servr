@@ -34,6 +34,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(os.path.realpath(__file__)).parents[3] / 'server'))
 import artifactr_store as store_lib  # noqa: E402
+import chat_front  # noqa: E402
 import walkr_front  # noqa: E402
 import local_sockets  # noqa: E402
 import events as events_lib  # noqa: E402
@@ -331,9 +332,16 @@ def cmd_setup(args):
 
 
 def server_env():
-    """A small environment for the server: PATH, HOME and the XDG variables that are set. It is the environment of
-    `walkr-compare open` too, so the server and walkr-url use the same ~/.human-review."""
-    return walkr_front.child_env()
+    """A small environment for the server: PATH, HOME and the XDG variables that are set. They are the environment of
+    `walkr-compare open` too, so the server and walkr-url use the same ~/.human-review. The server also gets the other
+    variables of the chat bridge (chat_front.child_env), because it starts the bridge, and the test seam of the chat
+    ping time when it is set."""
+    env = chat_front.child_env()
+    if chat_front.PING_ENV in os.environ:
+        print(f'warning: {chat_front.PING_ENV} is set (a test seam); the chat sockets of the server ping faster',
+              file=sys.stderr)
+        env[chat_front.PING_ENV] = os.environ[chat_front.PING_ENV]
+    return env
 
 
 def stop_child(process):
@@ -380,11 +388,13 @@ def facts(port, answer):
         if memory not in ('running', 'stopped'):
             memory = None
         travelr = 'travelr' in listed
+        chat = 'chat' in listed
     else:
         walkr = walkr_front.installed()
         socket_word = walkr_front.socket_state() if walkr else None
         memory = 'stopped' if memory_front.installed() else None
         travelr = True
+        chat = chat_front.installed()
     pages = {'root': root, 'artifactr': artifactr_url(port)}
     if walkr:
         pages['walkr'] = walkr_page_url(port)
@@ -392,6 +402,8 @@ def facts(port, answer):
         pages['memory'] = f'http://127.0.0.1:{port}{memory_front.PREFIX}/'
     if travelr:
         pages['travelr'] = f'http://127.0.0.1:{port}/travelr'
+    if chat:
+        pages['chat'] = f'http://127.0.0.1:{port}{chat_front.LIST_PATH}'
     # The event channel: only a running server that names it in /healthz has one. The token is never here; the
     # answer names only its file, which only this user can read.
     channel = answer.get('events') if answer and isinstance(answer.get('events'), dict) else {}
@@ -401,7 +413,7 @@ def facts(port, answer):
         events_known = {'url': f'http://127.0.0.1:{port}{path}', 'version': channel['version'],
                         'token_file': str(store_lib.state_dir() / events_lib.TOKEN_FILE)}
     modules = (['artifactr'] + (['walkr'] if walkr else []) + (['memory'] if memory else [])
-               + (['travelr'] if travelr else []))
+               + (['travelr'] if travelr else []) + (['chat'] if chat else []))
     return {'url': pages['artifactr'], 'pages': pages, 'modules': modules, 'socket': socket_word, 'old': False,
             'events': events_known, 'memory': memory}
 
@@ -419,6 +431,8 @@ def page_lines(known):
         lines.append('memory: ' + known['pages']['memory'])
     if 'travelr' in known['pages']:
         lines.append('travelr: ' + known['pages']['travelr'])
+    if 'chat' in known['pages']:
+        lines.append('chat: ' + known['pages']['chat'])
     if known['old']:
         lines.append(OLD_SERVER_NOTE)
     return lines
@@ -651,6 +665,8 @@ def cmd_status(args):
         print(f'memory: {known["pages"]["memory"]} (memory viewer: {known["memory"]})')
     if 'travelr' in known['pages']:
         print('travelr: ' + known['pages']['travelr'])
+    if 'chat' in known['pages']:
+        print('chat: ' + known['pages']['chat'])
     if known['events']:
         print(f'events: {known["events"]["url"]} (token file: {known["events"]["token_file"]})')
     if known['old']:

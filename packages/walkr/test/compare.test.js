@@ -176,7 +176,14 @@ test("create refuses unsafe or incomplete requests and writes nothing", async (t
   const base = htmlRequest();
   const cases = {
     "one option": { ...base, options: base.options.slice(0, 1) },
-    "four options": { ...base, options: [...base.options, { optionId: "d", label: "D", format: "html", content: "<p>D</p>" }] },
+    "five options": {
+      ...base,
+      options: [
+        ...base.options,
+        { optionId: "d", label: "D", format: "html", content: "<p>D</p>" },
+        { optionId: "e", label: "E", format: "html", content: "<p>E</p>" },
+      ],
+    },
     "a repeated option ID": { ...base, options: [base.options[0], { ...base.options[1], optionId: "a" }] },
     "the same content twice": { ...base, options: [base.options[0], { ...base.options[1], content: base.options[0].content }] },
     "an unknown format": { ...base, options: [base.options[0], { ...base.options[1], format: "svg" }] },
@@ -1137,4 +1144,42 @@ test("the comment fields are read-only while a submit is held; after a reload th
   assert.deepEqual(fields(reloaded).map((field) => [field.value, field.readOnly]), [["Too many resources", true], ["", true], ["Keep the alarm", true]], "the fields show the comments of the pending body");
   await reloaded.click(reloaded.$("resolve"));
   assert.deepEqual(sent, [pending.body], "the retry sends the same body");
+});
+
+test("a 4-option Compare session uses the 2x2 grid in Current, leaves it when an option is folded, shows 4 tabs in One option, and submits option 4", async (t) => {
+  const s = await serve(t, await setup(t));
+  const base = htmlRequest("create-four-options");
+  const four = await created(s, {
+    ...base,
+    options: [...base.options, { optionId: "d", label: "D: fourth", summary: "+4 resources", format: "html", content: "<p>Fourth option</p>" }],
+  });
+  const page = await bootPage(t, s, four.path);
+  const stage = page.$("stage");
+  assert.equal(stage.children.length, 4);
+  assert.equal(stage.classList.contains("is-grid-2x2"), true, "4 unfolded options enable the 2x2 grid");
+  assert.equal(stage.classList.contains("has-folds"), false);
+
+  // Folding one option drops is-grid-2x2 and sets has-folds; Show all restores is-grid-2x2.
+  stage.querySelector('[data-option="a"] [data-fold="left"]').click();
+  assert.equal(stage.classList.contains("is-grid-2x2"), false);
+  assert.equal(stage.classList.contains("has-folds"), true);
+  assert.equal(page.$("showAll").hidden, false);
+  page.$("showAll").click();
+  assert.equal(stage.classList.contains("is-grid-2x2"), true);
+  assert.equal(stage.classList.contains("has-folds"), false);
+
+  // One option drops is-grid-2x2 and renders all 4 tabs.
+  page.$("viewMode").value = "single";
+  page.$("viewMode").dispatchEvent(new page.window.Event("change"));
+  assert.equal(stage.classList.contains("is-grid-2x2"), false);
+  assert.equal(page.$("tabs").querySelectorAll('[role="tab"]').length, 4);
+  page.$("viewMode").value = "columns";
+  page.$("viewMode").dispatchEvent(new page.window.Event("change"));
+
+  // Pick and submit option 4.
+  stage.querySelector('[data-pick="d"]').click();
+  await page.click(page.part("submit"));
+  const saved = (await s.agent(`sessions/${four.result.sessionId}`)).json.view;
+  assert.equal(saved.status, "submitted");
+  assert.equal(saved.result.pick, "d");
 });

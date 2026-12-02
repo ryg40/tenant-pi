@@ -102,6 +102,16 @@ set the timeout of your shell tool above the `--timeout` value.
 
 A compaction in the turn can set the status to done before the reply. When the transcript shows a compaction after the prompt and no new reply, `ask.py` waits again, until the timeout.
 
+#### Wait for a result file
+
+When the task names a result file, wait for it with `watch.py`, in place of a bare `until [ -s <file> ]` loop. Run it in the background, as `ask.py`:
+
+```bash
+python3 $S/watch.py --pane <pane-id> --file <result-file> --timeout 3600
+```
+
+Exit 0: the file is a regular file and not empty; read it. Exit 124: the timeout passed; run it again. While it waits, and while `ask.py` waits, the panel above the prompt of Claude Code and the status line of `agy` name the pane and the time.
+
 ### A3. Read the last reply without a prompt
 
 ```bash

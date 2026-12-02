@@ -129,15 +129,24 @@ class Handoff(unittest.TestCase):
         self.assertEqual(closes, [{"close": "w:old", "record_present": True}])
 
     def test_a_failed_handoff_closes_no_pane(self):
-        # The start prompt times out or has no marker (5); the second send finds a blocked pane or gives
+        # The start prompt times out or has no marker (5); the second send is not sent to a blocked pane or gives
         # exit 0 with the API-error note of contract.json over the older accepted reply (7).
         note = CONTRACT["ask"]["api_error_note"] + " (API Error: 429); from before this prompt"
+        not_sent = CONTRACT["ask"]["not_sent_line_prefix"] + " the target waits on a question or an approval."
         for fake, expected in (({"FAKE_ASK_EXIT": "124"}, 5), ({"FAKE_REPLY": "I read the file."}, 5),
-                               ({"FAKE_ASK2_EXIT": "4"}, 7), ({"FAKE_ASK2_NOTE": note}, 7)):
+                               ({"FAKE_ASK2_EXIT": "4", "FAKE_ASK2_NOTE": not_sent}, 7), ({"FAKE_ASK2_NOTE": note}, 7)):
             with self.subTest(fake=fake):
                 code, out, closes = run(self.script, self.handoff, self.env, **fake)
                 self.assertEqual(code, expected, out)
                 self.assertEqual(closes, [])
+
+    def test_a_second_prompt_that_was_sent_and_then_met_a_question_closes_the_calling_pane(self):
+        blocked = CONTRACT["ask"]["blocked_line_prefix"] + " the target stopped on a question or an approval."
+        code, out, closes = run(self.script, self.handoff, self.env, FAKE_ASK2_EXIT="4", FAKE_ASK2_NOTE=blocked)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(closes, [{"close": "w:old", "record_present": True}])
+        with open(os.path.join(self.env["FAKE_DIR"], "handoffs.jsonl"), encoding="utf-8") as f:
+            self.assertEqual([json.loads(line)["status"] for line in f], ["recorded"])
 
     def test_the_new_coordinator_starts_in_the_folder_of_the_pane_not_in_the_folder_of_the_shell(self):
         # The shell of the caller is in a subfolder of the project.

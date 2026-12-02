@@ -229,6 +229,16 @@ class Logins:
                 entry[2] = now
             return True, (entry[3] if again else None)
 
+    def alive(self, sid):
+        """True while session() would take the session id, but with no renewal: an open chat socket asks at each ping,
+        and it must not keep its session alive by itself. A logout, a new key and the end of the session end it."""
+        generation = self.generation()
+        if not sid or generation is None:
+            return False
+        with self.lock:
+            entry = self.sessions.get(sid)
+            return entry is not None and entry[0] == generation and self.clock() - entry[1] <= SESSION_SECONDS
+
     def retry_after(self):
         """The seconds until the next login try is taken, or 0."""
         with self.lock:

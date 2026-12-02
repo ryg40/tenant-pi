@@ -1,11 +1,11 @@
 ---
 name: walkr-compare
-description: Show 2 or 3 prepared options of one change in the Walkr Compare page; the owner picks one, comments and rates the session with stars. Use for /walkr-compare, "walkr compare cfn options", "walkr compare cfn + architecture diagram", "walkr simplify ticket", options of a code change that has no visual output, or versions of a short text such as an email or a ticket update.
+description: Show 2 to 4 prepared options of one change in the Walkr Compare page; the owner picks one, comments and rates the session with stars. Use for /walkr-compare, "walkr compare cfn options", "walkr compare cfn + architecture diagram", "walkr simplify ticket", options of a code change that has no visual output, or versions of a short text such as an email or a ticket update.
 ---
 
 # Walkr Compare
 
-Compare shows 2 or 3 options side by side in one private page. The owner picks one, comments and rates the session.
+Compare shows 2 to 4 options in one private page (2 or 3 side by side, 4 in a 2 x 2 grid). The owner picks one, comments and rates the session.
 You prepare the options. You never open the page, pick, or rate. Read the [Compare guide]({{REPOSITORY}}/docs/compare.md) before the first session.
 Plain invocation grants no deployment, no ticket or mail access, and no source change.
 In remote mode the sessions are stored on another computer; see [Remote mode](#remote-mode).
@@ -30,7 +30,7 @@ Use this for code that renders nothing, for example a CloudFormation template. Y
 | "compare cfn + architecture diagram" | `cfn-architecture` | Architecture diagram first, then the same three parts |
 | Another kind of code | `<kind>-options` | The same parts, with names of that kind |
 
-Ask about: the template or stack and the change; 2 or 3 options and the axis on which they differ (cost, security, simplicity, blast radius);
+Ask about: the template or stack and the change; 2 to 4 options and the axis on which they differ (cost, security, simplicity, blast radius);
 limits (no resource replacement, naming, region); and the diagram, unless the request names it.
 
 1. Read the current code. Write each option as a complete changed copy in a scratch directory outside the repository.

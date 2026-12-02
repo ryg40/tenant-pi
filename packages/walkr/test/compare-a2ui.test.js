@@ -428,3 +428,43 @@ test("in A2UI, an uncertain malformed submit restores pending comments on reload
   assert.deepEqual(sent[1], sent[0]);
   assert.deepEqual(sent[0], { actionId: "retry-action-1", pick: "a", comments: { a: "Keep A comment" } });
 });
+
+test("in A2UI, a 4-option session toggles is-grid-2x2 across unfolded, folded, Show all, and One option", async (t) => {
+  const shell = readFileSync(new URL("../src/compare.html", import.meta.url), "utf8");
+  const session = {
+    ...view,
+    workflow: "text-revision",
+    title: "Four options in A2UI",
+    status: "open",
+    brief: "Compare four options.",
+    clarifications: [],
+    revision: 1,
+    options: ["a", "b", "c", "d"].map((id, i) => ({ optionId: id, label: `Option ${i + 1}`, format: "text", content: `Body ${id}` })),
+  };
+  const row = { ...session, ref: view.sessionId, type: "compare", updatedAt: "v1" };
+  const dom = new JSDOM(shell, { url: `http://localhost/#${view.sessionId};renderer=a2ui` });
+  const win = dom.window, doc = win.document;
+  const app = bootCompare(win, {
+    fetch: async (route) => ({ ok: true, json: async () => (route.endsWith("history") ? { rows: [row] } : { view: session }) }),
+  });
+  t.after(() => { app.close(); win.close(); });
+  await app.ready;
+
+  const stage = doc.getElementById("aStage");
+  assert.equal(stage.querySelectorAll(".a-pane").length, 4);
+  assert.equal(stage.classList.contains("is-grid-2x2"), true);
+  assert.equal(stage.classList.contains("has-folds"), false);
+
+  a2uiPane(doc, "a").querySelector('[data-a2ui-id="left"]').click();
+  assert.equal(stage.classList.contains("is-grid-2x2"), false);
+  assert.equal(stage.classList.contains("has-folds"), true);
+  doc.getElementById("showAll").click();
+  assert.equal(stage.classList.contains("is-grid-2x2"), true);
+  assert.equal(stage.classList.contains("has-folds"), false);
+
+  const mode = doc.getElementById("viewMode");
+  mode.value = "single";
+  mode.dispatchEvent(new win.Event("change"));
+  assert.equal(stage.classList.contains("is-grid-2x2"), false);
+  assert.equal(doc.querySelectorAll('#aTabs [role="tab"]').length, 4);
+});

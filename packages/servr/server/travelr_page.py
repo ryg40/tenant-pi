@@ -1389,6 +1389,13 @@ def _render_repos_section(model, now):
     )
 
 
+def mark_name(server_name):
+    """The name of the server in the mark of the band: its last letter has the brand color (.mark-r in travelr.css).
+    The letters stay one word with no space, so a screen reader and a copy get the plain name."""
+    name = '' if server_name is None else str(server_name)
+    return f'{esc(name[:-1])}<span class="mark-r">{esc(name[-1:])}</span>'
+
+
 def _page_frame(server_name, nav_html, theme_list_html, logout_html, band_facts_html, toc_html, main_html):
     return (
         '<!doctype html>\n'
@@ -1403,7 +1410,7 @@ def _page_frame(server_name, nav_html, theme_list_html, logout_html, band_facts_
         '</head>\n'
         '<body>\n'
         '<header class="band">\n'
-        f'<a class="mark" href="/">{esc(server_name)}</a>\n'
+        f'<a class="mark" href="/">{mark_name(server_name)}</a>\n'
         f'{nav_html}\n'
         '<h1 class="page-name">Travelr</h1>\n'
         f'<p class="facts">{band_facts_html}</p>\n'

@@ -573,14 +573,16 @@ class ThemeTests(unittest.TestCase):
     def test_each_theme_of_the_artifactr_pages_and_of_the_memory_viewer_has_the_palette_of_walkr(self):
         """The servr package has its own copy of the palettes of Walkr, because it works with no Walkr; the memory
         viewer has one too, because it loads no file of another package. The own block of each theme is the same in
-        Walkr and in a copy. The bare :root block of Walkr (Original Light and the fonts) has its values in a copy in
-        the bare :root block (the fonts) and the Original Light block, which names each theme but Torch Light."""
+        Walkr and in a copy; the memory copy leaves the chat tokens out. The bare :root block of Walkr (Original Light
+        and the fonts) has its values in a copy in the bare :root block (the fonts) and the Original Light block, which
+        names each theme but Torch Light."""
         walkr = ROOT / 'packages/walkr/src/theme.css'
         if not walkr.is_file():
             self.skipTest('packages/walkr is absent')
         copies = [ROOT / 'packages/servr/server/web/theme.css']
+        memory = ROOT / 'packages/memory/ui/theme.css'
         if (ROOT / 'packages/memory').is_dir():
-            copies.append(ROOT / 'packages/memory/ui/theme.css')
+            copies.append(memory)
         themes = walkr_themes()
         self.assertTrue(themes)
         source = theme_rules(walkr)
@@ -600,7 +602,11 @@ class ThemeTests(unittest.TestCase):
                 if token not in left_out:
                     self.assertEqual(value, light.get(token), (name, token))
             for theme in themes:
-                self.assertEqual(own(source, theme), own(rules, theme), (name, theme))
+                expected = own(source, theme)
+                if copy == memory:
+                    # The memory viewer has no chat page.
+                    expected = {token: value for token, value in expected.items() if not token.startswith('--chat-')}
+                self.assertEqual(expected, own(rules, theme), (name, theme))
 
 
 class FakeWalkr(http.server.BaseHTTPRequestHandler):

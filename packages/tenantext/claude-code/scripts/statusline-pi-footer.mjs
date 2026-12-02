@@ -8,7 +8,8 @@
  *
  * Rows: model and usage, directory and agent state, context bar, the quota rows of the Pi footer of one Pi profile
  * (Codex accounts, Claude, Copilot, Antigravity) with OpenViking status, then services with a problem. Rows that Pi
- * fills from Pi-only sources (LLM Wiki, MCP, work queue) have no source here and stay absent.
+ * fills from Pi-only sources (LLM Wiki, MCP, work queue) have no source here and stay absent. The waits of `ask.py` and
+ * `watch.py` of the herdr skill are a row of the kit panel above the prompt (claude-code/hooks/panel.tsx), not of this script.
  *
  * Quota rows of the Pi profile: PI_FOOTER_PROFILE when set; else ~/.pi/profiles/tenant-pi when it is a folder; else
  * ~/.pi/profiles/tenant-pi-full (the folder of an older install). PI_CODING_AGENT_DIR does not select it. A meter gets a

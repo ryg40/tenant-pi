@@ -1036,6 +1036,36 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     $("pickrPopSave").disabled = !n;
   }
 
+  function positionPickrPop() {
+    const pop = $("pickrPop");
+    if (!pop || pop.hidden || !pickrEdit) return;
+    const entry = pickrFrames.get(pickrEdit.optionId);
+    const target = pickrEdit.target;
+    // Place dialog near the target part inside the parent viewport, accounting for frame offset and zoom when framed.
+    const er = target && entry?.scope ? readOption(entry, () => (dom.contains(entry.scope, target) ? dom.rect(target) : null)) : null;
+    let rect;
+    if (entry?.isInline) {
+      const sr = entry.stage?.getBoundingClientRect?.() ?? { left: 24, top: 80, right: 320, bottom: 160 };
+      rect = er ? { left: er.left, top: er.top, bottom: er.bottom } : { left: sr.left + 12, top: sr.top + 12, bottom: sr.top + 48 };
+    } else {
+      const fr = entry?.frame?.getBoundingClientRect?.() ?? { left: 24, top: 80, right: 320, bottom: 160 };
+      const zoom = entry?.zoom?.level || 1;
+      rect = er
+        ? { left: fr.left + er.left * zoom, top: fr.top + er.top * zoom, bottom: fr.top + er.bottom * zoom }
+        : { left: fr.left + 12, top: fr.top + 12, bottom: fr.top + 48 };
+    }
+    const h = pop.offsetHeight || 220;
+    const w = pop.offsetWidth || 320;
+    const vw = win.innerWidth || 1024;
+    const vh = win.innerHeight || 768;
+    let top = rect.bottom + 10;
+    if (top + h > vh - 8) top = rect.top - h - 10;
+    if (top < 8) top = Math.max(8, vh - h - 8);
+    const left = Math.min(Math.max(8, rect.left), Math.max(8, vw - w - 8));
+    pop.style.top = `${Math.round(top)}px`;
+    pop.style.left = `${Math.round(left)}px`;
+  }
+
   function openPickrPop(optionId, target, existingMark = null, presetRating = null) {
     const pop = $("pickrPop");
     const entry = pickrFrames.get(optionId);
@@ -1073,30 +1103,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     $("pickrPopDel").hidden = !saved;
     updatePickrPopSeg();
     pop.hidden = false;
-
-    // Place dialog near the target part inside the parent viewport, accounting for frame offset and zoom when framed.
-    const er = target && entry?.scope ? readOption(entry, () => dom.rect(target)) : null;
-    let rect;
-    if (entry?.isInline) {
-      const sr = entry.stage?.getBoundingClientRect?.() ?? { left: 24, top: 80, right: 320, bottom: 160 };
-      rect = er ? { left: er.left, top: er.top, bottom: er.bottom } : { left: sr.left + 12, top: sr.top + 12, bottom: sr.top + 48 };
-    } else {
-      const fr = entry?.frame?.getBoundingClientRect?.() ?? { left: 24, top: 80, right: 320, bottom: 160 };
-      const zoom = entry?.zoom?.level || 1;
-      rect = er
-        ? { left: fr.left + er.left * zoom, top: fr.top + er.top * zoom, bottom: fr.top + er.bottom * zoom }
-        : { left: fr.left + 12, top: fr.top + 12, bottom: fr.top + 48 };
-    }
-    const h = pop.offsetHeight || 220;
-    const w = pop.offsetWidth || 320;
-    const vw = win.innerWidth || 1024;
-    const vh = win.innerHeight || 768;
-    let top = rect.bottom + 10;
-    if (top + h > vh - 8) top = rect.top - h - 10;
-    if (top < 8) top = Math.max(8, vh - h - 8);
-    const left = Math.min(Math.max(8, rect.left), Math.max(8, vw - w - 8));
-    pop.style.top = `${Math.round(top)}px`;
-    pop.style.left = `${Math.round(left)}px`;
+    positionPickrPop();
     $("pickrPopText").focus();
   }
 
@@ -1520,6 +1527,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     const columns = view && viewMode() === "columns";
     $("showAll").hidden = !columns || !folds.size;
     $("stage").classList.toggle("has-folds", Boolean(columns && folds.size));
+    $("stage").classList.toggle("is-grid-2x2", Boolean(columns && view.options.length >= 4 && folds.size === 0));
     const tracks = [];
     for (const card of $("stage").children) {
       const direction = columns && folds.get(card.dataset.option);
@@ -2074,6 +2082,10 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       }
     }
   };
+  const onStageScroll = () => {
+    drawPickrOverlays();
+    positionPickrPop();
+  };
   const handlers = [
     [$("toggleList"), "click", () => { listOpen = !listOpen; store("list", listOpen ? "open" : "closed"); render(); }],
     [$("newer"), "click", () => step(-1)],
@@ -2103,7 +2115,9 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     }]) : []),
     ...($("theme") ? [[$("theme"), "change", () => win.setTimeout(drawPickrOverlays, 0)]] : []),
     [doc, "keydown", onDocKeyDown],
-    [win, "resize", drawPickrOverlays],
+    [$("stage"), "scroll", onStageScroll],
+    [$("aStage"), "scroll", onStageScroll],
+    [win, "resize", onStageScroll],
     [$("rateNote"), "input", () => { ratingNote = $("rateNote").value; render(); }],
     [$("stars"), "keydown", (event) => {
       const by = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[event.key];

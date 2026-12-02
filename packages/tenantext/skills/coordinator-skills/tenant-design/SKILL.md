@@ -115,7 +115,7 @@ Use this part only when the user asks for inspiration, a random style, a specifi
 | The task | Method |
 | --- | --- |
 | A library choice | The pick-ui-library method of Emil Kowalski, https://aiforui.dev/skills/pick-ui-library. Part 1 is the kit form of it, in the upstream order: the task, then the dependencies of the project, then one pick. Kit additions: `components.json` and the Svelte and GPUI tables. |
-| Options of one design for the user to pick from | The prototype method, https://aiforui.dev/skills/prototype: working versions of one change, outside production code, each with a name, an axis and its cost. Kit adaptation: 2 or 3 versions, the number that Walkr Compare shows side by side; upstream defaults to three and allows up to five. Show them in Walkr Compare (the `walkr-compare` skill of the Walkr module); the user picks, and the agent integrates the pick only on the user's word. |
+| Options of one design for the user to pick from | The prototype method, https://aiforui.dev/skills/prototype: working versions of one change, outside production code, each with a name, an axis and its cost. Kit adaptation: 2 to 4 versions, the number that Walkr Compare shows in one page; upstream defaults to three and allows up to five. Show them in Walkr Compare (the `walkr-compare` skill of the Walkr module); the user picks, and the agent integrates the pick only on the user's word. |
 | The user mentions Apple Liquid Glass | The apple-design skill, https://aiforui.dev/skills/apple-design: translucent layers by material weight, no light glass on light glass, blur and scale together when a glass surface appears, and the reduced-motion, reduced-transparency and higher-contrast settings. |
 
 ## Arguments

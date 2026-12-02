@@ -27,7 +27,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import (AGY_NOTE, CONTRACT, DISK_NOTE, PI_AGENTS, agent_info, agy_texts, assistant_texts,  # noqa: E402
+from _common import (AGY_NOTE, CONTRACT, DISK_NOTE, PI_AGENTS, agent_info, agy_texts, assistant_texts, begin_watch,  # noqa: E402
                      claude_core_session, clip, find_agy_transcript, core_error_kind, core_get, core_info, core_screen, ensure_layout, error_code, exit_codes,
                      find_pi_session, hc, herdr, herdr_app_pane, line_count, pi_disk_session, pi_turn_done,
                      read_record, require_backend, require_herdr_env, save_pi_session, say_name, saved_pi_session, screen_tail,
@@ -38,6 +38,10 @@ NO_NEW_REPLY_LINE = CONTRACT["ask"]["no_new_reply_line"]
 NO_TRANSCRIPT_LINE = CONTRACT["ask"]["no_transcript_line"]
 API_ERROR_NOTE = CONTRACT["ask"]["api_error_note"]
 NO_BLOCK_NOTE = CONTRACT["ask"]["no_block_note"]
+# The first word of the line before the screen on exit 3 or 4: NOT_SENT, the prompt was not sent; BLOCKED (exit 4
+# only), the prompt was sent, then the target stopped on a question or an approval. handoff.py reads it.
+NOT_SENT = CONTRACT["ask"]["not_sent_line_prefix"]
+BLOCKED = CONTRACT["ask"]["blocked_line_prefix"]
 # After agent_prompt_stalled, a turn can still start late, for example on the first turn of a new pane.
 STALL_SECONDS = 60
 PI_FILE_SECONDS = 20  # herdr-core: how long ask.py searches for the Pi session file after the turn
@@ -205,8 +209,10 @@ def clip_line(text, max_chars=200):
 
 def report(info, elapsed, note):
     say = say_name(info.get("name"))
+    # One line: a folder name with a line break must not start a line that a reader takes for a result.
+    cwd = " ".join(str(info.get("cwd")).splitlines())
     print(f"pane={info['pane_id']}{f' say={say}' if say else ''} agent={info.get('agent')} "
-          f"status={info.get('agent_status')} cwd={info.get('cwd')} elapsed={int(elapsed)}s {note}".rstrip())
+          f"status={info.get('agent_status')} cwd={cwd} elapsed={int(elapsed)}s {note}".rstrip())
 
 
 def print_reply(pane_id, reply, max_chars):
@@ -238,7 +244,7 @@ def send(target, info, prompt, timeout, start):
     err = error_code(data) or (None if code == 0 else "error")
     if err == "agent_blocked":
         report(agent_info(target) or info, time.time() - start, "")
-        print("NOT SENT: the target became blocked. Show the screen to the user.")
+        print(f"{NOT_SENT} the target became blocked. Show the screen to the user.")
         print(clip(screen_tail(target, 40), 3000))
         sys.exit(EXIT["blocked"])
     if err and err not in ("timeout", "agent_prompt_stalled"):
@@ -300,9 +306,9 @@ def core_timeout(info, elapsed):
 def core_blocked(info, elapsed, sent):
     report(dict(info, agent_status="blocked"), elapsed, "")
     if sent:
-        print("BLOCKED: the target stopped on a question or an approval. Show this to the user; do not answer it yourself.")
+        print(f"{BLOCKED} the target stopped on a question or an approval. Show this to the user; do not answer it yourself.")
     else:
-        print("NOT SENT: the target waits on a question or an approval. Show this to the user; do not answer it yourself.")
+        print(f"{NOT_SENT} the target waits on a question or an approval. Show this to the user; do not answer it yourself.")
     print("--- screen tail ---")
     print(clip(core_screen(info["pane_id"], 40), 3000))
     sys.exit(EXIT["blocked"])
@@ -326,7 +332,7 @@ def core_send(info, prompt, deadline, start):
         if now.get("agent_status") == "blocked" or "block" in kind:
             core_blocked(now, time.time() - start, sent=False)
         report(now, time.time() - start, "")
-        print("NOT SENT: the status of the target changed before the send; nothing was typed. Wait with "
+        print(f"{NOT_SENT} the status of the target changed before the send; nothing was typed. Wait with "
               f"`ask.py {address} --wait-only`, then send the prompt again, or ask the user.")
         sys.exit(EXIT["busy"])
     if code != 0 or not isinstance(data, dict) or kind:
@@ -466,12 +472,16 @@ def ask_core(found, target, opts):
     status = info.get("agent_status")
     if prompt is not None and status == "working":
         report(info, 0, "")
-        print(f"NOT SENT: the target works on another turn. Wait with `ask.py {address} --wait-only`, "
+        print(f"{NOT_SENT} the target works on another turn. Wait with `ask.py {address} --wait-only`, "
               "or ask the user before you interrupt it.")
         sys.exit(EXIT["busy"])
     if prompt is not None and status == "blocked":
         core_blocked(info, 0, sent=False)
 
+    # The record names the wait in the Claude Code panel and the agy status line. It is written before the start, so its I/O never shortens the wait.
+    labels = terminal.get("labels")
+    begin_watch(address, say_name(info.get("name"), labels.get("where") if isinstance(labels, dict) else None)
+                or info.get("name"), opts["timeout"], watcher=mine)
     path = session_file(info)  # Claude Code: the transcript before the send; Pi has no path before it
     offset = line_count(path) if path and prompt is not None else 0
     start = time.time()
@@ -585,16 +595,19 @@ def main():
     status = info.get("agent_status") if prompt is not None else None
     if status == "working":
         report(info, 0, "")
-        print("NOT SENT: the target works on another turn. Wait with "
+        print(f"{NOT_SENT} the target works on another turn. Wait with "
               f"`herdr agent wait {info['pane_id']} --timeout 600000`, or ask the user before you interrupt it.")
         sys.exit(EXIT["busy"])
     if status == "blocked":
         report(info, 0, "")
-        print("NOT SENT: the target waits on a question or an approval. Show this to the user; do not answer it yourself.")
+        print(f"{NOT_SENT} the target waits on a question or an approval. Show this to the user; do not answer it yourself.")
         print("--- screen tail ---")
         print(clip(screen_tail(target, 40), 3000))
         sys.exit(EXIT["blocked"])
 
+    # The record names the wait in the Claude Code panel and the agy status line. It is written before the start, so its I/O never shortens the wait.
+    begin_watch(info["pane_id"], say_name(info.get("name")) or info.get("name"), opts["timeout"],
+                watcher=os.environ.get("HERDR_PANE_ID"))
     path = session_file(info)
     # A wait-only run reads the whole transcript: its reply is the last one, also from a turn that started earlier.
     offset = line_count(path) if path and prompt is not None else 0
@@ -646,7 +659,7 @@ def main():
         sys.exit(EXIT["timeout"])
     if status == "blocked":
         report(now, elapsed, "")
-        print("BLOCKED: the target stopped on a question or an approval. Show this to the user; do not answer it yourself.")
+        print(f"{BLOCKED} the target stopped on a question or an approval. Show this to the user; do not answer it yourself.")
         print("--- screen tail ---")
         print(clip(screen_tail(target, 40), 3000))
         sys.exit(EXIT["blocked"])

@@ -303,7 +303,7 @@
       "name": "walkr",
       "group": "walkr",
       "title": "Walkr local server",
-      "description": "Walkr Compare and Feedback: compare 2 or 3 full options side by side, or gather fast feedback on a component chunk, decision tree, or grill-me session with expandable options.",
+      "description": "Walkr Compare and Feedback: compare 2 to 4 full options in one page, or gather fast feedback on a component chunk, decision tree, or grill-me session with expandable options.",
       "when_on": "The installer links the three commands walkr, walkr-compare and walkr-feedback into ~/.local/bin and writes the skills to ~/.claude, ~/.codex and ~/.agents. It removes its own links and skills of the retired Walkr modes. In use, it starts a local web server of your account and keeps sessions and reports on disk. The page URL holds a secret; a bind-all override sends plain HTTP over your network.",
       "when_off": "Reviews happen in the chat only. Old records stay, and a running server does not stop.",
       "default": "ask",

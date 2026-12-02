@@ -326,6 +326,7 @@ export function createSessionPreview(doc, actions) {
       }
     }
     stage.classList.toggle("has-folds", columns && folds.size > 0);
+    stage.classList.toggle("is-grid-2x2", columns && view.options.length >= 4 && folds.size === 0);
     for (const pane of panes) {
       const { host, item } = pane, direction = columns && folds.get(item), on = picked === item;
       const option = view.options.find((o) => o.optionId === item);

@@ -21,8 +21,9 @@ body { margin: 0; background: var(--canvas); color: var(--txt); font: 14px/1.45 
 .cmp-app.is-list-closed .cmp-list { display: none; }
 
 /* ---- Top bar: uses the --band tokens of /theme.css (navy in Torch themes, rail in themes without a band). ---- */
+/* The bar wraps: when the controls do not fit beside the section links, they move to a second row. */
 .cmp-bar {
-  grid-area: bar; display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 46px;
+  grid-area: bar; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; min-height: 46px;
   padding: 6px 16px; border-bottom: 1px solid var(--band-line); background: var(--band); color: var(--band-txt);
 }
 .cmp-mark { flex: none; display: inline-flex; align-items: center; color: var(--band-txt); font: 700 18px/1 var(--sans); letter-spacing: -0.02em; white-space: nowrap; }
@@ -30,7 +31,7 @@ body { margin: 0; background: var(--canvas); color: var(--txt); font: 14px/1.45 
 .cmp-mark-r { color: var(--brand, var(--accent)); }
 /* The links to the sections of the local web app (src/compare-server.js). */
 .app-nav { display: flex; flex: none; gap: 2px; align-items: center; }
-.app-nav a { padding: 5px 10px; border-radius: 7px; color: var(--band-mute); font-size: 13px; font-weight: 600; text-decoration: none; transition: background-color 120ms ease, color 120ms ease; }
+.app-nav a { padding: 5px 6px; border-radius: 7px; color: var(--band-mute); font-size: 13px; font-weight: 600; text-decoration: none; transition: background-color 120ms ease, color 120ms ease; }
 .app-nav a:hover { background: var(--band-soft); color: var(--band-txt); }
 .app-nav a[aria-current="page"] { color: var(--band-txt); box-shadow: inset 0 -2px 0 var(--brand, var(--accent)); }
 .app-nav a:focus-visible { outline: 2px solid var(--band-focus); outline-offset: 1px; }
@@ -168,6 +169,11 @@ body { margin: 0; background: var(--canvas); color: var(--txt); font: 14px/1.45 
 /* ---- Work area: stage + decision side column ---- */
 .cmp-work { --cmp-side-width: 368px; display: flex; flex: 1 1 0px; flex-direction: column; gap: 10px; min-width: 0; }
 .cmp-stage { --cmp-rail-width: 38px; --cmp-body-min: 280px; display: grid; flex: 1; grid-template-columns: var(--cmp-columns); grid-auto-flow: column; gap: 12px; }
+.cmp-stage.is-grid-2x2:not(.has-folds) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-flow: row;
+  grid-auto-rows: minmax(clamp(340px, 46vh, 520px), auto);
+}
 
 /* ---- Option cards ---- */
 .cmp-option {
@@ -403,7 +409,14 @@ html, .cmp-decide { scroll-padding-bottom: var(--cmp-foot, 0px); }
 /* ---- Side by side layout: triggers cleanly at a 1240px main width (1208px content width >= 1200px). ---- */
 @container cmp-main (width >= 1200px) {
   .cmp-main { padding-bottom: 14px; }
-  .cmp-work { position: relative; padding-right: calc(var(--cmp-side-width) + 14px); }
+  .cmp-work { position: relative; min-height: 0; padding-right: calc(var(--cmp-side-width) + 14px); }
+  .cmp-stage.is-grid-2x2:not(.has-folds) {
+    min-height: 0;
+    overflow-y: auto;
+    grid-auto-rows: minmax(clamp(340px, 46vh, 540px), 1fr);
+    padding: 2px;
+  }
+  .cmp-stage.is-grid-2x2:not(.has-folds) .cmp-body { min-height: 0; }
   /* Inline padding keeps focus rings inside the scroll box; margin-bottom on .cmp-rate keeps its focus ring clear. */
   .cmp-decide { position: absolute; top: 0; right: 0; bottom: 0; box-sizing: border-box; width: var(--cmp-side-width); margin-bottom: 0; padding: 2px 4px 0; overflow-y: auto; overscroll-behavior: contain; }
   .cmp-rate { margin-bottom: 4px; }
@@ -416,7 +429,7 @@ html, .cmp-decide { scroll-padding-bottom: var(--cmp-foot, 0px); }
 }
 
 @media (max-width: 1120px) {
-  .cmp-bar { flex-wrap: wrap; padding: 8px 14px; }
+  .cmp-bar { padding: 8px 14px; }
   .cmp-bar-end { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-start; margin-left: 0; gap: 6px 10px; }
   .cmp-bar-group + .cmp-bar-group { padding-left: 8px; }
 }
@@ -429,6 +442,7 @@ html, .cmp-decide { scroll-padding-bottom: var(--cmp-foot, 0px); }
   .cmp-session-head h1 { font-size: 16.5px; }
   .cmp-state { margin-left: 0; }
   .cmp-stage { grid-template-columns: minmax(0, 1fr); grid-auto-flow: row; }
+  .cmp-stage.is-grid-2x2:not(.has-folds) { grid-template-columns: minmax(0, 1fr); grid-auto-rows: auto; }
   .cmp-stage.has-folds { grid-template-columns: var(--cmp-columns); grid-auto-flow: column; }
   .cmp-option:has(iframe) { min-height: 62vh; }
   /* A stacked column grows with its content as the page scrolls. */
@@ -479,6 +493,13 @@ html, .cmp-decide { scroll-padding-bottom: var(--cmp-foot, 0px); }
 #aTabs .a2-tabpanel { display: none; }
 
 #aStage { display: flex; flex: 1; gap: 12px; min-width: 0; }
+#aStage.is-grid-2x2:not(.has-folds) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-flow: row;
+  grid-auto-rows: minmax(clamp(340px, 46vh, 520px), auto);
+  gap: 12px;
+}
 .a-pane {
   display: flex; flex: 1 1 0; min-height: 0; min-width: 0; overflow: hidden;
   border: 1.5px solid var(--card-border); border-radius: 12px; background: var(--card);
@@ -561,10 +582,17 @@ html, .cmp-decide { scroll-padding-bottom: var(--cmp-foot, 0px); }
 @container cmp-main (width >= 1200px) {
   .cmp-work:has(> #aStage:not([hidden])) { min-height: 0; }
   #aStage { min-height: 0; }
+  #aStage.is-grid-2x2:not(.has-folds) {
+    min-height: 0;
+    overflow-y: auto;
+    grid-auto-rows: minmax(clamp(340px, 46vh, 540px), 1fr);
+    padding: 2px;
+  }
   .a-pane [data-a2ui-id="body"] { min-height: 0; }
 }
 @media (max-width: 900px) {
   #aStage:not(.has-folds) { flex-direction: column; }
+  #aStage.is-grid-2x2:not(.has-folds) { grid-template-columns: minmax(0, 1fr); grid-auto-rows: auto; }
   #aStage:not(.has-folds) .a-pane { flex: auto; }
   .a-pane:has(iframe) { min-height: 62vh; }
   .a-pane [data-a2ui-id="body"] { flex-basis: auto; min-height: 0; }

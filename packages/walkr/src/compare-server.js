@@ -47,16 +47,16 @@ const STATUS = {
 const fail = (code, message) => { throw new StoreError(code, message); };
 const secret = () => randomBytes(32).toString("hex");
 // The sections of the local web app, for a page that a local front passes (servr, the local server of the kit): the same
-// four links as in the band of each section there. On the own port of the Walkr server these paths do not exist, so
+// links as in the band of each section there. On the own port of the Walkr server these paths do not exist, so
 // the page has the links only through a front. The last link ends the login session of servr.
 const SECTIONS = '<nav class="app-nav" aria-label="Sections"><a href="/artifactr">Artifactr</a>' +
   '<a href="/walkr" aria-current="page">Walkr</a><a href="/memory/">Memory</a><a href="/travelr">Travelr</a>' +
-  '<a class="logout" href="/logout">Log out</a></nav>';
+  '<a href="/chat">Chatr</a><a class="logout" href="/logout">Log out</a></nav>';
 const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 
 /** How to start a Compare session, as static HTML: the page shows it while no session exists. */
 function guidance(mirror) {
-  return `<p>Launch name: <code>walkr-compare</code>. An agent starts a session with <code>walkr-compare create</code> and 2 or 3 prepared options.</p>
+  return `<p>Launch name: <code>walkr-compare</code>. An agent starts a session with <code>walkr-compare create</code> and 2 to 4 prepared options.</p>
       <p>${mirror ? "This read-only page shows the result. Pick, rate and submit on the Walkr page of the computer that made the session." : "<code>walkr-compare open</code> prints the private URL of this page. You pick one option, comment, submit and rate here."}</p>`;
 }
 

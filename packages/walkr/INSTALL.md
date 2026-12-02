@@ -1,6 +1,6 @@
 # Install Walkr
 
-Walkr is a local tool with two modes: Compare (2 or 3 prepared options side by side) and Feedback (component previews, decision trees, and grill-me sessions with expandable options). Core, Double, Coinflip, Trainer, the shared GUI and hosted mode are retired since 2026-11-23; the release tag `portable/20261122-548259a` is the last release with their code.
+Walkr is a local tool with two modes: Compare (2 to 4 prepared options side by side) and Feedback (component previews, decision trees, and grill-me sessions with expandable options). Core, Double, Coinflip, Trainer, the shared GUI and hosted mode are retired since 2026-11-23; the release tag `portable/20261122-548259a` is the last release with their code.
 
 This page installs Walkr from a clone of this repository. The [question list](skills/walkr-install/SKILL.md) is for an agent that installs Walkr for a user.
 

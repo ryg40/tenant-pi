@@ -397,6 +397,12 @@ pre.raw { white-space: pre-wrap; font-family: var(--font-mono); font-size: 12.5p
   .group { padding-left: 8px; }
   .group-count { margin-left: 0; }
 }
+/* A narrow window: the section links take a row of their own below the name and wrap there. */
+@media (max-width: 720px) {
+  .app-nav { grid-column: 1 / -1; flex-wrap: wrap; }
+  /* Only beside shown links: the standalone viewer hides them and keeps the row of its search form. */
+  .app-nav:not([hidden]) + .search { grid-row: auto; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }

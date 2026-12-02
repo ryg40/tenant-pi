@@ -1,6 +1,6 @@
 # Compare
 
-Compare shows 2 or 3 options of one change side by side. You pick one, comment and rate the session.
+Compare shows 2 to 4 options of one change side by side (4 in a 2 x 2 grid). You pick one, comment and rate the session.
 The agent prepares the options. Compare keeps every session, so you can step through earlier sessions later.
 
 Compare needs no Pi chat and no server that you start: `walkr-compare` starts the background Walkr server.
@@ -14,7 +14,7 @@ Each workflow is a request that you type to the agent. The `walkr-compare` skill
 
 | You type | The agent shows | `workflow` |
 | --- | --- | --- |
-| `walkr compare cfn options` | 2 or 3 options of a CloudFormation change: summary, resource table, template difference | `cfn-options` |
+| `walkr compare cfn options` | 2 to 4 options of a CloudFormation change: summary, resource table, template difference | `cfn-options` |
 | `walkr compare cfn + architecture diagram` | The same, with an architecture diagram at the top of each option | `cfn-architecture` |
 | `walkr simplify ticket` | Three versions of a short text, such as a ticket update or an email, with the original folded above them | `text-revision` |
 
@@ -48,6 +48,7 @@ The private URL belongs to one server run. A page that is open shows a new sessi
 - The row of the note and the two buttons stays at the bottom of the side column (in the stacked layout, of the area below the bar) while the panel is in view. The note grows to at most 30 % of the window height, also when you drag its corner, so this row never covers all the cards; a longer note scrolls inside the field.
 - Workflow shows only the sessions of one workflow in the list, for example `logo-options`, or `All workflows`.
 - View changes the display: Side by side, or One option (with one tab for each option).
+- A 4-option session in Side by side shows the four options in a 2 x 2 grid on windows wider than 900 px (scrolling vertically inside the stage beside the side column in the wide layout, and scrolling with the main area below that). Folding any option (`Fold left`, `Fold right`, or `Solo`) switches to a single row of columns with narrow vertical rails; `Show all` restores the 2 x 2 grid. On a window of 900 px or less, all four options stack in one column. `One option` shows four tabs with the active option at full width.
 - Fold left and Fold right close one column into a rail with its label facing that direction. Open columns share the free width.
 - Solo opens the chosen option and folds its neighbours in place. Show all restores equal columns.
 - Folding changes only the layout. Frames, zoom, comments, your pick and rating stay. A newly selected session starts unfolded.
@@ -272,7 +273,7 @@ The session uses these properties beyond the A2UI v1.0 basic catalog. The check 
 The preview builds separate surfaces for the round links, folds, tabs, panes, comments and rating. Long option and source texts use contiguous runs of at most 8000 UTF-16 units in separate calls. No run is a summary. Word matching stops at 64000 total UTF-16 units, one million alignment cells or 200 marks. The decision cards still use short previews. An unchanged poll keeps the reading surfaces and their frames in place.
 
 The option of the v1.0 catalog has only `label` and `value`, with no other key. So the details stand in `@metadata.extensions`, the place of the specification for vendor data. The v1.0 catalog has no property to freeze an input or to limit its entry either, so `walkr_readOnly` and `walkr_maxLength` stand there too.
-`filterable` is part of the v1.0 ChoicePicker: it adds a filter field that hides the options without the filter words, and a "No option matches" line. A hidden option keeps its pick. The Compare panel does not set it: it has at most four cards.
+`filterable` is part of the v1.0 ChoicePicker: it adds a filter field that hides the options without the filter words, and a "No option matches" line. A hidden option keeps its pick. The Compare panel does not set it: it has at most five cards.
 
 The agent gets the pick, the comments, the note and the next round. It then does what you asked for at the start, and saves a short outcome.
 A pick does not authorize a deployment, a sent mail or a posted ticket comment.
@@ -354,7 +355,7 @@ No command opens a browser.
 `preview` is an optional sketch of what the round will compare: `{ format, content }`, with the formats and checks of an option content and at most 16 KB (16384 bytes) of content. A larger or empty content, another format or an unknown key gives `INVALID_REQUEST`. The card of the suggestion shows the sketch small and cut.
 `previous` links the session to an earlier round: `{ sessionId, roundId? }`. `sessionId` must name a session of this root with a submitted result. `roundId`, when present, must be a `roundId` of the `nextRounds` of that session; a round after `nextRound: "@feedback"` has no `roundId`. The store saves `round`: the round of the earlier session plus 1. A failed rule gives `INVALID_REQUEST` and writes nothing.
 
-Limits: 2 or 3 options, 1 MiB for each option content, 16 KB for the content of each next round `preview`, 8 MiB for each request, at most 12 clarifications, 1 to 4 `nextRounds`, at most 20 rounds in one chain. A session of round 20 takes no `nextRounds`, and its submit takes no `nextRound`.
+Limits: 2 to 4 options, 1 MiB for each option content, 16 KB for the content of each next round `preview`, 8 MiB for each request, at most 12 clarifications, 1 to 4 `nextRounds`, at most 20 rounds in one chain. A session of round 20 takes no `nextRounds`, and its submit takes no `nextRound`.
 `workflow` uses 1 to 64 lowercase letters, digits or hyphens. `optionId` and `roundId` use 1 to 64 letters, digits, dots, underscores or hyphens, so no `roundId` is the reserved `@feedback`. Each `roundId` is unique in its list.
 A `label` has at most 200 characters, a `summary` at most 2000, for an option and for a next round.
 Two options with the same content are refused. The source is `text` or `markdown`.

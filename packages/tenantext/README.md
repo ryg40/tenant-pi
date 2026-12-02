@@ -455,7 +455,7 @@ Not verified: writing through the OpenKnowledge project API. The adapter only de
 
 ## Claude Code plugin
 
-`claude-code/` holds a Claude Code plugin. It applies the same rule block and ships `/spawn_agent` and `/handoff_coordinator`. After a build, it also carries the skills that `config/manifest.json` of the kit declares for this package. Claude Code has no per-turn system prompt hook, so the delivery of the rules differs:
+`claude-code/` holds a Claude Code plugin. It applies the same rule block and ships `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator` and [the panel above the prompt](#claude-code-panel). After a build, it also carries the skills that `config/manifest.json` of the kit declares for this package. Claude Code has no per-turn system prompt hook, so the delivery of the rules differs:
 
 | Pi extension | Claude Code plugin |
 | --- | --- |
@@ -469,7 +469,7 @@ The marketplace manifest is `packages/tenantext/.claude-plugin/marketplace.json`
 Its plugin source is the sibling `claude-code/` directory inside this package.
 
 The skill links that the kit `install.sh` writes into `~/.claude/skills` are the default form of these skills in Claude Code.
-The plugin is for the `SessionStart` hook, `/ste`, `/claude-mode`, `/spawn_agent` and `/handoff_coordinator`.
+The plugin is for the `SessionStart` hook, `/ste`, `/claude-mode`, `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator` and the panel.
 When you have the links, skip the skill build: with both forms, Claude Code lists each skill twice, as `<name>` and as `tenantext:<name>`.
 The plugin skills are for a host that does not keep the kit clone, because the links point into the clone.
 
@@ -509,9 +509,11 @@ claude plugin update tenantext@tenantext --scope user
 Start a new Claude Code session after an install or an update.
 A change of the plugin contents raises `version` in `claude-code/.claude-plugin/plugin.json`.
 
-`claude plugin validate` passes for the plugin directory and for the marketplace file (observed with Claude Code 2.1.310).
-Not verified: a marketplace installation or a `--plugin-dir` launch from this kit layout.
-The package tests cover rule-block consistency and hook behavior, not those installation paths.
+`claude plugin validate` passes for the plugin directory and for the marketplace file (observed with Claude Code 2.1.334).
+A `claude --plugin-dir packages/tenantext/claude-code` launch from a checkout loads the plugin (observed with Claude Code 2.1.334, see [the Claude Code panel](#claude-code-panel)).
+That launch writes `claude-code/tsconfig.json` and `claude-code/.claude-plugin/types/`; Git and `scripts/publish_check.py` ignore both.
+Not verified: a marketplace installation from this kit layout.
+The package tests cover rule-block consistency and hook behavior, not that installation path.
 
 Commands:
 
@@ -604,6 +606,30 @@ Not verified: a live slash invocation, classifier behavior, native bypass accept
 
 `/ste` is a slash command backed by a script, so Claude Code sends its output through the model once. The command tells the model to print it verbatim.
 
+### Claude Code panel
+
+The plugin also holds a mod of Claude Code: the module `claude-code/hooks/panel.tsx`, named under `modules` in `hooks/hooks.json`. It draws one panel above the prompt, with these rows in this order:
+
+1. The watch row, only while `ask.py` or `watch.py` of the herdr skill waits on another pane for this pane, for example `watch: tenant-pi/worker1 12m`. With more than three waits, it gives the count and the longest time. In a Herdr pane, the panel reads the record folder of the pane when the session starts and then every 10 seconds. Outside a Herdr pane, it reads nothing. See [the watch row](docs/herdr-watch.md#the-watch-row-of-claude-code-and-agy).
+2. The effort switch, `effort: <level> (alt+e)`. alt+e or `ctrl+x e` sets the next level of `low`, `medium`, `high`, `xhigh` and `max`, then `low` again. Each press runs `/effort <level>`. Claude Code saves `low` to `xhigh` as the default of the model for new sessions, and keeps `max` for this session only.
+
+The rules of the watch row are in `claude-code/hooks/watch-row.ts`, a module without `$` and without Node. A test gives it the records of a folder and compares its text with `watchLine()` of the `agy` status line.
+
+The effort switch is a button that takes the keys of the engine action `app:toggleDiffPreSession`. That action has no key by default and no handler at the prompt. So the keys work only after a binding in `<claude-dir>/keybindings.json`. The installer of the [status line](#claude-code-status-line) adds the bindings:
+
+| Context | Key | Action |
+| --- | --- | --- |
+| `Global` | `meta+e` (alt+e) | `app:toggleDiffPreSession` |
+| `Global` | `ctrl+x e` | `app:toggleDiffPreSession` |
+
+- Keys compare as Claude Code parses them: `alt+e`, `opt+e` and `meta+e` are one key, and the order and the case of the modifiers do not count.
+- `apply` adds a binding only when no block of the file binds the same key, or a prefix of it (`ctrl+x` for `ctrl+x e`), in any context. Claude Code takes the last matching binding of the file over all active contexts, so a kit binding would hide a `Chat` binding of the same key. For such a key, the installer prints one `skipped:` line and adds no binding. A key that the file already binds in `Global` to the same action stays the binding of the user. `apply` never deletes a binding.
+- The record `<claude-dir>/tenantext/tenant-kit-keybindings.json` (mode `0600`) lists the bindings that the installer added. It can name only the two keys of the table; a record that names another binding stops this part with exit 1 and no change. `apply` writes the record before the key file, `remove` after it.
+- `remove` deletes a recorded binding only when it is the one `Global` binding of its key in the file and holds the action of the table. In each other case, for example a second binding of the same key that the user added, it leaves the file as it is and prints one `skipped:` line. It also deletes a block that it leaves empty.
+- A change of an existing `keybindings.json` makes one backup `keybindings.json.bak-<UTC time>` first. A link, a file that is not valid JSON, or a `bindings` key that is not a list stops this part with exit 1, and the status line part still runs.
+
+Observed with Claude Code 2.1.334 in a scratch session with `claude --plugin-dir`: the classic hooks and the module load from one `hooks.json`; the watch row shows a live `watch.py` record and goes away after the wait; alt+e moves the level and goes from `max` to `low`. Not verified: a Claude Code version without modules in `hooks.json`, and the `kill -0` check of the watch row on macOS.
+
 ### Claude Code status line
 
 `claude-code/scripts/statusline-pi-footer.mjs` renders the Pi operations footer (layout v4) as the Claude Code status line. It reads the Claude Code status line JSON on standard input, the session transcript, Git state, configured health URLs and the quota meters of one Pi profile, and passes them to `extensions/ops-footer` of this package.
@@ -626,7 +652,7 @@ Environment variables:
 | `PI_FOOTER_NO_REFRESH` | `1`: start no background refresh child (for offline tests) |
 | `PI_FOOTER_DEBUG` | `1`: print errors to stderr before running `~/.claude/statusline.sh` fallback |
 
-Install or remove the `statusLine` key in `<claude-dir>/settings.json` with the standalone opt-in script from the kit root:
+Install or remove the `statusLine` key in `<claude-dir>/settings.json` and the keys of [the panel](#claude-code-panel) in `<claude-dir>/keybindings.json` with the standalone opt-in script from the kit root:
 
 ```sh
 node packages/tenantext/claude-code/install-statusline.mjs plan   [--claude-dir DIR] [--replace]
@@ -639,6 +665,7 @@ node packages/tenantext/claude-code/install-statusline.mjs remove [--claude-dir 
 - Before modifying an existing `settings.json`, the installer writes a backup `settings.json.bak-<UTC time>` (`O_EXCL`, never overwrites) and preserves other keys and indentation.
 - Ownership follows `scripts/kit_agy.py`: an existing `statusLine` is replaced only when it equals the recorded object as JSON (for example after moving the clone), or when `--replace` is passed. Otherwise `apply` prints a `skipped:` line and changes nothing.
 - `remove` deletes `statusLine` only while it equals the record and writes `{"version": 1, "statusLine": null}` to the record. To restore an older `statusLine` replaced with `--replace`, restore from the `.bak-<UTC time>` backup.
+- `--replace` applies only to `statusLine`. A refused or skipped `statusLine` does not stop the key bindings. For the key bindings, see [the panel](#claude-code-panel).
 - The main `install.sh` does not install it.
 
 Files:
@@ -647,7 +674,7 @@ Files:
 | --- | --- |
 | `.claude-plugin/marketplace.json` | Marketplace manifest at the package root (`packages/tenantext`) |
 | `claude-code/.claude-plugin/plugin.json` | Plugin manifest |
-| `claude-code/hooks/hooks.json` | `SessionStart` hooks, matcher `startup\|resume\|clear\|compact` (Simplified English injection and detached Travelr session job launcher); `PreToolUse` hook for `Bash`; opt-in `Stop` (`async: true`) and `UserPromptSubmit` hooks for the owner-task rail |
+| `claude-code/hooks/hooks.json` | `modules`: the panel module `panel.tsx`. `SessionStart` hooks, matcher `startup\|resume\|clear\|compact` (Simplified English injection and detached Travelr session job launcher); `PreToolUse` hook for `Bash`; opt-in `Stop` (`async: true`) and `UserPromptSubmit` hooks for the owner-task rail |
 | `claude-code/scripts/owner-popup-hook.mjs` | Opt-in launcher for the owner-task rail (`owner-popup/`); silent exit 0 unless `~/.config/owner-popup/settings.json` enables it |
 | `claude-code/scripts/session-start.mjs` | Emits the rule block as `additionalContext`, records the run, exits 0 on every path |
 | `claude-code/scripts/travelr-job.mjs` | `SessionStart` launcher for Travelr (`startup` and `clear` only): starts `servr travelr job` detached when `servr` is on `PATH`, prints nothing, exits 0 on every path |
@@ -656,7 +683,9 @@ Files:
 | `claude-code/scripts/claude-mode.mjs` | Controller used by the user-only `/claude-mode` command |
 | `claude-code/bin/tenant-claude.mjs` | Separate shell selection and launch actions |
 | `claude-code/install-launcher.mjs` | Standalone, collision-preserving launcher installation. `--account` links `claude-account`. `--slots` links `claude1` and `claude2` |
-| `claude-code/install-statusline.mjs` | Standalone opt-in installer (`plan`, `apply`, `remove`) for the Claude Code `statusLine` key in `settings.json` with backup and ownership record |
+| `claude-code/hooks/panel.tsx` | The panel above the prompt: the watch row and the effort switch |
+| `claude-code/hooks/watch-row.ts` | The rules of the watch row, without `$` and without Node |
+| `claude-code/install-statusline.mjs` | Standalone opt-in installer (`plan`, `apply`, `remove`) for the Claude Code `statusLine` key in `settings.json` and the panel keys in `keybindings.json`, each with backup and ownership record |
 | `claude-code/scripts/statusline-pi-footer.mjs` | Claude Code `statusLine` script rendering `extensions/ops-footer` and caching context window metadata in `session-<id>.json` |
 | `claude-code/bin/claude-slot.sh` | The `claude1` and `claude2` launchers: Claude Code with the login of one account slot and the shared setup of `~/.claude`. See [Claude accounts](docs/claude-accounts.md#claude1-and-claude2) |
 | `claude-code/bin/claude-slot.mjs` | The checks and the mirror of `claude1` and `claude2`, before `claude-slot.sh` starts `claude` |
@@ -665,8 +694,8 @@ Files:
 | `claude-code/scripts/pre-tool-use.mjs` | `PreToolUse` hook for `Bash`. Denies a command that matches a rule, and allows the call on every failure |
 | `claude-code/scripts/command-rules.mjs` | The command rules and their matcher. The Pi extension `command-rules` imports this file |
 | `claude-code/scripts/rules.mjs` | Copy of `src/rules.ts`. A test asserts the two blocks are identical |
-| `claude-code/commands/spawn_agent.md` | Backs `/spawn_agent`. Copy of `skills/herdr/commands/spawn_agent.md`; a test asserts the two are identical |
-| `claude-code/commands/handoff_coordinator.md` | Backs `/handoff_coordinator`. Copy of `skills/herdr/commands/handoff_coordinator.md`; a test asserts the two are identical |
+| `claude-code/commands/spawn_agent.md` | Backs `/tenantext:spawn_agent` in Claude Code and in a Pi profile of the kit `install.sh`. Copy of `skills/herdr/commands/spawn_agent.md`; a test asserts the two are identical |
+| `claude-code/commands/handoff_coordinator.md` | Backs `/tenantext:handoff_coordinator` in Claude Code and in a Pi profile of the kit `install.sh`. Copy of `skills/herdr/commands/handoff_coordinator.md`; a test asserts the two are identical |
 | `claude-code/build-skills.py` | Builds the generated `claude-code/skills/` from the skills that the kit manifest declares, with the licence texts |
 
 ## Develop
@@ -736,14 +765,14 @@ The skill ships no model choice. Optional `~/.config/herdr-skill/models.json` su
 `XDG_CONFIG_HOME` replaces `~/.config` when set. A named model skips the file; a requested thinking level wins.
 With no local choice, the harness uses its own default.
 
-The Claude Code plugin ships the skill, `/spawn_agent` and `/handoff_coordinator`; plugin users do not need the installer.
+The Claude Code plugin ships the skill, `/tenantext:spawn_agent` and `/tenantext:handoff_coordinator`; plugin users do not need the installer. A Pi profile of the kit `install.sh` gets the commands under both names; see [the commands of the herdr skill](../../docs/herdr-setup.md#the-commands-of-the-herdr-skill).
 Install at user level for Pi or Claude Code without the plugin:
 
 ```bash
 skills/herdr/install.sh
 ```
 
-The installer makes `~/.agents/skills/herdr` a link to `skills/herdr` of the checkout, links it into `~/.claude/skills/` and `~/.pi/agent/skills/`, and installs the `/spawn_agent` and `/handoff_coordinator` commands. A real directory at `~/.agents/skills/herdr` moves to a backup name beside it first. A pull of the checkout updates the installed skill at once. Pi can find the skill in more than one place; its user directory has priority, so Pi loads the linked folder. The tools and skills of the roles are a catalog in `skills/herdr/resources.json`. Each entry has an ordered list of locations; the launch uses the first one that is present and leaves out an entry that is absent. A machine file at `~/.config/herdr-skill/resources.json` adds or replaces entries for one machine; `resources.local.example.json` shows the format. No entry is required: an entry that is absent does not stop a launch.
+The installer makes `~/.agents/skills/herdr` a link to `skills/herdr` of the checkout, links it into `~/.claude/skills/` and `~/.pi/agent/skills/`, and links the commands `/spawn_agent` and `/handoff_coordinator` to `commands/` of the skill: into `~/.pi/agent/prompts/`, and into `~/.claude/commands/` unless an installed `tenantext` plugin ships the command and `enabledPlugins` of `~/.claude/settings.json` does not turn it off. A real directory at `~/.agents/skills/herdr`, or a real file at the path of a command link, moves to a backup name beside it first. Another link or entry at the path of a command link stays, with one `skipped:` line. A pull of the checkout updates the installed skill at once. Pi can find the skill in more than one place; its user directory has priority, so Pi loads the linked folder. The tools and skills of the roles are a catalog in `skills/herdr/resources.json`. Each entry has an ordered list of locations; the launch uses the first one that is present and leaves out an entry that is absent. A machine file at `~/.config/herdr-skill/resources.json` adds or replaces entries for one machine; `resources.local.example.json` shows the format. No entry is required: an entry that is absent does not stop a launch.
 
 Tests need no Herdr server:
 

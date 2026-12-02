@@ -433,6 +433,18 @@ test("a project setup upgrades the prior Compare-only AGENTS block to include Fe
   assert.equal(mergeAgentsBlock(text).action, "current");
 });
 
+test("a project setup upgrades the prior 2-or-3 Compare and Feedback AGENTS block to 2 to 4", (t) => {
+  const cwd = fixture(t);
+  const prior = `<!-- walkr:start -->\n## Walkr Compare and Feedback\n\nTo let the owner pick among 2 or 3 prepared options side by side, read the installed walkr-compare skill.\nFor quick feedback on a component chunk, a decision tree, or a grill-me session with expandable options, read the installed walkr-feedback skill.\nUse walkr when a request names Walkr and no mode. Core, Double, Coinflip and Trainer are retired.\nSkill invocation does not authorize deployment or a chat connection.\n<!-- walkr:end -->\n`;
+  const file = path.join(cwd, "AGENTS.md");
+  put(file, `# House rules\n\n${prior}`);
+  const result = installSkills(cwd, { home: fixture(t) });
+  assert.ok(result.includes("Updated AGENTS.md"));
+  const text = fs.readFileSync(file, "utf8");
+  assert.match(text, /2 to 4 prepared options side by side/);
+  assert.equal(mergeAgentsBlock(text).action, "current");
+});
+
 for (const body of [
   "# Project\nWe use human-review our own way.\n",
   "## Reviewing files and localhost pages with human-review\n\nCustom policy.\n",

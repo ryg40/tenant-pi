@@ -48,7 +48,7 @@ entry of `contract.json`. Report the line to the user.
 | "the pane to the right", "the other pane", "that session", "the existing agent", "use the pane" | A. Use a pane that exists. Do not start a pane. |
 | "read the pane", "what is that agent doing" | A, steps A1 and A3 only. Send no input. |
 | "spawn", "launch", "start", "new pane", "delegate", "fan out", "task session", "herdr fable", "herdr opus" | B. Start a new agent. |
-| "handoff to a new <model> coordinator", "hand off" | Write the handoff file, then run `python3 $S/handoff.py --file <handoff.md> --model <model>` in Claude Code (`run_in_background: true`), in Pi, or in `agy` (as one plain background command with `BypassSandbox` set to true). It closes your pane after a confirmed handoff; on herdr-core it ends your terminal (the app then closes its pane). See `SPAWN.md`, "Coordinator handoff". |
+| "handoff to a new <model> coordinator", "hand off" | Read `SPAWN.md`, "Coordinator handoff", and do its steps before the run: the task panes, your background waits and the page entry. Write the handoff file, then run `python3 $S/handoff.py --file <handoff.md> --model <model>` in Claude Code (`run_in_background: true`), in Pi, or in `agy` (as one plain background command with `BypassSandbox` set to true). It closes your pane after a confirmed handoff; on herdr-core it ends your terminal (the app then closes its pane). |
 | "solo", "no task sessions", "do it yourself" | Neither. Do the work yourself. |
 
 A direction ("right", "left", "below") or the name of a pane always points to a
@@ -131,6 +131,8 @@ In Pi, `herdr_watch_start` with `wait_only: true` and no prompt runs that form i
 ## B. Start a new agent
 
 One command, four inputs. Read `SPAWN.md` in this skill directory before the first launch.
+
+Do not read `SPAWN.md` at the start of a session. For a launch, read the sections that it needs: 1, 2 and 3, also 2a when the launch uses a machine file of resources, 3a in a pane of the Herdr app and 3b for an `agy` pane. For a handoff, read only "Coordinator handoff". When this file points to one section of `SPAWN.md`, read that section when you need it. In `agy`, one read gives at most 46,080 bytes, so read a section by its line range. For the inputs of a script, read only the usage text at its top, or run `spawn.py --dry-run`.
 
 ```bash
 python3 $S/spawn.py --harness <pi|claude|agy> --role <role> [--account <1|2>] [--model <name>] [--thinking <level>] --cwd "$PWD"

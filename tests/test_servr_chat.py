@@ -1,7 +1,8 @@
 """The WebSocket of a chat page of servr, with a fake chat bridge on the PATH of the server: a refused handshake starts
 no bridge; a line above the limit ends the bridge and goes to no page; the bridge ends when its socket ends; a fifth
 socket is refused and a closed one frees its place; a frame that names a length above the limit closes the socket and
-reaches no bridge; a Close frame with a payload of one byte gets the close code 1002; a frame that is no command
+reaches no bridge; a Close frame with a payload of one byte, and a 64-bit length with its highest bit set, get the
+close code 1002; a frame that is no command
 reaches no bridge; a socket whose login session ends closes at the next ping, and a command after the end reaches no
 bridge. The list page answers also when the list of the bridge never ends. After the Close frame of the page, no
 waiting command reaches the bridge. The thread page turns HTML in the text of a message into text, not into an
@@ -198,6 +199,12 @@ class ChatSocketTests(unittest.TestCase):
         client = self.open('t1')
         # A zero mask and one byte: a Close payload is empty or starts with a status code of two bytes.
         client.sock.sendall(bytes((0x80 | CLOSE, 0x80 | 1)) + bytes(4) + b'\x03')
+        self.assertEqual((CLOSE, (1002).to_bytes(2, 'big')), client.frame())
+
+    def test_a_64_bit_length_with_its_highest_bit_set_gets_the_close_code_1002(self):
+        client = self.open('t1')
+        # The highest bit makes the length invalid: a protocol error (1002), not a frame that is too big (1009).
+        client.sock.sendall(bytes((0x80 | TEXT, 0x80 | 127)) + (1 << 63).to_bytes(8, 'big') + bytes(4))
         self.assertEqual((CLOSE, (1002).to_bytes(2, 'big')), client.frame())
 
     def test_a_frame_that_is_no_command_reaches_no_bridge_and_the_page_gets_an_error_frame(self):

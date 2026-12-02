@@ -9,7 +9,7 @@ The files of the kit component `agy`. They set up Antigravity CLI (`agy`) with t
 | Place | What |
 | --- | --- |
 | `~/.gemini/config/rules/style.md` | Link to `rules/style.md`: the Simplified English rules of tenantext (the text of `/tenantext:ste rules`), always on. The result format of a role prompt and the report form of the dummies skill come first; the Simplified English rules apply to their content. |
-| `~/.gemini/config/rules/tenant-kit.md` | Link to `rules/tenant-kit.md`: the terms line, the pointers to the kit skills and to `~/.agents/skills/`, the sandbox use of the kit scripts and two coordinator rules, always on. |
+| `~/.gemini/config/rules/tenant-kit.md` | Link to `rules/tenant-kit.md`: the terms line, the pointers to the kit skills and to `~/.agents/skills/`, the sandbox use of the kit scripts and four coordinator rules, always on. |
 | `~/.gemini/config/rules/tenant-kit-artifactr.md` | Link to `rules/tenant-kit-artifactr.md`, only with the module `servr`. |
 | `~/.gemini/config/skills/<name>` | One link for each kit skill of the chosen modules. |
 | `~/.gemini/config/skills/handoff_coordinator`, `spawn_agent` | Only when the skill `herdr` is in the `--skill` list: links to `skills/handoff_coordinator` and `skills/spawn_agent` of this component. In `agy`, each skill is a slash command (`/<name>`), so these provide `/handoff_coordinator` and `/spawn_agent`. Claude Code and Pi also name them `/tenantext:handoff_coordinator` and `/tenantext:spawn_agent`; `agy` gets no such name, because its documents do not show that a skill name with a colon gives a slash command. A run without `herdr` removes the kit's links. |

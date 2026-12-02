@@ -129,7 +129,7 @@ THREAD = ('<div id="chat" class="chat" data-address="{address}">\n' + ICONS + '\
           '<div class="dock"><div class="col"><div id="place" class="place"></div></div></div>\n'
           '</div>')
 MISSING = ('<p id="missing"{hidden}>The Herdr chat bridge is not installed. The command '
-           '<code>scripts/mods-local install --with-chat-bridge</code> of the Herdr app (<code>herdr-app</code>) '
+           '<code>scripts/mods-local install --with-chat-bridge</code> of the Herdr app (the repository <code>tenant-herdr</code>) '
            f'writes the launcher <code>{PROGRAM}</code>.</p>')
 
 

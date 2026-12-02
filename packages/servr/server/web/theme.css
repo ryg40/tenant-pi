@@ -6,7 +6,7 @@
    data-theme on the root element to the theme that the reader chose.
 
    The rules of Torch Light, Statue Light, Statue Dark and Soft Day end with a block of chat tokens between two marks.
-   Another repository reads these blocks; the README of servr describes their form.
+   External programs can read these blocks, so their form is a fixed contract; the README of servr describes it.
 
    Torch Light is the theme of a page with no data-theme and with an unknown one, so a page shows it also with no
    script. In Walkr, the bare :root block is Original Light, and each other theme starts from it. Here the bare :root

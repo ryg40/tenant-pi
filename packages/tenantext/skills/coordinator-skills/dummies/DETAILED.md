@@ -86,6 +86,7 @@ The owner chose to hold the release: the tag gets no release entry until its mac
 11. URLs: each URL in full as plain text at the end of its line, with no Markdown link, no short form and no line break.
    - Panes: Name a pane as `<repo>/<role><n>` (`tenant-pi/worker1`, `tenant-pi/coordinator`): copy the `say` field of the Herdr scripts. With no such field, build it from the pane name `<repo>-<role>-<n>`. Write an address such as `t17m` only in a command.
 12. Teach a junior developer: short full sentences in the language rules of the session, with each article and each verb. Give a new term its meaning.
+13. Between tool calls, write at most one short sentence of status, and only when the state changed. Do not announce the next step ("Next, I will ...") and do not write a line that says only that you wait. A report does not copy a file that you wrote in the same turn: give its absolute path and the result.
 
 ## 2. The outcome
 

@@ -2,7 +2,7 @@
 
 servr, the local server of `packages/servr`, has the section Chatr. Its thread page `/chat/t/<address>` shows the live chat of one terminal of the Herdr app. When the chat bridge of the Herdr app is installed, the page opens one WebSocket to servr. For each socket, servr starts the bridge as a child process and sends each line of the bridge to the page. A socket whose bridge does not start ends with `servr.closed`.
 
-This document is the contract between servr and the page: the address, the sign-in, the refusals, the frames that servr makes, the frames of the page that servr passes to the bridge, the limits and the rules of the child process. The lines of the bridge follow the chat stream contract of the Herdr app, `docs/chat-stream.md` of the repository `herdr-app`. This document does not repeat them. [The Chatr section](../README.md#the-chatr-section) of the README says what the pages show.
+This document is the contract between servr and the page: the address, the sign-in, the refusals, the frames that servr makes, the frames of the page that servr passes to the bridge, the limits and the rules of the child process. The lines of the bridge follow the chat stream contract of the Herdr app, `docs/chat-stream.md`. The bridge and that contract come with the Herdr app, whose public repository is `tenant-herdr` on GitHub, in the same account as this repository. A release of the Herdr app whose `scripts/mods-local install` has no option `--with-chat-bridge` does not have the bridge yet. This kit does not distribute the bridge. This document does not repeat the lines of the bridge. [The Chatr section](../README.md#the-chatr-section) of the README says what the pages show.
 
 ## Address
 
@@ -92,7 +92,7 @@ A socket can also end with no `servr.closed`: the page closes it, the connection
 | Frame of the page | Close code |
 | --- | --- |
 | A binary frame. | 1003 |
-| A frame in parts, a frame with a reserved bit, a frame with no mask, an unknown opcode, a control frame above 125 bytes, or a length that is not in its shortest form. | 1002 |
+| A frame in parts, a frame with a reserved bit, a frame with no mask, an unknown opcode, a control frame above 125 bytes, a length that is not in its shortest form, or a 64-bit length with its highest bit set. | 1002 |
 | A text frame with a payload length above 65,536 bytes. servr refuses it as soon as it has the length field, and does not wait for the payload. | 1009 |
 | A text frame that is not valid UTF-8. | 1007 |
 | A Close frame with a payload of 1 byte, or with a status code that a Close frame cannot hold: below 1000, 1004 to 1006, 1015 to 2999, or above 4999. | 1002 |

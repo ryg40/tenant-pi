@@ -5,7 +5,7 @@ argument-hint: "[pi|claude|claude1|claude2|agy] [coordinator|researcher|scout|wo
 
 Start a new Herdr agent for: $ARGUMENTS
 
-Load the herdr skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi. Use function B. Read `SPAWN.md` in the skill directory.
+Load the herdr skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi. Use function B. In `SPAWN.md` in the skill directory, read the sections that function B names for a launch.
 
 1. Take harness (`pi`, `claude` or `agy`), role, model and thinking level from the arguments. `claude1` or `claude2` in place of `claude` is the optional account of the claude harness: give `--harness claude --account 1` or `2`. Pass the model and the thinking level as I give them. If I give no model, leave it out only when the local models file names one for the role and the harness; else ask me for it, because `spawn.py` starts no `pi` or `claude` pane without a model. An `agy` pane without a model starts with the default model of `agy`. If I give no thinking level, leave it out. Ask me only if two roles fit the task.
 2. If the request names a pane that exists already, do not start a pane. Use function A of the skill.

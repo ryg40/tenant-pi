@@ -186,8 +186,9 @@ class WebSocket:
             if len(data) < start:
                 return None
             size = int.from_bytes(data[2:start], 'big')
-            # The shortest form of the length is the only valid one.
-            if size < (126 if start == 4 else 65536):
+            # The shortest form of the length is the only valid one, and a 64-bit length has its highest bit at 0
+            # (RFC 6455, section 5.2).
+            if size < (126 if start == 4 else 65536) or size >> 63:
                 raise Failure(1002)
         if size > self.limit:
             raise Failure(1009)

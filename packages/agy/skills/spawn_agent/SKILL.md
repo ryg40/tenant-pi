@@ -9,7 +9,7 @@ Read these three files in `~/.gemini/config/skills/herdr/` before you start a pa
 
 1. `~/.gemini/config/skills/herdr/commands/spawn_agent.md` (the command rules and steps)
 2. `~/.gemini/config/skills/herdr/SKILL.md` (use function B, or function A when the pane already exists)
-3. `~/.gemini/config/skills/herdr/SPAWN.md`
+3. `~/.gemini/config/skills/herdr/SPAWN.md`, only the sections that function B of `SKILL.md` names for a launch, each by its line range
 
 Follow every rule and step in `commands/spawn_agent.md`, with three `agy` adaptations:
 

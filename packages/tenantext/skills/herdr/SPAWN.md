@@ -680,7 +680,7 @@ On herdr-core (a pane of the Herdr app) the steps and the exits are the same, wi
 - Failed kill: the local record is written back and the exit is 8. While your terminal stays live, the helper removes nothing.
 - To show a pane to the user, use `hc read <address>` in place of `herdr agent read`.
 
-The command closes your own pane after a confirmed handoff; do not close it yourself. Stop your own background waits on task panes before you run it, or let the new coordinator collect those replies with `ask.py <pane-id> --wait-only`. Your last message before the close is a short report in the active report format, with its Next block.
+The command closes your own pane after a confirmed handoff; do not close it yourself. No later turn follows, so before you run it, close each task pane that is done and whose result you have (`python3 $S/close.py <name>`), except a pane that the user said to keep ("leave open", "HITL" or "I'll review"). When the state check of `dummies` shows `log: on`, add the page entry of your session before the run, as `dummies/LOG.md` says. Stop your own background waits on the other task panes before you run it, or let the new coordinator collect those replies with `ask.py <pane-id> --wait-only`. Your last message before the close is a short report in the active report format, with its Next block.
 
 | Exit of `handoff.py` | Meaning | What to do |
 | --- | --- | --- |

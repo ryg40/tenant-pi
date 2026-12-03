@@ -699,14 +699,16 @@ The exits of `spawn.py`:
 | --- | --- | --- |
 | 0 | The agent is ready | Send the task. |
 | 2 | An input is not valid, for example no model from the request or `models.json` (for `pi` and `claude`), or `agy` is not in `PATH`. Nothing was started | Read the message. Correct the input: for a missing model, ask the user for one. |
-| 4 | The agent stopped at a startup question, for example folder trust | `herdr agent read <pane-id> --source visible`, in the Herdr app `hc read <address>`. Show the question to the user. Wait for the decision. |
+| 4 | The agent stopped at a startup question, for example folder trust. The standard error ends with the screen of the new pane, at most 1500 characters, under a line that names the read command | Show the question to the user. Wait for the decision. When the screen text is missing, read it with `herdr agent read <pane-id> --source visible`, in the Herdr app `hc read <address>`. |
 | 1 | The start failed. The new pane is closed again | Read the error. |
 
 `herdr_spawn` gives the same exit codes. On exit 1, 2 or 4 it returns an error
 result with the exit code, its meaning, and the last lines of the standard error
 and the output of `spawn.py`. It starts no watch then. On exit 4 the error
-result also names the pane ID and the name. It has no `close:` command, because
-the pane waits for the decision of the user.
+result also names the pane ID and the name, and says that the question is the
+screen text at the end of the standard error. It names `last-reply.py` for an
+empty text. It has no `close:` command, because the pane waits for the decision
+of the user.
 
 `spawn.py` sets the role prompt and the result format. Do not add them to the
 task file.

@@ -2,6 +2,7 @@
 // effort switch. See the README of packages/tenantext, section "Claude Code panel".
 import type { EngineInterface, Register } from 'claude-code'
 
+import { registerReplyColors } from './reply-colors'
 import { watchFolder, watchRow } from './watch-row'
 
 const LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
@@ -65,7 +66,14 @@ async function readWatch($: EngineInterface, folder: string, hasProc: boolean): 
   })
 }
 
-export const register: Register = on => {
+// A plugin names one hooks module, so the panel module also adds the hooks of the reply colors.
+export const register: Register = (on, options) => {
+  // A failure of the reply colors must not stop the setup of the panel.
+  try {
+    registerReplyColors(on, options)
+  } catch {
+    // The engine draws the replies in its own way.
+  }
   let level: Level | null = null
   let watch: string | undefined
   let polling: { cancel: () => void } | undefined

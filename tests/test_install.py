@@ -126,8 +126,8 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         result = self.install(mode='upgrade', shell='none')
         self.success(result)
         self.assertEqual('light', json.loads((self.profile / 'settings.json').read_text())['theme'])
-        # The plan says in one line that the value of the profile stays.
-        self.assertEqual(1, sum(line.startswith('theme: "light" stays') for line in result.stdout.splitlines()))
+        # The plan names the value of the profile in one line.
+        self.assertEqual(1, sum(line.startswith('theme:') and '"light"' in line for line in result.stdout.splitlines()))
 
     def test_new_and_collision(self):
         result = self.install(shell='none')
@@ -741,10 +741,34 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         result = self.interactive([('Claude Code plugin', 'no')],
                                   '--upgrade', 'demo', '--shell', 'none', '--with', 'computer-use', '--yes')
         self.success(result)
-        self.assertFalse((self.home / 'claude-calls').exists())
+        # The tenantext plugin row runs with ~/.claude; the computer-use plugin needs its yes.
+        self.assertNotIn('computer-use-linux', (self.home / 'claude-calls').read_text())
         self.success(self.run_install('--upgrade', 'demo', '--shell', 'none', '--with', 'computer-use',
                                       '--yes', '--claude-plugin'))
-        self.assertTrue((self.home / 'claude-calls').exists())
+        self.assertIn('computer-use-linux', (self.home / 'claude-calls').read_text())
+
+    def test_tenantext_plugin_is_installed_or_updated_for_the_user(self):
+        (self.home / '.claude').mkdir()
+        # No claude command: the row is skipped.
+        self.success(self.install(shell='none'))
+        self.command('claude', 'echo "$*" >> "$HOME/claude-calls"\n'
+                               'case "$*" in\n'
+                               '  "plugin marketplace list --json") cat "$HOME/markets.json" 2>/dev/null || echo "[]" ;;\n'
+                               '  "plugin list --json") cat "$HOME/plugins.json" 2>/dev/null || echo "[]" ;;\n'
+                               'esac\n')
+        calls = self.home / 'claude-calls'
+        # A new host: the marketplace from the kit clone, then the plugin for the user.
+        self.success(self.install(mode='upgrade', shell='none'))
+        self.assertEqual(['plugin marketplace add ' + str(ROOT / 'packages/tenantext'),
+                          'plugin install tenantext@tenantext --scope user'],
+                         [line for line in calls.read_text().splitlines() if '--json' not in line])
+        # An installed plugin: both get an update, and no second install runs.
+        (self.home / 'markets.json').write_text(json.dumps([{'name': 'tenantext'}]))
+        (self.home / 'plugins.json').write_text(json.dumps([{'id': 'tenantext@tenantext', 'scope': 'user'}]))
+        calls.write_text('')
+        self.success(self.install(mode='upgrade', shell='none'))
+        self.assertEqual(['plugin marketplace update tenantext', 'plugin update tenantext@tenantext --scope user'],
+                         [line for line in calls.read_text().splitlines() if '--json' not in line])
 
     def test_dummies_runs_the_skill_script_for_the_profile_only_on_its_yes(self):
         # A fake state.py records its call; the real one would write the state file of the tester.

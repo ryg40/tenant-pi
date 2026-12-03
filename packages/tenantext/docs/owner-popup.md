@@ -1,6 +1,6 @@
 # Owner-task rail (owner-popup)
 
-When a Claude Code coordinator in a Herdr terminal ends a turn with a dummies report that has `Owner` or `Owner decides` actions, the owner-task producer streams those tasks as one A2UI v1.0 surface for each coordinator terminal (`owner-tasks:<address>`, for example `owner-tasks:t11y`) over a local WebSocket. The old shared surface ID `owner-tasks` is not sent. Each surface holds only the rows of its coordinator, with its own header naming the coordinator, its own status line, its own `Send N answers` button, and its own `Close` button. A locked surface has no `Send N answers` button, and the pending form of a send has no button.
+When a Claude Code coordinator in a Herdr terminal ends a turn with a dummies report that has `Owner` or `Owner decides` actions (the `Do` and `Decide` lines of the `## Owner` section in detailed report syntax 2), the owner-task producer streams those tasks as one A2UI v1.0 surface for each coordinator terminal (`owner-tasks:<address>`, for example `owner-tasks:t11y`) over a local WebSocket. The old shared surface ID `owner-tasks` is not sent. Each surface holds only the rows of its coordinator, with its own header naming the coordinator, its own status line, its own `Send N answers` button, and its own `Close` button. A locked surface has no `Send N answers` button, and the pending form of a send has no button.
 
 The title of the header (`hdr_title`) is the space name of the coordinator terminal: the text of its `hc get` label `where` before the last ` / `, for example `tenant-comfy` for `tenant-comfy / 1`. When the terminal has no such label, the title is `Owner tasks`. The caption `hdr_coord` holds the name and the address of the terminal, for example `tenant-comfy-coordinator-1 · t1s8`, or the address alone.
 
@@ -29,7 +29,7 @@ The picture shows the old layout of one row of cards, before the two-column surf
 
 ## When a row shows, and when Send works
 
-A row shows only when it has no condition. A row with a condition (the text between the actor and the colon, for example `Owner decides, after the review: ...`) gets no row on the surface. A report whose owner rows all have a condition gives no surface. The header count and the send line count only the rows on the surface. The coordinator repeats the row with no condition in a later report when it is ready for the answer.
+A row shows only when it has no condition. A row with a condition (the text between the actor and the colon, for example `Owner decides, after the review: ...`, or the italic text after the label, for example `*After the review:* Decide: ...`) gets no row on the surface. A report whose owner rows all have a condition gives no surface. The header count and the send line count only the rows on the surface. The coordinator repeats the row with no condition in a later report when it is ready for the answer.
 
 Send works only while the coordinator sits at its prompt and can receive. The hook events give this state: from its Stop event (the end of a turn with a report) to its next turn-start event. A delivered send starts a turn, and a line that the owner types in the terminal starts one too. From a delivered send that leaves rows, or from a turn-start, to the next report, the surface is locked:
 
@@ -76,14 +76,14 @@ Warning: through this forward, the report excerpts cross the network in plain HT
 
 | Path | Text | Where it goes |
 | --- | --- | --- |
-| Decider | Bounded excerpt (at most 800 characters; see exact rule below) and one task text per request; never `## Checks` or any other `## ` section, code fence, `>` quote line, or transcript | Loopback (`http://127.0.0.1:9301`), local container, no gateway |
+| Decider | Bounded excerpt (at most 800 characters; see exact rule below) and one task text per request; never `## Checks` or any other `## ` section, code fence, `>` quote line other than a warning, or transcript | Loopback (`http://127.0.0.1:9301`), local container, no gateway |
 | Writer | The same bounded excerpt and the task texts of unsplit `Owner decides` rows only | The native `openai-codex` provider (`openai-codex/gpt-6-luna`) by default; or the LiteLLM gateway (`TENANTEXT_LITELLM_BASE_URL`, `TENANTEXT_LITELLM_API_KEY`) when configured with a `litellm-codex/*` model |
 
 How the bounded excerpt is extracted (`rows.ts:extractExcerpt`):
 
 - Code fences and `>` quote lines are stripped first.
 - Compact format (`**REPORT ...**` or `**OUTCOME**`) is recognized only at the report's legal start (the first non-empty readable line, or the first non-empty line after an `added:` line), never by searching later text; for a compact report, the excerpt holds that header line and any `**Warning:**` lines before `**Next:**` or any `## ` heading.
-- Any other report is read as detailed format: the excerpt holds only the first paragraph and any `**Warning:**` lines appearing before the first `## ` heading. A `**REPORT ...**` or `**OUTCOME**` line inside `## Checks` never enters the excerpt.
+- Any other report is read as detailed format: the excerpt holds only the first paragraph and any `**Warning:**` lines appearing before the first `## ` heading. A quote warning `> **Warning:** ` enters the excerpt as a plain `**Warning:**` line. A warning line after the first heading stays out of the excerpt, but it still stops the next-prompt draft. A `**REPORT ...**` or `**OUTCOME**` line inside `## Checks` never enters the excerpt.
 
 A report whose `Owner decides` rows all split never invokes the writer, so no text leaves the computer.
 

@@ -96,7 +96,7 @@ This is the chat contract of the report and outcome. `LOG.md` and report readers
 
 Compatibility: syntax 2 replaces syntax 1. Programs reject legacy uppercase-subject reports and mixed forms as ambiguous; they use no fallback. Historical chat and log pages stay unchanged. No action label is converted into an item number.
 
-A program reads only the last assistant message of the session. It skips each line in a code fence and each line that starts with `>`: these are examples and quotes. A fence line starts with three or more backticks or three or more tildes, after at most three spaces. The fence closes at the next line that holds only the same character, at least as many times, after at most three spaces and before spaces only; with no such line, the fence runs to the end of the message. The program skips both fence lines and every line between them.
+A program reads only the last assistant message of the session. It skips each line in a code fence and each line that starts with `>`: these are examples and quotes. Only a quote line that matches `^> \*\*Warning:\*\* ` outside a fence still counts as a warning. A fence line starts with three or more backticks or three or more tildes, after at most three spaces. The fence closes at the next line that holds only the same character, at least as many times, after at most three spaces and before spaces only; with no such line, the fence runs to the end of the message. The program skips both fence lines and every line between them.
 
 Each pattern matches one whole line without its line end. A program removes no space from a line: a block line that ends with a space matches no pattern, so the report is ambiguous. A condition holds no colon, because the first colon after the actor ends the condition.
 
@@ -112,11 +112,11 @@ none     ^\*\*Next:\*\* None\. \S(?:.*\S)?$
 
 - The block in order: one `report` or `outcome` line, the `item` lines, the `warning` lines, then one `next` line or one `none` line. Empty lines can separate these groups. An empty line holds nothing or spaces only.
 - One or more `item` lines are required. One or more `action` lines follow the `next` line without an empty line between them.
-- The block ends at the first empty line after the last `action` line or after the `none` line, or at the end of the message. The prose follows that empty line, and a program does not read it.
+- The block ends at the first empty line after the last `action` line or after the `none` line, or at the end of the message. The prose follows that empty line. A program reads no block line from it, but a warning line there still counts (next section).
 - The first `action` line of each actor group is the recommendation: the first `Owner` or `Owner decides` line, and the first `Agent` line. The order of the groups is a rule for the writer: a program accepts the `Agent` lines before or after the owner lines. The capture groups of an `action` line give the action label, actor, optional condition and action text, not a subject reference.
 - Validate both sequences independently: item numbers start at `1` and increase by one; action labels follow section 3 from `a`.
 - Missing: no `report` or `outcome` line, or no `next` or `none` line after it.
-- Ambiguous: multiple report/outcome lines; an unknown or out-of-order block line; no items; `next` without an action directly below it; a duplicate, skipped, reordered or wrong-case label in either sequence. Legacy and mixed forms are ambiguous: a message that also holds a Next block of detailed report syntax 1 (`DETAILED.md` section 3) is mixed.
+- Ambiguous: multiple report/outcome lines; an unknown or out-of-order block line; no items; `next` without an action directly below it; a duplicate, skipped, reordered or wrong-case label in either sequence. Legacy and mixed forms are ambiguous: a message that also holds an action block of the detailed form (`DETAILED.md` section 3) is mixed.
 - There is no maximum count of items or actions. The warning count is a style rule only.
 - Missing, ambiguous and `none` reports give no suggestion. A program never guesses a subject link from position, label or prose.
 
@@ -127,6 +127,7 @@ Independent labels carry no subject linkage. The next-prompt reader therefore su
 - An `Owner` or `Owner decides` action, before or after the `Agent` actions.
 - A condition on any action.
 - A `Needs approval`, `Retired`, `Proposal` or `Blocked` item anywhere in the block.
-- Any warning line, or an unsafe character anywhere in the block: a control character, the tab too; a format character (Unicode category `Cf`, which holds the zero-width, hidden and bidirectional controls); U+2028 or U+2029.
+- A warning line anywhere in the readable lines, also after the block: a line that starts with `**Warning:**`, or a quote line that matches `^> \*\*Warning:\*\* `.
+- An unsafe character anywhere in the block: a control character, the tab too; a format character (Unicode category `Cf`, which holds the zero-width, hidden and bidirectional controls); U+2028 or U+2029.
 
 Otherwise the block holds only unconditional `Agent` actions, and only the first of them is eligible. `Done`, `Failed`, `Unverified` and `Running` are facts, not permission. The reader never promotes a later action when the first is ineligible. This rule intentionally hides safe actions beside unrelated approval or retired work rather than guessing their relation. Free text is not a machine-verifiable permission system. The draft says `Continue action <label>: <action text>` and remains subject to the normal safety and approval checks. Tab inserts only a draft; Enter submits it. The reader's length and editor/session guards can also suppress it.

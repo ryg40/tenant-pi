@@ -309,6 +309,8 @@ import tempfile
 
 
 PLUGIN = 'computer-use-linux@computer-use-linux'
+# The Claude Code plugin of the kit, from the folder marketplace packages/tenantext of the clone.
+TENANTEXT_PLUGIN = 'tenantext@tenantext'
 # The settings that install.sh writes for computer-use-macos: the bundled driver, the core tools, both confirmations.
 MACOS_DESKTOP_DEFAULTS = {'mode': 'bundled', 'toolProfile': 'core', 'confirmAppLaunch': True, 'confirmDangerousActions': True}
 
@@ -759,6 +761,10 @@ try:
             print('Claude Code plugin: ' + PLUGIN + (' (chosen)' if os.environ.get('plugin') == 'yes'
                                                       else ' (not chosen; --claude-plugin or a yes in a terminal is the yes)'))
         if (home / '.claude').is_dir():
+            print('Claude Code plugin: ' + TENANTEXT_PLUGIN
+                  + (' (install from ' + str(kit / 'packages/tenantext') + ' when absent, else update)'
+                     if shutil.which('claude') else ' skipped: no claude command on PATH'))
+        if (home / '.claude').is_dir():
             links = [dest.name for _, dest, skipped in claude_links() if not skipped]
             print('Claude skill links: ' + str(len(links)) + '\ntarget: ' + str(folder))
             for link in links:
@@ -902,6 +908,40 @@ try:
         else:
             print('plugin:  ' + PLUGIN + ' ' + version + ' differs from the kit pin ' + pin
                   + '; see docs/guides/modules.md#computer-use')
+    elif action == 'tenantext-plugin':
+        # The kit plugin for the user: add the marketplace and install the plugin when absent, else update both.
+        import subprocess
+
+        def claude(*args):
+            done = subprocess.run(['claude', *args])
+            if done.returncode:
+                fail('`claude ' + ' '.join(args) + '` exited ' + str(done.returncode))
+
+        def listed(*args):
+            done = subprocess.run(['claude', *args, '--json'], capture_output=True, text=True)
+            if done.returncode:
+                fail('`claude ' + ' '.join(args) + ' --json` exited ' + str(done.returncode))
+            try:
+                items = json.loads(done.stdout)
+                return [item for item in items if isinstance(item, dict)]
+            except (ValueError, TypeError) as error:
+                fail('cannot parse `claude ' + ' '.join(args) + ' --json` (' + type(error).__name__ + ')')
+
+        market = TENANTEXT_PLUGIN.split('@')[1]
+        known = any(item.get('name') == market for item in listed('plugin', 'marketplace', 'list'))
+        installed = any(item.get('id') == TENANTEXT_PLUGIN and item.get('scope') == 'user'
+                        for item in listed('plugin', 'list'))
+        # A marketplace of the user keeps its source; the update reads it again.
+        if not known:
+            claude('plugin', 'marketplace', 'add', str(kit / 'packages/tenantext'))
+        elif installed:
+            claude('plugin', 'marketplace', 'update', market)
+        if installed:
+            claude('plugin', 'update', TENANTEXT_PLUGIN, '--scope', 'user')
+            print('plugin:  ' + TENANTEXT_PLUGIN + ' updated')
+        else:
+            claude('plugin', 'install', TENANTEXT_PLUGIN, '--scope', 'user')
+            print('plugin:  ' + TENANTEXT_PLUGIN + ' installed for the user')
     elif action == 'alias' and shell != 'none':
         startup.parent.mkdir(parents=True, exist_ok=True)
         launcher.parent.mkdir(parents=True, exist_ok=True)
@@ -1183,6 +1223,12 @@ if [ "$plugin" = yes ]; then
     plugin_failed=yes
   fi
 fi
+# The Claude Code plugin of the kit: the approval of the run covers it, as it covers the Claude skill links. It comes
+# before the links, because the link step leaves out a command that an installed tenantext plugin ships.
+tenantext_failed=no
+if [ "$claude_dir" = yes ] && command -v claude >/dev/null 2>&1; then
+  helper tenantext-plugin || tenantext_failed=yes
+fi
 # The Claude Code AWS plugins after the yes: for the chosen rows, and off for the kit plugins of the other rows.
 aws_claude_failed=no
 if [ -n "$claude_aws" ] && { [ -n "$aws_chosen" ] || python3 "$kit/scripts/kit_aws.py" claude-installed --kit "$kit"; }; then
@@ -1234,6 +1280,10 @@ if [ "$dummies_failed" = yes ]; then
 fi
 if [ "$plugin_failed" = yes ]; then
   echo 'install: the Claude Code plugin step failed; the profile and the alias are in place' >&2
+  exit 1
+fi
+if [ "$tenantext_failed" = yes ]; then
+  echo 'install: the step of the Claude Code plugin tenantext failed; the profile and the alias are in place. See packages/tenantext/README.md#claude-code-plugin' >&2
   exit 1
 fi
 if [ "$aws_failed" = yes ]; then

@@ -10,11 +10,19 @@ This page is for a user who keeps this repository as the Pi configuration of a p
    git pull
    ```
 
-2. In each open Pi session, type `/reload`. Pi loads the changed extensions, skills and prompts of `packages/tenantext` again.
+2. Read the update block of each snapshot that the pull brought. The command prints the message of each new commit, the newest first.
+
+   ```sh
+   git log ORIG_HEAD..HEAD
+   ```
+
+   Each snapshot commit and its tag carry one update block. The block names the Pi pin, the package folders that need `npm ci --ignore-scripts`, and the install templates that changed. A pull over more than one snapshot brings more than one block, and `git log -1` shows only the last one. When the tag of a snapshot has a release entry on the release page of the repository, that entry holds the full release notes.
+
+3. In each open Pi session, type `/reload`. Pi loads the changed extensions, skills and prompts of `packages/tenantext` again.
 
 A pull changes no file of the profile directory. The profile keeps its `settings.json` and `models.json`; see [A template of the kit changed](POST_INSTALL.md#a-template-of-the-kit-changed).
 
-When the release notes name a package with `npm ci --ignore-scripts`, run that command in the folder of the package.
+When an update block names a package folder on the line `npm ci --ignore-scripts needed in:`, run `npm ci --ignore-scripts` in that folder.
 
 ## Checks
 

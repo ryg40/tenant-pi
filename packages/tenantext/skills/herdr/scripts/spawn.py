@@ -49,11 +49,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import _common  # noqa: E402
-from _common import (STATE_DIR, agent_info, api, catalog_lines, core_local, core_project, core_role, core_role_tab, ensure_layout, error_code, exit_codes, hc, herdr,  # noqa: E402
+from _common import (STATE_DIR, agent_info, api, catalog_lines, clip, core_local, core_screen, core_project, core_role, core_role_tab, ensure_layout, error_code, exit_codes, hc, herdr,  # noqa: E402
                      herdr_app_pane, live_agents, load_catalog, load_launch, make_name, mcp_servers, pane_label, panes, place_role_tab,
-                     read_record, remove_record, require_backend, require_herdr_env, say_name, tabs, write_record)
+                     read_record, remove_record, require_backend, require_herdr_env, say_name, screen_tail, tabs, write_record)
 
 EXIT = exit_codes("spawn")
+# herdr_spawn (herdr-watch) shows the last 2000 characters of stderr: the screen text at exit 4 and its header fit in them.
+SCREEN_CHARS = 1500
 
 THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
 HARNESSES = ("pi", "claude", "agy")
@@ -523,6 +525,8 @@ def send_agy_role_prompt(pane, name, out):
             print(json.dumps(dict(out, status="blocked", role_prompt=prompt_path(name))))
             print("The agent stopped at a question on its first message (the role prompt file). Read its screen, "
                   "show the question to the user, and wait for the decision.", file=sys.stderr)
+            command = f"hc read {pane}" if out.get("backend") == "herdr-core" else f"herdr agent read {pane} --source visible"
+            print_screen(lambda: p.stdout, command)
             sys.exit(EXIT["startup_question"])
         why = f"ask.py gave exit {p.returncode}"
     print(json.dumps(dict(out, status="role prompt not confirmed", role_prompt=prompt_path(name))))
@@ -530,6 +534,19 @@ def send_agy_role_prompt(pane, name, out):
     print(f"{why} on the first message of {pane}, the role prompt file; the pane stays "
           f"open. Read its screen before you send a task. {detail}".rstrip(), file=sys.stderr)
     sys.exit(EXIT["failed"])
+
+
+def print_screen(read, command):
+    """Print the screen of a new pane that waits at a startup question on stderr, as the last text of spawn.py.
+
+    `read` returns the text; a read that fails gives its error as the text. The header names the read command.
+    """
+    try:
+        text = (read() or "").strip()
+    except Exception as exc:  # the exit code stays 4 when the read fails
+        text = f"(the screen read failed: {exc})"
+    print(f"--- screen of the new pane (`{command}`) ---", file=sys.stderr)
+    print(clip(text, SCREEN_CHARS) if text else "(no screen text)", file=sys.stderr)
 
 
 def require_model(r):
@@ -686,6 +703,7 @@ def main():
         print("The agent stopped at a startup question (for example folder trust). "
               f"Read it with `herdr agent read {pane} --source visible`, show it to the user, and wait for the decision.",
               file=sys.stderr)
+        print_screen(lambda: screen_tail(pane, 40), f"herdr agent read {pane} --source visible")
         sys.exit(EXIT["startup_question"])
     if code != 0 or err or not data:
         herdr("pane", "close", pane)
@@ -823,6 +841,7 @@ def spawn_in_app(me, r, cfg, opts, extra, cwd):
     print(json.dumps(dict(out, status="blocked" if state == "blocked" else "no status yet")))
     print("The agent gave no ready status (for example a startup question such as folder trust). "
           f"Read it with `hc read {address}`, show a question to the user, and wait for the decision.", file=sys.stderr)
+    print_screen(lambda: core_screen(address, 40), f"hc read {address}")
     sys.exit(EXIT["startup_question"])
 
 

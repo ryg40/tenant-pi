@@ -88,8 +88,10 @@ class CoreCase(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def run_main(self, module, core, me, argv):
-        """Run main() of a script on the core backend with `me` as the caller. Return (exit code, stdout)."""
+    def run_main(self, module, core, me, argv, err=None):
+        """Run main() of a script on the core backend with `me` as the caller. Return (exit code, stdout).
+
+        `err` collects stderr when given."""
         found = {"backend": "core", "line": "core", "terminal": me["address"], "record": me,
                  "space": me["labels"].get("herdr.space"), "tab": me["labels"].get("herdr.tab")}
         env = {k: v for k, v in os.environ.items() if k != "HERDR_ENV"}
@@ -100,7 +102,7 @@ class CoreCase(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(_common, "hc", core), \
                 mock.patch.object(_common, "detect_backend", lambda: found), \
                 mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), \
-                contextlib.redirect_stderr(io.StringIO()):
+                contextlib.redirect_stderr(err or io.StringIO()):
             with mock.patch.object(module, "hc", core) if hasattr(module, "hc") else contextlib.nullcontext():
                 try:
                     module.main()
@@ -229,6 +231,36 @@ class FirstUse(CoreCase):
                 self.assertFalse(result["claimed"])
                 self.assertNotEqual(result["role"], "coordinator")
                 self.assertNotIn(("label", "t1", "skill.role=coordinator"), core.did("label"))
+
+
+class StartupQuestion(CoreCase):
+    """Exit 4 on herdr-core: no ready status, and stderr ends with the screen of the new terminal."""
+    QUESTION = "Do you trust the files in this folder?"
+
+    def run_blocked(self, core):
+        argv = ["spawn.py", "--harness", "claude", "--role", "worker", "--model", "prov/m", "--cwd", self.home]
+        err = io.StringIO()
+        with mock.patch.multiple(spawn, app_wait=lambda a, s: "blocked", system_prompt=lambda r, cfg=None: "prompt"), \
+                mock.patch.object(spawn, "herdr"):
+            code, out = self.run_main(spawn, core, terminal("t1"), argv, err)
+        self.assertEqual(code, spawn.EXIT["startup_question"])
+        self.assertEqual(json.loads(out)["status"], "blocked")
+        return err.getvalue()
+
+    def test_stderr_ends_with_the_screen_of_the_new_terminal(self):
+        core = FakeCore(terminal("t1"))
+        plain = core.__call__
+        core_call = lambda *a, timeout=None: (0, None, self.QUESTION) if a[0] == "read" else plain(*a, timeout=timeout)
+        err = self.run_blocked(core_call)
+        self.assertTrue(err.rstrip().endswith(self.QUESTION))
+        self.assertLess(err.index("startup question"), err.index(self.QUESTION))
+
+    def test_a_failed_screen_read_keeps_exit_4_and_names_the_read_command(self):
+        core = FakeCore(terminal("t1"))
+        plain = core.__call__
+        core_call = lambda *a, timeout=None: (124, None, "timeout") if a[0] == "read" else plain(*a, timeout=timeout)
+        err = self.run_blocked(core_call)
+        self.assertIn("hc read t99", err[-2000:])
 
 
 class Records(CoreCase):

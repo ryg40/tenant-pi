@@ -53,6 +53,20 @@ def _write_jsonl(path, rows):
     path.write_text('\n'.join(json.dumps(row) for row in rows) + '\n', encoding='utf-8')
 
 
+class DummiesReportTests(unittest.TestCase):
+    def test_detailed_syntax_2_gives_its_first_paragraph(self):
+        text = ('The fix is merged.\n\n> **Warning:** The tag is public.\n\n## ✓ Done\n\n'
+                '1. **Fix** - The fix is on main.\n\n---\n\n## Agent\n\n- **[A]** Read the log.')
+        self.assertEqual('The fix is merged.', travelr_job.extract_dummies_report(text))
+
+    def test_shared_reader_cases_give_the_same_class(self):
+        cases = json.loads((ROOT / 'packages/tenantext/test/report-reader-cases.json').read_text(encoding='utf-8'))
+        for case in cases['cases']:
+            with self.subTest(case['name']):
+                found = travelr_job.extract_dummies_report(case['text']) is not None
+                self.assertEqual(case['class'] == 'report', found)
+
+
 class TravelrJobTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix='travelr-job-test-')
@@ -86,7 +100,8 @@ class TravelrJobTests(unittest.TestCase):
             timeout=60,
         )
 
-    def write_pi_session(self, session_id, user_lines, role_line=None, minutes_ago=15):
+    def write_pi_session(self, session_id, user_lines, role_line=None, minutes_ago=15,
+                         report='**OUTCOME** Finished the sample work cleanly\n- **[1]** Done: Updated module.\n**Next:** None. Work complete.'):
         now = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
         sess_dir = self.pi_dir / 'sessions' / _pi_dir_name(self.repo)
         path = sess_dir / f'2026-11-28T10-00-00-000Z_{session_id}.jsonl'
@@ -111,7 +126,7 @@ class TravelrJobTests(unittest.TestCase):
             'timestamp': _iso(now),
             'message': {
                 'role': 'assistant',
-                'content': [{'type': 'text', 'text': '**OUTCOME** Finished the sample work cleanly\n- **[1]** Done: Updated module.\n**Next:** None. Work complete.'}],
+                'content': [{'type': 'text', 'text': report}],
             },
         })
         _write_jsonl(path, rows)
@@ -136,6 +151,17 @@ class TravelrJobTests(unittest.TestCase):
         self.assertEqual(1, job['schemaVersion'])
         self.assertIsNotNone(job['outcome'])
         self.assertGreaterEqual(len(job['events']), 2)
+
+    def test_lone_surrogate_in_report_does_not_stop_the_job(self):
+        self.write_pi_session('coord-sess-2', ['Plan the next milestone.', 'Check the diff and wrap up.'],
+                              report='**OUTCOME** The check name is \ud800.\n- **[1]** Done: The check passed.\n'
+                                     '**Next:** None. No work is left.')
+
+        done = self.run_servr('travelr', 'job', '--harness', 'pi', '--cwd', str(self.repo))
+        self.assertEqual(0, done.returncode, done.stderr.decode('utf-8', 'replace'))
+        jobs = sorted((self.travelr_dir / 'jobs').glob('*.json'))
+        self.assertEqual(1, len(jobs))
+        self.assertIn('The check name is', json.loads(jobs[0].read_text(encoding='utf-8'))['outcome'])
 
     def test_credential_shaped_user_line_is_dropped(self):
         now = datetime.now(timezone.utc) - timedelta(minutes=15)

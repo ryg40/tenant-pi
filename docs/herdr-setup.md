@@ -34,6 +34,16 @@ The extension `herdr-watch` finds the scripts of the Herdr skill at `~/.agents/s
 
 ## The Herdr check
 
+The doctor of the suite (`/tenantext-doctor` in Pi, `npm run doctor` in `packages/tenantext`) does this check first. It shows three rows:
+
+| Row | What it reports |
+| --- | --- |
+| `herdr` | The version line of `herdr` (Herdr 1) and of `hc` (herdr-core). With neither on the `PATH`, this is the only Herdr row, with the status `info`. |
+| `herdr-pi-integration` | The `pi:` line of `herdr integration status` for the agent directory of the doctor. `outdated` is a warning with the install command. `not installed` and `unknown` are `info`. |
+| `herdr-skill` | The folder of `ask.py` and `spawn.py`: the installed skill, the folder of `HERDR_SKILL_DIR` or the copy of the kit. A missing script is a warning with the searched paths. |
+
+The rows run only `--version` and `herdr integration status`, each with a limit of 3 seconds. They install nothing. The manual commands follow.
+
 ```sh
 command -v herdr && herdr --version
 ```

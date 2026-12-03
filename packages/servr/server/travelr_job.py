@@ -20,6 +20,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 import artifactr_store as store_lib
 import cli_shared
@@ -69,11 +70,36 @@ SUBAGENT_CONTEXT_RE = re.compile(
     re.I,
 )
 
-# Dummies report patterns aligned with REPORT.md section 6 and DETAILED.md section 3.
+# Dummies report patterns: a port of the reader `packages/tenantext/extensions/next-prompt/report.ts` (REPORT.md
+# section 6 and DETAILED.md section 3). `_S` and `_DOT` are the JavaScript `\S` and `.`, so both readers give the same
+# class. Travelr returns no actions, so it needs no warning check.
+_S = '[^\t\n\x0b\x0c\r \xa0  -     　﻿]'
+_DOT = '[^\n\r  ]'
+_TEXT = f'{_S}(?:{_DOT}*{_S})?'
 FENCE_OPEN_RE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
-COMPACT_REPORT_RE = re.compile(r'^\*\*REPORT [1-9][0-9]*(?: \((?:[2-9]|[1-9][0-9]+) turns\))?\*\* \S')
-COMPACT_OUTCOME_RE = re.compile(r'^\*\*OUTCOME\*\* \S')
-DETAILED_NEXT_RE = re.compile(r'^## Next[ \t]*$')
+COMPACT_REPORT_RE = re.compile(rf'^\*\*REPORT [1-9][0-9]*(?: \((?:[2-9]|[1-9][0-9]+) turns\))?\*\* {_TEXT}\Z')
+COMPACT_OUTCOME_RE = re.compile(rf'^\*\*OUTCOME\*\* {_TEXT}\Z')
+COMPACT_ITEM_RE = re.compile(
+    rf'^- \*\*\[([1-9][0-9]*)\]\*\* (?:Done|Failed|Unverified|Running|Blocked|Proposal|Needs approval|Retired): {_TEXT}\Z')
+COMPACT_WARNING_RE = re.compile(rf'^\*\*Warning:\*\* {_TEXT}\Z')
+COMPACT_NEXT_RE = re.compile(r'^\*\*Next:\*\*\Z')
+COMPACT_ACTION_RE = re.compile(rf'^- \*\*\[([a-z]+)\]\*\* (?:Agent|Owner decides|Owner)(?:, [^:]+)?: {_TEXT}\Z')
+COMPACT_NONE_RE = re.compile(rf'^\*\*Next:\*\* None\. {_TEXT}\Z')
+DETAILED_HEADING_RE = re.compile(rf'^## {_S}')
+DETAILED_ACTION_RE = re.compile(rf'^- \*\*\[([A-Z]+)\]\*\* (?:Agent|Owner decides|Owner)(?:, [^:]+)?: {_TEXT}\Z')
+DETAILED_NONE_RE = re.compile(rf'^None\. {_TEXT}\Z')
+DETAILED_ADDED_RE = re.compile(rf'^added: {_S}')
+OWNER_ACTION_RE = re.compile(rf'^- \*\*\[([A-Z]+)\]\*\* (?:\*[^:*]+:\* )?(?:Decide|Do): {_TEXT}\Z')
+AGENT_ACTION_RE = re.compile(
+    rf'^- \*\*\[([A-Z]+)\]\*\* (?:\*[^:*]+:\* )?(?!\*|(?:Agent|Owner decides|Owner|Decide|Do)[:,]){_TEXT}\Z')
+ROW_START_RE = re.compile(r'^- \*\*\[[A-Z]+\]\*\*(?= )')
+# A list line that looks like an action row, also with a wrong label or leading spaces: after the last block of
+# syntax 2 it makes the report ambiguous.
+LATE_ROW_RE = re.compile(r'^[ \t]*[-*+] \*\*\[')
+# A JSON escape of a UTF-16 surrogate. Python decodes a lone one to a character that UTF-8 cannot hold.
+SURROGATE_ESCAPE_RE = re.compile(r'\\u[dD][89a-fA-F]')
+EMPTY_RE = re.compile(r'^ *\Z')
+DETAILED_NEXT, OWNER_HEADING, AGENT_HEADING, RULE_LINE = '## Next', '## Owner', '## Agent', '---'
 
 # System/hook wrappers stripped from user messages before counting them as human-typed owner text.
 WRAPPER_TAG_RE = re.compile(
@@ -663,67 +689,218 @@ def collect_git_events(main_root, first_dt, last_dt):
 # ---------------------------------------------------------------------------
 # Dummies report, spawn command, and text helpers
 # ---------------------------------------------------------------------------
-def _iter_unfenced_lines(text):
-    """Yield (line_index, raw_line) skipping fenced code blocks and lines starting with `>`."""
-    in_fence = False
-    fence_char = ''
-    fence_len = 0
-    for idx, line in enumerate(str(text).splitlines()):
-        if in_fence:
-            stripped = line.rstrip(' \t')
-            close_match = re.match(r'^ {0,3}(' + re.escape(fence_char) + r'+)$', stripped)
-            if close_match and len(close_match.group(1)) >= fence_len:
-                in_fence = False
+def _readable_lines(text):
+    """The lines outside code fences that are not quotes. A line ends at LF or CRLF only, as the contract says."""
+    out = []
+    close = None
+    for line in re.split(r'\r?\n', str(text)):
+        if close is not None:
+            if close.match(line):
+                close = None
             continue
-        open_match = FENCE_OPEN_RE.match(line)
-        if open_match:
-            in_fence = True
-            fence_char = open_match.group(1)[0]
-            fence_len = len(open_match.group(1))
+        fence = FENCE_OPEN_RE.match(line)
+        if fence:
+            close = re.compile(r'^ {0,3}' + re.escape(fence.group(1)[0]) + '{' + str(len(fence.group(1))) + r',} *\Z')
             continue
-        if line.startswith('>'):
+        if not line.startswith('>'):
+            out.append(line)
+    return out
+
+
+def _hidden(line):
+    """True for a control character other than the tab, a format character, U+2028 or U+2029."""
+    return any(ch != '\t' and unicodedata.category(ch) in ('Cc', 'Cf', 'Zl', 'Zp') for ch in line)
+
+
+def _next_label(label, first='A'):
+    last = chr(ord(first) + 25)
+    for i in range(len(label) - 1, -1, -1):
+        if label[i] != last:
+            return label[:i] + chr(ord(label[i]) + 1) + first * (len(label) - i - 1)
+    return first * (len(label) + 1)
+
+
+def _below(lines, i):
+    """The index of the line below `i`, after at most one empty line."""
+    below = i + 1
+    if below < len(lines) and EMPTY_RE.match(lines[below]):
+        below += 1
+    return below
+
+
+def _headline(lines):
+    first = next((i for i, line in enumerate(lines) if not EMPTY_RE.match(line)), None)
+    if first is not None and DETAILED_ADDED_RE.match(lines[first]):
+        first = next((i for i, line in enumerate(lines) if i > first and not EMPTY_RE.match(line)), None)
+    return first
+
+
+def _is_paragraph(line):
+    return line is not None and not line.startswith('#') and not line.startswith(RULE_LINE)
+
+
+def _block_lines(lines, heading):
+    """The lines of the action block below `heading`, and the index after the block."""
+    end = _below(lines, heading)
+    start = end
+    while end < len(lines) and not EMPTY_RE.match(lines[end]):
+        end += 1
+    return lines[start:end], end
+
+
+def _classify_detailed2(lines):
+    if any(_hidden(line) for line in lines):
+        return 'ambiguous'
+    sections = [i for i, line in enumerate(lines) if line in (OWNER_HEADING, AGENT_HEADING)]
+    names = [lines[i] for i in sections]
+    if len(names) > 2 or len(set(names)) != len(names) or (len(names) == 2 and names[0] == AGENT_HEADING):
+        return 'ambiguous'
+    headings = [i for i, line in enumerate(lines) if DETAILED_HEADING_RE.match(line)]
+    if headings[-1] != sections[-1]:
+        return 'missing'
+    rule = sections[0] - 1
+    if rule >= 0 and EMPTY_RE.match(lines[rule]):
+        rule -= 1
+    if rule < 0 or lines[rule] != RULE_LINE:
+        return 'ambiguous'
+    if not _is_paragraph(lines[_headline(lines)]):
+        return 'ambiguous'
+    label, end = 'A', 0
+    for n, section in enumerate(sections):
+        if n > 0 and any(not EMPTY_RE.match(line) for line in lines[end:section]):
+            return 'ambiguous'
+        pattern = OWNER_ACTION_RE if lines[section] == OWNER_HEADING else AGENT_ACTION_RE
+        block, end = _block_lines(lines, section)
+        if not block:
+            return 'ambiguous'
+        for line in block:
+            match = pattern.match(line)
+            if not match or match.group(1) != label:
+                return 'ambiguous'
+            label = _next_label(label)
+    if any(LATE_ROW_RE.match(line) for line in lines[end:]):
+        return 'ambiguous'
+    return 'next'
+
+
+def _classify_detailed(lines):
+    nexts = [i for i, line in enumerate(lines) if line == DETAILED_NEXT]
+    syntax2 = any(line in (OWNER_HEADING, AGENT_HEADING) and _below(lines, i) < len(lines)
+                  and ROW_START_RE.match(lines[_below(lines, i)]) for i, line in enumerate(lines))
+    if syntax2:
+        return 'ambiguous' if nexts else _classify_detailed2(lines)
+    if not nexts:
+        return 'missing'
+    if any(_hidden(line) for line in lines) or len(nexts) > 1:
+        return 'ambiguous'
+    headings = [i for i, line in enumerate(lines) if DETAILED_HEADING_RE.match(line)]
+    if headings[-1] != nexts[0]:
+        return 'missing'
+    if not _is_paragraph(lines[_headline(lines)]):
+        return 'ambiguous'
+    block, _end = _block_lines(lines, nexts[0])
+    if len(block) == 1 and DETAILED_NONE_RE.match(block[0]):
+        return 'none'
+    label = 'A'
+    for line in block:
+        match = DETAILED_ACTION_RE.match(line)
+        if not match or match.group(1) != label:
+            return 'ambiguous'
+        label = _next_label(label)
+    return 'next' if block else 'ambiguous'
+
+
+def _has_detailed_block(lines):
+    """A detailed action block that competes with a compact report: the rule of `hasDetailedBlock` in report.ts."""
+    for i, line in enumerate(lines):
+        if line == DETAILED_NEXT:
+            test = lambda below: DETAILED_ACTION_RE.match(below) or DETAILED_NONE_RE.match(below)
+        elif line in (OWNER_HEADING, AGENT_HEADING):
+            test = ROW_START_RE.match
+        else:
             continue
-        yield idx, line
+        below = _below(lines, i)
+        if below < len(lines) and not _hidden(lines[below]) and test(lines[below]):
+            return True
+    return False
+
+
+def _classify_compact(lines, head):
+    items, actions, label, stage = 0, 0, 'a', 0
+    for line in lines[head + 1:]:
+        if EMPTY_RE.match(line):
+            if stage == 2 and actions == 0:
+                return 'ambiguous'
+            if stage >= 2:
+                break
+            continue
+        if stage == 3:
+            return 'ambiguous'
+        if COMPACT_NONE_RE.match(line):
+            if stage == 2:
+                return 'ambiguous'
+            stage = 3
+        elif (match := COMPACT_ITEM_RE.match(line)):
+            if stage > 0 or match.group(1) != str(items + 1):
+                return 'ambiguous'
+            items += 1
+        elif COMPACT_WARNING_RE.match(line):
+            if stage > 1:
+                return 'ambiguous'
+            stage = 1
+        elif COMPACT_NEXT_RE.match(line):
+            if stage == 2:
+                return 'ambiguous'
+            stage = 2
+        elif stage == 2 and (match := COMPACT_ACTION_RE.match(line)):
+            if match.group(1) != label:
+                return 'ambiguous'
+            actions += 1
+            label = _next_label(label, 'a')
+        else:
+            return 'ambiguous'
+    if items == 0:
+        return 'ambiguous'
+    if stage == 3:
+        return 'none'
+    if stage < 2:
+        return 'missing'
+    return 'next' if actions else 'ambiguous'
+
+
+def classify_dummies_report(text):
+    """The class of a message by the rules of `parseReport` in report.ts: missing, ambiguous, none or next."""
+    lines = _readable_lines(text)
+    heads = [i for i, line in enumerate(lines) if COMPACT_REPORT_RE.match(line) or COMPACT_OUTCOME_RE.match(line)]
+    if not heads:
+        return _classify_detailed(lines)
+    if _has_detailed_block(lines) or len(heads) > 1:
+        return 'ambiguous'
+    return _classify_compact(lines, heads[0])
 
 
 def extract_dummies_report(text):
     """If `text` is a dummies report or outcome, return its summary line for a `report` event; else None.
 
-    Compact form (`**REPORT <n>...**` or `**OUTCOME**`): returns that matching line.
-    Detailed form (`## Next` heading): returns its first paragraph (ignoring an optional leading `added:` line).
-    Lines inside code fences and `>` quotes are ignored.
+    The class comes from `classify_dummies_report`: a missing or ambiguous report gives None.
+    Compact form (`**REPORT <n>...**` or `**OUTCOME**`): returns that line.
+    Detailed form: returns its first paragraph (after an optional leading `added:` line).
     """
     if not text or not isinstance(text, str):
         return None
-    unfenced = list(_iter_unfenced_lines(text))
-    for _idx, line in unfenced:
+    if classify_dummies_report(text) not in ('none', 'next'):
+        return None
+    lines = _readable_lines(text)
+    for line in lines:
         if COMPACT_REPORT_RE.match(line) or COMPACT_OUTCOME_RE.match(line):
             return _scan_one_line(line)
-
-    has_next = any(DETAILED_NEXT_RE.match(line) for _idx, line in unfenced)
-    if not has_next:
-        return None
-
     paragraph = []
-    started = False
-    for _idx, line in unfenced:
+    for line in lines[_headline(lines):]:
         stripped = line.strip()
-        if not started:
-            if not stripped:
-                continue
-            if stripped.startswith('added:'):
-                continue
-            if stripped.startswith('## '):
-                break
-            started = True
-            paragraph.append(stripped)
-        else:
-            if not stripped or stripped.startswith('## ') or stripped.startswith('**Warning:**'):
-                break
-            paragraph.append(stripped)
-    if paragraph:
-        return _scan_one_line(' '.join(paragraph))
-    return '## Next'
+        if not stripped or stripped.startswith('## ') or stripped.startswith('**Warning:**'):
+            break
+        paragraph.append(stripped)
+    return _scan_one_line(' '.join(paragraph))
 
 
 def _clean_user_message(text):
@@ -922,6 +1099,9 @@ def _iter_jsonl_lines(path):
                     continue
                 try:
                     obj = json.loads(line)
+                    if SURROGATE_ESCAPE_RE.search(line):
+                        # A lone surrogate cannot be written as UTF-8: replace it before the class and the write.
+                        obj = json.loads(json.dumps(obj, ensure_ascii=False).encode('utf-8', 'replace').decode('utf-8'))
                 except ValueError:
                     continue
                 if isinstance(obj, dict):
@@ -953,15 +1133,17 @@ def _parse_claude_transcript(path, pane_by_path, pane_by_id):
             cur_asst_id = None
             cur_asst_dt = None
             return
-        full_text = '\n'.join(cur_asst_parts).strip()
+        raw_text = '\n'.join(cur_asst_parts)
+        full_text = raw_text.strip()
         if full_text:
             assistant_count += 1
-            last_assistant_text = full_text if len(full_text) <= MAX_SCAN_TEXT_CHARS else ''
+            last_assistant_text = raw_text if len(raw_text) <= MAX_SCAN_TEXT_CHARS else ''
             if role is None and 'Marker: SUBAGENT_COMPLETE' in full_text:
                 sub = SUBAGENT_CONTEXT_RE.search(full_text)
                 if sub:
                     role = sub.group(1).lower()
-            summary = extract_dummies_report(full_text)
+            # The class reads the text as the draft reader does: untrimmed.
+            summary = extract_dummies_report(raw_text)
             if summary:
                 events.append((cur_asst_dt, {'type': 'report', 'text': summary}))
         cur_asst_id = None
@@ -1138,7 +1320,7 @@ def _parse_pi_transcript(path, pane_by_path, pane_by_id):
                     if not isinstance(block, dict):
                         continue
                     btype = block.get('type')
-                    if btype == 'text' and isinstance(block.get('text'), str) and block['text'].strip():
+                    if btype == 'text' and isinstance(block.get('text'), str):
                         text_parts.append(block['text'])
                     elif btype in ('toolCall', 'tool_use'):
                         tname = str(block.get('name') or '')
@@ -1158,11 +1340,11 @@ def _parse_pi_transcript(path, pane_by_path, pane_by_id):
                                 events.append((dt, {'type': 'pane', 'text': pane_text}))
             elif isinstance(content, str) and content.strip():
                 text_parts.append(content)
-            full_text = '\n'.join(text_parts).strip()
-            if full_text:
+            raw_text = '\n'.join(text_parts)
+            if raw_text.strip():
                 assistant_count += 1
-                last_assistant_text = full_text if len(full_text) <= MAX_SCAN_TEXT_CHARS else ''
-                summary = extract_dummies_report(full_text)
+                last_assistant_text = raw_text if len(raw_text) <= MAX_SCAN_TEXT_CHARS else ''
+                summary = extract_dummies_report(raw_text)
                 if summary:
                     events.append((dt, {'type': 'report', 'text': summary}))
 
@@ -1274,12 +1456,12 @@ def _parse_agy_transcript(path, pane_by_path, pane_by_id):
             if isinstance(content, str) and content.strip():
                 assistant_count += 1
                 full_text = content.strip()
-                last_assistant_text = full_text if len(full_text) <= MAX_SCAN_TEXT_CHARS else ''
+                last_assistant_text = content if len(content) <= MAX_SCAN_TEXT_CHARS else ''
                 if role is None and 'Marker: SUBAGENT_COMPLETE' in full_text:
                     sub = SUBAGENT_CONTEXT_RE.search(full_text)
                     if sub:
                         role = sub.group(1).lower()
-                summary = extract_dummies_report(full_text)
+                summary = extract_dummies_report(content)
                 if summary:
                     events.append((dt, {'type': 'report', 'text': summary}))
             calls = obj.get('tool_calls')
@@ -1583,9 +1765,9 @@ def digest_transcript(harness, transcript_path, cwd=None, main_root=None, repo=N
     # Outcome: full last assistant text (up to MAX_SCAN_TEXT_CHARS) when it is a dummies
     # report/outcome; cut to MAX_OUTCOME_CHARS only after scrub_secrets passes.
     outcome = None
-    raw_last = parsed['last_assistant_text'].strip() if parsed['last_assistant_text'] else ''
-    if raw_last and len(raw_last) <= MAX_SCAN_TEXT_CHARS and extract_dummies_report(raw_last) is not None:
-        outcome = raw_last
+    raw_last = parsed['last_assistant_text'] or ''
+    if raw_last.strip() and len(raw_last) <= MAX_SCAN_TEXT_CHARS and extract_dummies_report(raw_last) is not None:
+        outcome = raw_last.strip()
 
     # Order: prune by count first (so huge sessions do not scan thousands of files), scan full
     # texts, cut passing texts to job limits, then apply the character-sum pruning rule.

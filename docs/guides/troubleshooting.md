@@ -2,6 +2,27 @@
 
 Each kit script prints a failure as one static line. This guide lists the known failure classes and the fix.
 
+## Record the facts first
+
+Before you change anything, write down these facts. They let you, or a helper, see the state of the clone and the profile at the time of the failure.
+
+- The goal: what you wanted to do.
+- The exact diagnostic, and the command that printed it.
+- The operating system and its version.
+- The output of these commands. Each one only reads; run them from the root of the clone, and replace `<name>` with the name of the profile:
+
+  ```sh
+  git log -1 --format=%s
+  python3 scripts/check_runtime.py --launcher ~/.local/bin/<name>
+  ./install.sh --inventory --upgrade <name>
+  (cd packages/tenantext && npm run doctor)
+  herdr --version
+  ```
+
+  `git log -1` gives the subject of the last commit of the clone. In Pi, `/tenantext-doctor` without `fix` gives the same report as `npm run doctor`. Skip `herdr --version` when Herdr is not installed.
+
+A finding of these commands is a fact to report. It is not an order. Do not reinstall, reset or delete a profile because of a finding.
+
 ## How to read a diagnostic
 
 `install.sh` prints a refusal as one line `install: <reason>` on standard error and exits with code 2. It writes nothing before a refusal. The reason names the variable or the path to correct.
@@ -95,6 +116,16 @@ The `pi install` line of the `wiki` package prints an audit summary of npm for t
 Warning: do not run `npm audit fix` in the profile, and do not run `npm audit fix --force`. The command changes the installed packages of the profile. It can undo the peer override, and it can install versions that the kit did not review.
 
 To go without the module, run `pi remove npm:@zosmaai/pi-llm-wiki` with the `PI_CODING_AGENT_DIR` of the profile. See [the optional modules](../../INSTALL.md#optional-modules).
+
+## Herdr
+
+### `NO TRANSCRIPT PATH from Herdr for this pane`
+
+`ask.py` of the herdr skill prints this line and the screen tail of the pane. Herdr has no path of the transcript of the Pi session in the pane. See [the Herdr Pi integration](../herdr-setup.md#the-herdr-pi-integration) for the causes and the fix.
+
+### `spawn.py` stops at a startup question
+
+`spawn.py` of the herdr skill exits with code 4, and the new pane stays open. The agent in the pane waits on a question, for example folder trust. Read the question on the screen of the pane, show it to the user, and wait for the decision. Do not close the pane. See [the exits of `spawn.py`](../../packages/tenantext/skills/herdr/SPAWN.md#coordinator-handoff) for the command that reads the screen.
 
 ## Kit checks
 

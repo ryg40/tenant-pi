@@ -96,7 +96,7 @@ Each event has `kind`, `id`, `time` (UTC, to the second) and `seq`. Some have mo
 | `artifact.changed` | The slug | `title` | An artifact has a new version (`upload --replace`). |
 | `artifact.archived` | The slug | `title` | An artifact moved to the archive. The count stays the same. |
 | `artifact.restored` | The slug | `title` | An artifact moved back to the index. The count stays the same. |
-| `artifact.removed` | The slug | None | An artifact left the store (`delete`, or the retention sweep). |
+| `artifact.removed` | The slug | None | An artifact left the store (`delete`, the `Delete` button of the archive page, or the retention sweep). |
 | `compare.waiting` | The session ID | `title`, `createdAt`, `workflow`, `repo` (only when named) | A Compare session was created and waits for a pick. |
 | `compare.submitted` | The session ID | `title` | The user submitted the result of a session. |
 | `compare.received` | The session ID | None | The agent confirmed that it received the result. |

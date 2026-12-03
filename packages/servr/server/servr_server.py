@@ -2,7 +2,7 @@
 
 `servr start` runs this file: `python3 -B servr_server.py --port N`. The root page links to the artifactr page, the
 index of the artifacts (/artifactr), and to /walkr, which redirects to the Walkr Compare page on this origin. The server answers
-GET and HEAD, the archive and restore writes, the WebSocket of a chat page (chat_front.py), and the requests that it
+GET and HEAD, the archive, restore and delete writes, the WebSocket of a chat page (chat_front.py), and the requests that it
 passes to Walkr and Memory. It admits only a loopback peer with a loopback name in the Host header, and runs a retention
 sweep at its start and then once an hour. With the config key walkrPublicOrigin, a loopback peer with the host of
 that origin in the Host header is a public request (a reverse proxy sends it through an SSH forward): it reaches only
@@ -334,7 +334,9 @@ def archive_row(meta):
     e = html.escape
     return (f'<tr data-slug="{f["slug"]}"><td><a href="/v/{f["slug"]}">{e(f["title"])}</a></td>'
             f'<td>{e(f["file"])}</td><td>{e(f["repo"]) or "none"}</td><td>{time_tag(f["created"])}</td>'
-            f'<td>{human_size(byte_size(meta))}</td><td><button type="button" class="row-action">Restore</button></td></tr>')
+            f'<td>{human_size(byte_size(meta))}</td><td><button type="button" class="row-action" data-action="restore">'
+            'Restore</button> <button type="button" class="row-action danger" data-action="delete"'
+            ' data-confirm="Confirm delete">Delete</button></td></tr>')
 
 
 def archive_page(handler, match):
@@ -760,7 +762,7 @@ def json_error(status, code, message):
                   'application/json')
 
 
-WRITE_PATH = re.compile(r'/api/(?P<action>archive|restore)/(?P<slug>.*)')
+WRITE_PATH = re.compile(r'/api/(?P<action>archive|restore|delete)/(?P<slug>.*)')
 
 
 def invalid_constant(value):
@@ -795,6 +797,8 @@ def archive_write(handler, match):
     if not isinstance(obj, dict) or len(raw) != int(length):
         return json_error(400, 'INVALID_REQUEST', 'The body must be a complete JSON object.')
     slug, action = match.group('slug', 'action')
+    if action == 'delete':
+        return delete_write(handler, slug)
     archive = action == 'archive'
     change = store_lib.archive_artifact if archive else store_lib.restore_artifact
     # One server write at a time. An independent CLI command can race a write to the same slug.
@@ -808,6 +812,28 @@ def archive_write(handler, match):
         handler.server.listed = None
         log(f'{action}: {slug}')
     return Answer(200, json.dumps({'slug': slug, 'archived': archive}).encode(), 'application/json')
+
+
+def delete_write(handler, slug):
+    """Delete one archived artifact as `artifactr delete` does. An artifact outside the archive gets 409 and stays,
+    so a page delete needs an archive first. The event channel sees the slug leave the store: artifact.removed."""
+    store = handler.server.store
+    with handler.server.listing_lock:
+        meta = store_lib.artifact_meta(store, slug)
+        if meta is None:
+            return json_error(404, 'NOT_FOUND', 'The artifact does not exist.')
+        if not store_lib.archived(meta):
+            return json_error(409, 'NOT_ARCHIVED', 'Only an archived artifact can be deleted here.')
+        left = []
+        try:
+            store_lib.delete_artifacts(store, [slug], lambda _, scratch: left.append(scratch))
+        except store_lib.NotAnArtifact:
+            return json_error(404, 'NOT_FOUND', 'The artifact does not exist.')
+        except OSError:
+            return json_error(500, 'STORE_ERROR', 'The server could not delete the artifact.')
+        handler.server.listed = None
+        log(f'delete: {slug}' + (f'; remove the scratch directory {left[0]} by hand' if left and left[0] else ''))
+    return Answer(200, json.dumps({'slug': slug, 'deleted': True}).encode(), 'application/json')
 
 
 def walkr_pass(handler):

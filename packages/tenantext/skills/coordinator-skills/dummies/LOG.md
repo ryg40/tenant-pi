@@ -7,7 +7,7 @@
 When the work is complete, end your last message with one outcome report. It replaces the report of that turn and every prose summary of the work. It follows the `format:` part of the output of `state.py`:
 
 - With `format: compact`, use the compact form of `REPORT.md` section 3, in compact report syntax 2 of `REPORT.md` section 6, as the example and its four rules below say.
-- With `format: detailed`, use the outcome of `DETAILED.md` section 2: a detailed report of the whole work, in detailed report syntax 1. Write the `--summary` of the page entry as the result in 12 words or less. The example and its four rules below are for the compact form only: a detailed outcome has no `OUTCOME` line, no items, no state words and no lowercase labels. The rest of this file applies to both forms.
+- With `format: detailed`, use the outcome of `DETAILED.md` section 2: a detailed report of the whole work, in detailed report syntax 2. Write the `--summary` of the page entry as the result in 12 words or less. The example and its four rules below are for the compact form only: a detailed outcome has no `OUTCOME` line, no state words and no lowercase labels; its items stand in the state sections, and its actions in `## Owner` and `## Agent`. The rest of this file applies to both forms.
 
 When you added the page entry, give its `added:` line above the outcome report. With `log: off` in the output of `state.py`, there is no page entry and no `added:` line; the outcome report stays. In the detailed form, the entry and its `added:` line belong to the last report of the turn. When the report at the end of the work asks an owner decision in the question tool, that report comes first, with no `added:` line. The entry and the outcome come after the answer, as `DETAILED.md` section 2 says.
 
@@ -40,7 +40,7 @@ The page `DUMMIES` is the human session log of a project: one entry for each ses
 
 When the page has more than 20 entries, `page.py add` keeps the 10 newest and moves the rest to the archive page. The archive uses the page name with `-archive` at the end: `DUMMIES-archive` for the default page. The first `add` after a skill update moves the older entries of a long page by itself. `page.py trim` uses the same rule. With 20 entries or fewer, either command moves nothing unless it must finish an interrupted move. Open the archive page to read the older entries.
 
-The page keeps its own schema: the four labels and the Markdown tables below. Compact report syntax 2 and detailed report syntax 1 are chat contracts only. They do not apply to the page, and a program that reads a report never reads the page.
+The page keeps its own schema: the four labels and the Markdown tables below. Compact report syntax 2 and detailed report syntax 2 are chat contracts only. They do not apply to the page, and a program that reads a report never reads the page.
 
 ## Add the entry of this session
 
@@ -75,7 +75,7 @@ EOF
 ````
 
 - The entry is the outcome report in the schema of the page. The four label lines are necessary, in this order and form: `Important`, `Open`, `Next`, `Goal`. Write them for a junior developer, as in the report. The page has no line limit: a sentence can be longer than in the chat.
-- Map the outcome report to the labels. `Goal`: the goal at the start of the session. For the compact form: `Important`: the main warning or the most important item, in CAPITAL LETTERS. `Open`: the items that are not `Done` and not `Retired`, each with its state word, and the later actions of `**Next:**`. `Next`: the recommended next action, or `None.` and its reason. `#### Done`: the `Done` items, compressed to five rows. For the detailed form: `Important`: the main warning or the most important fact, in CAPITAL LETTERS. `Open`: the lines of `## Not verified`, the warnings and the later actions of `## Next`. `Next`: the first action of `## Next`, or its `None.` line. `#### Done`: the proven facts of the report, compressed to five rows.
+- Map the outcome report to the labels. `Goal`: the goal at the start of the session. For the compact form: `Important`: the main warning or the most important item, in CAPITAL LETTERS. `Open`: the items that are not `Done` and not `Retired`, each with its state word, and the later actions of `**Next:**`. `Next`: the recommended next action, or `None.` and its reason. `#### Done`: the `Done` items, compressed to five rows. For the detailed form: `Important`: the main warning or the most important fact, in CAPITAL LETTERS. `Open`: the items of `## ✗ Failed`, `## » Running`, `## ! Blocked` and `## ? Not verified`, the warnings, and each action of `## Owner` and `## Agent` other than the one in `Next`. `Next`: the first action of `## Owner`, else of `## Agent`; with no action, the `None.` line below `## Next`. `#### Done`: the items of `## ✓ Done`, compressed to five rows; with no such item, the proven facts of the result paragraph.
 - Write each subject in words. Report numbers and action labels are local to one report, so a label alone in the page names nothing.
 - Keep a source change, a push, a build and a deployment apart. Name the commit identifiers, the endpoints and the checks with their results.
 - Write no credential. Name the place of a secret, not its value.

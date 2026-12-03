@@ -57,6 +57,8 @@ None of the scripts:
 
 Exception: only after a separate yes, `install.sh` also runs the `claude plugin` commands of the computer-use module. Two of them, the marketplace add and the plugin install, use the network.
 
+Exception: when `~/.claude` exists and `claude` is on `PATH`, `install.sh` runs the `claude plugin` commands of the kit plugin `tenantext@tenantext` under the approval of the run, with no separate yes. They read the plugin from the kit clone and write in `~/.claude/plugins` and `~/.claude/settings.json`. Not verified: whether Claude Code sends a request of its own during them.
+
 Exception: with an AWS row (`aws-core`, `aws-agents`, `aws-data-analytics`, `aws-agents-for-devsecops`, `aws-startup-advisor`, `aws-emulator`), `install.sh` runs `git clone` and `git fetch` of the Agent Toolkit for AWS from GitHub when the kit clone is absent or not at the pin. Only after the separate yes `--claude-aws`, it runs the `claude plugin` and `claude mcp` commands of the AWS rows. The plugin commands read the plugins from the kit clone. Not verified: whether Claude Code sends a request of its own during them. The server `aws-mcp` runs only in a session. It downloads the proxy with `uvx` and sends tool calls to the AWS MCP endpoint. The calls are unsigned unless `AWS_MCP_PROXY_PROFILES` names a profile. See [Agent Toolkit for AWS](aws-agent-toolkit.md#signing).
 
 Exception: with `--with agy` and the OpenViking Claude Code plugin, the hooks of `agy` send the conversation of each session to your OpenViking server. This happens in each later `agy` session, not during the run of `install.sh`.

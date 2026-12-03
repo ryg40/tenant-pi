@@ -29,7 +29,7 @@ Use `/login`, `/model` and `/scoped-models` inside Pi. Press `Ctrl+S` in `/model
 
 ## A template of the kit changed
 
-`install.sh` writes `settings.json` and `models.json` only when they are absent, so a profile keeps the copy of its install. An upgrade adds `"theme": "dark"` when the profile has no `theme` key: the reply colors of the kit, amber headings and violet inline code. A `theme` of your own stays. Compare the files by hand, and copy a change that you want:
+`install.sh` copies the whole `settings.json` and `models.json` templates only when the files are absent, so a profile keeps the copy of its install. An upgrade can still add or change single settings. An upgrade adds `"theme": "dark"` when the profile has no `theme` key: the reply colors of the kit, amber headings and violet inline code. A `theme` of your own stays. Compare the files by hand, and copy a change that you want:
 
 ```sh
 diff "$HOME/tenant-pi/config/settings.example.json" "$HOME/.pi/profiles/main/settings.json"
@@ -42,6 +42,7 @@ Run `./install.sh --new <name> --shell bash --with none --yes`, or answer its pr
 ## Remove the kit
 
 1. Remove the links of the kit in `~/.claude/skills`. Each one points into `<clone>/packages/tenantext/skills`.
-2. Remove the profile directory, or remove `<clone>/packages/tenantext` from the `packages` list of its `settings.json`.
+2. Remove the Claude Code plugin of the kit: `claude plugin uninstall tenantext@tenantext --scope user`, then `claude plugin marketplace remove tenantext`.
+3. Remove the profile directory, or remove `<clone>/packages/tenantext` from the `packages` list of its `settings.json`.
 
 Warning: the profile directory holds the login (`auth.json`), the sessions and the memory of its modules. Removing it deletes them.

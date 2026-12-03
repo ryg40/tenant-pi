@@ -6,6 +6,7 @@ import { readAnthropicMeter } from "../anthropic-usage/reader.ts";
 import { readCodexMeter } from "../codex-accounts/reader.ts";
 import { readCopilotMeter } from "../copilot-usage/reader.ts";
 import { computerUseChecks, macosComputerUseChecks } from "./computer-use.ts";
+import { herdrChecks, type CommandRunner } from "./herdr.ts";
 import { wikiEmbeddingChecks } from "./wiki.ts";
 
 /**
@@ -31,6 +32,8 @@ export interface DoctorOptions {
 	/** Reads and parses the Claude Code credential file. Injected so tests read no real file. */
 	readClaudeFile?: (path: string) => unknown;
 	which?: (command: string) => Promise<boolean>;
+	/** Runs a Herdr command and gives its standard output. Injected so tests start no Herdr. */
+	runCommand?: CommandRunner;
 }
 
 const readJson = (path: string): unknown => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return undefined; } };
@@ -87,6 +90,7 @@ export async function runChecks(options: DoctorOptions = {}): Promise<Check[]> {
 	checks.push(...wikiEmbeddingChecks({ dir, cwd: options.cwd ?? process.cwd(), env, home: options.home }));
 	checks.push(...await computerUseChecks({ dir, env }));
 	checks.push(...macosComputerUseChecks({ dir, env }));
+	checks.push(...await herdrChecks({ dir, env, home: options.home, run: options.runCommand }));
 
 	add("git", await which("git") ? "ok" : "warn", await which("git") ? "git is on PATH." : "git is not on PATH. The footer repository row stays empty.");
 

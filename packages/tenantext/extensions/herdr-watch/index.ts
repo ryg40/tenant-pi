@@ -1,11 +1,14 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { findSkillScript, KIT_HERDR_SCRIPTS } from "../../src/herdr-skill.ts";
+
+export { findSkillScript };
 
 export const CUSTOM_TYPE = "herdr-watch";
 export const DEFAULT_TIMEOUT_SECONDS = 1500;
@@ -35,7 +38,6 @@ export const SPAWN_KILL_GRACE_MS = 5000;
 /** The extension keeps at most this many characters of each output stream of spawn.py. */
 const CAPTURE_LIMIT = 65536;
 const KIT_SKILL = resolve(dirname(fileURLToPath(import.meta.url)), "../../skills/herdr");
-const KIT_SCRIPTS = join(KIT_SKILL, "scripts");
 
 /** The contract of the herdr skill (contract.json): the exit codes of ask.py and spawn.py and the marker lines of ask.py. */
 interface ExitCodes { [name: string]: { code: number; meaning: string } }
@@ -94,22 +96,8 @@ export interface WatchNotificationDetails {
 	truncated: boolean;
 }
 
-const realOrSelf = (path: string) => { try { return realpathSync(path); } catch { return path; } };
-
-/**
- * A script of the herdr skill: `HERDR_SKILL_DIR` alone when it is set, else the installed skill, else the kit copy.
- * The installed skill drops out when it resolves into the kit copy, as the link of install.sh does; a real directory stays first.
- */
-export function findSkillScript(script: string, env: NodeJS.ProcessEnv = process.env, home = homedir(), kitScripts = KIT_SCRIPTS): { path?: string; searched: string[] } {
-	const installed = join(home, ".agents/skills/herdr/scripts");
-	const dirs = env.HERDR_SKILL_DIR ? [join(env.HERDR_SKILL_DIR, "scripts")]
-		: realOrSelf(installed) === realOrSelf(kitScripts) ? [kitScripts] : [installed, kitScripts];
-	const searched = dirs.map(dir => join(dir, script));
-	return { path: searched.find(file => existsSync(file)), searched };
-}
-
 /** The ask.py to start, in the order of findSkillScript. */
-export function findAskScript(env: NodeJS.ProcessEnv = process.env, home = homedir(), kitScripts = KIT_SCRIPTS): { path?: string; searched: string[] } {
+export function findAskScript(env: NodeJS.ProcessEnv = process.env, home = homedir(), kitScripts = KIT_HERDR_SCRIPTS): { path?: string; searched: string[] } {
 	return findSkillScript("ask.py", env, home, kitScripts);
 }
 
@@ -515,7 +503,7 @@ export default function herdrWatch(pi: ExtensionAPI) {
 		if (run.code !== 0) {
 			const exit = run.code ?? (run.signal ? `signal ${run.signal}` : "none");
 			const lines = [`spawn.py failed: exit ${exit} (${SPAWN_EXIT_MEANING[run.code ?? -1] ?? "unknown exit code"}). No watch was started.`];
-			if (run.code === 4 && facts) lines.push(`Read the question with \`last-reply.py ${facts.pane_id}\` of the herdr skill (it prints the screen when the pane has no transcript), show it to the user, and wait for the decision. Then send the task with herdr_watch_start, or close the pane.`);
+			if (run.code === 4 && facts) lines.push(`The question is the screen text at the end of the stderr text below. Show it to the user and wait for the decision. When that text is empty, read the question with \`last-reply.py ${facts.pane_id}\` of the herdr skill. Then send the task with herdr_watch_start, or close the pane.`);
 			return fail(lines);
 		}
 		if (!facts) return fail(["spawn.py exited with 0 but printed no JSON line with name and pane_id. No watch was started."]);

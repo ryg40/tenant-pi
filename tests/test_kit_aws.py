@@ -68,6 +68,11 @@ import json, os, sys
 from pathlib import Path
 home = Path(os.environ["HOME"])
 args = sys.argv[1:]
+# The tenantext row of install.sh: its own log, and no change of the state of these tests.
+if any("tenantext" in arg for arg in args):
+    with (home / "tenantext-calls.jsonl").open("a") as log:
+        log.write(json.dumps(args) + "\n")
+    sys.exit(0)
 with (home / "claude-calls.jsonl").open("a") as log:
     log.write(json.dumps(args) + "\n")
 folder = home / ".claude/plugins"
@@ -189,8 +194,8 @@ class AwsRowTests(unittest.TestCase):
 
     def test_the_claude_code_plugins_need_their_own_yes(self):
         self.success(self.install("mcp,aws-core"))
-        # --yes and no terminal: no claude command at all.
-        self.assertEqual([], self.calls("claude-calls.jsonl"))
+        # --yes and no terminal: no claude command of the AWS rows changes Claude Code.
+        self.assertEqual([], self.changes())
         self.success(self.install("mcp,aws-core", "--claude-aws", mode="upgrade"))
         self.assertEqual({"aws-core@agent-toolkit-for-aws"}, set(self.plugins()))
         # Claude Code gets the kit launcher as in Pi, and the server of the plugin stays off.
@@ -241,7 +246,8 @@ class AwsRowTests(unittest.TestCase):
     def test_a_user_plugin_in_the_kit_marketplace_stays(self):
         self.success(self.install("aws-core"))
         folder = self.home / ".claude/plugins"
-        folder.mkdir(parents=True)
+        # The list calls of the tenantext row create the folder.
+        folder.mkdir(parents=True, exist_ok=True)
         (folder / "known_marketplaces.json").write_text(json.dumps(
             {"agent-toolkit-for-aws": {"source": {"source": "directory", "path": str(self.clone)}}}))
         user_plugin = [{"scope": "user", "gitCommitSha": "1" * 40}]

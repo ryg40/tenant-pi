@@ -1,17 +1,43 @@
 // Both lists use the same write request. Only the main list loads the preview code.
 import { localTimes } from "/static/live.js";
 
+// A button with data-confirm (Delete) sends its write only on a second click within ARM_MS. The first click arms
+// it and shows the data-confirm text; the time limit, or a click elsewhere, disarms it.
+const ARM_MS = 4000;
+const disarm = (button) => {
+  if (!button.dataset.label) return;
+  clearTimeout(Number(button.dataset.timer));
+  button.textContent = button.dataset.label;
+  delete button.dataset.label;
+  delete button.dataset.timer;
+};
+const armed = (button) => {
+  if (!button.dataset.confirm || button.dataset.label) return true;
+  button.dataset.label = button.textContent;
+  button.textContent = button.dataset.confirm;
+  button.dataset.timer = String(setTimeout(() => disarm(button), ARM_MS));
+  return false;
+};
+document.addEventListener("click", (event) => {
+  for (const button of document.querySelectorAll("button.row-action[data-label]")) {
+    if (!button.contains(event.target)) disarm(button);
+  }
+}, true);
+
+// `action` names the write of a button without data-action. `done(slug, row, action)` runs after the write.
 export const bindAction = (table, action, done) => {
   const note = document.getElementById("note");
   table.addEventListener("click", async (event) => {
     const button = event.target.closest("button.row-action");
-    if (!button || button.disabled) return;
+    if (!button || button.disabled || !armed(button)) return;
+    const name = button.dataset.action || action;
     const row = button.closest("tr");
+    disarm(button);
     button.disabled = true;
     note.hidden = true;
     try {
       // Send the page origin for this write, even with the no-referrer policy of the page.
-      const reply = await fetch(`/api/${action}/${encodeURIComponent(row.dataset.slug)}`, {
+      const reply = await fetch(`/api/${name}/${encodeURIComponent(row.dataset.slug)}`, {
         method: "POST", mode: "same-origin", referrerPolicy: "same-origin", redirect: "error",
         headers: { "Content-Type": "application/json" }, body: "{}",
       });
@@ -19,7 +45,7 @@ export const bindAction = (table, action, done) => {
         const data = await reply.json().catch(() => null);
         throw new Error(data?.error?.message || `The server answered ${reply.status}.`);
       }
-      done(row.dataset.slug, row);
+      done(row.dataset.slug, row, name);
     } catch (error) {
       note.textContent = error.message;
       note.hidden = false;
@@ -32,6 +58,7 @@ export const bindAction = (table, action, done) => {
 const archive = document.getElementById("archive");
 if (archive) {
   localTimes(archive);
+  // A restore and a delete both take the row out of this list.
   bindAction(archive, "restore", (_, row) => {
     row.remove();
     const count = archive.tBodies[0].rows.length;

@@ -23,6 +23,7 @@ const HOOK_SCRIPT = resolve(HERE, "../claude-code/scripts/owner-popup-hook.mjs")
 const RECEIPT_SCRIPT = resolve(HERE, "../owner-popup/receipt.ts");
 const MOCKUP_FIXTURE = readFileSync(resolve(HERE, "../owner-popup/fixtures/mockup-report.md"), "utf8");
 const COMPACT_FIXTURE = readFileSync(resolve(HERE, "../owner-popup/fixtures/compact-report.md"), "utf8");
+const DETAILED_FIXTURE = readFileSync(resolve(HERE, "../owner-popup/fixtures/detailed-report.md"), "utf8");
 
 const SUPPORTED_HERDR_COMPONENTS = new Set([
 	"Text",
@@ -1752,6 +1753,17 @@ test("11. a press for a coordinator at its prompt delivers at once although hc g
 		encoding: "utf8",
 	});
 	assert.equal(verified.stdout.trim(), "valid");
+});
+
+// Detailed report syntax 2: Decide and Do give the old actor values, and a quote warning stays in the excerpt.
+test("detailed syntax 2 rows map Decide and Do to the old actors and keep the condition", () => {
+	const extracted = extractOwnerRows(DETAILED_FIXTURE);
+	assert.deepEqual(extracted.rows.map((row) => [row.label, row.actor, row.condition]),
+		[["A", "Owner decides", undefined], ["B", "Owner decides", undefined], ["C", "Owner decides", undefined], ["D", "Owner", undefined]]);
+	const warning = DETAILED_FIXTURE.split("\n").find((line) => line.startsWith("> **Warning:** "));
+	assert.equal(extracted.excerpt.split("\n")[1], warning?.slice(2));
+	const conditional = extractOwnerRows("Work waits.\n\n---\n\n## Owner\n\n- **[A]** *After the review:* Decide: Merge it now, or hold it.");
+	assert.deepEqual(conditional.rows.map((row) => [row.actor, row.condition]), [["Owner decides", "After the review"]]);
 });
 
 // Test 12: a row with a condition gets no card, so its answer never goes out.

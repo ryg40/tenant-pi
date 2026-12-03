@@ -374,6 +374,29 @@ class ServerTests(unittest.TestCase):
         self.assertIn(self.html.encode(), request(self.port, '/artifactr')[2])
         self.assertEqual(before, json.loads(path.read_text()))
 
+    def test_delete_removes_only_an_archived_artifact(self):
+        headers = {'Origin': f'http://127.0.0.1:{self.port}', 'Content-Type': 'application/json'}
+
+        def delete(slug, fields=headers):
+            return request(self.port, '/api/delete/' + slug, method='POST', headers=fields, body=b'{}')
+
+        before = self.scratch.files(self.html)
+        status, _, body = delete(self.html)
+        self.assertEqual(409, status)
+        self.assertIn('error', json.loads(body))
+        self.assertEqual(before, self.scratch.files(self.html))
+        for slug in (self.html, self.markdown):
+            self.scratch.ok('archive', slug)
+        archived = self.scratch.files(self.html)
+        self.assertEqual(403, delete(self.html, headers | {'Origin': f'http://127.0.0.1:{self.port - 1}'})[0])
+        self.assertEqual(archived, self.scratch.files(self.html))
+        self.assertEqual(200, delete(self.html)[0])
+        self.assertFalse((self.scratch.store / self.html).exists())
+        self.assertNotIn(self.html, [line.split('\t')[0] for line in self.scratch.ok('list').stdout.splitlines()])
+        page = request(self.port, '/artifactr/archive')[2].decode()
+        self.assertEqual(['/v/' + self.markdown], re.findall(r'href="(/v/[^"]*)"', page))
+        self.assertEqual(404, delete(self.html)[0])
+
     def test_the_server_admits_only_a_loopback_host_name(self):
         for host in ('rebind.invalid', f'rebind.invalid:{self.port}', '', '[::1', '127.0.0.1:99999'):
             for path in ('/healthz', '/'):

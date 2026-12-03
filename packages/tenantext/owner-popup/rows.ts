@@ -1,7 +1,8 @@
 import { parseReport, type Action } from "../extensions/next-prompt/report.ts";
 
 /**
- * Pure extraction of owner-task rows from a dummies report (compact syntax 2 or detailed syntax 1).
+ * Pure extraction of owner-task rows from a dummies report (compact syntax 2, detailed syntax 2 or detailed syntax 1).
+ * The reader maps the `Decide` and `Do` lines of detailed syntax 2 to the actors `Owner decides` and `Owner`.
  * Reuses `parseReport` of `extensions/next-prompt/report.ts`; performs no I/O.
  */
 
@@ -58,6 +59,8 @@ export interface ExtractedReport {
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const QUOTE = /^>/;
+// A warning in a quote line (detailed syntax 2) stays in the excerpt as a plain warning line.
+const QUOTE_WARNING = /^> (\*\*Warning:\*\* .*)$/;
 const EMPTY = /^ *$/;
 const HEADING = /^## \S/;
 const REPORT_HEAD = /^\*\*REPORT [1-9][0-9]*(?: \((?:[2-9]|[1-9][0-9]+) turns\))?\*\* \S(?:.*\S)?$/;
@@ -106,7 +109,7 @@ export function isRiskyByWords(text: string): boolean {
 	);
 }
 
-/** Strip code fences and quote lines using the same fence rule as `report.ts`. */
+/** Strip code fences and quote lines using the same fence rule as `report.ts`. A quote warning keeps its text. */
 function unfencedLines(text: string): string[] {
 	const out: string[] = [];
 	let close: RegExp | undefined;
@@ -120,7 +123,9 @@ function unfencedLines(text: string): string[] {
 			close = new RegExp(`^ {0,3}${fence[1][0] === "`" ? "`" : "~"}{${fence[1].length},} *$`);
 			continue;
 		}
-		if (!QUOTE.test(line)) out.push(line);
+		const warning = QUOTE_WARNING.exec(line);
+		if (warning) out.push(warning[1]);
+		else if (!QUOTE.test(line)) out.push(line);
 	}
 	return out;
 }

@@ -370,6 +370,9 @@ table:not(.actions-ready) .row-action { display: none; }
   cursor: pointer;
 }
 .row-action:hover { background: var(--accent-soft); }
+/* Delete on the archive page: the danger tone; an armed button (data-label) is filled. */
+.row-action.danger { border-color: var(--danger); color: var(--danger); }
+.row-action.danger:hover, .row-action.danger[data-label] { background: var(--danger-soft); }
 
 .none { color: var(--mute); }
 

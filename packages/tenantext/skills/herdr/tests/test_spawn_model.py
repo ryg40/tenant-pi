@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s skills/herdr/tests
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import sys
 import tempfile
@@ -97,6 +98,46 @@ class HerdrAppPane(unittest.TestCase):
         self.assertNotIn("herdr.tab=tb1", run)  # a worker gets the tab of its role, not the tab of the caller
         self.assertEqual(command[:2], ("/bin/sh", "-ic"))
         self.assertIn("OPENVIKING_RECALL_COMPRESS=off", command)
+
+
+class StartupQuestion(unittest.TestCase):
+    """Exit 4 on Herdr 1: stderr ends with the screen of the new pane, after the instruction line."""
+    ME = {"workspace": "proj", "workspace_id": "w1", "tab_id": "t1", "pane_id": "p1"}
+    QUESTION = "Do you trust the files in this folder?\n> 1. Yes, proceed\n  2. No, exit"
+
+    def run_blocked(self, read):
+        def herdr(*args, timeout=None):
+            if args[:2] == ("agent", "start"):
+                return 1, {"error": {"code": "agent_not_ready"}}, "not ready"
+            return 0, {}, ""
+
+        with tempfile.TemporaryDirectory(prefix="herdr-spawn-test-") as home:
+            argv = ["spawn.py", "--harness", "claude", "--role", "worker", "--model", "m", "--cwd", home]
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, {"HOME": home, "XDG_CONFIG_HOME": os.path.join(home, "config")}), \
+                    mock.patch.multiple(spawn, require_herdr_env=lambda: None, ensure_layout=lambda quiet: self.ME,
+                                        live_agents=lambda: [], place=lambda r, me, cwd: ("w1:p9", "new tab"), herdr=herdr,
+                                        write_record=lambda *a: None, set_agent_meta=lambda p, r: False,
+                                        system_prompt=lambda r, cfg=None: "prompt"), \
+                    mock.patch.object(spawn._common, "herdr", read), mock.patch.object(spawn.time, "sleep"), \
+                    mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                    self.assertRaises(SystemExit) as exc:
+                spawn.main()
+        self.assertEqual(exc.exception.code, spawn.EXIT["startup_question"])
+        self.assertEqual(json.loads(out.getvalue())["status"], "blocked")
+        return err.getvalue()
+
+    def test_stderr_ends_with_the_screen_of_the_new_pane(self):
+        err = self.run_blocked(lambda *a, timeout=None: (0, {"result": {"read": {"text": self.QUESTION}}}, ""))
+        self.assertTrue(err.rstrip().endswith(self.QUESTION))
+        self.assertIn(self.QUESTION, err[-2000:])
+        self.assertLess(err.index("startup question"), err.index(self.QUESTION))
+
+    def test_a_long_screen_keeps_the_question_inside_the_last_2000_characters(self):
+        screen = "x" * 5000 + "\n" + self.QUESTION
+        err = self.run_blocked(lambda *a, timeout=None: (0, {"result": {"read": {"text": screen}}}, ""))
+        self.assertIn(self.QUESTION, err[-2000:])
+        self.assertIn("herdr agent read w1:p9 --source visible", err[-2000:])
 
 
 if __name__ == "__main__":

@@ -491,7 +491,10 @@ An optional directory argument selects another output directory.
 The script refuses unexpected destination entries and links before writing any files.
 It can replace files at generated output paths, but it deletes nothing.
 
-To install the plugin for your user, run from the kit root:
+When `~/.claude` exists and the `claude` command is on `PATH`, the kit `install.sh` installs the plugin for your user.
+It adds the marketplace from the clone when it is absent, and it installs the plugin when it is absent.
+For an installed plugin, it runs the two update commands below.
+To install the plugin for your user without the installer, run from the kit root:
 
 ```sh
 claude plugin marketplace add ./packages/tenantext
@@ -499,7 +502,7 @@ claude plugin install tenantext@tenantext --scope user
 ```
 
 Claude Code can keep a copy of the plugin directory in its plugin cache, in a folder of the plugin version.
-To update the plugin, pull the kit, run the build again if you use the plugin skills, then:
+To update the plugin, pull the kit, run the build again if you use the plugin skills, then run `install.sh --upgrade <name>`, or:
 
 ```sh
 claude plugin marketplace update tenantext
@@ -629,6 +632,67 @@ The effort switch is a button that takes the keys of the engine action `app:togg
 - A change of an existing `keybindings.json` makes one backup `keybindings.json.bak-<UTC time>` first. A link, a file that is not valid JSON, or a `bindings` key that is not a list stops this part with exit 1, and the status line part still runs.
 
 Observed with Claude Code 2.1.334 in a scratch session with `claude --plugin-dir`: the classic hooks and the module load from one `hooks.json`; the watch row shows a live `watch.py` record and goes away after the wait; alt+e moves the level and goes from `max` to `low`. Not verified: a Claude Code version without modules in `hooks.json`, and the `kill -0` check of the watch row on macOS.
+
+### Claude Code reply colors
+
+The file `claude-code/hooks/reply-colors.tsx` draws a supported completed Claude reply in the terminal with the reply colors of the Pi themes `dark` and `light`. The kit gives new Pi profiles the theme `dark` by default. A plugin names one hooks module, so `panel.tsx` calls `registerReplyColors` of that file. It hooks `ui.render` at the component `AssistantMessage`. `claude-code/hooks/reply-split.ts` splits the Markdown of the reply into lines, and the hook draws them with `Box`, `Text` and `Markdown`.
+
+| Part of the reply | Theme `dark*` | Theme `light*` |
+| --- | --- | --- |
+| Heading `##` to `######`: bold, without the `#` marks | amber `#cd9a22` | `#8f6802` |
+| Inline code, list bullets (bold) and numbers | violet `#a798d7` | `#7459b4` |
+| Body text | default foreground of the terminal | default foreground of the terminal |
+| Content of a fence without a tag or with the tag `text` | green `#68b78d` | `#337e58` |
+| Fence lines, quote bar, quote text (italic), rule | dim default foreground | dim default foreground |
+
+The accent values come from Pi's converter (`colorToHex` of pi-tui 1.6.0) for `mdHeading`, `mdCode`, `mdListBullet` and `mdCodeBlock` of the Pi themes. Each light accent has a contrast of at least 4.5 to 1 on white, the green 4.9 to 1. The mod sets no color for body text and draws the muted parts with the dim attribute, as the engine does. So these parts stay readable on a dark and on a light background.
+
+The module follows the theme of the session, the `theme` row of `/config`. The mod cannot read the background of the terminal. When the theme of Claude Code and the background of the terminal differ, set `TENANTEXT_REPLY_PALETTE` to the background (`dark` or `light`), for example in the `env` block of `~/.claude/settings.json`. The variable applies to a theme `dark*` or `light*` only; another value or no value keeps the choice by the theme. The mod draws a reply only when each line belongs to a small safe set. Any other reply goes whole to the engine's own drawing: a wrong fallback costs only the colors, but a wrong drawing would change the text.
+
+The safe set:
+
+- A paragraph line.
+- A heading `##` to `######` with an empty line or the end of the reply below it.
+- A quote of `>` lines with text, with an empty line or the end of the reply below it.
+- A tight list: items with `-` or `<n>.` and one space after the mark, nested at the text column of the parent item, and indented continuation lines. An ordered item stays at the left edge.
+- A rule `---` with an empty line above it.
+- A fence with no tag or the tag `text` that opens with no indent and closes with a line of only the same fence characters, also with no indent.
+- Inline `**bold**`, `*italic*` and inline code in one line.
+
+The engine draws the whole reply in these cases, among others:
+
+- A theme other than `dark*` or `light*`, for example `auto` or a custom theme. The mod cannot read the background color. To turn the colors off, choose such a theme.
+- Another surface than the terminal, or a summary block.
+- Link syntax `](` or `]:`, HTML (`<` and a letter, `/`, `!` or `?`), a backslash or a character reference such as `&amp;` outside inline code.
+- A `~` next to text outside inline code, a `*` inside a word, `***`, or `*` and backticks that do not pair in their line.
+- A `_` next to text outside inline code. A `_` between two letters or digits, as in `snake_case`, stays plain text. A `_` inside a bare `http://` or `https://` URL also stays plain text, unless it is at the end of the URL or after a `(`, `)` or `<`. The mod builds no link.
+- A tab; four or more leading spaces outside a fence and outside an item continuation; an indented fence line; a fence with another tag; a line of `=` or `-` below a text line; a table.
+- A `#` heading of level 1, which the engine draws bold and italic, or a heading with text directly below it.
+- A list mark `*`, `+` or `1)`, more than one space after a mark, list numbers that do not count up by one, an ordered item inside a list, a line directly below an item that is not an item or an indented continuation, or an empty line between items or inside an item.
+- A line directly below a quote that does not start with `>`, or an empty `>` line.
+- A line of only white space other than ASCII spaces, for example U+00A0.
+- A control character other than tab and newline (also U+0080 to U+009F), more than 60000 characters, or more than 5000 drawn nodes (the engine refuses a tree of more than 20000).
+- An error in the hook. Claude Code skips a hook that fails.
+
+The parser does one pass over each line, so a long line of marks takes about as long as a plain line.
+
+Limits:
+
+- Text that streams in keeps the colors of Claude Code. The colors of the mod appear when the block is complete. The mod API has no render site for the streaming row.
+- A theme file cannot give these colors: Claude Code draws inline code with its theme key `permission` and headings in bold only.
+- The terminal sets its own font: the mod changes colors, not the font.
+- The mod draws a rule `---` as a line of `─`.
+- The mod shows the fence lines of a `text` fence and indents the body in green, as Pi does.
+- The engine puts a no-break space between a word and a short number, for example in `exit 1`; the mod keeps the plain space, so a line can wrap at another place.
+- A bare URL is plain text without a terminal link. The mod builds no link, and the `Link` and `Markdown` elements of the mod API give no way to keep the engine's own link in a colored line. A reply with Markdown link syntax goes to the engine and keeps its links.
+
+Try it from a checkout for one session, without a change to `~/.claude/settings.json`:
+
+```sh
+claude --plugin-dir packages/tenantext/claude-code --settings '{"theme":"dark"}'
+```
+
+Observed with Claude Code 2.1.335. Not verified: copy with the mouse and the click of a link in a real terminal.
 
 ### Claude Code status line
 

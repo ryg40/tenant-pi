@@ -1521,8 +1521,8 @@ def _validate_catalog():
 def build_shell_launch(terminal, item, cfg, seen_terminals, deadline):
     """Build the shell command line for launching an agent using spawn.py's shared builder.
 
-    Sets item["harness"], item["name"] and item["program"] (the executable that the command starts); for agy,
-    build_command writes the role prompt file of `name`.
+    Sets item["harness"], item["name"], item["session"] and item["program"] (the executable that the command starts);
+    for agy, build_command writes the role prompt file of `name`.
     """
     harness, model, thinking = map_label(item["model"], item.get("thinking"))
     name = make_name(core_project(terminal), item["role"], seen_terminals)
@@ -1548,6 +1548,7 @@ def build_shell_launch(terminal, item, cfg, seen_terminals, deadline):
             }, cfg, lookup_timeout=lookup_timeout)
             remaining_seconds(deadline)
             executable, _, argv = spawn.build_command(resolved, cfg, name, cwd, write=True)
+            item["session"] = resolved["session"]
             item["program"] = executable
     except SystemExit as exc:
         if time.monotonic() >= deadline:
@@ -2371,7 +2372,8 @@ def send_agy_role_prompts(deadline):
                 seen[entry["terminal"]] = reason
                 continue
             if status == "ready":
-                outcome, detail = run_hc_send(entry["terminal"], spawn.agy_first_message(entry["name"]),
+                first_message = spawn.agy_first_message(entry["name"], entry["role"], entry["session"])
+                outcome, detail = run_hc_send(entry["terminal"], first_message,
                                               if_idle=(reason == "idle"), deadline=deadline)
                 entry["result"] = (True, None) if outcome == "ok" else (False, detail)
             else:
@@ -2555,7 +2557,8 @@ def main(argv=None):
                 fail_run(detail, done)
             done += 1
             if item.get("harness") == "agy":
-                _agy_pending.append({"terminal": addr, "name": item["name"], "program": item["program"]})
+                _agy_pending.append({"terminal": addr, "name": item["name"], "program": item["program"],
+                                     "role": item["role"], "session": item["session"]})
             else:
                 emit({"version": VERSION, "action": "launch", "terminal": addr, "ok": True})
         end_step("launch")

@@ -39,10 +39,10 @@ class AgyCase(CoreCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def spawn_agy(self, *args):
+    def spawn_agy(self, *args, role="worker"):
         """(exit code, stdout, core) of one spawn.py run with the harness agy."""
         core = FakeCore(terminal("t1"))
-        argv = ["spawn.py", "--harness", "agy", "--role", "worker", "--cwd", self.home, *args]
+        argv = ["spawn.py", "--harness", "agy", "--role", role, "--cwd", self.home, *args]
         with mock.patch.multiple(spawn, app_wait=lambda a, s, **kw: "idle"), mock.patch.object(spawn, "herdr") as herdr:
             code, out = self.run_main(spawn, core, core.terminals["t1"], argv)
         herdr.assert_not_called()
@@ -72,7 +72,7 @@ class StartCommand(AgyCase):
 
 
 class RolePrompt(AgyCase):
-    def first_turn(self, run):
+    def first_turn(self, run, *args, role="worker"):
         """(exit code, stdout, the ask.py calls) of one spawn.py run whose subprocess.run is `run`."""
         state = os.path.join(self.home, "state")
         asks = []
@@ -82,7 +82,7 @@ class RolePrompt(AgyCase):
                 asks.append(argv)
             return run(argv, **kwargs)
         with mock.patch.object(spawn, "STATE_DIR", state), mock.patch.object(spawn.subprocess, "run", recorded):
-            code, out, core = self.spawn_agy()
+            code, out, core = self.spawn_agy(*args, role=role)
         return code, out, asks
 
     def test_role_confirmation_rejects_a_screen_echo_and_an_old_api_fallback(self):
@@ -127,6 +127,46 @@ class RolePrompt(AgyCase):
         self.assertEqual(result["status"], "role prompt not confirmed")
         self.assertEqual(len(asks), 1, asks)  # no second send
         self.assertIn(result["pane_id"], asks[0])
+
+    def assert_role_instruction(self, msg, path, role, *, task, identity=()):
+        self.assertIn(path, msg)
+        body = msg.replace(path, "").lower()
+        self.assertIn(role, body)
+        for other in spawn._common.ROLES:
+            if other != role:
+                self.assertNotIn(other, body)
+        self.assertTrue(any("reply" in s and role in s for s in body.split(".")), body)
+        self.assertIn("wait", body)
+        for task_term in ("task session", "result format"):
+            (self.assertIn if task else self.assertNotIn)(task_term, body)
+        for word in identity:
+            self.assertIn(word, body)
+
+    def test_coordinator_and_task_first_messages_distinguish_identities_and_keep_ack_wait(self):
+        for role, extra, is_task, identity in (("coordinator", (), False, ("primary",)),
+                                               ("worker", (), True, ()),
+                                               ("worker", ("--interactive",), False, ("primary", "interactive"))):
+            with self.subTest(role=role, extra=extra):
+                code, out, _ = self.spawn_agy("--dry-run", *extra, role=role)
+                self.assertEqual(code, 0, out)
+                data = json.loads(out)
+                self.assert_role_instruction(data["first_message"], spawn.prompt_path(data["name"]), role,
+                                             task=is_task, identity=identity)
+
+        code, out, asks = self.first_turn(
+            lambda argv, **kw: mock.Mock(returncode=0, stdout="--- reply ---\ncoordinator\n", stderr=""),
+            role="coordinator")
+        self.assertEqual(code, 0, out)
+        result = json.loads(out)
+        sent = asks[0][asks[0].index("--text") + 1]
+        self.assertTrue(sent.startswith("Request "), sent)
+        self.assert_role_instruction(sent, result["role_prompt"], "coordinator", task=False, identity=("primary",))
+
+        # Mismatched role reply still fails confirmation.
+        bad_code, _, _ = self.first_turn(
+            lambda argv, **kw: mock.Mock(returncode=0, stdout="--- reply ---\nworker\n", stderr=""),
+            role="coordinator")
+        self.assertEqual(bad_code, spawn.EXIT["failed"])
 
 
 class ModelCheck(AgyCase):

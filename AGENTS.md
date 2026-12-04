@@ -26,12 +26,12 @@ Terms: the coordinator is the agent session that talks to the owner; a worker is
 
 The directory `.local/` of the main checkout holds the files of agent sessions. `.gitignore` lists it. An agent never commits it. An agent moves or deletes nothing in it, except on the owner's word `archive` and in the `.agentwork/` conversion. A removed worktree loses its ignored files, so session files live in the main checkout, not in a worktree.
 
-A coordinator session has one mode. The coordinator infers the mode from the first request and states it in its first report. The owner corrects it.
+A coordinator session has one mode, set by its session goal. The coordinator infers the mode from the first request and states it in its first report. The owner corrects it.
 
-- Operational: running the tools, a release, a host change or a question. The files go to `.local/ops/<YYYYMMDD-slug>/`. A change to the repository uses a worktree outside the repository on a `topic/ops-<slug>` branch.
+- Operational: running the tools, a release, a host change or a question. The files go to `.local/ops/<YYYYMMDD-slug>/`. A bounded change to the repository stays with the current coordinator in operational mode: delegate the edit to a worker in a `topic/ops-<slug>` worktree outside the repository and review to a reviewer.
 - Development: a ticket, a feature or a fix to the project itself. The session works on a `topic/<slug>` branch in a worktree outside the repository. The files go to `.local/<branch-slug>/`, for example `.local/topic-example/`. `<branch-slug>` is the branch name with `/` replaced by `-`.
 
-A change of mode means a handoff to a fresh coordinator.
+A handoff transfers coordinator ownership only. Hand off to a fresh coordinator only when the session goal changes to the other mode, or when the owner asks to replace the coordinator.
 
 Each session folder starts with `NOTES.md`: the mode, the integration branch, the start date and the goal. The coordinator appends the pane names, the path of each worktree and the handoff text later. Each pane writes to `<session folder>/<pane-name>/`, and the task file names that absolute path.
 

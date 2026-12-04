@@ -316,6 +316,7 @@ function spawnFacts(line: Record<string, unknown> | undefined): SpawnFacts | und
 interface SpawnParams {
 	harness: string;
 	role: string;
+	account?: string;
 	model?: string;
 	thinking?: string;
 	cwd: string;
@@ -329,8 +330,9 @@ interface SpawnParams {
 }
 
 /** The argument list of spawn.py. The native arguments of the harness follow `--`. */
-export function spawnArgs(params: Pick<SpawnParams, "harness" | "role" | "model" | "thinking" | "cwd" | "unattended" | "strict" | "extra_args">): string[] {
+export function spawnArgs(params: Pick<SpawnParams, "harness" | "role" | "account" | "model" | "thinking" | "cwd" | "unattended" | "strict" | "extra_args">): string[] {
 	const args = ["--harness", params.harness, "--role", params.role];
+	if (params.account) args.push("--account", params.account);
 	if (params.model?.trim()) args.push("--model", params.model.trim());
 	if (params.thinking?.trim()) args.push("--thinking", params.thinking.trim());
 	args.push("--cwd", params.cwd);
@@ -580,6 +582,7 @@ export default function herdrWatch(pi: ExtensionAPI) {
 		parameters: Type.Object({
 			harness: stringEnum(HARNESSES, { description: "The agent program: pi, claude or agy (the Antigravity CLI; it gets the role prompt and the task like the other harnesses)" }),
 			role: stringEnum(ROLES, { description: "The role of the task session. coordinator is refused: a coordinator is a primary session." }),
+			account: Type.Optional(stringEnum(["1", "2"] as const, { description: "claude only: start claude1 or claude2 in place of claude, as spawn.py --account. spawn.py refuses it for another harness." })),
 			model: Type.Optional(Type.String({ description: "pi: provider/model or a name that pi --list-models finds one time. claude: a model ID or a CLI alias. agy: a slug of agy models. Omit it only when models.json of the herdr skill names a model for the role and the harness: without a model, spawn.py starts no pi or claude pane and the call returns its exit 2; agy starts with its default model." })),
 			thinking: Type.Optional(Type.String({ description: "off, minimal, low, medium, high, xhigh or max. Omit it for the level of models.json or of the harness." })),
 			cwd: Type.String({ description: "Absolute working directory of the new agent" }),

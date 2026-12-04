@@ -428,14 +428,14 @@ test("the unattended description keeps shell decisions in auto mode", () => {
 	assert.ok(!text.includes("all shell commands"));
 });
 
-test("herdr_spawn passes unattended, strict and extra_args to spawn.py, and the native arguments after --", async t => {
+test("herdr_spawn passes account, unattended, strict and extra_args to spawn.py, and the native arguments after --", async t => {
 	const f = fixture(t);
 	const result = await f.run("herdr_spawn", spawnTask(f.root, { reply: "ok" }, {
-		harness: "claude", model: "opus", thinking: undefined, unattended: true, strict: true, extra_args: ["--allowedTools", "Bash(git log:*)"],
+		harness: "claude", account: "2", model: "opus", thinking: undefined, unattended: true, strict: true, extra_args: ["--allowedTools", "Bash(git log:*)"],
 	}));
 	assert.match(result.content[0].text, /^Started pane w7:p3 \(proj-worker-1\): harness claude, role worker, model opus \(request\), thinking harness default, placement new tab 'worker'\.\n/);
 	assert.deepEqual(f.spawnCalls().map(call => call.argv), [
-		["--harness", "claude", "--role", "worker", "--model", "opus", "--cwd", f.root, "--strict", "--unattended", "--", "--allowedTools", "Bash(git log:*)"],
+		["--harness", "claude", "--role", "worker", "--account", "2", "--model", "opus", "--cwd", f.root, "--strict", "--unattended", "--", "--allowedTools", "Bash(git log:*)"],
 	]);
 	await until(() => f.messages.length === 1, "the notification");
 	await assert.rejects(f.run("herdr_spawn", spawnTask(f.root, {}, { extra_args: ["--unattended"] })), /--unattended is an option of spawn\.py, not a native argument\. Set unattended to true\./);

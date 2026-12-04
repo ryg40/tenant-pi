@@ -156,7 +156,7 @@ exists, use `herdr_watch_start`. Use the blocking `ask.py` only in these cases:
 | role | `coordinator`, `researcher` (context gatherer, the web first), `scout` (context gatherer, local files and repositories first), `worker`, `reviewer` | Choose from the task. Ask only if two roles fit. |
 | model | The name that the user gives. pi: `provider/model` or a name that `pi --list-models` finds one time. claude: a model ID or a CLI alias. agy: a slug of `agy models`. | Leave it out only when the local file names a model for the role and the harness. Else ask the user: without a model, `spawn.py` starts no `pi` or `claude` pane and exits with 2. `agy` without a model starts with its own default model. |
 | thinking | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. agy: `low` to `max` only | Leave it out. The local file can supply a level. |
-| account | claude only: `1` or `2`. The user says `claude1` or `claude2` in place of `claude`, before the model. Give `--harness claude --account 1` or `2` | Leave it out. The pane starts plain `claude`. |
+| account | claude only: `1` or `2`. The user says `claude1` or `claude2` in place of `claude`, before the model. Give `--harness claude --account 1` or `2`; with `herdr_spawn`: `account` | Leave it out. The pane starts plain `claude`. |
 
 Example: "launch claude2 haiku low worker to print hello" is
 `--harness claude --account 2 --role worker --model haiku --thinking low`, then the task "print hello".
@@ -184,16 +184,19 @@ optional entries of a machine file; `SPAWN.md` section 2a explains them.
 - A new coordinator (a handoff) goes below the active coordinator pane.
 - The name is `<project>-<role>-<n>`, for example `proj-scout-2`. Use it as the handle.
 
-An `agy` pane that `spawn.py` or `herdr_spawn` starts gets the role prompt
-and the result format of its role through its first message (`SPAWN.md`,
-section "The agy harness"). `herdr-role-set` tries to deliver that message;
-check `first_message` in its launch line before a task goes to the pane.
-Send it the task in the same form as to the other harnesses.
+An `agy` pane that `spawn.py` or `herdr_spawn` starts gets its role prompt
+(and, for a task session, its result format) through a role-specific first
+message (`SPAWN.md`, section "The agy harness"). `herdr-role-set` tries to
+deliver that message; check `first_message` in its launch line before a task
+goes to the pane. Send a task session its task in the same form as to the
+other harnesses.
 
-Then send the task, verify the result, and close the pane. `herdr_spawn` sends
-the task itself, and the `close:` line of its notification closes the pane by
-its ID. Without the tool, send the task with `ask.py` (A2) and close the pane
-with `python3 $S/close.py <name>`. Details are in `SPAWN.md`.
+For a task pane, send the task, verify the result, and close the pane.
+`herdr_spawn` sends the task itself, and the `close:` line of its notification
+closes the pane by its ID. Without the tool, send the task with `ask.py` (A2)
+and close the task pane with `python3 $S/close.py <name>`. Leave a primary
+session (`coordinator` or `--interactive`) open for the user. Details are in
+`SPAWN.md`.
 
 ## Rules from observed failures
 

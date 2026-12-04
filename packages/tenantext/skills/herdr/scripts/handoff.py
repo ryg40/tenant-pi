@@ -377,9 +377,9 @@ def spawn(opts, harness, cwd):
 
 
 def start_prompt(path, me):
-    return (f"Request {uuid.uuid4().hex}. Read the handoff file {path}. Prepare to take over from pane {me} and the open "
-            f"panes that the file lists. Reply with one line that starts with {MARKER} and names your first next "
-            "step. Then end the turn and wait for the second prompt; do not start the work yet.")
+    return (f"Request {uuid.uuid4().hex}. Read the handoff file {path}. Prepare to take over as coordinator from pane {me} "
+            f"and to supervise any open task panes that the file lists. Reply with one line that starts with {MARKER} and "
+            "names your first next step. Then end the turn and wait for the second prompt; do not start the work yet.")
 
 
 def accepted(stdout):

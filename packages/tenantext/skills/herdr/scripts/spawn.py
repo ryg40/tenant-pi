@@ -72,10 +72,17 @@ AGY_SLUG = re.compile(r"([a-z0-9][a-z0-9._-]*)\t+\S")
 # `-print` and `--print` as the same flag. `acp` is a subcommand.
 AGY_REFUSED_FLAGS = ("p", "print", "prompt", "i", "prompt-interactive")
 AGY_REFUSED_COMMANDS = ("acp",)
-# agy has no system-prompt flag, so its first message points to the role prompt file (SPAWN.md, "The agy harness").
-AGY_FIRST_MESSAGE = ("Read the file {path}. It gives your role and the rules of this session, and for a task session "
-                     "the result format. Follow it for each task in this session. Reply with only the name of your role. "
-                     "Wait for the next message before starting work.")
+# agy has no system-prompt flag, so its first message points to the role prompt file and makes coordinator vs task
+# identity explicit (SPAWN.md, "The agy harness"). The opening sentence keeps the prefix that skill-doctor parses.
+AGY_FIRST_MESSAGE_COORDINATOR = (
+    "Read the file {path}. It gives your role (coordinator) and the rules of this primary coordinator session. "
+    "Follow it for this session. Reply with only coordinator. Wait for the next message before starting work.")
+AGY_FIRST_MESSAGE_INTERACTIVE = (
+    "Read the file {path}. It gives your role ({role}) and the rules of this interactive primary session. "
+    "Follow it for this session. Reply with only {role}. Wait for the next message before starting work.")
+AGY_FIRST_MESSAGE_TASK = (
+    "Read the file {path}. It gives your role ({role}), the rules, and the result format of this scoped task session. "
+    "Follow it for the task in this session. Reply with only {role}. Wait for the next message before starting work.")
 AGY_FIRST_SECONDS = 300  # the longest wait for the turn of the first message
 # The line on stderr that names a started agy pane before the wait for its first turn. The last stdout line
 # stays the one JSON result; a caller that stops spawn.py during the wait reads this line (contract.json).
@@ -497,8 +504,18 @@ def write_prompt(r, cfg, name, write):
     return prompt_file
 
 
-def agy_first_message(name):
-    return AGY_FIRST_MESSAGE.format(path=prompt_path(name))
+def agy_first_message(name, role, session):
+    """Build the role-specific first message for an agy pane, explicit about coordinator vs task identity."""
+    if role not in _common.ROLES:
+        raise ValueError(f"unknown role for agy first message: {role!r}")
+    if session not in ("primary", "subagent"):
+        raise ValueError(f"unknown session for agy first message: {session!r}")
+    if role == "coordinator" and session != "primary":
+        raise ValueError("coordinator agy session must be primary")
+    template = (AGY_FIRST_MESSAGE_COORDINATOR if role == "coordinator"
+                else AGY_FIRST_MESSAGE_INTERACTIVE if session == "primary"
+                else AGY_FIRST_MESSAGE_TASK)
+    return template.format(path=prompt_path(name), role=role)
 
 
 def send_agy_role_prompt(pane, name, out):
@@ -509,7 +526,7 @@ def send_agy_role_prompt(pane, name, out):
     """
     print(AGY_STARTED_PREFIX + json.dumps({"pane_id": pane, "name": name}), file=sys.stderr, flush=True)
     timeout = AGY_FIRST_SECONDS
-    message = f"Request {uuid.uuid4().hex}. {agy_first_message(name)}"
+    message = f"Request {uuid.uuid4().hex}. {agy_first_message(name, out['role'], out['session'])}"
     try:
         p = subprocess.run([sys.executable, os.path.join(HERE, "ask.py"), pane, "--text", message,
                             "--timeout", str(timeout)], capture_output=True, text=True, timeout=timeout + 120)
@@ -663,7 +680,7 @@ def main():
     summary = dict(r, name=name, say=say_name(name), pane_label=label, tab=r["role"], cwd=cwd, workspace=me["workspace"],
                    executable=executable, session_env=session_env(r))
     if r["harness"] == "agy":
-        summary["first_message"] = agy_first_message(name)
+        summary["first_message"] = agy_first_message(name, r["role"], r["session"])
 
     print(model_message(r), file=sys.stderr)
     if opts["dry_run"]:
@@ -830,7 +847,7 @@ def spawn_in_app(me, r, cfg, opts, extra, cwd):
                    tab=r["role"],
                    cwd=cwd, workspace=project, executable=executable, session_env=session_env(r), backend="herdr-core")
     if r["harness"] == "agy":
-        summary["first_message"] = agy_first_message(name)
+        summary["first_message"] = agy_first_message(name, r["role"], r["session"])
     command = app_command(r, executable, args, cwd)
     labels = {"herdr.space": me["labels"]["herdr.space"], "herdr.tab": tab, "herdr.seen": "0", "skill.role": r["role"]}
     if r["role"] != "coordinator":

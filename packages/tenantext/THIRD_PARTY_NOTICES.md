@@ -80,3 +80,17 @@ The skill `skills/coordinator-skills/skill-doctor/` is copied from the `skill-do
 The full upstream license text is in [`licenses/warp-common-skills-MIT.txt`](licenses/warp-common-skills-MIT.txt).
 
 This repository does not depend on the upstream package.
+
+## `t3dotgg/tstack`
+
+The skill `skills/coordinator-skills/council/` is adapted from the `council` skill of `t3dotgg/tstack`, with the changes that its `CREDITS.md` lists.
+
+- Project: https://github.com/t3dotgg/tstack
+- Upstream path: `skills/council/SKILL.md`
+- Upstream commit: `11e37a74d0a6868c121cd0910ab2b3bd9873b92a`
+- License: MIT
+- Copyright: 2026 Theo Browne
+
+The full upstream license text is in [`licenses/tstack-MIT.txt`](licenses/tstack-MIT.txt).
+
+This repository does not depend on the upstream package. It ships only the `council` skill.

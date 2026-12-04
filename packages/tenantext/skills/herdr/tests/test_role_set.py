@@ -649,21 +649,45 @@ class RoleSetTests(unittest.TestCase):
         space, wtab = "sp-demo", role_tab("sp-demo", "worker")
         agy_fg = {"foreground": {"pid": 4301, "cwd": self.work_cwd, "name": "agy", "argv": ["agy", "--model", "x"]}}
         ready = dict(agy_fg, status={"app": "antigravity", "state": "idle"})
-        payload = {"version": 1, "space": space, "roles": {"worker": {"model": "agy/neon", "thinking": "xhigh"}}}
-        self.write_state({"t30": self.term("t30", wtab, pid=4300), "t31": self.term("t31", "tb-user", pid=4310)},
-                         mutations={"t30": [None, ready]})
+        payload = {
+            "version": 1, "space": space,
+            "roles": {"coordinator": {"model": "agy/neon", "thinking": "xhigh"},
+                      "worker": {"model": "agy/neon", "thinking": "xhigh"}},
+        }
+        existing_coord = self.term("t31", "tb-coord", app="claude-code", status_state="working",
+                                   role="coordinator", pid=4310, fg_name="claude")
+        self.write_state({
+            "t31": existing_coord,
+            "t32": self.term("t32", "tb-coord", pid=4320),
+            "t30": self.term("t30", wtab, pid=4300),
+            "t33": self.term("t33", "tb-user", pid=4330),
+        }, mutations={"t32": [None, ready], "t30": [None, ready]})
         proc = self.run_helper(payload)
         actions, last = self.assert_real_stdout(proc.stdout)
-        self.assertEqual((proc.returncode, last), (0, {"version": 1, "ok": True, "done": 1}), proc.stderr)
-        prompt_file = actions[0]["role_prompt"]
-        self.assertEqual((actions[0]["terminal"], actions[0]["first_message"]), ("t30", "sent"))
-        self.assertTrue(os.path.isfile(prompt_file))
-        self.assertEqual([addr for _, addr, text in self.sends() if prompt_file in text], ["t30"])
+        self.assertEqual((proc.returncode, last), (0, {"version": 1, "ok": True, "done": 2}), proc.stderr)
+        by_term = {a["terminal"]: a for a in actions}
+        self.assertEqual(set(by_term), {"t32", "t30"})
+        sends = self.sends()
+        for addr, role, is_task in (("t32", "coordinator", False), ("t30", "worker", True)):
+            prompt_file = by_term[addr]["role_prompt"]
+            self.assertEqual(by_term[addr]["first_message"], "sent")
+            self.assertTrue(os.path.isfile(prompt_file))
+            matches = [(a, text) for _, a, text in sends if prompt_file in text]
+            self.assertEqual([a for a, _ in matches], [addr])
+            body = matches[0][1].replace(prompt_file, "").lower()
+            self.assertIn(role, body)
+            for other in role_set.ROLES:
+                if other != role:
+                    self.assertNotIn(other, body)
+            self.assertTrue(any("reply" in s and role in s for s in body.split(".")), body)
+            for task_term in ("task session", "result format"):
+                (self.assertIn if is_task else self.assertNotIn)(task_term, body)
 
         with self.subTest(case="a failed first message keeps the pane address"):
+            worker_payload = {"version": 1, "space": space, "roles": {"worker": {"model": "agy/neon", "thinking": "xhigh"}}}
             working = dict(agy_fg, status={"app": "antigravity", "state": "working"})
             self.write_state({"t30": self.term("t30", wtab, pid=4300)}, mutations={"t30": [None, ready, working]})
-            proc = self.run_helper(payload)
+            proc = self.run_helper(worker_payload)
             actions, last = self.assert_real_stdout(proc.stdout)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual((actions[0]["terminal"], actions[0]["first_message"]), ("t30", "not sent"))

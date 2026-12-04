@@ -1,0 +1,97 @@
+---
+name: council
+description: 'Get three independent reviews of one change, plan or release from three model providers in Herdr reviewer panes, check each result against the code, and give the findings to the user, or in a fix council fix them and review again until the council approves. Use when the user says "council", "council review" or "launch the council", or names council members for a review.'
+---
+
+# Council
+
+A **council** is three reviewer panes in Herdr. Each pane runs a strong model of a different provider, and each reviews the same fixed state of the work alone. You are the coordinator: you prepare the work, start the council, check each result against the code, decide the fixes, and keep the scope small.
+
+Load the herdr skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi. In `agy`, read its SKILL.md too.
+
+## 1. Prepare the work
+
+1. Record the commit or the commit range that the user asks about, before anything else. The council reviews one commit or one commit range, never a working tree.
+2. Review only: when the user asks only for a review or a release review, the members review that commit. The council ends with the findings to the user. Even with an open pull request, make no edit, commit, pull request body edit or tracker write before the user asks for it.
+3. Fix round: only when the user asks for fixes, fix the known issues first: open review comments, failed checks and known bugs in scope. When the user wants to replace the code, skip fixes to the code that goes. Make the edits under the rules of the repository, for example with a worker pane in a topic worktree, and record the new commit.
+4. Make one session folder for the council below a folder that each harness trusts, for example the git-ignored `.local/` of the repository. Each round has its own folder `<session>/r<n>/` with its copy, its task file, `results/<member id>.md` and `scratch/<member id>/`. A late result of an earlier round stays in its own folder.
+5. Put in the round folder a copy that the members can read and test with no risk to your checkout: a scratch clone at the commit, or a separate worktree. For work on another host, fetch the commit into the scratch clone.
+6. Run the checks of the repository in the copy.
+
+Completion: each member can reach the exact commit, and you have the result line of each check.
+
+## 2. Choose the members
+
+| Case | Members |
+| --- | --- |
+| The user names members | Use exactly those: harness, model, thinking level, and the account for `claude1` or `claude2`. One council per subject can have its own members. |
+| The user names no members | One strong model of each of three providers, at high thinking: Claude Opus (`claude`), a GPT flagship (`pi`) and Gemini (`agy`). Take the reviewer model of a provider from the role models of the owner or from `~/.config/herdr-skill/models.json` when they name one. When neither names a `claude` or `pi` model, ask the user for it, as section B of the herdr skill says. |
+
+An `agy` slug with an effort part, for example `gemini-4-neon-xhigh`, carries the thinking level. Give no thinking level for it, or the same level: a different level makes `spawn.py` exit with 2. When the user names a level that conflicts with the slug, ask the user.
+
+A member that does not start, or a provider that you cannot reach, is a fact to report to the user. Put no other model in its place unless the user says so.
+
+## 3. Write the task file
+
+Write one task file for each subject and round, the same for each member. Put it in the round folder, outside the copy. It names the result file and the scratch folder of a member with a `<member id>` placeholder. It states:
+
+- The objective, for example "Is this release ready to publish?" or "Review this diff."
+- The exact commit or range, the copy to use, and the notes and documents that give the context.
+- The checks that you ran, with their result lines. A member can run more checks in its copy.
+- The limits: the member changes no file of the project, pushes nothing, and starts no deploy and no live service. It writes scratch files and its result file in the round folder, outside the copy.
+- The result form:
+  - Verdict: `APPROVE`, `APPROVE_WITH_NOTES` or `REQUEST_CHANGES`.
+  - Score: `<n>/10`.
+  - Findings, most severe first. Each finding has a severity (`High`, `Medium` or `Low`), a `path:line`, the problem, the fix, and `Proof: verified` (a test, a probe or cited lines prove it) or `Proof: inferred` (read only, with an assumption).
+  - Out of scope: points for a later ticket.
+  - Checks: each command that the member ran and its last result line.
+- A result file for each member, `r<n>/results/<member id>.md`, because a long reply in a pane transcript can be cut.
+
+## 4. Start the council
+
+Start one `reviewer` pane for each member, all in one turn, in the trusted folder that holds the session folder. Give each a timeout of 3600 seconds for a release review.
+
+- In Pi, make one `herdr_spawn` call for each member, with the `label` `council <subject> r<n> <member>`. A `claude1` or `claude2` member gets `account` `1` or `2`.
+- In Claude Code or `agy`, run `spawn.py`, then one background `ask.py` for each member, as the herdr skill says (in `agy`, also its `spawn_agent` skill). A `claude1` or `claude2` member gets `spawn.py --harness claude --account <n>`. `spawn.py` has no label: record the pane name that it prints in the notes.
+- Never start the default `claude` login in place of a `claude1` or `claude2` member.
+- An `agy` member writes only in the folders that it has. Give it the session folder with `--add-dir`: in `extra_args` of `herdr_spawn`, or after `--` for `spawn.py` (section 3b of `SPAWN.md` of the herdr skill).
+- A `claude` member stops at a trust question (exit 4) in a folder that Claude Code has not seen, also a folder of `--add-dir`. A copy is its own Git repository: Claude Code asks the trust question again for it, also below a trusted folder. Start a `claude` member in the trusted folder itself, and name the copy in the task. When a pane stops at the question, answer nothing and tell the user.
+
+The launch prompt of each member is short: it names the task file, the member id, its result file, its scratch folder and the copy. For example: `Read <session>/r1/task.md and do it. Member id: claude2. Result file: <session>/r1/results/claude2.md. Scratch folder: <session>/r1/scratch/claude2/. Copy: <session>/r1/copy.`
+
+Tell the user the name, harness, model and thinking level of each pane. Then continue with other work.
+
+## 5. Act on each result when it arrives
+
+1. Read the result file of the member. Check each finding against the code at once: read the cited lines and run the probe. Mark each finding confirmed, rejected (with the reason) or out of scope.
+2. Record the verdict, the score and your decision for each finding in the notes of the work. A member that gives no score gets `no score`. Never invent a score.
+3. Close the pane with the command of its `close:` line (in Claude Code or `agy`, `close.py`). A pane after a timeout or a question still works: do not close it.
+4. Change no file of the reviewed copy while another member still reviews it. Plan the fixes. In a fix council, have them made after the round (section 6). In a review-only council, give them to the user.
+
+When the user marks a member non-blocking, do not wait for it. A late result is feedback: use its findings and record no score for it. A non-blocking member that gives no verdict gets `no verdict`.
+
+## 6. Fix and review again
+
+A **round** is one full review by each member. In a fix round, when you agree with a finding in scope, have it fixed as in step 3 of section 1, run the checks again, and commit. Then start a fresh round: a new round folder with a copy at the new commit, new reviewer panes with the same members, and a task file that names the new commit, the fix diff and the findings of the earlier round.
+
+A blocking member approves with `APPROVE` or `APPROVE_WITH_NOTES` and no confirmed finding in scope left. The council ends when each blocking member approves, or when the user stops it. Take any blocking disagreement that no change resolves to the user, with the verdict of the member and your evidence: for example a rejected out-of-scope request, or a finding that your probe disproves. Start no identical round. Ask the user before a fourth round.
+
+Keep the scope small. A finding outside the objective of the council goes to a ticket or to the report, not into this change. When a member asks for more work than the objective needs, reject it and give the reason.
+
+## 7. Report the council
+
+This section applies to a fix council, or on the word of the user. When the work ends in a merge record or a pull request, put this section at the end of it. For a merge record, load the pr skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi. With no merge record and no pull request, put the section in your final reply only. Edit an open pull request body; post no extra comment for it.
+
+```markdown
+## Council review
+
+Rounds: 2
+
+| Member | Round 1 | Round 2 |
+| --- | --- | --- |
+| claude2 claude-opus-5-5 high | REQUEST_CHANGES 7/10 | APPROVE_WITH_NOTES 9/10 |
+| pi openai-codex/gpt-6.2-astra xhigh | APPROVE_WITH_NOTES 8/10 | APPROVE 10/10 |
+| agy gemini-4-neon-xhigh (non-blocking) | REQUEST_CHANGES 7/10 | no verdict |
+```
+
+Each cell gives the verdict and the score. Below the table, list the confirmed findings and their fixes, the rejected findings with the reason, the points where the members disagree, and the next steps.

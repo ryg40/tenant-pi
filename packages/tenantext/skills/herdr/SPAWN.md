@@ -659,7 +659,7 @@ An overview for people, with a picture of the Herdr app, is in
 
 ### Coordinator handoff
 
-To hand your work to the next coordinator session, write the handoff file (state of the work, open items, files, decisions) at a path agreed with the user, then run one command:
+A handoff transfers coordinator ownership only and closes the old pane after a confirmed handoff; use a worker pane for delegated edits and a reviewer pane for review. To hand your work to the next coordinator session, write the handoff file (state of the work, open items, files, decisions) at a path agreed with the user, then run one command:
 
 ```bash
 python3 $S/handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2] [--model m] [--thinking t] [--timeout 900] [--roles <value>]
@@ -753,15 +753,18 @@ python3 $S/spawn.py --harness agy --role worker --thinking high --cwd "$PWD"    
   other harnesses. The tab, the name, the labels and the record follow
   `LAYOUT.md`. The output line has `"harness": "agy"` and the field
   `effort`, the value of `--effort` or `null`.
-- An `agy` pane that `spawn.py` (or `herdr_spawn`) starts gets the role
-  prompt and the result format of its role, as the other harnesses do. A
-  role-set launch (`herdr-role-set`) tries to deliver the same first
+- An `agy` pane that `spawn.py` (or `herdr_spawn`) starts gets its role
+  prompt (and, for a task session, its result format), as the other harnesses
+  do. A role-set launch (`herdr-role-set`) tries to deliver the same first
   message without a wait for the turn, and its launch line reports the
   outcome in `first_message` ("Role set launch"). `agy` has no
-  system-prompt flag, so `spawn.py` writes the role prompt to the same kind of file as for `claude` and `pi`. When
-  the pane is ready, `spawn.py` sends one first message through `ask.py`:
-  read that file and follow it for each task. The pane counts as ready
-  after that turn ends. The output line then has the fields `role_prompt`
+  system-prompt flag, so `spawn.py` writes the role prompt to the same kind
+  of file as for `claude` and `pi`. When the pane is ready, `spawn.py` sends
+  one role-specific first message through `ask.py` that names the role prompt
+  file and states whether the session is a primary coordinator session, an
+  interactive primary session or a scoped task session; the agent replies
+  with only its role name and waits for the next message. The pane counts as
+  ready after that turn ends. The output line then has the fields `role_prompt`
   (the file) and `first_reply`; `--dry-run` shows the message in
   `first_message` and writes no file. A question in that turn gives exit 4;
   another failure of the turn gives exit 1, and the pane stays open. Before
@@ -880,6 +883,7 @@ method, and send it again before you ask the user.
 | Parameter | Value |
 | --- | --- |
 | `harness`, `role`, `model`, `thinking` | As for `spawn.py`. `model` and `thinking` are optional. `herdr_spawn` refuses the role `coordinator`: a coordinator is a primary session. |
+| `account` | Optional. `1` or `2`, claude only: `--account` of `spawn.py`. |
 | `cwd` | The absolute working directory of the new agent |
 | `prompt` or `prompt_file` | The task. Give exactly one. |
 | `timeout_seconds` | Seconds that `ask.py` waits for the reply. Default 1500. |

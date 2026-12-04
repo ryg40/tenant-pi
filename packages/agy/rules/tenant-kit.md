@@ -1,6 +1,6 @@
 ---
 trigger: always_on
-description: Rules of the tenant-pi kit for Antigravity CLI - the terms line, the skill folders, the sandbox use of the kit scripts and four coordinator rules
+description: Rules of the tenant-pi kit for Antigravity CLI - the terms line, the skill folders, the sandbox use of the kit scripts and coordinator rules
 ---
 ## Terms of the Antigravity service
 
@@ -25,6 +25,7 @@ description: Rules of the tenant-pi kit for Antigravity CLI - the terms line, th
 
 ## Coordinator work in agy
 
+- A long command (a build, a download, a deploy, a benchmark, a long `ssh` job) goes to a worker pane. When `run_command` moves a command to a background task (except the wait and handoff scripts of the herdr skill), that task belongs to your pane, and it ends when your pane closes at a handoff. Before a handoff, check that no other background task of your pane still runs.
 - For a lookup that needs more than about five file reads, start a scout pane with `spawn.py`, not an agy subagent.
 - A coordinator puts its scratch scripts into its session folder in `.local/`, where a later coordinator of another harness finds them.
 - A test that fails with no change of the code is not run again unchanged. Run `uptime` first: at a load above the count of the processors, wait or report the load.

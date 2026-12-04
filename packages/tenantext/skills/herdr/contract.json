@@ -29,16 +29,18 @@
   },
   "handoff": {
     "exit": {
-      "done": { "code": 0, "meaning": "the handoff is recorded and the previous coordinator pane closes" },
+      "done": { "code": 0, "meaning": "the successor owns the work; delivery and the close request or job-watch acknowledgment succeeded" },
       "usage": { "code": 2, "meaning": "usage error, a failed check, or not a coordinator, nothing was started" },
       "spawn_failed": { "code": 3, "meaning": "spawn.py failed, or its output has no pane ID" },
       "startup_question": { "code": 4, "meaning": "startup question; roll back the verified candidate" },
       "not_accepted": { "code": 5, "meaning": "no fresh acceptance; roll back the verified candidate" },
-      "record_failed": { "code": 6, "meaning": "could not record acceptance; roll back the verified candidate" },
-      "send_failed": { "code": 7, "meaning": "could not confirm the work prompt; the new pane owns the work and the old pane closes" },
-      "close_failed": { "code": 8, "meaning": "the handoff is done, but Herdr did not close the previous coordinator pane" }
+      "record_failed": { "code": 6, "meaning": "could not complete exclusion or record acceptance; inspect rollback and restoration before proceeding" },
+      "send_failed": { "code": 7, "meaning": "work delivery unconfirmed; the successor owns the work. The old pane may stay open. Inspect successor and journal; never repeat the prompt" },
+      "close_failed": { "code": 8, "meaning": "work delivered to the sole successor; old pane kept for job or question recovery, or closure unconfirmed. Inspect successor and journal; do not retry" },
+      "jobs_running": { "code": 9, "meaning": "job scan unknown or unsupported, or jobs remain after --job-wait; nothing started" }
     },
-    "accepted_marker": "HANDOFF-ACCEPTED"
+    "accepted_marker": "HANDOFF-ACCEPTED",
+    "retired_role": "retired-coordinator"
   },
   "role_set": {
     "command": "herdr-role-set",

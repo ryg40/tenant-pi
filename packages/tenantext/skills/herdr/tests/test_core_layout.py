@@ -222,8 +222,9 @@ class FirstUse(CoreCase):
         self.assertIn(("label", "t1", "skill.role=coordinator"), core.did("label"))
 
     def test_a_task_role_label_or_name_in_the_first_tab_is_never_claimed(self):
-        for me in (terminal("t1", role="worker"), terminal("t1", name="proj-reviewer-2")):
-            with self.subTest(me=me["name"] or me["labels"]["skill.role"]):
+        for me in (terminal("t1", role="worker"), terminal("t1", name="proj-reviewer-2"),
+                   terminal("t1", role=_common.RETIRED_ROLE), terminal("t1", where="proj / 2", role=_common.RETIRED_ROLE)):
+            with self.subTest(me=(me["name"] or me["labels"].get("skill.role"), me["labels"].get("where"))):
                 core = FakeCore(me)
                 code, out = self.run_main(init, core, core.terminals["t1"], ["init.py"])
                 self.assertEqual(code, 0)
@@ -231,6 +232,8 @@ class FirstUse(CoreCase):
                 self.assertFalse(result["claimed"])
                 self.assertNotEqual(result["role"], "coordinator")
                 self.assertNotIn(("label", "t1", "skill.role=coordinator"), core.did("label"))
+                if me["labels"].get("skill.role") == _common.RETIRED_ROLE:
+                    self.assertEqual(core.terminals["t1"]["labels"]["skill.role"], _common.RETIRED_ROLE)
 
 
 class StartupQuestion(CoreCase):

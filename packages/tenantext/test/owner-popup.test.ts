@@ -11,7 +11,7 @@ import test, { beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
 import { checkA2uiMessages } from "../../walkr/src/a2ui.js";
 import { buildSurfaceSpec, effectiveAnswer, renderedButtonSpecs, surfaceIdFor, toCreateSurfaceMessages, type A2uiComponent, type CoordinatorGroup, type RowViewState, type SurfaceState } from "../owner-popup/a2ui.ts";
-import { createHcClient, createProducer, roleOfTerminal, spaceOfTerminal, type HcClient, type TerminalRecord } from "../owner-popup/producer.ts";
+import { createHcClient, createProducer, RETIRED_ROLE, roleOfTerminal, spaceOfTerminal, type HcClient, type TerminalRecord } from "../owner-popup/producer.ts";
 import { extractExcerpt, extractOwnerRows, FIXED_DECISION_OPTIONS, isRiskyByWords, splitChoices } from "../owner-popup/rows.ts";
 import { DEFAULT_CODEX_EXTENSION, runWriter, WRITER_MODEL } from "../owner-popup/suggest.ts";
 
@@ -220,6 +220,7 @@ function makeFakeHc(
 	opts: {
 		schema?: unknown;
 		refuseNoDraftWait?: boolean;
+		recordAtRefusal?: Record<string, unknown> | null;
 		turnStartBeforeRefusal?: { path: string; address: string };
 		/** The refused flagged child waits until this file exists (at most 8 seconds) before it refuses. */
 		holdRefusalUntil?: string;
@@ -258,6 +259,7 @@ function makeFakeHc(
 			"  process.exit(0);",
 			"}",
 			`if (args[0] === "send" && args.includes("--no-draft-wait") && ${opts.refuseNoDraftWait === true}) {`,
+			opts.recordAtRefusal === undefined ? "" : `  writeFileSync(stateFile, ${JSON.stringify(JSON.stringify({terminal: opts.recordAtRefusal}))});`,
 			`  const hold = ${JSON.stringify(opts.holdRefusalUntil ?? null)};`,
 			"  const holdEnd = Date.now() + 8000;",
 			"  while (hold && !existsSync(hold) && Date.now() < holdEnd) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);",
@@ -2134,14 +2136,14 @@ function hcSchema(withNoDraftWait: boolean): unknown {
 async function pressWithFakeHc(
 	t: test.TestContext,
 	name: string,
-	opts: { schema?: unknown; refuseNoDraftWait?: boolean; turnStartBeforeFallback?: boolean },
+	opts: { schema?: unknown; refuseNoDraftWait?: boolean; turnStartBeforeFallback?: boolean; recordAtRefusal?: Record<string, unknown> | null },
 ): Promise<{ handled: boolean; sends: string[][]; line: string }> {
 	const dir = makeTempDir(t, `owner-popup-${name}-`);
 	const address = "t20n";
 	const eventsDir = join(dir, "events");
 	// The refused flagged child writes a turn-start event of the address before it exits, as a typed line would.
 	const turnStartBeforeRefusal = opts.turnStartBeforeFallback ? { path: join(eventsDir, `turn-start-${address}.json`), address } : undefined;
-	const fakeHc = makeFakeHc(dir, { address, state: "live", status: { state: "idle" }, labels: { "skill.role": "coordinator" } }, { ...opts, turnStartBeforeRefusal });
+	const fakeHc = makeFakeHc(dir, { address, pid: 42, created_ms: 77, state: "live", status: { state: "idle" }, labels: { "skill.role": "coordinator", "herdr.space": "s1" } }, { ...opts, turnStartBeforeRefusal });
 	const hc = createHcClient(fakeHc.binPath);
 	const producer = await createProducer({ port: 0, stateDir: join(dir, "state"), eventsDir, hc, decider: false, writer: false });
 	t.after(() => producer.close());
@@ -2180,6 +2182,16 @@ test("21. a usage refusal of --no-draft-wait leads to one plain send, and the pr
 	assert.equal(locked.handled, false);
 	assert.equal(locked.sends.length, 1);
 	assert.equal(locked.sends[0].includes("--no-draft-wait"), true);
+});
+
+test("compatibility retry needs the same identified live coordinator", async (t) => {
+	const term = { address: "t20n", pid: 42, created_ms: 77, state: "live", labels: { "skill.role": "coordinator", "herdr.space": "s1" } };
+	for (const recordAtRefusal of [null, { ...term, labels: { ...term.labels, "skill.role": RETIRED_ROLE } },
+		{ ...term, labels: { where: "demo / 1" } }, { ...term, created_ms: 78 }, { ...term, pid: undefined }]) {
+		const res = await pressWithFakeHc(t, "retry-identity", { schema: hcSchema(true), refuseNoDraftWait: true, recordAtRefusal });
+		assert.equal(res.handled, false);
+		assert.equal(res.sends.length, 1);
+	}
 });
 
 // Test 22: Send sends only the checked rows; the row that was not checked stays, and the locked surface cannot send.
@@ -2423,7 +2435,7 @@ test("25. a row that becomes risky during the lookup of a press is not in the li
 	const releaseFile = join(dir, "release-refusal");
 	const fakeHc = makeFakeHc(
 		dir,
-		{ address: "t25p", state: "live", status: { state: "idle" }, labels: { "skill.role": "coordinator" } },
+		{ address: "t25p", pid: 42, created_ms: 77, state: "live", status: { state: "idle" }, labels: { "skill.role": "coordinator", "herdr.space": "s1" } },
 		{ schema: hcSchema(true), refuseNoDraftWait: true, holdRefusalUntil: releaseFile },
 	);
 	const hc = createHcClient(fakeHc.binPath);
@@ -2500,7 +2512,7 @@ test("26. the fresh, mixed, all-answered, locked and pending forms keep the two-
 });
 
 // Test 27: a terminal that ended writes no later report, so the producer ends the open group of its coordinator.
-test("27. an open group whose terminal is finished, or no longer exists, gets one deleteSurface and leaves the state", async (t) => {
+test("27. an open group whose terminal is finished, no longer exists, or is retired gets one deleteSurface and leaves the state", async (t) => {
 	const dir = makeTempDir(t, "owner-popup-t27-");
 	const live = (address: string) => ({ address, state: "live", status: { state: "idle" }, labels: { "skill.role": "coordinator" } });
 	const fakeHc = makeFakeHc(dir, live("t27a"));
@@ -2520,6 +2532,8 @@ test("27. an open group whose terminal is finished, or no longer exists, gets on
 	for (const [address, end] of [
 		["t27a", { address: "t27a", state: "finished", exit_code: 0 }],
 		["t27b", null],
+		// A handoff retired the coordinator: its terminal stays live with a stopped agent.
+		["t27c", { address: "t27c", state: "live", status: { state: "working" }, labels: { "skill.role": RETIRED_ROLE } }],
 	] as const) {
 		fakeHc.setTerminal(live(address));
 		await producer.addReport({ address, reportText: ONE_ROW_REPORT, skipRoleCheck: true });
@@ -2542,6 +2556,27 @@ test("27. an open group whose terminal is finished, or no longer exists, gets on
 		assert.equal(deletes.length, 1, address);
 	}
 	assert.equal(producer.getState().coordinators.length, 0);
+
+	// Press-time retirement guard: a Send press against a newly retired coordinator refuses and sends nothing.
+	const memHc = makeMemoryHc({ address: "t27d", state: "live", agentStatus: "idle", role: "coordinator" });
+	const pressProducer = await createProducer({
+		port: 0,
+		stateDir: join(dir, "state-press"),
+		hc: memHc.client,
+		decider: false,
+		writer: false,
+	});
+	t.after(() => pressProducer.close());
+	await pressProducer.addReport({ address: "t27d", reportText: ONE_ROW_REPORT, skipRoleCheck: true });
+	await choose(pressProducer, "t27d", "o1");
+	memHc.setTerminal({ address: "t27d", state: "live", agentStatus: "working", role: RETIRED_ROLE });
+	const pressRes = await pressProducer.handleRawAction(
+		buildButtonAction(pressProducer.getState(), "send", { targetCoordinator: "t27d" }),
+	);
+	assert.equal(pressRes.handled, false);
+	assert.equal(pressRes.reason, "terminal-gone");
+	assert.equal(memHc.sends.length, 0);
+	assert.equal(pressProducer.getState().coordinators.length, 0);
 });
 
 // Test 28: the space of a terminal is the text of its label `where` before the last " / ".

@@ -58,7 +58,7 @@ sys.path.insert(0, HERE)
 import _common  # noqa: E402
 from _common import (CLOCK_SLACK, CORE_APP_HARNESS, PI_AGENTS, ROLES, core_coordinator_record,  # noqa: E402
                      core_error_kind, core_info, core_local, core_project, core_record, core_role,
-                     core_role_tab, exit_codes, hc, make_name, read_record, remove_record, skill_json,
+                     core_role_tab, exit_codes, hc, is_retired, make_name, read_record, remove_record, skill_json,
                      write_record)
 import ask  # noqa: E402
 import spawn  # noqa: E402
@@ -516,6 +516,8 @@ def _valid_core_record(terminal, raw_record):
 
 def _core_role_in_memory(terminal, raw_record):
     """Role of `terminal` using a pre-read pane record (no disk I/O)."""
+    if is_retired(terminal):
+        return None
     rec = _valid_core_record(terminal, raw_record)
     role = (rec or {}).get("role") or (terminal.get("labels") or {}).get("skill.role")
     return role if role in ROLES else None
@@ -560,6 +562,8 @@ def empty_shell_reason(terminal, *, record=_UNSET):
     - known foreground process name in SHELL_NAMES
     - known positive terminal PID and foreground PID, with foreground.pid == terminal.pid
     """
+    if is_retired(terminal):
+        return "retired coordinator"
     if terminal.get("state") != "live":
         return "terminal is not live"
     status = terminal.get("status")
@@ -640,7 +644,7 @@ def _is_fallback_coordinator(terminal, raw_record):
     live `hc` agent metadata and a matching foreground program (_fallback_agent), no `skill.role` label, no
     valid record (even roleless) and no task role, outside task-role tabs, whose `where` ends in ' / 1' or
     ' / coordinator'."""
-    if terminal.get("state") != "live":
+    if terminal.get("state") != "live" or is_retired(terminal):
         return False
     labels = terminal.get("labels") or {}
     skill_role = labels.get("skill.role")
@@ -724,6 +728,7 @@ def plan_coordinator(terminals, space, tab):
     raw = {t["address"]: _read_raw_record(t["address"]) for t in terminals}
     candidates = [t for t in terminals
                   if (t.get("labels") or {}).get("herdr.tab") == tab and t.get("state") == "live"
+                  and not is_retired(t)
                   and not task_terminal(t, raw[t["address"]]) and present_agent(t, raw[t["address"]])]
     if not candidates:
         return None, False, []
@@ -731,7 +736,7 @@ def plan_coordinator(terminals, space, tab):
     flag = _coordinator_marks(chosen, raw[chosen["address"]]) != (True, True, space)
     clear = []
     for t in terminals:
-        if t["address"] == chosen["address"] or task_terminal(t, raw[t["address"]]):
+        if t["address"] == chosen["address"] or is_retired(t) or task_terminal(t, raw[t["address"]]):
             continue
         label, record, _ = _coordinator_marks(t, raw[t["address"]])
         if label or record:

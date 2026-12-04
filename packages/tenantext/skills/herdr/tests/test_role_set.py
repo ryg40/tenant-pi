@@ -234,6 +234,12 @@ class RoleSetTests(unittest.TestCase):
                     "FAKE_PI_LISTING": self.pi_listing, "FAKE_PI_LOG": self.pi_log}
         self.write_state({})
 
+    def test_retired_coordinator_is_not_an_empty_shell(self):
+        shell = self.term("t1", "tab", fg_pid=4242)
+        self.assertIsNone(role_set.empty_shell_reason(shell, record=None))
+        shell["labels"]["skill.role"] = role_set._common.RETIRED_ROLE
+        self.assertIsNotNone(role_set.empty_shell_reason(shell, record=None))
+
     def term(self, addr, tab, *, space="sp-demo", app=None, status_state=None, role=None, pid=4242, fg_pid=None, fg_name="bash", name=None, where="demo / 1"):
         labels = {"herdr.space": space, "herdr.tab": tab, **({"where": where} if where is not None else {}), **({"skill.role": role} if role else {})}
         fg = {"pid": pid if fg_pid is None else fg_pid, "cwd": self.work_cwd, **({"name": fg_name} if fg_name is not None else {})}
@@ -410,14 +416,27 @@ class RoleSetTests(unittest.TestCase):
                 out = json.loads(proc.stdout)
                 self.assertEqual((proc.returncode, out["coordinator"], out["cleared"], out["changed"]), (0, None, [], False))
                 self.assert_no_mutation()
+        retired_role = role_set._common.RETIRED_ROLE
+        with self.subTest(case="retired coordinator never selected or displaces active coordinator"):
+            retired = self.term("t9", tab, app="antigravity", role=retired_role)
+            active = self.term("t10", "tb-other", app="claude-code", role="coordinator")
+            self.write_state({"t9": retired, "t10": active})
+            self.write_coordinator_record("t10", "sp-demo")
+            proc = self.run_raw(["--coordinator", "sp-demo", tab])
+            out = json.loads(proc.stdout)
+            self.assertEqual((proc.returncode, out["coordinator"], out["cleared"], out["changed"]), (0, None, [], False))
+            self.assert_no_mutation()
+            self.assertEqual(self.labels_now(), {"t9": retired_role, "t10": "coordinator"})
+            self.assertEqual(self.record("t10")["role"], "coordinator")
         with self.subTest(case="beside an older agent"):
             older = self.term("t8", tab, app="claude-code")
             older["created_ms"] -= 30000
-            self.write_state({"t6": labelled, "t7": named, "t8": older})
+            retired = self.term("t9", tab, app="antigravity", role=retired_role)
+            self.write_state({"t6": labelled, "t7": named, "t8": older, "t9": retired})
             proc = self.run_raw(["--coordinator", "sp-demo", tab])
             self.assertEqual(json.loads(proc.stdout)["coordinator"], "t8", proc.stdout + proc.stderr)
             self.assertEqual(self.label_calls(), [["t8", "skill.role=coordinator"]])
-            self.assertEqual(self.labels_now(), {"t6": "worker", "t7": None, "t8": "coordinator"})
+            self.assertEqual(self.labels_now(), {"t6": "worker", "t7": None, "t8": "coordinator", "t9": retired_role})
 
     def test_coordinator_dry_run_changes_nothing(self):
         self.coordinator_space()

@@ -270,8 +270,15 @@ def core_record(terminal):
     return record if created >= started / 1000 - CLOCK_SLACK else None
 
 
+def is_retired(terminal):
+    """True when the terminal carries the retired-coordinator label."""
+    return isinstance(terminal, dict) and (terminal.get("labels") or {}).get("skill.role") == RETIRED_ROLE
+
+
 def core_role(terminal):
     """The role of a herdr-core terminal: its valid record, else its label skill.role, else None."""
+    if is_retired(terminal):
+        return None
     role = (core_record(terminal) or {}).get("role") or (terminal.get("labels") or {}).get("skill.role")
     return role if role in ROLES else None
 
@@ -404,9 +411,11 @@ def claude_core_session(pid):
     return sid
 
 
-def core_screen(address, lines=60):
+def core_screen(address, lines=60, *, strict=False):
     """The screen and the last `lines` lines of history of a herdr-core terminal, as text (`hc read`)."""
     code, data, raw = hc("read", address, "--lines", str(lines), timeout=20)
+    if strict and (code != 0 or core_error_kind(data)):
+        raise OSError(f"screen read failed for {address}")
     return raw if code == 0 else f"(hc read {address} failed: {raw[:300]})"
 
 
@@ -901,6 +910,7 @@ def skill_json(name):
 
 
 CONTRACT = skill_json("contract.json")
+RETIRED_ROLE = CONTRACT["handoff"]["retired_role"]
 
 
 def exit_codes(script):

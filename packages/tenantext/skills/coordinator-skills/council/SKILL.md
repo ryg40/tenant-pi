@@ -1,6 +1,6 @@
 ---
 name: council
-description: 'Get three independent reviews of one change, plan or release from three model providers in Herdr reviewer panes, check each result against the code, and give the findings to the user, or in a fix council fix them and review again until the council approves. Use when the user says "council", "council review" or "launch the council", or names council members for a review.'
+description: 'Get three independent reviews of one change, plan or release from three model providers in Herdr reviewer panes, check each result against the code, and give the findings to the user, or in a fix council fix them and review again until the council approves. Use when the user types /council, says "council", "council review" or "launch the council", or names council members for a review.'
 ---
 
 # Council

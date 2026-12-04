@@ -132,6 +132,14 @@ Tenantext uses `tenantext/settings.json` relative to the profile's Pi agent dire
 
 Defaults: rules on, guard on.
 
+## Prompts
+
+The package also ships a Pi prompt, outside the `tenantext` extension.
+
+| Command | Effect |
+| --- | --- |
+| `/council [what to review] [members]` | The Pi prompt `prompts/council.md`: loads the `council` skill of `coordinator-skills` for the request |
+
 ## The language rules
 
 The block lives in `src/rules.ts` and costs about 450 tokens per turn. The text is stable, so provider prompt caching absorbs it after the first request.

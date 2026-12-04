@@ -662,12 +662,14 @@ An overview for people, with a picture of the Herdr app, is in
 A handoff transfers coordinator ownership only and closes the old pane after a confirmed handoff; use a worker pane for delegated edits and a reviewer pane for review. To hand your work to the next coordinator session, write the handoff file (state of the work, open items, files, decisions) at a path agreed with the user, then run one command:
 
 ```bash
-python3 $S/handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2] [--model m] [--thinking t] [--timeout 900] [--roles <value>]
+python3 $S/handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2] [--model m] [--thinking t] [--timeout 900] [--roles <value>] [--job-wait 600] [--job-limit 86400]
 ```
 
 `--account 1` or `2` starts the new coordinator with the program `claude1` or `claude2`, as `spawn.py --account` does. The user says `claude1` or `claude2` in place of `claude`, before the model: give `--harness claude --account 1` or `2`. With another harness, `handoff.py` exits 2 and starts nothing.
 
 `--roles` takes the value of the `roles=` argument of the handoff command unchanged: `<role>:<harness>:<model>[:<thinking>]`, joined by commas. The roles are researcher, scout, worker and reviewer; the harness is `pi`, `claude` or `agy`, or `claude1` or `claude2` for an account of `claude`, which the section "Role models of the owner" writes as `--harness claude --account 1` or `2`. A bad value exits 2 and starts nothing. Without a handoff, the dry-run field `role_models_text` of `herdr-role-set` gives the same task-role choices as one copyable `[Herdr app Role models]` line for a live coordinator.
+
+Before the run, check that your pane runs no long command: a long command belongs in a worker pane (coordinator role, rule 2). Put each open question for the owner into the handoff file, in a section for the new coordinator, and open no question dialog in your last message before the run: the new coordinator gets the questions, not the owner.
 
 Stop directing workers when the command starts. Do not run another handoff while it works.
 
@@ -679,33 +681,38 @@ In Claude Code, run it with `run_in_background: true`, because the wait can pass
 | Panes | It appends the section "Open panes at the handoff" to the file: each open task pane of the workspace. A rerun replaces the section. With `--roles` it also writes the section "Role models of the owner": the `spawn.py` inputs of each role, which the new coordinator uses for each pane of these roles. Without `--roles` it removes that section. |
 | Start | `spawn.py --role coordinator` with your inputs (and `--account` when given), else `models.json`. The harness defaults to yours. The new pane appears below yours with the next number. |
 | Confirm | `ask.py` sends the start prompt and waits for a reply line that starts with `HANDOFF-ACCEPTED` (the marker of `contract.json`). |
-| Success | It appends the record to `handoffs.jsonl` beside the file (`"status": "recorded"`, `"roles"` with the raw `--roles` value and `"account"` when given), sends the second prompt with `ask.py --timeout 45`, prints one result line, and closes your pane by its ID. The second send succeeds on `ask.py` exit 124 (the turn still works), exit 0 with a new reply, or exit 4 with a line that starts with `BLOCKED:` (the prompt was sent, then the new coordinator opened a question or an approval; the result line says that the new pane waits on it). Exit 0 with the line `note: reply was an API error` before the reply is a failure. |
+| Success | The script records acceptance in `handoffs.jsonl`, then sends the work prompt once with `ask.py --timeout 45`. Exit 124, a fresh reply, or a fresh `BLOCKED:` result confirms delivery. An API error note does not. |
 | Before the record | Failure closes only the verified new pane. If ownership or closure is uncertain, stop and inspect both panes. No work prompt goes out. |
-| After the record | Only the new pane owns the work. A failed second send adds a `failed` delivery line. Even then the old pane closes. |
+| After the record | Only the new pane owns the work. Only confirmed work delivery or a successful `failed` delivery entry permits closure. Acceptance alone does not. If neither exists, leave the pane retired. Inspect the successor and the journal before any input or manual close. |
 
 On herdr-core (a pane of the Herdr app) the steps and the exits are the same, with these points:
 
-- Checks: your terminal is a local pane of the Herdr app, and its valid record of `init.py` or `spawn.py` has the role coordinator and your space. Else exit 2: run `init.py` first. A first-tab coordinator with no record must run `init.py` before `handoff.py` (which `/handoff_coordinator` instructs).
+- Checks: your local app terminal needs a valid coordinator record for its space and the explicit label `skill.role=coordinator`. Run `init.py` for a new first-tab coordinator. A missing label blocks handoff even if a local coordinator record exists.
 - Panes: the section lists the live local terminals of your space that are not you and no coordinator, and that host an agent or have a valid record. When the list of the core fails, exit 2 and nothing starts.
 - Start: the new coordinator goes into your tab. The first coordinator of a space has no name, so it counts as number 1: the new one is `<project>-coordinator-2`, then `-3`.
 - Start: the new coordinator gets the label `herdr.split=down`, so its pane appears below yours.
 - Start: the new coordinator starts in the start folder of your terminal. In a terminal that the user opened by hand, it starts in the working folder of your agent process (on macOS: the start folder of the terminal).
-- Success: the script removes your local coordinator record before it sends the work prompt. The last step runs `hc kill` on your own terminal: it ends your terminal (the app then closes its pane). Directly before the kill, `handoff.py` starts a helper for a best-effort cleanup of the core record of your terminal. The helper waits up to 60 seconds until the core shows your terminal as finished, then removes that record with `hc rm`, only when its labels name the role coordinator and your space. A failed `hc rm` changes no exit code.
-- Failed kill: the script checks the terminal identity before one more close attempt. On exit 8, stop work in the old pane. Its local coordinator record does not return.
+- Exclusion: before recording acceptance, the script checks your terminal identity, sets and verifies `skill.role=retired-coordinator`, then removes your local coordinator record. A retirement failure sends no work. If the journal append fails, the script attempts to close the verified candidate. It restores the old role only after confirming candidate closure and old identity. If either check fails, inspect both panes and the journal before taking action.
+- Questions: the successor owns any unanswered question. A blocked screen needs a successful, nonempty capture in the handoff file. If status, capture, or writing fails, the script keeps the original pane and directs the successor there. It does not send the question to the owner.
+- Long commands (Linux): the scan checks visible detached jobs under the verified terminal agent. An unreadable scan refuses before spawn. A socket does not identify a helper. An interactive shell parent or a job with unverified output needs the bounded wait before spawn. Only existing regular-file or `/dev/null` outputs with `/dev/null` input qualify for retention. The script does not capture output. The scan excludes skill commands and in-session pipe-input helper trees. It does not cover later starts, same-session jobs, or jobs outside the visible ancestry.
+- Platform limit: the core handoff refuses an unsupported job scan, including native macOS without Linux `/proc`. This is not a verified empty scan. Herdr 1 uses its own pane protocol without this job check.
+- File-output jobs: a child checks the sender and terminal before confirming readiness. If preparation fails, jobs wait before spawn. A dead watcher with remaining jobs before commitment triggers candidate rollback. After commitment, the script stops only a verified terminal-root agent for retention. Failed protection keeps the job details and withholds automatic closure. The child waits for the handoff timeout plus bounded overhead, at most one day. No delivery result means no closure. With a result, it checks retirement before acknowledging. It requests closure at job end or after `--job-limit` seconds. An acknowledgment does not prove eventual closure.
+- Ordinary closure lets the running agent use its exit hooks. A failed kill permits another attempt only after a fresh identity check. A verified retry helper with no jobs waits up to 60 seconds for the sender to exit. If it cannot verify exit, it does not kill. Live harness cleanup may end the helper.
 - To show a pane to the user, use `hc read <address>` in place of `herdr agent read`.
 
 The command closes your own pane after a confirmed handoff; do not close it yourself. No later turn follows, so before you run it, close each task pane that is done and whose result you have (`python3 $S/close.py <name>`), except a pane that the user said to keep ("leave open", "HITL" or "I'll review"). When the state check of `dummies` shows `log: on`, add the page entry of your session before the run, as `dummies/LOG.md` says. Stop your own background waits on the other task panes before you run it, or let the new coordinator collect those replies with `ask.py <pane-id> --wait-only`. Your last message before the close is a short report in the active report format, with its Next block.
 
 | Exit of `handoff.py` | Meaning | What to do |
 | --- | --- | --- |
-| 0 | The handoff is recorded. Your pane closes | Nothing. The new coordinator continues. |
+| 0 | Delivery and the close request or watcher acknowledgment succeeded. | The successor continues. Eventual closure is not guaranteed. |
 | 2 | A check failed. Nothing started. | Read the cause. If a handoff or a previous candidate still exists, inspect it instead of starting another. |
 | 3 | `spawn.py` failed, or its output has no pane ID | Read the line, as for the `spawn.py` exits below. Without a pane ID, look for the new pane with `panes.py`. |
 | 4 | Startup question | Show the captured question. The script attempts to close the unaccepted pane. |
 | 5 | No fresh reply with the marker | Check the rollback result. Never send either prompt by hand. |
-| 6 | The script could not record acceptance | Check the rollback result. The old coordinator retains the work. |
-| 7 | The script could not confirm the work prompt | Inspect the new pane and the delivery record before any input. Only the new pane owns the work. |
-| 8 | Herdr did not close your pane | The handoff is done. Tell the user; stop work in this pane. |
+| 6 | Exclusion or the acceptance record failed. No work prompt went out. | Inspect candidate rollback and old-role restoration before continuing. |
+| 7 | Delivery is unconfirmed. The successor owns the work even if cleanup also failed. | The old pane may stay open. Inspect the successor and journal. Never repeat an uncertain send. |
+| 8 | Work reached the sole successor. The script kept the old pane for recovery, or closure is unconfirmed. | Inspect the successor, journal, jobs, and original questions before manual closure. Do not retry. |
+| 9 | The job scan is unknown or unsupported, or long commands still run. Nothing started. | Check platform support and job visibility. Wait for known jobs or stop them on purpose. |
 
 The exits of `spawn.py`:
 

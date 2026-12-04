@@ -27,6 +27,8 @@ if a[:2] == ["agent", "get"]:
     out({"agent": {"pane_id": a[2], "agent": "claude", "agent_status": "idle",
                    "cwd": os.environ.get("FAKE_AGENT_CWD")}})
 elif a[:2] == ["pane", "get"]:
+    if a[2] == "w:new" and os.path.exists(os.path.join(os.environ["FAKE_DIR"], "candidate-closed")):
+        print(json.dumps({"error": {"code": "pane_not_found"}})); sys.exit(3)
     out({"pane": {"pane_id": a[2], "workspace_id": "w"}})
 elif a[:2] == ["pane", "list"]:
     out({"panes": [{"pane_id": "w:old", "tab_id": "t1", "agent": "claude", "agent_status": "idle", "cwd": "/w"},
@@ -36,6 +38,8 @@ elif a[:2] == ["agent", "list"]:
 elif a[:2] == ["tab", "list"]:
     out({"tabs": [{"tab_id": "t1", "label": "coordinator"}, {"tab_id": "t2", "label": "worker"}]})
 elif a[:2] == ["pane", "close"]:
+    if a[2] == "w:new":
+        open(os.path.join(os.environ["FAKE_DIR"], "candidate-closed"), "w").close()
     record = os.path.join(os.environ["FAKE_DIR"], "handoffs.jsonl")
     with open(log, "a") as f:
         f.write(json.dumps({"close": a[2], "record_present": os.path.exists(record)}) + "\\n")
@@ -50,6 +54,8 @@ import json, os, sys
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps({"spawn": sys.argv[1:]}) + "\\n")
 import time
+closed = os.path.join(os.environ["FAKE_DIR"], "candidate-closed")
+if os.path.exists(closed): os.unlink(closed)
 record = dict(name="proj-coordinator-2", pane_id="w:new", owner_pane_id="w:old", workspace_id="w",
               session="primary", role="coordinator", created_at_epoch=time.time())
 with open(os.path.join(os.environ["HERDR_SKILL_STATE_DIR"], "panes", "w_new.json"), "w") as f:

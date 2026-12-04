@@ -78,11 +78,21 @@ import { createLocalWsServer, type LocalWsClient, type LocalWsServer } from "./w
  * A coordinator can send only between its Stop event and its next turn-start event: then it sits at its prompt,
  * so a press sends at once, whatever status `hc get` reports. A delivered send or a turn-start locks the surface:
  * the rows that were not sent stay, Send is refused, and the next Stop report replaces the rows.
- * A group, locked or open, also ends when herdr-core says that the terminal of its coordinator does not exist or is
- * not live (checked at each idle tick, and at a press), because that terminal writes no later report.
+ * A group, locked or open, also ends when herdr-core says that the terminal of its coordinator does not exist, is
+ * not live, or has the label `skill.role` RETIRED_ROLE (checked at each idle tick, and at a press), because that
+ * terminal writes no later report.
  */
 
 export const DEFAULT_PRODUCER_PORT = 18766;
+const HERDR_CONTRACT_PATH = resolve(dirname(fileURLToPath(import.meta.url)), "../skills/herdr/contract.json");
+const HERDR_CONTRACT = JSON.parse(readFileSync(HERDR_CONTRACT_PATH, "utf8")) as {
+	handoff: { retired_role: string };
+};
+/**
+ * The label `skill.role` of a coordinator terminal that a handoff retired (`handoff.retired_role` in contract.json of
+ * the herdr skill). The successor owns its questions even when the old agent is still running.
+ */
+export const RETIRED_ROLE = HERDR_CONTRACT.handoff.retired_role;
 export const DEFAULT_PRODUCER_PATH = "/a2ui";
 export const DEFAULT_IDLE_SHUTDOWN_MS = 10 * 60 * 1000;
 const STOP_EVENT_MAX_AGE_MS = 10 * 60 * 1000;
@@ -149,6 +159,8 @@ const HC_ENV_KEYS = [
 
 export interface TerminalRecord {
 	address: string;
+	/** Explicit identity fields for a compatibility retry. Never infer these from the address. */
+	instance?: { address: string; pid: number; createdMs: number; space: string; role: string };
 	name?: string;
 	/** The space of the terminal from its label `where` (see `spaceOfTerminal`). */
 	space?: string;
@@ -203,8 +215,8 @@ export interface HcClient {
 	/**
 	 * True only when herdr-core says that the terminal does not exist (`hc get` gives an error of the kind
 	 * `not_found`), or that it is not live (`hc get` gives a record whose `state` is not `live`, for example
-	 * `finished` after `hc kill` with no `hc rm`). A failed or slow `hc get`, or any other answer, is false.
-	 * It never rejects.
+	 * `finished` after `hc kill` with no `hc rm`), or that a handoff retired it (the label `skill.role` is RETIRED_ROLE).
+	 * A failed or slow `hc get`, or any other answer, is false. It never rejects.
 	 */
 	gone?(address: string): Promise<boolean>;
 }
@@ -442,11 +454,12 @@ export function createHcClient(hcBin = "hc", env: NodeJS.ProcessEnv = process.en
 				try {
 					execFile(hcBin, ["get", address, "--json"], { timeout: HC_QUERY_TIMEOUT_MS, env: childEnv }, (error, stdout, stderr) => {
 						const execErr = error as (NodeJS.ErrnoException & { killed?: boolean; signal?: string | null }) | null;
-						// A record of the terminal: it is gone only when it has a state that is not `live`.
+						// A record of the terminal: it is gone only when it has a state that is not `live`, or the retired label.
 						if (!execErr) {
 							try {
 								const data = JSON.parse(stdout) as unknown;
-								resolveDone(isPlainObject(data) && !data.error && typeof data.state === "string" && data.state !== "live");
+								const retired = isPlainObject(data) && isPlainObject(data.labels) && data.labels["skill.role"] === RETIRED_ROLE;
+								resolveDone(isPlainObject(data) && !data.error && typeof data.state === "string" && (data.state !== "live" || retired));
 							} catch {
 								resolveDone(false);
 							}
@@ -500,6 +513,11 @@ export function createHcClient(hcBin = "hc", env: NodeJS.ProcessEnv = process.en
 						resolveDone({
 							address: typeof data.address === "string" ? data.address : address,
 							name,
+							instance: typeof data.address === "string" && typeof data.pid === "number" && Number.isSafeInteger(data.pid) && data.pid > 0
+								&& typeof data.created_ms === "number" && Number.isFinite(data.created_ms) && data.created_ms > 0
+								&& typeof labels["herdr.space"] === "string" && labels["herdr.space"] && typeof labels["skill.role"] === "string"
+								? { address: data.address, pid: data.pid, createdMs: data.created_ms, space: labels["herdr.space"], role: labels["skill.role"] }
+								: undefined,
 							space: spaceOfTerminal(labels),
 							state: typeof data.state === "string" ? data.state : undefined,
 							agentStatus,
@@ -546,7 +564,7 @@ export function createHcClient(hcBin = "hc", env: NodeJS.ProcessEnv = process.en
 				if (leftMs <= 0) return first;
 				// No wait between this check and the start of the child: a decider answer cannot come between them.
 				try {
-					if (beforePlain && !beforePlain.canGo()) return withheld;
+					if (!beforePlain || !beforePlain.canGo()) return withheld;
 				} catch {
 					return withheld;
 				}
@@ -971,8 +989,8 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 			checkTerminalEnded(liveGroup);
 			return { handled: false, reason: "hc-get-failed" };
 		}
-		if (term.state !== undefined && term.state !== "live") {
-			// No later report comes from a terminal that is not live, and no press can reach it: the group ends.
+		if ((term.state !== undefined && term.state !== "live") || term.role === RETIRED_ROLE) {
+			// No later report comes from a terminal that is not live or retired, and no press can reach it: the group ends.
 			endGroupOfEndedTerminal(liveGroup, "press-surface-removed");
 			return { handled: false, reason: "terminal-gone" };
 		}
@@ -981,13 +999,13 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		}
 		inFlightSend.add(destination);
 		try {
-			return await finishDelivery(destination, gen, liveGroup);
+			return await finishDelivery(destination, gen, liveGroup, term);
 		} finally {
 			inFlightSend.delete(destination);
 		}
 	}
 
-	async function finishDelivery(destination: string, gen: number, liveGroup: CoordinatorGroup): Promise<DeliveryOutcome> {
+	async function finishDelivery(destination: string, gen: number, liveGroup: CoordinatorGroup, original: TerminalRecord): Promise<DeliveryOutcome> {
 		// The last synchronous step before the launch: ONE frozen list of the rows to send, from the live rows now
 		// (checked, a valid answer, and a Confirm for a risky row). The line, the receipt, the pick log and the removal
 		// after the delivery all use this list. A row that the decider marked risky during the lookup is not in it.
@@ -1137,10 +1155,20 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		 * and each frozen row is still sendable in the live group with the same answer (the decider can mark a row risky
 		 * while the flagged child runs).
 		 */
+		let sameTerminal = false;
+		const recheck = async () => {
+			const fresh = await hc.get(destination);
+			const a = original.instance;
+			const b = fresh?.instance;
+			sameTerminal = Boolean(original.state === "live" && fresh?.state === "live" && a && b
+				&& a.address === destination && b.address === destination && a.role === "coordinator" && b.role === a.role
+				&& a.pid === b.pid && a.createdMs === b.createdMs && a.space === b.space);
+			await pollEventsNow();
+		};
 		let withheldBy = "locked" as "locked" | "rows-changed";
 		const plainCanGo = (): boolean => {
 			const live = findGroup(destination);
-			if (!isCurrentGen(destination, gen) || live?.locked) return false;
+			if (!sameTerminal || !isCurrentGen(destination, gen) || live?.locked) return false;
 			const liveSendable = live ? sendableRows(live) : [];
 			const same = rows.every((frozen) => {
 				const now = liveSendable.find((item) => item.row.label === frozen.row.label);
@@ -1159,7 +1187,7 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 			// No wait between the last checks and the launch of `hc send`: the press uses the answer known now.
 			const noDraftWait = readNoDraftWait();
 			logEvent("send", destination, digest, `${reuse ? "retry" : "first"}${noDraftWait ? "-no-draft-wait" : ""}`);
-			result = await hc.send(destination, wireLine, abort.signal, noDraftWait, { drain: pollEventsNow, canGo: plainCanGo });
+			result = await hc.send(destination, wireLine, abort.signal, noDraftWait, { drain: recheck, canGo: plainCanGo });
 			if (result.plainAfterUsage) logEvent("send", destination, digest, "plain-after-usage");
 		} catch {
 			result = abort.signal.aborted
@@ -1181,6 +1209,10 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 			// The check before the plain send failed: nothing was sent. The reused receipt of a first try that can still
 			// arrive stays.
 			if (!reuse) removeReceipt(receiptPath);
+			if (!sameTerminal) {
+				if (isCurrentGen(destination, gen)) showCards(liveGroup, "Send withheld: cannot verify the same live coordinator.");
+				return { handled: false, reason: "terminal-unverified" };
+			}
 			if (withheldBy === "rows-changed") {
 				// A checked answer changed or needs Confirm now: the surface comes back with Send, not locked.
 				logEvent("delivery", destination, digest, "withheld-rows-changed");

@@ -28,8 +28,10 @@ A saved record of a retired mode stays on disk untouched: the Core state file `~
 
 ## Skills
 
-`walkr setup` installs the three skills: `walkr`, `walkr-compare` and `walkr-feedback`.
-The [install guide](../INSTALL.md) runs it for you.
+`walkr setup` installs five skills: `walkr`, `walkr-compare`, `walkr-feedback`, `walkr-wayfinder` and `walkr-grill-me`.
+Use `/walkr-wayfinder` to chart maps and deliverable tickets. Use `/walkr-grill-me` to settle one ticket in Feedback.
+These skills use the package templates and a Herdr worker. Tracker writes follow the project's tracker rules.
+The [install guide](../INSTALL.md) runs setup for you.
 
 ```sh
 walkr setup            # this project
@@ -47,9 +49,9 @@ Setup writes the absolute path of your clone into each skill. Keep the clone in 
 
 ### Use the skills
 
-- Claude Code: `/walkr`, `/walkr-compare`, `/walkr-feedback`.
+- Claude Code: `/walkr`, `/walkr-compare`, `/walkr-feedback`, `/walkr-wayfinder`, `/walkr-grill-me`.
   `/walkr compare cfn options` and `/walkr simplify ticket` start the two [Compare workflows](compare.md#two-workflows). `/walkr-feedback` starts a [Feedback](feedback.md) session for a component preview, decision tree, or grill-me walkthrough.
-- Pi: the bare commands `/walkr`, `/walkr-compare` and `/walkr-feedback` are prompt aliases from a project setup. `/skill:walkr` is the native Pi skill command.
+- Pi: the bare commands `/walkr`, `/walkr-compare`, `/walkr-feedback`, `/walkr-wayfinder` and `/walkr-grill-me` are prompt aliases from a project setup. `/skill:walkr` is the native Pi skill command.
 - Other agents read the installed skills by name.
 
 Each Pi prompt alias tells the agent to read one installed skill file. It passes your text as request data.

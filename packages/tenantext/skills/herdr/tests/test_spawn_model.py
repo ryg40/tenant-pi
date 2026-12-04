@@ -86,7 +86,7 @@ class HerdrAppPane(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if k != "HERDR_ENV"}
             env.update(HOME=home, SHELL="/bin/sh", HC_TERMINAL_ID="t1")
             with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(spawn._common, "hc", hc), \
-                    mock.patch.multiple(spawn, hc=hc, app_wait=lambda a, s: "idle",
+                    mock.patch.multiple(spawn, hc=hc, app_wait=lambda a, s, **kw: "idle",
                                         system_prompt=lambda r, cfg=None: "prompt", write_record=lambda *a: None), \
                     mock.patch.object(spawn, "herdr") as herdr, mock.patch.object(sys, "argv", argv), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):

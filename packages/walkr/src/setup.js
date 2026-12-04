@@ -10,7 +10,7 @@ function posixQuote(value) {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-export const SKILL_NAMES = Object.freeze(["walkr", "walkr-compare", "walkr-feedback"]);
+export const SKILL_NAMES = Object.freeze(["walkr", "walkr-compare", "walkr-feedback", "walkr-wayfinder", "walkr-grill-me"]);
 /**
  * The skills of the retired modes (CHANGELOG.md, 2026-11-23). An earlier setup wrote one skill file and one Pi prompt
  * for each. Setup removes such a file only when its own record names it and its content is unchanged.

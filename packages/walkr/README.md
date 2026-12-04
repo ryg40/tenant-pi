@@ -5,7 +5,7 @@ Walkr has two modes: Compare and Feedback.
 - **Compare** shows 2 to 4 prepared options of one change in your browser, side by side (4 in a 2 x 2 grid). The options are versions of a code change or of a short text.
 - **Feedback** renders smaller chunks of work — a single component preview, a series of decisions in a tree layout, or a grill-me session where Option 1 starts with a rich explanation and small HTML concept overview and clicking Expand populates Options 2 and 3 on demand via a fast runner worker. Follow-up rounds render in the same session below earlier rounds so the session list keeps one row per thread.
 
-You pick or comment, submit or ask for another round, and rate the session with stars. Everything runs on your computer. Walkr needs no account, cloud service or database.
+You pick or comment, submit or ask for another round, and rate the session with 1 to 4 whole stars. Everything runs on your computer. Walkr needs no account, cloud service or database.
 
 The earlier modes are retired since 2026-11-23: Core (the page editor), Double, Coinflip, Trainer and the shared GUI. The release tag `portable/20261122-548259a` is the last release with their code. See the [changelog](CHANGELOG.md).
 
@@ -30,7 +30,7 @@ The [install guide](INSTALL.md) explains each option, the manual steps and the u
 4. The agent gets your result from `walkr-compare wait`, and the page shows that the agent received it.
 
 You seldom type these commands yourself. The agent skills tell the agent to run them.
-`walkr setup` installs three skills: `walkr`, `walkr-compare` and `walkr-feedback`. `walkr setup --global` installs them for your user. The installer runs setup for you.
+`walkr setup` installs five skills: `walkr`, `walkr-compare`, `walkr-feedback`, `walkr-wayfinder` and `walkr-grill-me`. `walkr setup --global` installs them for your user. The installer runs setup for you.
 
 ## Commands, page and data
 

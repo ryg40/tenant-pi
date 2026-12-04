@@ -6,7 +6,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { canonical, capture, fail, hash, id, inspect, readBytes } from "./store-files.js";
 import { isCanonicalAbsolute } from "./canonical-path.js";
 import { POSIX_ONLY_CODE, posixOnlyRefusal } from "./posix-only.js";
-import { RATING_MAX, RATING_MIN } from "./compare-stars.js";
+import { RATING_MAX, ratingStars, readRating } from "./compare-stars.js";
 import { PICKR_LIMITS, isPickrRating, pickrMeaning } from "./pickr.js";
 
 export const SCHEMA = "walkr-feedback-session";
@@ -39,6 +39,8 @@ export const LIMITS = Object.freeze({
   branch: 120,
   clarifications: 12,
   rounds: 20,
+  /** The start height in pixels of an HTML frame that a preview or an overview may request. */
+  frameHeight: Object.freeze([160, 1200]),
 });
 
 const queues = new Map();
@@ -84,12 +86,19 @@ function tokenId(value, name) {
 }
 
 function contentBlock(value, name, max = LIMITS.content) {
-  shape(value, ["format", "content"]);
+  shape(value, ["format", "content"], ["height"]);
   if (!FORMATS.has(value.format)) fail("INVALID_REQUEST", `${name} format must be html, text or markdown.`);
   if (typeof value.content !== "string" || !value.content.trim() || Buffer.byteLength(value.content) > max) {
     fail("INVALID_REQUEST", `${name} content must be a nonempty string of at most ${max} bytes.`);
   }
-  return { format: value.format, content: value.content, contentSha256: hash(value.content) };
+  const [low, high] = LIMITS.frameHeight;
+  if (value.height !== undefined && (!Number.isInteger(value.height) || value.height < low || value.height > high)) {
+    fail("INVALID_REQUEST", `${name} height must be a whole number of pixels from ${low} to ${high}.`);
+  }
+  return {
+    format: value.format, content: value.content, contentSha256: hash(value.content),
+    ...(value.height !== undefined ? { height: value.height } : {}),
+  };
 }
 
 function stamp(date = new Date()) {
@@ -956,27 +965,24 @@ export class FeedbackStore {
     });
   }
 
-  /** Owner: rate the session from 1 to 10 (half stars). */
+  /** Owner: rate the session from 1 to 4 stars. */
   rate(sessionId, input) {
     const body = capture(input);
-    shape(body, ["actionId", "rating"], ["note"]);
+    shape(body, ["actionId", "rating"], ["scale", "note"]);
     shortId(body.actionId, "actionId");
     const requestSha256 = hash(canonical(body));
     return this.#mutate(sessionId, (doc) => {
       const prior = doc.ratings.find((rating) => rating.actionId === body.actionId);
-      if (prior) { receipt(prior, requestSha256); return { replay: true, value: { rating: prior, replay: true } }; }
-      if (!Number.isInteger(body.rating) || body.rating < RATING_MIN || body.rating > RATING_MAX) {
-        fail("INVALID_REQUEST", `rating is a whole number from ${RATING_MIN} to ${RATING_MAX}: one point for each half star.`);
-      }
+      if (prior) { receipt(prior, requestSha256); return { replay: true, value: { rating: readRating(prior), replay: true } }; }
+      const value = ratingStars(body.rating, body.scale);
+      if (value === null) fail("INVALID_REQUEST", "Use 1 to 4 whole stars with scale 4, or 1 to 10 whole points without scale.");
       const note = text(body.note, "Rating note", { optional: true, empty: true, max: LIMITS.summary });
-      const rating = { actionId: body.actionId, requestSha256, value: body.rating, ...(note?.trim() ? { note } : {}), at: now() };
+      const rating = { actionId: body.actionId, requestSha256, scale: RATING_MAX, value, ...(note?.trim() ? { note } : {}), at: now() };
       doc.ratings.push(rating);
       return { value: { rating, replay: false } };
     });
   }
 }
-
-const current = (doc) => doc.ratings.at(-1) ?? null;
 
 function pendingExpandsOf(doc) {
   const itemsById = new Map(doc.items.map((item) => [item.itemId, item]));
@@ -1017,8 +1023,11 @@ function summary(doc) {
     answeredCount,
     openCount,
     pendingExpands: pendingExpands.length,
-    rating: current(doc)?.value ?? null,
+    rating: readRating(doc.ratings.at(-1))?.value ?? null,
     hasOutcome: Boolean(doc.outcome),
+    // The owner answered and the agent must act: an answer that no agent read yet, or an item that waits for its next round in a session with no final outcome.
+    awaitsAgent: (doc.lastResponseRevision ?? 0) > (doc.receivedRevision ?? 0) ||
+      (!doc.outcome && doc.items.some((item) => item.status === "open" && item.response?.decision === "another-round")),
     isNew: !doc.seenAt,
     ...(doc.round > 1 ? { round: doc.round } : {}),
     ...(doc.previous ? { previousSessionId: doc.previous.sessionId } : {}),
@@ -1026,9 +1035,11 @@ function summary(doc) {
 }
 
 function view(doc) {
+  const copy = structuredClone(doc);
+  copy.ratings = copy.ratings.map(readRating);
   return {
-    ...structuredClone(doc),
-    rating: current(doc),
+    ...copy,
+    rating: copy.ratings.at(-1) ?? null,
     isNew: !doc.seenAt,
     pendingExpands: pendingExpandsOf(doc),
     ...countsOf(doc),

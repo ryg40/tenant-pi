@@ -2,6 +2,7 @@
 // layout and navigation; messages describe the content and controls. No action here sends HTTP.
 import { A2UI_BASIC_CATALOG, A2UI_HIDE_LABEL, A2UI_VERSION, createA2uiHost } from "./a2ui.js";
 import { normalizeZoom, ZOOM_KEY, ZOOM_LEVELS } from "./frame-zoom.js";
+import { RATING_MIN, RATING_MAX } from "./compare-stars.js";
 import { renderTextBlocks } from "./pickr.js";
 
 const path = (name) => ({ "@path": `/${name}` });
@@ -95,7 +96,7 @@ export function footerMessages(label, locked = false, readOnly = false) {
 function ratingMessages(model) {
   return surface("rating", [fold(path("summary"), ["score", "noteRow"]),
     { ...box("score", ["stars", "shown"], true), justify: "spaceBetween" },
-    { id: "stars", component: "Slider", label: "Rate this session", min: 1, max: 10, steps: 9, value: path("rating"),
+    { id: "stars", component: "Slider", label: "Rate this session", min: RATING_MIN, max: RATING_MAX, steps: RATING_MAX - RATING_MIN, value: path("rating"),
       ...extensions({ walkr_stars: true, walkr_readOnly: path("locked") }) }, text("shown", path("label"), "caption"),
     box("noteRow", ["note", "save"]),
     field("note", "Rating note", 2000, "Optional. What was good or bad in this session?"), ...button("save", "Save rating")], model);

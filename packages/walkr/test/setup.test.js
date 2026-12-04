@@ -49,7 +49,7 @@ test("setup help changes no files for any Walkr command", (t) => {
   }
 });
 
-test("global setup installs the two skills for Claude, Codex, and shared agents without ambient Pi writes", (t) => {
+test("global setup installs the skills for Claude, Codex, and shared agents without ambient Pi writes", (t) => {
   const home = fixture(t);
   const result = installSkills(home, { global: true, home });
   for (const root of [".claude", ".codex", ".agents"]) {

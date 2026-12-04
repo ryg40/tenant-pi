@@ -28,7 +28,7 @@ import unittest
 from unittest import mock
 import urllib.parse
 
-from tests.test_servr import ROOT, Scratch, free_port, health_pid, signed
+from tests.test_servr import PROTOCOL, ROOT, Scratch, free_port, health_pid, signed
 
 SERVER_DIR = ROOT / 'packages/servr/server'
 
@@ -40,12 +40,12 @@ def page_values():
 
 class FakeWalkr(http.server.BaseHTTPRequestHandler):
     """A live Walkr server: /health answers with the PID of the test process and the protocol `protocol` of the
-    server (11 when it has none; no protocol key for None). Each other request goes into the list `got` of the server,
+    server (the current protocol when it has none; no protocol key for None). Each other request goes into the list `got` of the server,
     and the answer is a fixed JSON value with a policy header."""
 
     def answer(self):
         if self.path == '/health':
-            protocol = getattr(self.server, 'protocol', 11)
+            protocol = getattr(self.server, 'protocol', PROTOCOL)
             body = json.dumps({'ok': True, 'pid': os.getpid()}
                               | ({} if protocol is None else {'protocol': protocol})).encode()
         else:
@@ -83,7 +83,7 @@ def fake_walkr(test, scratch):
     token = secrets.token_hex(16)
     record = scratch.home / '.human-review/server.json'
     record.parent.mkdir()
-    record.write_text(json.dumps({'port': live.server_address[1], 'pid': os.getpid(), 'protocol': 11,
+    record.write_text(json.dumps({'port': live.server_address[1], 'pid': os.getpid(), 'protocol': PROTOCOL,
                                   'token': token}))
     scratch.servr_ok('start')
     return live, token
@@ -1196,17 +1196,17 @@ class StaleRecordTests(unittest.TestCase):
         other = self.pid_of(['sleep', '30'])
         cases = ((None, False),
                  # This process holds the listener.
-                 ((port, os.getpid(), 11), False),
+                 ((port, os.getpid(), PROTOCOL), False),
                  # The process of the record is gone, or does not hold the listener on its port.
-                 ((port, dead.pid, 11), True), ((port, other, 11), True),
+                 ((port, dead.pid, PROTOCOL), True), ((port, other, PROTOCOL), True),
                  # The idle exit of Walkr: no program listens; walkr-compare starts a new server.
-                 ((free_port(), dead.pid, 11), False))
+                 ((free_port(), dead.pid, PROTOCOL), False))
         with mock.patch.object(server.local_sockets, 'LINUX', True):
             for record, stale in cases:
                 with mock.patch.object(walkr_front, 'read_record', return_value=record):
                     self.assertEqual(stale, server.stale_record(), record)
             # Tables with no answer prove nothing.
-            with mock.patch.object(walkr_front, 'read_record', return_value=(port, os.getpid(), 11)), \
+            with mock.patch.object(walkr_front, 'read_record', return_value=(port, os.getpid(), PROTOCOL)), \
                     mock.patch.object(server.local_sockets, 'table_rows', side_effect=server.local_sockets.Unknown('test')):
                 self.assertTrue(server.stale_record())
 
@@ -1220,9 +1220,9 @@ class StaleRecordTests(unittest.TestCase):
         port = live.server_address[1]
         with mock.patch.object(server.local_sockets, 'LINUX', False), \
                 mock.patch.object(server.local_sockets, 'table_rows', side_effect=AssertionError('a table was read')):
-            # FakeWalkr answers /health with the PID of this process and protocol 11.
-            for record, stale in (((port, os.getpid(), 11), False), ((port, os.getpid() + 1, 11), True),
-                                  ((free_port(), 4242, 11), False)):
+            # FakeWalkr answers /health with the PID of this process and the current protocol.
+            for record, stale in (((port, os.getpid(), PROTOCOL), False), ((port, os.getpid() + 1, PROTOCOL), True),
+                                  ((free_port(), 4242, PROTOCOL), False)):
                 with mock.patch.object(walkr_front, 'read_record', return_value=record):
                     self.assertEqual(stale, server.stale_record(), record)
 
@@ -1241,7 +1241,7 @@ class StaleRecordTests(unittest.TestCase):
         record = scratch.home / '.human-review/server.json'
         record.parent.mkdir()
         record.write_text(json.dumps({'port': other.server_address[1], 'pid': dead.pid, 'token': token,
-                                      'protocol': 11}))
+                                      'protocol': PROTOCOL}))
         secret, _ = page_values()
         fake_open(scratch, f'echo "http://127.0.0.1:1/_walkr/compare/g/{secret}"\n')
         scratch.servr_ok('start')

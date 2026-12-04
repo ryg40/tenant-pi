@@ -78,12 +78,12 @@ Examples:
 
 ### Where the skills go
 
-`walkr setup` installs three skills: `walkr`, `walkr-compare` and `walkr-feedback`. It removes the skills and the Pi prompts of the retired modes that an earlier setup wrote and that are unchanged; see [Commands and skills](docs/modes.md#conflicts-and-updates).
+`walkr setup` installs five skills: `walkr`, `walkr-compare`, `walkr-feedback`, `walkr-wayfinder` and `walkr-grill-me`. It removes the skills and the Pi prompts of the retired modes that an earlier setup wrote and that are unchanged; see [Commands and skills](docs/modes.md#conflicts-and-updates).
 
 - Project: `<project>/.claude/skills`, `<project>/.agents/skills`, Pi prompt aliases in `<project>/.pi/prompts`, and a short block in `<project>/AGENTS.md`.
 - Global: `~/.claude/skills`, `~/.codex/skills` and `~/.agents/skills`. Global setup installs no Pi prompt aliases.
 
-Setup stops with a conflict message when a target file is a link or was changed by hand. It changes no file in that case.
+Setup stops with a conflict message when a target file is a link or was changed by hand. It changes no file in that case. Setup also stops if a same-name skill folder holds other files. Only you decide whether to move that folder outside the skill roots before running setup again.
 
 ## First comparison
 
@@ -98,11 +98,11 @@ The agent prepares the options and gives you the private URL of the page. `walkr
 
 Give the same `--bin-dir` as for the install. The script removes each link in `<bin>` that points into this clone. It keeps every other file in `<bin>`.
 
-The script does not remove the skills. To remove them, delete these files from the directories in [Where the skills go](#where-the-skills-go):
+The script does not remove the skills. Remove only unchanged files that Walkr setup wrote in [Where the skills go](#where-the-skills-go):
 
-- the three folders `walkr`, `walkr-compare` and `walkr-feedback` in each `skills` directory,
+- the `SKILL.md` recorded in `.walkr-setup.json` for `walkr`, `walkr-compare`, `walkr-feedback`, `walkr-wayfinder` and `walkr-grill-me`; keep any user-owned folder and its contents,
 - the `.walkr-setup.json` file in each of `.claude`, `.codex`, `.agents` and `.pi`,
-- the files `walkr.md`, `walkr-compare.md` and `walkr-feedback.md` in `.pi/prompts` of a project,
+- the files `walkr.md`, `walkr-compare.md`, `walkr-feedback.md`, `walkr-wayfinder.md` and `walkr-grill-me.md` in `.pi/prompts` of a project,
 - the block between `<!-- walkr:start -->` and `<!-- walkr:end -->` in `AGENTS.md` of a project.
 
 Then delete the clone.

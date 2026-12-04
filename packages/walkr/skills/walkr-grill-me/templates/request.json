@@ -1,0 +1,44 @@
+{
+  "actionId": "wgm-{{slug}}-r{{round}}",
+  "workflow": "grill-me",
+  "title": "{{title}} - round {{round}}",
+  "brief": "{{brief}}",
+  "layout": "tree",
+  "previous": { "sessionId": "{{previousSessionId}}" },
+  "items": [
+    {
+      "itemId": "{{settled.itemId}}",
+      "kind": "decision",
+      "parentId": "{{settled.parentId}}",
+      "branchLabel": "{{settled.branchLabel}}",
+      "title": "{{settled.title}}",
+      "status": "settled",
+      "settledAnswer": "{{settled.answer}}"
+    },
+    {
+      "itemId": "{{question.itemId}}",
+      "kind": "grill",
+      "parentId": "{{question.parentId}}",
+      "branchLabel": "{{question.branchLabel}}",
+      "title": "{{question.title}}",
+      "prompt": "{{question.prompt}}",
+      "actions": "submit-revise",
+      "recommended": "opt-1",
+      "options": [
+        {
+          "optionId": "opt-1",
+          "label": "{{option.label}}",
+          "summary": "{{option.summary}}",
+          "explanation": "{{explanation.txt, filled}}",
+          "overview": { "format": "html", "content": "{{overview.html, filled}}" }
+        },
+        {
+          "optionId": "opt-2",
+          "label": "{{option.label}}",
+          "summary": "{{option.summary}}",
+          "expandable": true
+        }
+      ]
+    }
+  ]
+}

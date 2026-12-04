@@ -7,6 +7,7 @@ import {
   A2UI_CHAT_ROLE,
   A2UI_COMPOSER,
   A2UI_DISPLAY,
+  A2UI_FRAME_HEIGHT,
   A2UI_HIDE_LABEL,
   A2UI_LIMITS,
   A2UI_MAX_LENGTH,
@@ -48,6 +49,8 @@ const KIND_LABELS = {
 
 const pathRef = (name) => ({ "@path": `/${name}` });
 const ext = (values) => ({ "@metadata": { extensions: values } });
+// The start height that the session asked for one HTML frame; the store checked the range. No field: the CSS default.
+const frameHeight = (block) => (Number.isInteger(block?.height) ? ext({ [A2UI_FRAME_HEIGHT]: block.height }) : {});
 const surfaceMsg = (surfaceId, components, dataModel = {}) => [
   { version: A2UI_VERSION, createSurface: { surfaceId, catalogId: A2UI_BASIC_CATALOG, components, dataModel } },
 ];
@@ -268,7 +271,7 @@ function appendPastRound(components, chunks, v, item, entry, { frames, prefix, h
         const src = `${frames}/${v.sessionId}/${encodeURIComponent(item.itemId)}/rounds/${r}/preview`;
         components.push(
           { id: `${p}-frame`, component: "WalkrFrame", label: shortLabel(`${item.title} — Round ${r}`), frame: src },
-          { id: `${p}-fwrap`, component: "Column", children: [`${p}-frame`] },
+          { id: `${p}-fwrap`, component: "Column", children: [`${p}-frame`], ...frameHeight(entry.preview) },
         );
         foldChildren.push(`${p}-fwrap`);
       } else if (entry.preview.format !== "html") {
@@ -326,7 +329,7 @@ function appendPastRound(components, chunks, v, item, entry, { frames, prefix, h
           const src = `${frames}/${v.sessionId}/${encodeURIComponent(item.itemId)}/rounds/${r}/${encodeURIComponent(opt.optionId)}`;
           components.push(
             { id: `${op}-ovf`, component: "WalkrFrame", label: shortLabel(`${opt.label} concept overview`), frame: src },
-            { id: `${op}-ovw`, component: "Column", children: [`${op}-ovf`] },
+            { id: `${op}-ovw`, component: "Column", children: [`${op}-ovf`], ...frameHeight(opt.overview) },
           );
           ovKids.push(`${op}-ovw`);
         } else if (opt.overview.format !== "html") {
@@ -568,7 +571,7 @@ export function itemMessages(v, item, index, { draft, locked = false, frames = "
           const src = `${frames}/${v.sessionId}/${encodeURIComponent(item.itemId)}/preview`;
           components.push(
             { id: "preview-frame", component: "WalkrFrame", label: shortLabel(item.title), frame: src, ...ext({ [A2UI_PICKR]: true }) },
-            { id: "preview-wrap", component: "Column", children: ["preview-frame"] },
+            { id: "preview-wrap", component: "Column", children: ["preview-frame"], ...frameHeight(item.preview) },
           );
           currBodyKids.push("preview-wrap");
         } else if (item.preview.format !== "html") {
@@ -630,7 +633,7 @@ export function itemMessages(v, item, index, { draft, locked = false, frames = "
             const src = `${frames}/${v.sessionId}/${encodeURIComponent(item.itemId)}/${encodeURIComponent(opt.optionId)}`;
             components.push(
               { id: `ov-frame-${optIdx}`, component: "WalkrFrame", label: shortLabel(`${opt.label} concept overview`), frame: src },
-              { id: `ov-wrap-${optIdx}`, component: "Column", children: [`ov-frame-${optIdx}`] },
+              { id: `ov-wrap-${optIdx}`, component: "Column", children: [`ov-frame-${optIdx}`], ...frameHeight(opt.overview) },
             );
             ovKids.push(`ov-wrap-${optIdx}`);
           } else if (opt.overview.format !== "html") {
@@ -822,8 +825,17 @@ export function itemMessages(v, item, index, { draft, locked = false, frames = "
       threadChildren.push("composer");
     }
 
+    // A settled item (a saved Accept or Submit) folds its thread: the head stays, and the fold opens for reference.
+    // An item that waits for another round stays open.
+    let threadFold = {};
+    if (answered && item.response.decision !== "another-round") {
+      const picked = Array.isArray(item.options) ? item.options.find((opt) => opt.optionId === item.response.pick) : null;
+      const answer = picked ? picked.label : (item.response.comment || "").trim();
+      const decision = DECISION_LABELS[item.response.decision] || item.response.decision;
+      threadFold = ext({ walkr_fold: shortLabel(answer ? `${decision}: ${answer}` : `${decision} - show the details`) });
+    }
     components.push(
-      { id: "thread", component: "Column", children: threadChildren },
+      { id: "thread", component: "Column", children: threadChildren, ...threadFold },
       { id: "root", component: "Column", children: [...rootChildren, "thread"] },
     );
     return { messages: surfaceMsg(surfaceId, components, dataModel), chunks, pastSurfaces, zoomTargets, componentCount: components.length };
@@ -1206,7 +1218,8 @@ export function createFeedbackView(win, container, actions) {
   function readZoomState(v) {
     const state = {};
     const store = storage();
-    for (const kind of ["component", "overview"]) {
+    // A concept overview starts at 100% in each page load: only the component preview keeps its level.
+    for (const kind of ["component"]) {
       const name = `feedback:${v.workflow}:${kind}`;
       try { state[name] = normalizeZoom(store?.getItem(ZOOM_KEY + name)); } catch { state[name] = 1; }
     }
@@ -1490,7 +1503,7 @@ export function createFeedbackView(win, container, actions) {
           zoomLevels.set(target.key, next);
           entry.host.set({ [target.percentKey]: `${Math.round(next * 100)}%` });
           applyZoomControls(entry.host.node, target, next);
-          try { storage()?.setItem(ZOOM_KEY + target.storageName, String(next)); } catch {}
+          if (target.key === "preview") { try { storage()?.setItem(ZOOM_KEY + target.storageName, String(next)); } catch {} }
           if (target.key === "preview") actions.pickrLayout?.();
           return;
         }

@@ -1161,7 +1161,9 @@
         "skills": [
           "skills/walkr",
           "skills/walkr-compare",
-          "skills/walkr-feedback"
+          "skills/walkr-feedback",
+          "skills/walkr-wayfinder",
+          "skills/walkr-grill-me"
         ],
         "prompts": [],
         "themes": []
@@ -1216,7 +1218,9 @@
         "prompts": [
           "prompts/walkr.md",
           "prompts/walkr-compare.md",
-          "prompts/walkr-feedback.md"
+          "prompts/walkr-feedback.md",
+          "prompts/walkr-wayfinder.md",
+          "prompts/walkr-grill-me.md"
         ],
         "themes": []
       },

@@ -24,7 +24,8 @@ without `hc type` adds `method` "viewer" and a `detail`.
 
 A real --set run that stages no handoff for a live coordinator sends it one line with the task-role choices (the role
 models notice) when the coordinator is at its prompt and the record `notice-last.json` shows no equal send to the same
-coordinator session. The notice line has `action` "role_models"; `times` has `notice`. A dry run has `role_models`.
+coordinator session. The notice line has `action` "role_models"; `times` has `notice`. A dry run has `role_models` and
+`role_models_text`.
 
 Delivery is best effort by the owner's decision: pre-send checks lower the risk of acting on
 an occupied or changed terminal, but are not proof, and herdr-core performs no shell-prompt or
@@ -1615,7 +1616,11 @@ NOTICE_RULES = ("Start each pane of these roles with these inputs. They come bef
                 "your work.")
 
 
-def role_models_notice(roles):
+START_NOTICE_PREFIX = "[Herdr app Start]"
+COPY_NOTICE_PREFIX = "[Herdr app Role models]"
+
+
+def role_models_notice(roles, *, prefix=START_NOTICE_PREFIX):
     """The one-line role models notice for the task roles of the payload, or None with no task role."""
     parts = []
     for role in HANDOFF_TASK_ROLES:
@@ -1627,7 +1632,7 @@ def role_models_notice(roles):
         parts.append(f"{'researcher (also scout)' if role == 'researcher' else role}: {inputs}")
     if not parts:
         return None
-    return ('[Herdr app Start] The owner chose these role models in the window "Role models": '
+    return (f'{prefix} The owner chose these role models in the window "Role models": '
             + "; ".join(parts) + ". " + NOTICE_RULES)
 
 
@@ -2343,29 +2348,6 @@ def send_handoff_child(job):
     sys.exit(EXIT["ok"] if outcome == "ok" else EXIT["failed"])
 
 
-def agy_ready_state(state, fresh, program):
-    """(status, reason): "ready" with the status state, "wait" with what the terminal runs, or "failed" with the reason.
-
-    Ready needs the agy app of herdr-core in `status.app` and the started program in `foreground`; a record with no
-    foreground is not ready.
-    """
-    if state != "ok" or not isinstance(fresh, dict) or fresh.get("state") != "live":
-        return "failed", "terminal is no longer available or the agent ended"
-    status = fresh.get("status") if isinstance(fresh.get("status"), dict) else {}
-    app, current = status.get("app"), status.get("state")
-    fg = fresh.get("foreground") if isinstance(fresh.get("foreground"), dict) else {}
-    argv = fg.get("argv") if isinstance(fg.get("argv"), list) else []
-    names = {n for n in (fg.get("name"), argv[0] if argv else None) if isinstance(n, str) and n}
-    runs_program = os.path.basename(program) in {os.path.basename(n) for n in names}
-    is_agy = CORE_APP_HARNESS.get(app) == "agy"
-    if is_agy and runs_program and current in spawn.APP_READY:
-        return "ready", current
-    if is_agy and runs_program and current == "blocked":
-        return "failed", "agy stopped at a question (for example folder trust); answer it in the terminal"
-    shown = ", ".join(sorted(names)) or "no reported program"
-    return "wait", f"the terminal runs {shown} (app {app or 'none'}, status {current or 'none'})"
-
-
 def send_agy_role_prompts(deadline):
     """Send the first message of spawn.py (agy_first_message) to each pending agy pane, without waiting for its turn.
 
@@ -2382,7 +2364,7 @@ def send_agy_role_prompts(deadline):
             if time.monotonic() >= ready_end:
                 break
             try:
-                status, reason = agy_ready_state(*bounded_core_get(entry["terminal"], ready_end), entry["program"])
+                status, reason = spawn.agy_ready_state(*bounded_core_get(entry["terminal"], ready_end), entry["program"])
             except _DeadlineExceeded:
                 break
             if status == "wait":
@@ -2492,6 +2474,7 @@ def main(argv=None):
                     "handoff": False,
                     "handoff_command": None,
                     "role_models": False,
+                    "role_models_text": role_models_notice(roles, prefix=COPY_NOTICE_PREFIX),
                     "launch": [],
                     "skip": [],
                 })
@@ -2525,6 +2508,7 @@ def main(argv=None):
                 "handoff": do_handoff,
                 "handoff_command": _answer_command,
                 "role_models": bool(notice and "text" in notice),
+                "role_models_text": role_models_notice(roles, prefix=COPY_NOTICE_PREFIX),
                 "launch": launch,
                 "skip": skip,
             })

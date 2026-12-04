@@ -224,10 +224,10 @@ test("A2UI rating locks stars only while a send runs and keeps the rating note e
   assert.equal(resolve.disabled, false);
   assert.equal(stars().every((node) => !node.disabled), true, "stars unlock while the result is uncertain");
   assert.equal(note.readOnly, false, "rating note stays editable while the result is uncertain");
-  stars()[6].click();
+  stars()[2].click();
   note.value = "Draft while uncertain";
   note.dispatchEvent(new win.Event("input"));
-  assert.equal(stars()[6].getAttribute("aria-checked"), "true");
+  assert.equal(stars()[2].getAttribute("aria-checked"), "true");
   assert.equal(note.value, "Draft while uncertain");
   assert.equal(save.disabled, true, "Save rating stays disabled while a request is pending");
 });

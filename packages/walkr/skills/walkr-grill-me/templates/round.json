@@ -1,0 +1,50 @@
+{
+  "round": 1,
+  "slug": "{{unique short slug for this grilling}}",
+  "title": "{{topic, 200 characters or less}}",
+  "brief": "{{what this round settles and why, one or two sentences}}",
+  "previousSessionId": null,
+  "settled": [
+    {
+      "itemId": "q-{{slug}}",
+      "parentId": "{{visible parent itemId; omit at the root}}",
+      "branchLabel": "{{omit without a parent}}",
+      "title": "{{the decision}}",
+      "answer": "{{the settled answer, 500 characters or less}}"
+    }
+  ],
+  "questions": [
+    {
+      "itemId": "q-{{slug}}",
+      "parentId": "{{visible parent itemId; omit at the root}}",
+      "branchLabel": "{{Given <answer of the parent>, 120 characters or less; omit without a parent}}",
+      "title": "{{the question; 'yes' accepts option 1}}",
+      "prompt": "{{what the owner decides and what hangs off it}}",
+      "options": [
+        {
+          "optionId": "opt-1",
+          "label": "{{name of the option, 6 words or less}}",
+          "summary": "{{one sentence}}",
+          "facts": {
+            "what": "{{what it is}}",
+            "why": "{{why choose it}}",
+            "cost": "{{work, time or money}}",
+            "risk": "{{what can go wrong}}",
+            "undo": "{{how to reverse it}}"
+          },
+          "sketch": {
+            "pattern": "flow",
+            "parts": ["{{part 1}}", "{{part 2}}", "{{part 3}}"],
+            "highlight": 2,
+            "caption": "{{one line under the sketch}}"
+          },
+          "chips": {
+            "cost": "{{low | medium | high}}",
+            "risk": "{{low | medium | high}}",
+            "undo": "{{easy | hard | none}}"
+          }
+        }
+      ]
+    }
+  ]
+}

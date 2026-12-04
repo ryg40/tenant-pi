@@ -24,6 +24,8 @@ import time
 import unittest
 from unittest import mock
 
+from packages.servr.server.walkr_front import PROTOCOL
+
 ROOT = Path(__file__).resolve().parents[1]
 # The two CLIs: artifactr for the files of the store, servr for the server.
 CLI = ROOT / 'packages/servr/skills/artifactr/scripts/artifactr'
@@ -633,10 +635,10 @@ class ThemeTests(unittest.TestCase):
 
 
 class FakeWalkr(http.server.BaseHTTPRequestHandler):
-    """A live Walkr server: /health answers with the PID of the test process and protocol 11."""
+    """A live Walkr server: /health answers with the PID of the test process and the current protocol."""
 
     def do_GET(self):
-        body = json.dumps({'ok': True, 'pid': getattr(self.server, 'health_pid', os.getpid()), 'protocol': 11}).encode()
+        body = json.dumps({'ok': True, 'pid': getattr(self.server, 'health_pid', os.getpid()), 'protocol': PROTOCOL}).encode()
         self.send_response(200 if self.path == '/health' else 404)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
@@ -674,7 +676,7 @@ def fake_walkr(test, scratch):
     walkr_port = live.server_address[1]
     record = scratch.home / '.human-review/server.json'
     record.parent.mkdir()
-    record.write_text(json.dumps({'port': walkr_port, 'pid': os.getpid(), 'protocol': 11, 'token': token}))
+    record.write_text(json.dumps({'port': walkr_port, 'pid': os.getpid(), 'protocol': PROTOCOL, 'token': token}))
     return live, walkr_port, token
 
 
@@ -750,7 +752,7 @@ class WalkrTests(unittest.TestCase):
         walkr = child('import http.server, json, os\n'
                       'class H(http.server.BaseHTTPRequestHandler):\n'
                       '    def do_GET(self):\n'
-                      '        body = json.dumps({"ok": True, "pid": os.getpid(), "protocol": 11}).encode()\n'
+                      f'        body = json.dumps({{"ok": True, "pid": os.getpid(), "protocol": {PROTOCOL}}}).encode()\n'
                       '        self.send_response(200); self.send_header("Content-Length", str(len(body)))\n'
                       '        self.end_headers(); self.wfile.write(body)\n'
                       '    def log_message(self, *args): pass\n'
@@ -760,14 +762,14 @@ class WalkrTests(unittest.TestCase):
         port = int(walkr.stdout.readline())
         # A record that names another process than the one that answers /health: that process gets no signal.
         other = child('import time\ntime.sleep(120)\n')
-        record.write_text(json.dumps({'port': port, 'pid': other.pid, 'protocol': 11, 'token': secrets.token_hex(16)}))
+        record.write_text(json.dumps({'port': port, 'pid': other.pid, 'protocol': PROTOCOL, 'token': secrets.token_hex(16)}))
         record.chmod(0o600)
         scratch.servr_ok('start')
         scratch.servr_ok('off')
         self.assertIsNone(other.poll())
         self.assertIsNone(walkr.poll())
         # The record of the live server: off stops it after the local server, and says so.
-        record.write_text(json.dumps({'port': port, 'pid': walkr.pid, 'protocol': 11, 'token': secrets.token_hex(16)}))
+        record.write_text(json.dumps({'port': port, 'pid': walkr.pid, 'protocol': PROTOCOL, 'token': secrets.token_hex(16)}))
         scratch.servr_ok('start')
         scratch.servr_ok('off')
         if sys.platform.startswith('linux'):
@@ -785,7 +787,7 @@ class WalkrTests(unittest.TestCase):
         self.addCleanup(decoy.kill)
         listener.health_pid = decoy.pid
         record = scratch.home / '.human-review/server.json'
-        record.write_text(json.dumps({'port': port, 'pid': decoy.pid, 'protocol': 11}))
+        record.write_text(json.dumps({'port': port, 'pid': decoy.pid, 'protocol': PROTOCOL}))
         record.chmod(0o600)
         scratch.servr_ok('off')
         self.assertIsNone(decoy.poll())
@@ -824,7 +826,7 @@ class WalkrTests(unittest.TestCase):
         threading.Thread(target=accept, daemon=True).start()
         record = scratch.home / '.human-review/server.json'
         record.parent.mkdir()
-        record.write_text(json.dumps({'port': listener.getsockname()[1], 'pid': os.getpid(), 'protocol': 11,
+        record.write_text(json.dumps({'port': listener.getsockname()[1], 'pid': os.getpid(), 'protocol': PROTOCOL,
                                       'agentToken': secrets.token_hex(32)}))
         scratch.servr_ok('start')
         began = time.monotonic()

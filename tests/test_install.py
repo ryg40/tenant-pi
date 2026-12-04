@@ -297,6 +297,38 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         return subprocess.run([str(self.home / '.local/bin/demo'), *args], cwd=cwd, env=self.env,
                               stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=20)
 
+    def test_launcher_loads_the_herdr_chat_extension_only_in_its_terminal(self):
+        self.success(self.install())
+        launcher = self.home / '.local/bin/demo'
+        extension = self.home / '.config/herdr-app/mods/chat-pane/pi-session.js'
+        extension.parent.mkdir(parents=True)
+        extension.touch()
+        app_home = self.base / "custom app ' home"
+        custom = app_home / 'mods/chat-pane/pi-session.js'
+        custom.parent.mkdir(parents=True)
+        custom.symlink_to(extension)
+        terminal = {'HC_TERMINAL_ID': 'test-terminal'}
+        prompt = ['two words']
+        added = ['--extension', str(extension), *prompt]
+        cases = [
+            (terminal, prompt, added),
+            (terminal, added, added),
+            (terminal, ['-e', str(custom), *prompt], ['-e', str(custom), *prompt]),
+            (terminal, ['--', *added], ['--extension', str(extension), '--', *added]),
+            (terminal | {'HERDR_APP_HOME': str(app_home)}, prompt, ['--extension', str(custom), *prompt]),
+            (terminal | {'HERDR_APP_HOME': str(self.base / 'missing')}, prompt, prompt),
+            ({}, prompt, prompt),
+            ({'HC_TERMINAL_ID': ''}, prompt, prompt),
+        ]
+        for args in (['--help'], ['--version'], ['--list-models', 'sample'], ['install', 'sample']):
+            cases.append((terminal, args, args))
+        calls = self.profile / 'calls.jsonl'
+        for env, args, expected in cases:
+            with self.subTest(env=env, args=args):
+                subprocess.run([str(launcher), *args], cwd=self.base, env=self.env | env,
+                               capture_output=True, check=True, timeout=20)
+                self.assertEqual(expected, json.loads(calls.read_text().splitlines()[-1])['args'])
+
     def test_launcher_help_prints_the_kit_part_and_then_the_help_of_the_runtime(self):
         self.success(self.install())
         result = self.launch('--help')

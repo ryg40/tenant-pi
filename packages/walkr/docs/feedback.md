@@ -6,7 +6,10 @@ Walkr Feedback renders smaller chunks of work in the same private Walkr page as 
 - a **series of decisions** arranged in a deterministic **tree layout** (`parentId` and `branchLabel`, with already-settled branches shown compactly);
 - a **grill-me session** where Option 1 (recommended) renders immediately with a thorough explanation and a small sandboxed HTML concept overview, and clicking **Expand** asks the waiting runner worker to populate Options 2 and 3 with the same rich explanation and HTML concept overview on demand without clearing browser drafts.
 
-Feedback starts the same background Walkr server as Compare (server protocol 11). Sessions appear in the unified session list beside Compare sessions and share the theme switcher (`Torch Light`, `Torch Dark`, `Lavender Light`, `Lavender Dark`), Pickr part-level marking, sandboxing, ratings, remote mode, and servr pass.
+Feedback starts the same background Walkr server as Compare (server protocol 12). Sessions appear in the unified session list beside Compare sessions and share the theme switcher (`Torch Light`, `Torch Dark`, `Lavender Light`, `Lavender Dark`), Pickr part-level marking, sandboxing, ratings, remote mode, and servr pass.
+
+Rate each session with 1 to 4 whole stars. The page sends `{ actionId, rating, scale: 4, note? }` in the `rate` request.
+Without `scale`, Walkr converts 1 to 10 old points before saving. See [Rate a session](compare.md#rate-a-session) for the conversion.
 
 ## A2UI layout and chat thread
 
@@ -14,6 +17,7 @@ Every part of the Feedback workspace is drawn by `createA2uiHost` from checked A
 
 - **Layout surface** (`fb-layout`): holds the list or indented decision-tree slots plus the bottom slots for the batch dock, outcome, receipt, and rating fold.
 - **Item surfaces** (`fb-item-<n>`, one per item): each active item renders a chat thread ordered oldest first — one agent turn (`walkr_chatRole: "agent"`) and one owner bubble (`walkr_chatRole: "owner"`) for each archived round, the current round as the last agent turn, and either the saved answer as the last owner bubble or a rounded message box (`walkr_composer: true`) with the hint on the left and the action buttons on the bottom right (`Another round` left of `Accept`/`Submit`). Items with many rounds or text previews over 8000 characters spill past rounds and text chunks into child surfaces so every call stays within the 200-component and 64 KiB limits.
+- **Settled items fold**: after a saved `Accept` or `Submit`, the thread of the item is one closed fold (`walkr_fold` on the `thread` Column) below the item head. Its summary names the decision and the picked option or the comment. The fold opens for reference and stays open across polls. An item whose answer is `Another round` stays open.
 - **Batch dock, outcome, receipt, and rating surfaces** (`fb-batch`, `fb-outcome`, `fb-receipt`, `fb-rating`): the sticky batch dock uses the same rounded composer box with the overall session note, ready count, `Clear drafts`, and `Submit all ready` at the bottom right.
 
 See [Extensions](compare.md#extensions) for the A2UI extensions used by Feedback (`walkr_chatRole`, `walkr_composer`, `walkr_display`, `walkr_optionDetails.content`, `walkr_readOnly`, `walkr_hideLabel`, `walkr_fold`, `walkr_stars`, `walkr_pickr`, and `WalkrFrame`).
@@ -27,6 +31,12 @@ Each Feedback session holds 1 to 12 deterministic items (`items`). Every item ha
 | `component` | Review a single UI chunk, diagram, or code/copy snippet | `preview` (`html`, `text`, or `markdown`) and optional `explanation` | Comment box + `Accept` / `Another round` (or `Accept` only) |
 | `decision` | Choose one direction among 2 or 3 options (optionally linked in a tree) | Per-option `summary`, `explanation`, and small `overview` (`html`, `text`, or `markdown`) | Radio choices + Custom option + `Expand` button (when options have `expandable: true`) + comment box + contextual action buttons |
 | `grill` | Grill-me question where Option 1 starts expanded with a robust explanation and small HTML concept overview | Same as `decision`, designed for lazy expansion of Options 2 and 3 | Same as `decision` |
+
+### Frame heights
+
+Each HTML `preview` and `overview` shows in a frame that the owner can drag taller or shorter. The frame of a current `component` preview starts 640 px high. An option overview, current or archived, starts 480 px high, and an archived `component` preview 320 px. On a window of at most 600 px wide, a preview starts 420 px high and the other frames 320 px.
+
+A request can set the start height of one frame with the optional field `height` on its `preview` or `overview` object: a whole number of pixels from 160 to 1200, for example `{ "format": "html", "content": "...", "height": 560 }`. `create`, `patch` and `round` refuse another value with `INVALID_REQUEST` and save nothing. An archived round keeps the height of its content. The page passes the value through the checked A2UI surface as the Column extension `walkr_frameHeight`; the A2UI check refuses it on another component or outside the range. A text or Markdown block ignores the field.
 
 ### Action presets
 
@@ -62,7 +72,7 @@ Rules for `round`:
 - Replaying the same `actionId` with the identical payload adds one round and returns `replay: true`; a different payload under the same `actionId` fails with `ACTION_CONFLICT`.
 - Calling `round` on a session already marked `received` is allowed; if the earlier response had not been marked received yet, `round` marks it received automatically. Record `outcome` only once at the end of the session.
 - `previous.sessionId` in `create` remains available when starting a genuinely separate new thread.
-- Server protocol stays `11`. `GET /_walkr/feedback/api/capabilities` advertises `rounds: 1` and `pickr: 1`. If `walkr-feedback round` reaches an older running Walkr server that lacks the `round` capability/route, the CLI exits with an error telling you to restart the server.
+- `GET /_walkr/feedback/api/capabilities` advertises `rounds: 1` and `pickr: 1`. If `walkr-feedback round` reaches an older running Walkr server that lacks the `round` capability/route, the CLI exits with an error telling you to restart the server.
 
 ## Pickr
 
@@ -120,7 +130,7 @@ Example `view` item response (`items[].response.pickr`):
 
 - Each mark has `{ component, path, rating, meaning, comment?, text? }`. Marks omit `optionId` because they sit inside the item's own response and always target its `preview`.
 - Store limits match Compare: up to 50 marks per item, unique `path` per item, integer `rating` from 1 to 4, store-derived `meaning` (`do-not-use`, `redeeming`, `like-needs-work`, `use`, never accepted from the request), `component` at most 200 characters, `path` at most 2000, `text` at most 200, and `comment` at most 8000. The store refuses `pickr` on any item without a `preview` (`decision` and `grill` items).
-- Server protocol stays `11`, and `GET /_walkr/feedback/api/capabilities` advertises `pickr: 1`. An older running server without Feedback Pickr refuses `pickr` in `respond` with `400 INVALID_REQUEST`; restart the server to use Feedback Pickr.
+- `GET /_walkr/feedback/api/capabilities` advertises `pickr: 1`. An older running server without Feedback Pickr refuses `pickr` in `respond` with `400 INVALID_REQUEST`; restart the server to use Feedback Pickr.
 
 ## Tree layout and hybrid submission
 

@@ -441,10 +441,37 @@ try:
             'tenant-pi profile: ' + name, '  kit:      ' + str(kit), '  runtime:  ' + choice,
             '  --setup   open the installer screen and', '            change the settings of this profile', '')) + ' ;;',
         'esac']
+    chat_extension = r'''# Keep Pi's help, metadata and commands that need the first argument unchanged.
+case ${1-} in
+  --help|-h|--version|-v|--list-models|auth|install|uninstall|remove|update|list|compile|\
+  config|doctor|mobile-ui|mcp|remote-control|service) ;;
+  *)
+    tenant_chat_extension=${HERDR_APP_HOME:-"$HOME/.config/herdr-app"}/mods/chat-pane/pi-session.js
+    tenant_chat_missing() {
+      while [ "$#" -gt 0 ]; do
+        case $1 in
+          --) break ;;
+          --extension|-e)
+            [ "$#" -ge 2 ] || break
+            case $2 in
+              "~/"*) [ "$HOME/${2#\~/}" -ef "$tenant_chat_extension" ] && return 1 ;;
+              *) [ "$2" -ef "$tenant_chat_extension" ] && return 1 ;;
+            esac
+            shift ;;
+        esac
+        shift
+      done
+      return 0
+    }
+    if [ -n "${HC_TERMINAL_ID-}" ] && [ -f "$tenant_chat_extension" ] && [ -r "$tenant_chat_extension" ] &&
+       tenant_chat_missing "$@"; then
+      set -- --extension "$tenant_chat_extension" "$@"
+    fi ;;
+esac'''
     launch_text = '\n'.join(['#!/bin/sh', launcher_mark, '# tenant-pi runtime: ' + choice,
         'export PI_CODING_AGENT_DIR=' + shlex.quote(str(profile)),
         'unset PI_CODING_AGENT_SESSION_DIR',
-        'export PATH=' + shlex.quote(str(runtime.parent)) + ':"$PATH"', *okknow_path, *launcher_case,
+        'export PATH=' + shlex.quote(str(runtime.parent)) + ':"$PATH"', *okknow_path, *launcher_case, chat_extension,
         'if [ -r ' + shlex.quote(str(kit / 'packages/tenantext/skills/herdr/scripts/credsync-launch.sh')) + ' ] && { [ -e .credsync.json ] || [ "${TENANT_CREDSYNC_PID-}" = "$$" ]; }; then',
         '  exec /bin/sh ' + shlex.quote(str(kit / 'packages/tenantext/skills/herdr/scripts/credsync-launch.sh')) + ' ' + shlex.quote(str(runtime)) + ' "$@"',
         'fi',

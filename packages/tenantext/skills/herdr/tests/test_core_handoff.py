@@ -1,4 +1,4 @@
-"""handoff.py and the coordinator name of spawn.py on herdr-core.
+"""Coordinator transfer, rollback and retirement on herdr-core.
 
 The fake `hc` of test_core_layout.py keeps the terminals. A fake `subprocess` stands for spawn.py and ask.py.
 No herdr-core is needed.
@@ -50,6 +50,8 @@ class FakeScripts:
         self.calls.append(script)
         if script == "spawn.py":
             self.spawns.append(cmd)
+            self.core.terminals["t9"] = dict(terminal("t9", role="coordinator", name="proj-coordinator-2"), parent="t1")
+            coordinator_record("t9", name="proj-coordinator-2", owner_pane_id="t1", self=False)
             out = json.dumps({"pane_id": "t9", "name": "proj-coordinator-2"})
             return types.SimpleNamespace(returncode=0, stdout=out + "\n", stderr="")
         code, reply = self.replies.pop(0)
@@ -86,6 +88,7 @@ class CoreHandoff(CoreCase):
             f.write("# Handoff\n\nState of the work.\n")
 
     def handoff(self, core, replies=((0, f"{MARKER} first step"), (124, ""))):
+        core.terminals["t1"].setdefault("pid", 1234)
         scripts = FakeScripts(replies, core)
         with mock.patch.object(handoff, "subprocess", scripts):
             code, out = self.run_main(handoff, core, core.terminals["t1"],
@@ -133,7 +136,7 @@ class CoreHandoff(CoreCase):
         with open(os.path.join(self.home, "handoffs.jsonl"), encoding="utf-8") as f:
             self.assertEqual([json.loads(line)["status"] for line in f], ["recorded"])
 
-    def test_a_failed_kill_of_the_own_terminal_writes_the_record_back(self):
+    def test_a_failed_kill_of_the_own_terminal_never_restores_its_authority(self):
         for case, answer in (("exit 1", (1, None, "kill failed")),
                              ("an error object", (0, {"error": {"kind": "io"}}, "kill failed"))):
             with self.subTest(case=case):
@@ -141,8 +144,20 @@ class CoreHandoff(CoreCase):
                 core = FailingCore(terminal("t1"), terminal("t2"), fail="kill", answer=answer)
                 code, _ = self.handoff(core)
                 self.assertEqual(code, EXIT["close_failed"])
-                self.assertEqual([c[:2] for c in core.did("kill")], [("kill", "t1")])
-                self.assertEqual((_common.read_record("t1") or {}).get("role"), "coordinator")
+                self.assertEqual([c[1] for c in core.did("kill")], ["t1", "t1"])
+                self.assertIsNone(_common.read_record("t1"))
+
+    def test_close_previous_never_retries_a_kill_after_the_caller_identity_changes(self):
+        old = dict(terminal("t1"), pid=123)
+        for field in ("pid", "created_ms"):
+            changed = dict(old, **{field: old[field] + 1})
+            with self.subTest(field=field), mock.patch.object(handoff, "start_removal"), \
+                    mock.patch.object(handoff, "core_get", side_effect=[("ok", old), ("ok", changed)]), \
+                    mock.patch.object(handoff, "hc", return_value=(5, None, "unknown")) as kill:
+                with self.assertRaises(SystemExit) as exc:
+                    handoff.close_previous({"backend": "core", "record": old}, "t1", "sp1", "t9")
+                self.assertEqual(exc.exception.code, EXIT["close_failed"])
+                kill.assert_called_once_with("kill", "t1", "--json", timeout=30)
 
     def test_the_helper_removes_only_a_finished_coordinator_terminal_of_the_space(self):
         for case, t, want in (
@@ -192,14 +207,87 @@ class CoreHandoff(CoreCase):
         with open(self.file, encoding="utf-8") as f:
             self.assertEqual(f.read(), before)
 
-    def test_a_start_prompt_without_the_marker_kills_nothing(self):
+    def test_a_start_prompt_without_the_marker_rolls_back_only_the_candidate(self):
         coordinator_record("t1")
         core = FakeCore(terminal("t1"), terminal("t2"))
         code, _ = self.handoff(core, replies=((0, "I read the file."),))
         self.assertEqual(code, EXIT["not_accepted"])
-        self.assertEqual(core.did("kill"), [])
+        self.assertEqual([c[:2] for c in core.did("kill")], [("kill", "t9")])
         self.assertIsNotNone(_common.read_record("t1"))
         self.assertEqual(self.helpers, [])
+
+    def test_spawn_failure_with_a_pane_id_rolls_it_back_before_sending_any_prompt(self):
+        coordinator_record("t1")
+        candidate = json.dumps({"pane_id": "t9", "name": "candidate"})
+        marker = _common.CONTRACT["spawn"]["started_line_prefix"] + candidate
+        for rc, stdout, stderr in ((1, candidate, "role prompt not confirmed"), (-9, "", marker), (0, "", marker)):
+            with self.subTest(rc=rc):
+                core = FakeCore(terminal("t1", role="coordinator"))
+
+                def spawn(*_, **kwargs):
+                    core.terminals["t9"] = dict(terminal("t9", role="coordinator", name="candidate"), parent="t1")
+                    coordinator_record("t9", name="candidate", owner_pane_id="t1", self=False)
+                    return types.SimpleNamespace(returncode=rc, stderr=stderr, stdout=stdout)
+
+                with mock.patch.object(handoff.subprocess, "run", side_effect=spawn) as run:
+                    code, out = self.run_main(handoff, core, core.terminals["t1"],
+                                              ["handoff.py", "--file", self.file, "--harness", "agy"])
+                self.assertEqual((code, run.call_count), (EXIT["spawn_failed"], 1), out)
+                self.assertEqual([c[1] for c in core.did("kill")], ["t9"])
+                self.assertIsNone(_common.read_record("t9"))
+                self.assertIsNotNone(_common.read_record("t1"))
+
+    def test_failed_record_rolls_back_the_candidate_but_never_sends_work(self):
+        coordinator_record("t1")
+        core = FakeCore(terminal("t1"))
+        with mock.patch.object(handoff, "record_handoff", side_effect=OSError("disk full")):
+            code, calls = self.handoff(core, replies=((0, MARKER),))
+        self.assertEqual((code, calls.count("ask.py")), (EXIT["record_failed"], 1))
+        self.assertEqual([c[1] for c in core.did("kill")], ["t9"])
+
+    def test_rollback_refuses_a_changed_parent_stale_record_or_wrong_role(self):
+        for case in ("parent", "owner", "role", "clock", "own", "space"):
+            with self.subTest(case=case):
+                t = dict(terminal("t2", space="else" if case == "space" else "sp1",
+                                  role="worker" if case == "role" else "coordinator", name="candidate"),
+                         parent="other" if case == "parent" else "t1")
+                coordinator_record("t2", name="candidate", owner_pane_id="other" if case == "owner" else "t1", self=False)
+                core = FakeCore(t)
+                with mock.patch.object(_common, "hc", core), mock.patch.object(handoff, "hc", core):
+                    message = handoff.rollback({"backend": "core"}, "sp1", "t2" if case == "own" else "t1",
+                                               "t2", "candidate", time.time() + 1 if case == "clock" else 0)
+                self.assertEqual(core.did("kill"), [])
+                self.assertIn("Cannot verify", message)
+                self.assertIsNotNone(_common.read_record("t2"))
+
+    def test_old_agy_retires_after_uncertain_work_delivery_and_rechecks_a_failed_close(self):
+        class Retry(FakeCore):
+            def __call__(self, *args, timeout=None):
+                if args[0] == "kill" and not self.did("kill"):
+                    self.calls.append(args)
+                    return 5, None, "unknown"
+                return super().__call__(*args, timeout=timeout)
+        coordinator_record("t1", harness="agy")
+        core = Retry(dict(terminal("t1"), pid=123, status={"app": "antigravity", "state": "working"}))
+        code, calls = self.handoff(core, replies=((0, MARKER), (5, "")))
+        self.assertEqual((code, calls.count("ask.py")), (EXIT["send_failed"], 2))
+        self.assertEqual([c[1] for c in core.did("kill")], ["t1", "t1"])
+        self.assertIsNone(_common.read_record("t1"))
+        with open(os.path.join(self.home, "handoffs.jsonl"), encoding="utf-8") as f:
+            self.assertEqual([json.loads(line)["status"] for line in f], ["recorded", "failed"])
+
+    def test_surviving_candidate_prevents_a_second_launch_after_the_lock_is_gone(self):
+        coordinator_record("t1")
+        coordinator_record("t2", owner_pane_id="t1", self=False)
+        code, calls = self.handoff(FakeCore(terminal("t1"), terminal("t2")))
+        self.assertEqual((code, calls), (EXIT["usage"], []))
+
+    def test_active_handoff_lock_refuses_another_launch_from_that_pane(self):
+        coordinator_record("t1")
+        with open(_common.record_path("t1") + ".handoff-lock", "a") as lock:
+            handoff.fcntl.flock(lock, handoff.fcntl.LOCK_EX)
+            code, calls = self.handoff(FakeCore(terminal("t1")))
+        self.assertEqual((code, calls), (EXIT["usage"], []))
 
     def test_the_open_panes_are_the_task_terminals_of_the_space(self):
         coordinator_record("t1")

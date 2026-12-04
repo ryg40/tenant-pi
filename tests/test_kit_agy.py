@@ -295,9 +295,66 @@ class KitAgy(unittest.TestCase):
         self.assertEqual(tree(self.home / ".agents/skills"),
                          sorted(path for name in kit.WALKR_SKILLS[:2] for path in (name, name + "/SKILL.md")))
 
+    def test_planning_links_keep_their_owner(self):
+        names = ("walkr-wayfinder", "walkr-grill-me")
+        self.rendered_walkr_copies(names)
+        skills = self.gemini / "config/skills"
+        skills.mkdir(parents=True)
+        for name in names:
+            (skills / name).symlink_to(self.home / ".agents/skills" / name)
+        original = [(skills / name).lstat().st_ino for name in names]
+        for args in (("apply", "--walkr"), ("apply",), ("remove",)):
+            done = self.run_kit(*args)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual([(skills / name).lstat().st_ino for name in names], original)
+        for name in names:
+            (skills / name).unlink()
+        done = self.run_kit("apply", "--walkr")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for name in names:
+            copy = self.home / ".agents/skills" / name
+            self.assertEqual(os.readlink(skills / name), str(copy))
+            (copy / "SKILL.md").unlink()
+            copy.rmdir()
+        done = self.run_kit("remove")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for name in names:
+            self.assertFalse(os.path.lexists(skills / name))
+            self.assertFalse(os.path.lexists(load_kit().planning_link_record(skills / name)))
+
+    def test_orphaned_planning_records_do_not_block_reinstall(self):
+        names = ("walkr-wayfinder", "walkr-grill-me")
+        self.rendered_walkr_copies(names)
+        skills = self.gemini / "config/skills"
+        skills.mkdir(parents=True)
+        missing, replaced = (skills / name for name in names)
+        def run(*args):
+            done = self.run_kit(*args)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout
+
+        run("apply", "--walkr")
+        for name in names:
+            (skills / name).unlink()
+        replaced.symlink_to(self.home / ".agents/skills" / replaced.name)
+        original = replaced.lstat()
+        records = [load_kit().planning_link_record(skills / name) for name in names]
+        plan = run("plan", "--walkr")
+        for record in records:
+            self.assertIn("unlink: " + str(record), plan)
+            self.assertTrue(record.is_symlink())
+        self.assertFalse(os.path.lexists(missing))
+        run("remove")
+        for record in records:
+            self.assertFalse(os.path.lexists(record))
+        run("apply", "--walkr")
+        self.assertTrue(os.path.samestat(missing.lstat(), records[0].lstat()))
+        self.assertTrue(os.path.samestat(original, replaced.lstat()))
+        self.assertFalse(os.path.lexists(records[1]))
+
     def test_a_walkr_place_of_another_owner_stays_on_apply_and_remove(self):
         kit = load_kit()
-        walkr, compare, feedback = kit.WALKR_SKILLS
+        walkr, compare, feedback = "walkr", "walkr-compare", "walkr-feedback"
         skills = self.gemini / "config/skills"
         self.rendered_walkr_copies(kit.WALKR_SKILLS)
         (skills / walkr).mkdir(parents=True)

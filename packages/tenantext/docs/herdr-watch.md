@@ -88,7 +88,7 @@ These cases return an error result (`isError: true`). No watch starts:
 
 | Case | The result names |
 | --- | --- |
-| Exit 1: the start failed. `spawn.py` closed the new pane again. | The exit code, its meaning, the last 2000 characters of the standard error and of the output |
+| Exit 1: the start failed. An unconfirmed `agy` role turn can leave the pane open. | The exit code, its meaning, the last 2000 characters of the standard error and of the output |
 | Exit 2: an input is not valid. Nothing was started. | The same |
 | Exit 4: the agent stopped at a startup question. The pane stays open. | The same, the pane id, the name, and a line that says that the question is the screen text at the end of the standard error. `spawn.py` prints that screen. The line names `last-reply.py` for an empty text. No `close:` command: the pane waits for the decision of the user. |
 | Exit 0, but no JSON line with `name` and `pane_id` | The same |

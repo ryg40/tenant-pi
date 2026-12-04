@@ -104,11 +104,11 @@ curl -fsS -X POST -H "Authorization: token $GITEA_TOKEN" -H "Content-Type: appli
   -d '{"body": "<text>"}' "$API/issues/$INDEX/comments"
 ```
 
-Create a label. Only the label `wayfinder:parent:<map>` is created this way (section [Labels](#labels)):
+Create a parent or map category label under the rules in [Labels](#labels):
 
 ```sh
 curl -fsS -X POST -H "Authorization: token $GITEA_TOKEN" -H "Content-Type: application/json" \
-  -d '{"name": "wayfinder:parent:<map>", "color": "#<hex>", "description": "<text>"}' "$API/labels"
+  -d '{"name": "<approved label name>", "color": "#<hex>", "description": "<text>"}' "$API/labels"
 ```
 
 The `color` value is any six-digit hex colour with `#`. The colour has no meaning.
@@ -138,7 +138,8 @@ This table is the complete list of labels that a skill can apply. Do not apply a
 | Label | Kind | Meaning |
 | --- | --- | --- |
 | `wayfinder:map` | map | The issue is a wayfinding map. |
-| `wayfinder:parent:<map>` | child | The issue is a child of the map with the number `<map>`. A spec issue with tickets uses the same label with its own number. |
+| `wayfinder:category:<name>` | map category | The overall category of a map. |
+| `wayfinder:parent:<map>` | child | The issue is a child of the issue with the number `<map>`: a map, a deliverable with children, or a spec with tickets. |
 | `wayfinder:research` | ticket type | A research ticket. |
 | `wayfinder:prototype` | ticket type | A prototype ticket. |
 | `wayfinder:grilling` | ticket type | A grilling ticket. |
@@ -150,7 +151,8 @@ Rules:
 
 - Do not put a size label (`size:<n>`) on a new issue. The size variants of the wayfinding flow are retired. An old issue can keep its size label.
 - `needs-approval` wins over `ready-for-agent`. An agent does not claim and does not start an issue that carries `needs-approval`. This is also true when the issue carries `ready-for-agent`. Such an issue is not in the frontier.
-- A skill creates the label `wayfinder:parent:<map>` itself when it charts a map or publishes a spec with tickets. It creates no other label.
+- A skill can create `wayfinder:parent:<map>` for an approved map, a deliverable that gets children, or a spec with tickets.
+- A skill creates `wayfinder:category:<name>` only after the owner picks that category for a map in the chart. Reuse an existing category label. A skill creates no other kind of label.
 - The repository can hold other labels from earlier work. A skill does not apply them.
 
 ## Wayfinding operations
@@ -159,7 +161,7 @@ Rules:
 
 - The map is one issue with the label `wayfinder:map`.
 - The tracker has no sub-issues. A child ticket carries the label `wayfinder:parent:<map>`, where `<map>` is the number of the map.
-- For a new map, create the label `wayfinder:parent:<map>` first. Then publish the children.
+- After the approved map gets its issue number, create `wayfinder:parent:<map>`. Then publish the children.
 - A scratch run deletes each label that it created, with `DELETE /repos/{owner}/{repo}/labels/{id}`.
 - A child carries one ticket-type label when it has a type: `wayfinder:research`, `wayfinder:prototype` or `wayfinder:grilling`.
 - Each map and each ticket has a stable title. Refer to an issue with a named link, not with a bare number.

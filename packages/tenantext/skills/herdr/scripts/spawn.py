@@ -44,6 +44,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL = os.path.dirname(HERE)
@@ -73,8 +74,8 @@ AGY_REFUSED_FLAGS = ("p", "print", "prompt", "i", "prompt-interactive")
 AGY_REFUSED_COMMANDS = ("acp",)
 # agy has no system-prompt flag, so its first message points to the role prompt file (SPAWN.md, "The agy harness").
 AGY_FIRST_MESSAGE = ("Read the file {path}. It gives your role and the rules of this session, and for a task session "
-                     "the result format. Follow it for each task in this session. Then reply in one line with the "
-                     "name of your role.")
+                     "the result format. Follow it for each task in this session. Reply with only the name of your role. "
+                     "Wait for the next message before starting work.")
 AGY_FIRST_SECONDS = 300  # the longest wait for the turn of the first message
 # The line on stderr that names a started agy pane before the wait for its first turn. The last stdout line
 # stays the one JSON result; a caller that stops spawn.py during the wait reads this line (contract.json).
@@ -508,17 +509,18 @@ def send_agy_role_prompt(pane, name, out):
     """
     print(AGY_STARTED_PREFIX + json.dumps({"pane_id": pane, "name": name}), file=sys.stderr, flush=True)
     timeout = AGY_FIRST_SECONDS
+    message = f"Request {uuid.uuid4().hex}. {agy_first_message(name)}"
     try:
-        p = subprocess.run([sys.executable, os.path.join(HERE, "ask.py"), pane, "--text", agy_first_message(name),
+        p = subprocess.run([sys.executable, os.path.join(HERE, "ask.py"), pane, "--text", message,
                             "--timeout", str(timeout)], capture_output=True, text=True, timeout=timeout + 120)
     except (OSError, subprocess.TimeoutExpired) as exc:
         why = (f"ask.py did not end in {timeout + 120} seconds" if isinstance(exc, subprocess.TimeoutExpired)
                else f"ask.py could not start: {exc}")
         p = None
     if p is not None:
-        reply = (p.stdout or "").split("--- reply ---", 1)[-1].strip()
+        reply = _common.ask_reply(p.stdout or "")
         reply = "\n".join(line for line in reply.splitlines() if line.strip() != ASK_NO_BLOCK_NOTE).strip()
-        if p.returncode == 0:
+        if p.returncode == 0 and reply.strip("`*. ").casefold() == out["role"]:
             print(json.dumps(dict(out, role_prompt=prompt_path(name), first_reply=reply[:300])))
             return
         if p.returncode == exit_codes("ask")["blocked"]:
@@ -528,7 +530,7 @@ def send_agy_role_prompt(pane, name, out):
             command = f"hc read {pane}" if out.get("backend") == "herdr-core" else f"herdr agent read {pane} --source visible"
             print_screen(lambda: p.stdout, command)
             sys.exit(EXIT["startup_question"])
-        why = f"ask.py gave exit {p.returncode}"
+        why = f"ask.py gave exit {p.returncode}" if p.returncode else "no fresh reply with the role name"
     print(json.dumps(dict(out, status="role prompt not confirmed", role_prompt=prompt_path(name))))
     detail = (p.stderr or p.stdout or "")[-300:] if p is not None else ""
     print(f"{why} on the first message of {pane}, the role prompt file; the pane stays "
@@ -762,15 +764,42 @@ def app_command(r, executable, args, cwd):
     return [shell, "-ic", 'exec "$@"', shell, *launch_argv(r, executable, args, cwd)]
 
 
-def app_wait(address, seconds):
+def agy_ready_state(state, fresh, program):
+    """(status, reason): "ready" with the status state, "wait" with what the terminal runs, or "failed" with the reason.
+
+    Ready needs the agy app of herdr-core in `status.app` and the started program in `foreground`; a record with no
+    foreground is not ready.
+    """
+    if state != "ok" or not isinstance(fresh, dict) or fresh.get("state") != "live":
+        return "failed", "terminal is no longer available or the agent ended"
+    status = fresh.get("status") if isinstance(fresh.get("status"), dict) else {}
+    app, current = status.get("app"), status.get("state")
+    fg = fresh.get("foreground") if isinstance(fresh.get("foreground"), dict) else {}
+    argv = fg.get("argv") if isinstance(fg.get("argv"), list) else []
+    names = {n for n in (fg.get("name"), argv[0] if argv else None) if isinstance(n, str) and n}
+    runs_program = os.path.basename(program) in {os.path.basename(n) for n in names}
+    is_agy = _common.CORE_APP_HARNESS.get(app) == "agy"
+    if is_agy and runs_program and current in APP_READY:
+        return "ready", current
+    if is_agy and runs_program and current == "blocked":
+        return "failed", "agy stopped at a question (for example folder trust); answer it in the terminal"
+    shown = ", ".join(sorted(names)) or "no reported program"
+    return "wait", f"the terminal runs {shown} (app {app or 'none'}, status {current or 'none'})"
+
+
+def app_wait(address, seconds, agy=False):
     """Wait for the first status of the agent. Return its state, "exited", or None after the timeout."""
     end = time.time() + seconds
     while True:
         code, data, raw = hc("get", address, "--json", timeout=20)
         data = data if isinstance(data, dict) else {}
-        if data and data.get("state") != "live":
+        if (code == 0 and data.get("state") not in (None, "live")) or _common.core_error_kind(data) == "not_found":
             return "exited"
-        state = (data.get("status") or {}).get("state")
+        state = (data.get("status") or {}).get("state") if code == 0 else None
+        if agy:
+            ready, _ = agy_ready_state("ok" if code == 0 else "error", data, "agy")
+            if ready != "ready" and not (ready == "failed" and state == "blocked"):
+                state = None  # the shell or a stale report is not a ready agy
         if state in APP_READY or state == "blocked":
             return state
         if time.time() >= end:
@@ -828,7 +857,7 @@ def spawn_in_app(me, r, cfg, opts, extra, cwd):
         fail(f"hc run started no terminal: {raw[:400]}", EXIT["failed"])
     write_record(address, dict(summary, pane_id=address, owner_pane_id=me["address"],
                                workspace_id=labels["herdr.space"], created_at_epoch=time.time()))
-    state = app_wait(address, int(opts["start_timeout"]))
+    state = app_wait(address, int(opts["start_timeout"]), agy=r["harness"] == "agy")
     if state == "exited":
         remove_record(address)
         fail(f"the agent ended at once; read its screen with `hc read {address}`", EXIT["failed"])

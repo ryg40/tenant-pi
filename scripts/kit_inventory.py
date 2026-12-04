@@ -1534,7 +1534,8 @@ def launcher_state(inv, runtime, shell=None):
     # launcher with it. A run without bash or zsh writes no launcher and selects no launcher row: either value matches.
     setup = "    exec /bin/sh " + shlex.quote(str(inv.kit / "install.sh")) + " --upgrade " + inv.name + " --shell "
     setups = [setup + one + ' "$@" ;;' for one in ((shell,) if shell in ("bash", "zsh") else ("bash", "zsh"))]
-    expected = ["unset PI_CODING_AGENT_SESSION_DIR"]
+    expected = ["unset PI_CODING_AGENT_SESSION_DIR",
+                '      set -- --extension "$tenant_chat_extension" "$@"']
     if runtime is not None:
         credsync = shlex.quote(str(inv.kit / "packages/tenantext/skills/herdr/scripts/credsync-launch.sh"))
         expected += ["export PATH=" + shlex.quote(str(runtime.parent)) + ':"$PATH"',

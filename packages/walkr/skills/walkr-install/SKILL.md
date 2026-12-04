@@ -1,6 +1,6 @@
 ---
 name: walkr-install
-description: Guide an agent through installing Walkr from a clone for a user - the two walkr commands and the agent skills. Use when a user asks to install, set up, update or uninstall Walkr. Ask questions and follow INSTALL.md.
+description: Guide an agent through installing Walkr from a clone for a user - the Walkr commands and agent skills. Use when a user asks to install, set up, update or uninstall Walkr. Ask questions and follow INSTALL.md.
 ---
 
 # Install Walkr for a user
@@ -24,7 +24,7 @@ For an uninstall, ask "Remove the command links only, or the skills too?" Option
 ## Checks
 
 1. `walkr --help` prints the help. This proves that the link and `PATH` work.
-2. The skills `walkr` and `walkr-compare` exist in the chosen skills directories. With `--skip-setup`, record this check as "not run".
+2. Check each skill in the install guide's list under [Where the skills go](../../INSTALL.md#where-the-skills-go). With `--skip-setup`, record this check as "not run".
 3. Optional, with a yes from the user: `walkr-compare open` prints the address of the Compare page. Follow [the first comparison](../../INSTALL.md#first-comparison).
 
 Record each check that did not run as "not run".

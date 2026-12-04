@@ -1,0 +1,39 @@
+{
+  "slug": "{{unique slug for this chart run}}",
+  "title": "{{chart title}}",
+  "brief": "{{scope and any groups of tickets shown together}}",
+  "nodes": [
+    {
+      "itemId": "map-{{map number}}",
+      "title": "{{map title}}",
+      "answer": "{{category and destination}}"
+    },
+    {
+      "itemId": "ticket-{{ticket number}}",
+      "parentId": "map-{{map number}}",
+      "branchLabel": "{{stage}}",
+      "title": "{{ticket title}}",
+      "answer": "{{picture and stage}}"
+    }
+  ],
+  "choice": {
+    "itemId": "next",
+    "parentId": "{{relevant map itemId; omit at the root}}",
+    "title": "{{what the owner decides}}",
+    "prompt": "{{exact proposed writes or read-only next stage}}",
+    "options": [
+      {
+        "optionId": "opt-1",
+        "label": "{{proposed choice}}",
+        "summary": "{{what this pick does}}",
+        "details": "{{map, category, ticket, tags and exact writes; or no writes}}"
+      },
+      {
+        "optionId": "opt-2",
+        "label": "Leave unchanged",
+        "summary": "Make no change.",
+        "details": "No tracker writes."
+      }
+    ]
+  }
+}

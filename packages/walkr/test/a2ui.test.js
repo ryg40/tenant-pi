@@ -211,15 +211,15 @@ test("session extensions refuse malformed values and draw only their checked con
 });
 
 
-test("star ratings require ten bound half points; arrows clamp and a lock refuses changes", (t) => {
+test("star ratings require four whole stars; arrows clamp and a lock refuses changes", (t) => {
   const changes = [], { host, doc, window } = page(t, { onChange: ({ value }) => changes.push(value) });
-  const stars = { id: "root", component: "Slider", label: "Rating", value: { "@path": "/rating" }, min: 1, max: 10, steps: 9,
+  const stars = { id: "root", component: "Slider", label: "Rating", value: { "@path": "/rating" }, min: 1, max: 4, steps: 3,
     "@metadata": { extensions: { walkr_stars: true, walkr_readOnly: { "@path": "/locked" } } } };
-  for (const patch of [{ max: 11 }, { steps: 10 }, { value: 7 }, { label: "" }, { "@metadata": { extensions: { walkr_stars: false } } }]) refused([create([{ ...stars, ...patch }])]);
-  assert.equal(host.apply([create([stars], { dataModel: { rating: 9 } })]).ok, true);
+  for (const patch of [{ max: 10 }, { steps: 9 }, { max: 10, steps: 9 }, { value: 7 }, { label: "" }, { "@metadata": { extensions: { walkr_stars: false } } }]) refused([create([{ ...stars, ...patch }])]);
+  assert.equal(host.apply([create([stars], { dataModel: { rating: 3 } })]).ok, true);
   const arrow = () => doc.querySelector('[role="radio"][tabindex="0"]').dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
   arrow(); arrow();
-  assert.deepEqual(changes, [10, 10]);
+  assert.deepEqual(changes, [4, 4]);
   host.apply([{ version: "1.0", updateDataModel: { surfaceId: "main", path: "/locked", value: true } }]);
   arrow(); assert.equal(changes.length, 2);
 });

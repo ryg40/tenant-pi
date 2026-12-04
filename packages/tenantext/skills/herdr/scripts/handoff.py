@@ -16,50 +16,34 @@ Usage: handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2] 
    --account 1 or 2 goes to spawn.py, which starts the program claude1 or claude2 in place of claude.
    The new coordinator starts in the start folder of this pane, not in the last `cd` of its shell tool
    (start_folder).
-4. Sends the start prompt with ask.py and waits up to --timeout seconds (default 900).
-5. Success: ask.py exit 0 and a reply line that starts with the marker of contract.json. Then it
-   appends the record to handoffs.jsonl beside the handoff file (status "recorded", key "roles" with the
-   raw --roles value and key "account" when given), sends the second
-   prompt with ask.py --timeout 45, prints the result line, and closes this pane by its ID as the last
-   step. The second send succeeds on ask.py exit 124 (the turn still works), exit 0 with a new reply
-   that is no API error, or exit 4 after a sent prompt (the line prefix blocked_line_prefix of contract.json):
-   the new coordinator asks the owner, and the result line says so. Exit 4 with the prefix not_sent_line_prefix
-   (the prompt was not sent) and a hung or missing ask.py are failures.
-   Any failure closes nothing and leaves both panes open. A failed second send appends a line with
-   status "failed" and the cause.
-
-On herdr-core (a pane of the Herdr app, no HERDR_ENV) the steps are the same: the caller is a local pane of
-the app with a valid coordinator record, the open panes are the live local terminals of its space, spawn.py
-starts the new coordinator in the tab of the caller, and the last step is `hc kill` of the caller's own
-terminal. Two records differ here: the local record of this skill (removed before the kill) and the core record
-of the terminal. Directly before the kill, handoff.py starts a helper process for a best-effort cleanup: it waits
-up to 60 seconds until the core shows the own terminal as finished, then removes its core record with `hc rm`, but
-only when its labels name the role coordinator and the own space. A failed kill writes the local record back and
-exits with close_failed; the helper removes nothing while the terminal stays live. A failed `hc rm` changes no
-exit code.
+4. The new pane reads the handoff but waits for a separate work prompt. Before the accepted reply is
+   recorded, a failure rolls back only this invocation's new coordinator. A failed rollback needs owner review.
+5. Recording acceptance transfers ownership. Send the work prompt once. Even if that send is uncertain,
+   report it in handoffs.jsonl and close the previous coordinator. Never resume work in the old pane.
+   On herdr-core the detached helper removes only the finished core record of the old coordinator.
 
 Exit codes: see the `handoff` entry of contract.json.
 """
 import datetime
+import fcntl
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from _common import (CONTRACT, ROLES, agent_info, core_error_kind, core_harness, core_record, core_role,  # noqa: E402
+from _common import (CONTRACT, ROLES, agent_info, ask_reply, core_error_kind, core_get, core_harness, core_record, core_role,  # noqa: E402
                      core_terminals, error_code, exit_codes, hc, herdr, herdr_app_pane, live_agents, parent_pid,
-                     read_record, remove_record, require_backend, say_name, tabs, write_record)
+                     read_record, record_path, remove_record, require_backend, tabs)
 
 EXIT = exit_codes("handoff")
 SPAWN_EXIT = exit_codes("spawn")
 MARKER = CONTRACT["handoff"]["accepted_marker"]
 ASK_EXIT = exit_codes("ask")
-NO_REPLY_LINES = (CONTRACT["ask"]["no_new_reply_line"], CONTRACT["ask"]["no_transcript_line"])
-API_ERROR_NOTE = CONTRACT["ask"]["api_error_note"]
 # On ask.py exit 4, the first word of its line before the screen: the prompt was not sent, or it was sent and the
 # target then stopped on a question or an approval.
 NOT_SENT_PREFIX = CONTRACT["ask"]["not_sent_line_prefix"]
@@ -83,7 +67,7 @@ REMOVE_SECONDS = 60
 
 
 def fail(msg, code):
-    print(f"handoff failed: {msg}")
+    print(f"handoff failed: {msg}", flush=True)
     sys.exit(code)
 
 
@@ -204,6 +188,7 @@ def open_panes(workspace_id, me):
         pid = p["pane_id"]
         record = read_record(pid) or {}
         role = record.get("role") or (tab_labels.get(p.get("tab_id")) if tab_labels.get(p.get("tab_id")) in ROLES else None)
+        refuse_pending(me, pid, role, record)
         if pid == me or role == "coordinator" or not (p.get("agent") or record):
             continue
         lines.append(f"- `{pid}` {names.get(pid, '-')}, role {role or '-'}, status {p.get('agent_status') or '-'}, "
@@ -222,11 +207,18 @@ def core_open_panes(space, me):
     for t in terminals:
         address = t.get("address")
         role = core_role(t)
+        refuse_pending(me, address, role, core_record(t))
         if address == me or role == "coordinator" or not ((t.get("status") or {}).get("app") or core_record(t)):
             continue
         lines.append(f"- `{address}` {t.get('name') or '-'}, role {role or '-'}, "
                      f"status {(t.get('status') or {}).get('state') or '-'}, cwd `{t.get('cwd') or '-'}`")
     return lines
+
+
+def refuse_pending(me, pane, role, record):
+    if pane != me and role == "coordinator" and (record or {}).get("owner_pane_id") == me:
+        fail(f"previous candidate {pane} is still present. Inspect its handoff record before another launch.",
+             EXIT["usage"])
 
 
 def cut_section(text, heading=SECTION):
@@ -348,6 +340,18 @@ def start_folder(found, me):
     return os.getcwd()
 
 
+def spawn_output(lines):
+    """Return the first pane record in these output lines, or None."""
+    for line in lines:
+        try:
+            out = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(out, dict) and isinstance(out.get("pane_id"), str) and out["pane_id"]:
+            return out
+    return None
+
+
 def spawn(opts, harness, cwd):
     """Start the new coordinator in `cwd`, the start folder of the caller (start_folder)."""
     cmd = [sys.executable, os.path.join(HERE, "spawn.py"), "--harness", harness, "--role", "coordinator",
@@ -355,37 +359,32 @@ def spawn(opts, harness, cwd):
     for key in ("account", "model", "thinking"):
         if opts[key]:
             cmd += [f"--{key}", opts[key]]
-    p = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True)
+    except OSError as exc:
+        fail(f"cannot start spawn.py: {exc}", EXIT["spawn_failed"])
     sys.stderr.write(p.stderr)
-    out = {}
-    for line in reversed(p.stdout.splitlines()):
-        try:
-            out = json.loads(line)
-            break
-        except json.JSONDecodeError:
-            continue
-    pane, name = out.get("pane_id"), out.get("name")
-    if p.returncode == SPAWN_EXIT["startup_question"]:
-        fail(f"spawn.py exit 4, the new coordinator stopped at a startup question; new pane {pane} {name}. "
-             "Both panes stay open.", EXIT["startup_question"])
-    if p.returncode != 0:
-        err = (p.stderr.strip().splitlines() or ["no output"])[-1]
-        fail(f"spawn.py exit {p.returncode}: {err[:200]}; no new pane", EXIT["spawn_failed"])
-    if not pane:
-        fail("spawn.py exit 0, but its output has no pane ID; read `panes.py`", EXIT["spawn_failed"])
-    return pane, name
+    code = p.returncode
+    out = spawn_output(reversed(p.stdout.splitlines()))
+    if not out and harness == "agy":
+        prefix = CONTRACT["spawn"]["started_line_prefix"]
+        out = spawn_output(line[len(prefix):] for line in p.stderr.splitlines() if line.startswith(prefix))
+        code = code or SPAWN_EXIT["failed"]  # The early marker identifies a candidate for rollback, not a ready pane.
+    if out:
+        return out["pane_id"], out.get("name"), code
+    fail(f"spawn.py exit {p.returncode} without a pane ID. Inspect panes.py before retrying; "
+         "no work prompt was sent.", EXIT["spawn_failed"])
 
 
 def start_prompt(path, me):
-    return (f"Read the handoff file {path}. You take over the coordinator work from pane {me} and the open "
+    return (f"Request {uuid.uuid4().hex}. Read the handoff file {path}. Prepare to take over from pane {me} and the open "
             f"panes that the file lists. Reply with one line that starts with {MARKER} and names your first next "
             "step. Then end the turn and wait for the second prompt; do not start the work yet.")
 
 
 def accepted(stdout):
     """True when the reply part of the ask.py output has a line that starts with the marker."""
-    _, sep, reply = stdout.partition(REPLY_LINE)
-    return bool(sep) and any(line.strip().startswith(MARKER) for line in reply.splitlines())
+    return any(line.strip().startswith(MARKER) for line in ask_reply(stdout).splitlines())
 
 
 def ask(pane, prompt, timeout, grace=ASK_GRACE):
@@ -397,6 +396,7 @@ def ask(pane, prompt, timeout, grace=ASK_GRACE):
         return None, f"ask.py did not end within {timeout + grace} seconds"
     except OSError as exc:
         return None, f"ask.py did not start: {exc.strerror}"
+    sys.stderr.write(p.stderr or "")
     return p.returncode, p.stdout
 
 
@@ -417,7 +417,7 @@ def record_handoff(path, me, pane, name, status, cause=None, roles=None, account
 
 
 def second_prompt(path, record_file, me):
-    return (f"The handoff is recorded in {record_file}. The previous coordinator pane {me} closes now. "
+    return (f"Request {uuid.uuid4().hex}. The handoff is recorded in {record_file}. The previous coordinator pane {me} closes now. "
             f"Continue the work of the handoff file {path}.")
 
 
@@ -436,12 +436,7 @@ def send_second(pane, prompt):
     if code == ASK_EXIT["timeout"]:
         return True, ""
     if code == ASK_EXIT["reply"]:
-        head = out.partition(REPLY_LINE)[0]
-        if any(line in head for line in NO_REPLY_LINES):
-            return False, "ask.py exit 0 without a new reply"
-        if API_ERROR_NOTE in head:
-            return False, "ask.py exit 0, the reply is an API error"
-        return True, ""
+        return (True, "") if ask_reply(out) else (False, "ask.py returned no fresh reply")
     if code == ASK_EXIT["blocked"]:
         # ask.py prints its prefixed line before the screen tail, so the first one decides.
         head = out.partition(REPLY_LINE)[0]
@@ -452,7 +447,7 @@ def send_second(pane, prompt):
     return False, f"ask.py exit {code}"
 
 
-def remove_when_finished(address, space, seconds=REMOVE_SECONDS, pause=1.0):
+def remove_when_finished(address, space, seconds=REMOVE_SECONDS, pause=1.0, created_ms=None):
     """The helper: wait until the terminal `address` is finished or gone, then remove its record from the core.
 
     It runs `hc rm` one time, and only when `hc get` shows all three facts: the state "finished", the label
@@ -467,7 +462,8 @@ def remove_when_finished(address, space, seconds=REMOVE_SECONDS, pause=1.0):
             return False
         if code == 0 and isinstance(data, dict) and data.get("state") == "finished":
             labels = data.get("labels") or {}
-            if labels.get("skill.role") != "coordinator" or labels.get("herdr.space") != space:
+            if (labels.get("skill.role") != "coordinator" or labels.get("herdr.space") != space
+                    or (created_ms is not None and data.get("created_ms") != created_ms)):
                 return False
             hc("rm", address, "--json", timeout=20)  # housekeeping: a failed removal changes nothing
             return True
@@ -484,10 +480,10 @@ DETACH = ("import subprocess, sys; subprocess.Popen(sys.argv[1:], start_new_sess
           "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)")
 
 
-def start_removal(address, space):
+def start_removal(address, space, created_ms):
     """Start the helper outside the process tree of this command. Best effort: every error is ignored."""
     code = ("import sys; sys.path.insert(0, {here!r}); import handoff; "
-            "handoff.remove_when_finished(sys.argv[2], sys.argv[1])").format(here=HERE)
+            "handoff.remove_when_finished(sys.argv[2], sys.argv[1], created_ms={created!r})").format(here=HERE, created=created_ms)
     try:
         mid = subprocess.Popen([sys.executable, "-c", DETACH, sys.executable, "-c", code, space, address], cwd=HERE,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -503,11 +499,102 @@ def start_removal(address, space):
             pass
 
 
+def rollback(found, workspace, me, pane, name, started):
+    """Close only this uncommitted candidate. A name, a stale record or a role label alone is insufficient."""
+    unknown = f"Cannot verify rollback of {pane} {name}. Stop here; inspect both panes before another handoff."
+    if pane == me or not name or not workspace:
+        return unknown
+    if found["backend"] == "core":
+        state, term = core_get(pane)
+        if state == "not_found":
+            return f"New pane {pane} is gone."
+        if (state != "ok" or term.get("address") != pane or term.get("parent") != me or term.get("name") != name
+                or (term.get("labels") or {}).get("herdr.space") != workspace
+                or (term.get("labels") or {}).get("skill.role") != "coordinator"):
+            return unknown
+        record = core_record(term)
+    else:
+        code, data, _ = herdr("pane", "get", pane, timeout=20)
+        if error_code(data) == "pane_not_found":
+            return f"New pane {pane} is gone."
+        live = ((data or {}).get("result") or {}).get("pane") or {}
+        if code or live.get("pane_id") != pane or live.get("workspace_id") != workspace:
+            return unknown
+        record = read_record(pane)
+    expected = dict(pane_id=pane, owner_pane_id=me, workspace_id=workspace, name=name, role="coordinator", session="primary")
+    if (not record or record.get("self") or any(record.get(k) != v for k, v in expected.items())
+            or not isinstance(record.get("created_at_epoch"), (int, float)) or record["created_at_epoch"] < started):
+        return unknown
+    if found["backend"] == "core":
+        code, data, _ = hc("kill", pane, "--json", timeout=30)
+        if code or core_error_kind(data):
+            state, term = core_get(pane)
+            if state != "not_found" and not (state == "ok" and term.get("state") == "finished"):
+                return unknown
+    else:
+        code, data, _ = herdr("pane", "close", pane, timeout=30)
+        if (code or error_code(data)) and error_code(data) != "pane_not_found":
+            return unknown
+    remove_record(pane)
+    return f"Rolled back new pane {pane}. Pane {me} retains the work."
+
+
+def close_previous(found, me, workspace, pane):
+    """Only the caller may retire itself. Never restore coordinator authority after a committed transfer."""
+    core = found["backend"] == "core"
+    old = found.get("record") or {}
+    if core:
+        start_removal(me, workspace, old.get("created_ms"))
+    detail = "could not verify the original pane"
+    for attempt in range(3):  # at most two close requests; the last read reconciles an uncertain receipt
+        if core:
+            state, term = core_get(me)
+            if state == "not_found" or (state == "ok" and term.get("state") == "finished"):
+                return
+            if (state != "ok" or term.get("state") != "live" or term.get("address") != me
+                    or not old.get("pid") or term.get("pid") != old["pid"]
+                    or not old.get("created_ms") or term.get("created_ms") != old["created_ms"]
+                    or (term.get("labels") or {}).get("herdr.space") != workspace):
+                break
+        else:
+            code, data, _ = herdr("pane", "get", me, timeout=20)
+            if error_code(data) == "pane_not_found":
+                return
+            live = ((data or {}).get("result") or {}).get("pane") or {}
+            if code or live.get("pane_id") != me or live.get("workspace_id") != workspace:
+                break
+        if attempt == 2:
+            break
+        if core:
+            code, data, detail = hc("kill", me, "--json", timeout=30)
+            err = core_error_kind(data)
+        else:
+            code, data, detail = herdr("pane", "close", me, timeout=30)
+            err = error_code(data)
+        if (not code and not err) or err in ("pane_not_found", "not_found"):
+            return
+    fail(f"could not confirm closure of old pane {me}: {detail[:200]}. Only {pane} owns the work. Stop here.",
+         EXIT["close_failed"])
+
+
+
 def main():
-    opts = parse(sys.argv[1:])  # before any other action: a bad argument starts and changes nothing
+    opts = parse(sys.argv[1:])
     found = require_backend("handoff", core=True)
+    caller = check_core_caller(found) if found["backend"] == "core" else check_caller()
+    # A background command can outlive the caller's turn. Serialize attempts from the same pane.
+    with open(record_path(caller[0]) + ".handoff-lock", "a", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fail(f"a handoff from {caller[0]} is already running. Do not send another prompt.", EXIT["usage"])
+        if not read_record(caller[0]):
+            fail(f"pane {caller[0]} no longer owns the work", EXIT["usage"])
+        transfer(opts, found, *caller)
+
+
+def transfer(opts, found, me, workspace, own_harness):
     on_core = found["backend"] == "core"
-    me, workspace, own_harness = check_core_caller(found) if on_core else check_caller()
     path, text = check_file(opts["file"])
     harness = opts["harness"] or own_harness
     if harness not in HARNESSES:
@@ -519,54 +606,40 @@ def main():
 
     append_panes(path, text, core_open_panes(workspace, me) if on_core else open_panes(workspace, me),
                  opts.get("role_models"))
-    pane, name = spawn(opts, harness, start_folder(found, me))
-    say = say_name(name)
-    new = f"new pane {pane} {name}{f' ({say})' if say else ''}; both panes stay open"
-
-    code, out = ask(pane, start_prompt(path, me), opts["timeout"])
-    if code is None:
-        fail(f"{out}; {new}. Read it with `ask.py {pane} --wait-only` or `last-reply.py {pane}`.",
-             EXIT["not_accepted"])
-    if code != 0:
-        fail(f"ask.py exit {code}; {new}. Read it with `ask.py {pane} --wait-only` or `last-reply.py {pane}`.",
-             EXIT["not_accepted"])
-    if not accepted(out):
-        fail(f"the reply has no line that starts with {MARKER}; {new}. Read it with `last-reply.py {pane}`.",
-             EXIT["not_accepted"])
+    started = time.time()
+    pane, name, code = spawn(opts, harness, start_folder(found, me))
     try:
-        record_file = record_handoff(path, me, pane, name, "recorded", roles=opts["roles"], account=opts["account"])
-    except OSError as exc:
-        fail(f"cannot write handoffs.jsonl beside {path}: {exc.strerror}; {new}", EXIT["record_failed"])
-    ok, why = send_second(pane, second_prompt(path, record_file, me))
-    if not ok:
+        if code:
+            reason = "startup question" if code == SPAWN_EXIT["startup_question"] else "start failed"
+            fail(f"spawn.py exit {code} ({reason}) for {pane} {name}",
+                 EXIT["startup_question"] if code == SPAWN_EXIT["startup_question"] else EXIT["spawn_failed"])
+        code, out = ask(pane, start_prompt(path, me), opts["timeout"])
+        if code != 0 or not accepted(out):
+            fail(f"no fresh {MARKER} from {pane} {name} ({out if code is None else f'ask.py exit {code}'})",
+                 EXIT["not_accepted"])
         try:
-            record_handoff(path, me, pane, name, "failed", f"second prompt: {why}", roles=opts["roles"],
-                           account=opts["account"])
-        except OSError:
-            pass  # exit 7 stays; the line below names the cause
-        fail(f"the second prompt failed ({why}); {new}. Read the new pane with `last-reply.py {pane}`.",
-             EXIT["send_failed"])
+            record_file = record_handoff(path, me, pane, name, "recorded", roles=opts["roles"], account=opts["account"])
+        except OSError as exc:
+            fail(f"cannot record the handoff beside {path}: {exc}", EXIT["record_failed"])
+    except BaseException:
+        print(rollback(found, workspace, me, pane, name, started), flush=True)
+        raise
 
-    waits = f" The new coordinator {pane} waits on a question or an approval." if why else ""
-    print(f"handoff done: old pane {me}, new pane {pane} {name}{f' ({say})' if say else ''}, record {record_file}. "
-          f"Closing {me}.{waits}", flush=True)
-    own = read_record(me)
-    remove_record(me)  # as close.py does: a later pane with this ID is no coordinator
-    # The last step: this is the pane of the caller, so the close ends this command.
-    if on_core:
-        # The kill ends this command, so a detached helper removes the finished core record of the own terminal.
-        start_removal(me, workspace)
-        code, data, raw = hc("kill", me, "--json", timeout=30)
-        failed = code != 0 or core_error_kind(data)
-        how = f"hc kill {me}"
-    else:
-        code, data, raw = herdr("pane", "close", me)
-        failed = code != 0 or error_code(data)
-        how = f"herdr pane close {me}"
-    if failed:
-        if own:
-            write_record(me, own)
-        fail(f"{how}: {raw[:200]}; the handoff to {pane} {name} is done", EXIT["close_failed"])
+    # The journal now assigns the work to the new pane. No outcome of the second send returns it to the caller.
+    try:
+        remove_record(me)  # retire before authorizing work, not after the receipt
+        ok, why = send_second(pane, second_prompt(path, record_file, me))
+        if not ok:
+            cause = f"second prompt: {why}; only {pane} owns the work. Inspect it before sending any input."
+            try:
+                record_handoff(path, me, pane, name, "failed", cause, roles=opts["roles"], account=opts["account"])
+            except OSError as exc:
+                print(f"could not append the delivery failure to {record_file}: {exc}", flush=True)
+            fail(cause, EXIT["send_failed"])
+        waits = " The new coordinator waits on a question or an approval." if why else ""
+        print(f"handoff done: new pane {pane} {name}, record {record_file}. Closing {me}.{waits}", flush=True)
+    finally:
+        close_previous(found, me, workspace, pane)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""handoff.py closes the calling coordinator pane only after a confirmed handoff, and never on a failure.
+"""handoff.py closes the calling coordinator pane after the new pane accepts and the script records the transfer.
 
 The fakes replace `herdr`, spawn.py and ask.py. No Herdr server is needed.
 Run: python3 -m unittest discover -s skills/herdr/tests
@@ -26,6 +26,8 @@ with open(log, "a") as f:
 if a[:2] == ["agent", "get"]:
     out({"agent": {"pane_id": a[2], "agent": "claude", "agent_status": "idle",
                    "cwd": os.environ.get("FAKE_AGENT_CWD")}})
+elif a[:2] == ["pane", "get"]:
+    out({"pane": {"pane_id": a[2], "workspace_id": "w"}})
 elif a[:2] == ["pane", "list"]:
     out({"panes": [{"pane_id": "w:old", "tab_id": "t1", "agent": "claude", "agent_status": "idle", "cwd": "/w"},
                    {"pane_id": "w:task", "tab_id": "t2", "agent": "pi", "agent_status": "working", "cwd": "/w"}]})
@@ -47,7 +49,12 @@ FAKE_SPAWN = '''#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps({"spawn": sys.argv[1:]}) + "\\n")
-print(json.dumps({"name": "proj-coordinator-2", "pane_id": "w:new"}))
+import time
+record = dict(name="proj-coordinator-2", pane_id="w:new", owner_pane_id="w:old", workspace_id="w",
+              session="primary", role="coordinator", created_at_epoch=time.time())
+with open(os.path.join(os.environ["HERDR_SKILL_STATE_DIR"], "panes", "w_new.json"), "w") as f:
+    json.dump(record, f)
+print(json.dumps(record))
 '''
 
 # The fake ask.py counts its calls: call 1 is the start prompt, call 2 the second prompt.
@@ -128,7 +135,7 @@ class Handoff(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(closes, [{"close": "w:old", "record_present": True}])
 
-    def test_a_failed_handoff_closes_no_pane(self):
+    def test_only_the_candidate_closes_before_transfer_and_only_the_caller_closes_after_transfer(self):
         # The start prompt times out or has no marker (5); the second send is not sent to a blocked pane or gives
         # exit 0 with the API-error note of contract.json over the older accepted reply (7).
         note = CONTRACT["ask"]["api_error_note"] + " (API Error: 429); from before this prompt"
@@ -136,9 +143,12 @@ class Handoff(unittest.TestCase):
         for fake, expected in (({"FAKE_ASK_EXIT": "124"}, 5), ({"FAKE_REPLY": "I read the file."}, 5),
                                ({"FAKE_ASK2_EXIT": "4", "FAKE_ASK2_NOTE": not_sent}, 7), ({"FAKE_ASK2_NOTE": note}, 7)):
             with self.subTest(fake=fake):
+                write_record(self.env["HERDR_SKILL_STATE_DIR"])
+                with open(self.env["FAKE_LOG"], "w"):
+                    pass
                 code, out, closes = run(self.script, self.handoff, self.env, **fake)
                 self.assertEqual(code, expected, out)
-                self.assertEqual(closes, [])
+                self.assertEqual([c["close"] for c in closes], ["w:new" if expected == 5 else "w:old"])
 
     def test_a_second_prompt_that_was_sent_and_then_met_a_question_closes_the_calling_pane(self):
         blocked = CONTRACT["ask"]["blocked_line_prefix"] + " the target stopped on a question or an approval."

@@ -281,6 +281,25 @@ test("FeedbackStore validates tree cycles, item shapes, presets, and idempotency
   assert.equal(repeat.result.outcome, "already-submitted");
 });
 
+test("FeedbackStore lists another-round feedback as awaiting the agent until a final outcome", async (t) => {
+  const f = await setup(t);
+  const store = new FeedbackStore({ root: f.feedbackRoot });
+  const { result: { sessionId } } = await store.create(componentRequest());
+  const awaitsAgent = async () => (await store.list()).find((row) => row.sessionId === sessionId).awaitsAgent;
+
+  await store.respond(sessionId, {
+    actionId: "revise-banner",
+    responses: [{ itemId: "banner", decision: "another-round", comment: "Reduce the banner padding." }],
+  });
+  assert.equal(await awaitsAgent(), true);
+
+  await store.markReceived(sessionId);
+  assert.equal(await awaitsAgent(), true);
+
+  await store.recordOutcome(sessionId, { actionId: "finish-banner", summary: "Reduced the banner padding." });
+  assert.equal(await awaitsAgent(), false);
+});
+
 test("Feedback server enforces sandboxed HTML frames, token boundaries, and hosted refusal", async (t) => {
   const f = await setup(t);
   const s = await serve(t, f);
@@ -304,7 +323,7 @@ test("Feedback server enforces sandboxed HTML frames, token boundaries, and host
     ["seen", {}],
     ["expand", { actionId: "a1", itemId: "q-refresh" }],
     ["respond", { actionId: "a2", responses: [{ itemId: "q-refresh", decision: "submit", pick: "opt-1" }] }],
-    ["rate", { actionId: "a3", rating: 8 }],
+    ["rate", { actionId: "a3", rating: 4 }],
   ]) {
     const res = await s.agent(`sessions/${sid}/${op}`, { method: "POST", body });
     assert.equal(res.status, 403, op);
@@ -422,12 +441,12 @@ test("Decision tree UI renders settled branch, lazy-expands options 2 & 3 while 
   assert.ok(doc.querySelector('[data-a2ui-surface="fb-outcome"]').textContent.includes("Implemented proactive skew refresh"));
 
   // Rating saves and clears local draft state so Save rating disables until changed again.
-  const star9 = doc.querySelector('[data-a2ui-surface="fb-rating"] button[aria-label="4.5 of 5 stars"]');
-  star9.click();
+  const star3 = doc.querySelector('[data-a2ui-surface="fb-rating"] button[aria-label="3 of 4 stars"]');
+  star3.click();
   const rateSave = doc.querySelector('button[data-a2ui-id="rate-save"]');
   assert.equal(rateSave.disabled, false);
   await page.clickAndSettle(rateSave);
-  assert.equal((await s.agent(`sessions/${sid}`)).json.view.rating.value, 9);
+  assert.equal((await s.agent(`sessions/${sid}`)).json.view.rating.value, 3);
   assert.equal(doc.querySelector('button[data-a2ui-id="rate-save"]').disabled, true);
 });
 
@@ -1066,10 +1085,26 @@ test("In-place round keeps earlier round unchanged, updates live page with one r
   assert.equal(finalItem.preview.content, r2Preview);
   assert.equal(finalItem.response.decision, "accept");
   assert.equal((await s.agent(`sessions/${sid}/received`, { method: "POST", body: {} })).status, 200);
-  const star10 = doc.querySelector('[data-a2ui-surface="fb-rating"] button[aria-label="5 of 5 stars"]');
-  star10.click();
+  const star4 = doc.querySelector('[data-a2ui-surface="fb-rating"] button[aria-label="4 of 4 stars"]');
+  star4.click();
   await page.clickAndSettle(doc.querySelector('button[data-a2ui-id="rate-save"]'));
-  assert.equal((await s.agent(`sessions/${sid}`)).json.view.rating.value, 10);
+  assert.equal((await s.agent(`sessions/${sid}`)).json.view.rating.value, 4);
+});
+
+test("FeedbackStore refuses a frame height outside 160 to 1200 and saves nothing", async (t) => {
+  const f = await setup(t);
+  const store = new FeedbackStore({ root: f.feedbackRoot });
+  for (const [index, height] of [159, 1201, 560.5, "560"].entries()) {
+    const body = componentRequest(`bad-height-${index}`);
+    body.items[0].preview.height = height;
+    await assert.rejects(() => store.create(body), (err) => err.code === "INVALID_REQUEST");
+  }
+  const saved = await fs.readdir(path.join(f.feedbackRoot, "sessions")).catch((err) => (err.code === "ENOENT" ? [] : Promise.reject(err)));
+  assert.deepEqual(saved, []);
+  const good = componentRequest("good-height");
+  good.items[0].preview.height = 560;
+  const made = await store.create(good);
+  assert.equal((await store.read(made.result.sessionId)).items[0].preview.height, 560);
 });
 
 test("Round for an item that did not ask for another round is refused and leaves record on disk unchanged", async (t) => {
@@ -1144,7 +1179,7 @@ test("Old-form Feedback record without round fields loads and accepts respond", 
     receivedAt: null,
     receivedRevision: 0,
     outcome: null,
-    ratings: [],
+    ratings: [{ actionId: "legacy-rating", requestSha256: hash("legacy-rating"), at: ts, value: 4 }],
   };
   await fs.writeFile(
     path.join(dir, "session.json"),
@@ -1155,6 +1190,9 @@ test("Old-form Feedback record without round fields loads and accepts respond", 
   const loaded = await store.read(sid);
   assert.equal(loaded.status, "open");
   assert.equal(loaded.items[0].rounds, undefined);
+  assert.equal(loaded.rating.value, 2);
+  assert.equal((await store.list())[0].rating, 2);
+  await assert.rejects(() => store.rate(sid, { actionId: "bad-rating", rating: 5, scale: 4 }), { code: "INVALID_REQUEST" });
   const answered = await store.respond(sid, {
     actionId: "legacy-resp-1",
     responses: [{ itemId: "legacy-card", decision: "accept", comment: "Works fine" }],

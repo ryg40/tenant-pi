@@ -21,7 +21,7 @@
   "spawn": {
     "exit": {
       "ready": { "code": 0, "meaning": "the agent is ready" },
-      "failed": { "code": 1, "meaning": "the start failed, spawn.py closed the new pane again" },
+      "failed": { "code": 1, "meaning": "the start failed; an unconfirmed agy role turn can leave the pane open" },
       "invalid": { "code": 2, "meaning": "an input is not valid, nothing was started" },
       "startup_question": { "code": 4, "meaning": "the agent stopped at a startup question, the pane stays open" }
     },
@@ -32,10 +32,10 @@
       "done": { "code": 0, "meaning": "the handoff is recorded and the previous coordinator pane closes" },
       "usage": { "code": 2, "meaning": "usage error, a failed check, or not a coordinator, nothing was started" },
       "spawn_failed": { "code": 3, "meaning": "spawn.py failed, or its output has no pane ID" },
-      "startup_question": { "code": 4, "meaning": "the new coordinator stopped at a startup question, both panes stay open" },
-      "not_accepted": { "code": 5, "meaning": "no confirmed reply from the new coordinator, both panes stay open" },
-      "record_failed": { "code": 6, "meaning": "the record of the handoff was not written, both panes stay open" },
-      "send_failed": { "code": 7, "meaning": "the second prompt failed: it was not sent because the new coordinator waits on a question, or the new coordinator is busy, started no turn, gave no new reply or an API error, or ask.py did not end, both panes stay open" },
+      "startup_question": { "code": 4, "meaning": "startup question; roll back the verified candidate" },
+      "not_accepted": { "code": 5, "meaning": "no fresh acceptance; roll back the verified candidate" },
+      "record_failed": { "code": 6, "meaning": "could not record acceptance; roll back the verified candidate" },
+      "send_failed": { "code": 7, "meaning": "could not confirm the work prompt; the new pane owns the work and the old pane closes" },
       "close_failed": { "code": 8, "meaning": "the handoff is done, but Herdr did not close the previous coordinator pane" }
     },
     "accepted_marker": "HANDOFF-ACCEPTED"
@@ -45,6 +45,7 @@
     "space_id": "opaque non-empty UTF-8 string with no whitespace and no control characters; passed to hc as one argument without a shell",
     "unknown_space": "exit 0 with zero actions: a well-formed ID with no live local terminal is an empty space, not bad input",
     "handoff_command": "carries the target harness before the model (<prefix> <harness> <model> [<thinking>] [roles=<role>:<harness>:<model>[:<thinking>],...]); the roles= argument holds the task roles researcher, worker, reviewer of the set, in this order, and is absent with no task role; a coordinator choice with the harness agy gives the agy slug, which holds the effort, and no thinking level; a live coordinator that runs agy gets no handoff",
+    "role_models_text": "dry-run copy text for the task roles researcher (also scout), worker, reviewer of the set, starting with [Herdr app Role models], or null with no task role; depends only on the role choices",
     "exit": {
       "ok": { "code": 0, "meaning": "dry run printed, empty or unknown space (zero actions), or all actions finished" },
       "failed": { "code": 1, "meaning": "an action, herdr-core call, or internal error failed" },

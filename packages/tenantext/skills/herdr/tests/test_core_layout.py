@@ -114,7 +114,7 @@ class CoreCase(unittest.TestCase):
         """The `hc run` argv of one spawn.py run, or None when it ran none."""
         core = core or FakeCore(me)
         argv = ["spawn.py", "--harness", harness, "--role", role, "--model", "prov/m", "--cwd", self.home]
-        with mock.patch.multiple(spawn, app_wait=lambda a, s: "idle", system_prompt=lambda r, cfg=None: "prompt",
+        with mock.patch.multiple(spawn, app_wait=lambda a, s, **kw: "idle", system_prompt=lambda r, cfg=None: "prompt",
                                  resolve_pi_model=lambda m: m, pi_executable=lambda: "/opt/fake-bin/pi-launcher"), \
                 mock.patch.object(spawn, "herdr") as herdr:
             code, self.spawn_out = self.run_main(spawn, core, me, argv)
@@ -240,7 +240,7 @@ class StartupQuestion(CoreCase):
     def run_blocked(self, core):
         argv = ["spawn.py", "--harness", "claude", "--role", "worker", "--model", "prov/m", "--cwd", self.home]
         err = io.StringIO()
-        with mock.patch.multiple(spawn, app_wait=lambda a, s: "blocked", system_prompt=lambda r, cfg=None: "prompt"), \
+        with mock.patch.multiple(spawn, app_wait=lambda a, s, **kw: "blocked", system_prompt=lambda r, cfg=None: "prompt"), \
                 mock.patch.object(spawn, "herdr"):
             code, out = self.run_main(spawn, core, terminal("t1"), argv, err)
         self.assertEqual(code, spawn.EXIT["startup_question"])

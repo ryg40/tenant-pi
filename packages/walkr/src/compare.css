@@ -71,6 +71,26 @@ body { margin: 0; background: var(--canvas); color: var(--txt); font: 14px/1.45 
 .cmp-list button:hover { border-color: var(--strong-border); box-shadow: 0 2px 6px -2px var(--shadow); }
 .cmp-list button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .cmp-list button[aria-current="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent), 0 2px 8px -3px var(--shadow); }
+.cmp-bar .cmp-badge.cmp-badge-wait { background: transparent; color: var(--band-txt); box-shadow: inset 0 0 0 1.5px var(--brand, var(--band-txt)); }
+/* Row phase: a session that waits for the owner stands out; a closed one steps back. */
+.cmp-phase {
+  display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border: 1px solid transparent; border-radius: 999px;
+  font-size: 10.5px; font-weight: 750; line-height: 1.5; letter-spacing: 0.02em; white-space: nowrap;
+}
+.cmp-phase::before { content: ""; width: 7px; height: 7px; border-radius: 999px; flex: none; background: currentColor; }
+.cmp-list button[data-phase="waiting"] {
+  border-color: var(--amber, var(--accent)); border-left-width: 5px;
+  background: color-mix(in srgb, var(--amber, var(--accent)) 9%, var(--card));
+}
+.cmp-list button[data-phase="waiting"] .cmp-phase { background: var(--amber, var(--accent)); color: var(--card); }
+.cmp-list button[data-phase="waiting"] .cmp-row-title { font-weight: 750; }
+.cmp-list button[data-phase="agent"] { border-left: 5px solid var(--accent); }
+.cmp-list button[data-phase="agent"] .cmp-phase { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.cmp-list button[data-phase="closed"] { border-style: dashed; background: transparent; }
+.cmp-list button[data-phase="closed"] .cmp-phase { border-color: var(--hair); color: var(--mute-2, var(--mute)); font-weight: 600; }
+.cmp-list button[data-phase="closed"] .cmp-phase::before { content: "\2713"; width: auto; height: auto; background: none; font-size: 10px; }
+.cmp-list button[data-phase="closed"] .cmp-row-title { color: var(--txt); font-weight: 550; }
+.cmp-list button[data-phase="closed"][aria-current="true"] { border-style: solid; background: var(--accent-soft); }
 .cmp-row-top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .cmp-row-stars { margin-left: auto; color: var(--amber, var(--accent)); font-size: 12px; letter-spacing: 0.03em; }
 .cmp-row-title { color: var(--strong-txt); font-size: 13.5px; font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; }
@@ -377,11 +397,9 @@ html, .cmp-decide { scroll-padding-bottom: var(--cmp-foot, 0px); }
 #rate:not(:disabled) { border-color: var(--btn-bg); background: var(--btn-bg); color: var(--btn-fg); font-weight: 650; }
 #rate:not(:disabled):hover { border-color: var(--accent); background: var(--accent); }
 
-/* Five stars from ten half buttons. Each button shows the left or the right half of one star. */
 .cmp-stars { display: inline-flex; flex: none; gap: 0; }
-.cmp-star { width: 13px; height: 26px; margin: 0; padding: 0; overflow: hidden; border: 0; background: none; color: var(--faint, var(--mute)); cursor: pointer; transition: color 100ms ease, transform 100ms ease; }
+.cmp-star { width: 26px; height: 26px; margin: 0; padding: 0; overflow: hidden; border: 0; background: none; color: var(--faint, var(--mute)); cursor: pointer; transition: color 100ms ease, transform 100ms ease; }
 .cmp-star::before { content: "★"; display: block; width: 26px; font: 25px/26px var(--sans); text-align: center; }
-.cmp-star.is-right::before { margin-left: -13px; }
 .cmp-star.is-on { color: var(--amber, var(--accent)); }
 .cmp-star:hover:not(:disabled) { color: var(--amber, var(--accent)); }
 .cmp-star:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: 3px; }

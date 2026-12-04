@@ -9,6 +9,8 @@ import herdrWatch, {
 	findAskScript, findSkillScript, firstReplyLine, formatElapsed, lastJsonLine, noNewReply, oneLine, statusOf,
 } from "../extensions/herdr-watch/index.ts";
 
+const contract = JSON.parse(readFileSync(join(import.meta.dirname, "../skills/herdr/contract.json"), "utf8"));
+
 // The command line of the grandchild of the fake ask.py holds this text, so a cleanup kills only that process.
 const GRANDCHILD_MARK = "herdr-watch-test-grandchild";
 
@@ -228,7 +230,6 @@ test("exit 1, 2, 3, 5 and 6 give their status words", async t => {
 		assert.equal(byExit[exit].details.status, EXIT_MEANING[exit]);
 	}
 	// The exit codes of ask.py and their meanings come from the contract file of the herdr skill.
-	const contract = JSON.parse(readFileSync(join(import.meta.dirname, "../skills/herdr/contract.json"), "utf8"));
 	const meaning = (code: number) => Object.values(contract.ask.exit as Record<string, { code: number; meaning: string }>).find(e => e.code === code)?.meaning;
 	assert.deepEqual(exits.map(exit => EXIT_MEANING[exit]), exits.map(meaning));
 	assert.deepEqual(Object.keys(EXIT_MEANING).map(Number), [0, 1, 2, 3, 4, 5, 6, 124]);
@@ -465,7 +466,7 @@ test("a failed start gives an error result with the exit code and the output tai
 	f.spawnSpec({ exit: 1 });
 	const failed = await f.run("herdr_spawn", spawnTask(f.root, { reply: "never" }));
 	assert.equal(failed.isError, true);
-	assert.match(failed.content[0].text, /^spawn\.py failed: exit 1 \(the start failed, spawn\.py closed the new pane again\)\. No watch was started\.\n/);
+	assert.equal(failed.content[0].text.split("\n")[0], `spawn.py failed: exit 1 (${contract.spawn.exit.failed.meaning}). No watch was started.`);
 	assert.match(failed.content[0].text, /\nmodel: prov\/model-a \(from request\)\nerror: agent start failed and the new pane was closed: no agent\n/);
 
 	f.spawnSpec({ exit: 4 });

@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
 import { listen, request, stopProcess, useScratchDir } from "./server-fixtures.js";
-import { starsLabel, starsText, stepRating } from "../src/compare-stars.js";
+import { readRating, starsLabel, starsText, stepRating } from "../src/compare-stars.js";
 import { FROM_FEEDBACK, NO_FIT } from "../src/compare.js";
 import { CompareStore } from "../src/compare-store.js";
 import { tmpRoot } from "./tmp-root.js";
@@ -86,7 +86,7 @@ test("a session keeps its exact options, takes one final result from the page, a
 
   const session = `sessions/${first.result.sessionId}`;
   const browser = await owner(s, first.path);
-  for (const [route, payload] of [["submit", { actionId: "x", pick: "a" }], ["rate", { actionId: "x", rating: 8 }], ["seen", {}]]) {
+  for (const [route, payload] of [["submit", { actionId: "x", pick: "a" }], ["rate", { actionId: "x", rating: 4 }], ["seen", {}]]) {
     const refused = await s.agent(`${session}/${route}`, { method: "POST", body: payload });
     assert.equal(refused.status, 403, `the agent credential must not ${route}`);
   }
@@ -125,31 +125,40 @@ test("a session keeps its exact options, takes one final result from the page, a
   assert.equal((await s.agent(session)).json.error.code, "RECOVERY_REQUIRED", "a changed record fails its checksum");
 });
 
-test("a rating is a whole number from 1 to 10, comes only from the page, and a later rating replaces the shown one", async (t) => {
+test("a rating is a whole number from 1 to 4, comes only from the page, and a later rating replaces the shown one", async (t) => {
   const f = await setup(t);
   const s = await serve(t, f);
   const { result, path: pagePath } = await created(s);
   const session = `sessions/${result.sessionId}`;
   const browser = await owner(s, pagePath);
-  for (const rating of [0, 11, 7.5, "7", null]) {
-    const refused = await browser.call(`${session}/rate`, { method: "POST", body: { actionId: `bad-${rating}`, rating } });
+  for (const rating of [0, 5, 2.5, "3", null]) {
+    const refused = await browser.call(`${session}/rate`, { method: "POST", body: { actionId: `bad-${rating}`, rating, scale: 4 } });
     assert.equal(refused.json.error.code, "INVALID_REQUEST", `rating ${rating} must be refused`);
   }
-  const first = await browser.call(`${session}/rate`, { method: "POST", body: { actionId: "rate-1", rating: 7, note: "Good options" } });
+  const pending = await browser.call(`${session}/rate`, { method: "POST", body: { actionId: "pending", rating: 4 } });
+  assert.equal(pending.json.view.rating.value, 2);
+  const legacy = { actionId: "rate-1", rating: 9, note: "Good options" };
+  const first = await browser.call(`${session}/rate`, { method: "POST", body: legacy });
   assert.equal(first.status, 200, first.text);
-  assert.equal(first.json.view.rating.value, 7);
-  assert.equal((await browser.call(`${session}/rate`, { method: "POST", body: { actionId: "rate-1", rating: 7, note: "Good options" } })).json.result.replay, true);
-  assert.equal((await browser.call(`${session}/rate`, { method: "POST", body: { actionId: "rate-1", rating: 2 } })).json.error.code, "ACTION_CONFLICT");
-  const later = await browser.call(`${session}/rate`, { method: "POST", body: { actionId: "rate-2", rating: 10 } });
-  assert.equal(later.json.view.rating.value, 10);
-  assert.deepEqual(later.json.view.ratings.map((rating) => rating.value), [7, 10], "each rating stays in the record");
-  assert.equal((await s.agent("sessions")).json.sessions[0].rating, 10);
+  assert.equal(first.json.view.rating.value, 3);
+  assert.equal((await browser.call(`${session}/rate`, { method: "POST", body: legacy })).json.result.replay, true);
+  assert.equal((await browser.call(`${session}/rate`, { method: "POST", body: { actionId: "rate-1", rating: 11 } })).json.error.code, "ACTION_CONFLICT");
+  const later = await browser.call(`${session}/rate`, { method: "POST", body: { actionId: "rate-2", rating: 4, scale: 4 } });
+  assert.equal(later.json.view.rating.value, 4);
+  assert.deepEqual(later.json.view.ratings.map((rating) => rating.value), [2, 3, 4], "each rating stays in the record");
+  assert.equal((await s.agent("sessions")).json.sessions[0].rating, 4);
 
-  assert.equal(starsLabel(7), "3.5 of 5 stars");
+  assert.equal(starsLabel(3), "3 of 4 stars");
   assert.equal(starsLabel(null), "Not rated");
-  assert.equal(starsText(7), "★★★½");
-  assert.equal(starsText(10), "★★★★★");
-  assert.deepEqual([stepRating(null, 1), stepRating(1, -1), stepRating(10, 1), stepRating(4, 1)], [1, 1, 10, 5]);
+  assert.equal(starsText(3), "★★★");
+  assert.equal(starsText(4), "★★★★");
+  assert.deepEqual([stepRating(null, 1), stepRating(1, -1), stepRating(4, 1), stepRating(2, 1)], [1, 1, 4, 3]);
+});
+
+test("older session ratings convert from half points to whole stars", () => {
+  for (const [points, stars] of [[10, 4], [9, 3], [5, 3], [4, 2], [3, 2], [2, 1], [1, 1]]) {
+    assert.equal(readRating({ value: points }).value, stars);
+  }
 });
 
 test("the session list is in time order and marks a session as new until the page opens it", async (t) => {
@@ -351,12 +360,12 @@ test("the page lists the sessions newest first, shows the type and the format of
   assert.match(page.$("decision").textContent, /Option B/, "the result shows the pick");
   assert.deepEqual(page.usable(), [], "no Submit can be used");
 
-  page.$("stars").querySelector('[data-rating="7"]').click();
-  assert.match(page.$("rateText").textContent, /3\.5 of 5 stars, not saved/);
+  page.$("stars").querySelector('[data-rating="3"]').click();
+  assert.match(page.$("rateText").textContent, /3 of 4 stars, not saved/);
   await page.click(page.$("rate"));
-  assert.equal((await s.agent(`sessions/${html.result.sessionId}`)).json.view.rating.value, 7);
-  assert.equal(page.$("stars").querySelectorAll(".is-on").length, 7);
-  assert.equal(page.$("rateText").textContent, "3.5 of 5 stars");
+  assert.equal((await s.agent(`sessions/${html.result.sessionId}`)).json.view.rating.value, 3);
+  assert.equal(page.$("stars").querySelectorAll(".is-on").length, 3);
+  assert.equal(page.$("rateText").textContent, "3 of 4 stars");
 
   // The older and newer buttons step through the list; a text session shows each version as clean text, with the original folded above.
   await page.click(page.$("newer"));
@@ -465,7 +474,7 @@ test("folding and Solo keep frames, zoom, drafts and picks in place, including s
   cards[0].querySelector(".zoom-out").click();
   const zoom = cards[0].querySelector(".cmp-body").dataset.zoom;
   cards[0].querySelector("[data-pick]").click();
-  page.$("stars").querySelector('[data-rating="7"]').click();
+  page.$("stars").querySelector('[data-rating="3"]').click();
   page.$("rateNote").value = "Useful options";
   page.$("rateNote").dispatchEvent(new page.window.Event("input"));
 
@@ -500,14 +509,14 @@ test("folding and Solo keep frames, zoom, drafts and picks in place, including s
   assert.equal(cards[0].querySelector(".cmp-body").dataset.zoom, zoom);
   assert.equal(cards[0].querySelector("textarea").value, "Keep this draft");
   assert.equal(cards[0].querySelector("[data-pick]").getAttribute("aria-pressed"), "true");
-  assert.equal(page.$("stars").querySelector('[aria-checked="true"]').dataset.rating, "7");
+  assert.equal(page.$("stars").querySelector('[aria-checked="true"]').dataset.rating, "3");
   assert.equal(page.$("rateNote").value, "Useful options");
   await page.click(page.$("rate"));
   await page.click(page.part("submit"));
   const saved = (await s.agent(`sessions/${made.result.sessionId}`)).json.view;
   assert.equal(saved.result.pick, "a");
   assert.deepEqual(saved.result.comments, { a: "Keep this draft" });
-  assert.equal(saved.rating.value, 7);
+  assert.equal(saved.rating.value, 3);
   assert.equal(saved.rating.note, "Useful options");
   assert.equal(stage.querySelector('[data-option="a"]').dataset.fold, "right");
   assert.equal(stage.querySelector('[data-option="a"] .cmp-rail-pick').hidden, false);
@@ -530,9 +539,9 @@ test("the rating is a fold that is closed at the start, shows the saved rating i
   await page.click(page.part("submit"));
   assert.deepEqual(page.usable(), [], "the panel is drawn again with the result: no Submit can be used");
   assert.equal(fold.open, true, "a new draw of the panel keeps the fold open");
-  page.$("stars").querySelector('[data-rating="7"]').click();
+  page.$("stars").querySelector('[data-rating="3"]').click();
   await page.click(page.$("rate"));
-  assert.match(summary(), /Rate this session.*3\.5 of 5 stars/, "the summary shows the saved rating");
+  assert.match(summary(), /Rate this session.*3 of 4 stars/, "the summary shows the saved rating");
   await page.app.load();
   assert.equal(fold.open, true, "a poll keeps the fold open");
 
@@ -729,7 +738,7 @@ test("a held poll does not overwrite a submitted view", { timeout: 10000 }, asyn
     }
   } });
   // Change the list row so the next poll reads the still-open session again.
-  await browser.call(`${session}/rate`, { method: "POST", body: { actionId: "rate-before-poll", rating: 7 } });
+  await browser.call(`${session}/rate`, { method: "POST", body: { actionId: "rate-before-poll", rating: 3, scale: 4 } });
   hold = true;
   const poll = page.app.load();
   await started;

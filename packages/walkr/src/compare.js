@@ -306,7 +306,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     },
     rate(sessionId, rating, note) {
       if (!feedbackView || feedbackView.sessionId !== sessionId || busy || pending) return;
-      void send({ mode: "feedback", op: "rate", sessionId, body: { actionId: newId(), rating, ...(note ? { note } : {}) } });
+      void send({ mode: "feedback", op: "rate", sessionId, body: { actionId: newId(), rating, scale: RATING_MAX, ...(note ? { note } : {}) } });
     },
     draftStorage(ok) {
       if (!ok) {
@@ -508,6 +508,18 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     if (!isCompare(item)) return item.state;
     return item.status === "open" ? "Waiting for your pick" : item.pick === null ? "No option fitted" : `Picked: ${item.pickLabel}`;
   }
+
+  // The phase of a row for the rail: "waiting" (the owner must answer), "agent" (the agent works on it) or "closed".
+  function rowPhase(item) {
+    if (isFeedback(item)) {
+      if (item.awaitsAgent) return "agent";
+      if (item.status === "submitted") return "closed";
+      return item.pendingExpands > 0 ? "agent" : "waiting";
+    }
+    if (isCompare(item)) return item.status === "open" ? "waiting" : "closed";
+    return "closed";
+  }
+  const PHASE_LABELS = { waiting: "Waiting for you", agent: "Waiting for the agent", closed: "Closed" };
 
   function pickOption(id) {
     if (!view || view.status !== "open" || pending || busy) return;
@@ -1558,17 +1570,17 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   function stars(value, readOnly) {
     return Array.from({ length: RATING_MAX }, (_, index) => {
       const point = index + 1;
-      const half = make("button", `cmp-star ${point % 2 ? "is-left" : "is-right"}${isRating(value) && point <= value ? " is-on" : ""}`);
-      half.type = "button";
-      half.setAttribute("role", "radio");
-      half.setAttribute("aria-checked", String(point === value));
-      half.setAttribute("aria-label", starsLabel(point));
-      half.title = starsLabel(point);
-      half.dataset.rating = String(point);
-      half.tabIndex = point === (isRating(value) ? value : RATING_MIN) ? 0 : -1;
-      half.disabled = readOnly;
-      half.addEventListener("click", () => { ratingDraft = point; render(); $("stars").querySelector('[tabindex="0"]')?.focus(); });
-      return half;
+      const star = make("button", `cmp-star${isRating(value) && point <= value ? " is-on" : ""}`);
+      star.type = "button";
+      star.setAttribute("role", "radio");
+      star.setAttribute("aria-checked", String(point === value));
+      star.setAttribute("aria-label", starsLabel(point));
+      star.title = starsLabel(point);
+      star.dataset.rating = String(point);
+      star.tabIndex = point === (isRating(value) ? value : RATING_MIN) ? 0 : -1;
+      star.disabled = readOnly;
+      star.addEventListener("click", () => { ratingDraft = point; render(); $("stars").querySelector('[tabindex="0"]')?.focus(); });
+      return star;
     });
   }
 
@@ -1791,6 +1803,9 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     const fresh = sessions.filter((item) => item.isNew).length;
     $("app").classList.toggle("is-list-closed", !listOpen);
     $("toggleList").setAttribute("aria-expanded", String(listOpen));
+    const waiting = sessions.filter((item) => rowPhase(item) === "waiting").length;
+    $("waitCount").hidden = !waiting;
+    $("waitCount").textContent = waiting ? `${waiting} waiting` : "";
     $("newCount").hidden = !fresh;
     $("newCount").textContent = fresh ? `${fresh} new` : "";
     // The filter lists the workflows of the saved sessions (Compare and Feedback).
@@ -1820,6 +1835,9 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       button.dataset.type = item.type;
       if (item.ref === selected) button.setAttribute("aria-current", "true");
       const top = make("span", "cmp-row-top");
+      const phase = rowPhase(item);
+      button.dataset.phase = phase;
+      top.append(make("span", "cmp-phase", PHASE_LABELS[phase]));
       if (item.isNew) top.append(make("span", "cmp-badge", "New"));
       const chip = chipText(item);
       const typeChip = make("span", "cmp-type", chip);
@@ -1834,7 +1852,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       const state = rowState(item);
       const when = localTime(item.time, "time unknown");
       button.append(top, make("span", "cmp-row-title", item.title), make("span", "cmp-row-meta", `${when} · ${state}`));
-      button.setAttribute("aria-label", `${item.isNew ? "New. " : ""}${chip}: ${item.title}. ${round ? `${round}. ` : ""}${state}.${readable ? ` ${starsLabel(item.rating)}.` : ""}`);
+      button.setAttribute("aria-label", `${PHASE_LABELS[phase]}. ${item.isNew ? "New. " : ""}${chip}: ${item.title}. ${round ? `${round}. ` : ""}${state}.${readable ? ` ${starsLabel(item.rating)}.` : ""}`);
       button.addEventListener("click", () => select(item.ref));
       li.append(button);
       return li;
@@ -2063,7 +2081,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   function saveRating() {
     const rating = ratingDraft ?? view?.rating?.value, note = ratingNote.trim();
     if (!view || !isRating(rating) || busy || pending || rating === view.rating?.value && !note) return;
-    void send({ op: "rate", sessionId: view.sessionId, body: { actionId: newId(), rating, ...(note ? { note } : {}) } });
+    void send({ op: "rate", sessionId: view.sessionId, body: { actionId: newId(), rating, scale: RATING_MAX, ...(note ? { note } : {}) } });
   }
 
   const step = (by) => { const list = shown(); const at = list.findIndex((item) => item.ref === selected); const next = at < 0 ? null : list[at + by]; if (next) select(next.ref); };

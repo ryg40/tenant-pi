@@ -70,6 +70,9 @@ SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATE = os.path.join(SKILL_DIR, "page-template.md")
 TRIM_ABOVE = 20
 KEEP_ENTRIES = 10
+# OpenKnowledge opens a page only up to 512 KiB. An archive page stays below this safe size; the next entries go
+# to a new numbered archive page.
+ARCHIVE_SAFE_BYTES = 400 * 1024
 ENTRIES_HEADING = "## Session entries"
 PLACEHOLDER = "No entry yet."
 LABELS = ("Important", "Open", "Next", "Goal")
@@ -168,8 +171,26 @@ class Okknow:
 
     name = "okknow"
 
-    def archive_target(self, page):
-        return self, page + "-archive"
+    def archive_target(self, page, number=1):
+        """(store, name) of archive page `number`. Page 1 is `<page>-archive`, page n is `<page>-archive-<n>`."""
+        return self, page + "-archive" + (f"-{number}" if number > 1 else "")
+
+    def archive_numbers(self, page):
+        """The numbers n of the pages `<page>-archive-<n>` that exist, from one `okknow ls` of the folder."""
+        folder, base = os.path.split(page)
+        done = self._run(["--json", "ls", *([folder] if folder else [])])
+        if done.returncode != 0:
+            self._fail(done, "ls")
+        try:
+            result = json.loads(done.stdout)
+            text = result.get("text")
+        except (ValueError, AttributeError):
+            result, text = {}, None
+        if not isinstance(text, str):
+            raise Stop(3, "okknow ls gave no JSON object with a text field")
+        if result.get("stdoutTruncated", False) is not False:
+            raise Stop(3, f"okknow ls of {folder or '.'} gave an incomplete listing. No archive page was selected.")
+        return archive_numbers(base + "-archive-", ".md", [line.strip() for line in text.splitlines()])
 
     def _run(self, arguments, text=None):
         try:
@@ -188,6 +209,13 @@ class Okknow:
         if done.returncode == 1 and "not found" in done.stderr:
             return None
         if done.returncode != 0:
+            message = done.stderr or done.stdout or ""
+            if "-archive" in page and re.search(r"(?i)DocumentOpenSizeLimitError|size limit", message):
+                raise Stop(3, f"okknow read of {page} failed with exit {done.returncode}: the page is over the open "
+                              "size limit of the server (512 KiB). Older archive pages stay as they are.")
+            if "-archive" in page and "HTTP 500" in message:
+                raise Stop(3, f"okknow read of {page} failed with exit {done.returncode}: HTTP 500. A page over the "
+                              "open size limit of the server (512 KiB) gives this error.")
             self._fail(done, "read")
         try:
             return json.loads(done.stdout)["content"]
@@ -253,10 +281,26 @@ class LocalFile:
         # of the system clock.
         self.private = private
 
-    def archive_target(self, page):
+    def archive_target(self, page, number=1):
         stem, extension = os.path.splitext(self.path)
-        archive = LocalFile(stem + "-archive" + extension, self.private)
+        archive = LocalFile(stem + "-archive" + (f"-{number}" if number > 1 else "") + extension, self.private)
         return archive, short(archive.path)
+
+    def archive_numbers(self, page):
+        directory, name = os.path.split(self.path)
+        stem, extension = os.path.splitext(name)
+        try:
+            names = os.listdir(directory)
+        except FileNotFoundError:
+            return []
+        except OSError as error:
+            raise Stop(3, f"the directory is not readable: {short(directory)}: {type(error).__name__}") from None
+        return archive_numbers(stem + "-archive-", extension, names)
+
+    def check_archive(self, target):
+        """Stop when this archive file is a link, is not a regular file, or is the log file of the store."""
+        if os.path.islink(self.path) or (os.path.lexists(self.path) and not os.path.isfile(self.path)):
+            raise Stop(3, f"the archive file is a symbolic link or not a regular file: {target}")
 
     def read(self, page):
         try:
@@ -294,6 +338,21 @@ class LocalFile:
 
     def zones(self, page):
         return [("the system clock", system_zone())] if self.private else []
+
+
+def archive_numbers(prefix, suffix, names):
+    """The numbers n of the names `<prefix><n><suffix>`. Only the form 1, 2, 3 counts: a name such as
+    `-archive-02` stops the move, because it is not the page that the number names."""
+    pattern = re.compile(re.escape(prefix) + r"([0-9]+)" + re.escape(suffix))
+    numbers = set()
+    for item in names:
+        match = pattern.fullmatch(item)
+        if match is None:
+            continue
+        if not re.fullmatch(r"[1-9][0-9]*", match[1]):
+            raise Stop(9, f"the archive name {item} has no plain number. Rename it, then run the move again.")
+        numbers.add(int(match[1]))
+    return sorted(numbers)
 
 
 def system_zone():
@@ -820,40 +879,94 @@ def archive_entries(store, name, page, summary):
     kept, moved = texts[:KEEP_ENTRIES], texts[KEEP_ENTRIES:]
     if not moved:
         return len(kept), 0
-    archive, target = store.archive_target(name)
+    # The active archive is the numbered page with the highest number (2 or more), else `<name>-archive`.
+    # Page 1 (`-archive`, or `-archive-1` of a hand rename) is never read when a higher page exists.
+    numbers = store.archive_numbers(name)
+    active = max([number for number in numbers if number >= 2], default=1)
+    archive, target = store.archive_target(name, active)
+    check_archive(store, archive, target)
     old = archive.read(target)
     before = Page(old) if old is not None else None
     previous = [entry.text for entry in before.entries] if before else []
-    # Entry 11 in both places means a previous copy succeeded but its removal did not.
-    if len(texts) <= TRIM_ABOVE and moved[0] not in previous:
+    # An overflow entry in both places means a previous copy succeeded but its removal did not. The copy went to
+    # the active archive: a move that starts a new page makes that page the active one. A later `add` can push a
+    # new entry into the overflow above the copied ones, so each overflow entry counts, not only the newest.
+    if len(texts) <= TRIM_ABOVE and not set(moved).intersection(previous):
         return len(texts), 0
-    if isinstance(store, LocalFile):
-        if os.path.islink(archive.path):
-            raise Stop(3, f"the archive file is a symbolic link: {target}")
-        if os.path.realpath(store.path) == os.path.realpath(archive.path):
-            raise Stop(3, "the log file and the archive are the same file")
     moving = set(moved)
     if len(moving) != len(moved) or moving.intersection(kept):
         raise Stop(9, f"{name} has identical entries. The move cannot be proven.")
-
+    if before is not None and before.headings != 1:
+        raise Stop(8, f"{target} has {before.headings} lines `{ENTRIES_HEADING}`, not one. Run check.")
+    present = set(previous)
+    missing = [text for text in moved if text not in present]
+    expected, credited = moved, 0
+    if before is not None and missing:
+        grown = replace_in_body(old, *place(before, "\n\n".join(missing)))
+        if grown is None or len(grown.encode("utf-8")) > ARCHIVE_SAFE_BYTES:
+            # The write would pass the safe size: the entries go to a new numbered page. The full page stays.
+            done = moved[len(missing):]
+            if moved[:len(missing)] != missing or previous[:len(done)] != done:
+                raise Stop(9, f"{target} has some of the moved entries, but not the oldest ones at its top in page "
+                              "order. Read the page and its archive pages.")
+            if any(previous.count(text) != 1 for text in done):
+                raise Stop(9, f"{target} has a moved entry more than one time. Read the page and its archive pages.")
+            if done:
+                # An interrupted move put the oldest entries on the full page. The two checks above prove each of
+                # them there once, in order. Remove exactly these entries from the source before the checks of the
+                # new page: a new page that cannot be written must not keep their second copy in the source.
+                # Then the new page gets the rest as a fresh move.
+                page = shorten(store, name, page, len(texts) - len(done), summary)
+                texts = [entry.text for entry in page.entries]
+                if texts[KEEP_ENTRIES:] != missing:
+                    raise Stop(9, f"the trim of {name} is not proven. Read the page and its archive.")
+                credited, moved, moving = len(done), missing, set(missing)
+            archive, target = store.archive_target(name, max([2] + [number + 1 for number in numbers]))
+            check_archive(store, archive, target)
+            if archive.read(target) is not None:
+                raise Stop(9, f"the new archive page exists already: {target}. Read the archive pages.")
+            check_size(target, archive_head(page) + "\n\n".join(missing) + "\n")
+            before, previous, expected = None, [], missing
     if before is None:
-        archive.create(target, archive_head(page) + "\n\n".join(moved) + "\n", summary)
-    else:
-        if before.headings != 1:
-            raise Stop(8, f"{target} has {before.headings} lines `{ENTRIES_HEADING}`, not one. Run check.")
-        present = set(previous)
-        missing = [text for text in moved if text not in present]
-        if missing:
-            archive.edit(target, *place(before, "\n\n".join(missing)), summary)
+        text = archive_head(page) + "\n\n".join(expected) + "\n"
+        check_size(target, text)
+        archive.create(target, text, summary)
+    elif missing:
+        # `grown` above is the text after this edit, and it is within the safe size.
+        archive.edit(target, *place(before, "\n\n".join(missing)), summary)
+    # The proof reads back the page that this move wrote.
     archived = [entry.text for entry in Page(archive.read(target) or "").entries]
-    if [text for text in archived if text in moving] != moved:
+    if [text for text in archived if text in moving] != expected:
         raise Stop(9, f"{target} does not have each moved entry exactly once in page order")
     if previous and archived[-len(previous):] != previous:
         raise Stop(9, f"an older entry changed in {target}")
+    after = shorten(store, name, page, KEEP_ENTRIES, summary)
+    return len(after.entries), len(moved) + credited
 
-    def remove(first, end):
+
+def check_archive(store, archive, target):
+    if isinstance(store, LocalFile):
+        archive.check_archive(target)
+        if os.path.realpath(store.path) == os.path.realpath(archive.path):
+            raise Stop(3, "the log file and the archive are the same file")
+
+
+def check_size(target, text):
+    """Stop before a write that makes the archive page pass the safe size."""
+    size = len(text.encode("utf-8"))
+    if size > ARCHIVE_SAFE_BYTES:
+        raise Stop(9, f"the archive page {target} would have {size} bytes, more than {ARCHIVE_SAFE_BYTES}. Nothing "
+                      "is written to it and the page keeps its entries. Move fewer entries by hand.")
+
+
+def shorten(store, name, page, first, summary):
+    """Remove the entries from position `first` to the end of the page, prove the result, return the new page."""
+    texts = [entry.text for entry in page.entries]
+    keep, removed = texts[:first], set(texts[first:])
+
+    def remove(start, end):
         # Include the separator before the block. Leave the whitespace before the footer (or EOF) intact.
-        preceding, final = page.entries[first - 1], page.entries[end]
+        preceding, final = page.entries[start - 1], page.entries[end]
         block = page.text[preceding.start + len(preceding.text):final.start + len(final.text)]
         if page.text.count(block, page.body_start) != 1:
             raise Stop(9, f"the block to remove is not unique in {name}")
@@ -861,21 +974,21 @@ def archive_entries(store, name, page, summary):
 
     by_entry = False
     try:
-        remove(KEEP_ENTRIES, len(texts) - 1)
+        remove(first, len(texts) - 1)
     except Stop as stop:
-        if stop.code != 3 or len(moved) == 1:
+        if stop.code != 3 or len(texts) - first == 1:
             raise
         by_entry = True
-        for index in reversed(range(KEEP_ENTRIES, len(texts))):
+        for index in reversed(range(first, len(texts))):
             remove(index, index)
     after = Page(store.read(name) or "")
     remaining = [entry.text for entry in after.entries]
     if (after.headings != 1 or after.head != page.head or after.footer != page.footer or
-            remaining[-KEEP_ENTRIES:] != kept or moving.intersection(remaining)):
+            remaining[-first:] != keep or removed.intersection(remaining)):
         raise Stop(9, f"the trim of {name} is not proven. Read the page and its archive.")
     if by_entry:
-        print(f"page.py: the block edit failed. Removed {len(moved)} entries one at a time.", file=sys.stderr)
-    return len(remaining), len(moved)
+        print(f"page.py: the block edit failed. Removed {len(texts) - first} entries one at a time.", file=sys.stderr)
+    return after
 
 
 def command_trim(args):
@@ -969,8 +1082,16 @@ def command_recent(args):
             notes.append(f"older entries on the page: {len(page.entries) - args.entries}")
         if len(page.entries) >= KEEP_ENTRIES:
             notes.append(f"above {TRIM_ABOVE} entries the page keeps the newest {KEEP_ENTRIES}; "
-                         f"earlier entries may be in {store.archive_target(name)[1]}")
+                         f"earlier entries may be in {store.archive_target(name)[1]} and in the numbered archive "
+                         f"pages {numbered_hint(store, name)}")
         print("\n[" + "; ".join(notes) + "]")
+
+
+def numbered_hint(store, name):
+    """The name of archive page n with `<n>` in place of the number. Only the generated suffix changes."""
+    first, numbered = store.archive_target(name)[1], store.archive_target(name, 2)[1]
+    stem, extension = os.path.splitext(first) if isinstance(store, LocalFile) else (first, "")
+    return stem + "-<n>" + extension if numbered == stem + "-2" + extension else numbered
 
 
 def command_check(args):

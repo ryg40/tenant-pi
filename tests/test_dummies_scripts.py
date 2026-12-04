@@ -86,6 +86,8 @@ FAKE_OKKNOW = textwrap.dedent('''\
         if MODE == "down":
             fail("cannot reach the knowledge base", 3)
         if command == "read":
+            if rest[0] == os.environ.get("FAKE_OK_UNREADABLE"):
+                fail("read " + rest[0] + " returned HTTP 500", 3)
             text = load(rest[0])
             if text is None:
                 fail("not found: " + rest[0], 1)
@@ -130,6 +132,10 @@ FAKE_OKKNOW = textwrap.dedent('''\
                 changed = text.rstrip() + "\\n\\n" + entry + "\\n"
             store(document["path"], changed)
             print(json.dumps({"content": [{"type": "text", "text": "edited"}], "isError": False}))
+        elif command == "ls":
+            folder = rest[0] if rest else "."
+            names = sorted(os.listdir(os.path.join(ROOT, "pages", folder)))
+            sys.stdout.write(json.dumps({"text": folder + "/:\\n" + "\\n".join(names)}))
         elif command == "call" and rest[0] == "exec":
             found = []
             for folder, _, files in os.walk(os.path.join(ROOT, "pages")):
@@ -1106,9 +1112,12 @@ class PageTests(Sandbox):
         self.assertEqual("claude/example/model demo: add DUMMIES entry", requests[1]["summary"])
         self.assertTrue(all(len(request["summary"]) <= 80 for request in requests))
 
-    def seed_twenty_entries(self):
+    def seed_twenty_entries(self, filler=()):
         head, first = HAND_MADE.split("\n## Session entries\n\n")
         entries = [first.rstrip().replace("First hand-made entry", f"Hand-made entry {n}") for n in range(20, 0, -1)]
+        # `filler` gives (position, bytes): a paragraph of that size makes the entry large.
+        for position, size in filler:
+            entries[position] += "\n\n" + "f" * size
         self.page_file().parent.mkdir(parents=True)
         self.page_file().write_text(head + "\n## Session entries\n\n" + "\n\n".join(entries) + "\n\n## End\n", encoding="utf-8")
         return entries
@@ -1133,7 +1142,6 @@ class PageTests(Sandbox):
         self.assertEqual(0, next_add.returncode, next_add.stderr)
         self.assertEqual(kept, self.whole_entries()[1:])
         self.assertEqual(older[9:], self.whole_entries("projects/demo/DUMMIES-archive"))
-        self.assertIn(older[-1], self.page_file("projects/demo/DUMMIES-archive").read_text(encoding="utf-8"))
         self.assertIn("## End", self.page_file().read_text(encoding="utf-8").splitlines())
 
     def test_add_recovers_after_the_edit_that_shortens_the_page_fails(self):
@@ -1148,8 +1156,96 @@ class PageTests(Sandbox):
         self.assertEqual(0, second.returncode, second.stderr)
         self.assertEqual(pending[:9], self.whole_entries()[1:])
         self.assertEqual(pending[9:], self.whole_entries("projects/demo/DUMMIES-archive"))
-        self.assertIn(older[-1], self.page_file("projects/demo/DUMMIES-archive").read_text(encoding="utf-8"))
         self.assertIn("## End", self.page_file().read_text(encoding="utf-8").splitlines())
+
+    def test_an_interrupted_split_move_interrupted_again_keeps_each_entry_once_in_order(self):
+        # Eleven entries fill the archive page almost to the safe size: a twelfth entry needs a new page.
+        older = self.seed_twenty_entries(filler=[(n, 36000) for n in range(20)])
+        first = self.add("Entry twenty one", FAKE_OK_MODE="refuse-shortening")
+        self.assertTrue(first.stdout.rstrip().endswith(" | archive: not done"), first.stdout)
+        self.assertEqual(older[9:], self.whole_entries("projects/demo/DUMMIES-archive"))
+        second = self.add("Entry twenty two", "--again", FAKE_OK_MODE="refuse-shortening")
+        self.assertTrue(second.stdout.rstrip().endswith(" | archive: not done"), second.stdout)
+        pending = self.whole_entries()
+        self.assertEqual(older, pending[2:])
+        trim = self.page("trim", "--project", "demo")
+        self.assertEqual(0, trim.returncode, trim.stderr)
+        self.assertEqual(pending[:10], self.whole_entries())
+        self.assertEqual(pending[10:], self.whole_entries("projects/demo/DUMMIES-archive-2") +
+                         self.whole_entries("projects/demo/DUMMIES-archive"))
+        self.assertFalse(self.page_file("projects/demo/DUMMIES-archive-3").exists())
+
+    def test_a_move_that_cannot_fit_on_a_new_archive_page_writes_nothing(self):
+        page = load_module(PAGE, "dummies_page")
+        older = self.seed_twenty_entries(filler=[(19, page.ARCHIVE_SAFE_BYTES)])
+        result = self.add("Entry twenty one")
+        self.assertTrue(result.stdout.rstrip().endswith(" | archive: not done"), result.stdout)
+        self.assertEqual(older, self.whole_entries()[1:])
+        self.assertEqual([], list(self.page_file().parent.glob("DUMMIES-archive*")))
+
+    def test_a_full_archive_stays_and_the_move_starts_the_next_numbered_page(self):
+        older = self.seed_twenty_entries()
+        page = load_module(PAGE, "dummies_page")
+        full = self.page_file("projects/demo/DUMMIES-archive")
+        full.write_text("---\ntype: Session Log\n---\n\n## Session entries\n\n" + "x" * page.ARCHIVE_SAFE_BYTES + "\n",
+                        encoding="utf-8")
+        hand_renamed = self.page_file("projects/demo/DUMMIES-archive-1")
+        hand_renamed.write_text("old archive\n", encoding="utf-8")
+        saved = (full.read_bytes(), hand_renamed.read_bytes())
+        # A read of the hand-renamed page fails, as a page over the open limit does.
+        unreadable = {"FAKE_OK_UNREADABLE": "projects/demo/DUMMIES-archive-1"}
+        result = self.add("Entry twenty one", **unreadable)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertNotIn("archive: not done", result.stdout)
+        self.assertEqual(older[:9], self.whole_entries()[1:])
+        self.assertEqual(older[9:], self.whole_entries("projects/demo/DUMMIES-archive-2"))
+        self.assertEqual(saved, (full.read_bytes(), hand_renamed.read_bytes()))
+        # The next move goes to the active page: the numbered page with the highest number.
+        for number in range(10):
+            self.assertEqual(0, self.add(f"Entry {number}", "--again", **unreadable).returncode)
+        pending = self.whole_entries()
+        last = self.add("Entry 10", "--again", **unreadable)
+        self.assertNotIn("archive: not done", last.stdout)
+        self.assertEqual(pending[:9], self.whole_entries()[1:])
+        self.assertEqual(pending[9:] + older[9:], self.whole_entries("projects/demo/DUMMIES-archive-2"))
+        self.assertEqual(saved, (full.read_bytes(), hand_renamed.read_bytes()))
+        self.assertFalse(self.page_file("projects/demo/DUMMIES-archive-3").exists())
+
+    def test_a_full_local_archive_file_stays_and_trim_starts_the_next_numbered_file(self):
+        entries = self.seed_twenty_entries()
+        entries.append(entries[0].replace("Hand-made entry 20", "Hand-made entry 0"))
+        page = load_module(PAGE, "dummies_page")
+        log = self.work / "notes/DUMMIES.md"
+        log.parent.mkdir()
+        log.write_text(self.page_file().read_text(encoding="utf-8").replace("\n\n## End", "\n\n" + entries[-1] + "\n\n## End"),
+                       encoding="utf-8")
+        full = self.work / "notes/DUMMIES-archive.md"
+        full.write_text("---\ntype: Session Log\n---\n\n## Session entries\n\n" + "x" * page.ARCHIVE_SAFE_BYTES + "\n",
+                        encoding="utf-8")
+        saved = full.read_bytes()
+        result = self.page("trim", "--file", str(log), "--project", "demo", okknow=False)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(saved, full.read_bytes())
+        moved = page.Page((self.work / "notes/DUMMIES-archive-2.md").read_text(encoding="utf-8")).entries
+        self.assertEqual(entries[10:], [entry.text for entry in moved])
+
+    def test_a_local_active_archive_that_is_a_link_stops_trim_and_changes_no_file(self):
+        entries = self.seed_twenty_entries()
+        entries.append(entries[0].replace("Hand-made entry 20", "Hand-made entry 0"))
+        log = self.work / "notes/DUMMIES.md"
+        log.parent.mkdir()
+        text = self.page_file().read_text(encoding="utf-8")
+        log.write_text(text.replace("\n\n## End", "\n\n" + entries[-1] + "\n\n## End"), encoding="utf-8")
+        # The link target is outside the log directory and holds nine of the eleven overflow entries.
+        linked = self.work / "elsewhere/archive.md"
+        linked.parent.mkdir()
+        linked.write_text("---\ntype: Session Log\n---\n\n## Session entries\n\n" + "\n\n".join(entries[12:]) + "\n",
+                          encoding="utf-8")
+        (self.work / "notes/DUMMIES-archive-2.md").symlink_to(linked)
+        saved = (log.read_bytes(), linked.read_bytes())
+        result = self.page("trim", "--file", str(log), "--project", "demo", okknow=False)
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual(saved, (log.read_bytes(), linked.read_bytes()))
 
     def test_a_second_entry_of_the_same_session_is_refused(self):
         self.init()

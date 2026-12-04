@@ -64,6 +64,13 @@ export const A2UI_DISPLAY = "walkr_display";
  * (never `allow-scripts`) so Pickr can inspect the preview DOM while option overviews and archived rounds keep `sandbox=""`.
  */
 export const A2UI_PICKR = "walkr_pickr";
+/**
+ * The Walkr extension of a Column that holds one frame, in `@metadata.extensions`: a whole number of pixels from 160 to
+ * 1200. The Column starts at this height; a CSS `resize` rule of the page still lets the user drag it. The basic
+ * catalog has no height property.
+ */
+export const A2UI_FRAME_HEIGHT = "walkr_frameHeight";
+export const A2UI_FRAME_HEIGHT_RANGE = Object.freeze([160, 1200]);
 
 const CHAT_ROLES = ["agent", "owner"];
 const TEXT_DISPLAY = ["pill", "pill-accent", "pill-ok", "pill-warn", "code", "status"];
@@ -355,9 +362,13 @@ function checkComponent(raw, where) {
   if (fold !== undefined && (name !== "Column" || !(short(fold) || binding(fold)))) refuse(`${at}: walkr_fold needs a Column and a short summary or binding.`);
   if (chatRole !== undefined && (name !== "Column" || !CHAT_ROLES.includes(chatRole))) refuse(`${at}: ${A2UI_CHAT_ROLE} needs a Column and one of ${CHAT_ROLES.join(", ")}.`);
   if (composer !== undefined && (name !== "Column" || composer !== true)) refuse(`${at}: ${A2UI_COMPOSER} needs true on a Column.`);
+  const frameHeight = extensions[A2UI_FRAME_HEIGHT], [lowest, highest] = A2UI_FRAME_HEIGHT_RANGE;
+  if (frameHeight !== undefined && (name !== "Column" || !Number.isInteger(frameHeight) || frameHeight < lowest || frameHeight > highest)) {
+    refuse(`${at}: ${A2UI_FRAME_HEIGHT} needs a Column and a whole number from ${lowest} to ${highest}.`);
+  }
   if ([fold !== undefined, chatRole !== undefined, composer !== undefined].filter(Boolean).length > 1) refuse(`${at}: a Column takes at most one of walkr_fold, ${A2UI_CHAT_ROLE} and ${A2UI_COMPOSER}.`);
   if (display !== undefined && (name !== "Text" || !TEXT_DISPLAY.includes(display))) refuse(`${at}: ${A2UI_DISPLAY} needs a Text and one of ${TEXT_DISPLAY.join(", ")}.`);
-  if (extensions.walkr_stars !== undefined && (extensions.walkr_stars !== true || name !== "Slider" || !short(raw.label) || !binding(raw.value) || raw.min !== RATING_MIN || raw.max !== RATING_MAX || raw.steps !== RATING_MAX - RATING_MIN)) refuse(`${at}: walkr_stars needs a labelled, bound Slider with min 1, max 10 and 9 steps.`);
+  if (extensions.walkr_stars !== undefined && (extensions.walkr_stars !== true || name !== "Slider" || !short(raw.label) || !binding(raw.value) || raw.min !== RATING_MIN || raw.max !== RATING_MAX || raw.steps !== RATING_MAX - RATING_MIN)) refuse(`${at}: walkr_stars needs a labelled, bound Slider with min ${RATING_MIN}, max ${RATING_MAX} and ${RATING_MAX - RATING_MIN} steps.`);
   if (tab !== undefined && (name !== "Tabs" || !binding(tab))) refuse(`${at}: walkr_activeTab needs Tabs and a path binding.`);
   if (marks !== undefined) {
     if (name !== "Text" || typeof raw.text !== "string" || !Array.isArray(marks) || marks.length > 200) refuse(`${at}: walkr_marks needs literal Text and at most 200 ranges.`);
@@ -1006,6 +1017,8 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
         if (chatRole) node.dataset.a2uiRole = chatRole;
         if (composer) node.dataset.a2uiComposer = "true";
         if (c.component === "List") node.setAttribute("role", "list");
+        // A checked whole number of pixels (checkComponent); CSSOM, as the weight of drawOne, not a style attribute text.
+        if (c.component === "Column" && Number.isInteger(ext[A2UI_FRAME_HEIGHT])) node.style.setProperty("height", `${ext[A2UI_FRAME_HEIGHT]}px`);
         if (JUSTIFY.includes(c.justify)) node.classList.add(`a2-justify-${c.justify}`);
         if (ALIGN.includes(c.align)) node.classList.add(`a2-align-${c.align}`);
         for (const child of children(surface, c.children, scope, depth, ctx)) {
@@ -1170,10 +1183,10 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
           const select = (point) => { if (!frozen()) { write(surface, path, point); group.children[point - 1]?.focus(); } };
           for (let point = RATING_MIN; point <= RATING_MAX; point++) {
             if (!take(ctx.budget)) break;
-            const half = make("button", `cmp-star ${point % 2 ? "is-left" : "is-right"}`);
-            half.type = "button"; half.title = starsLabel(point);
-            half.setAttribute("role", "radio"); half.setAttribute("aria-label", half.title);
-            on(half, "click", () => select(point)); group.append(half);
+            const star = make("button", "cmp-star");
+            star.type = "button"; star.title = starsLabel(point);
+            star.setAttribute("role", "radio"); star.setAttribute("aria-label", star.title);
+            on(star, "click", () => select(point)); group.append(star);
           }
           on(group, "keydown", (event) => {
             const by = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[event.key];
@@ -1181,10 +1194,10 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
           });
           const show = () => {
             const value = read(c.value);
-            for (const [i, half] of [...group.children].entries()) {
-              half.classList.toggle("is-on", isRating(value) && i + 1 <= value);
-              half.setAttribute("aria-checked", String(i + 1 === value)); half.disabled = frozen();
-              half.tabIndex = i + 1 === (isRating(value) ? value : RATING_MIN) ? 0 : -1;
+            for (const [i, star] of [...group.children].entries()) {
+              star.classList.toggle("is-on", isRating(value) && i + 1 <= value);
+              star.setAttribute("aria-checked", String(i + 1 === value)); star.disabled = frozen();
+              star.tabIndex = i + 1 === (isRating(value) ? value : RATING_MIN) ? 0 : -1;
             }
           };
           show(); surface.updaters.push(show);

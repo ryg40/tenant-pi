@@ -58,6 +58,14 @@ test("offline package installs and preflights with complete rendered references 
     assert.doesNotMatch(prompt, /\{\{[A-Z_]+\}\}/);
     assert.ok(prompt.includes(JSON.stringify(path.join(home, ".agents/skills", name, "SKILL.md"))));
   }
+  // The two planning skills name their templates in the package; setup copies none, so the packed folder must exist.
+  for (const name of ["walkr-wayfinder", "walkr-grill-me"]) {
+    const installed = path.join(home, ".agents/skills", name, "SKILL.md");
+    const reference = fs.readFileSync(installed, "utf8").match(/`([^`\n]+[\\/]templates)`/);
+    assert.ok(reference, installed);
+    assert.equal(path.resolve(reference[1]), path.join(unpacked, "skills", name, "templates"));
+    assert.ok(fs.readdirSync(reference[1]).length > 0, reference[1]);
+  }
   references(path.join(unpacked, "README.md"));
   // Every {{LOCAL_*_COMMAND}} placeholder in a source skill renders to its quoted checkout command.
   const rendered = { COMPARE: ["walkr-compare", "create"], FEEDBACK: ["walkr-feedback", "create"] };

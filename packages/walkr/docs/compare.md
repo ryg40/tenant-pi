@@ -262,10 +262,11 @@ The session uses these properties beyond the A2UI v1.0 basic catalog. The check 
 | `walkr_fold` | `@metadata.extensions` of a Column | A nonblank summary of at most 256 UTF-16 units, or a path binding. Draws `details` with a `summary`. A model update keeps the fold open or closed. Mutually exclusive with `walkr_chatRole` and `walkr_composer`. |
 | `walkr_chatRole` | `@metadata.extensions` of a Column | `"agent"` or `"owner"`. Draws one turn of a chat thread (`<article>` with `data-a2ui-role`): `"agent"` adds a left guide line on its body, `"owner"` aligns right as a message bubble. Mutually exclusive with `walkr_fold` and `walkr_composer`. |
 | `walkr_composer` | `@metadata.extensions` of a Column | `true`. Draws a rounded chat message box (`data-a2ui-composer="true"`) with a borderless `TextField` and a bottom action bar. Mutually exclusive with `walkr_fold` and `walkr_chatRole`. |
+| `walkr_frameHeight` | `@metadata.extensions` of a Column | A whole number of pixels from 160 to 1200. The Column starts at this height (`style.height` through the CSSOM, like `weight`); a CSS `resize` rule of the page still lets the user drag it. Feedback sets it on the wrapper of an HTML frame whose request has `height`; Compare does not use it. |
 | `walkr_display` | `@metadata.extensions` of a Text | One of `"pill"`, `"pill-accent"`, `"pill-ok"`, `"pill-warn"`, `"code"` (`<pre>`), or `"status"` (`<p role="status" aria-live="polite">`). |
 | `walkr_marks` | `@metadata.extensions` of a Text | Up to 200 sorted, non-overlapping `[start,end]` pairs in literal text. Each range includes the start and excludes the end, in UTF-16 units. Each mark uses one draw instance. |
 | `walkr_activeTab` | `@metadata.extensions` of Tabs | A path binding to the zero-based tab index. Selecting a tab writes its index. An absent or invalid index shows the first tab. |
-| `walkr_stars` | `@metadata.extensions` of a Slider | `true`. Requires a literal label of 1 to 256 UTF-16 units with some nonblank text, a value binding, min 1, max 10 and 9 steps. Shows ten half-stars as one radio group. Arrow keys stop at the ends. Supports `walkr_readOnly`. |
+| `walkr_stars` | `@metadata.extensions` of a Slider | `true`. Requires a literal label of 1 to 256 UTF-16 units with some nonblank text, a value binding, min 1, max 4 and 3 steps. Shows four whole stars as one radio group. Arrow keys stop at the ends. Supports `walkr_readOnly`. |
 | `WalkrFrame` | Custom component | `frame` must be a literal Compare option path (`/_walkr/compare/o/<64 lowercase hex>/<session-id>/<option-id>`) or Feedback frame path (`/_walkr/feedback/o/<64 lowercase hex>/<session-id>/<item-id>[/rounds/<round>]/<preview|option-id>`). `label` is a nonblank title of at most 256 UTF-16 units. Draws an iframe with `sandbox="allow-same-origin"` for a Compare option path or for a current-round Feedback component preview carrying `walkr_pickr: true` (so Pickr can inspect its DOM, still no scripts), and an empty sandbox (`sandbox=""`) for option overviews, archived rounds and every other Feedback frame path. No external URL, query or fragment. |
 | `walkr_pickr` | `@metadata.extensions` of a `WalkrFrame` | `true`, accepted only on a current-round Feedback preview path (`/_walkr/feedback/o/<64 lowercase hex>/<session-id>/<item-id>/preview`). Grants `sandbox="allow-same-origin"` (never `allow-scripts`) so Pickr can inspect a Feedback `component` preview while option overviews (even with `optionId: "preview"`) and archived rounds keep `sandbox=""`. |
 | Text `variant` `h1` to `h5` | Text | A heading. The v1.0 catalog has only `caption` and `body`; the first A2UI prototype of the kit draws the heading variants too. |
@@ -280,19 +281,21 @@ A pick does not authorize a deployment, a sent mail or a posted ticket comment.
 
 ## Rate a session
 
-Open the fold Rate this session below the decision panel. Its summary shows Not rated or the saved rating, for example "3.5 of 5 stars".
-Select a star or a half star, write an optional rating note, and select Save rating.
+Open the fold Rate this session below the decision panel. Its summary shows Not rated or the saved rating, for example "3 of 4 stars".
+Select a whole star. Add a note if needed. Select Save rating.
 The fold is closed at the start and for each newly selected session. It stays open while you rate and when the page reads the session again.
 You can rate at each time, also from the session list weeks later. A later rating replaces the shown one. Each rating stays in the record.
 
-| Stars | Saved value |
-| --- | --- |
-| Half a star | 1 |
-| 3.5 stars | 7 |
-| 5 stars | 10 |
+The arrow keys change the rating by one star. New entries save one point per star and include `scale: 4`.
+Walkr shows older entries on the new scale without changing the saved values.
+A `rate` request without `scale` uses the old points, with one point per half star. Walkr converts the points before saving.
 
-The record saves a whole number from 1 to 10: one point for each half star.
-With the keyboard, the arrow keys change the rating by half a star.
+| Old stars | Stars shown now |
+| --- | --- |
+| 0.5 or 1 | 1 |
+| 1.5 or 2 | 2 |
+| 2.5 through 4.5 | 3 |
+| 5 | 4 |
 
 The agent reads the ratings and notes of earlier sessions of the same type before a new session. A low rating with a note tells it what to avoid.
 
@@ -445,7 +448,7 @@ The record is JSON with `schema: "walkr-compare-session"`, `version: 1`, and a `
 | `receivedAt` | The time of the server when the agent first confirmed that it read the submitted result (`wait` or `received`). It is saved one time. A record without it reads as before; the schema version stays 1. The session list has no field for it. |
 | `result` | `{ pick, comments, note?, nextRound?, pickr?, submittedAt }` with its action ID. `pick` is an `optionId` or `null`. `nextRound` is `@feedback` (one more round from the pick, the comments, the marks and the note) or the `roundId` of the chosen suggestion; without it the comparison ends. `pickr`, when present, holds 1 to 50 part marks on options of the session with `meaning` set by the store. `null` needs a note, a comment, a Pickr mark, or a `nextRound` that is a `roundId`. |
 | `outcome` | `{ summary, at }` from the agent, with its action ID |
-| `ratings` | Every saved rating: `{ value, note?, at }` with its action ID. The last one is the shown rating. |
+| `ratings` | Every saved rating includes its value, optional note, time, action ID and request hash. New ratings also include `scale: 4`. The last one is the shown rating. |
 
 ### Storage path rules
 
@@ -502,7 +505,7 @@ All Compare routes sit under `/_walkr/compare/` and refuse query strings. The Ho
 | `GET api/history` | Agent or page | `{ rows }`: one row for each Compare session, newest first. A row has `ref` (the session ID), `type` (`compare`), `title`, `time` and the fields of the session list. A record that cannot be read gives a row with `error` and `state`. |
 | `POST api/sessions/<id>/seen` | Page only | `{}`; saves the first look |
 | `POST api/sessions/<id>/submit` | Page only | `{ actionId, pick, comments?, note?, nextRound?, pickr? }`. `nextRound` is `@feedback`, or a `roundId` of the `nextRounds` of the session; leave it out to end the comparison. A session of round 20 refuses each `nextRound`. `pickr` holds up to 50 part marks on options of the session. |
-| `POST api/sessions/<id>/rate` | Page only | `{ actionId, rating, note? }`; `rating` is a whole number from 1 to 10 |
+| `POST api/sessions/<id>/rate` | Page only | `{ actionId, rating, scale: 4, note? }` for 1 to 4 whole stars. Omit `scale` only for 1 to 10 old points. |
 | `POST api/sessions/<id>/received` | Agent | `{}`; saves `receivedAt` one time and returns `{ receivedAt, replay }`. A later call returns the same time. An open session gets 409 `INVALID_TRANSITION`; the page credential gets 403. |
 | `POST api/sessions/<id>/outcome` | Agent | `{ actionId, summary }`; only after a submitted result, once |
 | `GET g/<capability>` | None (capability URL) | The page |

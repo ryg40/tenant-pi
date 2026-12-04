@@ -861,15 +861,14 @@ class Roles254(IsolatedConfig):
                                 "task-session result format", "Answer the user in the normal way."):
                     self.assertNotIn(removed, text)
 
-    def test_numbering_and_models_item_stay_unchanged(self):
-        expected = ("10. The model and thinking level come from the request or from the local defaults file "
-                    "`~/.config/herdr-skill/models.json`.")
+    def test_numbering_is_gapless_and_the_role_models_prefixes_are_named(self):
         for harness, text in self.prompts.items():
             with self.subTest(harness=harness):
                 numbers = [int(line.partition(". ")[0]) for line in text.splitlines()
                            if line.partition(". ")[0].isdigit()]
                 self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
-                self.assertIn(expected, text.splitlines())
+                self.assertIn("[Herdr app Start]", text)
+                self.assertIn("[Herdr app Role models]", text)
 
     def test_rendered_coordinator_prompt_size(self):
         for harness, r in self.resolved.items():

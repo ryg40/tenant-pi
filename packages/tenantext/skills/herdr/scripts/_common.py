@@ -357,6 +357,16 @@ def core_get(target):
     return "ok", data
 
 
+def ask_reply(output):
+    """Only a fresh assistant reply, never screen text or a reply recovered after an API error."""
+    head, separator, body = output.partition("--- reply ---\n")
+    notes = CONTRACT["ask"]
+    if not separator or any(marker in head for marker in ("--- screen tail ---", notes["no_new_reply_line"],
+                                                          notes["no_transcript_line"], notes["api_error_note"])):
+        return ""
+    return body.strip()
+
+
 def core_info(terminal):
     """The agent info of a herdr-core terminal in the shape of `herdr agent get`, so the shared code can use it.
 
@@ -575,7 +585,7 @@ DISK_NOTE = "note: Herdr gave no transcript path; the reply below is from the Pi
 AGY_TRANSCRIPT = os.path.join(".system_generated", "logs", "transcript.jsonl")
 # agy wraps the typed text: <USER_REQUEST>text</USER_REQUEST>, then metadata blocks.
 AGY_REQUEST = re.compile(r"<USER_REQUEST>(.*?)</USER_REQUEST>", re.DOTALL)
-AGY_NOTE = "note: the core gave no transcript path; the reply below is from the agy transcript on disk: "
+AGY_NOTE = "note: the reply below is from the agy transcript on disk: "
 AGY_CUT = "\n[... the agy transcript cut this reply; read the result file of the task; with no result file, read the rest on the screen of the pane ...]"
 
 

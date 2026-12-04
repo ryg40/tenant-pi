@@ -20,7 +20,7 @@ The type of a Compare session, for example `cfn-options` or `text-revision`. It 
 _Avoid_: Mode
 
 **Rating**:
-The judgment of the user on one session: a whole number from 1 to 10, shown as five stars with half stars.
+The judgment of the user on one session: a whole number from 1 to 4. Each point is one star.
 _Avoid_: Score, rank
 
 **Outcome**:

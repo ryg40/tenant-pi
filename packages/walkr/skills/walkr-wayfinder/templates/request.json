@@ -1,0 +1,35 @@
+{
+  "actionId": "chart-{{slug}}",
+  "workflow": "walkr-wayfinder",
+  "title": "{{title}}",
+  "brief": "{{brief}}",
+  "layout": "tree",
+  "items": [
+    {
+      "itemId": "{{node.itemId}}",
+      "kind": "decision",
+      "parentId": "{{node.parentId}}",
+      "branchLabel": "{{node.branchLabel}}",
+      "title": "{{node.title}}",
+      "status": "settled",
+      "settledAnswer": "{{node.answer}}"
+    },
+    {
+      "itemId": "{{choice.itemId}}",
+      "kind": "decision",
+      "parentId": "{{choice.parentId}}",
+      "title": "{{choice.title}}",
+      "prompt": "{{choice.prompt}}",
+      "actions": "submit-only",
+      "recommended": "opt-1",
+      "options": [
+        {
+          "optionId": "{{option.optionId}}",
+          "label": "{{option.label}}",
+          "summary": "{{option.summary}}",
+          "explanation": "{{option.details}}"
+        }
+      ]
+    }
+  ]
+}

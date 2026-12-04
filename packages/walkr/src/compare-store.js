@@ -6,7 +6,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { canonical, capture, fail, hash, id, inspect, readBytes } from "./store-files.js";
 import { isCanonicalAbsolute } from "./canonical-path.js";
 import { POSIX_ONLY_CODE, posixOnlyRefusal } from "./posix-only.js";
-import { RATING_MAX, RATING_MIN } from "./compare-stars.js";
+import { RATING_MAX, ratingStars, readRating } from "./compare-stars.js";
 import { PICKR_LIMITS, isPickrRating, pickrMeaning } from "./pickr.js";
 
 export const SCHEMA = "walkr-compare-session";
@@ -526,39 +526,38 @@ export class CompareStore {
     });
   }
 
-  /** Owner: rate the session from 1 to 10 (half stars). A later rating replaces the shown one; each stays in the record. */
+  /** Owner: rate the session from 1 to 4 stars. A later rating replaces the shown one; each stays in the record. */
   rate(sessionId, input) {
     const body = capture(input);
-    shape(body, ["actionId", "rating"], ["note"]);
+    shape(body, ["actionId", "rating"], ["scale", "note"]);
     shortId(body.actionId, "actionId");
     const requestSha256 = hash(canonical(body));
     return this.#mutate(sessionId, (doc) => {
       const prior = doc.ratings.find((rating) => rating.actionId === body.actionId);
-      if (prior) { receipt(prior, requestSha256); return { replay: true, value: { rating: prior, replay: true } }; }
-      if (!Number.isInteger(body.rating) || body.rating < RATING_MIN || body.rating > RATING_MAX) {
-        fail("INVALID_REQUEST", `rating is a whole number from ${RATING_MIN} to ${RATING_MAX}: one point for each half star.`);
-      }
+      if (prior) { receipt(prior, requestSha256); return { replay: true, value: { rating: readRating(prior), replay: true } }; }
+      const value = ratingStars(body.rating, body.scale);
+      if (value === null) fail("INVALID_REQUEST", "Use 1 to 4 whole stars with scale 4, or 1 to 10 whole points without scale.");
       const note = text(body.note, "Rating note", { optional: true, empty: true, max: 2000 });
-      const rating = { actionId: body.actionId, requestSha256, value: body.rating, ...(note?.trim() ? { note } : {}), at: now() };
+      const rating = { actionId: body.actionId, requestSha256, scale: RATING_MAX, value, ...(note?.trim() ? { note } : {}), at: now() };
       doc.ratings.push(rating);
       return { value: { rating, replay: false } };
     });
   }
 }
 
-const current = (doc) => doc.ratings.at(-1) ?? null;
-
 function summary(doc) {
   const picked = doc.options.find((option) => option.optionId === doc.result?.pick);
   return {
     sessionId: doc.sessionId, workflow: doc.workflow, title: doc.title, status: doc.status, createdAt: doc.createdAt, updatedAt: doc.updatedAt,
     options: doc.options.length, pick: doc.result ? doc.result.pick : undefined, ...(picked ? { pickLabel: picked.label } : {}),
-    rating: current(doc)?.value ?? null, hasOutcome: Boolean(doc.outcome), isNew: !doc.seenAt, ...(doc.round > 1 ? { round: doc.round } : {}),
+    rating: readRating(doc.ratings.at(-1))?.value ?? null, hasOutcome: Boolean(doc.outcome), isNew: !doc.seenAt, ...(doc.round > 1 ? { round: doc.round } : {}),
     // The page finds the later rounds of a session in the rows: each row that names it here.
     ...(doc.previous ? { previousSessionId: doc.previous.sessionId } : {}),
   };
 }
 
 function view(doc) {
-  return { ...structuredClone(doc), rating: current(doc), isNew: !doc.seenAt };
+  const copy = structuredClone(doc);
+  copy.ratings = copy.ratings.map(readRating);
+  return { ...copy, rating: copy.ratings.at(-1) ?? null, isNew: !doc.seenAt };
 }

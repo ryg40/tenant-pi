@@ -38,8 +38,8 @@ and data: images work. Text and Markdown show as plain text. With a source, the 
 Sessions are saved under HUMAN_REVIEW_COMPARE_ROOT, default ~/.local/.walkr/compare, as
 <root>/sessions/<timestamped-session-id>/session.json. Records are never deleted.
 The page lists every session, the newest first, and marks a session as new until the owner opens it.
-Only the private page of the owner records the pick, the comments and the rating (1 to 10, one point for each
-half star). Relay the page URL to the owner; never open it, pick or rate.
+Only the private page of the owner records the pick, the comments and the rating (1 to 4 whole stars).
+Relay the page URL to the owner; never open it, pick or rate.
 Retry an uncertain request with the exact same file and action ID.
 A command starts the background Walkr server when none runs for the state directory.
 No browser opens automatically.

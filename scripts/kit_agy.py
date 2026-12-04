@@ -20,7 +20,7 @@ Actions:
           3. link each --skill folder as <gemini>/config/skills/<name>; always link the command skills of
              CORE_COMMAND_SKILLS (/ste and /ops-footer) from packages/agy/skills/; when herdr is in the list, also
              link the command skills of HERDR_COMMAND_SKILLS from there; remove each link there that points into the
-             kit and is not in the list. With --walkr, link the three Walkr skills (see Walkr links); without it,
+             kit and is not in the list. With --walkr, link the Walkr skills (see Walkr links); without it,
              remove the Walkr links of the kit
           4. set the hooks.json key tenant-kit: the kit command rules for run_command
           5. with the OpenViking Claude Code plugin only: the hooks.json key openviking, mcpServers.openviking in
@@ -119,11 +119,13 @@ it.
 Links: a free place gets a link; a broken link or a link into the kit is replaced; each other file, folder or link
 stays byte-equal, with one line `skipped: ...`. A link is the kit's when its own target path (the first hop, not
 the end of a chain of links) lies in the kit folder. The kit writes through no link below <gemini>.
-Walkr links: the Walkr skills walkr, walkr-compare and walkr-feedback of the kit are templates with {{...}}
+Walkr links: the Walkr skills walkr, walkr-compare, walkr-feedback, walkr-wayfinder and walkr-grill-me of the kit are templates with {{...}}
 placeholders. The Walkr setup (packages/walkr/src/setup.js) writes the rendered copies to ~/.agents/skills/<name>. With
 --walkr, apply links <gemini>/config/skills/<name> to that copy, by the rules of Links. A link there is also the
 kit's when its own target path is ~/.agents/skills/<the same name>, so apply keeps or replaces it and remove deletes
-it. A copy with no SKILL.md gets no link and one line `walkr: ...` (plan says that apply links it when it exists),
+it for the three original names. For walkr-wayfinder and walkr-grill-me, apply records a new link by making a second
+hard link to the symlink itself under config. Only that same link counts as kit-owned, even after its target disappears.
+A copy with no SKILL.md gets no link and one line `walkr: ...` (plan says that apply links it when it exists),
 and a Walkr link of the kit at that place is removed; the exit stays 0. With a home folder that is not absolute, the kit writes no Walkr link and says so.
 JSON files: an absent or empty file counts as {}; a link, invalid JSON, or a container of the kit of the wrong type
 is skipped with one line (mcpServers when the kit adds its entry; permissions and permissions.allow on each edit of
@@ -182,7 +184,8 @@ HERDR_COMMAND_SKILLS = ("handoff_coordinator", "spawn_agent")
 CORE_COMMAND_SKILLS = ("ste", "ops-footer")
 # The skills of the module walkr (SKILL_NAMES of packages/walkr/src/setup.js). Their kit folders are templates, so agy
 # gets a link to the copy that the Walkr setup renders into ~/.agents/skills/<name>.
-WALKR_SKILLS = ("walkr", "walkr-compare", "walkr-feedback")
+PLANNING_SKILLS = ("walkr-wayfinder", "walkr-grill-me")
+WALKR_SKILLS = ("walkr", "walkr-compare", "walkr-feedback") + PLANNING_SKILLS
 OKKNOW_RULES = ("command(okknow read)", "command(okknow ls)", "command(okknow search)")
 HELIUMPUBLIC_RULES = tuple("command(heliumpublic " + name + ")" for name in ("tab", "get", "snapshot", "screenshot", "open"))
 SANDBOX_SKILLS = ("herdr", "dummies", "okknow", "heliumpublic")
@@ -248,11 +251,19 @@ def walkr_copy(home, name):
     return home / ".agents" / "skills" / name
 
 
+def planning_link_record(path):
+    return path.parent.parent / (".kit-agy-link-" + path.name)
+
+
 def is_walkr_link(path, home):
-    """True when path is the kit's link to the rendered copy of its Walkr skill: the name is a Walkr skill and the own
-    target of the link (the first hop) is ~/.agents/skills/<the same name>, also when that copy is absent."""
-    return (path.name in WALKR_SKILLS and path.is_symlink()
-            and first_hop(path) == os.path.abspath(walkr_copy(home, path.name)))
+    """Check the first hop, and for planning skills require the symlink inode saved at creation."""
+    if (path.name not in WALKR_SKILLS or not path.is_symlink()
+            or first_hop(path) != os.path.abspath(walkr_copy(home, path.name))):
+        return False
+    if path.name in PLANNING_SKILLS:
+        record = planning_link_record(path)
+        return record.is_symlink() and os.path.samestat(record.lstat(), path.lstat())
+    return True
 
 
 def node_command(path):
@@ -543,7 +554,19 @@ class Run:
         if owned(dest):
             self.say("unlink: " + str(dest))
             if not self.dry:
+                if dest.name in PLANNING_SKILLS and is_walkr_link(dest, self.home):
+                    planning_link_record(dest).unlink()
                 dest.unlink()
+
+    def clear_orphan_record(self, dest):
+        record = planning_link_record(dest)
+        if (record.is_symlink() and first_hop(record) == os.path.abspath(walkr_copy(self.home, dest.name))
+                and not (dest.is_symlink() and os.path.samestat(dest.lstat(), record.lstat()))):
+            self.say("unlink: " + str(record))
+            if not self.dry:
+                record.unlink()
+            return True
+        return False
 
     def is_own_walkr(self, dest):
         """A link at a Walkr place that the kit may replace or delete: a link into the kit or a Walkr link."""
@@ -583,8 +606,20 @@ class Run:
             walkr = False
         for name in WALKR_SKILLS:
             dest, copy = folder / name, walkr_copy(self.home, name)
+            orphan = name in PLANNING_SKILLS and self.clear_orphan_record(dest)
             if walkr and (copy / "SKILL.md").is_file():
-                self.link(copy, dest, owned=self.is_own_walkr)
+                if name in PLANNING_SKILLS:
+                    if dest.is_symlink() and first_hop(dest) == os.path.abspath(copy):
+                        continue  # Never adopt an existing link.
+                    record = planning_link_record(dest)
+                    if not orphan and os.path.lexists(record):
+                        self.say("skipped: existing Walkr link record " + str(record))
+                        continue
+                    self.link(copy, dest, owned=self.is_own_walkr)
+                    if not self.dry and dest.is_symlink() and os.readlink(dest) == str(copy):
+                        os.link(dest, record, follow_symlinks=False)
+                else:
+                    self.link(copy, dest, owned=self.is_own_walkr)
                 continue
             if walkr and self.dry:
                 # install.sh runs the Walkr setup after its plan and before the agy step, so apply can find the copy.
@@ -1074,6 +1109,11 @@ class Run:
                     self.unlink_kit(entry, owned=self.is_own_walkr if sub == "skills" else is_kit_link)
         if not self.safe_dir(self.config, create=False):
             return
+
+        folder = self.config / "skills"
+        if not os.path.lexists(folder) or self.safe_dir(folder, create=False):
+            for name in PLANNING_SKILLS:
+                self.clear_orphan_record(folder / name)
 
         def hooks(data, path):
             for key in ("tenant-kit", "openviking"):

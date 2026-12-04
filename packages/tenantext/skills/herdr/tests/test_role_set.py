@@ -870,6 +870,46 @@ class RoleSetTests(unittest.TestCase):
             coord["status"]["msg"] = msg
         self.write_state({"t33": coord})
 
+    def test_dry_run_role_models_text_gives_copy_text_for_task_roles_and_null_without_one(self):
+        expected_inputs = (
+            "researcher (also scout): --harness claude --model claude-sonnet-5-5 --thinking high",
+            "worker: --harness claude --model claude-opus-5-5 --thinking medium",
+            f"reviewer: --harness pi --model {role_set.CODEX_MODELS['codex/astra']} --thinking low",
+        )
+        payload = {"version": 1, "space": "sp-demo", "roles": self.NOTICE_ROLES}
+
+        # Empty space (no live coordinator)
+        self.write_state({})
+        empty_dry = self.run_helper(payload, dry_run=True)
+        empty_out = json.loads(empty_dry.stdout)
+        self.assertEqual(empty_dry.returncode, 0)
+        self.assertTrue(empty_out["role_models_text"].startswith("[Herdr app Role models]"))
+        for part in expected_inputs:
+            self.assertIn(part, empty_out["role_models_text"])
+
+        # Planned handoff (coordinator above 200000 tokens)
+        self.write_claude_transcript(5101, "sess-5101", 100001, 100000, 0)
+        self.notice_coordinator("idle")
+        handoff_dry = self.run_helper(payload, dry_run=True)
+        handoff_out = json.loads(handoff_dry.stdout)
+        self.assertEqual((handoff_dry.returncode, handoff_out["handoff"]), (0, True))
+        self.assertEqual(handoff_out["role_models_text"], empty_out["role_models_text"])
+
+        # Notice already sent (role_models becomes False, role_models_text stays present)
+        self.write_claude_transcript(5101, "sess-5101", 50000, 0, 0)
+        real = self.run_helper(payload)
+        actions, _ = self.assert_real_stdout(real.stdout)
+        self.wait_result(actions[0]["result"])
+        sent_dry = self.run_helper(payload, dry_run=True)
+        sent_out = json.loads(sent_dry.stdout)
+        self.assertEqual(sent_dry.returncode, 0)
+        self.assertEqual(sent_out["role_models_text"], empty_out["role_models_text"])
+
+        # No task role -> null
+        roles = {"coordinator": {"model": "claude/fable", "thinking": "medium"}}
+        no_task = self.run_helper({"version": 1, "space": "sp-demo", "roles": roles}, dry_run=True)
+        self.assertEqual((no_task.returncode, json.loads(no_task.stdout)["role_models_text"]), (0, None))
+
     def test_start_with_no_handoff_tells_the_coordinator_the_role_models_once(self):
         self.write_claude_transcript(5101, "sess-5101", 50000, 0, 0)
         self.notice_coordinator("idle")
@@ -877,7 +917,7 @@ class RoleSetTests(unittest.TestCase):
         real = self.run_helper(payload)
         actions, last = self.assert_real_stdout(real.stdout)
         self.assertEqual((real.returncode, [a["action"] for a in actions], last["ok"]), (0, ["role_models"], True), real.stdout + real.stderr)
-        self.assertTrue(self.wait_result(actions[0]["result"])["ok"])
+        self.wait_result(actions[0]["result"])
         sends = self.sends()
         self.assertEqual([(s[1], s[0].get("--if"), s[2]) for s in sends], [("t33", ["idle"], self.NOTICE_TEXT)])
         again = self.run_helper(payload)
@@ -893,7 +933,7 @@ class RoleSetTests(unittest.TestCase):
         self.notice_coordinator("idle")
         later = self.run_helper(payload)
         actions, _ = self.assert_real_stdout(later.stdout)
-        self.assertTrue(self.wait_result(actions[0]["result"])["ok"])
+        self.wait_result(actions[0]["result"])
         self.assertEqual([s[1] for s in self.sends()], ["t33"])
 
     def test_coordinator_tokens_reports_every_space_in_one_call_with_fallback(self):

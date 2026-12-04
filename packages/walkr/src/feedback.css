@@ -40,8 +40,13 @@
 #app[data-mode="feedback"] .cmp-context,
 #app[data-mode="feedback"] .cmp-pickr-bar {
   width: 100%;
-  max-width: 920px;
+  max-width: none;
   margin-inline: auto;
+}
+/* The session head stays at the top of the scrolling workspace, so the title and the answer count stay in view. */
+#app[data-mode="feedback"] .cmp-session-head {
+  position: sticky; top: -12px; z-index: 6; margin-top: -12px; padding: 12px 0 8px;
+  background: var(--stage, var(--canvas)); box-shadow: 0 6px 8px -8px var(--shadow);
 }
 #app[data-mode="feedback"] .cmp-session-head h1 { font-size: 19px; font-weight: 650; }
 #app[data-mode="feedback"] .cmp-context {
@@ -53,7 +58,7 @@
 /* ---- Feedback workspace (A2UI surfaces) ---- */
 .fb-work {
   display: flex; flex: 1 1 auto; flex-direction: column;
-  width: 100%; max-width: 920px; margin: 0 auto; padding-bottom: 28px; min-width: 0;
+  width: 100%; max-width: none; margin: 0 auto; padding-bottom: 28px; min-width: 0;
 }
 
 /* Transparent structural & sub-surface hosts so only cards and folds carry card chrome. */
@@ -143,6 +148,17 @@
 .fb-work .a2-chat-agent details.a2-fold > .a2-column {
   gap: 10px; padding: 10px 12px 12px; border-top: 1px solid var(--hair); background: var(--card);
 }
+/* Settled item: the whole thread is one fold below the item head. */
+.fb-work details.a2-fold[data-a2ui-id="thread"] {
+  border: 1px solid var(--hair); border-radius: 12px; background: var(--rail); overflow: hidden;
+}
+.fb-work details.a2-fold[data-a2ui-id="thread"] > summary {
+  padding: 8px 12px; font-size: 13px; font-weight: 600; color: var(--strong-txt); cursor: pointer;
+}
+.fb-work details.a2-fold[data-a2ui-id="thread"] > summary:hover { background: var(--soft); }
+.fb-work details.a2-fold[data-a2ui-id="thread"] > .a2-column {
+  padding: 12px; border-top: 1px solid var(--hair); background: var(--card);
+}
 .fb-work [data-a2ui-id$="-opts"] { gap: 8px; }
 .fb-work [data-a2ui-id$="-card"].a2-card {
   border: 1px solid var(--hair); border-radius: 12px; background: var(--rail); padding: 10px 12px;
@@ -159,18 +175,18 @@
 .fb-work [data-a2ui-id="preview-pickr"] { gap: 6px; }
 .fb-work [data-a2ui-id="preview-pickr"]:not(:has(> :not([hidden]))) { display: none; }
 .fb-work [data-a2ui-id="preview-wrap"] {
-  position: relative; width: 100%; height: 300px; min-height: 180px;
+  position: relative; width: 100%; height: 640px; min-height: 160px;
   overflow: hidden; border: 1px solid var(--card-border); border-radius: 12px;
   background: #fff; resize: vertical;
 }
 .fb-work [data-a2ui-id$="-fwrap"] {
-  position: relative; width: 100%; height: 220px; min-height: 160px;
+  position: relative; width: 100%; height: 320px; min-height: 160px;
   overflow: hidden; border: 1px solid var(--hair); border-radius: 10px;
   background: #fff; resize: vertical;
 }
 .fb-work [data-a2ui-id^="ov-wrap-"],
 .fb-work [data-a2ui-id$="-ovw"] {
-  position: relative; width: 100%; height: 200px; min-height: 140px;
+  position: relative; width: 100%; height: 480px; min-height: 140px;
   overflow: hidden; background: #fff; resize: vertical;
 }
 .fb-work [data-a2ui-id="preview-wrap"] > iframe,
@@ -183,6 +199,7 @@
 .fb-work [data-zoom] > iframe {
   width: calc(100% / var(--zoom, 1)); height: calc(100% / var(--zoom, 1));
   transform-origin: top left; transform: scale(var(--zoom, 1));
+  flex-shrink: 0; /* the frame is a flex child: without this a zoom below 100% shrinks back and leaves a blank band */
 }
 .fb-work [data-zoom="25%"] { --zoom: 0.25; }
 .fb-work [data-zoom="33%"] { --zoom: 0.33; }
@@ -313,8 +330,8 @@
   .fb-work [data-a2ui-surface^="fb-item-"] { padding: 14px 14px; border-radius: 14px; }
   .fb-work .a2-chat-agent > :not(:first-child) { margin-left: 4px; padding-left: 10px; }
   .fb-work .a2-chat-owner { max-width: 90%; padding: 9px 14px; }
-  .fb-work [data-a2ui-id="preview-wrap"] { height: 220px; min-height: 160px; }
+  .fb-work [data-a2ui-id="preview-wrap"] { height: 420px; min-height: 160px; }
   .fb-work [data-a2ui-id$="-fwrap"],
   .fb-work [data-a2ui-id^="ov-wrap-"],
-  .fb-work [data-a2ui-id$="-ovw"] { height: 180px; min-height: 140px; }
+  .fb-work [data-a2ui-id$="-ovw"] { height: 320px; min-height: 140px; }
 }

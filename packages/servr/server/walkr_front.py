@@ -33,7 +33,7 @@ import urllib.parse
 # The program that marks Walkr as installed, on the PATH of the server process.
 PROGRAM = 'walkr-compare'
 # SERVER_PROTOCOL of packages/walkr/src/paths.js: a live server of another protocol does not count.
-PROTOCOL = 11
+PROTOCOL = 12
 # The whole probe (connect, request, answer) takes this long at most, so /healthz stays fast when the record is stale
 # or a slow program holds the recorded port.
 PROBE_SECONDS = 0.5

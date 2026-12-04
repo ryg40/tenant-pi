@@ -175,8 +175,7 @@ A result without `nextRound` (the owner selected Submit (done)) ends the compari
 
 ## History and ratings
 
-The page keeps every session. The owner steps through them and rates each one from half a star to five stars.
-The record saves the rating as a whole number from 1 to 10: one point for each half star.
+The page keeps every session. The owner can rate each session with 1 to 4 whole stars.
 
 Before a new session, run `list` and read the last rated sessions of the same `workflow` with `view`.
-A rating of 4 or less with its note says what to avoid. A rating of 8 or more says what to repeat. Say in one sentence what you changed because of them.
+A rating of 1 or 2 with its note says what to avoid. A rating of 4 says what to repeat. Say in one sentence what you changed because of them.

@@ -100,12 +100,20 @@ function writeAt(root, pointer, value) {
   }
   node = root;
   for (const step of steps.slice(0, -1)) {
+    // Direct guard in the write loop for CodeQL js/prototype-polluting-assignment.
+    if (step === "__proto__" || step === "constructor" || step === "prototype") {
+      return `path step "${step}" is not allowed`;
+    }
     if (!Object.hasOwn(node, step) || node[step] === null || typeof node[step] !== "object") {
       node[step] = {};
     }
     node = node[step];
   }
-  node[steps[steps.length - 1]] = value;
+  const last = steps[steps.length - 1];
+  if (last === "__proto__" || last === "constructor" || last === "prototype") {
+    return `path step "${last}" is not allowed`;
+  }
+  node[last] = value;
   return null;
 }
 

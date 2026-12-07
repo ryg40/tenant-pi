@@ -121,18 +121,43 @@ def health_pid(port):
     return json.loads(body).get('pid') if status == 200 else None
 
 
+UNIX_SOCKET_MAX_BYTES = 99
+SCRATCH_SOCKET_SUFFIX = '/home/.local/state/tenant-servr/serve.sock'
+
+
+def scratch_tempdir():
+    """A TemporaryDirectory whose resolved `serve.sock` path stays under 100 bytes whatever TMPDIR is."""
+    prefix = 'sv-'
+    # tempfile appends 8 random ASCII characters after `prefix`.
+    max_base = UNIX_SOCKET_MAX_BYTES - len(f'/{prefix}' + ('x' * 8) + SCRATCH_SOCKET_SUFFIX)
+    candidates = [tempfile.gettempdir()]
+    for fallback in ('/tmp', '/var/tmp'):
+        if fallback not in candidates:
+            candidates.append(fallback)
+    for candidate in candidates:
+        try:
+            resolved = str(Path(candidate).resolve())
+        except OSError:
+            continue
+        if (len(os.fsencode(resolved)) <= max_base
+                and os.path.isdir(resolved)
+                and os.access(resolved, os.W_OK | os.X_OK)):
+            return tempfile.TemporaryDirectory(prefix=prefix, dir=resolved)
+    return tempfile.TemporaryDirectory(prefix=prefix)
+
+
 class Scratch:
     """A scratch home with its own config, store and state, and a free port. The real home is never used."""
 
     def __init__(self, test, key_store='file'):
-        temp = tempfile.TemporaryDirectory(prefix='servr-test-')
+        temp = scratch_tempdir()
         test.addCleanup(temp.cleanup)
         self.base = Path(temp.name).resolve()
         self.home = self.base / 'home'
         self.home.mkdir()
         self.store = self.home / '.local/share/tenant-artifactr/store'
         self.state = self.home / '.local/state/tenant-servr/server.json'
-        # The Unix socket of the serve host (a path of at most 107 bytes: keep TMPDIR short).
+        # The Unix socket of the serve host (kept under 100 bytes by scratch_tempdir; macOS limit is 104, Linux 108).
         self.socket = self.state.with_name('serve.sock')
         self.port = free_port()
         # A clean scan by default: the seam replaces the kit scanner, which needs the Betterleaks binary.

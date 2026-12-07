@@ -1665,6 +1665,15 @@ assert.equal(capped.surfaceCapped, true);
 assert.equal(store.hasCappedSurfaces(), true);
 store.reset();
 assert.equal(store.hasCappedSurfaces(), false);
+
+// 9. Refusal of __proto__ through the writeAt path (writeInputByPath).
+const protoTarget = makeSurface([{ label: "A", draftKey: "k-a" }], "r6");
+assert.equal(store.applyFrame(JSON.stringify([
+  { version: "1.0", createSurface: { surfaceId: SID, catalogId: CATALOG, ...protoTarget } },
+])).ok, true);
+assert.equal(store.writeInputByPath(SID, "/__proto__/polluted", true).ok, false);
+assert.equal({}.polluted, undefined);
+store.reset();
 """
 
     # Reuses the surface harness of SCRIPT. hasActiveDraft() holds the inbox reload, so a wrong false loses typed text.

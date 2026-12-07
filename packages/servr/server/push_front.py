@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import selectors
 import shutil
 import signal
@@ -110,11 +111,34 @@ def validate_vapid_private_scalar(value):
 
 
 def leader_exited(child):
-    """Return True if `child` has exited, observing without reaping via `waitid(..., WNOWAIT)`."""
+    """Return True if `child` has exited, observing without reaping via `waitid(..., WNOWAIT)` or a kqueue filter."""
+    # Feature check, not a platform name: Python on macOS and the BSDs has no os.waitid.
+    if not hasattr(os, 'waitid'):
+        return _leader_exited_kqueue(child)
     try:
         return os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None
     except ChildProcessError:
         return True
+
+
+def _leader_exited_kqueue(child):
+    """Return True if `child` has exited, using a one-shot kqueue `NOTE_EXIT` probe that never reaps."""
+    if child.returncode is not None:
+        return True
+    kq = select.kqueue()
+    try:
+        event = select.kevent(
+            child.pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXIT)
+        try:
+            kq.control([event], 0, 0)
+        except ProcessLookupError:
+            # macOS refuses to attach to a zombie with ESRCH. The pid is our own child and nothing reaps it before
+            # CancelScope.retire(), so the zombie keeps the pid and no other process can hold it: ESRCH means exited.
+            return True
+        # FreeBSD attaches to a zombie and fires at once; an exit after the attach fires too.
+        return any(fired.fflags & select.KQ_NOTE_EXIT for fired in kq.control(None, 1, 0))
+    finally:
+        kq.close()
 
 
 def wait_leader_unreaped(child, pidfd, timeout):

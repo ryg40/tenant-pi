@@ -495,10 +495,17 @@ function place(root, pointer, value) {
   }
   node = root;
   for (const step of steps.slice(0, -1)) {
+    // Direct guard in the write loop for CodeQL js/prototype-polluting-assignment.
+    if (step === "__proto__" || step === "constructor" || step === "prototype") {
+      return `the path step "${step}" is not allowed`;
+    }
     if (!Object.hasOwn(node, step) || node[step] === null || typeof node[step] !== "object") node[step] = {};
     node = node[step];
   }
   const last = steps.at(-1);
+  if (last === "__proto__" || last === "constructor" || last === "prototype") {
+    return `the path step "${last}" is not allowed`;
+  }
   if (value === undefined) { if (Array.isArray(node)) node.splice(Number(last), 1); else delete node[last]; }
   else node[last] = value;
   return null;

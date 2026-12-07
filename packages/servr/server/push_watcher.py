@@ -12,8 +12,9 @@ a small bounded queue (`MAX_SEND_QUEUE`, at most one pending entry per pane):
    with a bounded timeout (does not open a chat WebSocket and does not count against the 4-socket pool). A `blocked`
    wait shorter than one poll interval (10 seconds) can be missed. Watches local panes (`machine` null and no `/` in
    `address`) and checked other-machine coordinator panes (`role == 'coordinator'`, `<machine>/t[0-9a-z]+`); other
-   non-local panes stay out. Leader exit is observed without reaping (`waitid(..., WNOWAIT)`), and the process group ID
-   is signaled and cleared under one lock before the leader is reaped so a reused process group ID is never signaled.
+   non-local panes stay out. Leader exit is observed without reaping (`waitid(..., WNOWAIT)`, or a one-shot kqueue
+   `NOTE_EXIT` probe where `os.waitid` is missing, as on macOS), and the process group ID is signaled and cleared under
+   one lock before the leader is reaped so a reused process group ID is never signaled.
    The first successful poll after start records the current state and pushes nothing. Each transition into `blocked`
    pushes once for that episode (`question`, `permission` or `auth` when the bridge reports `kind`, else `waiting`;
    remote coordinator pushes use `<machine> / <name>: <kind>`, and C-4 log lines accept checked `<machine>/t[0-9a-z]+`

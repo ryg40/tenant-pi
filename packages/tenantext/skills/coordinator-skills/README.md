@@ -30,7 +30,7 @@ Start a new session, or run `/reload` in Pi, to load the skills.
 
 `wayfinder` reads the tracker document `docs/agents/issue-tracker.md` of the repository. Without that file it stops. `wayfinder`, `research`, `prototype` and `get-status` start Herdr panes with the kit skill `herdr`. They name OpenKnowledge through the `okknow` skill of the optional `okknow` module, and knowledge sources and review tools that the kit does not install: OpenViking, the LLM-WIKI tools of Pi, the `walkr` skill, `pidesktop` and an artifact server.
 
-`off-the-rails` reads the tracker document, the merges and the session notes under `.local/`, and scores the open work for the critical path to a running version in dev. It is read-only; it posts one comment only on the word of the user.
+`context-swarm-review` starts four Herdr scout panes that gather context into files; the session that runs it reviews each map and ticket against what is built, judges the scope creep and makes only the tracker writes that the user approves. Its arguments set the scouts and the scope. It needs the kit skill `herdr`, and the tracker document with its token for the tracker part; Walkr Feedback of the optional `walkr` module is optional. It replaces `off-the-rails`; after an update, delete a link `off-the-rails` that an earlier install left in a skill folder of a harness. In Pi, the prompt `prompts/context-swarm-review.md` of this package names the `SKILL.md` to read, because Pi does not show the model a skill that only the user starts; `/skill:context-swarm-review` is the native form. Not verified: the prompt in a live Pi session.
 
 `pr` names `pidesktop` for a screenshot. `show-me` names the `walkr` skill and `pidesktop` for the review of an HTML artifact. The kit does not install them. Without them, use the text forms and Mermaid.
 
@@ -154,7 +154,7 @@ To make the estimate again:
 
 ## Rules for a cross-skill call
 
-A skill that needs another skill says: "Load the <name> skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi." The case of the first letter is free. The rest is exact, with single spaces. `<name>` is a skill of this component, or the kit skill `herdr`. A skill that only the user starts is never loaded from another skill: `grill-me`, `to-spec`, `to-tickets`, `wayfinder`, `retro`, `get-status`, `dummies`, `off-the-rails`.
+A skill that needs another skill says: "Load the <name> skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi." The case of the first letter is free. The rest is exact, with single spaces. `<name>` is a skill of this component, or the kit skill `herdr`. A skill that only the user starts is never loaded from another skill: `grill-me`, `to-spec`, `to-tickets`, `wayfinder`, `retro`, `get-status`, `dummies`, `context-swarm-review`.
 
 The test `tests/test_skill_invariants.py` of the kit checks these rules in each `.md` file of a skill directory and in this file.
 

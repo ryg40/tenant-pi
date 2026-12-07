@@ -67,6 +67,9 @@ facts = {"name": "proj-" + role + "-1", "pane_id": "w7:p3", "model": model, "mod
 if spec.get("exit") == 1:
     print("error: agent start failed and the new pane was closed: no agent", file=sys.stderr)
     sys.exit(1)
+if spec.get("exit") == 5:
+    print("error: the role models in force give the worker another model. No pane was started.", file=sys.stderr)
+    sys.exit(5)
 if spec.get("exit") == 4:
     print(json.dumps(dict(facts, status="blocked")))
     print("The agent stopped at a startup question (for example folder trust).", file=sys.stderr)
@@ -482,6 +485,12 @@ test("a failed start gives an error result with the exit code and the output tai
 	assert.equal(blocked.details.spawn.pane_id, "w7:p3");
 
 	assert.equal(f.spawnCalls().length, 3);
+
+	// Exit 5: the inputs differ from the role models in force.
+	f.spawnSpec({ exit: 5 });
+	const differs = await f.run("herdr_spawn", spawnTask(f.root, { reply: "never" }));
+	assert.equal(differs.isError, true);
+	assert.equal(differs.details.exitCode, 5);
 	assert.equal(await f.status(), "No herdr watches in this session.");
 	assert.deepEqual(readdirSync(f.tmp), []);
 	await new Promise(done => setTimeout(done, 200));

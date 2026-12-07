@@ -6,15 +6,15 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { canonical, capture, fail, hash, id, inspect, readBytes } from "./store-files.js";
 import { isCanonicalAbsolute } from "./canonical-path.js";
 import { POSIX_ONLY_CODE, posixOnlyRefusal } from "./posix-only.js";
-import { RATING_MAX, ratingStars, readRating } from "./compare-stars.js";
-import { PICKR_LIMITS, isPickrRating, pickrMeaning } from "./pickr.js";
+import { PICKR_LIMITS, legacyRatingOnly, shownMarks } from "./pickr.js";
+import { REPO_NAME, isHerdrWorkspace } from "./session-origin.js";
 
 export const SCHEMA = "walkr-compare-session";
 export const VERSION = 1;
 const RECORD = "session.json";
 const SESSION = /^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$/;
 const WORKFLOW = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const REPO = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const REPO = REPO_NAME;
 const FORMATS = new Set(["html", "text", "markdown"]);
 // `preview`: the bytes of the content of one next round preview.
 export const LIMITS = { options: [2, 4], content: 1024 * 1024, preview: 16 * 1024, text: 8000, short: 200, clarifications: 12, nextRounds: 4, rounds: 20, pickr: PICKR_LIMITS.marks, pickrPath: PICKR_LIMITS.path };
@@ -83,7 +83,7 @@ function receipt(prior, requestSha256) {
 }
 
 function normalizeCreate(body) {
-  shape(body, ["actionId", "workflow", "title", "brief", "options"], ["clarifications", "repo", "source", "recommended", "nextRounds", "previous"]);
+  shape(body, ["actionId", "workflow", "title", "brief", "options"], ["clarifications", "repo", "herdr", "source", "recommended", "nextRounds", "previous"]);
   shortId(body.actionId, "actionId");
   if (typeof body.workflow !== "string" || !WORKFLOW.test(body.workflow)) {
     fail("INVALID_REQUEST", "workflow uses 1-64 lowercase letters, digits or hyphens, and starts with a letter or digit.");
@@ -94,6 +94,13 @@ function normalizeCreate(body) {
     if (typeof body.repo.name !== "string" || !REPO.test(body.repo.name)) fail("INVALID_REQUEST", "repo.name uses 1-100 letters, digits, dots, underscores or hyphens.");
     out.repo = { name: body.repo.name };
     if (body.repo.revision !== undefined) out.repo.revision = text(body.repo.revision, "Repository revision", { max: LIMITS.short });
+  }
+  if (body.herdr !== undefined) {
+    shape(body.herdr, ["workspace"]);
+    if (!isHerdrWorkspace(body.herdr.workspace)) {
+      fail("INVALID_REQUEST", "herdr.workspace uses 1-100 visible characters with spaces allowed inside and no control or format characters.");
+    }
+    out.herdr = { workspace: body.herdr.workspace };
   }
   out.clarifications = [];
   if (body.clarifications !== undefined) {
@@ -166,38 +173,39 @@ function normalizeCreate(body) {
   return out;
 }
 
-/** Validate Pickr marks of a submit and derive `meaning` from `rating`. */
+/**
+ * Validate Pickr marks of a submit. Any legacy `rating` field is ignored and never stored. A legacy mark with a rating
+ * and no comment says nothing now, so it is dropped and the rest of the request stays.
+ */
 function normalizePickr(raw, options) {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) fail("INVALID_REQUEST", "pickr must be a list of marks.");
   if (raw.length > LIMITS.pickr) fail("INVALID_REQUEST", `Supply at most ${LIMITS.pickr} Pickr marks.`);
   const known = new Set(options.map((option) => option.optionId));
   const seen = new Map();
-  return raw.map((item) => {
-    shape(item, ["optionId", "component", "path", "rating"], ["comment", "text"]);
+  return raw.flatMap((item) => {
+    shape(item, ["optionId", "component", "path"], ["comment", "text", "rating"]);
     if (typeof item.optionId !== "string" || !known.has(item.optionId)) {
       fail("INVALID_REQUEST", "Each Pickr mark must name an option of this session.");
     }
     const component = text(item.component, "Pickr component", { max: LIMITS.short });
     const partPath = text(item.path, "Pickr path", { max: LIMITS.pickrPath });
-    if (!isPickrRating(item.rating)) {
-      fail("INVALID_REQUEST", "Pickr rating must be a whole number from 1 to 4.");
-    }
-    const comment = text(item.comment, "Pickr comment", { optional: true, empty: true, max: LIMITS.text });
+    const legacy = legacyRatingOnly(item);
+    const comment = text(item.comment, "Pickr comment", legacy ? { optional: true, empty: true, max: LIMITS.text } : { max: LIMITS.text });
     const snippet = text(item.text, "Pickr text", { optional: true, empty: true, max: LIMITS.short });
+    // A dropped legacy mark still reserves its path, so two marks on one optionId and path stay refused.
     let paths = seen.get(item.optionId);
     if (!paths) { paths = new Set(); seen.set(item.optionId, paths); }
     if (paths.has(partPath)) fail("INVALID_REQUEST", "Two Pickr marks cannot share the same optionId and path.");
     paths.add(partPath);
-    return {
+    if (legacy) return [];
+    return [{
       optionId: item.optionId,
       component,
       path: partPath,
-      rating: item.rating,
-      meaning: pickrMeaning(item.rating),
-      ...(comment?.trim() ? { comment } : {}),
+      comment,
       ...(snippet?.trim() ? { text: snippet } : {}),
-    };
+    }];
   });
 }
 
@@ -434,7 +442,7 @@ export class CompareStore {
       const doc = {
         schema: SCHEMA, version: VERSION, sessionId, createdAt, updatedAt: createdAt, revision: 1, status: "open",
         createAction: { actionId: body.actionId, requestSha256, at: createdAt },
-        ...fields, result: null, outcome: null, ratings: [],
+        ...fields, result: null, outcome: null,
       };
       await this.#commit(dir, doc, null);
       return { result: { sessionId, replay: false }, view: view(doc) };
@@ -453,9 +461,9 @@ export class CompareStore {
     shortId(body.actionId, "actionId");
     const requestSha256 = hash(canonical(body));
     return this.#mutate(sessionId, (doc) => {
-      if (doc.result?.actionId === body.actionId) { receipt(doc.result, requestSha256); return { replay: true, value: { outcome: "submitted", replay: true, result: doc.result } }; }
+      if (doc.result?.actionId === body.actionId) { receipt(doc.result, requestSha256); return { replay: true, value: { outcome: "submitted", replay: true, result: shownResult(doc.result) } }; }
       // A duplicate or uncertain Submit from another action resolves to the first saved result.
-      if (doc.result) return { replay: true, value: { outcome: "already-submitted", replay: true, result: doc.result } };
+      if (doc.result) return { replay: true, value: { outcome: "already-submitted", replay: true, result: shownResult(doc.result) } };
       const known = new Set(doc.options.map((option) => option.optionId));
       if (body.pick !== null && !known.has(body.pick)) fail("INVALID_REQUEST", "pick names an option of this session, or null for no option.");
       // The field absent ends the comparison. FEEDBACK_ROUND asks for one more round in each session below the last
@@ -525,24 +533,14 @@ export class CompareStore {
       return { value: { outcome: doc.outcome, replay: false } };
     });
   }
+}
 
-  /** Owner: rate the session from 1 to 4 stars. A later rating replaces the shown one; each stays in the record. */
-  rate(sessionId, input) {
-    const body = capture(input);
-    shape(body, ["actionId", "rating"], ["scale", "note"]);
-    shortId(body.actionId, "actionId");
-    const requestSha256 = hash(canonical(body));
-    return this.#mutate(sessionId, (doc) => {
-      const prior = doc.ratings.find((rating) => rating.actionId === body.actionId);
-      if (prior) { receipt(prior, requestSha256); return { replay: true, value: { rating: readRating(prior), replay: true } }; }
-      const value = ratingStars(body.rating, body.scale);
-      if (value === null) fail("INVALID_REQUEST", "Use 1 to 4 whole stars with scale 4, or 1 to 10 whole points without scale.");
-      const note = text(body.note, "Rating note", { optional: true, empty: true, max: 2000 });
-      const rating = { actionId: body.actionId, requestSha256, scale: RATING_MAX, value, ...(note?.trim() ? { note } : {}), at: now() };
-      doc.ratings.push(rating);
-      return { value: { rating, replay: false } };
-    });
-  }
+/** A saved result without legacy rating-only marks and Pickr ratings. The record on disk keeps them. */
+function shownResult(result) {
+  if (!Array.isArray(result?.pickr)) return result;
+  const { pickr, ...rest } = result;
+  const marks = shownMarks(pickr);
+  return marks.length ? { ...rest, pickr: marks } : rest;
 }
 
 function summary(doc) {
@@ -550,14 +548,18 @@ function summary(doc) {
   return {
     sessionId: doc.sessionId, workflow: doc.workflow, title: doc.title, status: doc.status, createdAt: doc.createdAt, updatedAt: doc.updatedAt,
     options: doc.options.length, pick: doc.result ? doc.result.pick : undefined, ...(picked ? { pickLabel: picked.label } : {}),
-    rating: readRating(doc.ratings.at(-1))?.value ?? null, hasOutcome: Boolean(doc.outcome), isNew: !doc.seenAt, ...(doc.round > 1 ? { round: doc.round } : {}),
+    hasOutcome: Boolean(doc.outcome), isNew: !doc.seenAt, ...(doc.round > 1 ? { round: doc.round } : {}),
     // The page finds the later rounds of a session in the rows: each row that names it here.
     ...(doc.previous ? { previousSessionId: doc.previous.sessionId } : {}),
+    ...(doc.repo ? { repo: { ...doc.repo } } : {}),
+    ...(doc.herdr ? { herdr: { ...doc.herdr } } : {}),
   };
 }
 
 function view(doc) {
   const copy = structuredClone(doc);
-  copy.ratings = copy.ratings.map(readRating);
-  return { ...copy, rating: copy.ratings.at(-1) ?? null, isNew: !doc.seenAt };
+  delete copy.ratings;
+  delete copy.rating;
+  copy.result = shownResult(copy.result);
+  return { ...copy, isNew: !doc.seenAt };
 }

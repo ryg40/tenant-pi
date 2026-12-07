@@ -32,6 +32,7 @@ import datetime
 import fcntl
 import json
 import os
+import re
 import select
 import signal
 import stat
@@ -65,7 +66,9 @@ SEND_SECONDS = 45
 # ask.py ends by itself at --timeout; this extra time only guards against a hung ask.py.
 ASK_GRACE = 300
 SECTION = "## Open panes at the handoff"
-ROLES_SECTION = "## Role models of the owner"
+FENCE = re.compile(r"( {0,3})(`{3,}|~{3,})(.*)")  # a Markdown code fence line (CommonMark)
+LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")  # a Markdown line: only LF, CR and CRLF end it
+from role_models_text import ROLES_SECTION  # noqa: E402  (shared with spawn.py)
 ROLES_HARNESSES = ("pi", "claude", "agy")
 # The harness field of --roles for an account slot of claude: claude1 or claude2 (as the owner says it).
 ROLES_ACCOUNTS = {f"claude{n}": n for n in ACCOUNTS}
@@ -82,6 +85,8 @@ JOB_LIMIT = 86400
 JOB_POLL = 5
 CLOSE_TRIES, CLOSE_PAUSE = 5, 30
 WATCHDOG_READY_SECONDS = 30  # includes a core_get call (20 seconds)
+# A handoff waits this long for the lock of the journal handoffs.jsonl, then records a failure.
+JOURNAL_WAIT, JOURNAL_POLL = 5, 0.05
 MAX_STANDBY = 86400
 WATCHDOG_FLAG = "--watchdog"
 SCRIPTS = frozenset(n for n in os.listdir(HERE) if n.endswith((".py", ".sh")))
@@ -249,19 +254,29 @@ def refuse_pending(me, pane, role, record):
 
 
 def cut_section(text, heading=SECTION):
-    """The text without an earlier section `heading`, up to the next `# ` or `## ` heading outside a fence."""
-    lines = text.splitlines(keepends=True)
-    start = next((i for i, line in enumerate(lines) if line.rstrip() == heading), None)
-    if start is None:
-        return text
-    in_fence = False
-    end = len(lines)
-    for i in range(start + 1, len(lines)):
-        if lines[i].startswith("```"):
-            in_fence = not in_fence
-        elif not in_fence and lines[i].startswith(("# ", "## ")):
+    """The text without an earlier section `heading` outside a fence, up to the next `# ` or `## ` heading outside a
+    fence. The fence state counts from the first line, so a heading line inside a fenced block starts no cut."""
+    lines = LINE.findall(text)
+    start, end, fence = None, len(lines), None  # fence: the character and length of the open fence
+    for i, line in enumerate(lines):
+        # A CommonMark fence: up to three spaces, then three or more backticks or tildes. A closing fence uses the
+        # same character, at least as many, and only spaces or tabs after it.
+        run = FENCE.match(line)
+        if fence is None and run and not (run[2][0] == "`" and "`" in run[3]):
+            fence = (run[2][0], len(run[2]))
+            continue
+        if fence is not None:
+            if run and run[2][0] == fence[0] and len(run[2]) >= fence[1] and not run[3].rstrip("\r").strip(" \t"):
+                fence = None
+            continue
+        if start is None:
+            if line.rstrip() == heading:
+                start = i
+        elif line.startswith(("# ", "## ")):
             end = i
             break
+    if start is None:
+        return text
     return "".join(lines[:start] + lines[end:])
 
 
@@ -509,15 +524,28 @@ def output_plan(agent, pid):
     return "free"
 
 
+def program_name(pid):
+    """The base name of the executable of `pid`, safe for one Markdown line, or "-" when /proc/<pid>/exe is not
+    readable. Not the kernel name: a process sets that label itself, and it can hold argument text."""
+    try:
+        name = os.path.basename(os.readlink(f"/proc/{pid}/exe")).removesuffix(" (deleted)")
+    except OSError:
+        return "-"
+    return "".join("_" if ch == "`" or not ch.isprintable() else ch for ch in name) or "-"
+
+
 def shown_command(pid, table):
-    """The command line of `pid` for the handoff file. A `sh -c` wrapper with one child shows that child."""
+    """The program of `pid` for the handoff file and the messages: the executable base name, no argument, because an
+    argument can hold a secret. A `sh -c` wrapper with one child shows that child and the PID of the child."""
+    job = pid
     for _ in range(4):
         argv = proc_argv(pid)
         kids = [p for p, st in table.items() if st[1] == pid]
         if len(argv) < 2 or argv[1] != "-c" or len(kids) != 1:
             break
         pid = kids[0]
-    return " ".join(proc_argv(pid))[:300] or "-"
+    name = program_name(pid)
+    return name if pid == job else f"{name}, PID {pid}"
 
 
 def started_at(ticks):
@@ -605,7 +633,7 @@ def scan_jobs(agent):
 def wait_gate(jobs, seconds, pause=JOB_POLL):
     """Wait until each command of `jobs` ends. Exit with jobs_running and the list when `seconds` pass first."""
     print(f"handoff waits up to {seconds} s for {len(jobs)} long command(s) of this pane whose output the pane "
-          "holds (wait gate): " + "; ".join(f"PID {j['pid']} `{j['command'][:80]}`" for j in jobs), flush=True)
+          "holds (wait gate): " + "; ".join(f"PID {j['pid']} `{j['command']}`" for j in jobs), flush=True)
     end = time.monotonic() + seconds
     while True:
         running = remaining_jobs(jobs)
@@ -898,10 +926,11 @@ def spawn_output(lines):
     return None
 
 
-def spawn(opts, harness, cwd):
-    """Start the new coordinator in `cwd`, the start folder of the caller (start_folder)."""
+def spawn(opts, harness, cwd, handoff_file):
+    """Start the new coordinator in `cwd`, the start folder of the caller (start_folder). spawn.py writes
+    `handoff_file` into the record of the new coordinator: its role models section counts for that session."""
     cmd = [sys.executable, os.path.join(HERE, "spawn.py"), "--harness", harness, "--role", "coordinator",
-           "--cwd", cwd]
+           "--cwd", cwd, "--handoff-file", handoff_file]
     for key in ("account", "model", "thinking"):
         if opts[key]:
             cmd += [f"--{key}", opts[key]]
@@ -950,6 +979,20 @@ class AcceptanceCloseError(OSError):
     """The acceptance write completed, but the journal did not confirm close."""
 
 
+def lock_journal(f, record_file, wait=JOURNAL_WAIT):
+    """Take the exclusive lock of the open journal `f` within `wait` seconds, else raise OSError."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise OSError(f"the journal {record_file} stayed busy for {wait} seconds: "
+                              "another process holds its lock") from None
+            time.sleep(JOURNAL_POLL)
+
+
 def record_handoff(path, me, pane, name, status, cause=None, roles=None, account=None):
     """Append one line to handoffs.jsonl beside the handoff file. Status: recorded, or failed with a cause."""
     record_file = os.path.join(os.path.dirname(path), "handoffs.jsonl")
@@ -966,13 +1009,36 @@ def record_handoff(path, me, pane, name, status, cause=None, roles=None, account
     if cause:
         entry["cause"] = cause
     line = (json.dumps(entry) + "\n").encode("utf-8")
-    appended = False
+    appended, cut_failed = False, None
     try:
         with open(record_file, "ab", buffering=0) as f:
-            if f.write(line) != len(line):
-                raise OSError("incomplete journal append")
+            # Each handoff of this directory appends to this journal. The exclusive lock holds from the size read to
+            # the close, so a rollback cuts only this entry and no entry of another handoff.
+            lock_journal(f, record_file)
+            # A short write is no failure: write the rest in a loop. On a failure after a partial write, cut the file
+            # back to its size before, so no partial line stays for the next append to join.
+            size, view = os.fstat(f.fileno()).st_size, memoryview(line)
+            try:
+                while view:
+                    count = f.write(view)
+                    if not count:
+                        raise OSError("incomplete journal append")
+                    view = view[count:]
+            except BaseException as exc:
+                if len(view) < len(line):
+                    try:
+                        f.truncate(size)
+                    except OSError as cut:
+                        cut_failed = OSError(f"{exc or type(exc).__name__}; the rollback failed too ({cut}): "
+                                             f"{record_file} can hold a partial line after byte {size}. "
+                                             "Inspect the journal.")
+                        raise cut_failed from exc
+                raise
             appended = True
     except BaseException as exc:
+        if cut_failed is not None and exc is not cut_failed:
+            # The close failed after the failed rollback: the partial line stays the main error.
+            raise OSError(f"{cut_failed} The journal close failed too ({exc or type(exc).__name__}).") from cut_failed
         if not appended or status != "recorded":
             raise
         # The complete acceptance entry is visible. A close error cannot undo ownership.
@@ -1298,7 +1364,7 @@ def transfer(opts, found, me, workspace, own_harness):
     try:
         append_panes(path, text, core_open_panes(workspace, me) if on_core else open_panes(workspace, me),
                      opts.get("role_models"), jobs_section(path, me, jobs, opts["job_limit"]))
-        pane, name, code = spawn(opts, harness, start_folder(found, me))
+        pane, name, code = spawn(opts, harness, start_folder(found, me), path)
         if code:
             reason = "startup question" if code == SPAWN_EXIT["startup_question"] else "start failed"
             fail(f"spawn.py exit {code} ({reason}) for {pane} {name}",

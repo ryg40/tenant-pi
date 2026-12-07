@@ -8,6 +8,8 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
 import { listen, request, useScratchDir } from "./server-fixtures.js";
+import { A2UI_LIMITS, checkA2uiMessages } from "../src/a2ui.js";
+import { feedbackSurfaceMessages, itemMessages, layoutMessages, tileOrder, tileWidthOf } from "../src/feedback.js";
 import { FeedbackStore } from "../src/feedback-store.js";
 import { hash } from "../src/store-files.js";
 import { tmpRoot } from "./tmp-root.js";
@@ -218,6 +220,13 @@ async function bootPage(t, s, pagePath, { seedStorage = null, intercept = null }
   return { dom, doc, app, browser, clickAndSettle };
 }
 
+// Only the active tile starts unfolded. A click on the title of another tile unfolds it, as the owner does.
+function unfold(doc, itemId) {
+  const title = doc.querySelector(`[data-item="${itemId}"] button[data-a2ui-id="title"]`);
+  if (title.getAttribute("aria-expanded") !== "true") title.click();
+  return doc.querySelector(`[data-item="${itemId}"]`);
+}
+
 test("FeedbackStore validates tree cycles, item shapes, presets, and idempotency", async (t) => {
   const f = await setup(t);
   const store = new FeedbackStore({ root: f.feedbackRoot });
@@ -318,12 +327,11 @@ test("Feedback server enforces sandboxed HTML frames, token boundaries, and host
   const badCap = await request(s.port, `/_walkr/feedback/o/${"0".repeat(64)}/${sid}/q-refresh/opt-1`);
   assert.equal(badCap.status, 404);
 
-  // Agent token cannot call owner writes (seen, expand, respond, rate).
+  // Agent token cannot call owner writes (seen, expand, respond).
   for (const [op, body] of [
     ["seen", {}],
     ["expand", { actionId: "a1", itemId: "q-refresh" }],
     ["respond", { actionId: "a2", responses: [{ itemId: "q-refresh", decision: "submit", pick: "opt-1" }] }],
-    ["rate", { actionId: "a3", rating: 4 }],
   ]) {
     const res = await s.agent(`sessions/${sid}/${op}`, { method: "POST", body });
     assert.equal(res.status, 403, op);
@@ -346,7 +354,7 @@ test("Feedback server enforces sandboxed HTML frames, token boundaries, and host
   assert.equal(hostedRefusal.json.error.code, "HOSTED_UNSUPPORTED");
 });
 
-test("Decision tree UI renders settled branch, lazy-expands options 2 & 3 while preserving drafts, and supports batch submit + receipt + rating", async (t) => {
+test("Decision tree UI renders settled branch, lazy-expands options 2 & 3 while preserving drafts, and supports batch submit + receipt", async (t) => {
   const f = await setup(t);
   const s = await serve(t, f);
   const made = await created(s, grillTreeRequest("ui-tree-1"));
@@ -419,7 +427,7 @@ test("Decision tree UI renders settled branch, lazy-expands options 2 & 3 while 
   assert.equal(grillAfter.querySelector('[data-a2ui-id="comment"] textarea').value, "Keep single-flight dedupe even if we compare option 2.");
 
   // Owner also picks an option on q-retry and submits both items at once via the sticky batch dock.
-  const retryRadio = doc.querySelector('[data-item="q-retry"] input[type="radio"][value="r-2"]');
+  const retryRadio = unfold(doc, "q-retry").querySelector('input[type="radio"][value="r-2"]');
   retryRadio.checked = true;
   retryRadio.dispatchEvent(new page.dom.window.Event("change", { bubbles: true }));
   assert.match(doc.querySelector('[data-a2ui-id="batch-count"]').textContent, /2 of 2 open items ready/);
@@ -439,15 +447,6 @@ test("Decision tree UI renders settled branch, lazy-expands options 2 & 3 while 
   assert.equal((await s.agent(`sessions/${sid}/outcome`, { method: "POST", body: { actionId: "out-1", summary: "Implemented proactive skew refresh with 2 retries." } })).status, 200);
   await page.app.load();
   assert.ok(doc.querySelector('[data-a2ui-surface="fb-outcome"]').textContent.includes("Implemented proactive skew refresh"));
-
-  // Rating saves and clears local draft state so Save rating disables until changed again.
-  const star3 = doc.querySelector('[data-a2ui-surface="fb-rating"] button[aria-label="3 of 4 stars"]');
-  star3.click();
-  const rateSave = doc.querySelector('button[data-a2ui-id="rate-save"]');
-  assert.equal(rateSave.disabled, false);
-  await page.clickAndSettle(rateSave);
-  assert.equal((await s.agent(`sessions/${sid}`)).json.view.rating.value, 3);
-  assert.equal(doc.querySelector('button[data-a2ui-id="rate-save"]').disabled, true);
 });
 
 test("Unified session list merges Compare and Feedback rows and switches views cleanly", async (t) => {
@@ -633,7 +632,8 @@ test("Late patches are refused after cancellation/answer, coalesced expands keep
   const sid = made.result.sessionId;
   const browser = await owner(s, made.path);
 
-  // Only the current-round component preview gets sandbox allow-same-origin; a decision option literally named "preview" stays opaque.
+  // Both current-round component previews and current-round open option overviews get sandbox allow-same-origin (never allow-scripts),
+  // while the server still resolves optionId "preview" to the decision option overview and never to a component preview.
   const compFrame = await request(s.port, `${browser.frames}/${sid}/comp-1/preview`);
   assert.equal(compFrame.status, 200);
   assert.equal(compFrame.text, "<!doctype html><div>Component preview body</div>");
@@ -642,7 +642,7 @@ test("Late patches are refused after cancellation/answer, coalesced expands keep
   const optFrame = await request(s.port, `${browser.frames}/${sid}/dec-1/preview`);
   assert.equal(optFrame.status, 200);
   assert.equal(optFrame.text, "<!doctype html><div>Decision option named preview</div>");
-  assert.deepEqual(sandboxTokens(optFrame.headers["content-security-policy"]), []);
+  assert.deepEqual(sandboxTokens(optFrame.headers["content-security-policy"]), ["allow-same-origin"]);
 
   // Patching an option with no pending expand request is rejected.
   const prematurePatch = await s.agent(`sessions/${sid}/patch`, {
@@ -792,7 +792,7 @@ test("Mixed session excludes untouched components from Submit all ready, isolate
   assert.equal(doc1.querySelector('[data-item="comp-banner"] [data-a2ui-id="include"] input[type="checkbox"]').checked, false);
 
   // Fill a draft decision and batch note, then simulate a full page reload into a brand-new JSDOM sharing localStorage.
-  const amberRadio = doc1.querySelector('[data-item="dec-color"] input[type="radio"][value="amber"]');
+  const amberRadio = unfold(doc1, "dec-color").querySelector('input[type="radio"][value="amber"]');
   amberRadio.checked = true;
   amberRadio.dispatchEvent(new page1.dom.window.Event("change", { bubbles: true }));
   const colorComment = doc1.querySelector('[data-item="dec-color"] [data-a2ui-id="comment"] textarea');
@@ -811,6 +811,7 @@ test("Mixed session excludes untouched components from Submit all ready, isolate
   const { doc: doc2 } = page2;
 
   // Drafts survive a real page reload; untouched component is STILL excluded from batch count (1 of 3 ready).
+  unfold(doc2, "dec-color");
   assert.equal(doc2.querySelector('[data-item="dec-color"] input[type="radio"][value="amber"]').checked, true);
   assert.equal(doc2.querySelector('[data-item="dec-color"] [data-a2ui-id="comment"] textarea').value, "Matches existing nav");
   assert.equal(doc2.querySelector('[data-a2ui-id="batch-note"] textarea').value, "Batch summary note");
@@ -823,7 +824,7 @@ test("Mixed session excludes untouched components from Submit all ready, isolate
   assert.equal(view.items.find((i) => i.itemId === "comp-banner").response, null);
 
   // Batch submit with only dec-size picked sends batch note ONCE, clears batch note draft, and still leaves comp-banner untouched.
-  const cozyRadio = doc2.querySelector('[data-item="dec-size"] input[type="radio"][value="cozy"]');
+  const cozyRadio = unfold(doc2, "dec-size").querySelector('input[type="radio"][value="cozy"]');
   cozyRadio.checked = true;
   cozyRadio.dispatchEvent(new page2.dom.window.Event("change", { bubbles: true }));
   assert.match(doc2.querySelector('[data-a2ui-id="batch-count"]').textContent, /1 of 2 open items ready/);
@@ -1055,11 +1056,11 @@ test("In-place round keeps earlier round unchanged, updates live page with one r
   assert.ok(rows[0].textContent.includes("Waiting for feedback"));
   const pastAgent = doc.querySelector('[data-item="banner"] [data-a2ui-id="r1-agent"]');
   const pastOwner = doc.querySelector('[data-item="banner"] [data-a2ui-id="r1-owner"]');
-  const currentAgent = doc.querySelector('[data-item="banner"] [data-a2ui-id="curr-agent"]');
+  const current = doc.querySelector('[data-item="banner"] [data-a2ui-id="explanation"]');
   assert.ok(pastAgent);
   assert.ok(pastOwner);
-  assert.ok(currentAgent);
-  assert.ok(pastAgent.compareDocumentPosition(currentAgent) & page.dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.equal(current.textContent, "Tightened padding for round 2.");
+  assert.ok(pastAgent.compareDocumentPosition(current) & page.dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
   assert.equal(pastOwner.querySelector('[data-a2ui-id="r1-comment"]').textContent, r1Comment);
 
   // Archived round HTML preview keeps plain opaque sandbox CSP; current round component preview gets sandbox allow-same-origin.
@@ -1072,7 +1073,7 @@ test("In-place round keeps earlier round unchanged, updates live page with one r
   assert.equal(r2Frame.text, r2Preview);
   assert.deepEqual(sandboxTokens(r2Frame.headers["content-security-policy"]), ["allow-same-origin"]);
 
-  // Owner accepts round 2 and rates the session at the end.
+  // Owner accepts round 2 at the end.
   await page.clickAndSettle(doc.querySelector('[data-item="banner"] button[data-a2ui-id="act-accept"]'));
   const finalView = (await s.agent(`sessions/${sid}`)).json.view;
   assert.equal(finalView.status, "submitted");
@@ -1085,10 +1086,6 @@ test("In-place round keeps earlier round unchanged, updates live page with one r
   assert.equal(finalItem.preview.content, r2Preview);
   assert.equal(finalItem.response.decision, "accept");
   assert.equal((await s.agent(`sessions/${sid}/received`, { method: "POST", body: {} })).status, 200);
-  const star4 = doc.querySelector('[data-a2ui-surface="fb-rating"] button[aria-label="4 of 4 stars"]');
-  star4.click();
-  await page.clickAndSettle(doc.querySelector('button[data-a2ui-id="rate-save"]'));
-  assert.equal((await s.agent(`sessions/${sid}`)).json.view.rating.value, 4);
 });
 
 test("FeedbackStore refuses a frame height outside 160 to 1200 and saves nothing", async (t) => {
@@ -1190,9 +1187,9 @@ test("Old-form Feedback record without round fields loads and accepts respond", 
   const loaded = await store.read(sid);
   assert.equal(loaded.status, "open");
   assert.equal(loaded.items[0].rounds, undefined);
-  assert.equal(loaded.rating.value, 2);
-  assert.equal((await store.list())[0].rating, 2);
-  await assert.rejects(() => store.rate(sid, { actionId: "bad-rating", rating: 5, scale: 4 }), { code: "INVALID_REQUEST" });
+  assert.equal(loaded.rating, undefined);
+  assert.equal(loaded.ratings, undefined);
+  assert.equal((await store.list())[0].rating, undefined);
   const answered = await store.respond(sid, {
     actionId: "legacy-resp-1",
     responses: [{ itemId: "legacy-card", decision: "accept", comment: "Works fine" }],
@@ -1321,7 +1318,7 @@ test("Chat thread renders past round and saved answer comments as plain text wit
   })).status, 200);
 
   const page = await bootPage(t, s, made.path);
-  const itemNode = page.doc.querySelector('[data-item="banner"]');
+  const itemNode = unfold(page.doc, "banner");
   const r1Owner = itemNode.querySelector('[data-a2ui-id="r1-owner"]');
   const currOwner = itemNode.querySelector('[data-a2ui-id="curr-owner"]');
   assert.ok(r1Owner);
@@ -1375,8 +1372,9 @@ test("Feedback Pickr mark on one component item reaches only that item answer an
   const badge = fdoc1.querySelector(".badge");
   badge.dispatchEvent(new fwin1.MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 10 }));
   badge.dispatchEvent(new fwin1.MouseEvent("click", { bubbles: true, cancelable: true }));
-  doc1.querySelector('#pickrPop [data-pickr-star="4"]').click();
-  doc1.getElementById("pickrPopText").value = "Keep badge";
+  const popText1 = doc1.getElementById("pickrPopText");
+  popText1.value = "Keep badge";
+  popText1.dispatchEvent(new dom1.window.Event("input"));
   doc1.getElementById("pickrPopSave").click();
 
   // Reload into a fresh page sharing localStorage: Pickr draft survives reload and poll.
@@ -1399,14 +1397,13 @@ test("Feedback Pickr mark on one component item reaches only that item answer an
   assert.deepEqual(htmlItemR1.response.pickr, [{
     component: "div.badge",
     path: "body > main > div.badge",
-    rating: 4,
-    meaning: "use",
     comment: "Keep badge",
     text: "Sync OK",
   }]);
   assert.equal(mdItemR1.response.pickr, undefined);
 
   // Submitted item shows its saved mark read-only with no remove button.
+  unfold(doc2, "comp-html");
   const savedRows = doc2.querySelectorAll('[data-pickr-list="comp-html"] [data-pickr-row]');
   assert.equal(savedRows.length, 1);
   assert.equal(savedRows[0].querySelector(".cmp-pickr-path").textContent, "body > main > div.badge");
@@ -1430,7 +1427,11 @@ test("Feedback Pickr mark on one component item reaches only that item answer an
 
   const stepTwo = doc2.querySelectorAll('[data-item="comp-html"] [data-a2ui-id="preview-stage"] li')[1];
   stepTwo.dispatchEvent(new dom2.window.MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 10 }));
-  doc2.dispatchEvent(new dom2.window.KeyboardEvent("keydown", { key: "3", bubbles: true, cancelable: true }));
+  doc2.dispatchEvent(new dom2.window.KeyboardEvent("keydown", { key: "c", bubbles: true, cancelable: true }));
+  const popText2 = doc2.getElementById("pickrPopText");
+  popText2.value = "Tighten step two";
+  popText2.dispatchEvent(new dom2.window.Event("input"));
+  doc2.getElementById("pickrPopSave").click();
   await page2.clickAndSettle(doc2.querySelector('[data-item="comp-html"] button[data-a2ui-id="act-accept"]'));
 
   const viewR2 = (await s.agent(`sessions/${sid}`)).json.view;
@@ -1438,8 +1439,7 @@ test("Feedback Pickr mark on one component item reaches only that item answer an
   assert.deepEqual(htmlItemR2.response.pickr, [{
     component: "li",
     path: "preview > section > ul > li[2]",
-    rating: 3,
-    meaning: "like-needs-work",
+    comment: "Tighten step two",
     text: "- Step two",
   }]);
 });
@@ -1469,7 +1469,7 @@ test("FeedbackStore refuses Pickr marks on items without a preview and validates
     ],
   });
   const sid = made.result.sessionId;
-  const mark = { component: "div", path: "body > div", rating: 4, comment: "Solid.", text: "Card" };
+  const mark = { component: "div", path: "body > div", comment: "Solid.", text: "Card" };
 
   // A decision item has no preview and refuses Pickr marks.
   await assert.rejects(
@@ -1477,9 +1477,9 @@ test("FeedbackStore refuses Pickr marks on items without a preview and validates
     { code: "INVALID_REQUEST" },
   );
 
-  // Invalid rating, client-supplied meaning, duplicate path, and over-limit count are refused on component items.
+  // Blank comment, client-supplied meaning, duplicate path, and over-limit count are refused on component items.
   await assert.rejects(
-    () => store.respond(sid, { actionId: "bad-rating", responses: [{ itemId: "comp-1", round: 1, decision: "accept", pickr: [{ ...mark, rating: 5 }] }] }),
+    () => store.respond(sid, { actionId: "blank-comment", responses: [{ itemId: "comp-1", round: 1, decision: "accept", pickr: [{ ...mark, comment: "   " }] }] }),
     { code: "INVALID_REQUEST" },
   );
   await assert.rejects(
@@ -1487,7 +1487,7 @@ test("FeedbackStore refuses Pickr marks on items without a preview and validates
     { code: "INVALID_REQUEST" },
   );
   await assert.rejects(
-    () => store.respond(sid, { actionId: "dup-path", responses: [{ itemId: "comp-1", round: 1, decision: "accept", pickr: [mark, { ...mark, rating: 2 }] }] }),
+    () => store.respond(sid, { actionId: "dup-path", responses: [{ itemId: "comp-1", round: 1, decision: "accept", pickr: [mark, { ...mark, comment: "Again." }] }] }),
     { code: "INVALID_REQUEST" },
   );
   const fiftyOne = Array.from({ length: 51 }, (_, i) => ({ ...mark, path: `body > div[${i + 1}]` }));
@@ -1496,16 +1496,14 @@ test("FeedbackStore refuses Pickr marks on items without a preview and validates
     { code: "INVALID_REQUEST" },
   );
 
-  // Valid marks save with derived meaning and satisfy another-round without a separate comment.
+  // Valid marks save without ratings and satisfy another-round without a separate comment; optional legacy rating is ignored.
   const saved = await store.respond(sid, {
     actionId: "ok-pickr",
-    responses: [{ itemId: "comp-1", round: 1, decision: "another-round", pickr: [mark] }],
+    responses: [{ itemId: "comp-1", round: 1, decision: "another-round", pickr: [{ ...mark, rating: 4 }] }],
   });
   assert.deepEqual(saved.view.items[0].response.pickr, [{
     component: "div",
     path: "body > div",
-    rating: 4,
-    meaning: "use",
     comment: "Solid.",
     text: "Card",
   }]);
@@ -1548,7 +1546,7 @@ test("Mixed batch with a stale round response is refused and saves no item of th
     items: [{ itemId: "comp-a", preview: { format: "html", content: "<!doctype html><div>A round 2</div>" } }],
   });
 
-  const staleMark = { component: "div", path: "body > div", rating: 4, text: "A round 1" };
+  const staleMark = { component: "div", path: "body > div", comment: "Check round 1", text: "A round 1" };
   await assert.rejects(
     () => store.respond(sid, {
       actionId: "stale-mixed-batch",
@@ -1564,7 +1562,7 @@ test("Mixed batch with a stale round response is refused and saves no item of th
   assert.equal(afterRefusal.items.find((item) => item.itemId === "comp-b").response, null);
 
   // Sending the current round for both items saves both responses.
-  const currentMark = { component: "div", path: "body > div", rating: 4, text: "A round 2" };
+  const currentMark = { component: "div", path: "body > div", comment: "Check round 2", text: "A round 2" };
   const saved = await store.respond(sid, {
     actionId: "fresh-mixed-batch",
     responses: [
@@ -1668,4 +1666,289 @@ test("Stale round refusal in one tab leaves another session's stored pending ret
   const viewB = (await s.agent(`sessions/${sidB}`)).json.view;
   assert.equal(viewB.status, "submitted");
   assert.equal(viewB.items[0].response.decision, "accept");
+});
+
+// ---- Tiles: the page keeps each item, orders the tiles, and checks the width of a request ----
+
+const tileFrames = `/_walkr/feedback/o/${"a".repeat(64)}`;
+const choice = (optionId, extra = {}) => ({ optionId, label: `Label ${optionId}`, summary: `Summary of ${optionId}`, ...extra });
+
+function twelveItemRequest() {
+  const decision = (itemId, extra = {}) => ({ itemId, kind: "decision", title: `Decision ${itemId}`, options: [choice(`${itemId}-x`), choice(`${itemId}-y`)], ...extra });
+  return {
+    actionId: "tiles-twelve",
+    workflow: "tile-check",
+    title: "Twelve items in all states",
+    brief: "Each item stays on the page in each state.",
+    layout: "tree",
+    items: [
+      { itemId: "root", kind: "decision", title: "Root choice", status: "settled", settledAnswer: "Keep the local store" },
+      { itemId: "aside", kind: "decision", title: "Set aside", status: "skipped" },
+      { itemId: "c-html", kind: "component", title: "Wide table", parentId: "root", preview: { format: "html", content: "<!doctype html><table><tr><td>A</td></tr></table>" } },
+      { itemId: "c-md", kind: "component", title: "Notes", preview: { format: "markdown", content: "# Notes\n\n- one\n- two" } },
+      decision("d-a", { parentId: "root", branchLabel: "Given the local store" }),
+      { itemId: "d-b", kind: "decision", title: "Three options", options: [choice("b-1"), choice("b-2"), choice("b-3")], recommended: "b-2" },
+      { itemId: "g-1", kind: "grill", title: "Grill one", parentId: "d-a", options: [choice("g1-x", { expandable: true }), choice("g1-y", { expandable: true })] },
+      { itemId: "g-2", kind: "grill", title: "Grill two", parentId: "g-1", options: [choice("g2-x"), choice("g2-y")] },
+      decision("d-c"),
+      { itemId: "c-txt", kind: "component", title: "Plain text", preview: { format: "text", content: "plain text preview" } },
+      decision("d-d"),
+      decision("d-e", { parentId: "aside" }),
+    ],
+  };
+}
+
+test("an item is never lost from the page", async (t) => {
+  const f = await setup(t);
+  const store = new FeedbackStore({ root: f.feedbackRoot });
+  const made = await store.create(twelveItemRequest());
+  const sid = made.result.sessionId;
+  const ids = made.view.items.map((item) => item.itemId).sort();
+  assert.equal(ids.length, 12);
+  let active = null;
+  let step = 0;
+  const check = (view) => {
+    step += 1;
+    const order = tileOrder(view, active);
+    active = order.active;
+    const placed = [...order.wall, ...order.done];
+    assert.deepEqual([...placed].sort(), ids, `step ${step}: each item exactly one time`);
+    const layout = layoutMessages(view, order);
+    assert.equal(checkA2uiMessages(layout).ok, true, `step ${step}: layout`);
+    const slots = layout[0].createSurface.components.filter((c) => c.id.startsWith("slot-")).map((c) => c.id).sort();
+    assert.deepEqual(slots, view.items.map((_, idx) => `slot-${idx}`).sort(), `step ${step}: one slot for each item`);
+    const surfaces = feedbackSurfaceMessages(view, { frames: tileFrames, activeId: active });
+    const itemSurfaces = surfaces.map((msgs) => msgs[0].createSurface?.surfaceId).filter((id) => /^fb-item-\d+$/.test(id ?? "")).sort();
+    assert.deepEqual(itemSurfaces, view.items.map((_, idx) => `fb-item-${idx}`).sort(), `step ${step}: one surface for each item`);
+    for (const msgs of surfaces) {
+      const checked = checkA2uiMessages(msgs);
+      assert.equal(checked.ok, true, `step ${step}: ${msgs[0].createSurface?.surfaceId}: ${JSON.stringify(checked.errors ?? checked)}`);
+    }
+  };
+  const answer = async (actionId, responses) => check((await store.respond(sid, { actionId, responses })).view);
+
+  check(made.view);
+  await answer("t-1", [{ itemId: "c-html", decision: "accept" }]);
+  await answer("t-2", [{ itemId: "d-a", decision: "submit", pick: "d-a-x" }]);
+  await answer("t-3", [{ itemId: "c-md", decision: "another-round", comment: "Shorter notes." }]);
+  await answer("t-4", [{ itemId: "g-1", decision: "submit", pick: "g1-y" }, { itemId: "g-2", decision: "another-round", comment: "Explain y." }]);
+  check((await store.addRound(sid, { actionId: "t-5", items: [{ itemId: "c-md", preview: { format: "markdown", content: "# Notes\n\n- one" } }] })).view);
+  await answer("t-6", [{ itemId: "c-md", decision: "accept" }, { itemId: "d-b", decision: "submit", pick: "b-3" }]);
+  await answer("t-7", [{ itemId: "c-txt", decision: "accept" }, { itemId: "d-c", decision: "submit", pick: "d-c-y" }, { itemId: "d-d", decision: "submit", pick: "d-d-x" }, { itemId: "d-e", decision: "submit", pick: "d-e-x" }]);
+  const last = await store.read(sid);
+  assert.equal(tileOrder(last, active).wall.join(), "g-2", "only the item with the agent stays on the wall");
+  check(last);
+});
+
+test("an item near the byte limit keeps its title, its comment box and its primary button", async (t) => {
+  const f = await setup(t);
+  const store = new FeedbackStore({ root: f.feedbackRoot });
+  // Wide characters take 3 bytes each, so a valid item can come near the 64 KiB limit of one surface.
+  const wide = (count) => "\u754c".repeat(count);
+  const surfaceOf = async (pad) => {
+    const made = await store.create({
+      actionId: `limit-${pad}`,
+      workflow: "limit",
+      title: "Limit",
+      brief: "One item near the byte limit.",
+      items: [{
+        itemId: "retry",
+        kind: "decision",
+        title: "Retry budget",
+        prompt: "How many retries?",
+        summary: wide(80),
+        explanation: wide(8000),
+        recommended: "two",
+        options: [
+          { optionId: "one", label: "One retry", explanation: wide(8000) },
+          { optionId: "two", label: "Two retries", explanation: wide(pad) },
+          { optionId: "three", label: "Three retries", explanation: wide(1000) },
+        ],
+      }],
+    });
+    const msgs = itemMessages(made.view, made.view.items[0], 0).messages;
+    const components = msgs.flatMap((m) => m.createSurface?.components ?? m.updateComponents?.components ?? []);
+    return { msgs, bytes: new TextEncoder().encode(JSON.stringify(msgs)).length, components };
+  };
+  // The pad puts the full surface over the limit: each added character adds 3 bytes.
+  const roomy = await surfaceOf(1000);
+  const pad = 1000 + Math.floor((A2UI_LIMITS.bytes - roomy.bytes) / 3) + 1;
+  assert.ok(roomy.bytes + (pad - 1000) * 3 > A2UI_LIMITS.bytes, "the full surface would be over the limit");
+  const near = await surfaceOf(pad);
+  assert.ok(near.bytes <= A2UI_LIMITS.bytes, `${near.bytes} bytes`);
+  assert.equal(checkA2uiMessages(near.msgs).ok, true);
+  // Find the parts by type and content, not by component ID.
+  const has = (what, match) => assert.ok(near.components.some(match), what);
+  has("the title", (c) => c.component === "Text" && c.text === "Retry budget");
+  has("the whole summary", (c) => c.component === "Text" && c.text === wide(80));
+  has("the comment field", (c) => c.component === "TextField");
+  has("the primary button", (c) => c.component === "Button" && c.variant === "primary" && c.action?.event?.name === "respond");
+});
+
+test("the order after an accept", () => {
+  const at = (minute) => `2026-12-05T10:0${minute}:00.000Z`;
+  const item = (itemId, response = null, rounds = []) => ({ itemId, kind: "decision", title: itemId, status: "open", response, rounds, options: [choice(`${itemId}-1`), choice(`${itemId}-2`)] });
+  const view = (...items) => ({ layout: "list", items });
+  const accepted = (minute) => ({ decision: "accept", submittedAt: at(minute) });
+
+  const start = tileOrder(view(item("a"), item("b"), item("c")));
+  assert.equal(start.active, "a");
+  const afterA = tileOrder(view(item("a", accepted(1)), item("b"), item("c")), start.active);
+  assert.equal(afterA.active, "b");
+  assert.deepEqual(afterA.wall, ["b", "c"]);
+  assert.equal(afterA.done.at(-1), "a");
+
+  // An accept on c while b is active keeps b active; c is the newest Done row.
+  const afterC = tileOrder(view(item("a", accepted(1)), item("b"), item("c", accepted(2))), afterA.active);
+  assert.equal(afterC.active, "b");
+  assert.deepEqual(afterC.done, ["a", "c"]);
+
+  // Another round on b: c is active, and b is the last wall tile.
+  const asked = { decision: "another-round", comment: "Again.", submittedAt: at(3) };
+  const afterAsk = tileOrder(view(item("a", accepted(1)), item("b", asked), item("c")), afterA.active);
+  assert.equal(afterAsk.active, "c");
+  assert.deepEqual(afterAsk.wall, ["c", "b"]);
+
+  // The next round of b comes back after the active unit c, not before it.
+  const back = tileOrder(view(item("a", accepted(1)), item("b", null, [{ round: 1, response: asked }]), item("c")), afterAsk.active);
+  assert.equal(back.active, "c");
+  assert.deepEqual(back.wall, ["c", "b"]);
+});
+
+test("the width check of a request", async (t) => {
+  const f = await setup(t);
+  const store = new FeedbackStore({ root: f.feedbackRoot });
+  const wide = componentRequest("width-bad");
+  wide.items[0].tileWidth = "wide";
+  await assert.rejects(() => store.create(wide), (err) => err.code === "INVALID_REQUEST" && /tileWidth/.test(err.message));
+  assert.deepEqual(await store.list(), [], "a refused request saves no record");
+
+  const widths = {
+    actionId: "width-ok",
+    workflow: "tile-check",
+    title: "Request widths",
+    brief: "Each width is saved.",
+    layout: "list",
+    items: ["full", "half", "third"].map((tileWidth) => ({ itemId: `w-${tileWidth}`, kind: "decision", title: tileWidth, tileWidth, options: [choice(`${tileWidth}-1`), choice(`${tileWidth}-2`)] })),
+  };
+  const saved = await store.create(widths);
+  assert.deepEqual(saved.view.items.map((item) => item.tileWidth), ["full", "half", "third"]);
+  assert.deepEqual((await store.read(saved.result.sessionId)).items.map((item) => item.tileWidth), ["full", "half", "third"]);
+  assert.deepEqual(saved.view.items.map(tileWidthOf), ["full", "half", "third"], "the request field wins");
+  assert.equal(tileWidthOf({ ...saved.view.items[2], kind: "grill" }), "third", "a grill takes its request tileWidth");
+
+  const plain = await store.create(componentRequest("width-none"));
+  const loaded = await store.read(plain.result.sessionId);
+  assert.equal(Object.hasOwn(loaded.items[0], "tileWidth"), false, "a record without tileWidth loads");
+
+  // The rule of the page when the request sets no width.
+  const component = (format, content) => ({ itemId: "c", kind: "component", title: "C", preview: { format, content } });
+  const brief = (count) => ({ itemId: "d", kind: "decision", title: "D", prompt: "Pick one.", options: Array.from({ length: count }, (_, i) => choice(`o${i}`)) });
+  assert.equal(tileWidthOf(component("html", "<p>x</p>")), "full");
+  assert.equal(tileWidthOf(component("markdown", `# Table\n\n|${" cell |".repeat(14)}`)), "full", "a wide pipe-table row");
+  assert.equal(tileWidthOf(component("markdown", "# Table\n\n| a | b |\n| - | - |")), "half", "a short pipe-table row");
+  assert.equal(tileWidthOf(component("markdown", "# Short\n\nOne line.")), "half");
+  assert.equal(tileWidthOf({ ...brief(2), options: [choice("e1", { expandable: true }), choice("e2", { expandable: true })] }), "full");
+  assert.equal(tileWidthOf(brief(2)), "third");
+  assert.equal(tileWidthOf(brief(3)), "third");
+  assert.equal(tileWidthOf({ ...brief(2), explanation: "More words." }), "half");
+  const lone = { layout: "list", items: [brief(2)] };
+  const loneLayout = layoutMessages(lone, tileOrder(lone));
+  const loneSlot = loneLayout[0].createSurface.components.find((c) => c.id === "slot-0");
+  assert.equal(loneSlot["@metadata"].extensions.walkr_tileWidth, "full", "a lone wall tile is full");
+
+  // An explanation-only patch keeps the width of a grill and of a decision with expandable options.
+  const rich = await store.create({
+    actionId: "width-patch",
+    workflow: "tile-check",
+    title: "Patch widths",
+    brief: "The width holds over a patch.",
+    layout: "list",
+    items: [
+      { itemId: "g", kind: "grill", title: "Grill", options: [choice("g1", { expandable: true }), choice("g2", { expandable: true })] },
+      { itemId: "d", kind: "decision", title: "Decision", options: [choice("d1", { expandable: true }), choice("d2", { expandable: true })] },
+    ],
+  });
+  const rsid = rich.result.sessionId;
+  const before = rich.view.items.map(tileWidthOf);
+  assert.deepEqual(before, ["half", "full"]);
+  for (const itemId of ["g", "d"]) {
+    const optionIds = [`${itemId}1`, `${itemId}2`];
+    await store.requestExpand(rsid, { actionId: `x-${itemId}`, itemId, optionIds });
+    await store.patchExpand(rsid, { actionId: `p-${itemId}`, itemId, options: optionIds.map((optionId) => ({ optionId, explanation: "More detail." })) });
+  }
+  const after = await store.read(rsid);
+  assert.equal(after.items.every((item) => item.options.every((opt) => opt.expandable === false && !opt.overview)), true);
+  assert.deepEqual(after.items.map(tileWidthOf), before);
+});
+
+test("Feedback server grants same-origin CSP without scripts to current-round option overviews and keeps archived round overviews opaque", async (t) => {
+  const f = await setup(t);
+  const s = await serve(t, f);
+  const made = await created(s, {
+    actionId: "fb-ov-csp-1",
+    workflow: "decision-tree",
+    title: "Overview CSP scope",
+    brief: "Current-round option overviews share origin for height measurement; archived rounds stay opaque.",
+    items: [
+      {
+        itemId: "q-1",
+        kind: "decision",
+        title: "Pick a path",
+        actions: "submit-revise",
+        recommended: "opt-1",
+        options: [
+          { optionId: "opt-1", label: "First", summary: "First path.", overview: { format: "html", content: "<!doctype html><div>Round 1 Option 1</div>" } },
+          { optionId: "opt-2", label: "Second", summary: "Second path.", overview: { format: "html", content: "<!doctype html><div>Round 1 Option 2</div>" } },
+        ],
+      },
+    ],
+  });
+  const sid = made.result.sessionId;
+  const browser = await owner(s, made.path);
+
+  const curR1 = await request(s.port, `${browser.frames}/${sid}/q-1/opt-1`);
+  assert.equal(curR1.status, 200);
+  assert.deepEqual(sandboxTokens(curR1.headers["content-security-policy"]), ["allow-same-origin"]);
+  assert.doesNotMatch(curR1.headers["content-security-policy"], /allow-scripts/);
+  assert.match(curR1.headers["content-security-policy"], /default-src 'none'/);
+
+  // Ask for another round: once answered, the current overview drops allow-same-origin until a new round opens.
+  const rev = await browser.call(`sessions/${sid}/respond`, {
+    method: "POST",
+    body: { actionId: "resp-ov-1", responses: [{ itemId: "q-1", round: 1, decision: "another-round", pick: "opt-1", comment: "Try another pass." }] },
+  });
+  assert.equal(rev.status, 200, rev.text);
+  const answeredR1 = await request(s.port, `${browser.frames}/${sid}/q-1/opt-1`);
+  assert.equal(answeredR1.status, 200);
+  assert.deepEqual(sandboxTokens(answeredR1.headers["content-security-policy"]), []);
+
+  // Round 2 moves round 1 to /rounds/1/ (opaque plain sandbox) and opens round 2 (allow-same-origin, no allow-scripts).
+  const r2 = await s.agent(`sessions/${sid}/round`, {
+    method: "POST",
+    body: {
+      actionId: "round-ov-2",
+      items: [
+        {
+          itemId: "q-1",
+          recommended: "opt-1",
+          options: [
+            { optionId: "opt-1", label: "First v2", summary: "Updated first.", overview: { format: "html", content: "<!doctype html><div>Round 2 Option 1</div>" } },
+            { optionId: "opt-2", label: "Second v2", summary: "Updated second.", overview: { format: "html", content: "<!doctype html><div>Round 2 Option 2</div>" } },
+          ],
+        },
+      ],
+    },
+  });
+  assert.equal(r2.status, 200, r2.text);
+
+  const archivedR1 = await request(s.port, `${browser.frames}/${sid}/q-1/rounds/1/opt-1`);
+  assert.equal(archivedR1.status, 200);
+  assert.deepEqual(sandboxTokens(archivedR1.headers["content-security-policy"]), []);
+  assert.doesNotMatch(archivedR1.headers["content-security-policy"], /allow-scripts/);
+
+  const curR2 = await request(s.port, `${browser.frames}/${sid}/q-1/opt-1`);
+  assert.equal(curR2.status, 200);
+  assert.deepEqual(sandboxTokens(curR2.headers["content-security-policy"]), ["allow-same-origin"]);
+  assert.doesNotMatch(curR2.headers["content-security-policy"], /allow-scripts/);
 });

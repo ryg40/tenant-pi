@@ -1427,7 +1427,7 @@
      "label": "MCP",
      "sub": "npm pi-mcp-adapter",
      "x": 430,
-     "y": 958,
+     "y": 1032,
      "cols": 1,
      "tone": "service",
      "nodeW": 320
@@ -1447,7 +1447,7 @@
      "label": "Agent Toolkit for AWS",
      "sub": "git agent-toolkit-for-aws at one commit",
      "x": 430,
-     "y": 1120,
+     "y": 1194,
      "cols": 1,
      "tone": "service",
      "nodeW": 320
@@ -1550,6 +1550,20 @@
      "kind": "comp-tenantext",
      "summary": "Blocks a shell command that matches a deny rule and gives the reason to the agent. The Claude Code plugin applies the same rules. It makes no model call and no request.",
      "inputs": "the rule table in the package",
+     "consent": "none",
+     "doc": "docs/guides/modules.md",
+     "tags": [
+      "not a detected installation"
+     ]
+    },
+    {
+     "id": "settled-compact",
+     "component": "settled-compact",
+     "group": "g-c-tenantext",
+     "label": "settled-compact",
+     "kind": "comp-tenantext",
+     "summary": "Arms when a turn ends at 200,000 context tokens or more and compacts the session one time when the run is finished. It does not compact again from a token count of before a compaction.",
+     "inputs": "the context usage of Pi, TENANTEXT_COMPACT_AT_TOKENS",
      "consent": "none",
      "doc": "docs/guides/modules.md",
      "tags": [

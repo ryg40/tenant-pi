@@ -18,6 +18,10 @@ for (const name of [
   "HUMAN_REVIEW_SWEEP_MS",
   "SERVR_SSH_COMMAND",
   "WALKR_SHEPRD_CONNECT",
+  "HC_TERMINAL_ID",
+  "HERDR_ENV",
+  "HERDR_PANE_ID",
+  "HERDR_WORKSPACE_ID",
 ]) {
   delete process.env[name];
 }

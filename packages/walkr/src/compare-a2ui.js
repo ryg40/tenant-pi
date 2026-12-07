@@ -2,7 +2,6 @@
 // layout and navigation; messages describe the content and controls. No action here sends HTTP.
 import { A2UI_BASIC_CATALOG, A2UI_HIDE_LABEL, A2UI_VERSION, createA2uiHost } from "./a2ui.js";
 import { normalizeZoom, ZOOM_KEY, ZOOM_LEVELS } from "./frame-zoom.js";
-import { RATING_MIN, RATING_MAX } from "./compare-stars.js";
 import { renderTextBlocks } from "./pickr.js";
 
 const path = (name) => ({ "@path": `/${name}` });
@@ -93,15 +92,6 @@ export function footerMessages(label, locked = false, readOnly = false) {
     { pickLabel: "Pick this option", comment: "", hint: readOnly ? "No comment" : `Comment on ${label} (optional)`, locked });
 }
 
-function ratingMessages(model) {
-  return surface("rating", [fold(path("summary"), ["score", "noteRow"]),
-    { ...box("score", ["stars", "shown"], true), justify: "spaceBetween" },
-    { id: "stars", component: "Slider", label: "Rate this session", min: RATING_MIN, max: RATING_MAX, steps: RATING_MAX - RATING_MIN, value: path("rating"),
-      ...extensions({ walkr_stars: true, walkr_readOnly: path("locked") }) }, text("shown", path("label"), "caption"),
-    box("noteRow", ["note", "save"]),
-    field("note", "Rating note", 2000, "Optional. What was good or bad in this session?"), ...button("save", "Save rating")], model);
-}
-
 const part = (node, id) => node.querySelector(`[data-a2ui-id="${id}"]`);
 // The mounted host and its last projected data. Refresh only fields whose value changed.
 function mount(doc, parent, messages, events) {
@@ -128,7 +118,7 @@ function mount(doc, parent, messages, events) {
 /** The layout slots belong to the page. All content inside them comes from checked messages. */
 export function createSessionPreview(doc, actions) {
   const $ = (id) => doc.getElementById(id);
-  let session = "", infoSession = "", stageKey = "", tabHost, ratingHost, panes = [], roundHosts = [], infoHosts = [];
+  let session = "", infoSession = "", stageKey = "", tabHost, panes = [], roundHosts = [], infoHosts = [];
   const release = (hosts) => { for (const host of hosts.splice(0)) host.close(); };
   function reading(parent, value, source, hosts) {
     const { calls, plain } = readingMessages(value, source);
@@ -175,7 +165,6 @@ export function createSessionPreview(doc, actions) {
       }
     }
     if (view.outcome) { heading("Outcome of the agent"); reading(parts, view.outcome.summary, null, infoHosts); }
-    if (view.repo) infoHosts.push(mount(doc, parts, surface("repo", [text("root", `Repository: ${view.repo.name}${view.repo.revision ? ` at ${view.repo.revision}` : ""}`, "caption")])));
     infoHosts.push(mount(doc, parts, surface("session", [text("root", `Session ${view.sessionId}`, "caption")])));
     if (view.source) {
       const original = mount(doc, slot, surface("original", [fold(view.source.label, ["original"]), box("original", [])]));
@@ -199,24 +188,17 @@ export function createSessionPreview(doc, actions) {
   }
   // Disposal uses only the hosts we own. The window can already be closed.
   function close() {
-    releaseStage(); release(infoHosts); release(roundHosts); ratingHost?.close(); ratingHost = null; session = ""; infoSession = "";
+    releaseStage(); release(infoHosts); release(roundHosts); session = ""; infoSession = "";
   }
   function clear() {
     close();
-    for (const id of ["aTabs", "aStage", "aInfo", "aRating"]) $(id).replaceChildren();
+    for (const id of ["aTabs", "aStage", "aInfo"]) $(id).replaceChildren();
   }
   function empty(key, lines) {
     if (session === key) return;
     clear(); session = key;
     infoHosts.push(mount(doc, $("aInfo"), surface("message", [box("root", lines.map((_, i) => `p${i}`)),
       ...lines.map(([value, variant], i) => text(`p${i}`, value, variant))])));
-  }
-  function rating(model, disabled) {
-    if (!ratingHost) ratingHost = mount(doc, $("aRating"), ratingMessages(model), {
-      onAction: actions.saveRating, onChange: ({ path, value }) => actions.rating(path, value),
-    });
-    else ratingHost.set(model);
-    part(ratingHost.node, "save").disabled = disabled;
   }
   function render({ view, mode, single, folds, picked, comments, locked, frames, storage }) {
     const infoKey = `${view.sessionId}/${Boolean(view.outcome)}`;
@@ -352,7 +334,7 @@ export function createSessionPreview(doc, actions) {
     }
     $("showAll").hidden = !columns || !folds.size;
   }
-  return { render, empty, rating, rounds, clear, close, showAll(folds) {
+  return { render, empty, rounds, clear, close, showAll(folds) {
     const pane = panes.find(({ item }) => folds.has(item));
     const focus = pane && part(pane.host.node, folds.get(pane.item));
     folds.clear(); actions.render(); focus?.focus();

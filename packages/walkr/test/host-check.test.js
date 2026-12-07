@@ -44,8 +44,8 @@ test("an allowed host opens Compare, not health; health also needs a loopback pe
   assert.equal(await status(`localhost:${port}`, "/health", "198.51.100.8"), 403);
 });
 
-// The key walkrPublicOrigin of the servr config file (src/allowed-hosts.js): the public host reaches the page with
-// the rules of the public origin; without the key it is refused as before.
+// The key publicOrigin of the servr config file (src/allowed-hosts.js): the public host reaches the page with
+// the rules of the public origin and the band of servr; without the key it is refused as before.
 test("the public host needs the public Origin for a page write and never takes the agent token", async (t) => {
   const dir = await fs.mkdtemp(path.join(tmpRoot, "walkr-public-"));
   const stateDir = path.join(dir, "state");
@@ -59,7 +59,7 @@ test("the public host needs the public Origin for a page write and never takes t
   const env = { HUMAN_REVIEW_COMPARE_ROOT: f.root, HUMAN_REVIEW_FEEDBACK_ROOT: f.feedbackRoot, XDG_CONFIG_HOME: path.join(dir, "config") };
   const write = (data) => fs.writeFile(path.join(config, "config.json"), JSON.stringify(data));
 
-  await write({ walkrPublicOrigin: origin });
+  await write({ publicOrigin: origin });
   const s = await listen(t, f, env);
   const api = "/_walkr/compare/api";
   const made = await s.api(`${api}/sessions`, { method: "POST", body: {
@@ -73,8 +73,11 @@ test("the public host needs the public Origin for a page write and never takes t
   const as = (headers, options = {}) => request(s.port, options.route, { ...options, headers: { host: name, ...headers } });
   const submit = (headers) => as(headers, { route: `${api}/sessions/${sessionId}/seen`, method: "POST", token: pageToken, body: {} });
 
-  // The page and its reads work on the public host.
-  assert.equal((await as({}, { route: made.json.path.split("#")[0] })).status, 200);
+  // The page and its reads work on the public host, and the page has the sections of servr.
+  const publicPage = await as({}, { route: made.json.path.split("#")[0] });
+  assert.equal(publicPage.status, 200);
+  assert.match(publicPage.text, /<nav class="app-nav"[^>]*>.*Artifactr.*Chatr.*href="\/logout"/);
+  assert.doesNotMatch(page.text, /class="app-nav"/);
   assert.equal((await as({}, { route: `${api}/history`, token: pageToken })).status, 200);
   // A page write: no Origin and a foreign Origin are refused; the public Origin passes.
   assert.equal((await submit({})).status, 403);
@@ -90,9 +93,18 @@ test("the public host needs the public Origin for a page write and never takes t
   assert.equal((await as({}, { route: "/health" })).status, 403);
   await s.close();
 
-  // Without the key, the same host is refused.
-  await write({});
-  const plain = await listen(t, f, env);
-  const refused = await request(plain.port, `${api}/history`, { token: pageToken, headers: { host: name } });
-  assert.equal(refused.status, 403);
+  // Without the key, and with a bad publicOrigin beside a valid old key, the same host is refused.
+  for (const data of [{}, { publicOrigin: "https://127.0.0.1", walkrPublicOrigin: origin }]) {
+    await write(data);
+    const plain = await listen(t, f, env);
+    const refused = await request(plain.port, `${api}/history`, { token: pageToken, headers: { host: name } });
+    assert.equal(refused.status, 403, JSON.stringify(data));
+    await plain.close();
+  }
+  // The old key alone opens the page there, with no band: on that host servr shows only the Walkr page.
+  await write({ walkrPublicOrigin: origin });
+  const old = await listen(t, f, env);
+  const oldPage = await request(old.port, (await old.api(`${api}/page`)).json.path, { headers: { host: name } });
+  assert.equal(oldPage.status, 200);
+  assert.doesNotMatch(oldPage.text, /class="app-nav"/);
 });

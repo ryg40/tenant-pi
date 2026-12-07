@@ -23,6 +23,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+from urllib.parse import unquote
 
 from packages.servr.server.walkr_front import PROTOCOL
 
@@ -65,13 +66,36 @@ def signed(port, headers):
     return fields
 
 
-def request(port, path, host=None, method='GET', headers=None, body=None, token=True):
+class UnixConnection(http.client.HTTPConnection):
+    """An HTTP connection to the Unix socket at `path` (the serve host of servr)."""
+
+    def __init__(self, path):
+        super().__init__('localhost', timeout=10)
+        self.path = str(path)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+def serve_headers(host):
+    """The headers that `tailscale serve` sets for a Unix backend: Host localhost, and the host of the browser in
+    X-Forwarded-Host."""
+    forwarded = {'X-Forwarded-Host': host, 'X-Forwarded-Proto': 'https'} if host is not None else {}
+    return {'Host': 'localhost', **forwarded}
+
+
+def request(port, path, host=None, method='GET', headers=None, body=None, token=True, unix=None):
     """(status, headers, body) of one request (GET by default); `host` replaces the Host header. With `token`, the
-    request carries the local token of the scratch server."""
-    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+    request carries the local token of the scratch server. With `unix`, the request goes to that Unix socket with the
+    headers of `tailscale serve` for a Unix backend: Host localhost, and `host` in X-Forwarded-Host."""
+    connection = UnixConnection(unix) if unix else http.client.HTTPConnection('127.0.0.1', port, timeout=10)
     try:
         fields = signed(port, headers) if token else dict(headers or {})
-        if host is not None:
+        if unix:
+            fields = {**fields, **serve_headers(host)}
+        elif host is not None:
             fields['Host'] = host
         connection.request(method, path, body=body, headers=fields)
         reply = connection.getresponse()
@@ -108,6 +132,8 @@ class Scratch:
         self.home.mkdir()
         self.store = self.home / '.local/share/tenant-artifactr/store'
         self.state = self.home / '.local/state/tenant-servr/server.json'
+        # The Unix socket of the serve host (a path of at most 107 bytes: keep TMPDIR short).
+        self.socket = self.state.with_name('serve.sock')
         self.port = free_port()
         # A clean scan by default: the seam replaces the kit scanner, which needs the Betterleaks binary.
         # The admin key goes to the file store of the scratch home: no password system of the host is asked.
@@ -533,20 +559,26 @@ class ServerTests(unittest.TestCase):
         meta_file = self.scratch.store / self.html / 'meta.json'
         meta = json.loads(meta_file.read_text())
 
-        def file_name(name):
+        def file_name(name, extended=None):
             meta_file.write_text(json.dumps({**meta, 'fileName': name}))
             status, headers, _ = request(self.port, '/d/' + self.html)
             self.assertEqual(200, status, name)
             self.assertNotIn('x-added-mark', headers, name)
-            match = re.fullmatch(r'attachment; filename="([^"]*)"', headers['content-disposition'])
+            # `filename` holds only safe characters; the whole name may follow in an encoded `filename*`.
+            match = re.fullmatch(r'attachment; filename="([A-Za-z0-9._-]*)"'
+                                 r"(?:; filename\*=UTF-8''([A-Za-z0-9%!#$&+.^_`|~-]+))?",
+                                 headers['content-disposition'])
             self.assertIsNotNone(match, headers['content-disposition'])
+            # A name with another character must give the stored name back from `filename*`, whatever the escapes.
+            if extended is not None:
+                self.assertIsNotNone(match.group(2), headers['content-disposition'])
+                self.assertEqual(extended, unquote(match.group(2), errors='strict'))
             return match.group(1)
 
         cleaned = file_name('dir/sub\\a"b\r\nx-added-mark: 1\r\n\r\nc.html')
         self.assertTrue(cleaned.endswith('.html'), cleaned)
-        for ch in cleaned:
-            self.assertNotIn(ch, '"/\\', cleaned)
-            self.assertTrue(' ' <= ch <= '~', cleaned)
+        self.assertEqual('my_report.html', file_name('my report.html', 'my report.html'))
+        self.assertEqual('Q4__draft_.md', file_name('Q4 "draft".md', 'Q4 "draft".md'))
         # A hidden name, a name of dots and spaces and a name too long for a file system get the slug fallback.
         for name in ('.report.md', '...', '. . .', 'report.', 'x' * 201 + '.html'):
             self.assertEqual(self.html + '.html', file_name(name), name)
@@ -889,6 +921,25 @@ class StartOffTests(unittest.TestCase):
         scratch.servr_ok('off')
         self.assertIsNone(health_pid(scratch.port))
         self.assertIsNone(decoy.poll())
+
+    def test_a_foreground_start_becomes_the_server_and_off_ends_it_with_exit_0(self):
+        # The form of the systemd unit: the CLI process itself serves, with the PID of server.json, and holds no lock
+        # that would block off.
+        scratch = Scratch(self)
+        child = subprocess.Popen([sys.executable, str(SERVR), 'start', '--foreground'], env=scratch.env,
+                                 cwd=scratch.base, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        self.addCleanup(child.wait)
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        for _ in range(100):
+            if health_pid(scratch.port) == child.pid or child.poll() is not None:
+                break
+            time.sleep(0.1)
+        self.assertEqual(child.pid, health_pid(scratch.port))
+        self.assertEqual(child.pid, json.loads(scratch.state.read_text())['pid'])
+        scratch.servr_ok('off', '--keep-walkr')
+        self.assertEqual(0, child.wait(timeout=10))
+        self.assertIsNone(health_pid(scratch.port))
 
     def test_the_server_listens_without_a_name_lookup(self):
         # A reverse lookup can wait on the network before the server listens (macOS). Here each lookup fails.

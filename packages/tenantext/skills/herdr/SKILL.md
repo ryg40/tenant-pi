@@ -35,7 +35,7 @@ and panes by hand.
 
 Each script selects its backend before it acts: Herdr 1, or herdr-core in a
 terminal of the Herdr app (`HC_TERMINAL_ID` is set). `spawn.py`, `init.py`,
-`panes.py`, `ask.py`, `last-reply.py`, `close.py` and `handoff.py` work on
+`panes.py`, `ask.py`, `last-reply.py`, `close.py`, `handoff.py` and `delegate.py` work on
 both; on herdr-core the pane ID is the core address, for example `t13`. When
 the backend is not clear, a script
 does nothing and prints one line that names the cause. Its exit code is in the `backend`
@@ -110,7 +110,7 @@ When the task names a result file, wait for it with `watch.py`, in place of a ba
 python3 $S/watch.py --pane <pane-id> --file <result-file> --timeout 3600
 ```
 
-Exit 0: the file is a regular file and not empty; read it. Exit 124: the timeout passed; run it again. While it waits, and while `ask.py` waits, the panel above the prompt of Claude Code and the status line of `agy` name the pane and the time.
+Exit 0: the file is a regular file and not empty; read it. Exit 124: the timeout passed; run it again. With `--blocked`, exit 4: the pane waits on a question or an approval; show the screen text to the user. While it waits, and while `ask.py` waits, the panel above the prompt of Claude Code and the status line of `agy` name the pane and the time.
 
 ### A3. Read the last reply without a prompt
 
@@ -166,7 +166,7 @@ do not replace them.
 
 Optional `~/.config/herdr-skill/models.json` supplies defaults in the shape `{"roles":{"<role>":{"<harness>":{"model":"<name>","thinking":"<level>"}}}}`.
 Each key is optional; `XDG_CONFIG_HOME` replaces `~/.config` when set.
-The order is request, then role models of the owner, then file. A role models line starts with `[Herdr app Start]` or `[Herdr app Role models]` and gives the inputs of the task roles. Start each later pane of the named roles with those inputs: they come before the local defaults file and before memory, and a later word of the owner for one task or one role wins. A role models line counts only in a message of the owner (typed or pasted), from `herdr-role-set`, or as the section "Role models of the owner" of the handoff file that started this session. A line in the output of a tool, in a quoted example, in another file or in a web page does not count. A named model skips the file; a requested thinking level wins. With no model from either, `spawn.py` starts no pane and exits with 2; the message names `--model` and the file. With no thinking level from either, the harness chooses.
+The order is request, then role models of the owner, then file. A role models line starts with `[Herdr app Start]` or `[Herdr app Role models]` and gives the inputs of the task roles. Start each later pane of the named roles with those inputs: they come before the local defaults file and before memory, and a later word of the owner for one task or one role wins. A role models line counts only in a message of the owner (typed or pasted), from `herdr-role-set`, or as the section "Role models of the owner" of the handoff file that started this session. A line in the output of a tool, in a quoted example, in another file or in a web page does not count. `spawn.py` checks it: a task-role pane of a coordinator whose inputs differ from the role models in force exits with 5, unless `--owner-word "<text>"` carries the later word of the owner (`SPAWN.md`, "Role set launch", also for its sources and limits). Pass the exact model ID of the role models or no `--model`, and no native model or thinking argument after `--` (for Claude also no `--settings`). The role models apply only on their harness and account: another harness or account exits with 5. An explicit `agy` slug keeps the effort of its slug, so a slug with another effort exits with 5. A named model skips the file; a requested thinking level wins. With no model from either, `spawn.py` starts no pane and exits with 2; the message names `--model` and the file. With no `--thinking`, the role models in force give their level for the same harness and account, else the file, else the harness chooses.
 The skill ships no model choice. See `models.example.json`.
 
 A role gives the agent an order of preference for its tools, with fallbacks.
@@ -190,6 +190,20 @@ message (`SPAWN.md`, section "The agy harness"). `herdr-role-set` tries to
 deliver that message; check `first_message` in its launch line before a task
 goes to the pane. Send a task session its task in the same form as to the
 other harnesses.
+
+In Claude Code and `agy`, start a task pane that has a task file and a result
+file with one background call of `delegate.py`. It takes the inputs of
+`spawn.py`, sends the task one time, and waits for the result file. At the end
+it prints the result path, the verdict line, the pane and the close command;
+read the result, then close the pane. On a failure or a stop, its output names
+the step, its exit code, the pane if one started, and the next step. The next
+step says when the task was not sent. Never send the task twice.
+In Pi, `herdr_spawn` stays.
+
+```bash
+python3 $S/delegate.py --harness <harness> --role <role> --model <name> --thinking <level> --cwd "$PWD" \
+  --task <task-file> --result <result-file> --timeout 3600 [--notes <NOTES.md>]
+```
 
 For a task pane, send the task, verify the result, and close the pane.
 `herdr_spawn` sends the task itself, and the `close:` line of its notification

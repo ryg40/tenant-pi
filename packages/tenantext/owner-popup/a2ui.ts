@@ -1,13 +1,15 @@
-import { A2UI_BASIC_CATALOG, A2UI_VERSION } from "../../walkr/src/a2ui.js";
+import { createHash } from "node:crypto";
+import { A2UI_BASIC_CATALOG, A2UI_DRAFT_KEY, A2UI_LIMITS, A2UI_MAX_LENGTH, A2UI_VERSION } from "../../walkr/src/a2ui.js";
 import { shortSubject, truncateTask, type OwnerRow, type RowOption } from "./rows.ts";
 
 /**
  * Pure A2UI v1.0 surface builder for the two-column owner-task rail (the layout contract with the owner-rail mod of the Herdr app; see `docs/owner-popup.md`).
  * Builds one independent surface per coordinator terminal (`owner-tasks:<address>`).
  * The `root` Column carries `owner_rail_layout: "two-column"`; its children are `header`, optional lines, and `body`
- * (a Row of `left`, all open rows stacked with their answers, and `right`, one Row with a check box for each answered row).
+ * (a Row of `left`, open rows stacked with their answers, and `right`, one Row with a check box for each answered row).
  * Uses only standard components (`Text`, `Row`, `Column`, `Button`, `TextField`), so a mod that does not know the
- * contract draws the surface stacked. Binds only `/rows/<label>/other`, one path for each "Other answer" field drawn.
+ * contract draws the surface stacked. Binds `/rows/<label>/other` (always `""` in the model) only on each open row's
+ * `other_<label>` TextField and its own `use_text_<label>` Button; renderers retain unsent typed text by `walkr_draftKey`.
  */
 
 export const SURFACE_ID_PREFIX = "owner-tasks:";
@@ -16,6 +18,8 @@ export const CHIP_CHARS = 60;
 export const HEADING_CHARS = 60;
 /** The title of a surface whose group has no space name. */
 export const DEFAULT_TITLE = "Owner tasks";
+/** The most characters of one "Other answer" custom text that the producer accepts (`walkr_maxLength`). */
+export const CUSTOM_TEXT_MAX = 1000;
 
 export type DeciderStatusWord = "decider ..." | "decider" | "no decider";
 
@@ -24,8 +28,6 @@ export interface RowViewState {
 	selectedOptionId: string | null;
 	/** The text that is the answer of the row (from "Use text"); a non-empty text wins over `selectedOptionId`. */
 	customText: string;
-	/** The text in the "Other answer" field of the row that is not used yet. It is no answer; it only survives redraws. */
-	draft: string;
 	confirmed: boolean;
 	/** The check box of the row: only a checked row with a valid answer goes into the send line. */
 	checked: boolean;
@@ -39,6 +41,11 @@ export interface RowViewState {
 	 * Confirm as a risky row does, until its Confirm or until the risk result of the new report.
 	 */
 	riskHold?: boolean;
+	/**
+	 * Producer-assigned question identity carried as `walkr_draftKey` on `other_<label>`: stays equal across redraws,
+	 * replacements, and report revisions where the producer carries the row's identity; changes whenever it does not.
+	 */
+	draftKey?: string;
 }
 
 export interface CoordinatorGroup {
@@ -72,6 +79,22 @@ export const DRAFT_KEY_RE = /^other_[A-Za-z]+$/;
 
 export function draftKey(label: string): string {
 	return `${DRAFT_KEY_PREFIX}${label}`;
+}
+
+/**
+ * The `walkr_draftKey` extension value (1 to 128 visible ASCII chars) for a row's `other_<label>` TextField.
+ * Uses the producer-assigned `item.draftKey` when present, else a deterministic fallback hash of the row.
+ */
+export function rowDraftKey(
+	group: Pick<CoordinatorGroup, "address" | "revision">,
+	item: Pick<RowViewState, "draftKey" | "row">,
+): string {
+	if (item.draftKey) return item.draftKey;
+	const digest = createHash("sha256")
+		.update(`${group.address}\0${group.revision}\0${item.row.label}\0${item.row.text}`)
+		.digest("hex")
+		.slice(0, 16);
+	return `q-${digest}`;
 }
 
 export interface RenderedButtonSpec {
@@ -175,9 +198,14 @@ export function isRowAnswered(item: RowViewState): boolean {
 	return Boolean(ans && sanitizeSendField(item.row.label) && sanitizeSendField(ans.text));
 }
 
-/** The rows that go into the send line, in report order: the answered rows. */
+/** The visible answered rows that go into the send line, in report order: Send carries only answers the owner can see. */
 export function sendableRows(group: CoordinatorGroup): RowViewState[] {
-	return group.rows.filter(isRowAnswered);
+	const cardsGroup = group.receiptPending ? { ...group, receiptPending: false } : group;
+	return resolveSurfaceLayout(cardsGroup).answeredRows;
+}
+
+function answersVersionOf(rows: readonly RowViewState[]): string {
+	return rows.map((item) => `${item.row.label}:${item.answerVersion ?? 0}`).join(",");
 }
 
 /**
@@ -242,6 +270,14 @@ export function sendCount(group: CoordinatorGroup): number {
 	return sendableRows(group).length;
 }
 
+/**
+ * Exact version string of the currently visible checked (sendable) answers of a group, bound into `btn_send` as
+ * `answerVersion`: changes whenever a visible checked row is added, removed, re-picked, cleared, or marked risky.
+ */
+export function checkedAnswersVersion(group: CoordinatorGroup): string {
+	return answersVersionOf(sendableRows(group));
+}
+
 /** The status line of a locked surface: the coordinator works, so Send waits for its next report. */
 export function lockedText(group: Pick<CoordinatorGroup, "address" | "name" | "space">): string {
 	return `${coordinatorInText(group)} works now. Send is possible again after its next report; you can prepare answers.`;
@@ -259,119 +295,295 @@ export function allAnsweredText(group: Pick<CoordinatorGroup, "locked">): string
 	return group.locked ? "All rows have an answer." : "All rows have an answer. Press Send.";
 }
 
-/**
- * Build the A2UI v1.0 component list and data model for one coordinator's two-column surface.
- * `left` holds the open rows stacked in report order, flat: for each row its text, its answers, the Confirm row of a
- * risky row with an answer, and the Row of its "Other answer" field and "Use text" button. `right` holds the answered
- * rows. Every Button context binds the draft of each field drawn (`other_<label>` to `/rows/<label>/other`), so a press
- * carries all drafts and a redraw keeps them.
- */
-export function buildSurfaceSpec(group: CoordinatorGroup): SurfaceSpec {
+function formatHiddenLabels(rows: readonly RowViewState[]): string {
+	const labels = rows.map((item) => `[${item.row.label}]`);
+	if (labels.length <= 6) return labels.join(", ");
+	return `${labels.slice(0, 3).join(", ")} ... ${labels[labels.length - 1]}`;
+}
+
+function wrapCreateMessages(surfaceId: string, spec: SurfaceSpec): unknown[] {
+	return [
+		{
+			version: A2UI_VERSION,
+			createSurface: {
+				surfaceId,
+				catalogId: A2UI_BASIC_CATALOG,
+				components: spec.components,
+				dataModel: spec.dataModel,
+			},
+		},
+	];
+}
+
+function wrapReplaceMessages(surfaceId: string, spec: SurfaceSpec): unknown[] {
+	return [
+		{
+			version: A2UI_VERSION,
+			deleteSurface: {
+				surfaceId,
+			},
+		},
+		{
+			version: A2UI_VERSION,
+			createSurface: {
+				surfaceId,
+				catalogId: A2UI_BASIC_CATALOG,
+				components: spec.components,
+				dataModel: spec.dataModel,
+			},
+		},
+	];
+}
+
+function wrapUpdateMessages(surfaceId: string, spec: SurfaceSpec): unknown[] {
+	return [
+		{
+			version: A2UI_VERSION,
+			updateComponents: {
+				surfaceId,
+				components: spec.components,
+			},
+		},
+		{
+			version: A2UI_VERSION,
+			updateDataModel: {
+				surfaceId,
+				path: "",
+				value: spec.dataModel,
+			},
+		},
+	];
+}
+
+function fitsStreamLimits(surfaceId: string, spec: SurfaceSpec): boolean {
+	if (spec.components.length > A2UI_LIMITS.components) return false;
+	const replaceBytes = Buffer.byteLength(JSON.stringify(wrapReplaceMessages(surfaceId, spec)));
+	if (replaceBytes > A2UI_LIMITS.bytes) return false;
+	const updateBytes = Buffer.byteLength(JSON.stringify(wrapUpdateMessages(surfaceId, spec)));
+	return updateBytes <= A2UI_LIMITS.bytes;
+}
+
+interface SurfaceLayout {
+	spec: SurfaceSpec;
+	openRows: RowViewState[];
+	hiddenOpen: RowViewState[];
+	answeredRows: RowViewState[];
+	hiddenAnswered: RowViewState[];
+}
+
+function buildRawSurfaceLayout(
+	group: CoordinatorGroup,
+	maxOpen: number,
+	maxAnswered: number,
+	maxTextChars?: number,
+): SurfaceLayout {
 	const components: A2uiComponent[] = [];
 	const pending = Boolean(group.receiptPending);
-	const openRows = pending ? [] : group.rows.filter((item) => !isRowAnswered(item));
-	const answeredRows = pending ? [] : group.rows.filter(isRowAnswered);
+	const totalAnsweredCount = group.rows.filter(isRowAnswered).length;
+	const allOpenRows = pending ? [] : group.rows.filter((item) => !isRowAnswered(item));
+	const allAnsweredRows = pending ? [] : group.rows.filter(isRowAnswered);
+	const openRows = allOpenRows.slice(0, maxOpen);
+	const hiddenOpen = allOpenRows.slice(maxOpen);
+	const answeredRows = allAnsweredRows.slice(0, maxAnswered);
+	const hiddenAnswered = allAnsweredRows.slice(maxAnswered);
 	const fieldRows = openRows.filter((item) => !item.row.writing);
 
-	const draftBindings: Record<string, unknown> = {};
-	for (const item of fieldRows) draftBindings[draftKey(item.row.label)] = { "@path": `/rows/${item.row.label}/other` };
+	const clip = (text: string, limit = maxTextChars): string =>
+		limit !== undefined && text.length > limit ? truncateTask(text, limit) : text;
+
 	const surfaceContext = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({
 		targetCoordinator: group.address,
 		targetRevision: group.revision,
 		...extra,
-		...draftBindings,
 	});
-	// Close binds no draft: it works at any draft size.
-	const closeContext = { targetCoordinator: group.address, targetRevision: group.revision };
 	const rowContext = (label: string, extra: Record<string, unknown> = {}) => surfaceContext({ targetLabel: label, ...extra });
+	const useTextContext = (label: string) =>
+		rowContext(label, { [draftKey(label)]: { "@path": `/rows/${label}/other` } });
 	const button = (id: string, name: ButtonActionName, label: string, variant: string, context: Record<string, unknown>, more: Record<string, unknown> = {}) => {
 		components.push({ id: `${id}_lbl`, component: "Text", text: label });
 		components.push({ id, component: "Button", child: `${id}_lbl`, variant, ...more, action: { event: { name, context } } });
 	};
+	const sharedButton = (id: string, name: ButtonActionName, labelId: string, variant: string, context: Record<string, unknown>, more: Record<string, unknown> = {}) => {
+		components.push({ id, component: "Button", child: labelId, variant, ...more, action: { event: { name, context } } });
+	};
 
-	// Header: title (the space, else "Owner tasks"), coordinator, decider word, count, Send (not while locked or
-	// pending), Close (not while pending).
-	const count = sendCount(group);
+	// Header: title (the space, else "Owner tasks"), coordinator, decider word, total answered count,
+	// Send for the visible answered rows (not while locked or pending), Close (not while pending).
+	const visibleCount = answeredRows.length;
+	const waitingCount = hiddenAnswered.length;
+	const baseSendLabel = visibleCount === 1 ? "Send 1 answer" : `Send ${visibleCount} answers`;
+	const sendLabel = waitingCount > 0 ? `${baseSendLabel} (${waitingCount} waiting)` : baseSendLabel;
 	const headerChildren = ["hdr_title", "hdr_coord", "hdr_status", "hdr_count"];
 	components.push({ id: "hdr_title", component: "Text", text: group.space || DEFAULT_TITLE, variant: "h4" });
 	components.push({ id: "hdr_coord", component: "Text", text: coordinatorHeading(group), variant: "caption" });
 	components.push({ id: "hdr_status", component: "Text", text: group.deciderStatus, variant: "caption" });
-	components.push({ id: "hdr_count", component: "Text", text: `${count} of ${group.rows.length} answered`, variant: "caption" });
+	components.push({ id: "hdr_count", component: "Text", text: `${totalAnsweredCount} of ${group.rows.length} answered`, variant: "caption" });
 	if (!pending && !group.locked) {
 		headerChildren.push("btn_send");
-		button("btn_send", "send", count === 1 ? "Send 1 answer" : `Send ${count} answers`, count > 0 ? "primary" : "default", surfaceContext());
+		button(
+			"btn_send",
+			"send",
+			sendLabel,
+			visibleCount > 0 ? "primary" : "default",
+			surfaceContext({ answerVersion: answersVersionOf(answeredRows) }),
+		);
 	}
 	if (!pending) {
 		headerChildren.push("btn_close");
-		button("btn_close", "close", "Close", "default", closeContext);
+		button("btn_close", "close", "Close", "default", surfaceContext());
 	}
 	components.push({ id: "header", component: "Row", justify: "spaceBetween", align: "center", children: headerChildren });
 
 	const rootChildren: string[] = ["header"];
-	const status = [!pending && group.locked ? lockedText(group) : "", group.statusMessage].filter(Boolean).join(" ");
+	const status = clip([!pending && group.locked ? lockedText(group) : "", group.statusMessage].filter(Boolean).join(" "));
 	if (status) {
 		rootChildren.push("status_line");
 		components.push({ id: "status_line", component: "Text", text: status, variant: "caption" });
 	}
 
+	// Shared constant button labels keep repeated rows compact (11 components per open row, 3 per Confirm, 4 per answered row).
+	if (fieldRows.length > 0) {
+		components.push({ id: "lbl_use_text", component: "Text", text: "Use text" });
+	}
+
 	// Left: the pending line, then each open row flat: text, answers side by side, Confirm row, Other answer + Use text.
+	// Row IDs (`open_text_<label>`, `row_<label>`, `other_<label>`, `use_text_<label>`) are reused across `left` and
+	// `right`, and option/confirm rows use slot indices (`answers_<n>`, `answer_<n>_<i>`, `confirm_row_<n>`,
+	// `confirm_<n>`) so same-revision `updateComponents` frames stay within the 200-component limit while keeping every
+	// open row's `other_<label>` editor ID stable.
 	const leftChildren: string[] = [];
 	if (pending || (group.sentPending && group.sentPending.length > 0)) {
 		const sent = pending ? "" : `: ${(group.sentPending ?? []).map((label) => `[${label}]`).join(", ")}`;
 		leftChildren.push("pending_text");
 		components.push({ id: "pending_text", component: "Text", text: `Receipt pending for ${coordinatorInText(group)}${sent}`, variant: "caption" });
 	}
+	let answerSlot = 0;
+	let confirmSlot = 0;
 	for (const item of openRows) {
 		const label = item.row.label;
 		const tags = rowTags(item);
 		const head = item.row.writing ? `[${label}] · writing answers ...` : tags.length > 0 ? `[${label}] · ${tags.join(" · ")}` : `[${label}]`;
 		const sep = item.row.writing || tags.length > 0 ? " — " : " ";
 		leftChildren.push(`open_text_${label}`);
-		components.push({ id: `open_text_${label}`, component: "Text", text: `${head}${sep}${item.row.text}`, variant: "body" });
+		components.push({ id: `open_text_${label}`, component: "Text", text: clip(`${head}${sep}${item.row.text}`), variant: "body" });
 		if (item.row.writing) continue;
 		const options = item.row.options.slice(0, 3);
 		if (options.length > 0) {
+			answerSlot += 1;
 			const answerIds: string[] = [];
-			for (const opt of options) {
-				const id = `answer_${label}_${opt.id}`;
+			for (let idx = 0; idx < options.length; idx += 1) {
+				const opt = options[idx];
+				const id = `answer_${answerSlot}_${idx + 1}`;
 				// A row in `left` has no answer that counts yet: a chosen option of a risky row waits for Confirm. It gets
 				// the Button variant "primary" and the prefix "Chosen: ", never a check mark.
 				const chosen = item.checked && item.selectedOptionId === opt.id && singleLineText(item.customText).length === 0;
 				answerIds.push(id);
-				button(id, "choose", `${chosen ? PENDING_PICK_PREFIX : ""}${formatOptionLabel(opt, item.row)}`, chosen ? "primary" : "default", rowContext(label, { optionId: opt.id }));
+				button(
+					id,
+					"choose",
+					clip(`${chosen ? PENDING_PICK_PREFIX : ""}${formatOptionLabel(opt, item.row)}`),
+					chosen ? "primary" : "default",
+					rowContext(label, { optionId: opt.id }),
+				);
 			}
-			leftChildren.push(`answers_${label}`);
-			components.push({ id: `answers_${label}`, component: "Row", align: "center", children: answerIds });
+			leftChildren.push(`answers_${answerSlot}`);
+			components.push({ id: `answers_${answerSlot}`, component: "Row", align: "center", children: answerIds });
 		}
 		if (item.checked && isRowPendingConfirm(item)) {
+			confirmSlot += 1;
+			if (confirmSlot === 1) {
+				components.push({ id: "lbl_confirm", component: "Text", text: "Confirm" });
+			}
 			const ans = effectiveAnswer(item) as EffectiveAnswer;
-			leftChildren.push(`confirm_row_${label}`);
+			leftChildren.push(`confirm_row_${confirmSlot}`);
 			// The whole stored answer, not a prefix: the owner confirms the text that they can read. The Text wraps.
-			components.push({ id: `confirm_msg_${label}`, component: "Text", text: `risk: confirm the answer "${ans.text}"`, variant: "caption", weight: 1 });
-			button(`confirm_${label}`, "confirm", "Confirm", "primary", rowContext(label, { answerVersion: String(item.answerVersion ?? 0) }));
-			components.push({ id: `confirm_row_${label}`, component: "Row", justify: "spaceBetween", align: "center", children: [`confirm_msg_${label}`, `confirm_${label}`] });
+			components.push({ id: `confirm_msg_${confirmSlot}`, component: "Text", text: `risk: confirm the answer "${ans.text}"`, variant: "caption", weight: 1 });
+			sharedButton(`confirm_${confirmSlot}`, "confirm", "lbl_confirm", "primary", rowContext(label, { answerVersion: String(item.answerVersion ?? 0) }));
+			components.push({ id: `confirm_row_${confirmSlot}`, component: "Row", justify: "spaceBetween", align: "center", children: [`confirm_msg_${confirmSlot}`, `confirm_${confirmSlot}`] });
 		}
-		leftChildren.push(`other_row_${label}`);
-		components.push({ id: `other_${label}`, component: "TextField", label: "Other answer", placeholder: "Other answer", variant: "shortText", value: { "@path": `/rows/${label}/other` }, weight: 1 });
-		button(`use_text_${label}`, "other", "Use text", "default", rowContext(label));
-		components.push({ id: `other_row_${label}`, component: "Row", align: "center", children: [`other_${label}`, `use_text_${label}`] });
+		leftChildren.push(`row_${label}`);
+		components.push({
+			id: `other_${label}`,
+			component: "TextField",
+			label: "Other answer",
+			placeholder: "Other answer",
+			variant: "shortText",
+			value: { "@path": `/rows/${label}/other` },
+			weight: 1,
+			...ext({ [A2UI_MAX_LENGTH]: CUSTOM_TEXT_MAX, [A2UI_DRAFT_KEY]: rowDraftKey(group, item) }),
+		});
+		sharedButton(`use_text_${label}`, "other", "lbl_use_text", "default", useTextContext(label));
+		components.push({ id: `row_${label}`, component: "Row", align: "center", children: [`other_${label}`, `use_text_${label}`] });
 	}
-	if (!pending && openRows.length === 0) {
+	if (hiddenOpen.length > 0) {
+		const labels = formatHiddenLabels(hiddenOpen);
+		const openPrefix =
+			hiddenOpen.length === 1
+				? `1 more open row (${labels}) hidden to stay within the display limit.`
+				: `${hiddenOpen.length} more open rows (${labels}) hidden to stay within the display limit.`;
+		const openNext =
+			fieldRows.length > 0
+				? hiddenOpen.length === 1
+					? "Answer a row above to show it."
+					: "Answer a row above to show more."
+				: openRows.length > 0
+					? "Wait for the writing row above to finish, then answer it to show more."
+					: answeredRows.length > 0 && !group.locked
+						? "Send visible answers to make room."
+						: "Close this view or wait for the next report.";
+		leftChildren.push("more_rows_note");
+		components.push({
+			id: "more_rows_note",
+			component: "Text",
+			text: `${openPrefix} ${openNext}`,
+			variant: "caption",
+		});
+	}
+	if (!pending && allOpenRows.length === 0) {
 		leftChildren.push("all_answered_text");
 		components.push({ id: "all_answered_text", component: "Text", text: allAnsweredText(group), variant: "caption" });
 	}
 	components.push({ id: "left", component: "Column", children: leftChildren });
 
 	// Right: one Row for each answered row in report order: check box, row text, chosen answer.
+	// Reuses the row's four stable IDs (`row_<label>`, `use_text_<label>`, `open_text_<label>`, `other_<label>`) and
+	// shared `lbl_checked` so moving a row between `left` and `right` keeps the component map compact.
 	const rightChildren: string[] = [];
+	if (answeredRows.length > 0) {
+		components.push({ id: "lbl_checked", component: "Text", text: "[x]" });
+	}
 	for (const item of answeredRows) {
 		const label = item.row.label;
-		button(`toggle_${label}`, "toggle", "[x]", "default", rowContext(label), ext({ owner_rail_role: "check", owner_rail_checked: true }));
-		components.push({ id: `focus_${label}`, component: "Text", text: `[${label}] ${item.row.text}`, variant: "body", ...ext({ owner_rail_role: "row-text" }) });
+		sharedButton(`use_text_${label}`, "toggle", "lbl_checked", "default", rowContext(label), ext({ owner_rail_role: "check", owner_rail_checked: true }));
+		components.push({ id: `open_text_${label}`, component: "Text", text: clip(`[${label}] ${item.row.text}`), variant: "body", ...ext({ owner_rail_role: "row-text" }) });
 		const ans = effectiveAnswer(item);
-		components.push({ id: `chip_${label}`, component: "Text", text: ans ? truncateTask(ans.text, CHIP_CHARS) : "", variant: "caption" });
-		components.push({ id: `row_${label}`, component: "Row", align: "center", children: [`toggle_${label}`, `focus_${label}`, `chip_${label}`] });
+		components.push({ id: `other_${label}`, component: "Text", text: ans ? truncateTask(ans.text, CHIP_CHARS) : "", variant: "caption" });
+		components.push({ id: `row_${label}`, component: "Row", align: "center", children: [`use_text_${label}`, `open_text_${label}`, `other_${label}`] });
 		rightChildren.push(`row_${label}`);
+	}
+	if (hiddenAnswered.length > 0) {
+		const labels = formatHiddenLabels(hiddenAnswered);
+		const ansPrefix =
+			hiddenAnswered.length === 1
+				? `1 more answered row (${labels}) hidden to stay within the display limit;`
+				: `${hiddenAnswered.length} more answered rows (${labels}) hidden to stay within the display limit;`;
+		const ansNext =
+			answeredRows.length === 0
+				? "not in this Send. Close this view or wait for the next report."
+				: group.locked
+					? hiddenAnswered.length === 1
+						? "it waits for the next report. Uncheck a row above to show it."
+						: "they wait for the next report. Uncheck a row above to show them."
+					: hiddenAnswered.length === 1
+						? "not in this Send. Send visible answers or uncheck one above to show it."
+						: "not in this Send. Send visible answers or uncheck one above to show them.";
+		rightChildren.push("more_answered_note");
+		components.push({
+			id: "more_answered_note",
+			component: "Text",
+			text: `${ansPrefix} ${ansNext}`,
+			variant: "caption",
+		});
 	}
 	components.push({ id: "right", component: "Column", children: rightChildren });
 	components.push({ id: "body", component: "Row", align: "start", children: ["left", "right"] });
@@ -380,8 +592,80 @@ export function buildSurfaceSpec(group: CoordinatorGroup): SurfaceSpec {
 	components.unshift({ id: "root", component: "Column", children: rootChildren, ...ext({ owner_rail_layout: "two-column" }) });
 
 	const rowsModel: Record<string, unknown> = {};
-	for (const item of fieldRows) rowsModel[item.row.label] = { other: item.draft };
-	return { components, dataModel: { rows: rowsModel } };
+	for (const item of fieldRows) {
+		rowsModel[item.row.label] = { other: "" };
+	}
+	return {
+		spec: { components, dataModel: { rows: rowsModel } },
+		openRows,
+		hiddenOpen,
+		answeredRows,
+		hiddenAnswered,
+	};
+}
+
+function resolveSurfaceLayout(group: CoordinatorGroup): SurfaceLayout {
+	const surfaceId = surfaceIdFor(group.address);
+	const pending = Boolean(group.receiptPending);
+	const openCount = pending ? 0 : group.rows.filter((item) => !isRowAnswered(item)).length;
+	const answeredCount = pending ? 0 : group.rows.length - openCount;
+
+	const full = buildRawSurfaceLayout(group, openCount, answeredCount);
+	if (fitsStreamLimits(surfaceId, full.spec)) return full;
+
+	const findBestCount = (
+		loMin: number,
+		hiMax: number,
+		buildAt: (count: number) => SurfaceLayout,
+	): { count: number; layout: SurfaceLayout } | null => {
+		let lo = loMin;
+		let hi = hiMax;
+		let best: { count: number; layout: SurfaceLayout } | null = null;
+		while (lo <= hi) {
+			const mid = (lo + hi) >> 1;
+			const candidate = buildAt(mid);
+			if (fitsStreamLimits(surfaceId, candidate.spec)) {
+				best = { count: mid, layout: candidate };
+				lo = mid + 1;
+			} else {
+				hi = mid - 1;
+			}
+		}
+		return best;
+	};
+
+	const minOpen = openCount > 0 ? 1 : 0;
+	for (const textCap of [undefined, 2000, 400, 200]) {
+		// Keep all answered rows while at least one open row fits.
+		if (openCount > 0) {
+			const openFit = findBestCount(1, openCount, (k) => buildRawSurfaceLayout(group, k, answeredCount, textCap));
+			if (openFit) return openFit.layout;
+		}
+		// Fold tail answered rows first so at least `minOpen` open row stays visible (and keep total answered count in header).
+		const answeredFit = findBestCount(0, answeredCount, (a) => buildRawSurfaceLayout(group, minOpen, a, textCap));
+		if (answeredFit) {
+			if (openCount > minOpen) {
+				const moreOpen = findBestCount(minOpen, openCount, (k) => buildRawSurfaceLayout(group, k, answeredFit.count, textCap));
+				if (moreOpen) return moreOpen.layout;
+			}
+			return answeredFit.layout;
+		}
+	}
+
+	return buildRawSurfaceLayout(group, 0, 0, 200);
+}
+
+/**
+ * Build the A2UI v1.0 component list and data model for one coordinator's two-column surface, bounded to the A2UI
+ * stream limits (200 components, 65,536-byte frame).
+ * `left` holds open rows stacked in report order; `right` holds answered rows. Only each open row's `use_text_<label>`
+ * Button binds `other_<label>` (`/rows/<label>/other`, always `""` in the model); renderers keep unsent typed text by
+ * `walkr_draftKey`. When a large state exceeds the component or byte budget, folding always leaves room for at least
+ * one open row when any open row remains (folding tail answered rows first when needed while keeping the total
+ * answered count visible), and Send carries only the visible answered rows.
+ */
+export function buildSurfaceSpec(group: CoordinatorGroup): SurfaceSpec {
+	return resolveSurfaceLayout(group).spec;
 }
 
 /** Map of all currently rendered Button components on one coordinator surface and their bound literal/path contexts. */
@@ -413,64 +697,42 @@ export function renderedButtonSpecs(group: CoordinatorGroup): Map<string, Render
 
 /** Build the `createSurface` message batch for a client that does not yet have this surface. */
 export function toCreateSurfaceMessages(group: CoordinatorGroup): unknown[] {
-	const { components, dataModel } = buildSurfaceSpec(group);
-	return [
-		{
-			version: A2UI_VERSION,
-			createSurface: {
-				surfaceId: surfaceIdFor(group.address),
-				catalogId: A2UI_BASIC_CATALOG,
-				components,
-				dataModel,
-			},
-		},
-	];
+	return wrapCreateMessages(surfaceIdFor(group.address), buildSurfaceSpec(group));
 }
 
 /** Build `[deleteSurface, createSurface]` in one batch to replace a surface that a client already has. */
 export function toReplaceSurfaceMessages(group: CoordinatorGroup): unknown[] {
-	const surfaceId = surfaceIdFor(group.address);
-	const { components, dataModel } = buildSurfaceSpec(group);
-	return [
-		{
-			version: A2UI_VERSION,
-			deleteSurface: {
-				surfaceId,
-			},
-		},
-		{
-			version: A2UI_VERSION,
-			createSurface: {
-				surfaceId,
-				catalogId: A2UI_BASIC_CATALOG,
-				components,
-				dataModel,
-			},
-		},
-	];
+	return wrapReplaceMessages(surfaceIdFor(group.address), buildSurfaceSpec(group));
 }
 
 /** Build `[updateComponents, updateDataModel]` for in-place choose, other, toggle, confirm, rank, status, and writer updates. */
 export function toUpdateSurfaceMessages(group: CoordinatorGroup): unknown[] {
+	return wrapUpdateMessages(surfaceIdFor(group.address), buildSurfaceSpec(group));
+}
+
+/** Build a minimal guaranteed-valid `createSurface` fallback if a surface ever fails validation with no prior usable view. */
+export function toFallbackCreateSurfaceMessages(group: Pick<CoordinatorGroup, "address" | "revision" | "name" | "space" | "deciderStatus">): unknown[] {
 	const surfaceId = surfaceIdFor(group.address);
-	const { components, dataModel } = buildSurfaceSpec(group);
-	return [
+	const components: A2uiComponent[] = [
+		{ id: "root", component: "Column", children: ["header", "status_line", "body"], ...ext({ owner_rail_layout: "two-column" }) },
+		{ id: "hdr_title", component: "Text", text: group.space || DEFAULT_TITLE, variant: "h4" },
+		{ id: "hdr_coord", component: "Text", text: coordinatorHeading(group), variant: "caption" },
+		{ id: "hdr_status", component: "Text", text: group.deciderStatus, variant: "caption" },
+		{ id: "btn_close_lbl", component: "Text", text: "Close" },
 		{
-			version: A2UI_VERSION,
-			updateComponents: {
-				surfaceId,
-				components,
-			},
+			id: "btn_close",
+			component: "Button",
+			child: "btn_close_lbl",
+			variant: "default",
+			action: { event: { name: "close", context: { targetCoordinator: group.address, targetRevision: group.revision } } },
 		},
-		{
-			version: A2UI_VERSION,
-			updateDataModel: {
-				surfaceId,
-				path: "",
-				value: dataModel,
-			},
-		},
+		{ id: "header", component: "Row", justify: "spaceBetween", align: "center", children: ["hdr_title", "hdr_coord", "hdr_status", "btn_close"] },
+		{ id: "status_line", component: "Text", text: "The view exceeded the display limit and could not be drawn.", variant: "caption" },
+		{ id: "left", component: "Column", children: [] },
+		{ id: "right", component: "Column", children: [] },
+		{ id: "body", component: "Row", align: "start", children: ["left", "right"] },
 	];
+	return wrapCreateMessages(surfaceId, { components, dataModel: { rows: {} } });
 }
 
 /** Build the `deleteSurface` message for one coordinator surface. */

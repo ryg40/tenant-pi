@@ -1,0 +1,19 @@
+# servr as a systemd user unit. Install and use: packages/servr/README.md, "Run as a user service".
+[Unit]
+Description=servr: the local web app of tenant-pi (artifactr, Walkr, Chatr)
+
+[Service]
+Type=simple
+# The CLI does the checks of servr start, writes server.json and becomes the server (same PID). Its log is
+# ~/.local/state/tenant-servr/server.log.
+ExecStart=%h/.local/bin/servr start --foreground
+# servr off ends the server with exit 0: no restart. A crash restarts it.
+Restart=on-failure
+RestartSec=5
+# The Web Push key: one line SERVR_VAPID_PRIVATE_KEY=..., mode 0600. Without the file, push is off.
+EnvironmentFile=-%h/.config/tenant-servr/push.env
+# /usr/bin holds node, which Web Push needs.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

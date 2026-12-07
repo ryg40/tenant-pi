@@ -520,7 +520,7 @@ test("no agent-only operation is possible through the socket: other action names
     "socket receives open session surface",
   );
 
-  const forbiddenActions = ["create", "received", "outcome", "rate", "seen"];
+  const forbiddenActions = ["create", "received", "outcome", "seen"];
   for (const name of forbiddenActions) {
     client.ws.send(JSON.stringify({
       version: "1.0",
@@ -529,7 +529,7 @@ test("no agent-only operation is possible through the socket: other action names
         surfaceId: sessionId,
         sourceComponentId: "submit",
         timestamp: new Date().toISOString(),
-        context: { sessionId, actionId: `bad-${name}`, summary: "Nope", rating: 10 },
+        context: { sessionId, actionId: `bad-${name}`, summary: "Nope" },
       },
     }));
   }

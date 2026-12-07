@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """servr: start, stop and show the local server of this user, its login, and the one-time migration of a host.
 
-Commands: setup (the port, the Walkr public origin, the key store), start, off (alias stop), status, events,
+Commands: setup (the port, the public origin, the key store), start, off (alias stop), status, events,
 walkr-url, login (status, rotate), migrate and travelr (job, put, jobs, run, retry, issues, drafts). The server is the program `server/servr_server.py` of this package; it
 listens on 127.0.0.1 only and has the root page /, the artifactr page /artifactr, the Walkr page /walkr and, with
 the memory viewer of the kit, the section /memory/. off stops this server, its memory viewer and the live Walkr
@@ -42,6 +42,7 @@ import memory_front  # noqa: E402
 import login as login_lib  # noqa: E402
 import key_store  # noqa: E402
 import migrate as migrate_lib  # noqa: E402
+import push_front  # noqa: E402
 import travelr_issue_jobs as travelr_issue_jobs_lib  # noqa: E402
 import travelr_job as travelr_job_lib  # noqa: E402
 import travelr_records as travelr_records_lib  # noqa: E402
@@ -294,8 +295,8 @@ def cmd_login(args):
 # ---------------------------------------------------------------------------
 def cmd_setup(args):
     data = config()
-    public = args.walkr_public_origin and store_lib.valid_public_origin(args.walkr_public_origin)
-    if args.walkr_public_origin is not None and not public:
+    public = args.public_origin and store_lib.valid_public_origin(args.public_origin)
+    if args.public_origin is not None and not public:
         raise Stop(2, store_lib.PUBLIC_RULE + '; nothing written')
     try:
         old = store_lib.port_of(data)
@@ -314,17 +315,19 @@ def cmd_setup(args):
             if answer and answer['pid'] == state['pid']:
                 raise Stop(2, f'the server runs on port {old}: run servr off first, then setup, then start')
     data['port'] = port
+    # One key holds the origin: a write or a removal also removes the old key walkrPublicOrigin.
+    if public or args.no_public_origin:
+        data.pop(store_lib.OLD_PUBLIC_KEY, None)
+        data.pop(store_lib.PUBLIC_KEY, None)
     if public:
         data[store_lib.PUBLIC_KEY] = public
-    elif args.no_walkr_public_origin:
-        data.pop(store_lib.PUBLIC_KEY, None)
     if args.key_store is not None:
         data[store_lib.KEY_STORE_KEY] = args.key_store
     store_lib.write_config(data)
     print('config: ' + str(store_lib.config_path()))
     print(f'port: {port}')
-    if public or args.no_walkr_public_origin:
-        print('walkr public origin: ' + data.get(store_lib.PUBLIC_KEY, 'none (loopback only)'))
+    if public or args.no_public_origin:
+        print('public origin: ' + data.get(store_lib.PUBLIC_KEY, 'none (loopback only)'))
         print('restart servr and the live Walkr server: they read the key at their start')
     if args.key_store is not None:
         print('key store: ' + args.key_store + ' (servr login rotate moves the key; a first start uses it)')
@@ -334,9 +337,13 @@ def cmd_setup(args):
 def server_env():
     """A small environment for the server: PATH, HOME and the XDG variables that are set. They are the environment of
     `walkr-compare open` too, so the server and walkr-url use the same ~/.human-review. The server also gets the other
-    variables of the chat bridge (chat_front.child_env), because it starts the bridge, and the test seam of the chat
-    ping time when it is set."""
+    variables of the chat bridge (chat_front.child_env), because it starts the bridge, the optional VAPID private key
+    and outbound TLS/proxy variables for Web Push (push_front), and the test seam of the chat ping time when set."""
     env = chat_front.child_env()
+    for name in (push_front.VAPID_KEY_ENV, 'TMPDIR', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
+                 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy'):
+        if name in os.environ:
+            env[name] = os.environ[name]
     if chat_front.PING_ENV in os.environ:
         print(f'warning: {chat_front.PING_ENV} is set (a test seam); the chat sockets of the server ping faster',
               file=sys.stderr)
@@ -461,6 +468,8 @@ def cmd_start(args):
         made = ensure_login(data, port)
         log = store_lib.state_dir() / 'server.log'
         fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        if args.foreground:
+            exec_server(fd, port, log, made)
         with os.fdopen(fd, 'w') as out:
             process = subprocess.Popen([sys.executable, '-B', str(SERVER), '--port', str(port)],
                                        cwd=str(store_lib.state_dir()), env=server_env(), stdin=subprocess.DEVNULL,
@@ -498,6 +507,28 @@ def cmd_start(args):
             print('login: user admin, new key in ' + key_store.describe(made))
         print(known['url'])
         return 0
+
+
+def exec_server(fd, port, log, made):
+    """`start --foreground` (a systemd unit): this process becomes the server, with the same PID. The state file names
+    this PID first. The lock of start goes at the exec: Python opens it close-on-exec (PEP 446), so the server holds
+    no lock and a later off or start can take it. stdout and stderr go to the log, as with a background start."""
+    write_state({'pid': os.getpid(), 'port': port, 'startedAt': store_lib.iso(store_lib.now_utc())})
+    print(f'started in the foreground: pid {os.getpid()}, log {log}', flush=True)
+    if made:
+        print('login: user admin, new key in ' + key_store.describe(made), flush=True)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.dup2(fd, 1)
+    os.dup2(fd, 2)
+    try:
+        os.chdir(store_lib.state_dir())
+        os.execve(sys.executable, [sys.executable, '-B', str(SERVER), '--port', str(port)], server_env())
+    except OSError as error:
+        state_file().unlink(missing_ok=True)
+        raise Stop(3, f'the server did not start: {error.strerror}. Log: {log}')
 
 
 def cmd_off(args):
@@ -711,6 +742,13 @@ def cmd_migrate(args):
     return migrate_lib.migrate(dry_run=args.dry_run, stop_old_server=args.stop_old)
 
 
+def cmd_push_keygen(args):
+    """Write a new P-256 VAPID private key (base64url raw 32 bytes) to stdout only, for piping into credsync."""
+    sys.stdout.write(push_front.generate_vapid_private_key() + '\n')
+    sys.stdout.flush()
+    return 0
+
+
 def remote_travelr_drafts(host):
     """Run `servr --here travelr drafts` on `host` and relay only when it returns one valid drafts JSON object."""
     done = remote_call(host, ['--here', 'travelr', 'drafts'], program='servr', lost='no drafts read')
@@ -797,15 +835,19 @@ def main(argv=None):
                                          'keep each other key')
     setup.add_argument('--port', type=int, help=f'the loopback port of the server (default {store_lib.DEFAULT_PORT})')
     public = setup.add_mutually_exclusive_group()
-    public.add_argument('--walkr-public-origin', metavar='ORIGIN',
-                        help='write the key walkrPublicOrigin: the one https origin of a reverse proxy for the Walkr '
-                             'Compare page, for example https://walkr.example.org')
-    public.add_argument('--no-walkr-public-origin', action='store_true',
-                        help='remove the key walkrPublicOrigin: the Walkr page is loopback only')
+    # --walkr-public-origin and --no-walkr-public-origin are the old names of the same options.
+    public.add_argument('--public-origin', '--walkr-public-origin', dest='public_origin', metavar='ORIGIN',
+                        help='write the key publicOrigin: the one https origin of a reverse proxy for the whole '
+                             'server, for example https://servr.example.org')
+    public.add_argument('--no-public-origin', '--no-walkr-public-origin', dest='no_public_origin',
+                        action='store_true', help='remove the key publicOrigin: the server is loopback only')
     setup.add_argument('--key-store', choices=store_lib.KEY_STORES,
                        help='write the key keyStore: the password system of the admin key (default auto: the '
                             'Keychain on macOS, else Bitwarden, else Vault; file only by this choice)')
-    sub.add_parser('start', help='start the local server when none runs; the last line is the /artifactr address')
+    start = sub.add_parser('start', help='start the local server when none runs; the last line is the /artifactr '
+                                         'address')
+    start.add_argument('--foreground', action='store_true',
+                       help='become the server process (same PID, for a systemd unit): no health wait, no address')
     off = sub.add_parser('off', aliases=['stop'], help='stop the local server of this user and the live Walkr server')
     off.add_argument('--keep-walkr', action='store_true', help='leave the live Walkr server running')
     watch = sub.add_parser('events', help='print the messages of the event channel of the local server, one line each')
@@ -845,10 +887,12 @@ def main(argv=None):
     t_retry.add_argument('session_key', metavar='SESSION-KEY', help='sessionKey of the failed session')
     travelr_sub.add_parser('issues', help='read configured tracker issues for processed repositories now')
     travelr_sub.add_parser('drafts', help='print shown read-only proposed tracker drafts as one JSON document')
+    sub.add_parser('push-keygen', help='generate a new VAPID P-256 private key and write only the key to stdout '
+                                       '(for piping into credsync / SERVR_VAPID_PRIVATE_KEY)')
     args = parser.parse_args(argv)
     commands = {'setup': cmd_setup, 'start': cmd_start, 'off': cmd_off, 'stop': cmd_off, 'status': cmd_status,
                 'walkr-url': cmd_walkr_url, 'events': cmd_events, 'login': cmd_login, 'migrate': cmd_migrate,
-                'travelr': cmd_travelr}
+                'travelr': cmd_travelr, 'push-keygen': cmd_push_keygen}
     return run('servr', lambda: commands[args.command](args))
 
 

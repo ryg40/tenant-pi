@@ -182,56 +182,6 @@ test("A2UI preview matches Current for comment fields, rails, badges, open folds
   assert.deepEqual(a2ui.submitted, current.submitted);
 });
 
-test("A2UI rating locks stars only while a send runs and keeps the rating note editable", async (t) => {
-  const shell = readFileSync(new URL("../src/compare.html", import.meta.url), "utf8");
-  const dom = new JSDOM(shell, { url: `http://localhost/#${view.sessionId};renderer=a2ui` });
-  const win = dom.window, doc = win.document;
-  const session = {
-    ...view, workflow: "text-revision", status: "open", title: "Rating lock check", brief: "Check rating lock.",
-    clarifications: [], revision: 1,
-    options: [
-      { optionId: "a", label: "First", format: "text", content: "Alpha" },
-      { optionId: "b", label: "Second", format: "text", content: "Beta" },
-    ],
-  };
-  const row = { ...session, ref: view.sessionId, type: "compare", updatedAt: "v1" };
-  let releasePost;
-  const app = bootCompare(win, { fetch: async (route, options) => {
-    if (options?.method === "POST") return new Promise((_, reject) => { releasePost = () => reject(new Error("offline")); });
-    return { ok: true, json: async () => route.endsWith("history") ? { rows: [row] } : { view: session } };
-  } });
-  t.after(() => { app.close(); win.close(); });
-  await app.ready;
-  const stars = () => [...doc.querySelectorAll('#aRating [role="radio"]')];
-  const note = doc.querySelector('#aRating [data-a2ui-id="note"] textarea');
-  const save = doc.querySelector('#aRating [data-a2ui-id="save"]');
-  const resolve = doc.getElementById("resolve");
-  assert.equal(stars().every((node) => !node.disabled), true);
-  assert.equal(note.readOnly, false);
-  doc.querySelector('#aStage [data-a2ui-id="pick"]').click();
-  doc.querySelector('#decision [data-a2ui-id="submit"]').click();
-  assert.equal(stars().every((node) => node.disabled), true, "stars lock while the submit is in flight");
-  assert.equal(note.readOnly, false, "rating note stays editable while the submit is in flight");
-  assert.equal(save.disabled, true);
-  assert.equal(resolve.disabled, true);
-  releasePost();
-  await app.load();
-  const deadline = Date.now() + 2000;
-  while ((resolve.hidden || resolve.disabled) && Date.now() < deadline) {
-    await new Promise((done) => setTimeout(done, 5));
-  }
-  assert.equal(resolve.hidden, false);
-  assert.equal(resolve.disabled, false);
-  assert.equal(stars().every((node) => !node.disabled), true, "stars unlock while the result is uncertain");
-  assert.equal(note.readOnly, false, "rating note stays editable while the result is uncertain");
-  stars()[2].click();
-  note.value = "Draft while uncertain";
-  note.dispatchEvent(new win.Event("input"));
-  assert.equal(stars()[2].getAttribute("aria-checked"), "true");
-  assert.equal(note.value, "Draft while uncertain");
-  assert.equal(save.disabled, true, "Save rating stays disabled while a request is pending");
-});
-
 async function waitUntil(ready, expected, limit = 2000) {
   const deadline = Date.now() + limit;
   while (!ready()) {
@@ -366,6 +316,7 @@ test("in A2UI, an uncertain malformed submit restores pending comments on reload
     options: [{ optionId: "a", label: "First", format: "text", content: "A" }, { optionId: "b", label: "Second", format: "text", content: "B" }] };
   const row = { ...session, ref: view.sessionId, type: "compare", updatedAt: "first" };
   const sent = [];
+  let release;
   const dom1 = new JSDOM(shell, { url: `http://localhost/#${view.sessionId};renderer=a2ui` });
   const win1 = dom1.window, doc1 = win1.document;
   win1.crypto.randomUUID = () => "retry-action-1";
@@ -373,7 +324,7 @@ test("in A2UI, an uncertain malformed submit restores pending comments on reload
     const tail = route.split("/").at(-1);
     if (options.method === "POST" && tail === "submit") {
       sent.push(JSON.parse(options.body));
-      return { ok: true, json: async () => ({}) };
+      return new Promise((done) => { release = () => done({ ok: true, json: async () => ({}) }); });
     }
     return { ok: true, json: async () => tail === "history" ? { rows: [row] } : { view: session } };
   } });
@@ -387,6 +338,8 @@ test("in A2UI, an uncertain malformed submit restores pending comments on reload
   a2uiPick(doc1, "a").click();
   doc1.querySelector('#decision [data-a2ui-id="submit"]').click();
   const resolve1 = doc1.getElementById("resolve");
+  assert.equal(resolve1.disabled, true, "Retry is disabled while the submit runs");
+  release();
   await waitUntil(() => !resolve1.hidden && !resolve1.disabled, "the Retry button is visible and enabled");
   assert.equal(sent.length, 1);
   const storedPending = win1.localStorage.getItem("walkr-compare:pending");

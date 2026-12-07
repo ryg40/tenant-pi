@@ -32,6 +32,7 @@ from _common import (AGY_NOTE, CONTRACT, DISK_NOTE, PI_AGENTS, agent_info, agy_t
                      find_pi_session, hc, herdr, herdr_app_pane, line_count, pi_disk_session, pi_turn_done,
                      read_record, require_backend, require_herdr_env, save_pi_session, say_name, saved_pi_session, screen_tail,
                      session_file)
+from role_models_text import quote_notice_lines  # noqa: E402
 
 EXIT = exit_codes("ask")
 NO_NEW_REPLY_LINE = CONTRACT["ask"]["no_new_reply_line"]
@@ -234,7 +235,8 @@ def read_prompt(opts):
         prompt = opts["text"].strip()
     if not prompt:
         sys.exit("error: the prompt is empty")
-    return prompt
+    # A role models line in a prompt of another agent must not set the role models of the target (spawn.py).
+    return quote_notice_lines(prompt)
 
 
 def send(target, info, prompt, timeout, start):

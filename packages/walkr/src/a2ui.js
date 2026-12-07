@@ -6,8 +6,6 @@
 // sends nothing to a server: a Button action goes to the onAction callback of the page. The only request is the load
 // of a sandboxed frame of this origin (WalkrFrame or a preview in walkr_optionDetails).
 
-import { isRating, RATING_MIN, RATING_MAX, starsLabel, stepRating } from "./compare-stars.js";
-
 export const A2UI_VERSION = "1.0";
 export const A2UI_BASIC_CATALOG = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 /** The limits of one call of the check or of `apply`, and of one surface. */
@@ -39,6 +37,12 @@ export const A2UI_READ_ONLY = "walkr_readOnly";
  */
 export const A2UI_MAX_LENGTH = "walkr_maxLength";
 /**
+ * The Walkr extension of a TextField, in `@metadata.extensions`: a string of 1 to 128 visible ASCII characters
+ * (`[!-~]`) naming the identity of the question whose free text the field holds. Renderers that keep unsent typed text
+ * across redraws key it by `(surfaceId, walkr_draftKey)`. Not for the variant `number`.
+ */
+export const A2UI_DRAFT_KEY = "walkr_draftKey";
+/**
  * The Walkr extension of a TextField, in `@metadata.extensions`: `true`. The input keeps its accessible name
  * (`aria-label`) from `label` and draws no visible label text above the field.
  */
@@ -61,9 +65,17 @@ export const A2UI_DISPLAY = "walkr_display";
 /**
  * The Walkr extension of a WalkrFrame, in `@metadata.extensions`: `true`. Only accepted on a current-round Feedback
  * component preview path (`/_walkr/feedback/o/<cap>/<session>/<item>/preview`); grants `sandbox="allow-same-origin"`
- * (never `allow-scripts`) so Pickr can inspect the preview DOM while option overviews and archived rounds keep `sandbox=""`.
+ * (never `allow-scripts`) so Pickr can inspect the preview DOM while archived rounds and answered or Done overviews
+ * keep `sandbox=""`.
  */
 export const A2UI_PICKR = "walkr_pickr";
+/**
+ * The Walkr extension of a WalkrFrame, in `@metadata.extensions`: `true`. Only accepted on a current-round Feedback
+ * option overview path (`/_walkr/feedback/o/<cap>/<session>/<item>/<option>`), and never beside `walkr_pickr`. Grants
+ * `sandbox="allow-same-origin"` (never `allow-scripts`) so the page can measure the overview height while archived
+ * rounds, answered overviews, and every other Feedback frame keep `sandbox=""`.
+ */
+export const A2UI_FIT_OVERVIEW = "walkr_fitOverview";
 /**
  * The Walkr extension of a Column that holds one frame, in `@metadata.extensions`: a whole number of pixels from 160 to
  * 1200. The Column starts at this height; a CSS `resize` rule of the page still lets the user drag it. The basic
@@ -71,12 +83,26 @@ export const A2UI_PICKR = "walkr_pickr";
  */
 export const A2UI_FRAME_HEIGHT = "walkr_frameHeight";
 export const A2UI_FRAME_HEIGHT_RANGE = Object.freeze([160, 1200]);
+/**
+ * The Walkr extension of a Column, in `@metadata.extensions`: `"full"`, `"half"` or `"third"`, the width of one tile of
+ * a Feedback wall. Draws `data-a2ui-tile-width` on the Column; the page maps it to its grid. A Column takes at most one of
+ * `walkr_fold`, `walkr_chatRole`, `walkr_composer` and this extension.
+ */
+export const A2UI_TILE_WIDTH = "walkr_tileWidth";
+export const TILE_WIDTHS = Object.freeze(["full", "half", "third"]);
+/**
+ * The Walkr extension of a Button, in `@metadata.extensions`: `true` or `false`, the state of the fold that the button
+ * opens and closes (`aria-expanded`). When the child is a Text of the variant `h1` to `h5`, the heading holds the button,
+ * so the heading keeps its role. Takes no `@checks`.
+ */
+export const A2UI_EXPANDED = "walkr_expanded";
 
 const CHAT_ROLES = ["agent", "owner"];
 const TEXT_DISPLAY = ["pill", "pill-accent", "pill-ok", "pill-warn", "code", "status"];
 const COMPARE_FRAME = /^\/_walkr\/compare\/o\/[a-f0-9]{64}\/[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const FEEDBACK_FRAME = /^\/_walkr\/feedback\/o\/[a-f0-9]{64}\/[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:\/rounds\/[1-9][0-9]{0,2})?\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const FEEDBACK_PREVIEW_FRAME = /^\/_walkr\/feedback\/o\/[a-f0-9]{64}\/[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/preview$/;
+const FEEDBACK_OVERVIEW_FRAME = /^\/_walkr\/feedback\/o\/[a-f0-9]{64}\/[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 const JUSTIFY = ["start", "center", "end", "spaceBetween", "spaceAround", "spaceEvenly", "stretch"];
 const ALIGN = ["start", "center", "end", "stretch"];
@@ -123,6 +149,7 @@ const POINTER = /^(?:\/(?:[^~/]|~[01])*)*$/;
 /** A binding path: a JSON pointer, or a path relative to the item of a template ("name", "a/b"). */
 const PATH = /^(?:(?:[^~/]|~[01])+)?(?:\/(?:[^~/]|~[01])*)*$/;
 const EXTENSION_KEY = /^[\p{XID_Start}_][\p{XID_Continue}]*$/u;
+const DRAFT_KEY = /^[!-~]{1,128}$/;
 // The frame of a preview: a path of the origin of the page. No scheme, no host, no "//", no backslash, no query.
 const FRAME_PATH = /^\/[A-Za-z0-9._~-][A-Za-z0-9._~%/-]{0,2046}$/;
 // A data model write never names these steps: a page object or prototype stays as it is.
@@ -268,12 +295,12 @@ function checkPreview(preview, where) {
   }
 }
 
-/** The extensions walkr_readOnly (a TextField, CheckBox, ChoicePicker or star Slider) and walkr_maxLength (a TextField that is not a number field). */
+/** The extensions walkr_readOnly (a TextField, CheckBox or ChoicePicker), walkr_maxLength and walkr_draftKey (a TextField that is not a number field), and walkr_hideLabel. */
 function checkInputExtensions(raw, extensions, at) {
   const where = (key) => `${at}.@metadata.extensions.${key}`;
   if (Object.hasOwn(extensions, A2UI_READ_ONLY)) {
     const value = extensions[A2UI_READ_ONLY];
-    if (raw.component !== "TextField" && raw.component !== "CheckBox" && raw.component !== "ChoicePicker" && !(raw.component === "Slider" && extensions.walkr_stars === true)) refuse(`${where(A2UI_READ_ONLY)}: this extension needs a text field, checkbox, picker or star rating.`);
+    if (raw.component !== "TextField" && raw.component !== "CheckBox" && raw.component !== "ChoicePicker") refuse(`${where(A2UI_READ_ONLY)}: this extension needs a text field, checkbox or picker.`);
     if (typeof value !== "boolean" && !(isObject(value) && Object.hasOwn(value, "@path"))) refuse(`${where(A2UI_READ_ONLY)}: give true, false or a {"@path"} binding.`);
     checkValue(value, where(A2UI_READ_ONLY));
   }
@@ -283,6 +310,12 @@ function checkInputExtensions(raw, extensions, at) {
     // A browser does not apply an entry limit to a number input.
     if (raw.variant === "number") refuse(`${where(A2UI_MAX_LENGTH)}: a TextField of the variant "number" takes no entry limit. Use another variant, or leave the extension out.`);
     if (!Number.isInteger(value) || value < 1 || value > A2UI_DRAW.text) refuse(`${where(A2UI_MAX_LENGTH)}: give a whole number from 1 to ${A2UI_DRAW.text}.`);
+  }
+  if (Object.hasOwn(extensions, A2UI_DRAFT_KEY)) {
+    const value = extensions[A2UI_DRAFT_KEY];
+    if (raw.component !== "TextField") refuse(`${where(A2UI_DRAFT_KEY)}: this extension is for a TextField only.`);
+    if (raw.variant === "number") refuse(`${where(A2UI_DRAFT_KEY)}: a TextField of the variant "number" takes no draft key. Use another variant, or leave the extension out.`);
+    if (typeof value !== "string" || !DRAFT_KEY.test(value)) refuse(`${where(A2UI_DRAFT_KEY)}: give a string of 1 to 128 visible ASCII characters.`);
   }
   if (Object.hasOwn(extensions, A2UI_HIDE_LABEL)) {
     if (extensions[A2UI_HIDE_LABEL] !== true || (raw.component !== "TextField" && raw.component !== "ChoicePicker")) refuse(`${where(A2UI_HIDE_LABEL)}: this extension needs true on a TextField or ChoicePicker.`);
@@ -355,9 +388,15 @@ function checkComponent(raw, where) {
   if (name === "WalkrFrame" && (!short(raw.label) || typeof raw.frame !== "string" || !(COMPARE_FRAME.test(raw.frame) || FEEDBACK_FRAME.test(raw.frame)))) {
     refuse(`${at}: a WalkrFrame needs a short label and a literal Compare or Feedback frame path.`);
   }
-  const { walkr_fold: fold, walkr_marks: marks, walkr_activeTab: tab, [A2UI_CHAT_ROLE]: chatRole, [A2UI_COMPOSER]: composer, [A2UI_DISPLAY]: display, [A2UI_PICKR]: pickrFrame } = extensions;
+  const { walkr_fold: fold, walkr_marks: marks, walkr_activeTab: tab, [A2UI_CHAT_ROLE]: chatRole, [A2UI_COMPOSER]: composer, [A2UI_DISPLAY]: display, [A2UI_PICKR]: pickrFrame, [A2UI_FIT_OVERVIEW]: fitOverview } = extensions;
   if (pickrFrame !== undefined && (pickrFrame !== true || name !== "WalkrFrame" || !FEEDBACK_PREVIEW_FRAME.test(raw.frame))) {
     refuse(`${at}: ${A2UI_PICKR} needs true on a WalkrFrame with a current-round Feedback preview path.`);
+  }
+  if (fitOverview !== undefined && (fitOverview !== true || name !== "WalkrFrame" || !FEEDBACK_OVERVIEW_FRAME.test(raw.frame))) {
+    refuse(`${at}: ${A2UI_FIT_OVERVIEW} needs true on a WalkrFrame with a current-round Feedback overview path.`);
+  }
+  if (pickrFrame !== undefined && fitOverview !== undefined) {
+    refuse(`${at}: a WalkrFrame takes at most one of ${A2UI_PICKR} and ${A2UI_FIT_OVERVIEW}.`);
   }
   if (fold !== undefined && (name !== "Column" || !(short(fold) || binding(fold)))) refuse(`${at}: walkr_fold needs a Column and a short summary or binding.`);
   if (chatRole !== undefined && (name !== "Column" || !CHAT_ROLES.includes(chatRole))) refuse(`${at}: ${A2UI_CHAT_ROLE} needs a Column and one of ${CHAT_ROLES.join(", ")}.`);
@@ -366,9 +405,15 @@ function checkComponent(raw, where) {
   if (frameHeight !== undefined && (name !== "Column" || !Number.isInteger(frameHeight) || frameHeight < lowest || frameHeight > highest)) {
     refuse(`${at}: ${A2UI_FRAME_HEIGHT} needs a Column and a whole number from ${lowest} to ${highest}.`);
   }
-  if ([fold !== undefined, chatRole !== undefined, composer !== undefined].filter(Boolean).length > 1) refuse(`${at}: a Column takes at most one of walkr_fold, ${A2UI_CHAT_ROLE} and ${A2UI_COMPOSER}.`);
+  const tileWidth = extensions[A2UI_TILE_WIDTH];
+  if (tileWidth !== undefined && (name !== "Column" || !TILE_WIDTHS.includes(tileWidth))) refuse(`${at}: ${A2UI_TILE_WIDTH} needs a Column and one of ${TILE_WIDTHS.join(", ")}.`);
+  const expanded = extensions[A2UI_EXPANDED];
+  if (expanded !== undefined && (name !== "Button" || typeof expanded !== "boolean")) refuse(`${at}: ${A2UI_EXPANDED} needs a Button and true or false.`);
+  if (expanded !== undefined && raw["@checks"] !== undefined) refuse(`${at}: ${A2UI_EXPANDED} takes no @checks.`);
+  if ([fold !== undefined, chatRole !== undefined, composer !== undefined, tileWidth !== undefined].filter(Boolean).length > 1) {
+    refuse(`${at}: a Column takes at most one of walkr_fold, ${A2UI_CHAT_ROLE}, ${A2UI_COMPOSER} and ${A2UI_TILE_WIDTH}.`);
+  }
   if (display !== undefined && (name !== "Text" || !TEXT_DISPLAY.includes(display))) refuse(`${at}: ${A2UI_DISPLAY} needs a Text and one of ${TEXT_DISPLAY.join(", ")}.`);
-  if (extensions.walkr_stars !== undefined && (extensions.walkr_stars !== true || name !== "Slider" || !short(raw.label) || !binding(raw.value) || raw.min !== RATING_MIN || raw.max !== RATING_MAX || raw.steps !== RATING_MAX - RATING_MIN)) refuse(`${at}: walkr_stars needs a labelled, bound Slider with min ${RATING_MIN}, max ${RATING_MAX} and ${RATING_MAX - RATING_MIN} steps.`);
   if (tab !== undefined && (name !== "Tabs" || !binding(tab))) refuse(`${at}: walkr_activeTab needs Tabs and a path binding.`);
   if (marks !== undefined) {
     if (name !== "Text" || typeof raw.text !== "string" || !Array.isArray(marks) || marks.length > 200) refuse(`${at}: walkr_marks needs literal Text and at most 200 ranges.`);
@@ -971,9 +1016,12 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
       case "WalkrFrame": {
         const frame = make("iframe");
         frame.title = text(c.label);
-        // Compare option frames and checked current-round Feedback component previews share the page origin so Pickr can inspect their DOM (never allow-scripts).
-        // Option concept overviews, archived rounds, and every other Feedback frame keep an opaque origin (sandbox="").
-        const sameOrigin = COMPARE_FRAME.test(c.frame) || (ext[A2UI_PICKR] === true && FEEDBACK_PREVIEW_FRAME.test(c.frame));
+        // Compare option frames, checked current-round Feedback component previews (Pickr), and checked current-round
+        // Feedback option overviews (height fit) share the page origin (never allow-scripts).
+        // Archived rounds, answered overviews, and every other Feedback frame keep an opaque origin (sandbox="").
+        const sameOrigin = COMPARE_FRAME.test(c.frame)
+          || (ext[A2UI_PICKR] === true && FEEDBACK_PREVIEW_FRAME.test(c.frame))
+          || (ext[A2UI_FIT_OVERVIEW] === true && FEEDBACK_OVERVIEW_FRAME.test(c.frame));
         frame.setAttribute("sandbox", sameOrigin ? "allow-same-origin" : "");
         frame.src = c.frame;
         return frame;
@@ -991,7 +1039,9 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
           node = make("span", display === "pill" ? "a2-text a2-pill" : `a2-text a2-pill a2-${display}`, text(c.text));
         } else {
           const variant = /^h[1-5]$/.test(c.variant) ? c.variant : c.variant === "caption" ? "caption" : "body";
-          node = make(variant.startsWith("h") ? variant : variant === "caption" ? "small" : "p", `a2-text a2-${variant}`, text(c.text));
+          // Inside a walkr_expanded Button the heading element stands outside the button (see the Button case).
+          const tag = variant.startsWith("h") ? (ctx.inHeading ? "span" : variant) : variant === "caption" ? "small" : "p";
+          node = make(tag, `a2-text a2-${variant}`, text(c.text));
         }
         if (ext.walkr_marks?.length && !ctx.budget.out) {
           const content = node.textContent;
@@ -1019,6 +1069,7 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
         if (c.component === "List") node.setAttribute("role", "list");
         // A checked whole number of pixels (checkComponent); CSSOM, as the weight of drawOne, not a style attribute text.
         if (c.component === "Column" && Number.isInteger(ext[A2UI_FRAME_HEIGHT])) node.style.setProperty("height", `${ext[A2UI_FRAME_HEIGHT]}px`);
+        if (c.component === "Column" && TILE_WIDTHS.includes(ext[A2UI_TILE_WIDTH])) node.dataset.a2uiTileWidth = ext[A2UI_TILE_WIDTH];
         if (JUSTIFY.includes(c.justify)) node.classList.add(`a2-justify-${c.justify}`);
         if (ALIGN.includes(c.align)) node.classList.add(`a2-align-${c.align}`);
         for (const child of children(surface, c.children, scope, depth, ctx)) {
@@ -1099,12 +1150,28 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
       case "Button": {
         const button = make("button", `a2-button a2-${["primary", "borderless"].includes(c.variant) ? c.variant : "default"}`);
         button.type = "button";
-        button.append(drawOne(surface, String(c.child), scope, depth + 1, ctx));
+        const expanded = ext[A2UI_EXPANDED];
+        const child = surface.components.get(String(c.child));
+        // A fold button with a heading child: the heading element holds the button, because a button hides the roles
+        // of its children. The child draws as a span, and the heading keeps the size class of its variant.
+        const heading = typeof expanded === "boolean" && child?.component === "Text" && /^h[1-5]$/.test(child.variant) && child["@metadata"]?.extensions?.[A2UI_DISPLAY] === undefined
+          ? child.variant : null;
+        const outer = ctx.inHeading;
+        ctx.inHeading = Boolean(heading);
+        try { button.append(drawOne(surface, String(c.child), scope, depth + 1, ctx)); } finally { ctx.inHeading = outer; }
+        if (typeof expanded === "boolean") button.setAttribute("aria-expanded", String(expanded));
         const checked = checks(surface, c, scope, ctx, button);
         on(button, "click", () => {
           if (checked?.failing()) return;
           onAction(actionOf(surface, c, scope, newBudget()));
         });
+        if (heading) {
+          button.dataset.a2uiId = c.id;
+          const wrap = make(heading, `a2-tile-heading a2-${heading}`);
+          wrap.dataset.a2uiPart = "heading";
+          wrap.append(button);
+          return wrap;
+        }
         if (!checked) return button;
         // The message line of the checks stands below the button; the button keeps the component ID.
         button.dataset.a2uiId = c.id;
@@ -1176,35 +1243,6 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
       }
       case "ChoicePicker": return picker(surface, c, scope, depth, ctx, text, on);
       case "Slider": {
-        if (ext.walkr_stars) {
-          const group = make("div", "cmp-stars"), path = boundPath(c.value, scope), frozen = frozenOf(surface, c, scope);
-          group.setAttribute("role", "radiogroup");
-          group.setAttribute("aria-label", text(c.label));
-          const select = (point) => { if (!frozen()) { write(surface, path, point); group.children[point - 1]?.focus(); } };
-          for (let point = RATING_MIN; point <= RATING_MAX; point++) {
-            if (!take(ctx.budget)) break;
-            const star = make("button", "cmp-star");
-            star.type = "button"; star.title = starsLabel(point);
-            star.setAttribute("role", "radio"); star.setAttribute("aria-label", star.title);
-            on(star, "click", () => select(point)); group.append(star);
-          }
-          on(group, "keydown", (event) => {
-            const by = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[event.key];
-            if (by) { event.preventDefault(); select(stepRating(read(c.value), by)); }
-          });
-          const show = () => {
-            const value = read(c.value);
-            for (const [i, star] of [...group.children].entries()) {
-              star.classList.toggle("is-on", isRating(value) && i + 1 <= value);
-              star.setAttribute("aria-checked", String(i + 1 === value)); star.disabled = frozen();
-              star.tabIndex = i + 1 === (isRating(value) ? value : RATING_MIN) ? 0 : -1;
-            }
-          };
-          show(); surface.updaters.push(show);
-          const wrap = make("div"), checked = checks(surface, c, scope, ctx, group);
-          wrap.append(group); if (checked) wrap.append(checked.line);
-          return wrap;
-        }
         const input = make("input", "a2-slider"), out = make("output", "a2-out");
         input.type = "range";
         const min = Number(read(c.min) ?? 0), max = Number(read(c.max) ?? 100), steps = Number(read(c.steps));

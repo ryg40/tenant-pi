@@ -1002,12 +1002,12 @@ class RoleSetTests(unittest.TestCase):
         pi_unknown = self.term("t70", "tb-pi1", space="sp-pi-unknown", app="pi", status_state="idle", pid=6109, fg_name="pi", where="pi / 1")
         no_space = {"address": "t71", "state": "live", "cwd": self.work_cwd, "pid": 6110, "created_ms": time.time() * 1000,
                     "labels": {}, "foreground": {"pid": 6110, "name": "bash"}, "status": {}}
-        remote = self.term("prox3090/t99", "tb-r1", space="sp-remote", app="claude-code", status_state="idle", role="coordinator", pid=6111, fg_name="claude")
+        remote = self.term("otherhost/t99", "tb-r1", space="sp-remote", app="claude-code", status_state="idle", role="coordinator", pid=6111, fg_name="claude")
 
         self.write_state({
             "t61": exp_coord, "t62": exp_fallback, "t63": fb1, "t64": fbc,
             "t65": nc_shell, "t66": nc_tab2, "t67": nc_worker, "t68": nc_wtab, "t69": nc_named,
-            "t70": pi_unknown, "t71": no_space, "prox3090/t99": remote,
+            "t70": pi_unknown, "t71": no_space, "otherhost/t99": remote,
         })
         proc = self.run_raw(["--coordinator-tokens"])
         lines = proc.stdout.strip().splitlines()
@@ -1024,7 +1024,7 @@ class RoleSetTests(unittest.TestCase):
             },
         })
         self.assert_no_mutation()
-        self.assertFalse(any(len(c) > 2 and c[1] == "get" and c[2] == "prox3090/t99" for c in self.calls()))
+        self.assertFalse(any(len(c) > 2 and c[1] == "get" and c[2] == "otherhost/t99" for c in self.calls()))
 
         with self.subTest(case="empty core"):
             self.write_state({})

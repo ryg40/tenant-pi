@@ -7,15 +7,21 @@ import {
   A2UI_CHAT_ROLE,
   A2UI_COMPOSER,
   A2UI_DISPLAY,
+  A2UI_DRAFT_KEY,
   A2UI_DRAW,
+  A2UI_EXPANDED,
+  A2UI_FIT_OVERVIEW,
   A2UI_HIDE_LABEL,
   A2UI_LIMITS,
   A2UI_OPTION_DETAILS,
   A2UI_PICKR,
   A2UI_READ_ONLY,
+  A2UI_TILE_WIDTH,
+  TILE_WIDTHS,
   checkA2uiMessages,
   createA2uiHost,
 } from "../src/a2ui.js";
+import { TILE_WIDTHS as STORE_TILE_WIDTHS } from "../src/feedback-store.js";
 
 const create = (components, extra = {}, surfaceId = "main") => ({ version: "1.0", createSurface: { surfaceId, catalogId: A2UI_BASIC_CATALOG, components, ...extra } });
 const refused = (messages, name) => assert.equal(checkA2uiMessages(messages).ok, false, name);
@@ -210,20 +216,6 @@ test("session extensions refuse malformed values and draw only their checked con
   refused([create([{ ...literal, ...ext("walkr_activeTab", { "@path": "/tab" }) }])]);
 });
 
-
-test("star ratings require four whole stars; arrows clamp and a lock refuses changes", (t) => {
-  const changes = [], { host, doc, window } = page(t, { onChange: ({ value }) => changes.push(value) });
-  const stars = { id: "root", component: "Slider", label: "Rating", value: { "@path": "/rating" }, min: 1, max: 4, steps: 3,
-    "@metadata": { extensions: { walkr_stars: true, walkr_readOnly: { "@path": "/locked" } } } };
-  for (const patch of [{ max: 10 }, { steps: 9 }, { max: 10, steps: 9 }, { value: 7 }, { label: "" }, { "@metadata": { extensions: { walkr_stars: false } } }]) refused([create([{ ...stars, ...patch }])]);
-  assert.equal(host.apply([create([stars], { dataModel: { rating: 3 } })]).ok, true);
-  const arrow = () => doc.querySelector('[role="radio"][tabindex="0"]').dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-  arrow(); arrow();
-  assert.deepEqual(changes, [4, 4]);
-  host.apply([{ version: "1.0", updateDataModel: { surfaceId: "main", path: "/locked", value: true } }]);
-  arrow(); assert.equal(changes.length, 2);
-});
-
 test("walkr_hideLabel refuses invalid uses, moves the field label to aria-label, and updates bound placeholders", (t) => {
   const { host, doc } = page(t);
   const field = (extensions, extra = {}) => ({ id: "root", component: "TextField", label: "Comment on First", variant: "longText",
@@ -302,4 +294,85 @@ test("Feedback A2UI extensions refuse wrong forms and accept valid forms", (t) =
   }
   assert.equal(host.apply([create([{ id: "root", component: "WalkrFrame", label: "Preview", frame: `${base}/preview`, ...ext({ [A2UI_PICKR]: true }) }])]).ok, true);
   assert.equal(doc.querySelector("iframe").getAttribute("sandbox"), "allow-same-origin");
+});
+
+test("walkr_draftKey accepts 1 to 128 visible ASCII characters on a non-number TextField and refuses all other forms", () => {
+  const field = (draftKey, extra = {}) => ({
+    id: "root",
+    component: "TextField",
+    label: "Other answer",
+    variant: "shortText",
+    value: { "@path": "/other" },
+    ...extra,
+    "@metadata": { extensions: { [A2UI_DRAFT_KEY]: draftKey } },
+  });
+  for (const ok of ["a", "q-1a2b3c4d-1", "!~".repeat(64)]) {
+    assert.equal(checkA2uiMessages([create([field(ok)])]).ok, true, `draftKey ${ok.length}`);
+  }
+  for (const bad of ["", "a".repeat(129), "has space", "line\nbreak", "café", 42, true, null, { "@path": "/key" }]) {
+    refused([create([field(bad)])], `draftKey ${JSON.stringify(bad)}`);
+  }
+  refused([create([field("q-1", { variant: "number" })])], "draftKey on number TextField");
+  refused([create([{ id: "root", component: "Text", text: "Hi", "@metadata": { extensions: { [A2UI_DRAFT_KEY]: "q-1" } } }])], "draftKey on Text");
+});
+
+test("tile extensions", (t) => {
+  const ext = (values) => ({ "@metadata": { extensions: values } });
+  const col = (values) => create([{ id: "root", component: "Column", children: [], ...ext(values) }]);
+  const button = (values, extra = {}) => create([
+    { id: "root", component: "Button", child: "label", action: { event: { name: "toggleTile", context: {} } }, ...extra, ...ext(values) },
+    { id: "label", component: "Text", text: "Title", variant: "h3" },
+  ]);
+
+  // walkr_tileWidth: a Column with full, half or third; not beside walkr_fold.
+  for (const ok of ["full", "half", "third"]) assert.equal(checkA2uiMessages([col({ [A2UI_TILE_WIDTH]: ok })]).ok, true, `tileWidth ${ok}`);
+  refused([create([{ id: "root", component: "Text", text: "Hi", ...ext({ [A2UI_TILE_WIDTH]: "full" }) }])], "tileWidth on Text");
+  refused([col({ [A2UI_TILE_WIDTH]: "wide" })], "tileWidth wide");
+  refused([col({ [A2UI_TILE_WIDTH]: "half", walkr_fold: "Fold" })], "tileWidth + fold");
+
+  // walkr_expanded: a Button with true or false; no @checks beside it.
+  for (const ok of [true, false]) assert.equal(checkA2uiMessages([button({ [A2UI_EXPANDED]: ok })]).ok, true, `expanded ${ok}`);
+  refused([create([{ id: "root", component: "Text", text: "Hi", ...ext({ [A2UI_EXPANDED]: true }) }])], "expanded on Text");
+  refused([button({ [A2UI_EXPANDED]: "yes" })], "expanded yes");
+  refused([button({ [A2UI_EXPANDED]: true }, { "@checks": [{ condition: { "@path": "/ok" }, message: "" }] })], "expanded + @checks");
+
+  // The draw: the tile width on the Column, and an h3 that holds the button of a heading child.
+  const { host, doc } = page(t);
+  assert.equal(host.apply([col({ [A2UI_TILE_WIDTH]: "third" })]).ok, true);
+  assert.equal(doc.querySelector('[data-a2ui-id="root"]').dataset.a2uiTileWidth, "third");
+  assert.equal(host.apply([button({ [A2UI_EXPANDED]: false })]).ok, true);
+  const heading = doc.querySelector('[data-a2ui-part="heading"]');
+  assert.equal(heading.tagName, "H3");
+  const btn = doc.querySelector('[data-a2ui-id="root"]');
+  assert.equal(btn.tagName, "BUTTON", "the Button ID names the button, not the heading");
+  assert.equal(btn.parentElement, heading);
+  assert.equal(btn.getAttribute("aria-expanded"), "false");
+  assert.equal(btn.querySelector("h1, h2, h3, h4, h5"), null, "the button holds no heading");
+  assert.equal(btn.textContent, "Title");
+
+  // One list of widths: the store and the renderer agree.
+  assert.deepEqual(new Set(STORE_TILE_WIDTHS), new Set(TILE_WIDTHS));
+});
+
+test("walkr_fitOverview refuses archived rounds and non-overview paths, and grants same-origin only on current-round overviews", (t) => {
+  const ext = (values) => ({ "@metadata": { extensions: values } });
+  const base = `/_walkr/feedback/o/${"a".repeat(64)}/20260101T000000Z-0123456789ab/item-1`;
+  const comparePath = `/_walkr/compare/o/${"a".repeat(64)}/20260101T000000Z-0123456789ab/opt-1`;
+
+  for (const bad of [`${base}/rounds/1/opt-1`, `${base}/rounds/2/preview`, comparePath, base, `${base}/opt-1/extra`, `${base}/opt-1?x=1`, "/doc/1"]) {
+    refused([create([{ id: "root", component: "WalkrFrame", label: "Overview", frame: bad, ...ext({ [A2UI_FIT_OVERVIEW]: true }) }])], `walkr_fitOverview ${bad}`);
+  }
+  for (const badVal of [false, "yes", 1, null]) {
+    refused([create([{ id: "root", component: "WalkrFrame", label: "Overview", frame: `${base}/opt-1`, ...ext({ [A2UI_FIT_OVERVIEW]: badVal }) }])], `walkr_fitOverview ${String(badVal)}`);
+  }
+  refused([create([{ id: "root", component: "Text", text: "Hi", ...ext({ [A2UI_FIT_OVERVIEW]: true }) }])], "walkr_fitOverview on Text");
+  refused([create([{ id: "root", component: "WalkrFrame", label: "Both", frame: `${base}/preview`, ...ext({ [A2UI_PICKR]: true, [A2UI_FIT_OVERVIEW]: true }) }])], "walkr_pickr + walkr_fitOverview");
+
+  const { host, doc } = page(t);
+  for (const ok of [`${base}/opt-1`, `${base}/preview`]) {
+    assert.equal(host.apply([create([{ id: "root", component: "WalkrFrame", label: "Overview", frame: ok, ...ext({ [A2UI_FIT_OVERVIEW]: true }) }])]).ok, true, `walkr_fitOverview ${ok}`);
+    assert.equal(doc.querySelector("iframe").getAttribute("sandbox"), "allow-same-origin");
+  }
+  assert.equal(host.apply([create([{ id: "root", component: "WalkrFrame", label: "Archived", frame: `${base}/rounds/1/opt-1` }])]).ok, true);
+  assert.equal(doc.querySelector("iframe").getAttribute("sandbox"), "");
 });

@@ -3,7 +3,8 @@
 
 Usage: spawn.py --harness pi|claude|agy --role coordinator|researcher|scout|worker|reviewer
                 [--account 1|2] [--model NAME] [--thinking LEVEL] [--cwd PATH] [--interactive]
-                [--strict] [--unattended] [--start-timeout SECONDS] [--dry-run]
+                [--strict] [--unattended] [--owner-word TEXT] [--handoff-file PATH] [--start-timeout SECONDS]
+                [--dry-run]
                 [-- <extra native arguments>]
 
 Inputs
@@ -15,11 +16,13 @@ Inputs
   --model        pi: provider/model, or a model name that `pi --list-models` finds one time
                  claude: a model ID or an alias of the claude CLI (opus, claude-opus-5-5)
                  agy: a slug of `agy models` (the first column)
-                 absent: models.json must name one for the role and the harness,
-                 else spawn.py starts no pane and exits with 2 (agy: it starts with its own default model)
+                 absent: the role models in force (below) or models.json must name one for the role and the
+                 harness, else spawn.py starts no pane and exits with 2 (agy: it starts with its own default model)
   --thinking     off|minimal|low|medium|high|xhigh|max  (claude: low is the minimum;
                  agy: low|medium|high|xhigh|max, given as --effort)
-                 absent: models.json supplies a level when no model is named, else the harness chooses
+                 absent: the role models in force give their level for the same harness and account (also with
+                 an explicit model; not to an agy slug that carries an effort), else models.json supplies a level
+                 when no model is named, else the harness chooses
   --interactive  the user works in this session: no task session result format. coordinator implies it
   --strict       apply hard tool limits: read roles cannot edit files, and a role with web
                  access gets only the MCP servers of the catalog (see SPAWN.md). Without it,
@@ -27,7 +30,21 @@ Inputs
                  except the desktop tools of the computer-use module for read roles (SPAWN.md)
   --unattended   claude write roles only: allow edits in advance.
                  The auto mode decides each shell command.
+  --owner-word   a later word of the owner for this task or this role (rule 10 of roles/coordinator.md): a task-role
+                 pane whose inputs differ from the role models in force starts, and the output records the text
+  --handoff-file coordinator only (handoff.py gives it): the handoff file of the new coordinator. Its record keeps the
+                 path, and the section "Role models of the owner" of the file counts for the panes that it starts
   --dry-run      print the resolved values and the command; create nothing
+
+Role models: for a researcher, scout, worker or reviewer that a coordinator pane starts, the newest of these sources
+gives the harness, account, model and thinking level (SPAWN.md, "Role set launch"): a role models line of the owner or
+of herdr-role-set in the transcript of the coordinator (not in a fenced block or a block quote), the section "Role
+models of the owner" of the handoff file in the record of the coordinator, and the Start notice record of its terminal.
+Without --model they give the model. The check compares the exact model ID (no alias mapping; a Pi short name that
+`pi --list-models` resolves to the same ID is the same). Inputs that differ, and a native model, provider, thinking or
+effort argument after -- (for Claude also --settings), start nothing (exit 5) unless --owner-word is given. Limits: an agy coordinator has no
+transcript that spawn.py can read, so a line pasted from Copy Subagents does not count for it (the owner uses Start or
+Copy All). On Herdr 1 a line that another pane sends by a path other than ask.py counts like a line of the owner.
 
 Placement and names are fixed; see LAYOUT.md. The name is <project>-<role>-<n>.
 On the herdr-core backend (a pane of the Herdr app) the agent starts through `hc run`; see SPAWN.md.
@@ -35,6 +52,7 @@ agy has no flag for a role prompt: spawn.py writes the role prompt file, and whe
 first message through ask.py that tells the session to read the file. The pane counts as ready after that turn.
 Prints one JSON line. Exit codes: 0 ready | 2 bad input
   4 the agent stopped at a startup question | 1 start failed (the new pane is closed again)
+  5 the inputs differ from the role models in force, nothing was started
 """
 import json
 import os
@@ -53,6 +71,7 @@ import _common  # noqa: E402
 from _common import (STATE_DIR, agent_info, api, catalog_lines, clip, core_local, core_screen, core_project, core_role, core_role_tab, ensure_layout, error_code, exit_codes, hc, herdr,  # noqa: E402
                      herdr_app_pane, live_agents, load_catalog, load_launch, make_name, mcp_servers, pane_label, panes, place_role_tab,
                      read_record, remove_record, require_backend, require_herdr_env, say_name, screen_tail, tabs, write_record)
+from role_models_text import NOTICE_PREFIXES, ROLES_SECTION  # noqa: E402
 
 EXIT = exit_codes("spawn")
 # herdr_spawn (herdr-watch) shows the last 2000 characters of stderr: the screen text at exit 4 and its header fit in them.
@@ -113,7 +132,7 @@ def parse(argv):
         i = argv.index("--")
         argv, extra = argv[:i], argv[i + 1:]
     opts = {"harness": None, "role": None, "account": None, "model": None, "thinking": None,
-            "cwd": os.getcwd(), "start_timeout": "60",
+            "owner_word": None, "handoff_file": None, "cwd": os.getcwd(), "start_timeout": "60",
             "interactive": False, "strict": False, "unattended": False, "dry_run": False}
     i = 0
     while i < len(argv):
@@ -176,7 +195,7 @@ def model_message(r):
     return f"model: {r['model']} (from {r['model_source']})"
 
 
-def resolve(opts, cfg, *, lookup_timeout=None):
+def resolve(opts, cfg, *, lookup_timeout=None, in_force=None):
     roles = cfg["roles"]
     if opts["harness"] not in HARNESSES:
         fail(f"--harness must be one of: {', '.join(HARNESSES)}")
@@ -192,10 +211,19 @@ def resolve(opts, cfg, *, lookup_timeout=None):
             fail(f"--account must be one of: {', '.join(ACCOUNTS)}")
         if not shutil.which(f"claude{account}"):
             fail(f"the program claude{account} is not on PATH. Install it with: {SLOT_INSTALL}. No pane was started.")
-    defaults = {} if opts["model"] is not None else local_models(cfg).get(opts["role"], {}).get(harness, {})
+    # The role models in force (check_role_models) give the model and the thinking level before models.json, for the
+    # same harness and account.
+    same = in_force is not None and in_force["harness"] == harness and in_force.get("account") == account
+    taken = same and opts["model"] is None
+    defaults = ({} if opts["model"] is not None else in_force if taken
+                else local_models(cfg).get(opts["role"], {}).get(harness, {}))
     model = opts["model"] if opts["model"] is not None else defaults.get("model")
-    source = "request" if opts["model"] is not None else "models.json" if model else "harness default"
-    thinking = opts["thinking"] if opts["thinking"] is not None else defaults.get("thinking")
+    source = ("request" if opts["model"] is not None else f"role models, {in_force['kind']}" if taken
+              else "models.json" if model else "harness default")
+    # An agy slug that carries an effort (`-high`) keeps that effort: the role models give no thinking level to it.
+    own_effort = harness == "agy" and opts["model"] is not None and opts["model"].rsplit("-", 1)[-1] in AGY_EFFORT
+    thinking = (opts["thinking"] if opts["thinking"] is not None
+                else in_force.get("thinking") if same and not own_effort else defaults.get("thinking"))
     if thinking is not None and thinking not in THINKING:
         fail(f"--thinking must be one of: {', '.join(THINKING)}")
     if harness == "claude" and thinking in ("off", "minimal"):
@@ -216,6 +244,354 @@ def resolve(opts, cfg, *, lookup_timeout=None):
     if account is not None:
         out["account"] = account
     return out
+
+
+# ---------------------------------------------------------------------------
+# The role models of the owner in force for the calling coordinator (SPAWN.md, "Role set launch"; rule 10 of
+# roles/coordinator.md). A task-role pane that a coordinator starts must take these inputs unless --owner-word
+# carries a later word of the owner.
+# ---------------------------------------------------------------------------
+TASK_ROLES = ("researcher", "scout", "worker", "reviewer")
+# A line of a Markdown fence (``` or ~~~) and of a block quote: a role models line inside one does not count. A
+# closing fence (CommonMark): at most three spaces, the character of the opening fence at least as often, then only
+# spaces.
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
+CLOSING_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*$")
+QUOTE = re.compile(r" {0,3}>")
+# The native arguments after -- that set the model, the provider or the thinking level of a harness (pi: --model,
+# --models, --provider, --thinking; claude: --model, --fallback-model, --effort; agy: --model, --effort), in each
+# spelling: one or two dashes, and `=value`. Claude also takes --settings (a file or JSON): its `env` can set
+# CLAUDE_CODE_EFFORT_LEVEL, which wins over --effort, and its model routing.
+NATIVE_MODEL_FLAGS = ("model", "models", "provider", "thinking", "effort", "fallback-model")
+NATIVE_MODEL_FLAGS_OF = {"claude": NATIVE_MODEL_FLAGS + ("settings",)}
+NOTICE_PART = re.compile(r"(researcher \(also scout\)|researcher|scout|worker|reviewer): (--harness .*?)"
+                         r"(?=; (?:researcher|scout|worker|reviewer)\b|\.(?: |$))")
+SECTION_LINE = re.compile(r"- (researcher|scout|worker|reviewer): `(--harness [^`]*)`$")
+# The notice record of role_set.py (RESULT_FOLDER/NOTICE_RECORD): the Start notice of each coordinator address.
+NOTICE_RECORD = os.path.join("role-set", "notice-last.json")
+# Claude Code: the prompt sources of a message that a person typed or queued (no tool result, hook or SDK prompt).
+OWNER_PROMPT_SOURCES = (None, "typed", "queued")
+INPUT_FLAGS = {"--harness": "harness", "--account": "account", "--model": "model", "--thinking": "thinking"}
+
+
+def parse_inputs(text):
+    """The spawn.py inputs of one role from `--harness H [--account N] --model M [--thinking T]`, or None."""
+    words = text.split()
+    if len(words) % 2:
+        return None
+    out = {}
+    for flag, value in zip(words[::2], words[1::2]):
+        key = INPUT_FLAGS.get(flag)
+        if key is None or key in out:
+            return None
+        out[key] = value
+    if (out.get("harness") not in HARNESSES or not out.get("model") or out.get("thinking", "medium") not in THINKING
+            or out.get("account", "1") not in ACCOUNTS):
+        return None
+    return out
+
+
+def notice_roles(line):
+    """The role inputs of a role models line, or None when one part does not parse."""
+    roles = {}
+    for m in NOTICE_PART.finditer(line):
+        inputs = parse_inputs(m.group(2))
+        if inputs is None:
+            return None
+        roles["researcher" if m.group(1).startswith("researcher") else m.group(1)] = inputs
+    return roles or None
+
+
+def section_roles(text):
+    """The role inputs of the section ROLES_SECTION of a handoff file, or None."""
+    roles, inside = {}, False
+    for line in text.splitlines():
+        if line.strip() == ROLES_SECTION:
+            roles, inside = {}, True  # the last copy of the section counts
+        elif inside and line.startswith("#"):
+            inside = False
+        elif inside and SECTION_LINE.match(line.strip()):
+            m = SECTION_LINE.match(line.strip())
+            inputs = parse_inputs(m.group(2))
+            if inputs is not None:
+                roles[m.group(1)] = inputs
+    return roles or None
+
+
+def owner_text(entry):
+    """The text of a message of the owner or of herdr-role-set in a Claude Code or Pi transcript entry, else None.
+
+    A tool result, a hook or command message, an SDK prompt, a compaction summary, a side chain, and a message of another agent pane
+    (the `<hc from=...>` wrapper of herdr-core) give None. A paste of the owner (`<pasted_content>`) counts.
+    """
+    if not isinstance(entry, dict):
+        return None
+    if entry.get("type") == "user":  # Claude Code
+        if (entry.get("isMeta") or entry.get("isSidechain") or "toolUseResult" in entry or entry.get("isCompactSummary")
+                or entry.get("isVisibleInTranscriptOnly") or entry.get("promptSource") not in OWNER_PROMPT_SOURCES):
+            return None
+    elif entry.get("type") != "message":  # Pi
+        return None
+    text = user_message_text(entry.get("message"))
+    if text is None:
+        return None
+    head = text.lstrip()
+    return None if head.startswith("<") and not head.startswith("<pasted_content") else text
+
+
+def user_message_text(msg):
+    """The text of a user message with text and image parts only, else None."""
+    if not isinstance(msg, dict) or msg.get("role") != "user":
+        return None
+    content = msg.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list) and content and all(
+            isinstance(b, dict) and b.get("type") in ("text", "image") for b in content):
+        return "\n".join(b.get("text") or "" for b in content if b.get("type") == "text")
+    return None
+
+
+def handoff_source(path, when):
+    """The role models of the section of the handoff file `path`, as a source, or None."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            roles = section_roles(f.read())
+    except (OSError, UnicodeError):
+        return None
+    return {"kind": "handoff file", "where": path, "time": when, "roles": roles} if roles else None
+
+
+def direct_lines(text):
+    """The lines of a message outside a fenced code block and a block quote.
+
+    A fence closes with the CommonMark rule (CLOSING_FENCE, the same character, at least the same length); a fence
+    with no closing line runs to the end. A block quote is its lines that start with `>`: the next other line starts
+    a separate block."""
+    fence = None
+    for line in text.splitlines():
+        if fence:
+            m = CLOSING_FENCE.match(line)
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
+                fence = None
+            continue
+        m = FENCE.match(line)
+        if m:
+            fence = m.group(1)
+        elif not QUOTE.match(line):
+            yield line
+
+
+def transcript_sources(path):
+    """The role models sources of a Claude Code or Pi transcript, oldest first, or None when it cannot be read.
+
+    Each line of a message of the owner or of herdr-role-set that starts with a role models prefix, outside a fenced
+    code block and a block quote, gives one source. An entry with no time takes the time of the source before it.
+    """
+    found, when = [], None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for n, raw in enumerate(f, 1):
+                if "[Herdr app " not in raw:
+                    continue
+                try:
+                    entry = json.loads(raw)
+                except ValueError:
+                    continue
+                when = (_common._entry_epoch(entry) if isinstance(entry, dict) else None) or when
+                for line in direct_lines(owner_text(entry) or ""):
+                    prefix = next((p for p in NOTICE_PREFIXES if line.startswith(p + " ")), None)
+                    roles = notice_roles(line) if prefix else None
+                    if roles:
+                        found.append({"kind": f"{prefix} line", "where": f"{path}:{n}", "time": when, "roles": roles})
+    except OSError:
+        return None
+    return found
+
+
+def claude_ancestor_transcript():
+    """The transcript of the Claude Code process that runs this script: ~/.claude/sessions/<pid>.json of an ancestor."""
+    pid, seen = os.getppid(), set()
+    while isinstance(pid, int) and pid > 1 and pid not in seen:
+        seen.add(pid)
+        sid = _common.claude_core_session(pid)
+        if sid:
+            return _common.session_file({"agent_session": {"kind": "id", "value": sid}})
+        pid = _common.parent_pid(pid)
+    return None
+
+
+def pi_env_transcript():
+    """The session file that the bash tool of Pi (PI_SESSION_FILE) or herdr_spawn names, when it is a Pi session file."""
+    path = os.environ.get("PI_SESSION_FILE") or ""
+    return path if os.path.isabs(path) and os.path.isfile(path) and _common._header(path) else None
+
+
+def caller_transcript(info, harness):
+    """The transcript of the caller pane: the path that Herdr gives (as ask.py reads it), else the session of the
+    calling process. None for agy and when no file is found."""
+    if harness == "agy":
+        return None
+    path = _common.session_file(info)
+    if not path and harness in _common.PI_AGENTS:
+        path = _common.saved_pi_session(info) or pi_env_transcript()
+    if not path and harness == "claude":
+        path = claude_ancestor_transcript()
+    return path
+
+
+def notice_record_source(address, terminal):
+    """The Start notice of role_set.py for the caller terminal, from its notice record, or None.
+
+    The entry counts when its terminal pid is the pid of the caller terminal, its coordinator pid is an ancestor
+    of this process and it is not older than the terminal.
+    """
+    path = os.path.join(STATE_DIR, NOTICE_RECORD)
+    try:
+        with open(path, encoding="utf-8") as f:
+            entry = (json.load(f) or {}).get(address)
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(entry, dict) or not isinstance(entry.get("value"), str):
+        return None
+    when, started = entry.get("time"), (terminal or {}).get("created_ms")
+    if (entry.get("tpid") != (terminal or {}).get("pid") or not _common.descends_from(entry.get("pid"))
+            or not isinstance(when, (int, float)) or (isinstance(started, (int, float)) and when < started / 1000 - 2)):
+        return None
+    roles = value_roles(entry["value"])
+    return {"kind": "Start notice record", "where": f"{path} ({address})", "time": when, "roles": roles} if roles else None
+
+
+def value_roles(value):
+    """The role inputs of a notice record value `<role>:<harness>:<model>[:<thinking>],...`, or None."""
+    roles = {}
+    for part in value.split(","):
+        fields = part.split(":")
+        if len(fields) not in (3, 4) or fields[0] not in TASK_ROLES:
+            return None
+        inputs = parse_inputs(f"--harness {fields[1]} --model {fields[2]}"
+                              + (f" --thinking {fields[3]}" if len(fields) == 4 else ""))
+        if inputs is None:
+            return None
+        roles[fields[0]] = inputs
+    return roles or None
+
+
+def newest_source(sources):
+    """The newest role models source by time, or None. A source with no time counts as the oldest; on equal times
+    the later in the list wins."""
+    sources = [s for s in sources if s]
+    sources.sort(key=lambda s: s["time"] if isinstance(s.get("time"), (int, float)) else 0)  # stable: list order
+    return sources[-1] if sources else None
+
+
+def caller_coordinator(app):
+    """(record, agent info, address, terminal) of the calling pane when it is a coordinator pane, else None.
+
+    A coordinator pane has a coordinator record of init.py or spawn.py (on herdr-core: core_record)."""
+    if app:
+        record = _common.core_record(app)
+        if not record or record.get("role") != "coordinator":
+            return None
+        return record, _common.core_info(app), app.get("address"), app
+    me = os.environ.get("HERDR_PANE_ID")
+    record = read_record(me) if me else None
+    if not record or record.get("pane_id") != me or record.get("role") != "coordinator":
+        return None
+    return record, dict(agent_info(me) or {}, pane_id=me), me, None
+
+
+def role_models_in_force(app):
+    """The newest role models source of the calling coordinator session, or None (no check).
+
+    The sources: the role models lines of the owner and of herdr-role-set in the transcript of the caller (none for
+    agy), the section of the handoff file in the record of the caller (handoff.py gives it to spawn.py as
+    --handoff-file), and the Start notice record of the caller terminal. The newest by time wins.
+    """
+    caller = caller_coordinator(app)
+    if caller is None:
+        return None
+    record, info, address, terminal = caller
+    harness = info.get("agent") or record.get("harness")
+    harness = "pi" if harness == "pi-bolt" else harness
+    path = caller_transcript(info, harness)
+    sources = (transcript_sources(path) if path else None) or []
+    if record.get("handoff_file"):
+        sources.append(handoff_source(record["handoff_file"], record.get("created_at_epoch")))
+    if terminal:
+        sources.append(notice_record_source(address, terminal))
+    return newest_source(sources)
+
+
+def role_inputs(source, role):
+    """The inputs of `role` in a role models source; the researcher choice also applies to the scout."""
+    roles = source["roles"]
+    inputs = roles.get(role) or (roles.get("researcher") if role == "scout" else None)
+    return dict(inputs, kind=source["kind"]) if inputs else None
+
+
+def shown_inputs(i):
+    return (f"--harness {i['harness']}" + (f" --account {i['account']}" if i.get("account") else "")
+            + (f" --model {i['model']}" if i.get("model") else "") + (f" --thinking {i['thinking']}" if i.get("thinking") else ""))
+
+
+def effective(r):
+    """(harness, account, model, thinking) of a resolved launch; for agy the thinking is the effort of the slug or --effort."""
+    thinking = r["thinking"]
+    if r["harness"] == "agy":
+        suffix = (r["model"] or "").rsplit("-", 1)[-1]
+        thinking = r.get("effort") or (suffix if suffix in AGY_EFFORT else None)
+    return r["harness"], r.get("account"), r["model"], thinking
+
+
+def native_model_args(extra, harness=None):
+    """The native arguments after -- that set the model, the provider or the thinking level of `harness`
+    (NATIVE_MODEL_FLAGS, NATIVE_MODEL_FLAGS_OF)."""
+    flags = NATIVE_MODEL_FLAGS_OF.get(harness, NATIVE_MODEL_FLAGS)
+    return [x for x in extra if x.startswith("-") and x.lstrip("-").split("=", 1)[0] in flags]
+
+
+def refuse_role_models(source, inputs, opts, native=()):
+    asked = {"harness": opts["harness"], "account": opts.get("account"), "model": opts["model"], "thinking": opts["thinking"]}
+    given = (f"the native arguments after -- set {' '.join(native)}" if native
+             else f"this request gives `{shown_inputs(asked)}`")
+    print(f"error: the role models in force give the {opts['role']} `{shown_inputs(inputs)}` (source: {source['kind']}, "
+          f"{source['where']}); {given}. Start the pane with these exact inputs (the same model ID, no alias), or "
+          "leave --model and --thinking out, or pass --owner-word \"<the later word of the owner>\" when the owner chose "
+          "other inputs for this task or role. No pane was started.", file=sys.stderr)
+    sys.exit(EXIT["role_models"])
+
+
+def check_role_models(opts, cfg, app, extra=()):
+    """Resolve the launch with the role models in force and refuse inputs that differ (exit role_models).
+
+    A native argument after -- that sets the model, the provider or the thinking level is refused too (for Claude
+    also --settings).
+
+    Returns (resolved launch, the role_models field of the output or None)."""
+    owner_word = opts.get("owner_word")
+    if owner_word is not None and not owner_word.strip():
+        fail("--owner-word needs the text of the later word of the owner")
+    source = role_models_in_force(app) if opts["role"] in TASK_ROLES and opts["harness"] in HARNESSES else None
+    inputs = role_inputs(source, opts["role"]) if source else None
+    if inputs is None:
+        return resolve(opts, cfg), None
+    field = {"source": source["kind"], "where": source["where"], "inputs": shown_inputs(inputs)}
+    native = native_model_args(extra, opts["harness"])
+    if owner_word:
+        field = dict(field, native_args=native) if native else field
+        return resolve(opts, cfg, in_force=inputs), dict(field, check="owner word", owner_word=owner_word.strip())
+    if native:
+        refuse_role_models(source, inputs, opts, native)
+    if inputs["harness"] != opts["harness"] or inputs.get("account") != opts.get("account"):
+        refuse_role_models(source, inputs, opts)
+    r = resolve(opts, cfg, in_force=inputs)
+    # The same text needs no second lookup (`pi --list-models`, `agy models`); other text is compared after resolution.
+    if (opts["model"] or inputs["model"], opts["thinking"] or inputs.get("thinking")) != (inputs["model"], inputs.get("thinking")):
+        theirs = resolve(dict(opts, model=inputs["model"], thinking=inputs.get("thinking")), cfg)
+        if effective(r) != effective(theirs):
+            refuse_role_models(source, inputs, opts)
+    return r, dict(field, check="same")
 
 
 def program(r):
@@ -652,7 +1028,12 @@ def main():
     opts, extra = parse(sys.argv[1:])
     with open(os.path.join(SKILL, "roles.json"), encoding="utf-8") as f:
         cfg = json.load(f)
-    r = resolve(opts, cfg)
+    if opts["handoff_file"] is not None:
+        if opts["role"] != "coordinator":
+            fail("--handoff-file applies only to --role coordinator")
+        if not os.path.isfile(opts["handoff_file"]):
+            fail(f"--handoff-file: no file {opts['handoff_file']}")
+    r, role_models = check_role_models(opts, cfg, app, extra)
     if r["harness"] == "agy":
         refused = [x for x in extra if agy_refused(x)]
         if refused:
@@ -663,6 +1044,10 @@ def main():
     if opts["unattended"] and not (r["harness"] == "claude" and r["access"] == "write"):
         fail("--unattended applies only to claude with a write role")
 
+    if role_models:
+        r["role_models"] = role_models  # the launch output and the pane record name the role models in force
+    if opts["handoff_file"] is not None:
+        r["handoff_file"] = os.path.realpath(opts["handoff_file"])  # the record of the new coordinator keeps it
     if app:
         return spawn_in_app(app, r, cfg, opts, extra, cwd)
     require_herdr_env()

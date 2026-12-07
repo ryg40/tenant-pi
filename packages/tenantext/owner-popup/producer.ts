@@ -16,12 +16,13 @@ import type http from "node:http";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { A2UI_VERSION } from "../../walkr/src/a2ui.js";
+import { A2UI_VERSION, checkA2uiMessages } from "../../walkr/src/a2ui.js";
 import { WS_LIMITS } from "../../walkr/src/compare-socket.js";
 import { dummiesOn, roleOfName, statePath as dummiesStatePath } from "../extensions/next-prompt/dummies.ts";
 import {
 	addressFromSurfaceId,
 	BUTTON_ACTIONS,
+	CUSTOM_TEXT_MAX,
 	effectiveAnswer,
 	formatSendLine,
 	headingText,
@@ -38,9 +39,11 @@ import {
 	surfaceIdFor,
 	toCreateSurfaceMessages,
 	toDeleteSurfaceMessages,
+	toFallbackCreateSurfaceMessages,
 	toReplaceSurfaceMessages,
 	toUpdateSurfaceMessages,
 	type CoordinatorGroup,
+	type RenderedButtonSpec,
 	type RowViewState,
 	type SurfaceState,
 } from "./a2ui.ts";
@@ -71,7 +74,7 @@ import { createLocalWsServer, type LocalWsClient, type LocalWsServer } from "./w
 
 /**
  * Local A2UI producer for the owner-task rail.
- * Listens on 127.0.0.1 (default port 18766, path /a2ui), owns surface state and the drafts of the fields,
+ * Listens on 127.0.0.1 (default port 18766, path /a2ui), owns surface state (renderers retain unsent drafts by `walkr_draftKey`),
  * fills split/decider/writer updates in series, validates every client action completely
  * against rendered buttons and report revisions before mutating state, and delivers one
  * `[Owner popup]` line per coordinator via `hc get` + `hc send` with a single-use receipt.
@@ -99,7 +102,6 @@ const STOP_EVENT_MAX_AGE_MS = 10 * 60 * 1000;
 /** Metadata-only event log in the state folder; started new at producer start when larger than this. */
 const EVENT_LOG_NAME = "producer-events.jsonl";
 const EVENT_LOG_MAX_BYTES = 1024 * 1024;
-const CUSTOM_TEXT_MAX = 1000;
 /**
  * The limit of one `hc send`. herdr-core holds a send while a person's draft sits unsent in the terminal, up to
  * 60 seconds after the last key (`draft_wait`), and for a quiet pause of a few seconds after a key. The limit is
@@ -707,11 +709,18 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 	let nextRevision = 0;
 	/** The source of each new `answerVersion`: one number for all rows, so a version never comes back. */
 	let nextAnswerVersion = 0;
+	/** Per-run prefix and monotonic counter for `walkr_draftKey` values assigned to rows. */
+	const draftRunId = randomBytes(4).toString("hex");
+	let nextDraftKey = 0;
 	/**
 	 * The replaced revisions of each address, the newest last: a press of one gets the current view again. The list
 	 * lives only across successful replacements of an active surface: each removal of the cards ends it.
 	 */
 	const pastRevisions = new Map<string, string[]>();
+	/** Last valid `createSurface` messages per address, kept so a failed redraw never leaves a new client without a surface. */
+	const lastUsableCreate = new Map<string, unknown[]>();
+	/** Addresses whose last draw or redraw failed `checkA2uiMessages`: actions from the retained view except Close are refused. */
+	const drawRefused = new Set<string>();
 	let lastActivityAt = Date.now();
 	let actionQueue: Promise<unknown> = Promise.resolve();
 	let pollChain: Promise<void> = Promise.resolve();
@@ -749,36 +758,94 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		lastActivityAt = Date.now();
 	};
 
-	const broadcastSurfaceCreate = (group: CoordinatorGroup) => {
+	const classifyDrawError = (error: string): string => {
+		if (/bytes of JSON/i.test(error)) return "bytes-limit";
+		if (/at most [0-9]+ components/i.test(error)) return "components-limit";
+		if (/drawn components/i.test(error)) return "instances-limit";
+		return "validation-failed";
+	};
+
+	const logDrawRefused = (group: CoordinatorGroup, error: string): void => {
+		const reason = classifyDrawError(error);
+		logEvent("draw-refused", group.address, group.reportDigest, reason);
+		if (demoMode) process.stderr.write(`owner-popup: draw refused for ${group.address} (${reason})\n`);
+	};
+
+	const fallbackCreateFor = (group: CoordinatorGroup): unknown[] | null => {
+		const usable = lastUsableCreate.get(group.address);
+		if (usable) return usable;
+		const checked = checkA2uiMessages(toFallbackCreateSurfaceMessages(group));
+		return checked.ok ? checked.messages : null;
+	};
+
+	const broadcastSurfaceCreate = (group: CoordinatorGroup): boolean => {
 		const sid = surfaceIdFor(group.address);
 		const createMsgs = toCreateSurfaceMessages(group);
 		const replaceMsgs = toReplaceSurfaceMessages(group);
+		const createCheck = checkA2uiMessages(createMsgs);
+		const replaceCheck = checkA2uiMessages(replaceMsgs);
+		if (!createCheck.ok || !replaceCheck.ok) {
+			drawRefused.add(group.address);
+			logDrawRefused(group, !createCheck.ok ? createCheck.error : !replaceCheck.ok ? replaceCheck.error : "");
+			const fallback = fallbackCreateFor(group);
+			if (!fallback) return false;
+			for (const client of ws.clients()) {
+				if (!client.live.has(sid)) client.sendMessages(fallback);
+			}
+			return true;
+		}
+		drawRefused.delete(group.address);
+		lastUsableCreate.set(group.address, createCheck.messages);
 		for (const client of ws.clients()) {
 			if (client.live.has(sid)) {
-				client.sendMessages(replaceMsgs);
+				client.sendMessages(replaceCheck.messages);
 			} else {
-				client.sendMessages(createMsgs);
+				client.sendMessages(createCheck.messages);
 			}
 		}
+		return true;
 	};
 
+	/**
+	 * Draw a surface again in place on each client with the full data model (`path: ""`), falling back to a surface
+	 * replacement if `checkA2uiMessages` refuses the incremental frame. When validation fails, keep the last usable
+	 * view on connected clients, mark the address draw-refused, log one line, and serve a validated fallback (if any)
+	 * to clients without the surface.
+	 */
 	const broadcastSurfaceUpdate = (group: CoordinatorGroup) => {
 		const sid = surfaceIdFor(group.address);
 		const updateMsgs = toUpdateSurfaceMessages(group);
 		const createMsgs = toCreateSurfaceMessages(group);
 		const replaceMsgs = toReplaceSurfaceMessages(group);
+		const createCheck = checkA2uiMessages(createMsgs);
+		const replaceCheck = checkA2uiMessages(replaceMsgs);
+		if (!createCheck.ok || !replaceCheck.ok) {
+			drawRefused.add(group.address);
+			logDrawRefused(group, !createCheck.ok ? createCheck.error : !replaceCheck.ok ? replaceCheck.error : "");
+			const fallback = fallbackCreateFor(group);
+			if (fallback) {
+				for (const client of ws.clients()) {
+					if (!client.live.has(sid)) client.sendMessages(fallback);
+				}
+			}
+			return;
+		}
+		drawRefused.delete(group.address);
+		lastUsableCreate.set(group.address, createCheck.messages);
 		for (const client of ws.clients()) {
 			if (client.live.has(sid)) {
 				if (!client.sendMessages(updateMsgs)) {
-					client.sendMessages(replaceMsgs);
+					client.sendMessages(replaceCheck.messages);
 				}
 			} else {
-				client.sendMessages(createMsgs);
+				client.sendMessages(createCheck.messages);
 			}
 		}
 	};
 
 	const broadcastSurfaceDelete = (address: string) => {
+		lastUsableCreate.delete(address);
+		drawRefused.delete(address);
 		const sid = surfaceIdFor(address);
 		const deleteMsgs = toDeleteSurfaceMessages(sid);
 		for (const client of ws.clients()) {
@@ -802,7 +869,7 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 	const showCards = (group: CoordinatorGroup, text: string) => {
 		group.receiptPending = false;
 		group.statusMessage = text;
-		broadcastSurfaceCreate(group);
+		broadcastSurfaceUpdate(group);
 	};
 
 	/** End the "Receipt pending" line of a locked surface; with `broadcast`, draw the surface again. */
@@ -816,17 +883,19 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		if (broadcast) broadcastSurfaceUpdate(group);
 	};
 
-	const clearAddressCards = (address: string): number => {
+	/**
+	 * Invalidate the current cards and generation of an address without sending a wire `deleteSurface`, so an accepted
+	 * replacement revision can send one `[deleteSurface, createSurface]` batch while a rejected report sends a
+	 * stand-alone `deleteSurface`.
+	 */
+	const invalidateAddressCards = (address: string): number => {
 		const gen = bumpGeneration(address);
 		unknownSends.delete(address);
 		pastRevisions.delete(address);
+		drawRefused.delete(address);
 		dropSentNote(address, false);
-		const before = state.coordinators.length;
 		state.coordinators = state.coordinators.filter((c) => c.address !== address);
-		const held = dropHeldForm(address, false);
-		if (state.coordinators.length !== before || held) {
-			broadcastSurfaceDelete(address);
-		}
+		dropHeldForm(address, false);
 		return gen;
 	};
 
@@ -891,59 +960,264 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 	const sendFullToClient = (client: LocalWsClient) => {
 		for (const group of state.coordinators) {
 			if (group.rows.length === 0) continue;
-			client.sendMessages(toCreateSurfaceMessages(group));
+			const createMsgs = toCreateSurfaceMessages(group);
+			const checked = checkA2uiMessages(createMsgs);
+			if (checked.ok) {
+				drawRefused.delete(group.address);
+				lastUsableCreate.set(group.address, checked.messages);
+				client.sendMessages(checked.messages);
+			} else {
+				drawRefused.add(group.address);
+				logDrawRefused(group, checked.error);
+				const fallback = fallbackCreateFor(group);
+				if (fallback) client.sendMessages(fallback);
+			}
 		}
 	};
 
+	type ParsedActionEnvelope =
+		| {
+				ok: true;
+				name: string;
+				surfaceId: string;
+				surfaceAddress: string;
+				sourceComponentId: string;
+				context: Record<string, unknown>;
+		  }
+		| { ok: false; reason: string };
+
+	const parseActionEnvelope = (rawText: string): ParsedActionEnvelope => {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(rawText);
+		} catch {
+			return { ok: false, reason: "invalid-json" };
+		}
+		if (!isPlainObject(parsed)) return { ok: false, reason: "not-object" };
+		const topKeys = Object.keys(parsed);
+		if (parsed.version !== A2UI_VERSION || topKeys.some((k) => k !== "version" && k !== "action")) {
+			return { ok: false, reason: "bad-envelope" };
+		}
+		const action = parsed.action;
+		if (!isPlainObject(action)) return { ok: false, reason: "missing-action" };
+		if (Object.keys(action).some((k) => !ALLOWED_ACTION_KEYS.has(k))) {
+			return { ok: false, reason: "invalid-action-keys" };
+		}
+		if (
+			typeof action.name !== "string" ||
+			typeof action.surfaceId !== "string" ||
+			typeof action.sourceComponentId !== "string" ||
+			typeof action.timestamp !== "string" ||
+			!isPlainObject(action.context)
+		) {
+			return { ok: false, reason: "invalid-action-shape" };
+		}
+		const surfaceAddress = addressFromSurfaceId(action.surfaceId);
+		if (!surfaceAddress) {
+			return { ok: false, reason: "unknown-surface" };
+		}
+		const context = action.context;
+		if (Object.keys(context).some((k) => !ALLOWED_CONTEXT_KEYS.has(k) && !DRAFT_KEY_RE.test(k))) {
+			return { ok: false, reason: "invalid-context-keys" };
+		}
+		if (context.targetCoordinator !== undefined && context.targetCoordinator !== surfaceAddress) {
+			return { ok: false, reason: "surface-coordinator-mismatch" };
+		}
+		return {
+			ok: true,
+			name: action.name,
+			surfaceId: action.surfaceId,
+			surfaceAddress,
+			sourceComponentId: action.sourceComponentId,
+			context,
+		};
+	};
+
+	type ButtonCheckResult =
+		| { ok: true; button: RenderedButtonSpec; answerChanged: boolean; targetOtherText: string }
+		| { ok: false; reason: string };
+
+	const checkActionButton = (
+		group: CoordinatorGroup,
+		parsed: Extract<ParsedActionEnvelope, { ok: true }>,
+	): ButtonCheckResult => {
+		const buttons = renderedButtonSpecs(group);
+		const button = buttons.get(parsed.sourceComponentId);
+		if (!button) return { ok: false, reason: "unknown-source-component" };
+		if (button.name !== parsed.name) return { ok: false, reason: "action-mismatch" };
+		// A Confirm or Send whose answer version is not the current one acts on answers that its surface no longer shows.
+		let answerChanged = false;
+		for (const [key, expected] of Object.entries(button.literals)) {
+			if (parsed.context[key] !== expected) {
+				if (key === "answerVersion" && (button.name === "confirm" || button.name === "send") && typeof parsed.context[key] === "string") {
+					answerChanged = true;
+					continue;
+				}
+				return { ok: false, reason: `mismatch-${key}` };
+			}
+		}
+		for (const targetKey of TARGET_LITERAL_KEYS) {
+			if (!Object.hasOwn(button.literals, targetKey) && parsed.context[targetKey] !== undefined) {
+				return { ok: false, reason: "unexpected-target" };
+			}
+		}
+		// Every rendered Button names the coordinator and the revision of the surface.
+		if (button.literals.targetCoordinator !== group.address || button.literals.targetRevision !== group.revision) {
+			return { ok: false, reason: "stale-revision" };
+		}
+		if (answerChanged) {
+			return { ok: true, button, answerChanged: true, targetOtherText: "" };
+		}
+		// Accept and ignore extra `other_<label>` keys from older client builds; read only the target field of `Use text`.
+		let targetOtherText = "";
+		for (const [key, value] of Object.entries(parsed.context)) {
+			if (!DRAFT_KEY_RE.test(key)) continue;
+			if (value === null || value === undefined) continue;
+			if (typeof value !== "string") return { ok: false, reason: "invalid-other" };
+			const label = key.slice(DRAFT_KEY_PREFIX.length);
+			if (button.drafts.has(label)) {
+				targetOtherText = value.slice(0, CUSTOM_TEXT_MAX);
+			}
+		}
+		return { ok: true, button, answerChanged: false, targetOtherText };
+	};
+
+	type ActionPreconditionResult =
+		| { ok: true; kind: "choose"; targetItem: RowViewState; optionId: string }
+		| { ok: true; kind: "other"; targetItem: RowViewState; text: string }
+		| { ok: true; kind: "toggle"; targetItem: RowViewState }
+		| { ok: true; kind: "confirm"; targetItem: RowViewState }
+		| { ok: true; kind: "send"; acceptedRows: RowViewState[] }
+		| { ok: true; kind: "close" }
+		| { ok: false; reason: string; statusText?: string };
+
 	/**
-	 * Count one client action at its arrival, before it waits in the action queue: raise the arrival count of
-	 * each known coordinator that it names (`targetCoordinator` or its `surfaceId`),
-	 * valid or refused. A Close names its coordinator, so it withdraws only the press of that coordinator.
-	 * When the `surfaceId` names a known coordinator, only that address counts, so a frame with a mismatched
-	 * context cannot withdraw the press of another coordinator.
-	 * An action that names no coordinator raises the count of every known coordinator: each address in
-	 * `state.coordinators` and in the arrival counts. Returns the counts after the raise,
-	 * so that a press can store the count of its own arrival.
+	 * Action-specific preconditions shared by `countArrival` and `processAction` before any state changes or arrival
+	 * counting (for example, `Use text` with an empty field fails with `no-text-to-use` and does not withdraw Send).
+	 */
+	const checkActionPreconditions = (
+		group: CoordinatorGroup,
+		button: RenderedButtonSpec,
+		targetOtherText: string,
+	): ActionPreconditionResult => {
+		const targetLbl = button.literals.targetLabel;
+		const targetItem = targetLbl ? group.rows.find((r) => r.row.label === targetLbl) : undefined;
+		/** The target row is drawn in `left`: open, not writing (so its answers and its field show). */
+		const targetOpen = Boolean(targetItem && !targetItem.row.writing && !isRowAnswered(targetItem));
+		switch (button.name) {
+			case "choose": {
+				const optionId = button.literals.optionId;
+				if (!targetItem || !targetOpen || typeof optionId !== "string" || !targetItem.row.options.slice(0, 3).some((opt) => opt.id === optionId)) {
+					return { ok: false, reason: "unknown-option" };
+				}
+				return { ok: true, kind: "choose", targetItem, optionId };
+			}
+			case "other": {
+				if (!targetItem || !targetOpen) return { ok: false, reason: "unknown-row" };
+				if (singleLineText(targetOtherText).length === 0) {
+					return {
+						ok: false,
+						reason: "no-text-to-use",
+						statusText: `[${targetItem.row.label}] has no text to use. Type an answer in its field, then press Use text.`,
+					};
+				}
+				return { ok: true, kind: "other", targetItem, text: targetOtherText };
+			}
+			case "toggle": {
+				if (!targetItem || !isRowAnswered(targetItem)) return { ok: false, reason: "unknown-row" };
+				return { ok: true, kind: "toggle", targetItem };
+			}
+			case "confirm": {
+				if (!targetItem || !targetOpen || !needsConfirm(targetItem)) {
+					return { ok: false, reason: "not-open-risky-row" };
+				}
+				if (!targetItem.checked || !isRowPendingConfirm(targetItem)) {
+					return { ok: false, reason: "no-answer-to-confirm" };
+				}
+				return { ok: true, kind: "confirm", targetItem };
+			}
+			case "send": {
+				if (group.rows.length === 0) return { ok: false, reason: "unknown-coordinator" };
+				if (group.locked) return { ok: false, reason: "locked" };
+				if (inFlightSend.has(group.address)) return { ok: false, reason: "send-in-flight" };
+				const acceptedRows = sendableRows(group);
+				if (acceptedRows.length === 0) {
+					return {
+						ok: false,
+						reason: "no-confirmed-answers",
+						statusText: "No checked answer to send. Choose an answer, and confirm a risky answer.",
+					};
+				}
+				return { ok: true, kind: "send", acceptedRows };
+			}
+			case "close":
+				return { ok: true, kind: "close" };
+		}
+		return { ok: false, reason: "action-mismatch" };
+	};
+
+	const checkCloseDuringDrawRefused = (
+		group: CoordinatorGroup,
+		parsed: Extract<ParsedActionEnvelope, { ok: true }>,
+	): { ok: true } | { ok: false; reason: string } => {
+		if (parsed.sourceComponentId !== "btn_close") return { ok: false, reason: "unknown-source-component" };
+		if (parsed.name !== "close") return { ok: false, reason: "action-mismatch" };
+		if (parsed.context.targetCoordinator !== group.address) return { ok: false, reason: "mismatch-targetCoordinator" };
+		const rev = parsed.context.targetRevision;
+		const allowedRevision =
+			typeof rev === "string" && (rev === group.revision || (pastRevisions.get(group.address) ?? []).includes(rev));
+		if (!allowedRevision) return { ok: false, reason: "mismatch-targetRevision" };
+		for (const targetKey of ["targetLabel", "optionId", "answerVersion"] as const) {
+			if (parsed.context[targetKey] !== undefined) return { ok: false, reason: "unexpected-target" };
+		}
+		for (const [key, value] of Object.entries(parsed.context)) {
+			if (!DRAFT_KEY_RE.test(key)) continue;
+			if (value === null || value === undefined) continue;
+			if (typeof value !== "string") return { ok: false, reason: "invalid-other" };
+		}
+		return { ok: true };
+	};
+
+	const closeGroup = (group: CoordinatorGroup): void => {
+		recordPickLog(pickLogPath, group.rows);
+		bumpGeneration(group.address);
+		unknownSends.delete(group.address);
+		maybeSentLabels.delete(group.address);
+		unresolvedLabels.delete(group.address);
+		pastRevisions.delete(group.address);
+		dropSentNote(group.address, false);
+		state.coordinators = state.coordinators.filter((c) => c.address !== group.address);
+		broadcastSurfaceDelete(group.address);
+	};
+
+	/**
+	 * Count one client action at its arrival, before it waits in the action queue, only when its envelope, surface,
+	 * rendered Button, bound literals, and action-specific preconditions pass the same checks as `processAction`.
+	 * While a Send awaits `hc get`, checks against the cards shown before the pending form so a valid Close or row
+	 * action withdraws Send while an unknown Button, mismatched literal, or blank `Use text` does not.
 	 */
 	const countArrival = (rawText: string): ReadonlyMap<string, number> => {
-		const named = new Set<string>();
-		let action: unknown;
-		try {
-			const parsed: unknown = JSON.parse(rawText);
-			action = isPlainObject(parsed) ? parsed.action : undefined;
-		} catch {
-			action = undefined;
-		}
-		if (isPlainObject(action)) {
-			const context: Record<string, unknown> = isPlainObject(action.context) ? action.context : {};
-			const keys = ["targetCoordinator"];
-			const surfaceAddr = typeof action.surfaceId === "string" ? addressFromSurfaceId(action.surfaceId) : null;
-			const isKnown = (address: string): boolean => state.coordinators.some((c) => c.address === address);
-			const hasNamedCoord = surfaceAddr !== null || keys.some((key) => typeof context[key] === "string");
-			if (!hasNamedCoord) {
-				for (const c of state.coordinators) named.add(c.address);
-				for (const address of actionArrivals.keys()) named.add(address);
-			}
-			const candidates: string[] = [];
-			if (surfaceAddr !== null && isKnown(surfaceAddr)) {
-				candidates.push(surfaceAddr);
-			} else {
-				for (const key of keys) {
-					const address = context[key];
-					if (typeof address === "string") candidates.push(address);
-				}
-			}
-			for (const address of candidates) {
-				// A press of a replaced view changes nothing, so it withdraws no press of its coordinator.
-				if (isKnown(address) && !isStaleViewPress(address, action.name, context)) named.add(address);
-			}
-		}
 		const counts = new Map<string, number>();
-		for (const address of named) {
-			const next = (actionArrivals.get(address) ?? 0) + 1;
-			actionArrivals.set(address, next);
-			counts.set(address, next);
+		const parsed = parseActionEnvelope(rawText);
+		if (!parsed.ok) return counts;
+		const group = findGroup(parsed.surfaceAddress);
+		if (!group || group.rows.length === 0) return counts;
+		if (drawRefused.has(group.address)) {
+			if (parsed.name !== "close" || !checkCloseDuringDrawRefused(group, parsed).ok) return counts;
+			const next = (actionArrivals.get(group.address) ?? 0) + 1;
+			actionArrivals.set(group.address, next);
+			counts.set(group.address, next);
+			return counts;
 		}
+		if (isStaleViewPress(group.address, parsed.name, parsed.context)) return counts;
+		const cardsGroup = group.receiptPending ? { ...group, receiptPending: false } : group;
+		const checked = checkActionButton(cardsGroup, parsed);
+		if (!checked.ok || checked.answerChanged) return counts;
+		const pre = checkActionPreconditions(cardsGroup, checked.button, checked.targetOtherText);
+		if (!pre.ok) return counts;
+		const next = (actionArrivals.get(group.address) ?? 0) + 1;
+		actionArrivals.set(group.address, next);
+		counts.set(group.address, next);
 		return counts;
 	};
 
@@ -960,6 +1234,7 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		gen: number,
 		group: CoordinatorGroup,
 		pressArrivals: number,
+		acceptedVersions: ReadonlyMap<string, number>,
 	): Promise<DeliveryOutcome> {
 		const term = await hc.get(destination);
 		await pollEventsNow();
@@ -999,17 +1274,27 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		}
 		inFlightSend.add(destination);
 		try {
-			return await finishDelivery(destination, gen, liveGroup, term);
+			return await finishDelivery(destination, gen, liveGroup, term, acceptedVersions);
 		} finally {
 			inFlightSend.delete(destination);
 		}
 	}
 
-	async function finishDelivery(destination: string, gen: number, liveGroup: CoordinatorGroup, original: TerminalRecord): Promise<DeliveryOutcome> {
+	async function finishDelivery(
+		destination: string,
+		gen: number,
+		liveGroup: CoordinatorGroup,
+		original: TerminalRecord,
+		acceptedVersions: ReadonlyMap<string, number>,
+	): Promise<DeliveryOutcome> {
 		// The last synchronous step before the launch: ONE frozen list of the rows to send, from the live rows now
-		// (checked, a valid answer, and a Confirm for a risky row). The line, the receipt, the pick log and the removal
-		// after the delivery all use this list. A row that the decider marked risky during the lookup is not in it.
-		const rows = sendableRows(liveGroup).map((item) => structuredClone(item));
+		// (checked, a valid answer, and a Confirm for a risky row) restricted to the exact label and answerVersion set
+		// captured when this Send was accepted. The line, the receipt, the pick log and the removal after the delivery
+		// all use this list. A row that the decider marked risky during the lookup drops out, and no row outside the
+		// accepted set (for example a row whose riskHold cleared during the lookup) can enter this Send.
+		const rows = liveGroup.rows
+			.filter((item) => isRowAnswered(item) && acceptedVersions.get(item.row.label) === (item.answerVersion ?? 0))
+			.map((item) => structuredClone(item));
 		const labels = rows.map((item) => item.row.label);
 		const baseLine = formatSendLine({ ...liveGroup, rows });
 		const digest = liveGroup.reportDigest ?? sha256Hex("");
@@ -1169,12 +1454,12 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		const plainCanGo = (): boolean => {
 			const live = findGroup(destination);
 			if (!sameTerminal || !isCurrentGen(destination, gen) || live?.locked) return false;
-			const liveSendable = live ? sendableRows(live) : [];
+			const liveSendable = live ? live.rows.filter(isRowAnswered) : [];
 			const same = rows.every((frozen) => {
 				const now = liveSendable.find((item) => item.row.label === frozen.row.label);
 				const a = now ? effectiveAnswer(now) : null;
 				const b = effectiveAnswer(frozen);
-				return Boolean(a && b && a.text === b.text && a.picked === b.picked);
+				return Boolean(a && b && a.text === b.text && a.picked === b.picked && (now?.answerVersion ?? 0) === (frozen.answerVersion ?? 0));
 			});
 			if (!same) withheldBy = "rows-changed";
 			return same;
@@ -1311,7 +1596,7 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		group.statusMessage = statusText;
 		dropSentNote(address, false);
 		if (mode === "print") {
-			broadcastSurfaceCreate(group);
+			broadcastSurfaceUpdate(group);
 			return;
 		}
 		group.locked = true;
@@ -1323,11 +1608,11 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 			timer.unref();
 			sentNoteTimers.set(address, timer);
 		}
-		broadcastSurfaceCreate(group);
+		broadcastSurfaceUpdate(group);
 	}
 
 	/**
-	 * Validate a client action completely against rendered buttons, surface ID, report revisions, target rows, drafts, and options
+	 * Validate a client action completely against rendered buttons, surface ID, report revisions, target rows, and options
 	 * BEFORE mutating any state.
 	 */
 	async function processAction(
@@ -1336,143 +1621,89 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		client?: LocalWsClient,
 	): Promise<{ handled: boolean; reason?: string }> {
 		touch();
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(rawText);
-		} catch {
-			return { handled: false, reason: "invalid-json" };
-		}
-		if (!isPlainObject(parsed)) return { handled: false, reason: "not-object" };
-		const topKeys = Object.keys(parsed);
-		if (parsed.version !== A2UI_VERSION || topKeys.some((k) => k !== "version" && k !== "action")) {
-			return { handled: false, reason: "bad-envelope" };
-		}
-		const action = parsed.action;
-		if (!isPlainObject(action)) return { handled: false, reason: "missing-action" };
-		if (Object.keys(action).some((k) => !ALLOWED_ACTION_KEYS.has(k))) {
-			return { handled: false, reason: "invalid-action-keys" };
-		}
-		if (
-			typeof action.name !== "string" ||
-			typeof action.surfaceId !== "string" ||
-			typeof action.sourceComponentId !== "string" ||
-			typeof action.timestamp !== "string" ||
-			!isPlainObject(action.context)
-		) {
-			return { handled: false, reason: "invalid-action-shape" };
-		}
-
-		const surfaceAddress = addressFromSurfaceId(action.surfaceId);
-		if (!surfaceAddress) {
-			return { handled: false, reason: "unknown-surface" };
+		const parsed = parseActionEnvelope(rawText);
+		if (!parsed.ok) {
+			return { handled: false, reason: parsed.reason };
 		}
 
 		// Read pending event files directly before every send decision so a turn-start written before the click wins.
-		if (action.name === "send") {
+		if (parsed.name === "send") {
 			await pollEventsNow();
 		}
 
-		const group = findGroup(surfaceAddress);
+		const group = findGroup(parsed.surfaceAddress);
 		if (!group || group.rows.length === 0) {
 			return { handled: false, reason: "no-active-surface" };
 		}
 
-		const context = action.context;
-		if (Object.keys(context).some((k) => !ALLOWED_CONTEXT_KEYS.has(k) && !DRAFT_KEY_RE.test(k))) {
-			return { handled: false, reason: "invalid-context-keys" };
-		}
-		if (context.targetCoordinator !== undefined && context.targetCoordinator !== surfaceAddress) {
-			return { handled: false, reason: "surface-coordinator-mismatch" };
+		// While the last draw or redraw was refused, clients hold a retained (or fallback) view: refuse all actions
+		// except Close so a stale view cannot act on a changed state.
+		if (drawRefused.has(group.address)) {
+			if (parsed.name !== "close") {
+				logEvent("action-refused", group.address, group.reportDigest, "draw-refused");
+				if (demoMode) process.stderr.write(`owner-popup: action refused for ${group.address} (draw-refused)\n`);
+				return { handled: false, reason: "draw-refused" };
+			}
+			const closeCheck = checkCloseDuringDrawRefused(group, parsed);
+			if (!closeCheck.ok) {
+				return { handled: false, reason: closeCheck.reason };
+			}
+			closeGroup(group);
+			return { handled: true };
 		}
 
 		// A press of a Button of a replaced view: the client that pressed gets the current surface again with a status
-		// line. No answer, no draft and no delivery changes. A forged or unknown revision stays silent.
-		if (isStaleViewPress(group.address, action.name, context)) {
+		// line. No answer and no delivery changes. A forged or unknown revision stays silent.
+		if (isStaleViewPress(group.address, parsed.name, parsed.context)) {
 			if (client && !client.closed) {
 				const sid = surfaceIdFor(group.address);
 				const view: CoordinatorGroup = { ...group, statusMessage: withUnknownNote(group.address, generations.get(group.address) ?? 0, STALE_VIEW_TEXT) };
-				if (!client.live.has(sid)) client.sendMessages(toCreateSurfaceMessages(view));
-				else if (!client.sendMessages(toUpdateSurfaceMessages(view))) client.sendMessages(toReplaceSurfaceMessages(view));
+				const createMsgs = toCreateSurfaceMessages(view);
+				const replaceMsgs = toReplaceSurfaceMessages(view);
+				const createCheck = checkA2uiMessages(createMsgs);
+				const replaceCheck = checkA2uiMessages(replaceMsgs);
+				if (!createCheck.ok || !replaceCheck.ok) {
+					logDrawRefused(view, !createCheck.ok ? createCheck.error : !replaceCheck.ok ? replaceCheck.error : "");
+					const fallback = fallbackCreateFor(group);
+					if (fallback && !client.live.has(sid)) client.sendMessages(fallback);
+				} else if (!client.live.has(sid)) {
+					client.sendMessages(createCheck.messages);
+				} else if (!client.sendMessages(toUpdateSurfaceMessages(view))) {
+					client.sendMessages(replaceCheck.messages);
+				}
 			}
 			return { handled: false, reason: "stale-view" };
 		}
 
-		// Match sourceComponentId, action name, and every bound literal (coordinator, row, revision, option) to a rendered Button.
-		const buttons = renderedButtonSpecs(group);
-		const button = buttons.get(action.sourceComponentId);
-		if (!button) {
-			return { handled: false, reason: "unknown-source-component" };
+		const checked = checkActionButton(group, parsed);
+		if (!checked.ok) {
+			return { handled: false, reason: checked.reason };
 		}
-		if (button.name !== action.name) {
-			return { handled: false, reason: "action-mismatch" };
-		}
-		// A Confirm whose answer version is not the current one approves an answer that its surface no longer shows.
-		let answerChanged = false;
-		for (const [key, expected] of Object.entries(button.literals)) {
-			if (context[key] !== expected) {
-				if (key === "answerVersion" && button.name === "confirm" && typeof context[key] === "string") {
-					answerChanged = true;
-					continue;
-				}
-				return { handled: false, reason: `mismatch-${key}` };
-			}
-		}
-		for (const targetKey of TARGET_LITERAL_KEYS) {
-			if (!Object.hasOwn(button.literals, targetKey) && context[targetKey] !== undefined) {
-				return { handled: false, reason: "unexpected-target" };
-			}
-		}
-		// Every rendered Button names the coordinator and the revision of the surface.
-		if (button.literals.targetCoordinator !== group.address || button.literals.targetRevision !== group.revision) {
-			return { handled: false, reason: "stale-revision" };
-		}
+		const { button, answerChanged, targetOtherText } = checked;
 
-		// A drawn Confirm with another string `answerVersion` gets the visible refusal before the draft checks: a draft key
-		// of a field that is no longer drawn (another row was answered after this Button was drawn) does not hide it.
-		// No draft is applied and nothing changes: the surface shows the current answer and its current Confirm. After an
-		// unknown send, the unknown note stays in front of the status.
+		// A drawn Confirm or Send with another string `answerVersion` gets the visible refusal: nothing changes and
+		// the surface shows the current answers. After an unknown send, the unknown note stays in front of the status.
 		if (answerChanged) {
-			const label = button.literals.targetLabel;
-			group.statusMessage = withUnknownNote(group.address, generations.get(group.address) ?? 0, `[${label}] The answer changed. Check it and press Confirm again.`);
+			const msg =
+				button.name === "confirm"
+					? `[${button.literals.targetLabel}] The answer changed. Check it and press Confirm again.`
+					: "The checked answers changed. Check the rows and press Send again.";
+			group.statusMessage = withUnknownNote(group.address, generations.get(group.address) ?? 0, msg);
 			broadcastSurfaceUpdate(group);
 			return { handled: false, reason: "answer-changed" };
 		}
 
-		// The drafts of the "Other answer" fields arrive with each press, one `other_<label>` key for each field drawn.
-		// A draft is no answer: it is kept only so that a redraw does not erase it. A key that the Button does not bind
-		// refuses the press; a missing key keeps the draft that the producer has.
-		// The membership comes first: a key of a field that is not drawn refuses the press also with a null value.
-		const arrivedDrafts = new Map<string, string>();
-		for (const [key, value] of Object.entries(context)) {
-			if (!DRAFT_KEY_RE.test(key)) continue;
-			const label = key.slice(DRAFT_KEY_PREFIX.length);
-			if (!button.drafts.has(label)) return { handled: false, reason: "unrendered-other" };
-			if (value === null || value === undefined) continue;
-			if (typeof value !== "string") return { handled: false, reason: "invalid-other" };
-			arrivedDrafts.set(label, value.slice(0, CUSTOM_TEXT_MAX));
-		}
-		const applyDrafts = () => {
-			for (const item of group.rows) {
-				const draft = arrivedDrafts.get(item.row.label);
-				if (draft !== undefined) item.draft = draft;
-			}
-		};
 		/**
 		 * Write the planned answer state into the live row. A new, replaced or cleared answer gets a new answer version
 		 * and no Confirm: a Confirm of the old surface no longer matches.
 		 */
-		const commit = (item: RowViewState, planned: Pick<RowViewState, "selectedOptionId" | "customText" | "draft" | "confirmed" | "checked">, newAnswer: boolean) => {
+		const commit = (item: RowViewState, planned: Pick<RowViewState, "selectedOptionId" | "customText" | "confirmed" | "checked">, newAnswer: boolean) => {
 			item.selectedOptionId = planned.selectedOptionId;
 			item.customText = planned.customText;
-			item.draft = planned.draft;
 			item.confirmed = newAnswer ? false : planned.confirmed;
 			item.checked = planned.checked;
 			if (newAnswer) item.answerVersion = ++nextAnswerVersion;
 		};
-		const targetLbl = button.literals.targetLabel;
-		const targetItem = targetLbl ? group.rows.find((r) => r.row.label === targetLbl) : undefined;
-		/** The target row is drawn in `left`: open, not writing (so its answers and its field show). */
-		const targetOpen = Boolean(targetItem && !targetItem.row.writing && !isRowAnswered(targetItem));
 
 		// The status text of an unknown send stays until the cards end: it says what a new press sends.
 		const keepStatus = unknownSends.has(group.address);
@@ -1481,74 +1712,46 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 			broadcastSurfaceUpdate(group);
 		};
 
-		// Action-specific preconditions before any mutation.
-		switch (button.name) {
+		const pre = checkActionPreconditions(group, button, targetOtherText);
+		if (!pre.ok) {
+			if (pre.statusText) redraw(pre.statusText);
+			return { handled: false, reason: pre.reason };
+		}
+
+		switch (pre.kind) {
 			case "choose": {
-				const optionId = button.literals.optionId;
-				if (!targetItem || !targetOpen || typeof optionId !== "string" || !targetItem.row.options.slice(0, 3).some((opt) => opt.id === optionId)) {
-					return { handled: false, reason: "unknown-option" };
-				}
 				// The pressed answer wins over a used text: the custom text of the row ends. A risky row waits for Confirm.
-				applyDrafts();
-				commit(targetItem, { ...targetItem, selectedOptionId: optionId, customText: "", checked: true }, true);
+				commit(pre.targetItem, { ...pre.targetItem, selectedOptionId: pre.optionId, customText: "", checked: true }, true);
 				redraw();
 				return { handled: true };
 			}
 			case "other": {
-				if (!targetItem || !targetOpen) return { handled: false, reason: "unknown-row" };
-				const text = arrivedDrafts.get(targetItem.row.label) ?? targetItem.draft;
-				applyDrafts();
-				if (singleLineText(text).length === 0) {
-					// An empty field: no answer changes, and one status line says why.
-					redraw(`[${targetItem.row.label}] has no text to use. Type an answer in its field, then press Use text.`);
-					return { handled: false, reason: "no-text-to-use" };
-				}
 				// The typed text is the answer of the row and checks it, as an answer button does. A risky row waits for Confirm.
-				commit(targetItem, { ...targetItem, selectedOptionId: null, customText: text, draft: text, checked: true }, true);
+				commit(pre.targetItem, { ...pre.targetItem, selectedOptionId: null, customText: pre.text, checked: true }, true);
 				redraw();
 				return { handled: true };
 			}
 			case "toggle": {
-				// A check box is drawn only in `right`, for an answered row: a press clears the answer and the typed text.
-				if (!targetItem || !isRowAnswered(targetItem)) return { handled: false, reason: "unknown-row" };
-				applyDrafts();
-				commit(targetItem, { selectedOptionId: null, customText: "", draft: "", confirmed: false, checked: false }, true);
+				// A check box is drawn only in `right`, for an answered row: a press clears the answer and custom text.
+				commit(pre.targetItem, { selectedOptionId: null, customText: "", confirmed: false, checked: false }, true);
 				redraw();
 				return { handled: true };
 			}
 			case "confirm": {
-				if (!targetItem || !targetOpen || !needsConfirm(targetItem)) {
-					return { handled: false, reason: "not-open-risky-row" };
-				}
-				if (!targetItem.checked || !isRowPendingConfirm(targetItem)) {
-					return { handled: false, reason: "no-answer-to-confirm" };
-				}
-				applyDrafts();
-				commit(targetItem, { ...targetItem, confirmed: true, checked: true }, false);
+				commit(pre.targetItem, { ...pre.targetItem, confirmed: true, checked: true }, false);
 				redraw();
 				return { handled: true };
 			}
 			case "send": {
-				if (group.rows.length === 0) {
-					return { handled: false, reason: "unknown-coordinator" };
-				}
-				if (group.locked) return { handled: false, reason: "locked" };
-				if (inFlightSend.has(group.address)) {
-					return { handled: false, reason: "send-in-flight" };
-				}
-
 				const destination = group.address;
 				const gen = generations.get(destination) ?? 0;
-				applyDrafts();
-				// The final list is built again just before the launch; this early check refuses an empty press at once.
-				if (sendableRows(group).length === 0) {
-					redraw("No checked answer to send. Choose an answer, and confirm a risky answer.");
-					return { handled: false, reason: "no-confirmed-answers" };
-				}
+				// Capture the exact accepted set (visible answered labels and answer versions) synchronously at acceptance.
+				// At launch, a row that became risky during `hc get` may drop out, but no row outside this set may be sent.
+				const acceptedRows = pre.acceptedRows;
 
 				if (printOnly) {
 					// One list for the line, the pick log and the removal, as in a real send.
-					const sentRows = sendableRows(group).map((item) => structuredClone(item));
+					const sentRows = acceptedRows.map((item) => structuredClone(item));
 					onPrint(formatSendLine({ ...group, rows: sentRows }) as string);
 					recordPickLog(pickLogPath, sentRows);
 					// Print mode has no receipt and no turn of a coordinator: the rows left stay usable.
@@ -1556,27 +1759,21 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 					return { handled: true };
 				}
 
+				const acceptedVersions = new Map<string, number>(
+					acceptedRows.map((item) => [item.row.label, item.answerVersion ?? 0]),
+				);
 				// Show the accepted press at once as the small pending form: `hc send` can wait for an unsent draft in
 				// the terminal. The form has no button, so no second press can send while it shows.
 				group.receiptPending = true;
-				broadcastSurfaceCreate(group);
+				broadcastSurfaceUpdate(group);
 				const pressArrivals = arrived.get(destination) ?? actionArrivals.get(destination) ?? 0;
-				return deliverAnswers(destination, gen, group, pressArrivals);
+				return deliverAnswers(destination, gen, group, pressArrivals, acceptedVersions);
 			}
 			case "close": {
-				recordPickLog(pickLogPath, group.rows);
-				bumpGeneration(group.address);
-				unknownSends.delete(group.address);
-				maybeSentLabels.delete(group.address);
-				unresolvedLabels.delete(group.address);
-				pastRevisions.delete(group.address);
-				dropSentNote(group.address, false);
-				state.coordinators = state.coordinators.filter((c) => c.address !== group.address);
-				broadcastSurfaceDelete(group.address);
+				closeGroup(group);
 				return { handled: true };
 			}
 		}
-		return { handled: false, reason: "action-mismatch" };
 	}
 
 	async function fillCoordinatorAsync(address: string, gen: number): Promise<void> {
@@ -1695,6 +1892,11 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		if (!isValidReceiptAddress(input.address)) {
 			return { accepted: false, reason: "invalid-address" };
 		}
+		if (!checkA2uiMessages(toDeleteSurfaceMessages(surfaceIdFor(input.address))).ok) {
+			logEvent("report-refused", input.address, sha256Hex(input.reportText), "invalid-surface-id");
+			if (demoMode) process.stderr.write(`owner-popup: report refused for ${input.address} (invalid-surface-id)\n`);
+			return { accepted: false, reason: "invalid-surface-id" };
+		}
 		const lastTime = lastEventTimes.get(input.address);
 		if (input.eventTimeMs !== undefined && lastTime !== undefined && input.eventTimeMs < lastTime) {
 			return { accepted: false, reason: "older-event" };
@@ -1714,22 +1916,27 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		// The rows of the old report, for the take-over of picks by rows with the same text.
 		const oldGroup = findGroup(input.address);
 		const keptRows = oldGroup?.rows ?? [];
-		// The history of the address goes on only when this report replaces an active surface; `clearAddressCards` ends
-		// it, and only a successful replacement below sets it again.
+		// The history of the address goes on only when this report replaces an active surface; `invalidateAddressCards`
+		// bumps generation without sending a stand-alone delete, so an accepted revision sends one
+		// `[deleteSurface, createSurface]` batch while any non-superseded refusal sends a stand-alone `deleteSurface`.
 		const past = oldGroup ? [...(pastRevisions.get(input.address) ?? []), oldGroup.revision].slice(-PAST_REVISIONS_KEPT) : [];
-		const gen = clearAddressCards(input.address);
+		const gen = invalidateAddressCards(input.address);
+		const rejectNoReplacement = (reason: string): { accepted: false; reason: string } => {
+			broadcastSurfaceDelete(input.address);
+			return { accepted: false, reason };
+		};
 		let coordName = input.name;
 		let coordSpace = input.space;
 		if (!input.skipRoleCheck) {
 			if (!dummiesOn(dummiesFile, "claude")) {
-				return { accepted: false, reason: "dummies-off" };
+				return rejectNoReplacement("dummies-off");
 			}
 			const term = await hc.get(input.address);
 			if (!isCurrentGen(input.address, gen)) {
 				return { accepted: false, reason: "superseded" };
 			}
 			if (!term || term.role !== "coordinator") {
-				return { accepted: false, reason: term ? `role-${term.role ?? "unknown"}` : "hc-get-failed" };
+				return rejectNoReplacement(term ? `role-${term.role ?? "unknown"}` : "hc-get-failed");
 			}
 			coordName = coordName ?? term.name;
 			coordSpace = coordSpace ?? term.space;
@@ -1737,13 +1944,13 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 
 		const extracted = extractOwnerRows(input.reportText);
 		if (!extracted.eligible) {
-			return { accepted: false, reason: extracted.reason ?? "ineligible" };
+			return rejectNoReplacement(extracted.reason ?? "ineligible");
 		}
 
 		// A row with a condition gets no card: the coordinator repeats it with no condition when it is ready for it.
 		const rowsWithCard = extracted.rows.filter((row) => !row.condition);
 		if (rowsWithCard.length === 0) {
-			return { accepted: false, reason: "conditional-rows-only" };
+			return rejectNoReplacement("conditional-rows-only");
 		}
 
 		const revision = String(++nextRevision);
@@ -1766,7 +1973,12 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 
 		if (past.length > 0) pastRevisions.set(input.address, past);
 		state.coordinators.push(nextGroup);
-		broadcastSurfaceCreate(nextGroup);
+		if (!broadcastSurfaceCreate(nextGroup)) {
+			state.coordinators = state.coordinators.filter((c) => c !== nextGroup);
+			pastRevisions.delete(input.address);
+			drawRefused.delete(input.address);
+			return rejectNoReplacement("draw-refused");
+		}
 
 		void trackJob(fillCoordinatorAsync(input.address, gen));
 		return { accepted: true };
@@ -1790,12 +2002,19 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		const keptCounts = countOf(kept.map((item) => item.row.text));
 		const newCounts = countOf(newRows.map((row) => row.text));
 		return newRows.map((row) => {
-			const fresh: RowViewState = { row, selectedOptionId: null, customText: "", draft: "", confirmed: false, checked: false };
+			const fresh: RowViewState = {
+				row,
+				selectedOptionId: null,
+				customText: "",
+				confirmed: false,
+				checked: false,
+				draftKey: `q-${draftRunId}-${++nextDraftKey}`,
+			};
 			if (keptCounts.get(row.text) !== 1 || newCounts.get(row.text) !== 1) return fresh;
 			const old = kept.find((item) => item.row.text === row.text);
 			if (!old || maybeSent.has(old.row.label)) return fresh;
+			fresh.draftKey = old.draftKey ?? fresh.draftKey;
 			fresh.customText = old.customText;
-			fresh.draft = old.draft;
 			fresh.checked = old.checked;
 			if (old.selectedOptionId) {
 				const oldOption = [...old.row.options, ...old.row.candidates].find((opt) => opt.id === old.selectedOptionId);
@@ -1969,9 +2188,9 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 			pendingActionsByClient.delete(client.id);
 		},
 		onMessage: (client, text) => {
-			const arrived = countArrival(text);
 			const queued = pendingActionsByClient.get(client.id) ?? 0;
 			if (queued >= maxPendingActionsPerClient) return;
+			const arrived = countArrival(text);
 			pendingActionsByClient.set(client.id, queued + 1);
 			const job = actionQueue.then(() => processAction(text, arrived, client)).finally(() => {
 				const cur = pendingActionsByClient.get(client.id) ?? 0;

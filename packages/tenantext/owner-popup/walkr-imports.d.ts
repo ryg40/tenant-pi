@@ -1,6 +1,8 @@
 declare module "*/walkr/src/a2ui.js" {
 	export const A2UI_VERSION: "1.0";
 	export const A2UI_BASIC_CATALOG: string;
+	export const A2UI_MAX_LENGTH: "walkr_maxLength";
+	export const A2UI_DRAFT_KEY: "walkr_draftKey";
 	export const A2UI_LIMITS: Readonly<{
 		messages: number;
 		components: number;

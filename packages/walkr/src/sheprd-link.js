@@ -72,7 +72,7 @@ export function connect(url, env = process.env) {
   return link(["walkr", "connect", "-", "--show"], `${url}\n`, "connected", env);
 }
 
-/** Tells Sheprd that the run of this pane ended. Sheprd keeps the page open for a rating. */
+/** Tells Sheprd that the run of this pane ended. */
 export function disconnect(env = process.env) {
   return link(["walkr", "disconnect"], "", "disconnected", env);
 }

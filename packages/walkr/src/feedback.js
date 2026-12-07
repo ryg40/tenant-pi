@@ -7,19 +7,23 @@ import {
   A2UI_CHAT_ROLE,
   A2UI_COMPOSER,
   A2UI_DISPLAY,
+  A2UI_EXPANDED,
+  A2UI_FIT_OVERVIEW,
   A2UI_FRAME_HEIGHT,
+  A2UI_FRAME_HEIGHT_RANGE,
   A2UI_HIDE_LABEL,
   A2UI_LIMITS,
   A2UI_MAX_LENGTH,
   A2UI_OPTION_DETAILS,
   A2UI_PICKR,
   A2UI_READ_ONLY,
+  A2UI_TILE_WIDTH,
   A2UI_VERSION,
+  TILE_WIDTHS,
   createA2uiHost,
 } from "./a2ui.js";
-import { normalizeZoom, ZOOM_KEY, ZOOM_LEVELS } from "./frame-zoom.js";
-import { RATING_MAX, RATING_MIN, isRating, starsLabel } from "./compare-stars.js";
-import { PICKR_LIMITS, isPickrRating, renderTextBlocks } from "./pickr.js";
+import { ZOOM_LEVELS } from "./frame-zoom.js";
+import { PICKR_LIMITS, renderTextBlocks } from "./pickr.js";
 
 const TEXT_MAX = 8000;
 const CHUNK_CHARS = 8000;
@@ -46,6 +50,19 @@ const KIND_LABELS = {
   decision: "Decision",
   grill: "Grill",
 };
+
+const DONE_PILLS = {
+  accept: "✓ Accepted",
+  submit: "✓ Submitted",
+};
+
+// The zoom mode `fit` follows the width of the box; a number is a fixed level.
+const FIT = "fit";
+// The longest line under the title of a folded tile.
+const WINNER_MAX = 160;
+// The label of the toggle under the head summary of an unfolded tile, closed and open.
+const SUMMARY_MORE = "Full summary";
+const SUMMARY_LESS = "Less";
 
 const pathRef = (name) => ({ "@path": `/${name}` });
 const ext = (values) => ({ "@metadata": { extensions: values } });
@@ -74,15 +91,14 @@ function sanitizeDraftPickr(list) {
   const out = [];
   for (const item of list) {
     if (out.length >= PICKR_LIMITS.marks) break;
-    if (!item || typeof item !== "object" || typeof item.path !== "string" || !item.path || typeof item.component !== "string" || !item.component || !isPickrRating(item.rating)) continue;
+    if (!item || typeof item !== "object" || typeof item.path !== "string" || !item.path || typeof item.component !== "string" || !item.component || typeof item.comment !== "string" || !item.comment.trim()) continue;
     const partPath = item.path.slice(0, PICKR_LIMITS.path);
     if (seen.has(partPath)) continue;
     seen.add(partPath);
     out.push({
       component: String(item.component).slice(0, PICKR_LIMITS.component),
       path: partPath,
-      rating: item.rating,
-      comment: typeof item.comment === "string" ? item.comment : "",
+      comment: item.comment,
       text: typeof item.text === "string" ? item.text.slice(0, PICKR_LIMITS.text) : "",
     });
   }
@@ -93,8 +109,7 @@ function payloadPickr(list) {
   return sanitizeDraftPickr(list).map((item) => ({
     component: item.component,
     path: item.path,
-    rating: item.rating,
-    ...(item.comment.trim() ? { comment: item.comment.trim().slice(0, PICKR_LIMITS.comment) } : {}),
+    comment: item.comment.trim().slice(0, PICKR_LIMITS.comment),
     ...(item.text.trim() ? { text: item.text.trim().slice(0, PICKR_LIMITS.text) } : {}),
   }));
 }
@@ -185,72 +200,175 @@ function checkButton(id, label, variant, actionName, checkPath, context = {}) {
   ];
 }
 
-function zoomControls(prefix, target, percentPath, components) {
+function zoomControls(prefix, target, percentPath, components, { fit = false } = {}) {
   const rowId = `${prefix}-zoom`;
   const btn = (suffix, text, step) => [
     { id: `${prefix}-z-${suffix}`, component: "Button", child: `${prefix}-zl-${suffix}`, variant: "default", action: { event: { name: "zoom", context: { target, step } } } },
     { id: `${prefix}-zl-${suffix}`, component: "Text", text },
   ];
+  const ids = [`${prefix}-z-out`, `${prefix}-z-reset`, `${prefix}-z-in`, ...(fit ? [`${prefix}-z-fit`] : []), `${prefix}-z-full`];
   components.push(
-    { id: rowId, component: "Row", align: "center", children: [`${prefix}-z-out`, `${prefix}-z-reset`, `${prefix}-z-in`, `${prefix}-z-full`] },
+    { id: rowId, component: "Row", align: "center", children: ids },
     ...btn("out", "−", "out"),
     ...btn("reset", pathRef(percentPath), "reset"),
     ...btn("in", "+", "in"),
+    ...(fit ? btn("fit", "Fit", "fit") : []),
     ...btn("full", "Full page", "full"),
   );
   return rowId;
 }
 
-/** Build the skeleton layout surface (`fb-layout`) that owns tree/list slots and bottom section slots. */
-export function layoutMessages(view) {
-  const components = [];
-  const itemIds = [];
-  if (view.layout === "tree") {
-    const indexById = new Map(view.items.map((item, idx) => [item.itemId, idx]));
-    const children = new Map();
-    const roots = [];
-    for (const [idx, item] of view.items.entries()) {
-      if (item.parentId && indexById.has(item.parentId)) {
-        const list = children.get(item.parentId) ?? [];
-        list.push(idx);
-        children.set(item.parentId, list);
-      } else {
-        roots.push(idx);
-      }
-    }
-    const buildNode = (idx) => {
-      const item = view.items[idx];
-      const slotId = `slot-${idx}`;
-      components.push({ id: slotId, component: "Column", children: [] });
-      const kids = children.get(item.itemId);
-      const nodeChildren = [slotId];
-      if (kids?.length) {
-        const kidsId = `kids-${idx}`;
-        const kidNodeIds = kids.map(buildNode);
-        components.push({ id: kidsId, component: "Column", children: kidNodeIds });
-        nodeChildren.push(kidsId);
-      }
-      const nodeId = `node-${idx}`;
-      components.push({ id: nodeId, component: "Column", children: nodeChildren });
-      return nodeId;
-    };
-    for (const rootIdx of roots) itemIds.push(buildNode(rootIdx));
-  } else {
-    for (let idx = 0; idx < view.items.length; idx += 1) {
-      const slotId = `slot-${idx}`;
-      components.push({ id: slotId, component: "Column", children: [] });
-      itemIds.push(slotId);
-    }
+// ---- Tile rules (pure functions; the page and the tests use them) ----
+
+/** The class of an item on the board: `done` (settled, skipped, accepted or submitted), `agent` (another round asked), else `open`. */
+export function tileClassOf(item) {
+  if (item.status === "settled" || item.status === "skipped") return "done";
+  if (item.response) return item.response.decision === "another-round" ? "agent" : "done";
+  return "open";
+}
+
+/** The request order as indexes of `view.items`: the order of `items`, or the depth-first order of a tree (a parent, then its children). */
+export function requestOrder(view) {
+  const items = view.items ?? [];
+  if (view.layout !== "tree") return items.map((_, idx) => idx);
+  const indexById = new Map(items.map((item, idx) => [item.itemId, idx]));
+  const children = new Map();
+  const roots = [];
+  for (const [idx, item] of items.entries()) {
+    if (item.parentId && item.parentId !== item.itemId && indexById.has(item.parentId)) {
+      children.set(item.parentId, [...(children.get(item.parentId) ?? []), idx]);
+    } else roots.push(idx);
   }
+  const out = [];
+  const seen = new Set();
+  const walk = (idx) => {
+    if (seen.has(idx)) return;
+    seen.add(idx);
+    out.push(idx);
+    for (const kid of children.get(items[idx].itemId) ?? []) walk(kid);
+  };
+  roots.forEach(walk);
+  items.forEach((_, idx) => walk(idx)); // An item in a cycle (the store refuses one) still shows once.
+  return out;
+}
+
+// An option is rich when it has a concept overview, can expand, or was expanded (a patch sets expandedAt and clears expandable).
+const richOption = (opt) => Boolean(opt.overview || opt.expandable === true || opt.expandedAt);
+
+/**
+ * The width of the tile of one item: `full`, `half` or `third`. The request field `tileWidth` wins; without it, a grill
+ * is `half` and each other kind follows the content of the current round. The page makes a tile that stands alone on
+ * the wall `full`.
+ */
+export function tileWidthOf(item) {
+  if (TILE_WIDTHS.includes(item?.tileWidth)) return item.tileWidth;
+  if (item?.kind === "grill") return "half";
+  if (item.kind === "component") {
+    if (item.preview?.format === "html") return "full";
+    const content = typeof item.preview?.content === "string" ? item.preview.content : "";
+    if (content.length > 4000) return "full";
+    const wide = content.split("\n").some((line) => line.length > 100 || (/^\s*\|/.test(line) && line.length > 72));
+    return wide ? "full" : "half";
+  }
+  const options = Array.isArray(item.options) ? item.options : [];
+  if (options.filter(richOption).length >= 2) return "full";
+  const brief = (options.length === 2 || options.length === 3)
+    && !item.explanation
+    && String(item.prompt ?? "").length <= 160
+    && options.every((opt) => String(opt.label ?? "").length <= 40 && String(opt.summary ?? "").length <= 80 && !opt.explanation && !richOption(opt));
+  return brief ? "third" : "half";
+}
+
+const clip = (value, max) => (value.length > max ? `${value.slice(0, Math.max(0, max - 1)).trimEnd()}…` : value);
+
+/**
+ * The line under the title of a folded tile, as `{ lead, label, rest }`: the option of the owner's draft, else the
+ * recommended option and its summary, else the item summary, else a plain default. At most 160 characters.
+ */
+export function winnerLine(item, draft = null) {
+  const optionOf = (id) => (Array.isArray(item.options) ? item.options.find((opt) => opt.optionId === id) : null);
+  const picked = draft?.pick && draft.pick !== CUSTOM_PICK ? optionOf(draft.pick) : null;
+  const recommended = item.kind !== "component" ? optionOf(item.recommended) : null;
+  let line;
+  if (picked) line = { lead: "Your pick", label: picked.label, rest: "" };
+  else if (recommended) line = { lead: "Recommended", label: recommended.label, rest: recommended.summary ? ` · ${recommended.summary}` : "" };
+  else if (item.summary) line = { lead: "", label: "", rest: item.summary };
+  else if (item.kind === "component") {
+    const format = item.preview?.format === "html" ? "HTML" : item.preview?.format === "markdown" ? "Markdown" : "Text";
+    line = { lead: "", label: "", rest: `${format} preview` };
+  } else line = { lead: "", label: "", rest: `${item.options?.length ?? 0} options, no recommendation` };
+  const room = WINNER_MAX - (line.lead ? line.lead.length + 1 : 0);
+  const label = clip(String(line.label), room);
+  const rest = clip(String(line.rest), Math.max(0, room - label.length));
+  return { lead: line.lead, label, rest };
+}
+
+/**
+ * The order of the tiles. Each item is in it exactly one time: `wall` (the active unit, then the other open items in
+ * request order, then the items with the agent) and `done` (the items that the request created settled or skipped, then
+ * the answered items by the time of the answer, the newest last). `active` is `activeId` while that item is open, else
+ * the first open item in request order.
+ */
+export function tileOrder(view, activeId = null) {
+  const open = [];
+  const agent = [];
+  const preset = [];
+  const answered = [];
+  for (const idx of requestOrder(view)) {
+    const item = view.items[idx];
+    const cls = tileClassOf(item);
+    if (cls === "open") open.push(item.itemId);
+    else if (cls === "agent") agent.push(item.itemId);
+    else if (item.status === "settled" || item.status === "skipped") preset.push(item.itemId);
+    else answered.push(item);
+  }
+  const at = (item) => { const time = Date.parse(item.response?.submittedAt ?? ""); return Number.isFinite(time) ? time : 0; };
+  answered.sort((a, b) => at(a) - at(b)); // A stable sort: equal times keep request order.
+  const active = open.includes(activeId) ? activeId : open[0] ?? null;
+  return {
+    active,
+    wall: active ? [active, ...open.filter((id) => id !== active), ...agent] : agent,
+    done: [...preset, ...answered.map((item) => item.itemId)],
+  };
+}
+
+/** The width of each wall slot by item ID: the rule of tileWidthOf, and `full` for a tile alone on the wall. */
+function wallWidths(view, order) {
+  const byId = new Map(view.items.map((item) => [item.itemId, item]));
+  return order.wall.map((id) => (order.wall.length === 1 ? "full" : tileWidthOf(byId.get(id))));
+}
+
+/**
+ * Build the layout surface (`fb-layout`): the board (outcome, wall, empty line, Done heading, Done stack) and the dock
+ * (receipt and batch) below it. Each item has one slot `slot-<index>`, in tile order; a wall slot carries its width.
+ */
+export function layoutMessages(view, order = tileOrder(view)) {
+  const indexById = new Map(view.items.map((item, idx) => [item.itemId, idx]));
+  const widths = wallWidths(view, order);
+  const components = [];
+  const wallIds = order.wall.map((id, at) => {
+    const slotId = `slot-${indexById.get(id)}`;
+    components.push({ id: slotId, component: "Column", children: [], ...ext({ [A2UI_TILE_WIDTH]: widths[at] }) });
+    return slotId;
+  });
+  const doneIds = order.done.map((id) => {
+    const slotId = `slot-${indexById.get(id)}`;
+    components.push({ id: slotId, component: "Column", children: [] });
+    return slotId;
+  });
   components.push(
-    { id: "items", component: "Column", children: itemIds },
-    { id: "batch", component: "Column", children: [] },
     { id: "outcome", component: "Column", children: [] },
+    { id: "wall", component: "Column", children: wallIds },
+    { id: "empty", component: "Text", text: "No open item. The agent has your answers." },
+    { id: "done-head", component: "Text", variant: "h2", text: pathRef("doneTitle") },
+    { id: "done", component: "Column", children: doneIds },
+    { id: "board", component: "Column", children: ["outcome", "wall", "empty", "done-head", "done"] },
     { id: "receipt", component: "Column", children: [] },
-    { id: "rating", component: "Column", children: [] },
-    { id: "root", component: "Column", children: ["items", "batch", "outcome", "receipt", "rating"] },
+    { id: "batch", component: "Column", children: [] },
+    { id: "dock", component: "Row", align: "center", children: ["receipt", "batch"] },
+    { id: "root", component: "Column", children: ["board", "dock"] },
   );
-  return surfaceMsg("fb-layout", components);
+  return surfaceMsg("fb-layout", components, { doneTitle: `Done · ${order.done.length} of ${view.items.length}` });
 }
 
 /** Build the A2UI components for one archived past round (inline in an item surface or in its own overflow surface). */
@@ -399,9 +517,8 @@ function appendPastRound(components, chunks, v, item, entry, { frames, prefix, h
   if (Array.isArray(entry.response.pickr) && entry.response.pickr.length > 0) {
     const count = entry.response.pickr.length;
     const lines = entry.response.pickr.map((mark) => {
-      const meaning = mark.meaning ? ` (${mark.meaning})` : "";
       const note = mark.comment ? `\n  ${mark.comment}` : "";
-      return `${mark.rating}\u2605${meaning} ${mark.path}${note}`;
+      return `${mark.path}${note}`;
     }).join("\n");
     components.push({ id: `${p}-pickr-head`, component: "Text", text: `Pickr marks (${count})`, variant: "caption" });
     ownerKids.push(`${p}-pickr-head`);
@@ -427,420 +544,393 @@ function buildPastRoundSurface(v, item, entry, { frames, surfaceId, hasValidFram
   return { messages: surfaceMsg(surfaceId, components), chunks, round: entry.round };
 }
 
-/** Build the A2UI messages (and optional overflow/chunk sub-surfaces) for one Feedback item. */
-export function itemMessages(v, item, index, { draft, locked = false, frames = "", openCount = 1, zoomState = {} } = {}) {
-  const surfaceId = `fb-item-${index}`;
-  const hasValidFrames = FEEDBACK_FRAME_BASE.test(frames);
+const EMPTY_DRAFT = Object.freeze({ pick: null, comment: "", includeBatch: false, pickr: [] });
 
-  if (item.status === "settled" || item.status === "skipped") {
-    const rootChildren = [];
-    const components = [];
-    if (item.branchLabel) {
-      components.push({ id: "branch", component: "Text", text: item.branchLabel, ...ext({ [A2UI_DISPLAY]: "pill-accent" }) });
-      rootChildren.push("branch");
+function clockTime(value) {
+  const date = value ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) return "";
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+/** `Ready` when the draft goes with Submit all ready, `Draft` for another draft, else an empty text (the pill hides). */
+function draftStateOf(item, draft) {
+  if (!draft || item.response || item.status !== "open") return "";
+  const has = Boolean(draft.pick || draft.includeBatch || (draft.comment ?? "").trim() || (Array.isArray(draft.pickr) && draft.pickr.length));
+  if (!has) return "";
+  return batchIncluded(item, draft) ? "Ready" : "Draft";
+}
+
+/** The state of the tile of one item: `{ tile, expanded }`. `tile` is active, waiting, open, agent or done. */
+function tileStateOf(item, order, { foldedActive = null, unfolded = null, doneOpen = null } = {}) {
+  const id = item.itemId;
+  const cls = tileClassOf(item);
+  if (cls === "done") return { tile: "done", expanded: Boolean(doneOpen?.has(id)) };
+  if (cls === "agent") return { tile: "agent", expanded: Boolean(unfolded?.has(id)) };
+  if (id === order.active) return { tile: "active", expanded: !foldedActive?.has(id) };
+  return unfolded?.has(id) ? { tile: "open", expanded: true } : { tile: "waiting", expanded: false };
+}
+
+/** The 1-based place of each item in request order, by item ID. */
+function positionsOf(view) {
+  return new Map(requestOrder(view).map((idx, at) => [view.items[idx].itemId, at + 1]));
+}
+
+function headPills(components, v, item, { tile, fresh, position, total }) {
+  const ids = [];
+  const pill = (id, text, display) => {
+    components.push({ id, component: "Text", text, ...ext({ [A2UI_DISPLAY]: display }) });
+    ids.push(id);
+  };
+  if (tile === "active") pill("now", "Now", "pill-accent");
+  pill("kind-pill", KIND_LABELS[item.kind] || item.kind, "pill");
+  const rounds = item.rounds?.length ?? 0;
+  if (rounds > 0) pill("round-pill", `Round ${rounds + 1}`, "pill-accent");
+  if (tile === "agent") pill("agent-pill", "With the agent", "pill-warn");
+  else if (pendingFor(v, item.itemId)) pill("pending-pill", "Expanding...", "pill-accent");
+  else {
+    components.push({ id: "draft-pill", component: "Text", text: pathRef("draftState"), ...ext({ [A2UI_DISPLAY]: "pill" }) });
+    ids.push("draft-pill");
+  }
+  if (fresh) pill("new-pill", "New round", "pill-accent");
+  components.push(
+    { id: "pos", component: "Text", text: `${position} of ${total}`, variant: "caption" },
+    { id: "pills", component: "Row", align: "center", children: [...ids, "pos"] },
+  );
+  return "pills";
+}
+
+/** The trail line of a tree child: the title of the parent and the branch label. */
+function trailRow(components, v, item) {
+  const parent = item.parentId ? v.items.find((entry) => entry.itemId === item.parentId) : null;
+  if (!parent && !item.branchLabel) return null;
+  const kids = [];
+  if (parent) {
+    components.push({ id: "trail-parent", component: "Text", text: parent.title, variant: "caption" });
+    kids.push("trail-parent");
+  }
+  if (item.branchLabel) {
+    components.push({ id: "branch", component: "Text", text: item.branchLabel, ...ext({ [A2UI_DISPLAY]: "pill-accent" }) });
+    kids.push("branch");
+  }
+  components.push({ id: "trail", component: "Row", align: "center", children: kids });
+  return "trail";
+}
+
+function titleButton(components, item, variant, expanded) {
+  components.push(
+    {
+      id: "title",
+      component: "Button",
+      child: "title-text",
+      variant: "borderless",
+      action: { event: { name: "toggleTile", context: { itemId: item.itemId } } },
+      ...ext({ [A2UI_EXPANDED]: expanded }),
+    },
+    { id: "title-text", component: "Text", text: item.title, variant },
+  );
+  return "title";
+}
+
+function winnerRow(components, dataModel, item, draft) {
+  const line = winnerLine(item, draft);
+  Object.assign(dataModel, { wLead: line.lead, wLabel: line.label, wRest: line.rest });
+  components.push(
+    { id: "w-lead", component: "Text", text: pathRef("wLead"), variant: "caption" },
+    { id: "w-label", component: "Text", text: pathRef("wLabel") },
+    { id: "w-rest", component: "Text", text: pathRef("wRest") },
+    { id: "winner", component: "Row", children: ["w-lead", "w-label", "w-rest"] },
+  );
+  return "winner";
+}
+
+/**
+ * The parts of the thread of one item, in the body of an unfolded tile or an open Done row: the fold of the earlier
+ * rounds, the current round (explanation, prompt, preview or options, Pickr marks), the saved answer, and the composer
+ * while the item is open and not read-only. Returns the body IDs, the zoom row of an HTML preview and the composer flag.
+ */
+function bodyParts(v, item, index, o, { inline, components, chunks, pastSurfaces, zoomTargets, dataModel, readOnly = false, lean = false }) {
+  const { frames, hasValidFrames, locked = false, openCount = 1, zoomState = {} } = o;
+  const ids = [];
+  // A lean build leaves out the earlier rounds (see openMessages).
+  const pastRounds = Array.isArray(item.rounds) && !lean ? item.rounds : [];
+  if (pastRounds.length) {
+    const earlierKids = [];
+    if (inline) {
+      for (const entry of pastRounds) earlierKids.push(...appendPastRound(components, chunks, v, item, entry, { frames, prefix: "", hasValidFrames, index }));
+    } else {
+      components.push({ id: "past-rounds", component: "Column", children: [] });
+      earlierKids.push("past-rounds");
+      for (const entry of pastRounds) {
+        pastSurfaces.push(buildPastRoundSurface(v, item, entry, { frames, surfaceId: `fb-r-${index}-${entry.round}`, hasValidFrames, index }));
+      }
     }
-    const rowKids = ["status-pill", "title"];
-    components.push(
-      {
-        id: "status-pill",
-        component: "Text",
-        text: item.status === "settled" ? "Settled" : "Set aside",
-        ...ext({ [A2UI_DISPLAY]: item.status === "settled" ? "pill-ok" : "pill" }),
-      },
-      { id: "title", component: "Text", text: item.title, variant: "h3" },
-    );
-    if (item.status === "settled" && item.settledAnswer) {
-      components.push({ id: "settled-answer", component: "Text", text: item.settledAnswer });
-      rowKids.push("settled-answer");
-    }
-    components.push({ id: "settled-row", component: "Row", align: "center", children: rowKids });
-    rootChildren.push("settled-row");
-    if (item.summary) {
-      components.push({ id: "summary", component: "Text", text: item.summary, variant: "caption" });
-      rootChildren.push("summary");
-    }
-    components.push({ id: "root", component: "Column", children: rootChildren });
-    return { messages: surfaceMsg(surfaceId, components), chunks: [], pastSurfaces: [], zoomTargets: [] };
+    components.push({ id: "earlier", component: "Column", children: earlierKids, ...ext({ walkr_fold: `Earlier rounds (${pastRounds.length})` }) });
+    ids.push("earlier");
   }
 
-  const build = (inlinePastRounds) => {
-    const components = [];
-    const chunks = [];
-    const pastSurfaces = [];
-    const zoomTargets = [];
-    const dataModel = {};
-    const rootChildren = [];
+  const answered = Boolean(item.response);
+  const activeDraft = o.draft ?? EMPTY_DRAFT;
+  const validation = itemValidation(item, activeDraft);
+  let zoomRow = null;
 
-    if (item.branchLabel) {
-      components.push({ id: "branch", component: "Text", text: item.branchLabel, ...ext({ [A2UI_DISPLAY]: "pill-accent" }) });
-      rootChildren.push("branch");
+  if (item.kind === "component") {
+    if (item.explanation) {
+      components.push({ id: "explanation", component: "Text", text: item.explanation });
+      ids.push("explanation");
     }
-
-    const pastRounds = Array.isArray(item.rounds) ? item.rounds : [];
-    const hasRounds = pastRounds.length > 0;
-    const currentRound = pastRounds.length + 1;
-    const answered = Boolean(item.response);
-    const activeDraft = draft ?? { pick: null, comment: "", includeBatch: false };
-    const validation = itemValidation(item, activeDraft);
-
-    // Header
-    const badgeIds = ["kind-pill"];
-    components.push({ id: "kind-pill", component: "Text", text: KIND_LABELS[item.kind] || item.kind, ...ext({ [A2UI_DISPLAY]: "pill-accent" }) });
-    if (hasRounds) {
-      components.push({ id: "round-pill", component: "Text", text: `Round ${currentRound}`, ...ext({ [A2UI_DISPLAY]: "pill-accent" }) });
-      badgeIds.push("round-pill");
-    }
-    if (answered) {
-      const decTone = item.response.decision === "another-round" ? "pill-warn" : "pill-ok";
-      components.push({ id: "state-pill", component: "Text", text: DECISION_LABELS[item.response.decision] || item.response.decision, ...ext({ [A2UI_DISPLAY]: decTone }) });
-    } else if (pendingFor(v, item.itemId)) {
-      components.push({ id: "state-pill", component: "Text", text: "Expanding...", ...ext({ [A2UI_DISPLAY]: "pill-accent" }) });
-    } else {
-      components.push({ id: "state-pill", component: "Text", text: "Open", ...ext({ [A2UI_DISPLAY]: "pill-warn" }) });
-    }
-    badgeIds.push("state-pill");
-
-    const headKids = ["badges", "title"];
-    components.push(
-      { id: "badges", component: "Row", align: "center", children: badgeIds },
-      { id: "title", component: "Text", text: item.title, variant: "h2" },
-    );
-    if (item.summary) {
-      components.push({ id: "summary", component: "Text", text: item.summary, variant: "caption" });
-      headKids.push("summary");
-    }
-    components.push({ id: "head", component: "Column", children: headKids });
-    rootChildren.push("head");
-
-    // Thread: past rounds (oldest first) + current round agent message + (owner reply bubble OR composer)
-    const threadChildren = [];
-    if (hasRounds) {
-      if (inlinePastRounds) {
-        for (const entry of pastRounds) {
-          threadChildren.push(...appendPastRound(components, chunks, v, item, entry, { frames, prefix: "", hasValidFrames, index }));
-        }
-      } else {
-        components.push({ id: "past-rounds", component: "Column", children: [] });
-        threadChildren.push("past-rounds");
-        for (const entry of pastRounds) {
-          pastSurfaces.push(buildPastRoundSurface(v, item, entry, {
-            frames,
-            surfaceId: `fb-r-${index}-${entry.round}`,
-            hasValidFrames,
-            index,
-          }));
-        }
-      }
-    }
-
-    // Current round agent message
-    const currHeadKids = ["curr-meta"];
-    const currMetaKids = ["curr-round-pill", "curr-time"];
-    components.push(
-      {
-        id: "curr-round-pill",
-        component: "Text",
-        text: `Round ${currentRound}`,
-        ...ext({ [A2UI_DISPLAY]: hasRounds ? "pill-accent" : "pill" }),
-      },
-      {
-        id: "curr-time",
-        component: "Text",
-        text: `${answered ? "Answered" : hasRounds ? "Current round" : "Ready"} · ${localTime(item.roundAt ?? v.createdAt)}`,
-        variant: "caption",
-      },
-      { id: "curr-meta", component: "Row", align: "center", children: currMetaKids },
-    );
-
-    const currBodyKids = [];
-    if (item.kind === "component") {
-      if (item.preview?.format === "html" && hasValidFrames) {
-        const storageName = `feedback:${v.workflow}:component`;
-        const zLevel = normalizeZoom(zoomState[storageName]);
-        dataModel.previewZoom = `${Math.round(zLevel * 100)}%`;
-        const zRow = zoomControls("preview", "preview", "previewZoom", components);
-        currHeadKids.push(zRow);
-        zoomTargets.push({ key: "preview", wrapId: "preview-wrap", prefix: "preview", percentKey: "previewZoom", storageName, label: item.title });
-      }
-      if (item.explanation) {
-        components.push({ id: "explanation", component: "Text", text: item.explanation });
-        currBodyKids.push("explanation");
-      }
-      if (item.preview) {
-        if (item.preview.format === "html" && hasValidFrames) {
-          const src = `${frames}/${v.sessionId}/${encodeURIComponent(item.itemId)}/preview`;
-          components.push(
-            { id: "preview-frame", component: "WalkrFrame", label: shortLabel(item.title), frame: src, ...ext({ [A2UI_PICKR]: true }) },
-            { id: "preview-wrap", component: "Column", children: ["preview-frame"], ...frameHeight(item.preview) },
-          );
-          currBodyKids.push("preview-wrap");
-        } else if (item.preview.format !== "html") {
-          components.push({ id: "preview-stage", component: "Column", children: [] });
-          currBodyKids.push("preview-stage");
-        }
-        components.push({ id: "preview-pickr", component: "Column", children: [] });
-        currBodyKids.push("preview-pickr");
-      }
-    } else {
-      if (item.prompt) {
-        components.push({ id: "prompt", component: "Text", text: item.prompt });
-        currBodyKids.push("prompt");
-      }
-      if (item.explanation) {
-        components.push({ id: "explanation", component: "Text", text: item.explanation });
-        currBodyKids.push("explanation");
-      }
-      const activePick = answered ? (item.response.pick ?? CUSTOM_PICK) : activeDraft.pick;
-      dataModel.pick = activePick ? [activePick] : [];
-      dataModel.pickLocked = answered || locked;
-
-      const options = [];
-      const optionDetails = [];
-      const unexpanded = (item.options ?? []).filter((opt) => opt.expandable && !opt.expanded);
-
-      for (const [optIdx, opt] of (item.options ?? []).entries()) {
-        const isRec = opt.optionId === item.recommended;
-        const isPicked = answered && item.response.pick === opt.optionId;
-        const bodyKids = [];
-
-        if (isPicked) {
-          components.push({ id: `opt-picked-${optIdx}`, component: "Text", text: "Picked", ...ext({ [A2UI_DISPLAY]: "pill-ok" }) });
-          bodyKids.push(`opt-picked-${optIdx}`);
-        }
-        if (opt.explanation) {
-          components.push({ id: `opt-exp-${optIdx}`, component: "Text", text: opt.explanation });
-          bodyKids.push(`opt-exp-${optIdx}`);
-        }
-        if (opt.overview) {
-          const ovBarKids = [`ov-lbl-${optIdx}`];
-          components.push({ id: `ov-lbl-${optIdx}`, component: "Text", text: "Concept overview", variant: "caption" });
-          const ovKids = [`ov-bar-${optIdx}`];
-          if (opt.overview.format === "html" && hasValidFrames) {
-            const storageName = `feedback:${v.workflow}:overview`;
-            const zLevel = normalizeZoom(zoomState[storageName]);
-            const percentKey = `ovZoom${optIdx}`;
-            dataModel[percentKey] = `${Math.round(zLevel * 100)}%`;
-            const zRow = zoomControls(`ov${optIdx}`, `ov-${optIdx}`, percentKey, components);
-            ovBarKids.push(zRow);
-            zoomTargets.push({
-              key: `ov-${optIdx}`,
-              wrapId: `ov-wrap-${optIdx}`,
-              prefix: `ov${optIdx}`,
-              percentKey,
-              storageName,
-              label: `${opt.label} concept overview`,
-            });
-            const src = `${frames}/${v.sessionId}/${encodeURIComponent(item.itemId)}/${encodeURIComponent(opt.optionId)}`;
-            components.push(
-              { id: `ov-frame-${optIdx}`, component: "WalkrFrame", label: shortLabel(`${opt.label} concept overview`), frame: src },
-              { id: `ov-wrap-${optIdx}`, component: "Column", children: [`ov-frame-${optIdx}`], ...frameHeight(opt.overview) },
-            );
-            ovKids.push(`ov-wrap-${optIdx}`);
-          } else if (opt.overview.format !== "html") {
-            if (opt.overview.content.length <= CHUNK_CHARS) {
-              components.push({ id: `ov-text-${optIdx}`, component: "Text", text: opt.overview.content, ...ext({ [A2UI_DISPLAY]: "code" }) });
-              ovKids.push(`ov-text-${optIdx}`);
-            } else {
-              components.push({ id: `ov-chunks-${optIdx}`, component: "Column", children: [] });
-              ovKids.push(`ov-chunks-${optIdx}`);
-              chunks.push({ slotId: `ov-chunks-${optIdx}`, surfaces: textChunkSurfaces(`fb-ov-${index}-${optIdx}`, opt.overview.content, "code") });
-            }
-          }
-          components.push(
-            { id: `ov-bar-${optIdx}`, component: "Row", justify: "spaceBetween", align: "center", children: ovBarKids },
-            { id: `ov-box-${optIdx}`, component: "Column", children: ovKids },
-          );
-          bodyKids.push(`ov-box-${optIdx}`);
-        }
-        if (!answered && opt.expandable && !opt.expanded) {
-          const isPending = pendingFor(v, item.itemId, opt.optionId);
-          const checkKey = `canExpandOpt${optIdx}`;
-          dataModel[checkKey] = !locked && !isPending;
-          components.push(...checkButton(
-            `expand-opt-${optIdx}`,
-            isPending ? "Expanding..." : "Expand this option",
-            "default",
-            "expand",
-            checkKey,
-            { optionIds: [opt.optionId] },
-          ));
-          bodyKids.push(`expand-opt-${optIdx}`);
-        }
-
-        const detailEntry = { value: opt.optionId };
-        if (opt.summary) detailEntry.description = opt.summary;
-        if (isRec) detailEntry.recommended = true;
-        if (bodyKids.length) {
-          components.push({ id: `opt-body-${optIdx}`, component: "Column", children: bodyKids });
-          detailEntry.content = `opt-body-${optIdx}`;
-        }
-        options.push({ label: `Option ${optIdx + 1} · ${opt.label}`, value: opt.optionId });
-        if (Object.keys(detailEntry).length > 1) optionDetails.push(detailEntry);
-      }
-
-      // Custom / another direction choice
-      options.push({ label: "Custom / another direction", value: CUSTOM_PICK });
-      optionDetails.push({
-        value: CUSTOM_PICK,
-        description: "Describe what you want in the message box below.",
-      });
-
-      components.push({
-        id: "pick",
-        component: "ChoicePicker",
-        label: shortLabel(`Choices for ${item.title}`, "Choices"),
-        variant: "mutuallyExclusive",
-        options,
-        value: pathRef("pick"),
-        ...ext({
-          [A2UI_HIDE_LABEL]: true,
-          [A2UI_OPTION_DETAILS]: optionDetails,
-          [A2UI_READ_ONLY]: pathRef("pickLocked"),
-        }),
-      });
-      currBodyKids.push("pick");
-
-      if (!answered && unexpanded.length > 0) {
-        const itemPending = pendingFor(v, item.itemId);
-        dataModel.canExpandAll = !locked && !itemPending;
-        const countLabel = unexpanded.length === 1
-          ? `Expand ${unexpanded[0].label}`
-          : `Expand options ${unexpanded.map((o) => item.options.indexOf(o) + 1).join(" & ")}`;
+    if (item.preview) {
+      if (item.preview.format === "html" && hasValidFrames) {
+        dataModel.previewZoom = zoomState.preview?.label ?? "Fit";
+        zoomRow = zoomControls("preview", "preview", "previewZoom", components, { fit: true });
+        zoomTargets.push({ key: "preview", wrapId: "preview-wrap", prefix: "preview", percentKey: "previewZoom", label: item.title, fit: true });
+        const src = `${frames}/${v.sessionId}/${encodeURIComponent(item.itemId)}/preview`;
         components.push(
-          ...checkButton(
-            "expand-all",
-            itemPending ? "Worker is expanding options..." : countLabel,
-            "default",
-            "expand",
-            "canExpandAll",
-            { optionIds: unexpanded.map((o) => o.optionId) },
-          ),
-          {
-            id: "expand-hint",
-            component: "Text",
-            variant: "caption",
-            text: itemPending
-              ? "Generating detailed explanations and HTML concept overviews live. Your draft comments stay intact."
-              : "Ask the runner worker for full explanations and small HTML concept overviews on the remaining options.",
-          },
-          { id: "expand-bar", component: "Row", align: "center", children: ["expand-all", "expand-hint"] },
+          { id: "preview-frame", component: "WalkrFrame", label: shortLabel(item.title), frame: src, ...ext({ [A2UI_PICKR]: true }) },
+          { id: "preview-wrap", component: "Column", children: ["preview-frame"], ...frameHeight(item.preview) },
         );
-        currBodyKids.push("expand-bar");
+        ids.push("preview-wrap");
+      } else if (item.preview.format !== "html") {
+        components.push({ id: "preview-stage", component: "Column", children: [] });
+        ids.push("preview-stage");
       }
+      components.push({ id: "preview-pickr", component: "Column", children: [] });
+      ids.push("preview-pickr");
     }
+  } else {
+    if (item.prompt) {
+      components.push({ id: "prompt", component: "Text", text: item.prompt });
+      ids.push("prompt");
+    }
+    if (item.explanation) {
+      components.push({ id: "explanation", component: "Text", text: item.explanation });
+      ids.push("explanation");
+    }
+    const activePick = answered ? (item.response.pick ?? CUSTOM_PICK) : activeDraft.pick;
+    dataModel.pick = activePick ? [activePick] : [];
+    dataModel.pickLocked = answered || locked || readOnly;
 
-    components.push(
-      { id: "curr-head", component: "Row", justify: "spaceBetween", align: "center", children: currHeadKids },
-      { id: "curr-body", component: "Column", children: currBodyKids },
-      { id: "curr-agent", component: "Column", children: ["curr-head", "curr-body"], ...ext({ [A2UI_CHAT_ROLE]: "agent" }) },
-    );
-    threadChildren.push("curr-agent");
+    const options = [];
+    const optionDetails = [];
+    const unexpanded = (item.options ?? []).filter((opt) => opt.expandable && !opt.expanded);
 
-    if (answered) {
-      const decTone = item.response.decision === "another-round" ? "pill-warn" : "pill-ok";
-      const ownerHeadKids = ["curr-decision"];
-      components.push({
-        id: "curr-decision",
-        component: "Text",
-        text: DECISION_LABELS[item.response.decision] || item.response.decision,
-        ...ext({ [A2UI_DISPLAY]: decTone }),
-      });
-      if (item.kind !== "component") {
-        const pickedLabel = item.response.pick
-          ? item.options?.find((opt) => opt.optionId === item.response.pick)?.label ?? item.response.pick
-          : "Custom";
-        components.push({ id: "curr-pick", component: "Text", text: pickedLabel, variant: "h4" });
-        ownerHeadKids.push("curr-pick");
+    for (const [optIdx, opt] of (item.options ?? []).entries()) {
+      const isRec = opt.optionId === item.recommended;
+      const isPicked = answered && item.response.pick === opt.optionId;
+      const bodyKids = [];
+
+      if (isPicked) {
+        components.push({ id: `opt-picked-${optIdx}`, component: "Text", text: "Picked", ...ext({ [A2UI_DISPLAY]: "pill-ok" }) });
+        bodyKids.push(`opt-picked-${optIdx}`);
       }
-      components.push(
-        { id: "curr-otime", component: "Text", text: localTime(item.response.submittedAt), variant: "caption" },
-        { id: "curr-ohead", component: "Row", align: "center", children: [...ownerHeadKids, "curr-otime"] },
-      );
-      const ownerKids = ["curr-ohead"];
-      if (item.response.comment) {
-        components.push({ id: "curr-comment", component: "Text", text: item.response.comment });
-        ownerKids.push("curr-comment");
+      if (opt.explanation) {
+        components.push({ id: `opt-exp-${optIdx}`, component: "Text", text: opt.explanation });
+        bodyKids.push(`opt-exp-${optIdx}`);
       }
-      components.push({ id: "curr-owner", component: "Column", children: ownerKids, ...ext({ [A2UI_CHAT_ROLE]: "owner" }) });
-      threadChildren.push("curr-owner");
-    } else {
-      dataModel.comment = activeDraft.comment ?? "";
-      dataModel.locked = locked;
-      dataModel.hint = validation.hint;
-      dataModel.canPrimary = !locked && validation.canPrimary;
-      dataModel.canRevise = !locked && validation.canRevise;
-
-      const composerKids = ["comment"];
-      components.push({
-        id: "comment",
-        component: "TextField",
-        label: "Feedback comment",
-        variant: "longText",
-        value: pathRef("comment"),
-        placeholder: item.kind === "component"
-          ? "Optional for Accept; Another round needs a comment or a Pickr mark."
-          : "Optional comment, or required when choosing Custom / another direction.",
-        ...ext({
-          [A2UI_HIDE_LABEL]: true,
-          [A2UI_MAX_LENGTH]: TEXT_MAX,
-          [A2UI_READ_ONLY]: pathRef("locked"),
-        }),
-      });
-
-      const multiActionable = openCount > 1 || v.items.filter((entry) => entry.status === "open").length > 1;
-      if (item.kind === "component" && multiActionable) {
-        dataModel.includeBatch = Boolean(activeDraft.includeBatch);
-        components.push({
-          id: "include",
-          component: "CheckBox",
-          label: "Include in Submit all ready",
-          value: pathRef("includeBatch"),
-          ...ext({ [A2UI_READ_ONLY]: pathRef("locked") }),
-        });
-        composerKids.push("include");
+      if (opt.overview) {
+        const ovBarKids = [`ov-lbl-${optIdx}`];
+        components.push({ id: `ov-lbl-${optIdx}`, component: "Text", text: "Concept overview", variant: "caption" });
+        const ovKids = [`ov-bar-${optIdx}`];
+        if (opt.overview.format === "html" && hasValidFrames) {
+          const key = `ov-${optIdx}`;
+          const percentKey = `ovZoom${optIdx}`;
+          const fitOverview = !answered && !readOnly;
+          dataModel[percentKey] = zoomState[key]?.label ?? "100%";
+          const zRow = zoomControls(`ov${optIdx}`, key, percentKey, components);
+          ovBarKids.push(zRow);
+          zoomTargets.push({ key, wrapId: `ov-wrap-${optIdx}`, prefix: `ov${optIdx}`, percentKey, label: `${opt.label} concept overview`, fit: false, fitOverview });
+          const src = `${frames}/${v.sessionId}/${encodeURIComponent(item.itemId)}/${encodeURIComponent(opt.optionId)}`;
+          components.push(
+            { id: `ov-frame-${optIdx}`, component: "WalkrFrame", label: shortLabel(`${opt.label} concept overview`), frame: src, ...(fitOverview ? ext({ [A2UI_FIT_OVERVIEW]: true }) : {}) },
+            { id: `ov-wrap-${optIdx}`, component: "Column", children: [`ov-frame-${optIdx}`], ...frameHeight(opt.overview) },
+          );
+          ovKids.push(`ov-wrap-${optIdx}`);
+        } else if (opt.overview.format !== "html") {
+          if (opt.overview.content.length <= CHUNK_CHARS) {
+            components.push({ id: `ov-text-${optIdx}`, component: "Text", text: opt.overview.content, ...ext({ [A2UI_DISPLAY]: "code" }) });
+            ovKids.push(`ov-text-${optIdx}`);
+          } else {
+            components.push({ id: `ov-chunks-${optIdx}`, component: "Column", children: [] });
+            ovKids.push(`ov-chunks-${optIdx}`);
+            chunks.push({ slotId: `ov-chunks-${optIdx}`, surfaces: textChunkSurfaces(`fb-ov-${index}-${optIdx}`, opt.overview.content, "code") });
+          }
+        }
+        components.push(
+          { id: `ov-bar-${optIdx}`, component: "Row", justify: "spaceBetween", align: "center", children: ovBarKids },
+          { id: `ov-box-${optIdx}`, component: "Column", children: ovKids },
+        );
+        bodyKids.push(`ov-box-${optIdx}`);
       }
-
-      // Action buttons at bottom right: secondary ("Another round") left of primary ("Accept" / "Submit") at far right.
-      const specs = ACTION_BUTTONS[item.actions] || ACTION_BUTTONS["submit-revise"];
-      const ordered = [...specs].sort((a, b) => Number(a.primary) - Number(b.primary));
-      const actionBtnIds = [];
-      for (const spec of ordered) {
-        const btnId = `act-${spec.decision}`;
+      if (!answered && !readOnly && opt.expandable && !opt.expanded) {
+        const isPending = pendingFor(v, item.itemId, opt.optionId);
+        const checkKey = `canExpandOpt${optIdx}`;
+        dataModel[checkKey] = !locked && !isPending;
         components.push(...checkButton(
-          btnId,
-          spec.label,
-          spec.primary ? "primary" : "default",
-          "respond",
-          spec.decision === "another-round" ? "canRevise" : "canPrimary",
-          { decision: spec.decision },
+          `expand-opt-${optIdx}`,
+          isPending ? "Expanding..." : "Expand this option",
+          "default",
+          "expand",
+          checkKey,
+          { optionIds: [opt.optionId] },
         ));
-        actionBtnIds.push(btnId);
+        bodyKids.push(`expand-opt-${optIdx}`);
       }
-      components.push(
-        { id: "hint", component: "Text", text: pathRef("hint"), variant: "caption" },
-        { id: "actions", component: "Row", align: "center", children: actionBtnIds },
-        { id: "action-bar", component: "Row", justify: "spaceBetween", align: "center", children: ["hint", "actions"] },
-        { id: "composer", component: "Column", children: [...composerKids, "action-bar"], ...ext({ [A2UI_COMPOSER]: true }) },
-      );
-      threadChildren.push("composer");
+
+      const detailEntry = { value: opt.optionId };
+      if (opt.summary) detailEntry.description = opt.summary;
+      if (isRec) detailEntry.recommended = true;
+      if (bodyKids.length) {
+        components.push({ id: `opt-body-${optIdx}`, component: "Column", children: bodyKids });
+        detailEntry.content = `opt-body-${optIdx}`;
+      }
+      options.push({ label: `Option ${optIdx + 1} · ${opt.label}`, value: opt.optionId });
+      if (Object.keys(detailEntry).length > 1) optionDetails.push(detailEntry);
     }
 
-    // A settled item (a saved Accept or Submit) folds its thread: the head stays, and the fold opens for reference.
-    // An item that waits for another round stays open.
-    let threadFold = {};
-    if (answered && item.response.decision !== "another-round") {
-      const picked = Array.isArray(item.options) ? item.options.find((opt) => opt.optionId === item.response.pick) : null;
-      const answer = picked ? picked.label : (item.response.comment || "").trim();
-      const decision = DECISION_LABELS[item.response.decision] || item.response.decision;
-      threadFold = ext({ walkr_fold: shortLabel(answer ? `${decision}: ${answer}` : `${decision} - show the details`) });
+    // Custom / another direction choice
+    options.push({ label: "Custom / another direction", value: CUSTOM_PICK });
+    optionDetails.push({
+      value: CUSTOM_PICK,
+      description: "Describe what you want in the message box below.",
+    });
+
+    components.push({
+      id: "pick",
+      component: "ChoicePicker",
+      label: shortLabel(`Choices for ${item.title}`, "Choices"),
+      variant: "mutuallyExclusive",
+      options,
+      value: pathRef("pick"),
+      ...ext({
+        [A2UI_HIDE_LABEL]: true,
+        [A2UI_OPTION_DETAILS]: optionDetails,
+        [A2UI_READ_ONLY]: pathRef("pickLocked"),
+      }),
+    });
+    ids.push("pick");
+
+    if (!answered && !readOnly && unexpanded.length > 0) {
+      const itemPending = pendingFor(v, item.itemId);
+      dataModel.canExpandAll = !locked && !itemPending;
+      const countLabel = unexpanded.length === 1
+        ? `Expand ${unexpanded[0].label}`
+        : `Expand options ${unexpanded.map((opt) => item.options.indexOf(opt) + 1).join(" & ")}`;
+      components.push(
+        ...checkButton(
+          "expand-all",
+          itemPending ? "Worker is expanding options..." : countLabel,
+          "default",
+          "expand",
+          "canExpandAll",
+          { optionIds: unexpanded.map((opt) => opt.optionId) },
+        ),
+        {
+          id: "expand-hint",
+          component: "Text",
+          variant: "caption",
+          text: itemPending
+            ? "Generating detailed explanations and HTML concept overviews live. Your draft comments stay intact."
+            : "Ask the runner worker for full explanations and small HTML concept overviews on the remaining options.",
+        },
+        { id: "expand-bar", component: "Row", align: "center", children: ["expand-all", "expand-hint"] },
+      );
+      ids.push("expand-bar");
+    }
+  }
+
+  if (answered) {
+    const decTone = item.response.decision === "another-round" ? "pill-warn" : "pill-ok";
+    const ownerHeadKids = ["curr-decision"];
+    components.push({
+      id: "curr-decision",
+      component: "Text",
+      text: DECISION_LABELS[item.response.decision] || item.response.decision,
+      ...ext({ [A2UI_DISPLAY]: decTone }),
+    });
+    if (item.kind !== "component") {
+      const pickedLabel = item.response.pick
+        ? item.options?.find((opt) => opt.optionId === item.response.pick)?.label ?? item.response.pick
+        : "Custom";
+      components.push({ id: "curr-pick", component: "Text", text: pickedLabel, variant: "h4" });
+      ownerHeadKids.push("curr-pick");
     }
     components.push(
-      { id: "thread", component: "Column", children: threadChildren, ...threadFold },
-      { id: "root", component: "Column", children: [...rootChildren, "thread"] },
+      { id: "curr-otime", component: "Text", text: localTime(item.response.submittedAt), variant: "caption" },
+      { id: "curr-ohead", component: "Row", align: "center", children: [...ownerHeadKids, "curr-otime"] },
     );
-    return { messages: surfaceMsg(surfaceId, components, dataModel), chunks, pastSurfaces, zoomTargets, componentCount: components.length };
-  };
+    const ownerKids = ["curr-ohead"];
+    if (item.response.comment) {
+      components.push({ id: "curr-comment", component: "Text", text: item.response.comment });
+      ownerKids.push("curr-comment");
+    }
+    components.push({ id: "curr-owner", component: "Column", children: ownerKids, ...ext({ [A2UI_CHAT_ROLE]: "owner" }) });
+    ids.push("curr-owner");
+    return { ids, zoomRow, composer: false };
+  }
+  if (readOnly) return { ids, zoomRow, composer: false };
 
+  dataModel.comment = activeDraft.comment ?? "";
+  dataModel.locked = locked;
+  dataModel.hint = validation.hint;
+  dataModel.canPrimary = !locked && validation.canPrimary;
+  dataModel.canRevise = !locked && validation.canRevise;
+
+  const composerKids = ["comment"];
+  components.push({
+    id: "comment",
+    component: "TextField",
+    label: "Feedback comment",
+    variant: "longText",
+    value: pathRef("comment"),
+    placeholder: item.kind === "component"
+      ? "Optional for Accept; Another round needs a comment or a Pickr mark."
+      : "Optional comment, or required when choosing Custom / another direction.",
+    ...ext({
+      [A2UI_HIDE_LABEL]: true,
+      [A2UI_MAX_LENGTH]: TEXT_MAX,
+      [A2UI_READ_ONLY]: pathRef("locked"),
+    }),
+  });
+
+  const multiActionable = openCount > 1 || v.items.filter((entry) => entry.status === "open" && !entry.response).length > 1;
+  if (item.kind === "component" && multiActionable) {
+    dataModel.includeBatch = Boolean(activeDraft.includeBatch);
+    components.push({
+      id: "include",
+      component: "CheckBox",
+      label: "Include in Submit all ready",
+      value: pathRef("includeBatch"),
+      ...ext({ [A2UI_READ_ONLY]: pathRef("locked") }),
+    });
+    composerKids.push("include");
+  }
+
+  // Action buttons: the secondary ("Another round") left of the primary ("Accept" / "Submit") at the far right.
+  const specs = ACTION_BUTTONS[item.actions] || ACTION_BUTTONS["submit-revise"];
+  const ordered = [...specs].sort((a, b) => Number(a.primary) - Number(b.primary));
+  const actionBtnIds = [];
+  for (const spec of ordered) {
+    const btnId = `act-${spec.decision}`;
+    components.push(...checkButton(
+      btnId,
+      spec.label,
+      spec.primary ? "primary" : "default",
+      "respond",
+      spec.decision === "another-round" ? "canRevise" : "canPrimary",
+      { decision: spec.decision },
+    ));
+    actionBtnIds.push(btnId);
+  }
+  components.push(
+    { id: "hint", component: "Text", text: pathRef("hint"), variant: "caption" },
+    { id: "actions", component: "Row", align: "center", children: actionBtnIds },
+    { id: "action-bar", component: "Row", justify: "spaceBetween", align: "center", children: ["hint", "actions"] },
+    { id: "composer", component: "Column", children: [...composerKids, "action-bar"], ...ext({ [A2UI_COMPOSER]: true }) },
+  );
+  return { ids, zoomRow, composer: true };
+}
+
+/** Build with the earlier rounds inline; when that is too large, build again with one overflow surface for each round. */
+function withOverflow(item, build) {
   const inline = build(true);
   if (
     Array.isArray(item.rounds) &&
@@ -851,6 +941,171 @@ export function itemMessages(v, item, index, { draft, locked = false, frames = "
   }
   return inline;
 }
+
+function foldedMessages(v, item, o) {
+  const components = [];
+  const dataModel = { draftState: draftStateOf(item, o.draft) };
+  const kids = [headPills(components, v, item, o)];
+  const trail = trailRow(components, v, item);
+  if (trail) kids.push(trail);
+  kids.push(titleButton(components, item, "h3", false));
+  if (o.tile === "agent") {
+    const comment = String(item.response?.comment ?? "").trim();
+    const marks = Array.isArray(item.response?.pickr) ? item.response.pickr.length : 0;
+    const asked = comment ? clip(comment.replace(/\s+/g, " "), WINNER_MAX) : marks ? `${marks} Pickr mark${marks === 1 ? "" : "s"}` : "No comment";
+    components.push(
+      { id: "asked-lead", component: "Text", text: "You asked", variant: "caption" },
+      { id: "asked-text", component: "Text", text: asked },
+      { id: "asked", component: "Row", children: ["asked-lead", "asked-text"] },
+    );
+    kids.push("asked");
+  } else {
+    kids.push(winnerRow(components, dataModel, item, o.draft));
+  }
+  components.push({ id: "root", component: "Column", children: kids });
+  return { messages: surfaceMsg(o.surfaceId, components, dataModel), chunks: [], pastSurfaces: [], zoomTargets: [] };
+}
+
+/**
+ * An unfolded tile. The head holds the whole summary one time, in two lines at most; the toggle `Full summary` under it
+ * opens the text in a scroll box of limited height, so the head never pushes the preview and the buttons out of the
+ * tile. The view hides the toggle when the two lines show the whole text (syncSummary).
+ * The optional parts are the toggle and the earlier rounds. When the surface with them is larger than the A2UI byte
+ * limit, the build leaves them out: the head then shows the summary in its scroll box, and the title, the comment
+ * field and the buttons stay, so that the owner can always answer.
+ */
+function openMessages(v, item, index, o) {
+  const full = openBuild(v, item, index, o, false);
+  return byteSize(full.messages) > A2UI_LIMITS.bytes ? openBuild(v, item, index, o, true) : full;
+}
+
+function openBuild(v, item, index, o, lean) {
+  return withOverflow(item, (inline) => {
+    const components = [];
+    const chunks = [];
+    const pastSurfaces = [];
+    const zoomTargets = [];
+    const dataModel = { draftState: draftStateOf(item, o.draft) };
+    const body = bodyParts(v, item, index, o, { inline, components, chunks, pastSurfaces, zoomTargets, dataModel, lean });
+    const headKids = [headPills(components, v, item, o)];
+    const trail = trailRow(components, v, item);
+    if (trail) headKids.push(trail);
+    titleButton(components, item, "h2", true);
+    components.push({ id: "title-row", component: "Row", align: "center", children: ["title", ...(body.zoomRow ? [body.zoomRow] : [])] });
+    headKids.push("title-row");
+    if (item.summary && lean) {
+      components.push({ id: "summary-box", component: "Text", text: item.summary, variant: "caption" });
+      headKids.push("summary-box");
+    } else if (item.summary) {
+      components.push(
+        { id: "summary", component: "Text", text: item.summary, variant: "caption" },
+        {
+          id: "summary-toggle",
+          component: "Button",
+          child: "summary-toggle-text",
+          variant: "borderless",
+          action: { event: { name: "toggleSummary", context: { itemId: item.itemId } } },
+          ...ext({ [A2UI_EXPANDED]: false }),
+        },
+        { id: "summary-toggle-text", component: "Text", text: SUMMARY_MORE, variant: "caption" },
+      );
+      headKids.push("summary", "summary-toggle");
+    } else {
+      headKids.push(winnerRow(components, dataModel, item, o.draft));
+    }
+    components.push(
+      { id: "head", component: "Column", children: headKids },
+      { id: "body", component: "Column", children: body.ids },
+      { id: "root", component: "Column", children: ["head", "body", ...(body.composer ? ["composer"] : [])] },
+    );
+    return { messages: surfaceMsg(o.surfaceId, components, dataModel), chunks, pastSurfaces, zoomTargets, componentCount: components.length };
+  });
+}
+
+function doneMessages(v, item, index, o) {
+  const preset = item.status === "settled" || item.status === "skipped";
+  return withOverflow(item, (inline) => {
+    const components = [];
+    const chunks = [];
+    const pastSurfaces = [];
+    const zoomTargets = [];
+    const dataModel = {};
+    const stateText = item.status === "skipped"
+      ? "Set aside"
+      : item.status === "settled" ? "✓ Settled" : DONE_PILLS[item.response?.decision] ?? "✓ Done";
+    const picked = item.response?.pick ? item.options?.find((opt) => opt.optionId === item.response.pick)?.label ?? item.response.pick : null;
+    const comment = String(item.response?.comment ?? "").trim().replace(/\s+/g, " ");
+    const answer = item.status === "settled"
+      ? item.settledAnswer
+      : item.status === "skipped" ? (item.summary || "No answer") : picked || comment || "No comment";
+    components.push(
+      { id: "state", component: "Text", text: stateText, ...ext({ [A2UI_DISPLAY]: item.status === "skipped" ? "pill" : "pill-ok" }) },
+      { id: "answer", component: "Text", text: clip(String(answer), 300) },
+      { id: "time", component: "Text", variant: "caption", text: preset ? "before the session" : clockTime(item.response?.submittedAt) },
+    );
+    titleButton(components, item, "h3", o.expanded);
+    components.push({ id: "row", component: "Row", align: "center", children: ["state", "title", "answer", "time"] });
+    const rootKids = ["row"];
+    if (o.expanded) {
+      const threadKids = [];
+      const trail = trailRow(components, v, item);
+      if (trail) threadKids.push(trail);
+      if (preset) {
+        if (item.summary) {
+          components.push({ id: "summary", component: "Text", text: item.summary });
+          threadKids.push("summary");
+        }
+        if (item.status === "settled") {
+          components.push({ id: "settled-answer", component: "Text", text: item.settledAnswer });
+          threadKids.push("settled-answer");
+        }
+        // A preset component keeps its preview: the same read-only path and Fit as an answered Done row.
+        if (item.kind === "component" && item.preview) {
+          const body = bodyParts(v, item, index, o, { inline, components, chunks, pastSurfaces, zoomTargets, dataModel, readOnly: true });
+          if (body.zoomRow) threadKids.push(body.zoomRow);
+          threadKids.push(...body.ids);
+        }
+        if (!threadKids.length) {
+          components.push({ id: "no-detail", component: "Text", text: "The agent set this item aside before the session.", variant: "caption" });
+          threadKids.push("no-detail");
+        }
+      } else {
+        const body = bodyParts(v, item, index, o, { inline, components, chunks, pastSurfaces, zoomTargets, dataModel, readOnly: true });
+        if (body.zoomRow) threadKids.push(body.zoomRow);
+        threadKids.push(...body.ids);
+      }
+      components.push({ id: "thread", component: "Column", children: threadKids });
+      rootKids.push("thread");
+    }
+    components.push({ id: "root", component: "Column", children: rootKids });
+    return { messages: surfaceMsg(o.surfaceId, components, dataModel), chunks, pastSurfaces, zoomTargets, componentCount: components.length };
+  });
+}
+
+/**
+ * Build the A2UI messages (and optional overflow/chunk sub-surfaces) for one Feedback item. `tile` (active, waiting,
+ * open, agent, done) and `expanded` choose the variant: a folded tile, an unfolded tile, or a Done row.
+ */
+export function itemMessages(v, item, index, opts = {}) {
+  const cls = tileClassOf(item);
+  const tile = opts.tile ?? (cls === "open" ? "open" : cls);
+  const expanded = opts.expanded ?? (tile === "active" || tile === "open");
+  const o = {
+    ...opts,
+    tile,
+    expanded,
+    frames: opts.frames ?? "",
+    hasValidFrames: FEEDBACK_FRAME_BASE.test(opts.frames ?? ""),
+    surfaceId: `fb-item-${index}`,
+    position: opts.position ?? index + 1,
+    total: opts.total ?? v.items.length,
+    fresh: Boolean(opts.fresh),
+  };
+  if (tile === "done") return doneMessages(v, item, index, o);
+  if (!expanded) return foldedMessages(v, item, o);
+  return openMessages(v, item, index, o);
+}
+
 
 /** Build the sticky batch dock surface (`fb-batch`) in the same rounded composer form. */
 export function batchMessages({ note = "", countText = "", locked = false, canSubmit = false } = {}) {
@@ -910,53 +1165,22 @@ export function receiptMessages(text) {
   ], { text });
 }
 
-/** Build the rating fold surface (`fb-rating`). */
-export function ratingMessages({ summary = "", rating = null, readout = "", note = "", locked = false, canSave = false } = {}) {
-  const components = [
-    {
-      id: "stars",
-      component: "Slider",
-      label: "Rate this session",
-      min: RATING_MIN,
-      max: RATING_MAX,
-      steps: RATING_MAX - RATING_MIN,
-      value: pathRef("rating"),
-      ...ext({ walkr_stars: true, [A2UI_READ_ONLY]: pathRef("locked") }),
-    },
-    { id: "readout", component: "Text", text: pathRef("readout"), variant: "caption" },
-    { id: "score", component: "Row", justify: "spaceBetween", align: "center", children: ["stars", "readout"] },
-    {
-      id: "rate-note",
-      component: "TextField",
-      label: "Rating note",
-      variant: "longText",
-      value: pathRef("note"),
-      placeholder: "Optional. What was good or bad in this feedback session?",
-      ...ext({
-        [A2UI_HIDE_LABEL]: true,
-        [A2UI_MAX_LENGTH]: 2000,
-        [A2UI_READ_ONLY]: pathRef("locked"),
-      }),
-    },
-    ...checkButton("rate-save", "Save rating", "primary", "rate", "canSave"),
-    { id: "rate-bar", component: "Row", justify: "end", align: "center", children: ["rate-save"] },
-    { id: "rate-composer", component: "Column", children: ["rate-note", "rate-bar"], ...ext({ [A2UI_COMPOSER]: true }) },
-    { id: "root", component: "Column", children: ["score", "rate-composer"], ...ext({ walkr_fold: pathRef("summary") }) },
-  ];
-  return surfaceMsg("fb-rating", components, { summary, rating, readout, note, locked, canSave });
-}
-
 /** Pure helper that returns every A2UI message list built for a Feedback session view (used for inspection and probes). */
-export function feedbackSurfaceMessages(view, { drafts = {}, batchNote = "", locked = false, frames = "", ratingDraft = null, ratingNote = "" } = {}) {
+export function feedbackSurfaceMessages(view, { drafts = {}, batchNote = "", locked = false, frames = "", activeId = null } = {}) {
   const openItems = view.items.filter((item) => item.status === "open" && !item.response);
+  const order = tileOrder(view, activeId);
+  const positions = positionsOf(view);
   const surfaces = [];
-  surfaces.push(layoutMessages(view));
+  surfaces.push(layoutMessages(view, order));
   for (const [idx, item] of view.items.entries()) {
     const built = itemMessages(view, item, idx, {
-      draft: drafts[item.itemId] ?? { pick: null, comment: "", includeBatch: false },
+      draft: drafts[item.itemId] ?? EMPTY_DRAFT,
       locked,
       frames,
       openCount: openItems.length,
+      ...tileStateOf(item, order),
+      position: positions.get(item.itemId),
+      total: view.items.length,
     });
     surfaces.push(built.messages);
     for (const past of built.pastSurfaces) {
@@ -968,7 +1192,7 @@ export function feedbackSurfaceMessages(view, { drafts = {}, batchNote = "", loc
   if (openItems.length > 1) {
     let readyCount = 0;
     for (const item of openItems) {
-      if (batchIncluded(item, drafts[item.itemId] ?? { pick: null, comment: "", includeBatch: false })) readyCount += 1;
+      if (batchIncluded(item, drafts[item.itemId] ?? EMPTY_DRAFT)) readyCount += 1;
     }
     surfaces.push(batchMessages({
       note: batchNote,
@@ -984,16 +1208,6 @@ export function feedbackSurfaceMessages(view, { drafts = {}, batchNote = "", loc
   }
   const receiptInfo = receiptStateOf(view);
   if (receiptInfo) surfaces.push(receiptMessages(receiptInfo.text));
-  const savedRating = view.rating?.value ?? null;
-  const activeRating = ratingDraft ?? savedRating;
-  surfaces.push(ratingMessages({
-    summary: `Rate this session · ${starsLabel(savedRating)}`,
-    rating: activeRating,
-    readout: ratingDraft && ratingDraft !== savedRating ? `${starsLabel(ratingDraft)}, not saved` : starsLabel(savedRating),
-    note: ratingNote,
-    locked,
-    canSave: !locked && isRating(activeRating) && !(activeRating === savedRating && !ratingNote.trim()),
-  }));
   return surfaces;
 }
 
@@ -1077,10 +1291,94 @@ function refocus(root, spot) {
   }
 }
 
+const pct = (level) => `${Math.round(level * 100)}%`;
+const zoomLevelOf = (z) => (z.mode === FIT ? z.level : z.mode);
+
+/**
+ * The `Fit` level of one same-origin preview frame: the largest level up to 100% at which the content width of the frame
+ * document fits the width of its box, at least 25%. A classic scrollbar of the frame takes width too, so a second pass
+ * adds its gutter. A frame that the page cannot read gives 1.
+ */
+function fitLevelOf(wrap, frame) {
+  const read = () => {
+    try {
+      const root = frame?.contentDocument?.documentElement;
+      if (!root) return null;
+      const inner = frame.contentWindow?.innerWidth ?? root.clientWidth;
+      return { need: root.scrollWidth, client: root.clientWidth, gutter: Math.max(0, inner - root.clientWidth) };
+    } catch { return null; }
+  };
+  const floor = (value) => Math.max(ZOOM_LEVELS[0], Math.min(1, Math.floor(value * 100) / 100));
+  wrap.style.setProperty("--zoom", "1");
+  const room = wrap.clientWidth;
+  const first = read();
+  if (!first || !room || !first.need) return 1;
+  let level = first.need > room ? floor(room / first.need) : 1;
+  wrap.style.setProperty("--zoom", String(level));
+  const after = read();
+  if (after && after.gutter > 0 && after.need > after.client) level = floor(room / (first.need + after.gutter));
+  return level;
+}
+
+/**
+ * The outer box height (CSS px) that one same-origin option overview frame needs to show its whole document at `zoom`
+ * with no inner vertical scroll. Collapses only the iframe element temporarily (leaving its wrapper unchanged so page
+ * scroll and ResizeObserver do not jump), then expands to remove any classic vertical scrollbar and checks whether text
+ * unwrapped. Returns null when the frame is not loaded yet or cannot be read (opaque origin, older server, load error).
+ */
+function overviewHeightOf(win, wrap, frame, zoom) {
+  if (!wrap || !frame || !wrap.clientWidth || !(zoom > 0)) return null;
+  let doc, root;
+  try {
+    doc = frame.contentDocument;
+    root = doc?.documentElement;
+    if (!root || !doc.body || doc.readyState !== "complete") return null;
+    const src = frame.getAttribute("src") || "";
+    if (!src) return null;
+    const loaded = new URL(doc.URL);
+    const expected = new URL(src, win.location.href);
+    if (loaded.origin !== expected.origin || loaded.pathname !== expected.pathname || loaded.search !== expected.search) return null;
+  } catch { return null; }
+  const prev = frame.style.height;
+  try {
+    frame.style.height = "1px";
+    const first = root.scrollHeight;
+    if (!first) return null;
+    frame.style.height = `${first}px`;
+    const rootRect = root.getBoundingClientRect();
+    const bodyRect = doc.body.getBoundingClientRect();
+    const bodyStyle = frame.contentWindow?.getComputedStyle?.(doc.body);
+    const marginBottom = Number.parseFloat(bodyStyle?.marginBottom) || 0;
+    const natural = Math.ceil(Math.max(rootRect.height, bodyRect.bottom - rootRect.top + marginBottom));
+    let need = first;
+    if (natural > 0 && natural < first) {
+      frame.style.height = `${natural}px`;
+      const check = root.scrollHeight;
+      need = check <= natural ? natural : check;
+    } else {
+      const check = Math.max(natural, root.scrollHeight);
+      if (check > need) need = check;
+    }
+    frame.style.height = `${need}px`;
+    const hGutter = Math.max(0, (frame.contentWindow?.innerHeight ?? root.clientHeight) - root.clientHeight);
+    if (hGutter > 0) need += hGutter;
+    let out = Math.ceil(need * zoom);
+    if (Math.floor(out / zoom) < need) out += 1;
+    return out;
+  } catch {
+    return null;
+  } finally {
+    frame.style.height = prev;
+  }
+}
+
 /**
  * Mount and manage the Feedback workspace inside `#feedbackWork` using A2UI surfaces only.
- * Calls `actions.expand`, `actions.respond`, and `actions.rate` — never writes directly to HTTP without going through
+ * Calls `actions.expand` and `actions.respond` — never writes directly to HTTP without going through
  * the page controller so pending/retry recovery and busy locking stay unified.
+ * The board shows one tile for each item: the active unit (the first open item, unfolded), the other open items and the
+ * items with the agent (folded), and the Done stack of answered and settled items. The active ID, the unfolded tiles, the
+ * zoom, the body scroll and the open folds of each tile live in memory for the page load.
  */
 export function createFeedbackView(win, container, actions) {
   const doc = win.document;
@@ -1092,21 +1390,61 @@ export function createFeedbackView(win, container, actions) {
   let view = null;
   let drafts = Object.create(null); // itemId -> { pick, comment, includeBatch }
   let batchNote = "";
-  let ratingDraft = null;
-  let ratingNote = "";
-  let lastSavedRatingAt = "";
   let currentLocked = false;
   let currentFrames = "";
   let closed = false;
 
   let layoutHost = null;
-  let itemHosts = []; // [{ itemId, key, host, subHosts, zoomLevels }]
+  let itemHosts = []; // index -> { itemId, key, host, subHosts, zoom, targets, keptKey, tile, expanded, cleanup }
   let batchHost = null;
   let outcomeHost = null;
   let outcomeSubHosts = [];
   let outcomeKey = "";
   let receiptHost = null;
-  let ratingHost = null;
+
+  // Tile state of this page load (memory only).
+  let order = { active: null, wall: [], done: [] };
+  let lastRender = null;
+  const foldedActive = new Set(); // the active unit, folded by the owner
+  const unfolded = new Set(); // waiting or agent items that the owner unfolded
+  const doneOpen = new Set(); // Done rows that the owner opened
+  const summaryOpen = new Set(); // unfolded tiles whose head summary the owner opened
+  const fresh = new Set(); // items whose round came back in this page load
+  let classes = new Map(); // itemId -> class at the last render
+  let roundsSeen = new Map(); // itemId -> number of earlier rounds at the last render
+  const kept = new Map(); // `${itemId}#${round}` -> { zoom, scrollTop, folds } over a new mount
+  const pendingScroll = []; // [entry, scrollTop]: restored after the render sets the slot state and the layout
+  const fitters = new WeakMap();
+  const Observer = win.ResizeObserver;
+  let spanFrame = 0;
+  const spanWatch = Observer ? new Observer(() => scheduleSpans()) : null;
+  const fitWatch = Observer ? new Observer((entries) => { for (const entry of entries) fitters.get(entry.target)?.(); }) : null;
+  const reducedMotion = () => { try { return Boolean(win.matchMedia?.("(prefers-reduced-motion: reduce)").matches); } catch { return false; } };
+
+  // The live region says where an item went after a move. It is visually hidden (feedback.css).
+  const live = doc.createElement("div");
+  live.className = "fb-live";
+  live.setAttribute("role", "status");
+  live.setAttribute("aria-live", "polite");
+  container.append(live);
+
+  // The recovery target of a local action. The lock of an answer or an expand disables the focused button, so the focus
+  // falls to the page body before the answer moves the tile. The render that ends the lock uses this item, then clears it.
+  // It is set only when the send started, and it goes when the owner moves the focus or presses the pointer outside the
+  // item before the action ends.
+  let recoverItem = null;
+  const leaveItem = (event) => {
+    if (recoverItem && event.target?.closest?.(".a2ui-host[data-item]")?.dataset.item !== recoverItem) recoverItem = null;
+  };
+  doc.addEventListener("focusin", leaveItem, true);
+  doc.addEventListener("pointerdown", leaveItem, true);
+  // A late font load or a theme change can change the line count of a head summary with no box resize: measure again.
+  const fonts = doc.fonts;
+  const remeasure = () => scheduleSpans();
+  fonts?.addEventListener?.("loadingdone", remeasure);
+  const styleWatch = typeof win.MutationObserver === "function" ? new win.MutationObserver(remeasure) : null;
+  styleWatch?.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-theme", "class"] });
+  if (doc.head) styleWatch?.observe(doc.head, { childList: true, subtree: true, characterData: true });
 
   function loadDrafts(sessionId) {
     drafts = Object.create(null);
@@ -1174,11 +1512,40 @@ export function createFeedbackView(win, container, actions) {
     return drafts[itemId];
   }
 
+  const entryOf = (itemId) => itemHosts.find((entry) => entry?.itemId === itemId) ?? null;
+  const boardNode = () => (layoutHost ? part(layoutHost.node, "board") : null);
+  const keptKeyOf = (item) => `${item.itemId}#${(item.rounds?.length ?? 0) + 1}`;
+  const scrollerOf = (entry) => part(entry.host.node, "body") ?? part(entry.host.node, "thread");
+
+  // Keep the zoom, the body scroll, the open folds and any owner-dragged overview heights of an unfolded tile, so a new mount puts them back.
+  function captureEntry(entry) {
+    if (!entry?.host || !entry.expanded) return;
+    const folds = [...entry.host.node.querySelectorAll("details[data-a2ui-id]")].filter((el) => el.open).map((el) => el.dataset.a2uiId);
+    const overviewDragged = new Map();
+    for (const [id, watch] of entry.overviewWraps) {
+      const current = part(entry.host.node, id)?.style.height ?? "";
+      if (watch.dragged || current !== watch.appliedHeight) overviewDragged.set(id, current);
+    }
+    kept.set(entry.keptKey, {
+      zoom: new Map([...entry.zoom].map(([key, z]) => [key, { mode: z.mode, label: pct(zoomLevelOf(z)) }])),
+      scrollTop: scrollerOf(entry)?.scrollTop ?? 0,
+      folds: new Set(folds),
+      overviewDragged,
+    });
+  }
+
+  function closeEntry(entry) {
+    for (const undo of entry.cleanup.splice(0)) undo();
+    for (const sub of entry.subHosts) sub.close();
+    entry.host.close();
+  }
+
   function releaseItemHosts() {
-    if (itemHosts.length) actions.pickrClear?.();
+    if (itemHosts.some(Boolean)) actions.pickrClear?.();
     for (const entry of itemHosts.splice(0)) {
-      for (const sub of entry.subHosts) sub.close();
-      entry.host.close();
+      if (!entry) continue;
+      captureEntry(entry);
+      closeEntry(entry);
     }
   }
 
@@ -1196,40 +1563,57 @@ export function createFeedbackView(win, container, actions) {
     releaseOutcome();
     receiptHost?.close();
     receiptHost = null;
-    ratingHost?.close();
-    ratingHost = null;
     layoutHost?.close();
     layoutHost = null;
     layoutKey = "";
-    container.replaceChildren();
+    spanWatch?.disconnect();
+    container.replaceChildren(live);
+  }
+
+  function resetTiles() {
+    order = { active: null, wall: [], done: [] };
+    foldedActive.clear();
+    unfolded.clear();
+    doneOpen.clear();
+    fresh.clear();
+    classes = new Map();
+    roundsSeen = new Map();
+    kept.clear();
+    summaryOpen.clear();
+    recoverItem = null;
+    live.textContent = "";
   }
 
   function clear() {
     releaseAll();
+    resetTiles();
     currentSession = "";
     view = null;
+    lastRender = null;
     drafts = Object.create(null);
     batchNote = "";
-    ratingDraft = null;
-    ratingNote = "";
-    lastSavedRatingAt = "";
   }
 
-  function readZoomState(v) {
-    const state = {};
-    const store = storage();
-    // A concept overview starts at 100% in each page load: only the component preview keeps its level.
-    for (const kind of ["component"]) {
-      const name = `feedback:${v.workflow}:${kind}`;
-      try { state[name] = normalizeZoom(store?.getItem(ZOOM_KEY + name)); } catch { state[name] = 1; }
-    }
-    return state;
-  }
-
-  function applyZoomControls(node, target, level) {
+  function applyZoom(entry, target) {
+    const z = entry.zoom.get(target.key);
+    if (!z) return;
+    const node = entry.host.node;
     const wrap = part(node, target.wrapId);
-    const percent = `${Math.round(level * 100)}%`;
-    if (wrap) wrap.dataset.zoom = percent;
+    if (z.mode === FIT) {
+      z.level = wrap ? fitLevelOf(wrap, wrap.querySelector("iframe")) : 1;
+      if (wrap) {
+        wrap.style.setProperty("--zoom", String(z.level));
+        wrap.dataset.zoom = FIT;
+      }
+    } else {
+      z.level = z.mode;
+      if (wrap) {
+        wrap.style.removeProperty("--zoom");
+        wrap.dataset.zoom = pct(z.level);
+      }
+    }
+    const level = z.level;
+    entry.host.set({ [target.percentKey]: pct(level) });
     const zoomGroup = part(node, `${target.prefix}-zoom`);
     if (zoomGroup) {
       zoomGroup.setAttribute("role", "group");
@@ -1239,6 +1623,7 @@ export function createFeedbackView(win, container, actions) {
       ["out", `Zoom out the ${target.label}`],
       ["reset", `Show the ${target.label} at 100%`],
       ["in", `Zoom in the ${target.label}`],
+      ["fit", `Fit the ${target.label} to the width`],
       ["full", `Show the ${target.label} at the smallest zoom`],
     ];
     for (const [suffix, title] of labels) {
@@ -1246,39 +1631,107 @@ export function createFeedbackView(win, container, actions) {
       if (!btn) continue;
       btn.title = title;
       btn.setAttribute("aria-label", title);
-      if (suffix === "reset") btn.setAttribute("aria-pressed", String(level === 1));
-      else btn.disabled = suffix === "in" ? level === 1 : level === ZOOM_LEVELS[0];
+      if (suffix === "reset") btn.setAttribute("aria-pressed", String(z.mode !== FIT && level === 1));
+      else if (suffix === "fit") btn.setAttribute("aria-pressed", String(z.mode === FIT));
+      else if (suffix === "in") btn.disabled = level >= 1;
+      else if (suffix === "out") btn.disabled = level <= ZOOM_LEVELS[0];
+      else btn.disabled = z.mode !== FIT && level === ZOOM_LEVELS[0];
+    }
+  }
+
+  // `−` and `+` step by value from the current level, also from a Fit level such as 71%.
+  function stepZoom(entry, context) {
+    const target = entry.targets.find((z) => z.key === context?.target);
+    const z = target && entry.zoom.get(target.key);
+    if (!z) return;
+    const cur = zoomLevelOf(z);
+    const step = context.step;
+    if (step === "fit" && target.fit) z.mode = FIT;
+    else if (step === "reset") z.mode = 1;
+    else if (step === "full") z.mode = ZOOM_LEVELS[0];
+    else if (step === "in") z.mode = ZOOM_LEVELS.find((level) => level > cur + 0.001) ?? 1;
+    else if (step === "out") z.mode = [...ZOOM_LEVELS].reverse().find((level) => level < cur - 0.001) ?? ZOOM_LEVELS[0];
+    else return;
+    applyZoom(entry, target);
+    if (target.key === "preview") actions.pickrLayout?.();
+    else if (target.fitOverview) fitOverview(entry, target);
+  }
+
+  function fitOverview(entry, target) {
+    if (closed || !entry?.host || !target?.fitOverview) return;
+    const wrap = part(entry.host.node, target.wrapId);
+    const frame = wrap?.querySelector("iframe");
+    const z = entry.zoom.get(target.key);
+    if (!wrap || !frame || !z) return;
+    const watch = entry.overviewWraps.get(target.wrapId);
+    if (watch?.dragged) return;
+    if (watch && wrap.style.height !== watch.appliedHeight) {
+      watch.dragged = true;
+      return;
+    }
+    const height = overviewHeightOf(win, wrap, frame, zoomLevelOf(z));
+    if (height === null) return;
+    const [lowest, highest] = A2UI_FRAME_HEIGHT_RANGE;
+    const next = `${Math.max(lowest, Math.min(highest, height))}px`;
+    if (wrap.style.height !== next) {
+      wrap.style.height = next;
+      if (watch) watch.appliedHeight = wrap.style.height;
+      scheduleSpans();
+    } else if (watch) {
+      watch.appliedHeight = wrap.style.height;
     }
   }
 
   function refreshItemState(entry, item) {
-    if (item.status !== "open") return;
-    if (item.response) {
-      if (item.kind !== "component") entry.host.set({ pickLocked: true });
+    const open = item.status === "open" && !item.response;
+    const d = open ? getDraft(item.itemId) : EMPTY_DRAFT;
+    const patch = {};
+    const draftState = draftStateOf(item, d);
+    if (entry.tile !== "done") {
+      const line = winnerLine(item, d);
+      Object.assign(patch, { draftState, wLead: line.lead, wLabel: line.label, wRest: line.rest });
+    }
+    const pill = part(entry.host.node, "draft-pill");
+    if (pill) {
+      pill.hidden = !draftState;
+      pill.dataset.ready = String(draftState === "Ready");
+    }
+    if (!open) {
+      if (item.response && item.kind !== "component" && entry.expanded) patch.pickLocked = true;
+      if (Object.keys(patch).length) entry.host.set(patch);
       return;
     }
-    const d = getDraft(item.itemId);
-    const val = itemValidation(item, d);
-    const patch = {
-      locked: currentLocked,
-      hint: val.hint,
-      canPrimary: !currentLocked && val.canPrimary,
-      canRevise: !currentLocked && val.canRevise,
-    };
-    if (item.kind === "component") {
-      const incNode = part(entry.host.node, "include");
-      if (incNode && view) incNode.hidden = view.items.filter((it) => it.status === "open" && !it.response).length <= 1;
-    } else {
-      patch.pickLocked = currentLocked;
-      const unexpanded = (item.options ?? []).filter((opt) => opt.expandable && !opt.expanded);
-      if (unexpanded.length) patch.canExpandAll = !currentLocked && !pendingFor(view, item.itemId);
-      for (const [optIdx, opt] of (item.options ?? []).entries()) {
-        if (opt.expandable && !opt.expanded) {
-          patch[`canExpandOpt${optIdx}`] = !currentLocked && !pendingFor(view, item.itemId, opt.optionId);
+    if (entry.expanded) {
+      const val = itemValidation(item, d);
+      Object.assign(patch, {
+        locked: currentLocked,
+        hint: val.hint,
+        canPrimary: !currentLocked && val.canPrimary,
+        canRevise: !currentLocked && val.canRevise,
+      });
+      if (item.kind === "component") {
+        const incNode = part(entry.host.node, "include");
+        if (incNode && view) incNode.hidden = view.items.filter((it) => it.status === "open" && !it.response).length <= 1;
+      } else {
+        patch.pickLocked = currentLocked;
+        const unexpanded = (item.options ?? []).filter((opt) => opt.expandable && !opt.expanded);
+        if (unexpanded.length) patch.canExpandAll = !currentLocked && !pendingFor(view, item.itemId);
+        for (const [optIdx, opt] of (item.options ?? []).entries()) {
+          if (opt.expandable && !opt.expanded) {
+            patch[`canExpandOpt${optIdx}`] = !currentLocked && !pendingFor(view, item.itemId, opt.optionId);
+          }
         }
       }
     }
     entry.host.set(patch);
+  }
+
+  function refreshDock() {
+    if (!layoutHost) return;
+    const dock = part(layoutHost.node, "dock");
+    const receipt = part(layoutHost.node, "receipt");
+    const batch = part(layoutHost.node, "batch");
+    if (dock) dock.hidden = Boolean(receipt?.hidden && batch?.hidden);
   }
 
   function refreshBatchState() {
@@ -1291,6 +1744,7 @@ export function createFeedbackView(win, container, actions) {
         batchHost = null;
       }
       if (batchSlot) batchSlot.hidden = true;
+      refreshDock();
       return;
     }
     if (batchSlot) batchSlot.hidden = false;
@@ -1320,12 +1774,15 @@ export function createFeedbackView(win, container, actions) {
             batchNote = "";
             saveDrafts();
             for (const entry of itemHosts) {
+              if (!entry) continue;
               const item = view.items.find((it) => it.itemId === entry.itemId);
               if (!item || item.status !== "open" || item.response) continue;
-              const reset = { comment: "" };
-              if (item.kind === "component") reset.includeBatch = false;
-              else reset.pick = [];
-              entry.host.set(reset);
+              if (entry.expanded) {
+                const reset = { comment: "" };
+                if (item.kind === "component") reset.includeBatch = false;
+                else reset.pick = [];
+                entry.host.set(reset);
+              }
               refreshItemState(entry, item);
             }
             refreshBatchState();
@@ -1346,39 +1803,7 @@ export function createFeedbackView(win, container, actions) {
     } else if (batchHost) {
       batchHost.set(model);
     }
-  }
-
-  function refreshRatingState() {
-    if (!view || !layoutHost) return;
-    const ratingSlot = part(layoutHost.node, "rating");
-    if (!ratingSlot) return;
-    const savedRating = view.rating?.value ?? null;
-    const active = ratingDraft ?? savedRating;
-    const model = {
-      summary: `Rate this session · ${starsLabel(savedRating)}`,
-      rating: active,
-      readout: ratingDraft && ratingDraft !== savedRating ? `${starsLabel(ratingDraft)}, not saved` : starsLabel(savedRating),
-      note: ratingNote,
-      locked: currentLocked,
-      canSave: !currentLocked && isRating(active) && !(active === savedRating && !ratingNote.trim()),
-    };
-    if (!ratingHost) {
-      ratingHost = mount(doc, ratingSlot, ratingMessages(model), {
-        onChange({ path, value }) {
-          if (path === "/rating") ratingDraft = value;
-          else if (path === "/note") ratingNote = typeof value === "string" ? value : "";
-          refreshRatingState();
-        },
-        onAction({ action }) {
-          if (action.name !== "rate" || !view || currentLocked) return;
-          const val = ratingDraft ?? view.rating?.value ?? null;
-          if (!isRating(val)) return;
-          actions.rate(view.sessionId, val, ratingNote.trim() || undefined);
-        },
-      });
-    } else {
-      ratingHost.set(model);
-    }
+    refreshDock();
   }
 
   function refreshOutcomeState() {
@@ -1412,6 +1837,7 @@ export function createFeedbackView(win, container, actions) {
       receiptHost?.close();
       receiptHost = null;
       slot.hidden = true;
+      refreshDock();
       return;
     }
     slot.hidden = false;
@@ -1422,15 +1848,21 @@ export function createFeedbackView(win, container, actions) {
     }
     const statusNode = part(receiptHost.node, "root");
     if (statusNode) statusNode.dataset.receipt = info.state;
+    refreshDock();
   }
 
-  function itemSignature(v, item, frames) {
+  function itemSignature(v, item, frames, state, position, isFresh) {
     return JSON.stringify([
       v.sessionId,
       item,
       pendingFor(v, item.itemId),
       (item.options ?? []).map((opt) => pendingFor(v, item.itemId, opt.optionId)),
       frames,
+      state.tile,
+      state.expanded,
+      position,
+      v.items.length,
+      isFresh,
     ]);
   }
 
@@ -1446,30 +1878,49 @@ export function createFeedbackView(win, container, actions) {
     return runs;
   }
 
-  function mountItem(v, item, idx, slot, openCount) {
+  function mountItem(v, item, idx, slot, { openCount, state, position }) {
     const existing = itemHosts[idx];
-    const prevOpenFolds = existing
-      ? new Set([...existing.host.node.querySelectorAll("details[data-a2ui-id]")].filter((el) => el.open).map((el) => el.dataset.a2uiId))
-      : new Set();
-    const prevFocus = existing ? focusOf(doc, existing.host.node) : null;
+    let prevFocus = null;
     if (existing) {
+      prevFocus = focusOf(doc, existing.host.node);
+      captureEntry(existing);
       actions.pickrDetach?.(existing.itemId);
-      for (const sub of existing.subHosts) sub.close();
-      existing.host.close();
+      closeEntry(existing);
+      itemHosts[idx] = undefined;
     }
 
-    const zoomState = readZoomState(v);
+    const open = item.status === "open" && !item.response;
+    const keptKey = keptKeyOf(item);
+    const saved = state.expanded ? kept.get(keptKey) ?? null : null;
+    const zoomState = saved ? Object.fromEntries([...saved.zoom].map(([key, z]) => [key, { label: z.mode === FIT ? "Fit" : z.label }])) : {};
     const built = itemMessages(v, item, idx, {
-      draft: getDraft(item.itemId),
+      draft: open ? getDraft(item.itemId) : EMPTY_DRAFT,
       locked: currentLocked,
       frames: currentFrames,
       openCount,
       zoomState,
+      tile: state.tile,
+      expanded: state.expanded,
+      position,
+      total: v.items.length,
+      fresh: fresh.has(item.itemId),
     });
-    const zoomLevels = new Map();
-    for (const z of built.zoomTargets) zoomLevels.set(z.key, normalizeZoom(zoomState[z.storageName]));
+    const zoom = new Map();
+    for (const z of built.zoomTargets) zoom.set(z.key, { mode: saved?.zoom.get(z.key)?.mode ?? (z.fit ? FIT : 1), level: 1 });
     const subHosts = [];
-    const entry = { itemId: item.itemId, key: itemSignature(v, item, currentFrames), host: null, subHosts, zoomLevels };
+    const entry = {
+      itemId: item.itemId,
+      key: itemSignature(v, item, currentFrames, state, position, fresh.has(item.itemId)),
+      host: null,
+      subHosts,
+      zoom,
+      targets: built.zoomTargets,
+      keptKey,
+      tile: state.tile,
+      expanded: state.expanded,
+      overviewWraps: new Map(),
+      cleanup: [],
+    };
 
     entry.host = mount(doc, slot, built.messages, {
       onChange({ path, value }) {
@@ -1489,52 +1940,52 @@ export function createFeedbackView(win, container, actions) {
         if (!view) return;
         const liveItem = view.items.find((it) => it.itemId === item.itemId);
         if (!liveItem) return;
+        // A fold and a zoom also work on a locked item.
+        if (action.name === "toggleTile") {
+          toggleTile(liveItem.itemId);
+          return;
+        }
         if (action.name === "zoom") {
-          const target = built.zoomTargets.find((z) => z.key === action.context?.target);
-          if (!target) return;
-          const cur = zoomLevels.get(target.key) ?? 1;
-          const at = ZOOM_LEVELS.indexOf(cur);
-          const step = action.context.step;
-          const next = step === "reset"
-            ? 1
-            : step === "full"
-              ? ZOOM_LEVELS[0]
-              : ZOOM_LEVELS[Math.max(0, Math.min(at + (step === "in" ? 1 : -1), ZOOM_LEVELS.length - 1))];
-          zoomLevels.set(target.key, next);
-          entry.host.set({ [target.percentKey]: `${Math.round(next * 100)}%` });
-          applyZoomControls(entry.host.node, target, next);
-          if (target.key === "preview") { try { storage()?.setItem(ZOOM_KEY + target.storageName, String(next)); } catch {} }
-          if (target.key === "preview") actions.pickrLayout?.();
+          stepZoom(entry, action.context);
+          return;
+        }
+        if (action.name === "toggleSummary") {
+          if (summaryOpen.has(liveItem.itemId)) summaryOpen.delete(liveItem.itemId);
+          else summaryOpen.add(liveItem.itemId);
+          syncSummary(entry);
+          scheduleSpans();
           return;
         }
         if (currentLocked || liveItem.response) return;
         if (action.name === "expand") {
           const optionIds = Array.isArray(action.context?.optionIds) ? action.context.optionIds : [];
-          if (optionIds.length) actions.expand(view.sessionId, liveItem.itemId, optionIds);
+          if (!optionIds.length) return;
+          if (actions.expand(view.sessionId, liveItem.itemId, optionIds) === true) recoverAfterSend(entry, liveItem.itemId);
           return;
         }
         if (action.name === "respond") {
           const decision = action.context?.decision;
           if (!decision) return;
           const payload = makeResponsePayload(liveItem, getDraft(liveItem.itemId), decision);
-          actions.respond(view.sessionId, [payload]);
+          if (actions.respond(view.sessionId, [payload]) === true) recoverAfterSend(entry, liveItem.itemId);
         }
       },
     });
 
-    entry.host.node.dataset.item = item.itemId;
-    entry.host.node.dataset.kind = item.kind;
-    entry.host.node.dataset.status = item.status;
-    if (item.response) entry.host.node.dataset.answered = "true";
-    const incNode = part(entry.host.node, "include");
+    const node = entry.host.node;
+    node.dataset.item = item.itemId;
+    node.dataset.kind = item.kind;
+    node.dataset.status = item.status;
+    if (item.response) node.dataset.answered = "true";
+    const incNode = part(node, "include");
     if (incNode) incNode.hidden = openCount <= 1;
 
     for (const ch of built.chunks) {
-      const target = part(entry.host.node, ch.slotId);
+      const target = part(node, ch.slotId);
       if (target) for (const msg of ch.surfaces) subHosts.push(mount(doc, target, msg));
     }
     if (built.pastSurfaces.length) {
-      const pastSlot = part(entry.host.node, "past-rounds");
+      const pastSlot = part(node, "past-rounds");
       if (pastSlot) {
         for (const past of built.pastSurfaces) {
           const ph = mount(doc, pastSlot, past.messages);
@@ -1547,13 +1998,72 @@ export function createFeedbackView(win, container, actions) {
       }
     }
 
-    for (const z of built.zoomTargets) applyZoomControls(entry.host.node, z, zoomLevels.get(z.key) ?? 1);
-    if (item.status === "open" && item.kind === "component" && item.preview) {
-      const foot = part(entry.host.node, "preview-pickr");
-      const editable = !item.response;
-      if (item.preview.format === "html" && FEEDBACK_FRAME_BASE.test(currentFrames)) {
-        const frame = part(entry.host.node, "preview-frame");
-        const wrap = part(entry.host.node, "preview-wrap");
+    for (const target of built.zoomTargets) applyZoom(entry, target);
+    const previewTarget = built.zoomTargets.find((target) => target.key === "preview");
+    if (previewTarget) {
+      // Fit: measure after the frame loads and on each width change of its box, only while the mode is Fit.
+      const wrap = part(node, "preview-wrap");
+      const frame = part(node, "preview-frame");
+      const refit = () => {
+        const z = entry.zoom.get("preview");
+        if (closed || !z || z.mode !== FIT) return;
+        const before = z.level;
+        applyZoom(entry, previewTarget);
+        if (z.level !== before) actions.pickrLayout?.();
+      };
+      if (frame) {
+        frame.addEventListener("load", refit);
+        entry.cleanup.push(() => frame.removeEventListener("load", refit));
+      }
+      if (wrap && fitWatch) {
+        fitters.set(wrap, refit);
+        fitWatch.observe(wrap);
+        entry.cleanup.push(() => fitWatch.unobserve(wrap));
+      }
+    }
+    const overviewTargets = built.zoomTargets.filter((target) => target.fitOverview);
+    if (overviewTargets.length) {
+      for (const target of overviewTargets) {
+        const wrap = part(node, target.wrapId);
+        const frame = wrap?.querySelector("iframe");
+        if (!wrap) continue;
+        const dragged = Boolean(saved?.overviewDragged?.has(target.wrapId));
+        if (dragged) {
+          const keptHeight = saved.overviewDragged.get(target.wrapId);
+          if (keptHeight) wrap.style.height = keptHeight;
+        }
+        const watch = { lastWidth: wrap.clientWidth, appliedHeight: wrap.style.height, dragged };
+        entry.overviewWraps.set(target.wrapId, watch);
+        const onLoad = () => fitOverview(entry, target);
+        if (frame) {
+          frame.addEventListener("load", onLoad);
+          entry.cleanup.push(() => frame.removeEventListener("load", onLoad));
+        }
+        if (fitWatch) {
+          fitters.set(wrap, () => {
+            if (closed || watch.dragged) return;
+            if (wrap.style.height !== watch.appliedHeight) {
+              watch.dragged = true;
+              return;
+            }
+            const width = wrap.clientWidth;
+            if (width !== watch.lastWidth) {
+              watch.lastWidth = width;
+              if (width > 0) fitOverview(entry, target);
+            }
+          });
+          fitWatch.observe(wrap);
+          entry.cleanup.push(() => fitWatch.unobserve(wrap));
+        }
+      }
+    }
+
+    if (item.kind === "component" && item.preview && state.expanded) {
+      const foot = part(node, "preview-pickr");
+      const editable = open;
+      if (item.preview.format === "html") {
+        const frame = part(node, "preview-frame");
+        const wrap = part(node, "preview-wrap");
         if (frame && wrap) {
           const frameUrl = `${currentFrames}/${v.sessionId}/${encodeURIComponent(item.itemId)}/preview`;
           actions.pickrAttach?.({
@@ -1562,13 +2072,13 @@ export function createFeedbackView(win, container, actions) {
             frame,
             frameUrl,
             stage: wrap,
-            zoom: { get level() { return zoomLevels.get("preview") ?? 1; } },
+            zoom: { get level() { const z = entry.zoom.get("preview"); return z ? zoomLevelOf(z) : 1; } },
             foot,
             editable,
           });
         }
-      } else if (item.preview.format !== "html") {
-        const stageEl = part(entry.host.node, "preview-stage");
+      } else {
+        const stageEl = part(node, "preview-stage");
         if (stageEl) {
           const containerEl = renderPreviewBlocks(stageEl, item, idx, subHosts);
           actions.pickrAttach?.({
@@ -1582,61 +2092,253 @@ export function createFeedbackView(win, container, actions) {
         }
       }
     }
-    for (const foldId of prevOpenFolds) {
-      const fold = part(entry.host.node, foldId);
+    for (const foldId of saved?.folds ?? []) {
+      const fold = part(node, foldId);
       if (fold && fold.tagName === "DETAILS") fold.open = true;
     }
-    refocus(entry.host.node, prevFocus);
+    if (saved?.scrollTop) pendingScroll.push([entry, saved.scrollTop]);
+    refocus(node, prevFocus);
+    // The control that had focus can be gone (an answer changes the tile): the focus goes to the title of the tile.
+    if (prevFocus && !node.contains(doc.activeElement)) part(node, "title")?.focus({ preventScroll: true });
     itemHosts[idx] = entry;
+    refreshItemState(entry, item);
   }
 
-  function render({ view: nextView, locked = false, frames = "" }) {
+  function toggleTile(itemId) {
+    const item = view?.items.find((it) => it.itemId === itemId);
+    if (!item || !lastRender) return;
+    const cls = tileClassOf(item);
+    const set = cls === "done" ? doneOpen : cls === "open" && itemId === order.active ? foldedActive : unfolded;
+    if (set.has(itemId)) set.delete(itemId);
+    else set.add(itemId);
+    const expanded = set === foldedActive ? !set.has(itemId) : set.has(itemId);
+    fresh.delete(itemId);
+    // A fold and unfold by the owner starts the tile again: Fit, the top of the body, closed folds.
+    for (const key of [...kept.keys()]) if (key.startsWith(`${itemId}#`)) kept.delete(key);
+    render(lastRender);
+    // The page draws the Pickr mark lists after its own render; a fold renders the board alone, so it asks for them.
+    actions.pickrRefresh?.();
+    const entry = entryOf(itemId);
+    if (!entry) return;
+    if (expanded) entry.host.node.parentElement?.scrollIntoView?.({ block: "nearest" });
+    part(entry.host.node, "title")?.focus({ preventScroll: true });
+  }
+
+  // A send started: the lock disables the focused control of the item. Keep the item as the recovery target while the
+  // focus is on the page body or still inside the item.
+  function recoverAfterSend(entry, itemId) {
+    const active = doc.activeElement;
+    if (!active || active === doc.body || entry.host.node.contains(active)) recoverItem = itemId;
+  }
+
+  // The head shows at most two lines of the summary. The toggle `Full summary` shows when the two lines do not show the
+  // whole text (a third line or a newline). Open, the summary is a scroll box of limited height and the toggle reads
+  // `Less`. The clamp depends on the tile width and the font, so a width change, a font load and a theme change measure
+  // again; the toggle below the text does not change the clamp.
+  function syncSummary(entry) {
+    const node = entry.host.node;
+    const head = part(node, "summary");
+    const toggle = part(node, "summary-toggle");
+    if (!head || !toggle) return;
+    const open = summaryOpen.has(entry.itemId);
+    if (head.dataset.open !== String(open)) head.dataset.open = String(open);
+    toggle.setAttribute("aria-expanded", String(open));
+    const label = part(toggle, "summary-toggle-text");
+    const text = open ? SUMMARY_LESS : SUMMARY_MORE;
+    if (label && label.textContent !== text) label.textContent = text;
+    const hide = !open && head.scrollHeight <= head.clientHeight + 1;
+    if (toggle.hidden !== hide) toggle.hidden = hide;
+  }
+
+  // The masonry: each wall slot spans 4 px rows by its height, so the vertical gap is 12 to 15 px.
+  function layoutSpans() {
+    for (const entry of itemHosts) if (entry) syncSummary(entry);
+    const wall = layoutHost && part(layoutHost.node, "wall");
+    if (!wall) return;
+    for (const slot of wall.children) {
+      if (!slot.dataset?.a2uiId?.startsWith("slot-")) continue;
+      // Content that does not fit inside the cap still takes its rows, so it never crosses into the next tile.
+      const height = Math.max(slot.offsetHeight, slot.scrollHeight);
+      slot.style.setProperty("grid-row-end", `span ${Math.max(1, Math.ceil((height + 12) / 4))}`);
+    }
+  }
+
+  function scheduleSpans() {
+    if (closed || spanFrame) return;
+    if (typeof win.requestAnimationFrame !== "function") { layoutSpans(); return; }
+    spanFrame = win.requestAnimationFrame(() => { spanFrame = 0; if (!closed) layoutSpans(); });
+  }
+
+  function slotRects(v) {
+    const rects = new Map();
+    if (!layoutHost) return rects;
+    for (const [idx, item] of v.items.entries()) {
+      const slot = part(layoutHost.node, `slot-${idx}`);
+      if (slot) rects.set(item.itemId, slot.getBoundingClientRect());
+    }
+    return rects;
+  }
+
+  // The move: each tile or row that changed its place slides from its old place (transform only, 240 ms).
+  function flip(v, rects) {
+    if (reducedMotion() || !layoutHost) return;
+    for (const [idx, item] of v.items.entries()) {
+      const slot = part(layoutHost.node, `slot-${idx}`);
+      const old = rects.get(item.itemId);
+      if (!slot || !old || typeof slot.animate !== "function") continue;
+      const now = slot.getBoundingClientRect();
+      const dx = old.left - now.left;
+      const dy = old.top - now.top;
+      if (Math.abs(dx) + Math.abs(dy) > 1) {
+        slot.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration: 240, easing: "cubic-bezier(0.2, 0.7, 0.2, 1)" });
+      }
+    }
+  }
+
+  function focusSpot() {
+    const active = doc.activeElement;
+    const hostNode = active?.closest?.(".a2ui-host[data-item]");
+    if ((!active || active === doc.body) && recoverItem) return { itemId: recoverItem, spot: null };
+    if (!hostNode || !container.contains(hostNode)) return null;
+    return { itemId: hostNode.dataset.item, spot: focusOf(doc, hostNode) };
+  }
+
+  function say(moved, nextActive) {
+    const parts = [];
+    for (const { kind, item } of moved) {
+      if (kind === "done") parts.push(`${item.response?.decision === "submit" ? "Submitted" : "Accepted"}: ${item.title}. It moved to Done.`);
+      else if (kind === "agent") parts.push(`Another round asked: ${item.title}. It waits for the agent.`);
+      else if (item.itemId === order.active) parts.push(`New round: ${item.title}. Now: ${item.title}.`);
+      else parts.push(`New round: ${item.title}. It waits after the item that you work on.`);
+    }
+    if (nextActive && !moved.some(({ kind, item }) => kind === "round" && item.itemId === nextActive.itemId)) parts.push(`Now: ${nextActive.title}.`);
+    live.textContent = parts.join(" ");
+  }
+
+  function render({ view: nextView, locked = false, frames = "" } = {}) {
     if (closed || !nextView) return;
+    lastRender = { view: nextView, locked, frames };
     currentLocked = locked;
     currentFrames = frames;
     if (nextView.sessionId !== currentSession) {
       releaseAll();
+      resetTiles();
       currentSession = nextView.sessionId;
-      ratingDraft = null;
-      ratingNote = "";
-      lastSavedRatingAt = nextView.rating?.at ?? "";
       loadDrafts(currentSession);
-    } else if ((nextView.rating?.at ?? "") !== lastSavedRatingAt) {
-      ratingDraft = null;
-      ratingNote = "";
-      lastSavedRatingAt = nextView.rating?.at ?? "";
     }
     clearSubmittedDrafts(nextView);
     view = nextView;
 
-    const nextLayoutKey = JSON.stringify([
-      nextView.sessionId,
-      nextView.layout,
-      nextView.items.map((item) => [item.itemId, item.parentId ?? null]),
-    ]);
-    if (nextLayoutKey !== layoutKey || !layoutHost) {
+    // What moved since the last render: an answer, another round, a returned round.
+    const known = classes.size > 0;
+    const nextClasses = new Map();
+    const moved = [];
+    for (const item of nextView.items) {
+      const id = item.itemId;
+      const cls = tileClassOf(item);
+      nextClasses.set(id, cls);
+      const rounds = item.rounds?.length ?? 0;
+      if (roundsSeen.has(id) && rounds > roundsSeen.get(id)) {
+        fresh.add(id);
+        if (known) moved.push({ kind: "round", item });
+      }
+      roundsSeen.set(id, rounds);
+      const before = classes.get(id);
+      if (before && before !== cls) {
+        unfolded.delete(id);
+        foldedActive.delete(id);
+        doneOpen.delete(id);
+        if (cls !== "open") moved.push({ kind: cls, item });
+      }
+    }
+    classes = nextClasses;
+
+    const prevActive = order.active;
+    const nextOrder = tileOrder(nextView, prevActive);
+    const answeredActive = Boolean(prevActive && prevActive !== nextOrder.active && nextClasses.get(prevActive) !== "open");
+    const nextLayoutKey = JSON.stringify([nextView.sessionId, nextOrder.wall, nextOrder.done, wallWidths(nextView, nextOrder)]);
+    const rebuild = nextLayoutKey !== layoutKey || !layoutHost;
+    let rects = null;
+    let scrollTop = 0;
+    let spot = null;
+    if (rebuild && layoutHost) {
+      rects = slotRects(nextView);
+      scrollTop = boardNode()?.scrollTop ?? 0;
+      spot = focusSpot();
+    }
+    // The lock ended, so the local action ended: its recovery target goes.
+    if (!locked) recoverItem = null;
+    order = nextOrder;
+    if (rebuild) {
+      // A new order builds the layout again, so the DOM order (and the Tab order) is the tile order.
       releaseAll();
       layoutKey = nextLayoutKey;
-      layoutHost = mount(doc, container, layoutMessages(nextView));
+      layoutHost = mount(doc, container, layoutMessages(nextView, nextOrder));
       layoutHost.node.dataset.layout = nextView.layout;
+      const board = boardNode();
+      if (board && spanWatch) spanWatch.observe(board);
     }
 
     const openCount = nextView.items.filter((item) => item.status === "open" && !item.response).length;
+    const positions = positionsOf(nextView);
+    const hasFrames = FEEDBACK_FRAME_BASE.test(frames);
     for (const [idx, item] of nextView.items.entries()) {
-      const sig = itemSignature(nextView, item, frames);
+      const slot = part(layoutHost.node, `slot-${idx}`);
+      if (!slot) continue;
+      const state = tileStateOf(item, order, { foldedActive, unfolded, doneOpen });
+      const position = positions.get(item.itemId);
+      const sig = itemSignature(nextView, item, frames, state, position, fresh.has(item.itemId));
       const existing = itemHosts[idx];
-      if (!existing || existing.itemId !== item.itemId || existing.key !== sig) {
-        const slot = part(layoutHost.node, `slot-${idx}`);
-        if (slot) mountItem(nextView, item, idx, slot, openCount);
-      } else {
-        refreshItemState(existing, item);
-      }
+      slot.dataset.tile = state.tile;
+      slot.dataset.open = String(state.expanded);
+      slot.dataset.fill = String(Boolean(state.expanded && item.kind === "component" && item.preview?.format === "html" && !Number.isInteger(item.preview.height) && hasFrames));
+      if (!existing || existing.itemId !== item.itemId || existing.key !== sig) mountItem(nextView, item, idx, slot, { openCount, state, position });
+      else refreshItemState(existing, item);
+      if (rebuild && spanWatch && state.tile !== "done") spanWatch.observe(slot);
     }
+
+    const wall = part(layoutHost.node, "wall");
+    if (wall) wall.dataset.more = String(order.wall.length > 1);
+    const empty = part(layoutHost.node, "empty");
+    if (empty) empty.hidden = openCount > 0;
+    const doneHead = part(layoutHost.node, "done-head");
+    if (doneHead) doneHead.hidden = order.done.length === 0;
 
     refreshBatchState();
     refreshOutcomeState();
     refreshReceiptState();
-    refreshRatingState();
+    refreshDock();
+    layoutSpans();
+    // The slot state and the layout are final now, so the cap gives the body its scroll range.
+    for (const [entry, top] of pendingScroll.splice(0)) {
+      const scroller = itemHosts.includes(entry) ? scrollerOf(entry) : null;
+      if (scroller) scroller.scrollTop = top;
+    }
+
+    if (rebuild && rects) {
+      const board = boardNode();
+      // The handoff to the next active tile happens only while the owner stays on the answered tile: the focus is in it,
+      // or on the page body with the tile as the recovery target. A focusin or a pointerdown outside the tile before the
+      // answer ended means the owner left, so the focus and the board scroll stay where the owner put them.
+      if (answeredActive && spot?.itemId === prevActive) {
+        if (board) board.scrollTop = 0;
+        const next = order.active ? entryOf(order.active) : null;
+        if (next) part(next.host.node, "title")?.focus({ preventScroll: true });
+      } else {
+        if (board) board.scrollTop = scrollTop;
+        const entry = spot ? entryOf(spot.itemId) : null;
+        if (entry) refocus(entry.host.node, spot.spot);
+      }
+      // The control that had focus can be gone (the tile moved to Done): the focus goes to the title of the moved item,
+      // else to the title of the active unit.
+      if (spot && !layoutHost.node.contains(doc.activeElement)) {
+        const target = entryOf(spot.itemId) ?? (order.active ? entryOf(order.active) : null);
+        if (target) part(target.host.node, "title")?.focus({ preventScroll: true });
+      }
+      flip(nextView, rects);
+    }
+    if (moved.length) say(moved, answeredActive && order.active ? nextView.items.find((it) => it.itemId === order.active) : null);
+    if (rebuild || moved.length) actions.pickrLayout?.();
   }
 
   function getPickrMarks(itemId) {
@@ -1658,17 +2360,18 @@ export function createFeedbackView(win, container, actions) {
     if (idx < 0 && list.length >= PICKR_LIMITS.marks) {
       return { ok: false, error: `At most ${PICKR_LIMITS.marks} Pickr marks are allowed on one item.` };
     }
+    const cleanComment = String(mark.comment ?? "").trim();
+    if (!cleanComment) return { ok: false };
     const clean = {
       component: mark.component,
       path: mark.path,
-      rating: mark.rating,
-      comment: mark.comment ?? "",
+      comment: cleanComment,
       text: mark.text ?? "",
     };
     if (idx >= 0) list[idx] = clean;
     else list.push(clean);
     saveDrafts();
-    const hostEntry = itemHosts.find((entry) => entry?.itemId === itemId);
+    const hostEntry = entryOf(itemId);
     if (hostEntry) refreshItemState(hostEntry, item);
     refreshBatchState();
     return { ok: true };
@@ -1684,7 +2387,7 @@ export function createFeedbackView(win, container, actions) {
     if (next.length === list.length) return false;
     d.pickr = next;
     saveDrafts();
-    const hostEntry = itemHosts.find((entry) => entry?.itemId === itemId);
+    const hostEntry = entryOf(itemId);
     if (hostEntry) refreshItemState(hostEntry, item);
     refreshBatchState();
     return true;
@@ -1722,6 +2425,13 @@ export function createFeedbackView(win, container, actions) {
     close() {
       closed = true;
       releaseAll();
+      fitWatch?.disconnect();
+      styleWatch?.disconnect();
+      fonts?.removeEventListener?.("loadingdone", remeasure);
+      doc.removeEventListener("focusin", leaveItem, true);
+      doc.removeEventListener("pointerdown", leaveItem, true);
+      if (spanFrame && typeof win.cancelAnimationFrame === "function") win.cancelAnimationFrame(spanFrame);
+      live.remove();
     },
   };
 }

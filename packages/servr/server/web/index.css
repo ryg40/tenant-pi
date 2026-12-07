@@ -351,16 +351,10 @@ a.title:hover { text-decoration: underline; }
   overflow-wrap: anywhere;
 }
 
-/* The download link of a row: the look of the title link, in the size of the file name. */
-a.download {
-  font-size: 12.5px;
-  text-decoration: none;
-}
-
-a.download:hover { text-decoration: underline; }
-
 table:not(.actions-ready) .row-action { display: none; }
-.row-action {
+/* The download link of a row has the look of a row button. It needs no script, so it shows before the actions are
+   ready. */
+.row-action, a.download {
   padding: 2px 8px;
   border: 1px solid var(--strong-border);
   border-radius: 6px;
@@ -369,7 +363,8 @@ table:not(.actions-ready) .row-action { display: none; }
   font: 12px/1.45 var(--sans);
   cursor: pointer;
 }
-.row-action:hover { background: var(--accent-soft); }
+.row-action:hover, a.download:hover { background: var(--accent-soft); }
+a.download { display: inline-block; text-decoration: none; white-space: nowrap; }
 /* Delete on the archive page: the danger tone; an armed button (data-label) is filled. */
 .row-action.danger { border-color: var(--danger); color: var(--danger); }
 .row-action.danger:hover, .row-action.danger[data-label] { background: var(--danger-soft); }

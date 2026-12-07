@@ -7,12 +7,19 @@ any byte of the payload. The socket does not block: the owner of a WebSocket wai
 """
 import base64
 import binascii
+import email.parser
+import errno
 import hashlib
+import os
+import secrets
+import select
 import socket
+import time
 
 GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 TEXT, BINARY, CLOSE, PING, PONG = 0x1, 0x2, 0x8, 0x9, 0xA
 READ_BYTES = 64 * 1024
+HANDSHAKE_BYTES = 16 * 1024
 
 
 class Refused(Exception):
@@ -77,42 +84,195 @@ def upgrade(handler, accept, limit, headers=None):
     handler.close_connection = True
     sock = handler.connection
     sock.sendall(('\r\n'.join(lines) + '\r\n\r\n').encode('latin-1'))
-    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    # A Unix socket (the serve host) has no TCP options.
+    if sock.family != socket.AF_UNIX:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     sock.setblocking(False)
     # The bytes after the request that the buffered reader of the handler already holds are the first frames.
     return WebSocket(sock, handler.rfile.read1(READ_BYTES) or b'', limit)
 
 
+def frame_size(payload_len, client=False):
+    """Wire size in bytes of one WebSocket frame with `payload_len` bytes of payload."""
+    head = 2 if payload_len < 126 else (4 if payload_len < 65536 else 10)
+    return head + (4 if client else 0) + payload_len
+
+
+def connect(host, port, path, limit, timeout=5, cancel_fd=None):
+    """Open a client WebSocket to `ws://<host>:<port><path>` with no Origin header and Host `<host>:<port>`. Uses one
+    total handshake deadline of `timeout` seconds and aborts promptly when `cancel_fd` becomes readable. Raises OSError
+    on transport errors or Refused on a bad handshake response."""
+    deadline = time.monotonic() + timeout
+
+    def remaining():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError('The upstream handshake timed out.')
+        return left
+
+    def check_cancel(readable=()):
+        if cancel_fd is not None and cancel_fd in readable:
+            raise OSError('The upstream handshake was cancelled.')
+
+    if cancel_fd is not None:
+        readable, _, _ = select.select([cancel_fd], [], [], 0)
+        check_cancel(readable)
+
+    sock = None
+    last_error = None
+    for family, socktype, proto, _, sockaddr in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
+        candidate = socket.socket(family, socktype, proto)
+        try:
+            candidate.setblocking(False)
+            err = candidate.connect_ex(sockaddr)
+            if err in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EAGAIN):
+                rlist = [cancel_fd] if cancel_fd is not None else []
+                while True:
+                    readable, writable, _ = select.select(rlist, [candidate], [], remaining())
+                    check_cancel(readable)
+                    if candidate in writable:
+                        err = candidate.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                        break
+            if err == 0:
+                sock = candidate
+                break
+            last_error = OSError(err, os.strerror(err))
+            candidate.close()
+        except BaseException:
+            candidate.close()
+            raise
+    if sock is None:
+        raise last_error or OSError('Could not connect to upstream.')
+
+    try:
+        key = base64.b64encode(secrets.token_bytes(16)).decode('ascii')
+        expected = base64.b64encode(hashlib.sha1((key + GUID).encode('ascii')).digest()).decode('ascii')
+        request = (f'GET {path} HTTP/1.1\r\n'
+                   f'Host: {host}:{port}\r\n'
+                   'Upgrade: websocket\r\n'
+                   'Connection: Upgrade\r\n'
+                   'Sec-WebSocket-Version: 13\r\n'
+                   f'Sec-WebSocket-Key: {key}\r\n\r\n').encode('ascii')
+        view = memoryview(request)
+        rlist = [cancel_fd] if cancel_fd is not None else []
+        while view:
+            readable, writable, _ = select.select(rlist, [sock], [], remaining())
+            check_cancel(readable)
+            if sock in writable:
+                try:
+                    sent = sock.send(view)
+                except (BlockingIOError, InterruptedError):
+                    continue
+                if sent <= 0:
+                    raise Refused(502, 'The upstream closed during the handshake.')
+                view = view[sent:]
+        buf = bytearray()
+        reads = [sock, cancel_fd] if cancel_fd is not None else [sock]
+        while b'\r\n\r\n' not in buf:
+            if len(buf) >= HANDSHAKE_BYTES:
+                raise Refused(502, 'The upstream handshake response is too large.')
+            readable, _, _ = select.select(reads, [], [], remaining())
+            check_cancel(readable)
+            if sock in readable:
+                try:
+                    chunk = sock.recv(min(4096, HANDSHAKE_BYTES - len(buf)))
+                except (BlockingIOError, InterruptedError):
+                    continue
+                if not chunk:
+                    raise Refused(502, 'The upstream closed during the handshake.')
+                buf += chunk
+        head_bytes, _, rest = bytes(buf).partition(b'\r\n\r\n')
+        status_line, _, header_bytes = head_bytes.partition(b'\r\n')
+        parts = status_line.decode('latin-1').split(None, 2)
+        if len(parts) < 2 or parts[0] != 'HTTP/1.1' or parts[1] != '101':
+            raise Refused(502, 'The upstream refused the WebSocket upgrade.')
+        headers = email.parser.BytesParser().parsebytes(header_bytes)
+        if not has_token(headers, 'Upgrade', 'websocket') or not has_token(headers, 'Connection', 'upgrade'):
+            raise Refused(502, 'The upstream handshake lacks Upgrade or Connection headers.')
+        accepts = [value.strip() for value in headers.get_all('Sec-WebSocket-Accept') or []]
+        if accepts != [expected]:
+            raise Refused(502, 'The upstream Sec-WebSocket-Accept header does not match.')
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        return WebSocket(sock, rest, limit, client=True)
+    except BaseException:
+        sock.close()
+        raise
+
+
 class WebSocket:
     """The open connection. `closing`: this side sent its Close frame. `ended`: the peer is gone or the close
-    handshake is complete, and no more bytes go either way."""
+    handshake is complete, and no more bytes go either way. With `client=True`, outgoing frames are masked and
+    incoming frames must be unmasked (RFC 6455 client role)."""
 
-    def __init__(self, sock, data, limit):
-        self.sock, self.limit = sock, limit
+    def __init__(self, sock, data, limit, client=False):
+        self.sock, self.limit, self.client = sock, limit, client
         self.inbox, self.outbox = bytearray(data), bytearray()
         self.closing = self.peer_closed = self.gone = False
+        self.defer_flush = False
+        self.on_before_queue = None
+        self.on_after_queue = None
 
     @property
     def ended(self):
         return self.gone or self.peer_closed and not self.outbox
 
-    def queue(self, opcode, payload=b''):
-        """Send one unmasked, whole frame; what the socket does not take now stays in `outbox`."""
-        if self.closing or self.gone:
-            return
+    def encode_frame(self, opcode, payload=b''):
+        """Encode one whole frame (masked in client role, unmasked in server role)."""
         size = len(payload)
+        mask_bit = 0x80 if self.client else 0
         if size < 126:
-            head = bytes((0x80 | opcode, size))
+            head = bytes((0x80 | opcode, mask_bit | size))
         elif size < 65536:
-            head = bytes((0x80 | opcode, 126)) + size.to_bytes(2, 'big')
+            head = bytes((0x80 | opcode, mask_bit | 126)) + size.to_bytes(2, 'big')
         else:
-            head = bytes((0x80 | opcode, 127)) + size.to_bytes(8, 'big')
-        self.outbox += head + payload
-        self.flush()
+            head = bytes((0x80 | opcode, mask_bit | 127)) + size.to_bytes(8, 'big')
+        if self.client:
+            mask = secrets.token_bytes(4)
+            if size:
+                rep = (mask * (size // 4 + 1))[:size]
+                body = (int.from_bytes(payload, 'big') ^ int.from_bytes(rep, 'big')).to_bytes(size, 'big')
+            else:
+                body = b''
+            return head + mask + body
+        return head + payload
 
-    def close(self, code=1000):
+    def try_send(self, data):
+        """Attempt one nonblocking send of `data`. Returns bytes sent (>=0), or -1 if closing/gone/error."""
+        if self.closing or self.gone:
+            return -1
+        try:
+            sent = self.sock.send(data)
+        except (BlockingIOError, InterruptedError):
+            return 0
+        except OSError:
+            self.gone = True
+            self.inbox.clear()
+            return -1
+        return sent if sent > 0 else 0
+
+    def queue(self, opcode, payload=b'', *, check=True):
+        """Send one whole frame (masked in client role, unmasked in server role); what the socket does not take now
+        stays in `outbox`. Returns True when queued, False when closing/gone or refused by `on_before_queue`."""
+        if self.closing or self.gone:
+            return False
+        wire = self.encode_frame(opcode, payload)
+        reserved = False
+        if check and self.on_before_queue is not None:
+            if not self.on_before_queue(opcode, len(wire)):
+                return False
+            reserved = True
+        try:
+            self.outbox += wire
+            if not self.defer_flush:
+                self.flush()
+        finally:
+            if reserved and self.on_after_queue is not None:
+                self.on_after_queue(len(wire), len(self.outbox))
+        return True
+
+    def close(self, code=1000, *, check=True):
         """Send the Close frame, one time. The connection ends with the Close frame of the peer."""
-        self.queue(CLOSE, code.to_bytes(2, 'big'))
+        self.queue(CLOSE, code.to_bytes(2, 'big'), check=check)
         self.closing = True
 
     def shut(self):
@@ -123,26 +283,36 @@ class WebSocket:
             pass
 
     def flush(self):
+        if not self.outbox or self.gone:
+            return 0
         try:
-            del self.outbox[:self.sock.send(self.outbox)]
+            sent = self.sock.send(self.outbox)
         except (BlockingIOError, InterruptedError):
-            pass
+            return 0
         except OSError:
             self.gone = True
             self.inbox.clear()
+            return 0
+        if sent > 0:
+            del self.outbox[:sent]
+            return sent
+        return 0
 
     def receive(self):
         try:
             data = self.sock.recv(READ_BYTES)
         except (BlockingIOError, InterruptedError):
-            return
+            return 0
         except OSError:
             data = b''
         if not data:
             self.gone = True
             self.inbox.clear()
-        elif not (self.peer_closed or self.gone):
+            return 0
+        if not (self.peer_closed or self.gone):
             self.inbox += data
+            return len(data)
+        return 0
 
     def frames(self):
         """Yield (TEXT or PONG, payload) for each whole frame of the bytes that came. A Ping and a Close get their
@@ -176,8 +346,8 @@ class WebSocket:
         opcode, size, start = data[0] & 0x0F, data[1] & 0x7F, 2
         if opcode == BINARY:
             raise Failure(1003)
-        whole, reserved, masked = data[0] & 0x80, data[0] & 0x70, data[1] & 0x80
-        if opcode not in (TEXT, CLOSE, PING, PONG) or not whole or reserved or not masked:
+        whole, reserved, masked = data[0] & 0x80, data[0] & 0x70, bool(data[1] & 0x80)
+        if opcode not in (TEXT, CLOSE, PING, PONG) or not whole or reserved or masked == self.client:
             raise Failure(1002)
         if opcode != TEXT and size > 125:
             raise Failure(1002)
@@ -192,11 +362,17 @@ class WebSocket:
                 raise Failure(1002)
         if size > self.limit:
             raise Failure(1009)
-        end = start + 4 + size
-        if len(data) < end:
-            return None
-        mask = (bytes(data[start:start + 4]) * (size // 4 + 1))[:size]
-        payload = (int.from_bytes(data[start + 4:end], 'big') ^ int.from_bytes(mask, 'big')).to_bytes(size, 'big')
+        if self.client:
+            end = start + size
+            if len(data) < end:
+                return None
+            payload = bytes(data[start:end])
+        else:
+            end = start + 4 + size
+            if len(data) < end:
+                return None
+            mask = (bytes(data[start:start + 4]) * (size // 4 + 1))[:size]
+            payload = (int.from_bytes(data[start + 4:end], 'big') ^ int.from_bytes(mask, 'big')).to_bytes(size, 'big')
         del data[:end]
         if opcode == TEXT:
             try:

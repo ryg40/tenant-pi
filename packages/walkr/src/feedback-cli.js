@@ -9,6 +9,7 @@ import { isCanonicalAbsolute } from "./canonical-path.js";
 import { posixOnlyRefusal } from "./posix-only.js";
 import { connect, disconnect } from "./sheprd-link.js";
 import { REMOTE_TIMEOUT_S, configPath, remoteHost, runRemote } from "./compare-remote.js";
+import { fillCreateOrigin, omitFields, unsupportedOriginFields } from "./session-origin.js";
 
 const HELP = `walkr-feedback [--here] <command> (compatibility: walkr feedback)
   create <absolute-request.json>|-             Submit { actionId, workflow, title, brief, items } (1 to 12 items);
@@ -33,6 +34,8 @@ const HELP = `walkr-feedback [--here] <command> (compatibility: walkr feedback)
 Item kinds: component (preview + comment + Accept/Another round), decision or grill (2-3 options where option 1 starts
 expanded with explanation + small HTML concept overview, and options 2-3 can set expandable: true for lazy expansion).
 Optional parentId and branchLabel arrange items into a deterministic decision tree.
+Optional request fields: layout, clarifications, repo { name, revision }, herdr { workspace }, previous.
+Optional tileWidth (full, half or third) sets the width of the item tile; without it the page infers the width.
 Action presets: accept-revise, submit-revise, accept-only, submit-only.
 
 Sessions are saved under HUMAN_REVIEW_FEEDBACK_ROOT, default ~/.local/.walkr/feedback.
@@ -140,9 +143,24 @@ export async function runFeedback(argv) {
   if (host) {
     const options = parse(args);
     if (options.input) {
-      const input = await readRequest(options.input);
-      const words = options.command === "create" ? ["create", "-"] : [options.command, options.session, "-"];
-      return runRemote(host, options.command, words, { input, program: "walkr-feedback" });
+      const raw = await readRequest(options.input);
+      if (options.command === "create") {
+        const parsed = JSON.parse(raw.toString("utf8"));
+        const { body, added } = fillCreateOrigin(parsed);
+        const input = added.length ? Buffer.from(JSON.stringify(body), "utf8") : raw;
+        return runRemote(host, options.command, ["create", "-"], {
+          input,
+          program: "walkr-feedback",
+          retryOnRefusal: added.length
+            ? (stderr) => {
+                const drop = unsupportedOriginFields(stderr, added);
+                return drop.length ? Buffer.from(JSON.stringify(omitFields(body, drop)), "utf8") : null;
+              }
+            : null,
+        });
+      }
+      const words = [options.command, options.session, "-"];
+      return runRemote(host, options.command, words, { input: raw, program: "walkr-feedback" });
     }
     const seconds = options.command === "wait" ? options.seconds + REMOTE_TIMEOUT_S : REMOTE_TIMEOUT_S;
     return runRemote(host, options.command, args, { seconds, program: "walkr-feedback" });
@@ -159,7 +177,15 @@ export async function runFeedback(argv) {
   const url = (route) => `http://${remote || `127.0.0.1:${server.port}`}${route}`;
   const session = options.session && `sessions/${options.session}`;
   if (options.command === "create") {
-    const answer = await request(server, "sessions", { method: "POST", body: await readJson(options.input) });
+    const { body, added } = fillCreateOrigin(await readJson(options.input));
+    let answer;
+    try {
+      answer = await request(server, "sessions", { method: "POST", body });
+    } catch (error) {
+      const drop = error.code === "INVALID_REQUEST" ? unsupportedOriginFields(error.message, added) : [];
+      if (!drop.length) throw error;
+      answer = await request(server, "sessions", { method: "POST", body: omitFields(body, drop) });
+    }
     const local = url(answer.path);
     const site = publicOrigin(configPath(), (line) => process.stderr.write(`${line}\n`));
     const made = {
@@ -263,7 +289,6 @@ export async function runFeedback(argv) {
         ...receipt,
         responses,
         ...(outputView.note ? { note: outputView.note } : {}),
-        rating: outputView.rating?.value ?? null,
       });
     }
     const remaining = deadline - Date.now();

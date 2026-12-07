@@ -18,7 +18,7 @@ async function makeStore(t) {
   return new CompareStore({ root: path.join(dir, "compare") });
 }
 
-test("store saves valid pickr marks with derived meaning and refuses invalid marks", async (t) => {
+test("store saves valid pickr marks and refuses invalid marks", async (t) => {
   const store = await makeStore(t);
   const { view: htmlSession } = await store.create({
     actionId: "create-html",
@@ -41,12 +41,12 @@ test("store saves valid pickr marks with derived meaning and refuses invalid mar
     ],
   });
 
-  const baseMark = { optionId: "a", component: "div.card", path: "body > main > div.card[2]", rating: 4, comment: "Keep badge.", text: "Pro $19" };
+  const baseMark = { optionId: "a", component: "div.card", path: "body > main > div.card[2]", comment: "Keep badge.", text: "Pro $19" };
 
-  // Bad rating, unknown option, 51 marks, over-long comment, client meaning and a second mark of one part are refused.
-  for (const rating of [0, 5, 2.5, "3", null]) {
+  // Missing or blank comment, unknown option, 51 marks, over-long comment, client meaning and a second mark of one part are refused.
+  for (const [index, comment] of ["", "   ", null, 42].entries()) {
     await assert.rejects(
-      store.submit(htmlSession.sessionId, { actionId: `bad-rating-${rating}`, pick: "a", pickr: [{ ...baseMark, rating }] }),
+      store.submit(htmlSession.sessionId, { actionId: `bad-comment-${index}`, pick: "a", pickr: [{ ...baseMark, comment }] }),
       { code: "INVALID_REQUEST" },
     );
   }
@@ -69,42 +69,40 @@ test("store saves valid pickr marks with derived meaning and refuses invalid mar
     { code: "INVALID_REQUEST" },
   );
   await assert.rejects(
-    store.submit(htmlSession.sessionId, { actionId: "same-part", pick: "a", pickr: [baseMark, { ...baseMark, rating: 1 }] }),
+    store.submit(htmlSession.sessionId, { actionId: "same-part", pick: "a", pickr: [baseMark, { ...baseMark, comment: "Second note." }] }),
     { code: "INVALID_REQUEST" },
   );
 
-  // Valid marks save with store-derived meanings for 1..4 stars.
+  // Valid marks save without ratings; optional legacy rating from an older client is ignored.
   const saved = await store.submit(htmlSession.sessionId, {
     actionId: "valid-pickr",
     pick: "a",
     pickr: [
-      { optionId: "a", component: "footer", path: "body > footer", rating: 1 },
-      { optionId: "a", component: "div.toggle", path: "body > div.toggle", rating: 2, comment: "Move closer." },
-      { optionId: "b", component: "table", path: "body > table", rating: 3 },
+      { optionId: "a", component: "footer", path: "body > footer", comment: "Drop footer." },
+      { optionId: "a", component: "div.toggle", path: "body > div.toggle", comment: "Move closer.", rating: 2 },
+      { optionId: "b", component: "table", path: "body > table", comment: "Align columns." },
       baseMark,
     ],
   });
-  assert.deepEqual(saved.view.result.pickr.map((item) => [item.rating, item.meaning]), [
-    [1, "do-not-use"],
-    [2, "redeeming"],
-    [3, "like-needs-work"],
-    [4, "use"],
+  assert.deepEqual(saved.view.result.pickr, [
+    { optionId: "a", component: "footer", path: "body > footer", comment: "Drop footer." },
+    { optionId: "a", component: "div.toggle", path: "body > div.toggle", comment: "Move closer." },
+    { optionId: "b", component: "table", path: "body > table", comment: "Align columns." },
+    { optionId: "a", component: "div.card", path: "body > main > div.card[2]", comment: "Keep badge.", text: "Pro $19" },
   ]);
-  assert.equal(saved.view.result.pickr[3].comment, "Keep badge.");
-  assert.equal(saved.view.result.pickr[3].text, "Pro $19");
 
-  // Text and Markdown options accept Pickr marks with the same schema and derived meaning.
+  // Text and Markdown options accept Pickr marks with the same schema.
   const savedText = await store.submit(textSession.sessionId, {
     actionId: "valid-text-pickr",
     pick: "short",
     pickr: [
-      { optionId: "short", component: "p", path: "option > p", rating: 4, text: "Done." },
-      { optionId: "plain", component: "p", path: "option > p", rating: 3, comment: "Tighten wording.", text: "All checks passed." },
+      { optionId: "short", component: "p", path: "option > p", comment: "Too brief.", text: "Done." },
+      { optionId: "plain", component: "p", path: "option > p", comment: "Tighten wording.", text: "All checks passed." },
     ],
   });
   assert.deepEqual(savedText.view.result.pickr, [
-    { optionId: "short", component: "p", path: "option > p", rating: 4, meaning: "use", text: "Done." },
-    { optionId: "plain", component: "p", path: "option > p", rating: 3, meaning: "like-needs-work", comment: "Tighten wording.", text: "All checks passed." },
+    { optionId: "short", component: "p", path: "option > p", comment: "Too brief.", text: "Done." },
+    { optionId: "plain", component: "p", path: "option > p", comment: "Tighten wording.", text: "All checks passed." },
   ]);
 });
 
@@ -205,36 +203,30 @@ test("pickr reads the true part when a hostile option shadows the properties of 
   win.close();
 });
 
-test("pickr rating key sets the stars of the part under the reticle", () => {
+test("pickr keys open the comment dialog and remove the mark under the reticle", () => {
   const dom = new JSDOM("<!doctype html><body><div class='card'>Pro</div></body>");
   const doc = dom.window.document;
   const card = doc.querySelector(".card");
 
-  const ratings = new Map();
+  const removed = [];
   let dialogOpenedFor = null;
   const dispatch = (key) => applyPickrKey(key, {
     current: card,
-    existingComment: "",
-    onSetRating: (el, rating) => ratings.set(el, rating),
-    onRemove: (el) => ratings.delete(el),
+    onRemove: (el) => removed.push(el),
     onOpenDialog: (el) => { dialogOpenedFor = el; },
   });
 
-  const r4 = dispatch("4");
-  assert.equal(r4.handled, true);
-  assert.equal(ratings.get(card), 4);
-  assert.equal(dialogOpenedFor, null);
+  // Number keys 1..4 do nothing now that Pickr ratings are removed.
+  assert.equal(dispatch("4").handled, false);
 
-  // Key 2 with no comment sets 2 stars and opens the dialog.
-  const r2 = dispatch("2");
-  assert.equal(r2.handled, true);
-  assert.equal(ratings.get(card), 2);
+  const rc = dispatch("c");
+  assert.equal(rc.handled, true);
   assert.equal(dialogOpenedFor, card);
 
   // Key 0 removes the mark.
   const r0 = dispatch("0");
   assert.equal(r0.handled, true);
-  assert.equal(ratings.has(card), false);
+  assert.deepEqual(removed, [card]);
   dom.window.close();
 });
 
@@ -272,7 +264,7 @@ test("with the A2UI renderer and an HTML option, a Pickr mark reaches the submit
       if (options.method === "POST" && tail === "submit") {
         const body = JSON.parse(options.body);
         submits.push(body);
-        const pickr = (body.pickr ?? []).map((item) => ({ ...item, meaning: "use" }));
+        const pickr = body.pickr ?? [];
         current = {
           ...openView, status: "submitted", revision: 2,
           result: { actionId: body.actionId, pick: body.pick, comments: body.comments ?? {}, ...(pickr.length ? { pickr } : {}), submittedAt: "2026-01-01T00:01:00.000Z" },
@@ -298,8 +290,9 @@ test("with the A2UI renderer and an HTML option, a Pickr mark reaches the submit
   const card = fdoc.querySelector(".card");
   card.dispatchEvent(new fwin.MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 10 }));
   card.dispatchEvent(new fwin.MouseEvent("click", { bubbles: true, cancelable: true }));
-  doc.querySelector('#pickrPop [data-pickr-star="4"]').click();
-  doc.getElementById("pickrPopText").value = "Keep this card";
+  const popText = doc.getElementById("pickrPopText");
+  popText.value = "Keep this card";
+  popText.dispatchEvent(new win.Event("input"));
   doc.getElementById("pickrPopSave").click();
 
   doc.querySelector('#aStage [data-a2ui-id="pick"]').click();
@@ -310,7 +303,6 @@ test("with the A2UI renderer and an HTML option, a Pickr mark reaches the submit
     optionId: "a",
     component: "div.card",
     path: "body > main > div.card",
-    rating: 4,
     comment: "Keep this card",
     text: "Card A",
   }]);
@@ -409,7 +401,7 @@ test("a Pickr mark made in A2UI survives switching to Current and reaches the su
       if (options.method === "POST" && tail === "submit") {
         const body = JSON.parse(options.body);
         submits.push(body);
-        const pickr = (body.pickr ?? []).map((item) => ({ ...item, meaning: "use" }));
+        const pickr = body.pickr ?? [];
         current = {
           ...openView, status: "submitted", revision: 2,
           result: { actionId: body.actionId, pick: body.pick, comments: body.comments ?? {}, ...(pickr.length ? { pickr } : {}), submittedAt: "2026-01-01T00:01:00.000Z" },
@@ -435,8 +427,9 @@ test("a Pickr mark made in A2UI survives switching to Current and reaches the su
   const card = fdoc.querySelector(".card");
   card.dispatchEvent(new fwin.MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 10 }));
   card.dispatchEvent(new fwin.MouseEvent("click", { bubbles: true, cancelable: true }));
-  doc.querySelector('#pickrPop [data-pickr-star="4"]').click();
-  doc.getElementById("pickrPopText").value = "Keep after switch";
+  const popText = doc.getElementById("pickrPopText");
+  popText.value = "Keep after switch";
+  popText.dispatchEvent(new win.Event("input"));
   doc.getElementById("pickrPopSave").click();
 
   const rendererSel = doc.getElementById("renderer");
@@ -451,7 +444,6 @@ test("a Pickr mark made in A2UI survives switching to Current and reaches the su
     optionId: "a",
     component: "div.card",
     path: "body > main > div.card",
-    rating: 4,
     comment: "Keep after switch",
     text: "Card A",
   }]);
@@ -480,7 +472,7 @@ test("a frame showing a foreign document refuses Pickr attachment and saves no m
         if (options.method === "POST" && tail === "submit") {
           const body = JSON.parse(options.body);
           submits.push(body);
-          const pickr = (body.pickr ?? []).map((item) => ({ ...item, meaning: "use" }));
+          const pickr = body.pickr ?? [];
           current = {
             ...openView, status: "submitted", revision: 2,
             result: { actionId: body.actionId, pick: body.pick, comments: body.comments ?? {}, ...(pickr.length ? { pickr } : {}), submittedAt: "2026-01-01T00:01:00.000Z" },
@@ -512,7 +504,11 @@ test("a frame showing a foreign document refuses Pickr attachment and saves no m
     let loaded = loadDoc(null, '<!doctype html><body><main><div class="card">Card A</div></main></body>');
     const cardA = loaded.fdoc.querySelector(".card");
     cardA.dispatchEvent(new loaded.fwin.MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 10 }));
-    loaded.fdoc.dispatchEvent(new loaded.fwin.KeyboardEvent("keydown", { key: "4", bubbles: true, cancelable: true }));
+    cardA.dispatchEvent(new loaded.fwin.MouseEvent("click", { bubbles: true, cancelable: true }));
+    const popText = doc.getElementById("pickrPopText");
+    popText.value = "Keep card A";
+    popText.dispatchEvent(new win.Event("input"));
+    doc.getElementById("pickrPopSave").click();
 
     // Navigate frame A to option B: Pickr must not attach, must show notice, and must save nothing.
     loaded = loadDoc(`${FRAME_BASE}/${sessionId}/b`, '<!doctype html><body><main><div class="foreign">Card B</div></main></body>');
@@ -522,7 +518,7 @@ test("a frame showing a foreign document refuses Pickr attachment and saves no m
     const foreign = loaded.fdoc.querySelector(".foreign");
     foreign.dispatchEvent(new loaded.fwin.MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 10 }));
     foreign.dispatchEvent(new loaded.fwin.MouseEvent("click", { bubbles: true, cancelable: true }));
-    loaded.fdoc.dispatchEvent(new loaded.fwin.KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true }));
+    loaded.fdoc.dispatchEvent(new loaded.fwin.KeyboardEvent("keydown", { key: "c", bubbles: true, cancelable: true }));
     assert.equal(doc.getElementById("pickrPop").hidden, true, renderer);
 
     // Return frame A to its own option URL: notice clears and Pickr attaches again.
@@ -533,7 +529,8 @@ test("a frame showing a foreign document refuses Pickr attachment and saves no m
     const cardAgain = loaded.fdoc.querySelector(".card");
     cardAgain.dispatchEvent(new loaded.fwin.MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 10 }));
     cardAgain.dispatchEvent(new loaded.fwin.MouseEvent("click", { bubbles: true, cancelable: true }));
-    doc.querySelector('#pickrPop [data-pickr-star="1"]').click();
+    popText.value = "Changed on foreign";
+    popText.dispatchEvent(new win.Event("input"));
     loaded.fwin.history.replaceState(null, "", `${FRAME_BASE}/${sessionId}/b`);
     doc.getElementById("pickrPopSave").click();
     assert.equal(notice.hidden, false, renderer);
@@ -546,7 +543,7 @@ test("a frame showing a foreign document refuses Pickr attachment and saves no m
       optionId: "a",
       component: "div.card",
       path: "body > main > div.card",
-      rating: 4,
+      comment: "Keep card A",
       text: "Card A",
     }], renderer);
   }
@@ -577,7 +574,7 @@ test("in the page, a Pickr mark on a Markdown block reaches the submit body and 
         if (options.method === "POST" && tail === "submit") {
           const body = JSON.parse(options.body);
           submits.push(body);
-          const pickr = (body.pickr ?? []).map((item) => ({ ...item, meaning: "use" }));
+          const pickr = body.pickr ?? [];
           current = {
             ...openView, status: "submitted", revision: 2,
             result: { actionId: body.actionId, pick: body.pick, comments: body.comments ?? {}, ...(pickr.length ? { pickr } : {}), submittedAt: "2026-01-01T00:01:00.000Z" },
@@ -602,8 +599,9 @@ test("in the page, a Pickr mark on a Markdown block reaches the submit body and 
     const secondItem = listItems[1];
     secondItem.dispatchEvent(new win.MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 10 }));
     secondItem.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true }));
-    doc.querySelector('#pickrPop [data-pickr-star="4"]').click();
-    doc.getElementById("pickrPopText").value = "Keep this step";
+    const popText = doc.getElementById("pickrPopText");
+    popText.value = "Keep this step";
+    popText.dispatchEvent(new win.Event("input"));
     doc.getElementById("pickrPopSave").click();
 
     doc.querySelector(renderer === "a2ui" ? `${stageSel} [data-a2ui-id="pick"]` : `${stageSel} [data-pick="a"]`).click();
@@ -614,7 +612,6 @@ test("in the page, a Pickr mark on a Markdown block reaches the submit body and 
       optionId: "a",
       component: "li",
       path: "option > section > ul > li[2]",
-      rating: 4,
       comment: "Keep this step",
       text: "- Run smoke test",
     }], renderer);
@@ -625,7 +622,7 @@ test("in the page, a Pickr mark on a Markdown block reaches the submit body and 
     const resolved = findByPath(optionRoot, submits[0].pickr[0].path, safeDom(win));
     assert.equal(resolved, doc.querySelectorAll(`${stageSel} ${bodySel} li`)[1], renderer);
     const overlay = doc.querySelector(`${stageSel} ${bodySel} [${PICKR_OVERLAY_ATTR}]`);
-    assert.match(overlay.textContent, /4★/, renderer);
+    assert.equal(overlay.querySelectorAll("[data-pickr-mark]").length, 1, renderer);
   }
 });
 
@@ -651,7 +648,7 @@ test("a Pickr mark on a Markdown block survives a renderer switch and pending-su
       if (failSubmit) throw new Error("offline");
       const body = JSON.parse(options.body);
       submits.push(body);
-      const pickr = (body.pickr ?? []).map((item) => ({ ...item, meaning: "use" }));
+      const pickr = body.pickr ?? [];
       current = {
         ...openView, status: "submitted", revision: 2,
         result: { actionId: body.actionId, pick: body.pick, comments: body.comments ?? {}, ...(pickr.length ? { pickr } : {}), submittedAt: "2026-01-01T00:01:00.000Z" },
@@ -673,8 +670,9 @@ test("a Pickr mark on a Markdown block survives a renderer switch and pending-su
   const nestedItem1 = doc1.querySelector("#stage #cmp-body-a li ul li");
   nestedItem1.dispatchEvent(new win1.MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 10 }));
   nestedItem1.dispatchEvent(new win1.MouseEvent("click", { bubbles: true, cancelable: true }));
-  doc1.querySelector('#pickrPop [data-pickr-star="4"]').click();
-  doc1.getElementById("pickrPopText").value = "Keep tag step";
+  const popText1 = doc1.getElementById("pickrPopText");
+  popText1.value = "Keep tag step";
+  popText1.dispatchEvent(new win1.Event("input"));
   doc1.getElementById("pickrPopSave").click();
 
   const rendererSel = doc1.getElementById("renderer");
@@ -707,7 +705,7 @@ test("a Pickr mark on a Markdown block survives a renderer switch and pending-su
   const rootReloaded = doc2.querySelector('#aStage #a-body-a [data-component="option"]');
   const nestedReloaded = doc2.querySelector("#aStage #a-body-a li ul li");
   assert.equal(findByPath(rootReloaded, pendingPath, safeDom(win2)), nestedReloaded);
-  assert.match(doc2.querySelector(`#aStage #a-body-a [${PICKR_OVERLAY_ATTR}]`).textContent, /4★/);
+  assert.equal(doc2.querySelectorAll(`#aStage #a-body-a [${PICKR_OVERLAY_ATTR}] [data-pickr-mark]`).length, 1);
 
   doc2.getElementById("resolve").click();
   await waitUntil(() => submits.length === 1 && doc2.getElementById("pickrToggle").hidden, "retried submit settles");
@@ -716,7 +714,6 @@ test("a Pickr mark on a Markdown block survives a renderer switch and pending-su
     optionId: "a",
     component: "li",
     path: switchedPath,
-    rating: 4,
     comment: "Keep tag step",
     text: "- Tag release",
   }]);
@@ -726,7 +723,7 @@ test("a Pickr mark on a Markdown block survives a renderer switch and pending-su
   const savedRow = doc2.querySelector('#aStage [data-pickr-list="a"] [data-pickr-row]');
   assert.ok(savedRow);
   assert.equal(savedRow.querySelector(".cmp-pickr-x"), null);
-  assert.match(doc2.querySelector(`#aStage #a-body-a [${PICKR_OVERLAY_ATTR}]`).textContent, /4★/);
+  assert.equal(doc2.querySelectorAll(`#aStage #a-body-a [${PICKR_OVERLAY_ATTR}] [data-pickr-mark]`).length, 1);
 });
 
 test("drawn text and Markdown options equal the exact source including leading, inner, and trailing blank lines and white space", async (t) => {

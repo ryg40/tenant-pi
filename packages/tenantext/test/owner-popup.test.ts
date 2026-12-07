@@ -9,8 +9,8 @@ import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import test, { beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkA2uiMessages } from "../../walkr/src/a2ui.js";
-import { buildSurfaceSpec, effectiveAnswer, renderedButtonSpecs, surfaceIdFor, toCreateSurfaceMessages, type A2uiComponent, type CoordinatorGroup, type RowViewState, type SurfaceState } from "../owner-popup/a2ui.ts";
+import { A2UI_DRAFT_KEY, checkA2uiMessages } from "../../walkr/src/a2ui.js";
+import { buildSurfaceSpec, effectiveAnswer, formatSendLine, renderedButtonSpecs, sendableRows, surfaceIdFor, toCreateSurfaceMessages, toReplaceSurfaceMessages, type A2uiComponent, type CoordinatorGroup, type RowViewState, type SurfaceState } from "../owner-popup/a2ui.ts";
 import { createHcClient, createProducer, RETIRED_ROLE, roleOfTerminal, spaceOfTerminal, type HcClient, type TerminalRecord } from "../owner-popup/producer.ts";
 import { extractExcerpt, extractOwnerRows, FIXED_DECISION_OPTIONS, isRiskyByWords, splitChoices } from "../owner-popup/rows.ts";
 import { DEFAULT_CODEX_EXTENSION, runWriter, WRITER_MODEL } from "../owner-popup/suggest.ts";
@@ -1533,15 +1533,15 @@ test("8. producer refuses non-local peer, Host, Origin, 5th socket, >16 KiB fram
 				label: r.row.label,
 				selectedOptionId: r.selectedOptionId,
 				customText: r.customText,
-				draft: r.draft,
 				confirmed: r.confirmed,
 				checked: r.checked,
 			})),
 		),
 	});
 
-	// Row B is answered (drawn in `right`), so its answer buttons, its field and its draft binding are gone.
+	// Row B is answered (drawn in `right`); risky row C is chosen and stays open in `left` with a drawn Confirm button.
 	assert.equal((await choose(producer, "t11y", "o1", "B")).handled, true);
+	assert.equal((await choose(producer, "t11y", "o1", "C")).handled, true);
 	const stateNow = producer.getState();
 	const sidA = surfaceIdFor("t11y");
 	const rev = stateNow.coordinators.find((c) => c.address === "t11y")?.revision;
@@ -1562,21 +1562,27 @@ test("8. producer refuses non-local peer, Host, Origin, 5th socket, >16 KiB fram
 	// A rendered Close of B with only the surface ID changed to the surface of A.
 	const mismatched = JSON.parse(buildButtonAction(stateNow, "close", { targetCoordinator: "t12z", surfaceId: sidA })).action;
 
+	const groupA = stateNow.coordinators.find((c) => c.address === "t11y")!;
+	const buttonsA = [...renderedButtonSpecs(groupA).values()];
+	const chooseCId = buttonsA.find((b) => b.name === "choose" && b.literals.targetLabel === "C" && b.literals.optionId === "o1")?.id;
+	const confirmCId = buttonsA.find((b) => b.name === "confirm" && b.literals.targetLabel === "C")?.id;
+	assert.ok(chooseCId, "rendered choose button for row C");
+	assert.ok(confirmCId, "rendered confirm button for risky row C");
+
 	const badActions = [
 		{ name: "send", surfaceId: "other-surface", sourceComponentId: "btn_send", context: { targetCoordinator: "t11y", targetRevision: rev } },
 		{ name: "send", surfaceId: surfaceIdFor("t99z"), sourceComponentId: "btn_send", context: { targetCoordinator: "t99z", targetRevision: rev } },
 		mismatched,
-		// A choose of the answered row B, a Use text and a Confirm of an unknown row, a choose of row C that names row B.
+		// A choose of the answered row B, a Use text of an unknown row, a Confirm missing answerVersion, a choose of row C naming row B.
 		{ name: "choose", surfaceId: sidA, sourceComponentId: "answer_B_o2", context: { targetCoordinator: "t11y", targetLabel: "B", targetRevision: rev, optionId: "o2" } },
 		{ name: "other", surfaceId: sidA, sourceComponentId: "use_text_Z", context: { targetCoordinator: "t11y", targetLabel: "Z", targetRevision: rev, other_Z: "should not apply" } },
-		{ name: "confirm", surfaceId: sidA, sourceComponentId: "confirm_C", context: { targetCoordinator: "t11y", targetLabel: "C", targetRevision: rev } },
-		{ name: "choose", surfaceId: sidA, sourceComponentId: "answer_C_o1", context: { targetCoordinator: "t11y", targetLabel: "B", targetRevision: rev, optionId: "o1", other_C: "should not apply" } },
-		// A stale revision, a draft of the answered row B, an unknown option, a toggle of the open row C, a wrong coordinator.
-		{ name: "choose", surfaceId: sidA, sourceComponentId: "answer_C_o1", context: { targetCoordinator: "t11y", targetLabel: "C", targetRevision: `${rev}0`, optionId: "o1", other_C: "should not apply" } },
-		{ name: "other", surfaceId: sidA, sourceComponentId: "use_text_C", context: { targetCoordinator: "t11y", targetLabel: "C", targetRevision: rev, other_B: "should not apply", other_C: "should not apply" } },
-		{ name: "other", surfaceId: sidA, sourceComponentId: "use_text_C", context: { targetCoordinator: "t11y", targetLabel: "C", targetRevision: rev, other_B: null, other_C: "should not apply" } },
-		{ name: "choose", surfaceId: sidA, sourceComponentId: "answer_C_o1", context: { targetCoordinator: "t11y", targetLabel: "C", targetRevision: rev, optionId: "o99" } },
-		{ name: "toggle", surfaceId: sidA, sourceComponentId: "toggle_C", context: { targetCoordinator: "t11y", targetLabel: "C", targetRevision: rev } },
+		{ name: "confirm", surfaceId: sidA, sourceComponentId: confirmCId, context: { targetCoordinator: "t11y", targetLabel: "C", targetRevision: rev } },
+		{ name: "choose", surfaceId: sidA, sourceComponentId: chooseCId, context: { targetCoordinator: "t11y", targetLabel: "B", targetRevision: rev, optionId: "o1", other_C: "should not apply" } },
+		// A stale revision, a non-string other_<label>, an unknown option, a toggle of the open row C, a wrong coordinator.
+		{ name: "choose", surfaceId: sidA, sourceComponentId: chooseCId, context: { targetCoordinator: "t11y", targetLabel: "C", targetRevision: `${rev}0`, optionId: "o1", other_C: "should not apply" } },
+		{ name: "other", surfaceId: sidA, sourceComponentId: "use_text_C", context: { targetCoordinator: "t11y", targetLabel: "C", targetRevision: rev, other_C: 123 } },
+		{ name: "choose", surfaceId: sidA, sourceComponentId: chooseCId, context: { targetCoordinator: "t11y", targetLabel: "C", targetRevision: rev, optionId: "o99" } },
+		{ name: "toggle", surfaceId: sidA, sourceComponentId: "use_text_C", context: { targetCoordinator: "t11y", targetLabel: "C", targetRevision: rev } },
 		{ name: "send", surfaceId: sidA, sourceComponentId: "btn_send", context: { targetCoordinator: "t999", targetRevision: rev, other_C: "should not apply" } },
 		{ name: "add_task", surfaceId: sidA, sourceComponentId: "x", context: { address: "t22x", reportText: MOCKUP_FIXTURE } },
 	];
@@ -1597,6 +1603,24 @@ test("8. producer refuses non-local peer, Host, Origin, 5th socket, >16 KiB fram
 	}
 	assert.deepEqual(snapshotState(producer.getState()), before);
 	assert.equal(fakeHc.sends.length, 0);
+
+	// An older client sending an extra other_<label> key is accepted and ignored without storing any draft.
+	const legacyChoose = await producer.handleRawAction(
+		JSON.stringify({
+			version: "1.0",
+			action: {
+				name: "choose",
+				surfaceId: sidA,
+				sourceComponentId: chooseCId,
+				timestamp: new Date().toISOString(),
+				context: { targetCoordinator: "t11y", targetLabel: "C", targetRevision: rev, optionId: "o1", other_B: "legacy draft", other_C: "ignored" },
+			},
+		}),
+	);
+	assert.equal(legacyChoose.handled, true);
+	const rowsModelAfter = buildSurfaceSpec(producer.getState().coordinators.find((c) => c.address === "t11y")!).dataModel.rows as Record<string, { other: string }>;
+	assert.equal(rowsModelAfter.C.other, "");
+	assert.equal(rowsModelAfter.B, undefined);
 });
 
 // Test 9: a nested `claude -p` run of the coordinator terminal (a hook or a tool starts it) ends no receipt.
@@ -2237,8 +2261,8 @@ function pendingRowView(group: CoordinatorGroup, label: string): { checkMark: bo
 	return { checkMark, inRight: drawnColumns(group).right.includes(label), count };
 }
 
-// Test 23: a press answers its own stacked row; a cleared check box brings it back open; Use text answers its own row.
-test("23. a press answers its target row, a cleared box reopens it, Use text answers its row, and drafts of other rows stay", async (t) => {
+// Test 23: a press answers its own stacked row; a cleared check box brings it back open; Use text answers its own row; model holds no drafts.
+test("23. a press answers its target row, a cleared box reopens it, Use text answers its row, and the producer stores no drafts", async (t) => {
 	const dir = makeTempDir(t, "owner-popup-t23-");
 	const fakeHc = makeMemoryHc({ address: "t23t", state: "live", agentStatus: "idle", role: "coordinator" });
 	const producer = await createProducer({ port: 0, stateDir: join(dir, "state"), hc: fakeHc.client, decider: false, writer: false });
@@ -2248,34 +2272,39 @@ test("23. a press answers its target row, a cleared box reopens it, Use text ans
 	await producer.addReport({ address: "t23t", reportText: THREE_ROWS_REPORT, skipRoleCheck: true });
 	assert.deepEqual(drawnColumns(group()), { left: ["A", "B", "C"], right: [] });
 
-	// A press of an answer of row B, with a draft typed in row A: B is answered and moves to `right`; A keeps its draft.
-	const draftA = "DRAFT_OF_A_3310";
-	assert.equal((await press(producer, "choose", { targetCoordinator: "t23t", targetLabel: "B", optionId: "o2", drafts: { A: draftA } })).handled, true);
+	// Only `use_text_<label>` binds its own `other_<label>`; Send, Choose, and Close bind no draft field.
+	const initialButtons = [...renderedButtonSpecs(group()).values()];
+	assert.deepEqual([...initialButtons.find((b) => b.id === "use_text_C")!.drafts], ["C"]);
+	assert.equal(initialButtons.filter((b) => b.name !== "other").every((b) => b.drafts.size === 0), true);
+
+	// A press of an answer of row B moves B to `right`; producer keeps no draft in the model for A.
+	assert.equal((await press(producer, "choose", { targetCoordinator: "t23t", targetLabel: "B", optionId: "o2" })).handled, true);
 	const rowB = rowByLabel(producer.getState(), "B");
 	assert.equal(effectiveAnswer(rowB)?.text, rowB.row.options.find((o) => o.id === "o2")?.text);
 	assert.equal(effectiveAnswer(rowByLabel(producer.getState(), "A")), null);
 	assert.equal(effectiveAnswer(rowByLabel(producer.getState(), "C")), null);
 	assert.deepEqual(drawnColumns(group()), { left: ["A", "C"], right: ["B"] });
-	const draftOfA = () => (buildSurfaceSpec(group()).dataModel.rows as Record<string, { other: string }>).A.other;
-	assert.equal(draftOfA(), draftA);
+	const modelOfA = () => (buildSurfaceSpec(group()).dataModel.rows as Record<string, { other: string }>).A.other;
+	assert.equal(modelOfA(), "");
 
-	// Use text with a text answers its own row C; the draft of row A survives this press too.
+	// Use text with a text answers its own row C; row A stays open with an empty model field.
 	const typedC = "TYPED_ANSWER_OF_C_7720";
 	assert.equal((await press(producer, "other", { targetCoordinator: "t23t", targetLabel: "C", other: typedC })).handled, true);
 	assert.deepEqual(effectiveAnswer(rowByLabel(producer.getState(), "C")), { text: typedC, picked: "custom" });
 	assert.equal(effectiveAnswer(rowByLabel(producer.getState(), "A")), null);
 	assert.deepEqual(drawnColumns(group()), { left: ["A"], right: ["B", "C"] });
-	assert.equal(draftOfA(), draftA);
+	assert.equal(modelOfA(), "");
 
 	// Use text with an empty field changes no answer.
 	assert.equal((await press(producer, "other", { targetCoordinator: "t23t", targetLabel: "A", other: " " })).handled, false);
 	assert.equal(effectiveAnswer(rowByLabel(producer.getState(), "A")), null);
 	assert.equal(buildSurfaceSpec(group()).components.some((c) => c.id === "status_line"), true);
 
-	// A cleared check box brings row B back to `left` at its place, with no answer and no text.
+	// A cleared check box brings row B back to `left` at its place, with no answer and an empty model field.
 	assert.equal((await press(producer, "toggle", { targetCoordinator: "t23t", targetLabel: "B" })).handled, true);
 	const cleared = rowByLabel(producer.getState(), "B");
-	assert.deepEqual({ answer: effectiveAnswer(cleared), checked: cleared.checked, draft: cleared.draft }, { answer: null, checked: false, draft: "" });
+	assert.deepEqual({ answer: effectiveAnswer(cleared), checked: cleared.checked }, { answer: null, checked: false });
+	assert.equal((buildSurfaceSpec(group()).dataModel.rows as Record<string, { other: string }>).B.other, "");
 	assert.deepEqual(drawnColumns(group()), { left: ["A", "B"], right: ["C"] });
 
 	assert.equal((await press(producer, "send", { targetCoordinator: "t23t" })).handled, true);
@@ -2418,7 +2447,12 @@ test("25. a row that becomes risky during the lookup of a press is not in the li
 	assert.deepEqual(sends.map(sentLabels), [["B"]]);
 	// The late risk mark brings the answered row A back to `left`, with its Confirm row.
 	assert.equal(drawnColumns(producer.getState().coordinators[0]).left.includes("A"), true);
-	assert.equal(buildSurfaceSpec(producer.getState().coordinators[0]).components.some((c) => c.id === "confirm_row_A"), true);
+	assert.equal(
+		[...renderedButtonSpecs(producer.getState().coordinators[0]).values()].some(
+			(b) => b.name === "confirm" && b.literals.targetLabel === "A",
+		),
+		true,
+	);
 
 	// The same late risk while the refused flagged child runs: the check before the plain send stops it.
 	let releasePlainScore = () => {};
@@ -3220,4 +3254,356 @@ test("35. writer reports a missing login across offset 4096 followed by more tha
 	assert.ok(res.reason);
 	assert.equal(res.reason.toLowerCase().includes("no login"), true);
 	assert.equal(res.reason.includes(canary), false);
+});
+
+// Test 36: walkr_draftKey stability/change rules and single-batch [deleteSurface, createSurface] report revisions.
+test("36. walkr_draftKey stays equal for the same question, changes for another question under the same label, and revisions arrive as one delete-and-create batch", async (t) => {
+	const dir = makeTempDir(t, "owner-popup-t36-");
+	const fakeHc = makeMemoryHc({ address: "t36d", state: "live", agentStatus: "idle", role: "coordinator" });
+	const producer = await createProducer({ port: 0, stateDir: join(dir, "state"), hc: fakeHc.client, decider: false, writer: false });
+	t.after(() => producer.close());
+	const desk = await connectWs(t, producer.port);
+	const phone = await connectWs(t, producer.port);
+	await producer.addReport({ address: "t36d", reportText: THREE_ROWS_REPORT, skipRoleCheck: true });
+	const sid = surfaceIdFor("t36d");
+	await waitUntil(() => desk.messages.some((m) => (m.createSurface as { surfaceId?: string } | undefined)?.surfaceId === sid), "desk surface");
+
+	const fieldDraftKey = (label: string): string => {
+		const comp = drawnComponents(desk.messages, sid)?.find((c) => c.id === `other_${label}` && c.component === "TextField");
+		const key = (comp?.["@metadata"] as { extensions?: Record<string, unknown> } | undefined)?.extensions?.[A2UI_DRAFT_KEY];
+		assert.equal(typeof key, "string", `other_${label} has walkr_draftKey`);
+		assert.match(key as string, /^[!-~]{1,128}$/);
+		return key as string;
+	};
+	const keyA0 = fieldDraftKey("A");
+	const keyC0 = fieldDraftKey("C");
+	assert.notEqual(keyA0, keyC0);
+
+	// Phone answers row B and sends it: delivered once, row A stays open with the same draft key and empty model field.
+	phone.ws.send(buildButtonAction(producer.getState(), "choose", { targetCoordinator: "t36d", targetLabel: "B", optionId: "o1" }));
+	await waitUntil(() => {
+		const right = drawnComponents(desk.messages, sid)?.find((c) => c.id === "right")?.children as string[] | undefined;
+		return Boolean(right?.includes("row_B"));
+	}, "desk received row B answered");
+	await producer.waitForPendingWork();
+	assert.equal(rowByLabel(producer.getState(), "A", "t36d").checked, false);
+	assert.equal(fieldDraftKey("A"), keyA0);
+
+	phone.ws.send(buildButtonAction(producer.getState(), "send", { targetCoordinator: "t36d" }));
+	await waitUntil(() => fakeHc.sends.length > 0, "send delivered");
+	await producer.waitForPendingWork();
+	await waitUntil(() => {
+		const drawn = drawnComponents(desk.messages, sid);
+		const left = drawn?.find((c) => c.id === "left")?.children as string[] | undefined;
+		const right = drawn?.find((c) => c.id === "right")?.children as string[] | undefined;
+		return Boolean(
+			left?.includes("open_text_A") &&
+				left?.includes("open_text_C") &&
+				!left?.includes("open_text_B") &&
+				!right?.includes("row_B") &&
+				!drawn?.some((c) => c.id === "btn_send"),
+		);
+	}, "desk received final remaining rows");
+	assert.equal(fakeHc.sends.length, 1);
+	assert.deepEqual(sentLabels(fakeHc.sends[0].text), ["B"]);
+	assert.equal(fieldDraftKey("A"), keyA0);
+	assert.equal(fieldDraftKey("C"), keyC0);
+
+	// Next report revision: arrives on desk in ONE [deleteSurface, createSurface] batch (no stand-alone delete before it).
+	// Another question under label A gets a different draft key; carried question C (now at B) keeps its key.
+	const nextReport = [
+		"Second pass.",
+		"",
+		"## Next",
+		"",
+		"- **[A]** Owner decides: Pick color: Use red, or use blue.",
+		"- **[B]** Owner decides: Name the tool Alpha, or name it Beta.",
+	].join("\n");
+	const revBefore = producer.getState().coordinators[0].revision;
+	const framesBefore = desk.frames.length;
+	assert.equal((await producer.addReport({ address: "t36d", reportText: nextReport, skipRoleCheck: true })).accepted, true);
+	await waitUntil(() => {
+		const drawn = drawnComponents(desk.messages, sid);
+		return Boolean(drawn?.some((c) => c.id === "open_text_A" && String(c.text).includes("Pick color")));
+	}, "desk received next revision");
+	const revisionFrames = desk.frames.slice(framesBefore) as Array<Array<{ deleteSurface?: { surfaceId?: string }; createSurface?: { surfaceId?: string } }>>;
+	assert.equal(revisionFrames.length, 1, "revision reaches client in a single batch");
+	assert.equal(revisionFrames[0].length, 2);
+	assert.equal(revisionFrames[0][0].deleteSurface?.surfaceId, sid);
+	assert.equal(revisionFrames[0][1].createSurface?.surfaceId, sid);
+	assert.notEqual(producer.getState().coordinators[0].revision, revBefore);
+	assert.notEqual(fieldDraftKey("A"), keyA0);
+	assert.equal(fieldDraftKey("B"), keyC0);
+
+	// A follow-up report with no owner rows sends a stand-alone deleteSurface.
+	const framesBeforeDelete = desk.frames.length;
+	assert.equal((await producer.addReport({ address: "t36d", reportText: "All done.\n\n## Next\n\n- **[A]** Agent: Wrap up.", skipRoleCheck: true })).accepted, false);
+	await waitUntil(() => desk.frames.length > framesBeforeDelete, "desk received stand-alone delete");
+	const deleteBatch = desk.frames[framesBeforeDelete] as Array<{ deleteSurface?: { surfaceId?: string } }>;
+	assert.equal(deleteBatch.length, 1);
+	assert.equal(deleteBatch[0].deleteSurface?.surfaceId, sid);
+});
+
+// Test 37: a stale Send from an earlier draw whose checked answers changed is refused without sending.
+test("37. a stale Send whose checked answers changed is refused and sends nothing", async (t) => {
+	const dir = makeTempDir(t, "owner-popup-t37-");
+	const fakeHc = makeMemoryHc({ address: "t37d", state: "live", agentStatus: "idle", role: "coordinator" });
+	const producer = await createProducer({ port: 0, stateDir: join(dir, "state"), hc: fakeHc.client, decider: false, writer: false });
+	t.after(() => producer.close());
+	await producer.addReport({ address: "t37d", reportText: THREE_ROWS_REPORT, skipRoleCheck: true });
+
+	// Row B is answered with o1; a client holds a Send built from that view.
+	assert.equal((await press(producer, "choose", { targetCoordinator: "t37d", targetLabel: "B", optionId: "o1" })).handled, true);
+	const staleSend = buildButtonAction(producer.getState(), "send", { targetCoordinator: "t37d" });
+
+	// Another client clears B and picks o2 (same report revision).
+	assert.equal((await press(producer, "toggle", { targetCoordinator: "t37d", targetLabel: "B" })).handled, true);
+	assert.equal((await press(producer, "choose", { targetCoordinator: "t37d", targetLabel: "B", optionId: "o2" })).handled, true);
+
+	const res = await producer.handleRawAction(staleSend);
+	assert.equal(res.handled, false);
+	assert.equal(fakeHc.sends.length, 0);
+	assert.equal(effectiveAnswer(rowByLabel(producer.getState(), "A", "t37d")), null);
+	assert.equal((buildSurfaceSpec(producer.getState().coordinators[0]).dataModel.rows as Record<string, { other: string }>).A.other, "");
+
+	// A Send built from the current view delivers o2 once.
+	assert.equal((await press(producer, "send", { targetCoordinator: "t37d" })).handled, true);
+	assert.equal(fakeHc.sends.length, 1);
+	const deliveredBody = fakeHc.sends[0].text.replace(/ \(receipt [0-9a-f]+\)$/, "");
+	const deliveredB = /^\[Owner popup\] \[B\] [^:]+: (.+)$/.exec(deliveredBody)?.[1];
+	assert.equal(deliveredB, "Use YAML");
+});
+
+// Test 38: an accepted Send never sends a row outside its accepted set even if a late decider clears riskHold during hc.get.
+test("38. an accepted Send never admits a row whose riskHold clears during hc.get", async (t) => {
+	const dir = makeTempDir(t, "owner-popup-t38-");
+	const report = [
+		"Two decisions.",
+		"",
+		"## Next",
+		"",
+		"- **[A]** Owner decides: Keep the percent, or show a bar.",
+		"- **[B]** Owner decides: Use JSON, or use YAML.",
+	].join("\n");
+	let round = 1;
+	let releaseRound2B = () => {};
+	const round2BHeld = new Promise<void>((done) => {
+		releaseRound2B = done;
+	});
+	let releaseLookup = () => {};
+	const lookupHeld = new Promise<void>((done) => {
+		releaseLookup = done;
+	});
+	let lookups = 0;
+	const sends: string[] = [];
+	const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+		if (new URL(String(url)).pathname === "/health") return Response.json({ ok: true });
+		const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+		const prompt = String((body.state as { prompt?: string }).prompt);
+		const isB = prompt.includes("Use JSON");
+		if (round === 2 && isB) await round2BHeld;
+		const risk = round === 1 && isB ? 0.9 : 0.05;
+		return Response.json(buildDeciderScorePayload(body, (keys) => Object.fromEntries(keys.map((k) => [k, 0.25])), () => risk));
+	}) as typeof fetch;
+	const producer = await createProducer({
+		port: 0,
+		stateDir: join(dir, "state"),
+		decider: { fetchImpl, rowTimeoutMs: 5000, phaseTimeoutMs: 5000 },
+		writer: false,
+		hc: {
+			async get(address) {
+				lookups += 1;
+				await lookupHeld;
+				return { address, state: "live", agentStatus: "idle", role: "coordinator" };
+			},
+			async send(_address, text) {
+				sends.push(text);
+				return { ok: true, code: 0, detail: "" };
+			},
+		},
+	});
+	t.after(() => producer.close());
+
+	// Report 1: decider marks B risky; owner answers A and B, and confirms B.
+	await producer.addReport({ address: "t38r", reportText: report, skipRoleCheck: true });
+	await producer.waitForPendingWork();
+	assert.equal(rowByLabel(producer.getState(), "B", "t38r").row.risky, true);
+	assert.equal((await press(producer, "choose", { targetCoordinator: "t38r", targetLabel: "A", optionId: "o1" })).handled, true);
+	assert.equal((await press(producer, "choose", { targetCoordinator: "t38r", targetLabel: "B", optionId: "o1" })).handled, true);
+	assert.equal((await press(producer, "confirm", { targetCoordinator: "t38r", targetLabel: "B" })).handled, true);
+
+	// Report 2: carries A (sendable) and B (checked, riskHold=true, not sendable). Send binds A only.
+	round = 2;
+	await producer.addReport({ address: "t38r", reportText: report, skipRoleCheck: true });
+	assert.equal(rowByLabel(producer.getState(), "B", "t38r").riskHold, true);
+	const sending = press(producer, "send", { targetCoordinator: "t38r" });
+	await waitUntil(() => lookups === 1, "hc.get entered");
+
+	// During hc.get, the decider marks B safe and clears riskHold; B becomes sendable in liveGroup.
+	releaseRound2B();
+	await waitUntil(() => rowByLabel(producer.getState(), "B", "t38r").riskHold === false, "B riskHold cleared during lookup");
+	releaseLookup();
+	assert.equal((await sending).handled, true);
+
+	// Only A (the accepted set) went out; B was not admitted and stays sendable on the locked surface.
+	assert.deepEqual(sends.map(sentLabels), [["A"]]);
+	const finalGroup = producer.getState().coordinators.find((c) => c.address === "t38r")!;
+	assert.deepEqual(finalGroup.rows.map((r) => r.row.label), ["B"]);
+	assert.deepEqual(sendableRows(finalGroup).map((r) => r.row.label), ["B"]);
+	assert.equal(finalGroup.locked, true);
+});
+
+// Test 39: 15 open rows with two risky rows chosen draws a valid surface on a fresh client within stream limits.
+test("39. 15 open rows with two risky rows chosen passes checkA2uiMessages on a fresh client", async (t) => {
+	const dir = makeTempDir(t, "owner-popup-t39-");
+	const fakeHc = makeMemoryHc({ address: "t39f", state: "live", agentStatus: "idle", role: "coordinator" });
+	const producer = await createProducer({ port: 0, stateDir: join(dir, "state"), hc: fakeHc.client, decider: false, writer: false });
+	t.after(() => producer.close());
+
+	const labels = [..."ABCDEFGHIJKLMNO"];
+	const report15 = [
+		"Fifteen items wait.",
+		"",
+		"## Next",
+		"",
+		...labels.map((l) => `- **[${l}]** Owner: ${"BC".includes(l) ? `Delete item ${l}.` : `Check item ${l}.`}`),
+	].join("\n");
+	assert.equal((await producer.addReport({ address: "t39f", reportText: report15, skipRoleCheck: true })).accepted, true);
+	assert.equal((await press(producer, "choose", { targetCoordinator: "t39f", targetLabel: "B", optionId: "o1" })).handled, true);
+	assert.equal((await press(producer, "choose", { targetCoordinator: "t39f", targetLabel: "C", optionId: "o1" })).handled, true);
+
+	const group = producer.getState().coordinators[0];
+	assert.equal(checkA2uiMessages(toReplaceSurfaceMessages(group)).ok, true);
+
+	const sid = surfaceIdFor("t39f");
+	const fresh = await connectWs(t, producer.port);
+	await waitUntil(() => fresh.frames.length > 0, "fresh client receives surface");
+	const checked = checkA2uiMessages(fresh.frames[0]);
+	assert.equal(checked.ok, true, checked.ok ? "" : checked.error);
+	const drawn = drawnComponents(fresh.messages, sid)!;
+	assert.equal(drawn.filter((c) => c.component === "Button" && (c.action as { event?: { name?: string } })?.event?.name === "confirm").length, 2);
+});
+
+// Test 40: a press for an unknown Button or mismatched literal during a waiting Send does not withdraw it.
+test("40. a press for an unknown Button during a waiting Send does not withdraw it", async (t) => {
+	const dir = makeTempDir(t, "owner-popup-t40-");
+	const stateDir = join(dir, "state");
+	const fakeHc = makeMemoryHc({ address: "t40w", state: "live", agentStatus: "idle", role: "coordinator" });
+	let releaseGet = () => {};
+	let getEntered = () => {};
+	const entered = new Promise<void>((done) => {
+		getEntered = done;
+	});
+	const gate = new Promise<void>((done) => {
+		releaseGet = done;
+	});
+	const producer = await createProducer({
+		port: 0,
+		stateDir,
+		decider: false,
+		writer: false,
+		hc: {
+			...fakeHc.client,
+			get: async (address: string) => {
+				getEntered();
+				await gate;
+				return fakeHc.client.get(address);
+			},
+		},
+	});
+	t.after(() => producer.close());
+
+	await producer.addReport({ address: "t40w", reportText: THREE_ROWS_REPORT, skipRoleCheck: true });
+	assert.equal((await press(producer, "choose", { targetCoordinator: "t40w", targetLabel: "A", optionId: "o1" })).handled, true);
+	const sid = surfaceIdFor("t40w");
+	const rev = producer.getState().coordinators[0].revision;
+	const chooseB = [...renderedButtonSpecs(producer.getState().coordinators[0]).values()].find(
+		(b) => b.name === "choose" && b.literals.targetLabel === "B" && b.literals.optionId === "o1",
+	)!;
+	assert.ok(chooseB);
+
+	const sending = producer.handleRawAction(buildButtonAction(producer.getState(), "send", { targetCoordinator: "t40w" }));
+	await entered;
+
+	// While Send awaits hc.get, send a press for an unknown Button on open row B and a press with a wrong optionId.
+	const unknownBtn = producer.handleRawAction(
+		JSON.stringify({
+			version: "1.0",
+			action: {
+				name: "choose",
+				surfaceId: sid,
+				sourceComponentId: "answer_missing_99",
+				timestamp: new Date().toISOString(),
+				context: { targetCoordinator: "t40w", targetLabel: "B", targetRevision: rev, optionId: "o1" },
+			},
+		}),
+	);
+	const badOption = producer.handleRawAction(
+		JSON.stringify({
+			version: "1.0",
+			action: {
+				name: "choose",
+				surfaceId: sid,
+				sourceComponentId: chooseB.id,
+				timestamp: new Date().toISOString(),
+				context: { targetCoordinator: "t40w", targetLabel: "B", targetRevision: rev, optionId: "o99" },
+			},
+		}),
+	);
+	releaseGet();
+	assert.equal((await sending).handled, true);
+	const unknownRes = await unknownBtn;
+	const badOptRes = await badOption;
+	assert.equal(unknownRes.handled, false);
+	assert.equal(unknownRes.reason, "unknown-source-component");
+	assert.equal(badOptRes.handled, false);
+	assert.equal(badOptRes.reason, "mismatch-optionId");
+	assert.equal(fakeHc.sends.length, 1);
+	assert.deepEqual(sentLabels(fakeHc.sends[0].text), ["A"]);
+});
+
+// Test 41: a 55-row report with 44 answered still leaves room for an open row and sends only visible answers.
+test("41. a 55-row report with 44 answered still shows an open row and sends only visible answers", async (t) => {
+	const dir = makeTempDir(t, "owner-popup-t41-");
+	const fakeHc = makeMemoryHc({ address: "t41f", state: "live", agentStatus: "idle", role: "coordinator" });
+	const producer = await createProducer({ port: 0, stateDir: join(dir, "state"), hc: fakeHc.client, decider: false, writer: false });
+	t.after(() => producer.close());
+
+	const labels = Array.from({ length: 55 }, (_, i) =>
+		i < 26 ? String.fromCharCode(65 + i) : String.fromCharCode(65 + Math.floor((i - 26) / 26)) + String.fromCharCode(65 + ((i - 26) % 26)),
+	);
+	const report55 = ["Fifty-five items wait.", "", "## Next", "", ...labels.map((l) => `- **[${l}]** Owner: Check item ${l}.`)].join("\n");
+	assert.equal((await producer.addReport({ address: "t41f", reportText: report55, skipRoleCheck: true })).accepted, true);
+
+	for (const label of labels.slice(0, 44)) {
+		assert.equal((await press(producer, "choose", { targetCoordinator: "t41f", targetLabel: label, optionId: "o1" })).handled, true);
+	}
+
+	const group = producer.getState().coordinators[0];
+	const checked = checkA2uiMessages(toCreateSurfaceMessages(group));
+	assert.equal(checked.ok, true, checked.ok ? "" : checked.error);
+
+	const spec = buildSurfaceSpec(group);
+	const byId = new Map(spec.components.map((c) => [c.id, c]));
+	const leftChildren = byId.get("left")!.children as string[];
+	const rightChildren = byId.get("right")!.children as string[];
+	assert.ok(leftChildren.includes(`open_text_${labels[44]}`), "45th row stays open and visible in left");
+	assert.ok(leftChildren.includes("more_rows_note"));
+	assert.ok(rightChildren.includes("more_answered_note"));
+	assert.equal(byId.get("hdr_count")!.text, "44 of 55 answered");
+
+	const visibleAnswered = rightChildren.filter((id) => id.startsWith("row_")).map((id) => id.slice(4));
+	const hiddenAnswered = labels.slice(0, 44).filter((l) => !visibleAnswered.includes(l));
+	assert.ok(visibleAnswered.length > 0 && hiddenAnswered.length > 0);
+	assert.deepEqual(sendableRows(group).map((r) => r.row.label), visibleAnswered);
+	const line = formatSendLine(group)!;
+	for (const hidden of hiddenAnswered) {
+		assert.equal(line.includes(`[${hidden}]`), false, `folded answer ${hidden} must not enter Send`);
+	}
+
+	// Answering the 45th row succeeds and reveals the 46th.
+	assert.equal((await press(producer, "choose", { targetCoordinator: "t41f", targetLabel: labels[44], optionId: "o1" })).handled, true);
+	const nextSpec = buildSurfaceSpec(producer.getState().coordinators[0]);
+	const nextLeft = (nextSpec.components.find((c) => c.id === "left")!.children as string[]);
+	assert.ok(nextLeft.includes(`open_text_${labels[45]}`));
 });

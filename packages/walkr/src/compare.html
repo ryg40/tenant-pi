@@ -56,6 +56,7 @@
     <main class="cmp-main">
       <header class="cmp-session-head" id="sessionHead">
         <span class="cmp-type" id="type" hidden></span>
+        <span class="cmp-origin" id="origin" hidden></span>
         <h1 id="title">Walkr sessions</h1>
         <span class="cmp-state" id="state" role="status" aria-live="polite"></span>
       </header>
@@ -81,7 +82,6 @@
       <div class="cmp-tabs" id="tabs" role="tablist" aria-label="Options" hidden></div>
       <div class="cmp-pickr-bar" id="pickrBar" hidden>
         <div class="cmp-pickr-hint" id="pickrHint"></div>
-        <ul class="cmp-pickr-legend" id="pickrLegend" aria-label="Pickr star meanings"></ul>
       </div>
       <!-- The option columns and the side column of a Compare session. A wide main area shows the side column on the right
            of the columns; a narrower one shows it below them. See the header of src/compare.css. -->
@@ -92,21 +92,6 @@
         <div class="cmp-decide" id="decide" hidden>
           <!-- The decision panel: one A2UI surface that src/compare.js builds and src/a2ui.js draws. -->
           <div class="cmp-pick" id="decision"></div>
-          <!-- The rating, folded. It is closed at the start and for each newly selected session. -->
-          <div class="cmp-rate" id="aRating" hidden></div>
-          <details class="cmp-rate" id="rating">
-            <summary><span class="cmp-rate-head"><span id="rateTitle">Rate this session</span> <span class="cmp-rate-pill" id="rateSaved">Not rated</span></span></summary>
-            <div class="cmp-rate-body">
-              <div class="cmp-rate-stars-row">
-                <span class="cmp-stars" id="stars" role="radiogroup" aria-labelledby="rateTitle"></span>
-                <span class="cmp-rate-readout" id="rateText"></span>
-              </div>
-              <label class="cmp-note"><span>Rating note</span><textarea id="rateNote" rows="3" maxlength="2000" placeholder="Optional. What was good or bad in this session?"></textarea></label>
-              <div class="cmp-rate-actions">
-                <button type="button" id="rate" class="btn-ghost" disabled>Save rating</button>
-              </div>
-            </div>
-          </details>
         </div>
       </div>
     </main>
@@ -114,21 +99,14 @@
   <!--walkr-guides-->
   <div class="cmp-pickr-pop" id="pickrPop" role="dialog" aria-label="Pickr mark" hidden>
     <div class="cmp-pickr-pop-path" id="pickrPopPath"></div>
-    <div class="cmp-pickr-seg" id="pickrPopSeg" role="group" aria-label="Stars">
-      <button type="button" class="pk-r1" data-pickr-star="1" aria-pressed="false">1 ★</button>
-      <button type="button" class="pk-r2" data-pickr-star="2" aria-pressed="false">2 ★</button>
-      <button type="button" class="pk-r3" data-pickr-star="3" aria-pressed="false">3 ★</button>
-      <button type="button" class="pk-r4" data-pickr-star="4" aria-pressed="false">4 ★</button>
-    </div>
-    <div class="cmp-pickr-meaning" id="pickrPopMeaning"></div>
-    <textarea id="pickrPopText" rows="3" maxlength="8000" placeholder="Why? (optional)" aria-label="Comment on this part"></textarea>
+    <textarea id="pickrPopText" rows="3" maxlength="8000" placeholder="Comment on this part" aria-label="Comment on this part"></textarea>
     <div class="cmp-pickr-pop-row">
       <button type="button" class="btn-ghost" id="pickrPopDel">Remove</button>
       <span class="cmp-pickr-spacer"></span>
       <button type="button" class="btn-ghost" id="pickrPopCancel">Cancel</button>
       <button type="button" class="btn-primary" id="pickrPopSave">Save mark</button>
     </div>
-    <div class="cmp-pickr-keys">Alt+1 to Alt+4 set the stars. Ctrl+Enter saves. Esc cancels.</div>
+    <div class="cmp-pickr-keys">Ctrl+Enter saves. Esc cancels.</div>
   </div>
   <script type="module" src="/_walkr/compare/app.js"></script>
 </body>

@@ -3,8 +3,9 @@ which never ends: it adds its process ID to the file `lists` beside the program 
 
 Each start of `stream` adds the process ID to the file `starts` beside the program, and each line of its input goes to
 the file `lines`. The address chooses the behavior: `long` sends one line of the largest size and then one line that is
-one byte larger; `stuck` ignores the end of its input and SIGTERM; each other address reads its input to the end and
-exits with one more line in the file `ends`."""
+one byte larger; `stuck` ignores the end of its input and SIGTERM; `fails` writes 200 KB and then a line with control
+characters to its stderr and exits with code 3; each other address reads its input to the end and exits with one more
+line in the file `ends`."""
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,10 @@ def main():
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     note('starts')
     line(type='hello', seq=1, address=address)
+    if address == 'fails':
+        sys.stderr.write('x' * 200000 + '\nfirst\nbridge-marker \x1b[31mred\x07\x9b end\r\n')
+        sys.stderr.flush()
+        sys.exit(3)
     if address == 'long':
         line(LINE_BYTES, type='message', seq=2)
         line(LINE_BYTES + 1, type='message', seq=3)

@@ -20,7 +20,7 @@ const REMOTE_MISSING = 127;
 const REMOTE_PROGRAMS = new Set(["walkr-compare", "walkr-feedback"]);
 export function remoteScript(program = "walkr-compare") {
   if (!REMOTE_PROGRAMS.has(program)) stop(`Unknown remote Walkr program: ${program}.`);
-  return "unset HERDR_ENV; "
+  return "unset HERDR_ENV HC_TERMINAL_ID HERDR_PANE_ID; "
     + `if command -v ${program} >/dev/null 2>&1; then exec ${program} "$@"; fi; `
     + `if [ -x "$HOME/.local/bin/${program}" ]; then exec "$HOME/.local/bin/${program}" "$@"; fi; `
     + "exit 127";
@@ -123,7 +123,7 @@ function advice(command, host, reached) {
 
 /**
  * The note for a page address of create or open: a loopback address works on the host only. With the key
- * walkrPublicOrigin on the host, create prints the public address in `url` and the loopback address in `localUrl`.
+ * publicOrigin on the host, create prints the public address in `url` and the loopback address in `localUrl`.
  */
 function addressNote(command, host, out, program = "walkr-compare") {
   let url = out.trim();
@@ -145,10 +145,10 @@ function addressNote(command, host, out, program = "walkr-compare") {
  * output, standard error and exit code pass through. A call that did not reach a remote Walkr command, or that ended
  * without its answer, is exit 3: it never falls back to this computer.
  */
-export async function runRemote(host, command, words, { input = Buffer.alloc(0), seconds = REMOTE_TIMEOUT_S, env = process.env, program: remoteProgram = "walkr-compare" } = {}) {
+export async function runRemote(host, command, words, { input = Buffer.alloc(0), seconds = REMOTE_TIMEOUT_S, env = process.env, program: remoteProgram = "walkr-compare", retryOnRefusal = null } = {}) {
   const program = sshProgram(env);
   const args = [...program.slice(1), ...SSH_OPTIONS, "--", host, remoteCommand(words, remoteProgram)];
-  const done = await new Promise((resolve) => {
+  const execSsh = (payload) => new Promise((resolve) => {
     const out = [];
     const err = [];
     let timedOut = false;
@@ -183,8 +183,13 @@ export async function runRemote(host, command, words, { input = Buffer.alloc(0),
     child.stdin.on("error", () => {});
     child.once("error", (error) => finish({ error }));
     child.once("close", (code, signal) => finish(collected(code, signal)));
-    child.stdin.end(input);
+    child.stdin.end(payload);
   });
+  let done = await execSsh(input);
+  if (retryOnRefusal && !done.error && !done.timedOut && !done.signal && done.code === 1 && !done.stdout.length) {
+    const fallback = retryOnRefusal(done.stderr.toString("utf8"));
+    if (fallback) done = await execSsh(fallback);
+  }
   const late = `, unless the connection ended after ${host} finished the command`;
   let why;
   // No ssh program, or no remote walkr-compare: the request did not reach a walkr-compare.

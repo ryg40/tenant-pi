@@ -425,9 +425,9 @@ def error_code(data):
     return None
 
 
-def agent_info(target):
+def agent_info(target, timeout=None):
     """Return the agent record for a pane id or agent name, or None."""
-    code, data, raw = herdr("agent", "get", target)
+    code, data, raw = herdr("agent", "get", target, timeout=timeout)
     if code != 0 or error_code(data) or not data:
         return None
     return data.get("result", {}).get("agent")
@@ -878,8 +878,9 @@ def line_count(path):
         return 0
 
 
-def screen_tail(target, lines=60):
-    code, data, raw = herdr("agent", "read", target, "--source", "recent-unwrapped", "--lines", str(lines))
+def screen_tail(target, lines=60, timeout=None):
+    code, data, raw = herdr("agent", "read", target, "--source", "recent-unwrapped", "--lines", str(lines),
+                            timeout=timeout)
     if data and not error_code(data):
         r = data.get("result", {})
         text = (r.get("read") or r).get("text")

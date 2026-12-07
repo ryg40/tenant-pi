@@ -135,6 +135,17 @@
       "docs": "docs/guides/modules.md"
     },
     {
+      "name": "settled-compact",
+      "group": "tenantext",
+      "title": "Compact after the run",
+      "description": "Compacts the session one time when a run ends at 200,000 context tokens or more.",
+      "when_on": "When a turn ends at the threshold, the extension waits until the run is finished and then compacts. TENANTEXT_COMPACT_AT_TOKENS sets another threshold; 0 or off turns it off.",
+      "when_off": "Only Pi's own auto-compaction and /compact compact the session.",
+      "default": "on",
+      "needs": [],
+      "docs": "docs/guides/modules.md"
+    },
+    {
       "name": "next-prompt",
       "group": "tenantext",
       "title": "Next prompt draft",

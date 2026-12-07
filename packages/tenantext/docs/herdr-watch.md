@@ -125,6 +125,7 @@ The waits write the records:
 
 - `ask.py` writes one record when its wait begins (with a prompt: before the send, because the send already waits for the turn; with `--wait-only`: at the start of the wait), on both backends.
 - `watch.py --pane <id> --file <path> [--timeout <seconds>]` writes the same record, waits until the file is a regular file and not empty, and exits 0 (124 after the timeout, 3600 seconds by default).
+- `delegate.py` runs `spawn.py`, then `ask.py` and `watch.py --blocked` as child processes, so its send and its wait write these records.
 - Each one removes its record when it ends, on each exit path. A kill by a signal leaves the file. The status line, or the next wait in the same pane, then removes it, because its process is gone.
 
 | Part | Value |

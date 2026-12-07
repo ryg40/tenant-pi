@@ -1,11 +1,10 @@
 import { A2UI_BASIC_CATALOG, A2UI_LIMITS, A2UI_MAX_LENGTH, A2UI_OPTION_DETAILS, A2UI_READ_ONLY, A2UI_VERSION, createA2uiHost } from "./a2ui.js";
-import { RATING_MAX, RATING_MIN, isRating, starsLabel, starsText, stepRating } from "./compare-stars.js";
 import { createSessionPreview } from "./compare-a2ui.js";
 import { createFeedbackView } from "./feedback.js";
 import { mountFrameZoom } from "./frame-zoom.js";
 import {
-  PICKR_LIMITS, PICKR_OVERLAY_ATTR, PICKR_RATINGS, applyPickrKey, chainAtPoint, chainFromElement,
-  createWheelStepper, findByPath, hoverSelection, isPickrRating, labelPlace, partName, partPathString, partStep,
+  PICKR_LIMITS, PICKR_OVERLAY_ATTR, applyPickrKey, chainAtPoint, chainFromElement,
+  createWheelStepper, findByPath, hoverSelection, labelPlace, partName, partPathString, partStep,
   partText, renderTextBlocks, safeDom, stepSelection,
 } from "./pickr.js";
 
@@ -191,8 +190,8 @@ const overLong = (draft) => Object.values(draft.comments ?? {}).some((text) => t
   || (Array.isArray(draft.pickr) && draft.pickr.some((item) => typeof item?.comment === "string" && item.comment.length > TEXT_MAX));
 
 /**
- * The Walkr page: the list of the Compare sessions, newest first, and the selected session with pick, comment, submit
- * and rating.
+ * The Walkr page: the list of the Compare sessions, newest first, and the selected session with pick, comment and
+ * submit.
  */
 export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refreshMs = 2000 } = {}) {
   const doc = win.document, $ = (id) => doc.getElementById(id), body = doc.body.dataset;
@@ -221,32 +220,33 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     win.history.replaceState(null, "", fragment ? `#${fragment}` : win.location.pathname);
   };
 
-  let sessions = [], selected = hashId(), view = null, feedbackView = null, record = null, loaded = "", stageKey = "", contextKey = "", recordKey = "", roundsKey = "", single = 0;
+  let sessions = [], selected = hashId(), view = null, feedbackView = null, record = null, loaded = "", stageKey = "", contextKey = "", recordKey = "", roundsKey = "", originKey = null, single = 0;
   const readStoredPending = () => { try { return JSON.parse(stored("pending", "null")); } catch { return null; } };
   // A request that is not confirmed yet, also from an earlier load of the page: a retry sends it unchanged.
   let pending = readStoredPending();
+  // A legacy rating request has no route now. The restore drops it and keeps each other request.
+  if (pending?.op === "rate") { pending = null; store("pending", null); }
   // A new draft of a session. A pending submit of the same session gives its pick, comments, note and suggestion, so the
-  // frozen panel and the columns show what a retry sends, also after a reload. A pending rating or a request of another
-  // session gives none: the Next round card is then "From my comments and note". `chose`: the owner made a selection in
+  // frozen panel and the columns show what a retry sends, also after a reload. A request of another session gives none:
+  // the Next round card is then "From my comments and note". `chose`: the owner made a selection in
   // "Pick one option" in this draft, so the Next round cards stay when the pick is cleared.
   const newDraft = (sessionId) => {
     const sent = (pending?.op === "submit" && pending.sessionId === sessionId ? pending.body : null) ?? {};
     const comments = sent.comments && typeof sent.comments === "object" ? Object.fromEntries(Object.entries(sent.comments).filter(([, text]) => typeof text === "string")) : {};
     const pickr = Array.isArray(sent.pickr)
-      ? sent.pickr.filter((item) => item && typeof item === "object" && typeof item.optionId === "string" && typeof item.path === "string" && isPickrRating(item.rating))
+      ? sent.pickr.filter((item) => item && typeof item === "object" && typeof item.optionId === "string" && typeof item.path === "string" && typeof item.comment === "string" && item.comment.trim() !== "")
         .map((item) => ({
           optionId: item.optionId,
           component: String(item.component ?? "").slice(0, PICKR_LIMITS.component),
           path: item.path.slice(0, PICKR_LIMITS.path),
-          rating: item.rating,
-          comment: typeof item.comment === "string" ? item.comment : "",
+          comment: item.comment,
           text: typeof item.text === "string" ? item.text.slice(0, PICKR_LIMITS.text) : "",
         }))
       : [];
     return { pick: typeof sent.pick === "string" ? sent.pick : null, comments, pickr, note: typeof sent.note === "string" ? sent.note : "", none: sent.pick === null,
       next: typeof sent.nextRound === "string" && sent.nextRound !== FEEDBACK_ROUND ? sent.nextRound : FROM_FEEDBACK, chose: false };
   };
-  let draft = newDraft(selected), ratingDraft = null, ratingNote = "";
+  let draft = newDraft(selected);
   let busy = false, error = "", closed = false, timer, zooms = [], readGeneration = 0;
   // Pickr state for the selected Compare or Feedback session. The on/off choice is stored under "pickr" (default on).
   const storedPickrOn = () => stored("pickr") !== "off";
@@ -268,9 +268,12 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   receipt.hidden = true;
   $("decision").replaceChildren(decision.element, decisionText, receipt);
   let listOpen = stored("list") ? stored("list") === "open" : !selected;
+  // At 900 px or less the list of a Feedback session is a drawer over the board: it starts closed for each session.
+  const narrow = () => { try { return Boolean(win.matchMedia?.("(max-width: 900px)").matches); } catch { return false; } };
+  let drawerSession = "";
   const folds = new Map(); // Layout only, reset when the selected session changes.
 
-  const preview = createSessionPreview(doc, { select, render, pick: pickOption, comment: commentOption, saveRating,
+  const preview = createSessionPreview(doc, { select, render, pick: pickOption, comment: commentOption,
     tab(at) {
       single = at;
       pickrActive.optionId = null;
@@ -279,34 +282,29 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       closePickrPop();
       render();
     },
-    rating(path, value) {
-      if (path === "/rating") ratingDraft = value; else if (path === "/note") ratingNote = value;
-      render();
-    },
     pickrAttach: registerPickrOption,
     pickrClear: clearPickrFrames,
     pickrLayout() { win.setTimeout(drawPickrOverlays, 0); },
   });
   const feedbackUi = $("feedbackWork") ? createFeedbackView(win, $("feedbackWork"), {
+    // `expand` and `respond` answer true when the send started, so the view knows that the lock ends the action.
     expand(sessionId, itemId, optionIds) {
-      if (!feedbackView || feedbackView.sessionId !== sessionId || busy || pending) return;
+      if (!feedbackView || feedbackView.sessionId !== sessionId || busy || pending) return false;
       void send({ mode: "feedback", op: "expand", sessionId, body: { actionId: newId(), itemId, optionIds } });
+      return true;
     },
     respond(sessionId, responses, note) {
-      if (!feedbackView || feedbackView.sessionId !== sessionId || busy || pending) return;
+      if (!feedbackView || feedbackView.sessionId !== sessionId || busy || pending) return false;
       const reqBody = { actionId: newId(), responses, ...(note ? { note } : {}) };
       if (new TextEncoder().encode(JSON.stringify(reqBody)).length > REQUEST_BYTES_MAX) {
         error = responses.length > 1
           ? "This batch exceeds the 8 MiB request limit. Submit fewer items at one time."
           : "This response exceeds the 8 MiB request limit. Submit fewer items at one time or shorten comments and Pickr marks.";
         drawAlert();
-        return;
+        return false;
       }
       void send({ mode: "feedback", op: "respond", sessionId, body: reqBody });
-    },
-    rate(sessionId, rating, note) {
-      if (!feedbackView || feedbackView.sessionId !== sessionId || busy || pending) return;
-      void send({ mode: "feedback", op: "rate", sessionId, body: { actionId: newId(), rating, scale: RATING_MAX, ...(note ? { note } : {}) } });
+      return true;
     },
     draftStorage(ok) {
       if (!ok) {
@@ -393,7 +391,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     $("resolve").disabled = busy;
   }
 
-  // Submit, Expand, Respond and Save rating. An answer that does not prove the result stays saved for an exact retry.
+  // Submit, Expand and Respond. An answer that does not prove the result stays saved for an exact retry.
   async function send(item) {
     readGeneration += 1;
     setPending(item);
@@ -417,7 +415,6 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
           loaded = `${view.sessionId}/${view.revision}`;
         }
       }
-      if (item.op === "rate" && item.sessionId === selected) { ratingDraft = null; ratingNote = ""; }
       if (answer.result.outcome === "already-submitted") error = "This session was already submitted. The first result is kept.";
     } catch (failure) {
       if (NOT_SAVED.has(failure.code)) clearPending(item);
@@ -431,9 +428,17 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   }
 
   function select(sessionId) {
-    if (sessionId === selected) return;
+    if (sessionId === selected) {
+      // In a narrow window the list is a drawer over the Feedback board: each pick closes it, also of the open session.
+      if (feedbackView && listOpen && narrow()) {
+        listOpen = false;
+        render();
+        $("toggleList").focus();
+      }
+      return;
+    }
     readGeneration += 1;
-    selected = sessionId; view = null; feedbackView = null; record = null; loaded = ""; single = 0; ratingDraft = null;
+    selected = sessionId; view = null; feedbackView = null; record = null; loaded = ""; single = 0;
     if (error === DRAFT_STORAGE_ERROR || error.startsWith("This batch exceeds ") || error.startsWith("This response exceeds ")) error = "";
     contextKey = "";
     folds.clear();
@@ -442,10 +447,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     pickrOn = false; pickrSession = ""; pickrCanEditSession = false; pickrPeek = null;
     feedbackUi?.clear();
     draft = newDraft(sessionId);
-    ratingNote = "";
-    // A newly selected session starts with the rating fold closed and the side column at its top. A poll and a new draw of
-    // the panel keep both.
-    $("rating").open = false;
+    // A newly selected session starts with the side column at its top. A poll and a new draw of the panel keep its scroll.
     $("decide").scrollTop = 0;
     if (hashId() !== sessionId) address(sessionId, forced() || renderer === "a2ui");
     render();
@@ -498,6 +500,30 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     return item.workflow ? `Compare · ${item.workflow}` : "Compare";
   }
 
+  function rowOriginText(item) {
+    const parts = [];
+    if (item?.herdr?.workspace) parts.push(`Herdr: ${item.herdr.workspace}`);
+    if (item?.repo?.name) parts.push(`Repo: ${item.repo.name}`);
+    return parts.join(" · ");
+  }
+
+  function drawOrigin(target) {
+    const slot = $("origin");
+    if (!slot) return;
+    const parts = [];
+    if (target?.herdr?.workspace) parts.push(`Herdr space ${target.herdr.workspace}`);
+    if (target?.repo?.name) parts.push(`Repository ${target.repo.name}${target.repo.revision ? ` at ${target.repo.revision}` : ""}`);
+    const key = parts.join("\0");
+    if (key === originKey) return;
+    originKey = key;
+    slot.hidden = !parts.length;
+    slot.replaceChildren(...parts.map((label) => {
+      const node = make("span", "cmp-origin-item", label);
+      node.title = label;
+      return node;
+    }));
+  }
+
   function rowState(item) {
     if (isFeedback(item)) {
       if (item.status === "submitted") return "Submitted";
@@ -543,7 +569,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     syncDecisionFeedback(before);
   }
 
-  // ---- Pickr: hover reticle, wheel depth, star marks and comment dialog ----
+  // ---- Pickr: hover reticle, wheel depth, part marks and comment dialog ----
   const feedbackHasOpenPreview = (fb) => Boolean(fb?.items?.some((item) => item.status === "open" && !item.response && item.kind === "component" && item.preview));
   const feedbackHasSavedMarks = (fb) => Boolean(fb?.items?.some((item) =>
     (Array.isArray(item.response?.pickr) && item.response.pickr.length > 0)
@@ -570,24 +596,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       markFg: css("--mark-fg", "#ffffff"),
       mono: css("--mono", "ui-monospace, monospace"),
       brand: css("--brand", css("--amber", "#ffd000")),
-      ratingColor: {
-        1: css("--danger", "#a01f35"),
-        2: css("--amber", "#8a5a00"),
-        3: accent,
-        4: css("--keep", css("--green", "#0b7a43")),
-      },
     };
-  }
-
-  function appendStars(parent, rating) {
-    parent.append(doc.createTextNode("\u2605".repeat(rating)));
-    if (rating < 4) {
-      const rest = doc.createElement("span");
-      rest.className = "cmp-pickr-dim";
-      rest.style.opacity = "0.28";
-      rest.textContent = "\u2605".repeat(4 - rating);
-      parent.append(rest);
-    }
   }
 
   function appendPathSteps(parent, pathText) {
@@ -721,13 +730,13 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       return { left, top, right: left + raw.width, bottom: top + raw.height, width: raw.width, height: raw.height };
     };
 
-    // Draw saved/draft mark outlines and star badges inside the option overlay.
+    // Draw saved/draft mark outlines and badges inside the option overlay.
     dom.replaceChildren(entry.marksLayer);
     for (const mark of marks) {
       const target = findByPath(scope, mark.path, dom);
       if (!target) continue;
       const r = boxOf(target);
-      const color = pal.ratingColor[mark.rating] ?? pal.accent;
+      const color = pal.accent;
       const box = overlayNode(odoc, "div", {
         position: "absolute", left: "0", top: "0", boxSizing: "border-box", pointerEvents: "none",
         border: `1.5px solid ${color}`, borderRadius: "8px",
@@ -743,7 +752,8 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
         font: `700 11px/18px ${pal.mono}`, color: pal.markFg, background: color, borderRadius: "999px",
         minWidth: "18px", height: "18px", display: "inline-flex", alignItems: "center", justifyContent: "center",
         padding: "0 6px", boxShadow: `0 0 0 2px ${pal.card}`,
-      }, `${mark.rating}\u2605`));
+      }, "Note"));
+      dom.setAttr(box, "data-pickr-mark", "");
       addTo(entry.marksLayer, box);
     }
 
@@ -782,16 +792,15 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       }));
     }
 
-    const ratingSpan = overlayNode(odoc, "span", { whiteSpace: "nowrap" });
+    const markSpan = overlayNode(odoc, "span", { whiteSpace: "nowrap" });
     if (existing) {
-      Object.assign(dom.style(ratingSpan), { color: pal.ratingColor[existing.rating] ?? pal.accent, letterSpacing: "1px" });
-      addTo(ratingSpan, overlayNode(odoc, "span", {}, "\u2605".repeat(existing.rating)));
-      if (existing.rating < 4) addTo(ratingSpan, overlayNode(odoc, "span", { opacity: "0.28" }, "\u2605".repeat(4 - existing.rating)));
+      Object.assign(dom.style(markSpan), { color: pal.accent, fontWeight: "700" });
+      dom.setText(markSpan, "Marked");
     } else {
-      Object.assign(dom.style(ratingSpan), { opacity: "0.6" });
-      dom.setText(ratingSpan, "1-4 \u2605");
+      Object.assign(dom.style(markSpan), { opacity: "0.6" });
+      dom.setText(markSpan, "Click or C");
     }
-    dom.replaceChildren(entry.retLabel, nameSpan, dots, ratingSpan);
+    dom.replaceChildren(entry.retLabel, nameSpan, dots, markSpan);
 
     // The label has its content now, so its height is known.
     const ls = dom.style(entry.retLabel);
@@ -829,21 +838,19 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       const marks = marksForOption(entry.optionId);
       listNode.hidden = marks.length === 0;
       if (!marks.length) { listNode.replaceChildren(); continue; }
-      const avg = marks.reduce((sum, item) => sum + item.rating, 0) / marks.length;
       const head = make("div", "cmp-pickr-list-head");
       head.append(
         make("span", "cmp-pickr-list-title", "Pickr marks"),
-        make("span", "cmp-pickr-list-count", `${marks.length} ${marks.length === 1 ? "mark" : "marks"} \u00b7 ${avg.toFixed(1)} \u2605 avg`),
+        make("span", "cmp-pickr-list-count", `${marks.length} ${marks.length === 1 ? "mark" : "marks"}`),
       );
       const rows = marks.map((mark) => {
-        const row = make("div", `cmp-pickr-mark pk-r${mark.rating}`);
+        const row = make("div", "cmp-pickr-mark");
         row.dataset.pickrRow = "true";
         row.tabIndex = 0;
         const top = make("div", "cmp-pickr-mark-top");
-        const starsEl = make("span", "cmp-pickr-stars");
-        appendStars(starsEl, mark.rating);
-        const tag = make("span", "cmp-pickr-tag", PICKR_RATINGS[mark.rating]?.short ?? "");
-        top.append(starsEl, tag);
+        const pathEl = make("div", "cmp-pickr-path");
+        appendPathSteps(pathEl, mark.path);
+        top.append(pathEl);
         if (editable) {
           const del = make("button", "cmp-pickr-x", "\u00d7");
           del.type = "button";
@@ -855,9 +862,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
           });
           top.append(del);
         }
-        const pathEl = make("div", "cmp-pickr-path");
-        appendPathSteps(pathEl, mark.path);
-        row.append(top, pathEl);
+        row.append(top);
         if (mark.comment) row.append(make("div", "cmp-pickr-comment", mark.comment));
         row.addEventListener("mouseenter", () => {
           pickrPeek = { optionId: entry.optionId, path: mark.path };
@@ -899,7 +904,6 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     const toggle = $("pickrToggle");
     const bar = $("pickrBar");
     const hint = $("pickrHint");
-    const legend = $("pickrLegend");
     if (!toggle || !bar) return;
     const inCompare = Boolean(view && !feedbackView);
     const inFeedback = Boolean(feedbackView);
@@ -930,11 +934,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
         addKbd("[");
         addTxt(" ");
         addKbd("]");
-        addTxt(" sets size. ");
-        addKbd("1");
-        addTxt(" to ");
-        addKbd("4");
-        addTxt(" sets stars. Click or ");
+        addTxt(" sets size. Click or ");
         addKbd("C");
         addTxt(" comments. ");
         addKbd("0");
@@ -948,18 +948,6 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
         addKbd("P");
         addTxt(" or Pickr off to turn Pickr on.");
       }
-    }
-
-    if (legend && !legend.childElementCount) {
-      legend.replaceChildren(...[1, 2, 3, 4].map((rating) => {
-        const li = make("li", `pk-r${rating}`);
-        const kbd = make("kbd", "", String(rating));
-        const starsEl = make("span", "cmp-pickr-stars");
-        appendStars(starsEl, rating);
-        const textEl = make("span", "", PICKR_RATINGS[rating].text);
-        li.append(kbd, starsEl, textEl);
-        return li;
-      }));
     }
   }
 
@@ -977,18 +965,18 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     drawPickrOverlays();
   }
 
-  function setPickrMark(optionId, target, rating, comment, fallbackMark = null) {
+  function setPickrMark(optionId, target, comment, fallbackMark = null) {
     const entry = pickrFrames.get(optionId);
-    if (!canEditEntry(entry) || !isPickrRating(rating)) return false;
+    const cleanComment = String(comment ?? "").trim().slice(0, PICKR_LIMITS.comment);
+    if (!canEditEntry(entry) || !cleanComment) return false;
     if (entry?.frame && !frameUrlMatches(entry, entry.fdoc)) {
       dropFrame(entry);
       return false;
     }
     const { path: pathText = "", component = "", text: snippet = "" } = describePart(entry, target) ?? fallbackMark ?? {};
     if (!pathText || !component) return false;
-    const cleanComment = String(comment ?? "").trim().slice(0, PICKR_LIMITS.comment);
     if (feedbackView) {
-      const saved = feedbackUi?.setPickrMark(optionId, { component, path: pathText, rating, comment: cleanComment, text: snippet });
+      const saved = feedbackUi?.setPickrMark(optionId, { component, path: pathText, comment: cleanComment, text: snippet });
       if (!saved?.ok) {
         if (saved?.error) { error = saved.error; render(); }
         return false;
@@ -1005,7 +993,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       return false;
     }
     const before = { commented: hasFeedback(draft), overlong: overLong(draft) };
-    const updated = { optionId, component, path: pathText, rating, comment: cleanComment, text: snippet };
+    const updated = { optionId, component, path: pathText, comment: cleanComment, text: snippet };
     if (idx >= 0) draft.pickr[idx] = updated;
     else draft.pickr.push(updated);
     if (error.startsWith("At most ")) error = "";
@@ -1037,15 +1025,10 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     drawPickrOverlays();
   }
 
-  function updatePickrPopSeg() {
+  function updatePickrPopSave() {
     const pop = $("pickrPop");
     if (!pop || !pickrEdit) return;
-    const n = pickrEdit.rating;
-    for (const button of pop.querySelectorAll("[data-pickr-star]")) {
-      button.setAttribute("aria-pressed", String(Number(button.dataset.pickrStar) === n));
-    }
-    $("pickrPopMeaning").textContent = n ? PICKR_RATINGS[n].text : "Select 1 to 4 stars.";
-    $("pickrPopSave").disabled = !n;
+    $("pickrPopSave").disabled = !$("pickrPopText").value.trim();
   }
 
   function positionPickrPop() {
@@ -1078,7 +1061,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     pop.style.left = `${Math.round(left)}px`;
   }
 
-  function openPickrPop(optionId, target, existingMark = null, presetRating = null) {
+  function openPickrPop(optionId, target, existingMark = null) {
     const pop = $("pickrPop");
     const entry = pickrFrames.get(optionId);
     if (!pop || !canEditEntry(entry)) return;
@@ -1097,7 +1080,6 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       path: pathText,
       component: part.component ?? "",
       text: part.text ?? "",
-      rating: presetRating || saved?.rating || null,
       existed: Boolean(saved),
     };
     if (target) {
@@ -1113,7 +1095,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     appendPathSteps(pathEl, pathText);
     $("pickrPopText").value = saved?.comment ?? "";
     $("pickrPopDel").hidden = !saved;
-    updatePickrPopSeg();
+    updatePickrPopSave();
     pop.hidden = false;
     positionPickrPop();
     $("pickrPopText").focus();
@@ -1131,9 +1113,11 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   }
 
   function savePickrPop() {
-    if (!pickrEdit || !pickrEdit.rating) return;
-    const { optionId, target, path, component, text, rating } = pickrEdit;
-    const saved = setPickrMark(optionId, target, rating, $("pickrPopText").value, { path, component, text });
+    if (!pickrEdit) return;
+    const comment = $("pickrPopText").value.trim();
+    if (!comment) return;
+    const { optionId, target, path, component, text } = pickrEdit;
+    const saved = setPickrMark(optionId, target, comment, { path, component, text });
     if (saved || pickrFrames.get(optionId)?.unreadable) closePickrPop();
   }
 
@@ -1163,11 +1147,6 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     if (pickrEdit) {
       if (event.key === "Escape") { event.preventDefault(); closePickrPop(); }
       else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); savePickrPop(); }
-      else if (event.altKey && /^(Digit|Numpad)[1-4]$/.test(event.code)) {
-        event.preventDefault();
-        pickrEdit.rating = Number(event.code.slice(-1));
-        updatePickrPopSeg();
-      }
       return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -1185,14 +1164,11 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     if (!entry?.scope || !canEditEntry(entry)) return;
     const curPath = readOption(entry, () => (dom.contains(entry.scope, pickrActive.current) ? partPathString(pickrActive.current, entry.scope, dom) : null));
     if (curPath === null) return;
-    const existing = marksForOption(entry.optionId).find((item) => item.path === curPath);
     const result = applyPickrKey(event.key, {
       current: pickrActive.current,
-      existingComment: existing?.comment ?? "",
       onStep: (dir) => stepPickr(entry.optionId, dir),
-      onSetRating: (el, rating) => setPickrMark(entry.optionId, el, rating, existing?.comment ?? ""),
       onRemove: () => removePickrMark(entry.optionId, curPath),
-      onOpenDialog: (el, presetRating) => openPickrPop(entry.optionId, el, null, presetRating),
+      onOpenDialog: (el) => openPickrPop(entry.optionId, el),
       onResetLevel: () => {
         pickrActive.level = null;
         if (pickrActive.mx >= 0) {
@@ -1562,26 +1538,8 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       parts.push(make("h2", "", "Answers before the start"), list);
     }
     if (target.outcome) parts.push(make("h2", "", "Outcome of the agent"), make("p", "cmp-pre", target.outcome.summary));
-    if (target.repo) parts.push(make("p", "cmp-meta", `Repository: ${target.repo.name}${target.repo.revision ? ` at ${target.repo.revision}` : ""}`));
     parts.push(make("p", "cmp-meta", `Session ${target.sessionId}`));
     return parts;
-  }
-
-  function stars(value, readOnly) {
-    return Array.from({ length: RATING_MAX }, (_, index) => {
-      const point = index + 1;
-      const star = make("button", `cmp-star${isRating(value) && point <= value ? " is-on" : ""}`);
-      star.type = "button";
-      star.setAttribute("role", "radio");
-      star.setAttribute("aria-checked", String(point === value));
-      star.setAttribute("aria-label", starsLabel(point));
-      star.title = starsLabel(point);
-      star.dataset.rating = String(point);
-      star.tabIndex = point === (isRating(value) ? value : RATING_MIN) ? 0 : -1;
-      star.disabled = readOnly;
-      star.addEventListener("click", () => { ratingDraft = point; render(); $("stars").querySelector('[tabindex="0"]')?.focus(); });
-      return star;
-    });
   }
 
   // A change in the panel: the pick moves the column marks, the note and the Next round card stay in the draft for a
@@ -1614,8 +1572,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       optionId: item.optionId,
       component: item.component,
       path: item.path,
-      rating: item.rating,
-      ...(item.comment?.trim() ? { comment: item.comment.trim() } : {}),
+      comment: item.comment.trim(),
       ...(item.text?.trim() ? { text: item.text.trim() } : {}),
     }));
     // Submit (done) sends no nextRound, also when a suggestion card is selected. Next round sends the roundId of the
@@ -1793,6 +1750,10 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     const isFb = Boolean(feedbackView);
     const isPreview = !isFb && renderer === "a2ui";
     $("app").dataset.mode = isFb ? "feedback" : view ? "compare" : "";
+    if (isFb && feedbackView.sessionId !== drawerSession) {
+      drawerSession = feedbackView.sessionId;
+      if (narrow()) listOpen = false;
+    }
     $("renderer").value = renderer;
     $("renderer").disabled = isFb;
     $("showAll").setAttribute("aria-controls", isPreview ? "aStage" : "stage");
@@ -1848,11 +1809,18 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       // A later round of a comparison or feedback session.
       const round = readable && item.round > 1 ? `Round ${item.round}` : "";
       if (round) top.append(make("span", "cmp-round", round));
-      if (readable) top.append(make("span", "cmp-row-stars", starsText(item.rating)));
       const state = rowState(item);
       const when = localTime(item.time, "time unknown");
-      button.append(top, make("span", "cmp-row-title", item.title), make("span", "cmp-row-meta", `${when} · ${state}`));
-      button.setAttribute("aria-label", `${PHASE_LABELS[phase]}. ${item.isNew ? "New. " : ""}${chip}: ${item.title}. ${round ? `${round}. ` : ""}${state}.${readable ? ` ${starsLabel(item.rating)}.` : ""}`);
+      const origin = readable ? rowOriginText(item) : "";
+      const rowParts = [top, make("span", "cmp-row-title", item.title)];
+      if (origin) {
+        const originNode = make("span", "cmp-row-origin", origin);
+        originNode.title = origin;
+        rowParts.push(originNode);
+      }
+      rowParts.push(make("span", "cmp-row-meta", `${when} · ${state}`));
+      button.append(...rowParts);
+      button.setAttribute("aria-label", `${PHASE_LABELS[phase]}. ${item.isNew ? "New. " : ""}${chip}: ${item.title}. ${origin ? `${origin}. ` : ""}${round ? `${round}. ` : ""}${state}.`);
       button.addEventListener("click", () => select(item.ref));
       li.append(button);
       return li;
@@ -1867,7 +1835,6 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     for (const id of ["work", "stage", "decide"]) $(id).hidden = !view;
     $("context").hidden = !view && !isFb;
     $("aStage").hidden = !isPreview || !view; $("aInfo").hidden = !isPreview;
-    $("aRating").hidden = !isPreview; $("rating").hidden = isPreview || isFb;
     if (!view || !isPreview) $("aTabs").hidden = true;
     if (isPreview) $("tabs").hidden = $("stage").hidden = $("context").hidden = true;
     $("original").hidden = isPreview || isFb || !view?.source;
@@ -1909,11 +1876,16 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       }
       const cKey = `${feedbackView.sessionId}/${Boolean(feedbackView.outcome)}`;
       if (cKey !== contextKey) {
+        // The brief starts closed while an item is open, so the board keeps the height; open when no item is left.
+        if (!contextKey.startsWith(`${feedbackView.sessionId}/`)) {
+          $("context").open = !feedbackView.items.some((item) => item.status === "open" && !item.response);
+        }
         contextKey = cKey;
         $("contextBody").replaceChildren(...context(feedbackView));
       }
       $("type").textContent = `Feedback · ${feedbackView.workflow}`;
       Object.assign($("type").dataset, { type: "feedback", workflow: feedbackView.workflow });
+      drawOrigin(feedbackView);
       $("title").textContent = feedbackView.title;
       const fbDone = feedbackView.status === "submitted";
       const fbStatusText = fbDone
@@ -1925,7 +1897,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
             : feedbackView.actionableCount > 1
               ? `Waiting (${feedbackView.actionableCount} items)`
               : "Waiting for feedback";
-      $("state").textContent = `${fbStatusText}${feedbackView.rating ? ` · ${starsLabel(feedbackView.rating.value)}` : ""}`;
+      $("state").textContent = fbStatusText;
       $("state").dataset.status = fbDone ? "submitted" : "open";
       feedbackUi?.render({ view: feedbackView, locked: busy || Boolean(pending), frames: body.feedbackFrames || "" });
       if (pickrEdit && !canEditEntry(pickrFrames.get(pickrEdit.optionId))) closePickrPop();
@@ -1941,6 +1913,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       $("type").textContent = record ? (record.type === "feedback" ? "Feedback" : "Compare") : "";
       $("type").dataset.type = record ? record.type : "";
       delete $("type").dataset.workflow;
+      drawOrigin(null);
       const key = record ? `${record.ref}/${record.error}` : "";
       if (key !== recordKey) {
         recordKey = key;
@@ -1979,8 +1952,9 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     const mode = viewMode();
     $("type").textContent = `Compare · ${view.workflow}`;
     Object.assign($("type").dataset, { type: "compare", workflow: view.workflow });
+    drawOrigin(view);
     $("title").textContent = view.title;
-    $("state").textContent = `${readOnly ? "Submitted" : "Waiting for your pick"}${view.rating ? ` · ${starsLabel(view.rating.value)}` : ""}`;
+    $("state").textContent = readOnly ? "Submitted" : "Waiting for your pick";
     $("state").dataset.status = readOnly ? "submitted" : "open";
     const modeSelect = $("viewMode");
     const modes = Object.keys(VIEWS);
@@ -1994,7 +1968,6 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       drawPickrLists();
       drawPickrOverlays();
     } else drawCurrentStage(mode, readOnly);
-    drawRating();
   }
 
   function drawCurrentStage(mode, readOnly) {
@@ -2054,38 +2027,16 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     drawPickrOverlays();
   }
 
-  function drawRating() {
-    const savedRating = view.rating?.value ?? null;
-    const rating = ratingDraft ?? savedRating;
-    const label = ratingDraft && ratingDraft !== savedRating ? `${starsLabel(ratingDraft)}, not saved` : starsLabel(savedRating);
-    const disabled = busy || Boolean(pending) || !rating || rating === savedRating && !ratingNote.trim();
-    if (renderer === "a2ui") {
-      preview.rating({ rating, note: ratingNote, locked: busy,
-        summary: `Rate this session · ${starsLabel(savedRating)}`, label }, disabled);
-      return;
-    }
-    if ($("rateNote").value !== ratingNote) $("rateNote").value = ratingNote;
-    if ($("stars").dataset.shown !== `${rating}/${busy}`) {
-      const focused = doc.activeElement?.dataset?.rating;
-      $("stars").dataset.shown = `${rating}/${busy}`;
-      $("stars").replaceChildren(...stars(rating, busy));
-      if (focused) $("stars").querySelector('[tabindex="0"]')?.focus();
-    }
-    // The summary line of the rating fold shows the saved rating, also while the fold is closed.
-    $("rateSaved").textContent = starsLabel(savedRating);
-    $("rateSaved").dataset.rated = String(Boolean(savedRating));
-    $("rateText").textContent = label;
-    $("rate").disabled = disabled;
-  }
-
-  function saveRating() {
-    const rating = ratingDraft ?? view?.rating?.value, note = ratingNote.trim();
-    if (!view || !isRating(rating) || busy || pending || rating === view.rating?.value && !note) return;
-    void send({ op: "rate", sessionId: view.sessionId, body: { actionId: newId(), rating, scale: RATING_MAX, ...(note ? { note } : {}) } });
-  }
-
   const step = (by) => { const list = shown(); const at = list.findIndex((item) => item.ref === selected); const next = at < 0 ? null : list[at + by]; if (next) select(next.ref); };
-  const onDocKeyDown = (event) => handlePickrKeyDown(event, doc);
+  const onDocKeyDown = (event) => {
+    handlePickrKeyDown(event, doc);
+    // Escape closes the list drawer of a Feedback session at 900 px or less and gives the focus back to its toggle.
+    if (event.key === "Escape" && !event.defaultPrevented && feedbackView && listOpen && narrow()) {
+      listOpen = false;
+      render();
+      $("toggleList").focus();
+    }
+  };
   const onDocClickCapture = (event) => {
     const pop = $("pickrPop");
     if (!pickrEdit || !pop || pop.contains(event.target)) return;
@@ -2125,27 +2076,12 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       if (pickrEdit) removePickrMark(pickrEdit.optionId, pickrEdit.path);
       closePickrPop();
     }]] : []),
-    ...($("pickrPopSeg") ? [...$("pickrPopSeg").querySelectorAll("[data-pickr-star]")].map((btn) => [btn, "click", () => {
-      if (!pickrEdit) return;
-      pickrEdit.rating = Number(btn.dataset.pickrStar);
-      updatePickrPopSeg();
-      $("pickrPopText")?.focus();
-    }]) : []),
+    ...($("pickrPopText") ? [[$("pickrPopText"), "input", updatePickrPopSave]] : []),
     ...($("theme") ? [[$("theme"), "change", () => win.setTimeout(drawPickrOverlays, 0)]] : []),
     [doc, "keydown", onDocKeyDown],
     [$("stage"), "scroll", onStageScroll],
     [$("aStage"), "scroll", onStageScroll],
     [win, "resize", onStageScroll],
-    [$("rateNote"), "input", () => { ratingNote = $("rateNote").value; render(); }],
-    [$("stars"), "keydown", (event) => {
-      const by = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[event.key];
-      if (!by || !view) return;
-      event.preventDefault();
-      ratingDraft = stepRating(ratingDraft ?? view.rating?.value ?? null, by);
-      render();
-      $("stars").querySelector('[tabindex="0"]')?.focus();
-    }],
-    [$("rate"), "click", saveRating],
     [$("resolve"), "click", () => { if (pending) void send(pending); }],
     [win, "hashchange", () => { switchRenderer(forced() ?? (stored("renderer") === "a2ui" ? "a2ui" : "current")); select(hashId()); }],
   ];

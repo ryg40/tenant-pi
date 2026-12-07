@@ -17,11 +17,16 @@
 // help (CLOSED_FOR_GOOD). After session_end, and when /api/login answers 401 before a new try (a restart of servr ends
 // each login session), the page stays closed with a link to the login. An answer that does not come in LOGIN_WAIT
 // counts as none.
+import { createQuestionCard } from "/static/chat-cards.js";
 import { markdownHtml } from "/static/chat-markdown.js";
+import { createScreenLoader } from "/static/chat-screen.js";
 
 const FIRST_WAIT = 1000;
 const LONGEST_WAIT = 30000;
 const LOGIN_WAIT = 10000;
+const BG_PAUSE_MS = 15000;
+const BG_DEADLINE_MS = 60000;
+const QUESTION_ANSWER_BYTES = 16 * 1024;
 // The reasons of servr.closed after which the page does not connect again by itself. After ping_timeout and
 // server_stop a new try can help: the page was asleep, or servr starts again.
 const CLOSED_FOR_GOOD = ["bridge_exit", "line_too_long", "bridge_missing"];
@@ -36,10 +41,18 @@ const byId = (id) => document.getElementById(id);
 const view = {
   agent: byId("agent"), model: byId("model"), where: byId("where"), state: byId("state"),
   stateText: byId("state-text"), needs: byId("needs"), live: byId("live"), liveText: byId("live-text"),
-  earlier: byId("earlier"), loading: byId("loading"), thread: byId("thread"), problem: byId("problem"),
-  ended: byId("ended"), place: byId("place"), missing: byId("missing"),
+  earlier: byId("earlier"), loading: byId("loading"), thread: byId("thread"), waitingAsk: byId("waiting-ask"),
+  problem: byId("problem"), ended: byId("ended"), place: byId("place"), missing: byId("missing"),
 };
 const address = chat.dataset.address;
+const hostName = chat.dataset.hostName || "";
+const remoteMachine = chat.dataset.remoteMachine || (address.includes("/") ? address.split("/", 1)[0] : "");
+const isTailnet = chat.dataset.tailnet === "true";
+const allowStop = chat.dataset.allowStop !== "false";
+const allowQuestionAnswer = chat.dataset.allowQuestionAnswer !== "false";
+const BUSY_NOTE = "Two remote threads are already open. Close one and load the page again.";
+const WAITING_ASK_NOTE = "The agent asks in the terminal. The question shows here when the agent saves it.";
+const noSendWhy = (suffix) => `${allowStop ? "Send and Stop are off" : "Send is off"}${suffix}`;
 
 // -- small helpers -------------------------------------------------------------------------------------------------
 const text = (value) => (typeof value === "string" ? value : "");
@@ -283,9 +296,13 @@ const DRAW = {
   },
 
   // `data` is the question.open line, `end` the question.answered line or null.
-  question(item, data, open, end) {
+  question(item, data, open, end, record) {
     const questions = Array.isArray(data.questions) ? data.questions.filter((q) => q && typeof q === "object") : [];
     if (end !== null) {
+      if (record) {
+        record.card = null;
+        record.questionsKey = null;
+      }
       item.className = "ev";
       const answers = Array.isArray(end.answers) ? end.answers.filter((a) => a && typeof a === "object") : [];
       const picked = answers.flatMap((a) => [...(Array.isArray(a.selected) ? a.selected.map(text) : []),
@@ -295,51 +312,31 @@ const DRAW = {
         el("span", "target", picked.join("; "))], [answered(questions, answers)]));
       return;
     }
-    item.className = "ev sep";
+    const itemId = text(data.item);
+    const key = JSON.stringify([itemId, questions, session.agent]);
+    if (record && record.card && record.questionsKey === key) {
+      record.card.setCanSend(canAnswerNow());
+      return;
+    }
+    item.className = "ev sep q-row";
     const lamp = el("span", "lamp");
     lamp.append(icon("q"));
-    item.replaceChildren(node(lamp), card(questions));
-  },
-};
-
-// The open question: the head in the ask colors, then each question with its options. The answer is given in the
-// terminal; the page has no control for it.
-const card = (questions) => {
-  const section = el("section", "q");
-  const head = el("div", "q-head");
-  const line = el("p");
-  line.append(el("b", "", "Asks you"));
-  if (questions.length > 1) line.append(el("span", "", `${questions.length} questions`));
-  head.append(line);
-  section.append(head);
-  questions.forEach((question, index) => {
-    const title = el("h4", index === 0 ? "" : "q-next");
-    if (text(question.header)) title.append(el("span", "tag", text(question.header)));
-    title.append(text(question.question));
-    (index === 0 ? head : section).append(title);
-    const options = el("ol", question.multi_select === true ? "opts multi" : "opts");
-    const list = Array.isArray(question.options) ? question.options : [];
-    list.forEach((option, place) => {
-      if (!option || typeof option !== "object") return;
-      const row = el("li", "opt");
-      const words = el("span");
-      words.append(el("b", "", text(option.label)));
-      if (text(option.description)) words.append(el("small", "", text(option.description)));
-      if (text(option.preview)) words.append(el("pre", "out shade", text(option.preview)));
-      row.append(el("span", "pick"), words, el("kbd", "", String(place + 1)));
-      options.append(row);
+    const card = createQuestionCard(questions, {
+      inline: false,
+      address,
+      item: itemId,
+      turn: data.turn,
+      agent: session.agent,
+      remoteMachine,
+      canSend: canAnswerNow(),
+      onSend: allowQuestionAnswer ? (payload, controller) => sendQuestionAnswer(payload, controller) : null,
     });
-    section.append(options);
-  });
-  const foot = el("div", "q-foot");
-  const here = el("span", "here");
-  here.append(icon("term"), "Answer in the terminal");
-  foot.append(here);
-  if (questions.some((question) => question.multi_select === true)) {
-    foot.append(el("span", "", "More than one option can be picked."));
-  }
-  section.append(foot);
-  return section;
+    if (record) {
+      record.card = card;
+      record.questionsKey = key;
+    }
+    item.replaceChildren(node(lamp), card.element);
+  },
 };
 
 // The body of an answered question: each question with its options, the picked ones marked, and the typed text.
@@ -445,7 +442,7 @@ class Thread {
       item.data = line;
       item.end = null;
     }
-    DRAW[kind](item.node, item.data, item.node.querySelector(":scope > details")?.open ?? false, item.end);
+    DRAW[kind](item.node, item.data, item.node.querySelector(":scope > details")?.open ?? false, item.end, item);
     turn.section.classList.remove("over");
   }
 
@@ -465,7 +462,7 @@ class Thread {
 // -- the session and the connection ---------------------------------------------------------------------------------
 // noSession: the last problem of this connection is no_session. The bridge sends a found session after a
 // session.changed (the only snapshot after the first one), so the line stays until a session.ready after that.
-const session = { agent: null, state: null, ended: false, endText: "", noSession: false };
+const session = { agent: null, state: null, kind: null, ended: false, endText: "", noSession: false };
 let shown = null; // the thread on the page
 let building = null; // the thread of a snapshot before its session.ready
 
@@ -493,16 +490,41 @@ const CLOSED = {
   server_stop: "servr stopped.",
 };
 
+const hasOpenQuestion = () => {
+  if (!shown) return false;
+  for (const item of shown.items.values()) {
+    if (item.kind === "question" && item.end === null) return true;
+  }
+  return false;
+};
+
+const drawWaitingAsk = () => {
+  if (!view.waitingAsk) return;
+  const show = Boolean(
+    shown
+    && !session.ended
+    && !chat.hasAttribute("data-ended")
+    && session.state === "blocked"
+    && session.kind !== "permission"
+    && session.kind !== "auth"
+    && !hasOpenQuestion(),
+  );
+  view.waitingAsk.hidden = !show;
+  view.waitingAsk.textContent = show ? WAITING_ASK_NOTE : "";
+};
+
 const setState = (state, kind, msg) => {
   session.state = pick(STATES, state) ? state : null;
+  session.kind = session.state === "blocked" && pick(NEEDS, kind) ? kind : null;
   drawComposer();
   view.state.dataset.state = session.state ?? "none";
   view.stateText.textContent = pick(STATES, state) ?? "No state";
-  const needs = state === "blocked" ? pick(NEEDS, kind) : undefined;
+  const needs = session.state === "blocked" ? pick(NEEDS, kind) : undefined;
   view.needs.hidden = !needs;
   view.needs.textContent = needs ?? "";
   if (text(msg)) view.needs.title = text(msg);
   else view.needs.removeAttribute("title");
+  drawWaitingAsk();
 };
 
 const setLive = (mode, words) => {
@@ -526,17 +548,37 @@ const STOPPED = {
 // The ids of this page: a random part and a count, as text, so the bridge gives each one back exactly.
 const ID_BASE = Array.from(crypto.getRandomValues(new Uint32Array(2)), (part) => part.toString(36)).join("");
 let commands = 0;
-// socket: the socket after its hello, else null. why: the line of a composer that is off. pending: id -> type.
+// socket: the socket after its hello, else null. why: the line of a composer that is off.
+// pending: id -> { type, item?, card? }.
 const composer = { socket: null, canSend: false, why: "", frameBytes: FRAME_BYTES, pending: new Map() };
 const part = {};
 const sentence = (words) => (/[.!?]$/.test(words) ? words : `${words}.`);
-const waits = (type) => [...composer.pending.values()].includes(type);
+const waits = (type) => [...composer.pending.values()].some((entry) => entry.type === type);
+const canAnswerNow = () => allowQuestionAnswer && composer.socket !== null && composer.canSend && !session.ended;
+
+const syncOpenQuestionCards = () => {
+  const on = canAnswerNow();
+  for (const thread of [shown, building]) {
+    if (!thread) continue;
+    for (const item of thread.items.values()) {
+      if (item.kind !== "question" || item.end !== null) continue;
+      if (item.card && item.card.element.dataset.qReadonly === "true" && on) {
+        item.card = null;
+        item.questionsKey = null;
+        DRAW.question(item.node, item.data, false, null, item);
+      } else if (item.card) {
+        item.card.setCanSend(on);
+      }
+    }
+  }
+};
 
 // The line of the last prompt and the line of the last Stop, below the text: a result of one never hides the other.
 // A reason of the bridge is text.
 const lineOf = (type) => (type === "turn.stop" ? part.stopSaid : part.said);
 const say = (words, tone = "", type = "prompt.send") => {
   const line = lineOf(type);
+  if (!line) return;
   line.textContent = words;
   line.hidden = !words;
   if (words && tone) line.dataset.tone = tone;
@@ -547,18 +589,21 @@ const drawComposer = () => {
   if (!part.root) return;
   const on = composer.socket !== null && composer.canSend && !session.ended;
   const sending = waits("prompt.send");
-  const stopping = waits("turn.stop");
+  const stopping = allowStop && waits("turn.stop");
   part.root.classList.toggle("off", !on);
   part.field.disabled = !on;
   part.field.readOnly = sending;
   part.field.placeholder = on ? `Message ${agentName(session.agent)}` : "";
   part.root.setAttribute("aria-busy", String(sending || stopping));
   part.send.disabled = !on || sending;
-  part.stop.hidden = !(on && session.state === "working");
-  part.stop.disabled = stopping;
-  part.stopText.textContent = stopping ? "Stopping" : "Stop";
+  if (allowStop && part.stop) {
+    part.stop.hidden = !(on && session.state === "working");
+    part.stop.disabled = stopping;
+    part.stopText.textContent = stopping ? "Stopping" : "Stop";
+  }
   part.hint.textContent = on ? HINT : composer.why;
   part.hint.classList.toggle("tip", on);
+  syncOpenQuestionCards();
 };
 
 const setTray = (line) => {
@@ -590,19 +635,45 @@ const sendCommand = (type, fields) => {
       "bad");
     return;
   }
-  composer.pending.set(id, type);
+  composer.pending.set(id, { type });
   say(type === "prompt.send" ? "The message goes to the chat bridge." : "Stop goes to the chat bridge.", "wait", type);
   socket.send(frame);
   drawComposer();
+  if (bgPauseAfterPending && document.hidden && composer.pending.size === 0) {
+    pauseInBackground();
+  }
+};
+
+const sendQuestionAnswer = (payload, card) => {
+  const socket = composer.socket;
+  if (!allowQuestionAnswer || !socket || socket.readyState !== WebSocket.OPEN || !composer.canSend || session.ended) {
+    card.setOutcome("refused", "the connection is not ready");
+    return;
+  }
+  const alreadyPending = [...composer.pending.values()].some(
+    (entry) => entry.type === "question.answer" && entry.item === payload.item,
+  );
+  if (alreadyPending) return;
+  commands += 1;
+  const id = `${ID_BASE}-${commands}`;
+  const frame = JSON.stringify({ type: "question.answer", id, item: payload.item, answers: payload.answers });
+  const bytes = new TextEncoder().encode(frame).length;
+  const limit = Math.min(composer.frameBytes, QUESTION_ANSWER_BYTES);
+  if (bytes > limit) {
+    card.setOutcome("refused", `the answer is too long (${bytes} bytes, at most ${limit})`);
+    return;
+  }
+  composer.pending.set(id, { type: "question.answer", item: payload.item, card });
+  socket.send(frame);
 };
 
 const sendPrompt = () => {
-  if (part.field.disabled || waits("prompt.send")) return;
+  if (!part.field || part.field.disabled || waits("prompt.send")) return;
   sendCommand("prompt.send", { text: part.field.value });
 };
 
 const sendStop = () => {
-  if (part.stop.hidden || waits("turn.stop")) return;
+  if (!allowStop || !part.stop || part.stop.hidden || waits("turn.stop")) return;
   sendCommand("turn.stop", {});
 };
 
@@ -620,26 +691,32 @@ const build = () => {
   part.field.setAttribute("aria-label", "Message");
   part.said = el("p", "said");
   part.said.setAttribute("role", "status");
-  part.stopSaid = el("p", "said");
-  part.stopSaid.setAttribute("role", "status");
   part.hint = el("span", "hint");
-  part.stop = el("button", "btn stop");
-  part.stop.type = "button";
-  const square = el("i");
-  square.setAttribute("aria-hidden", "true");
-  part.stopText = el("span", "", "Stop");
-  part.stop.append(square, part.stopText);
   part.send = el("button", "send");
   part.send.type = "button";
   part.send.setAttribute("aria-label", "Send the message");
   part.send.title = "Send the message";
   part.send.append(icon("up"));
   const actions = el("div", "actions");
-  actions.append(part.hint, part.stop, part.send);
   part.root = el("div", "composer");
-  part.root.append(tray, part.field, part.said, part.stopSaid, actions);
+  if (allowStop) {
+    part.stopSaid = el("p", "said");
+    part.stopSaid.setAttribute("role", "status");
+    part.stop = el("button", "btn stop");
+    part.stop.type = "button";
+    const square = el("i");
+    square.setAttribute("aria-hidden", "true");
+    part.stopText = el("span", "", "Stop");
+    part.stop.append(square, part.stopText);
+    actions.append(part.hint, part.stop, part.send);
+    part.root.append(tray, part.field, part.said, part.stopSaid, actions);
+    part.stop.addEventListener("click", sendStop);
+    say("", "", "turn.stop");
+  } else {
+    actions.append(part.hint, part.send);
+    part.root.append(tray, part.field, part.said, actions);
+  }
   say("");
-  say("", "", "turn.stop");
   view.place.replaceChildren(part.root);
   part.field.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
@@ -648,13 +725,15 @@ const build = () => {
     if (!event.repeat) sendPrompt();
   });
   part.field.addEventListener("input", () => {
-    for (const type of ["prompt.send", "turn.stop"]) if (lineOf(type).dataset.tone === "ok") say("", "", type);
+    for (const type of ["prompt.send", "turn.stop"]) {
+      const line = lineOf(type);
+      if (line && line.dataset.tone === "ok") say("", "", type);
+    }
   });
   part.send.addEventListener("click", sendPrompt);
-  part.stop.addEventListener("click", sendStop);
 };
 
-// The hello of the bridge: the composer follows can_send of this connection.
+// The hello of the bridge: the composer follows can_send of this connection, on a local and on a remote thread.
 const openComposer = (hello, socket) => {
   if (!part.root) build();
   composer.socket = socket;
@@ -664,15 +743,26 @@ const openComposer = (hello, socket) => {
     : "the terminal or the chat bridge ended before the bridge read the session.";
   composer.why = composer.canSend ? "" : `Read only: ${why}`;
   drawComposer();
+  if (bgPauseAfterPending && document.hidden && composer.pending.size === 0) {
+    pauseInBackground();
+  }
 };
 
 // The answer of the bridge to a command of this page, matched by its id. An answer with another id is none of this
 // page (the shared answer before hello has a null id).
 const showResult = (line) => {
-  const type = typeof line.id === "string" ? composer.pending.get(line.id) : undefined;
-  if (!type) return;
+  const entry = typeof line.id === "string" ? composer.pending.get(line.id) : undefined;
+  if (!entry) return;
   composer.pending.delete(line.id);
   const reason = text(line.reason);
+  if (entry.type === "question.answer") {
+    entry.card?.setOutcome(line.result, reason);
+    if (bgPauseAfterPending && document.hidden && composer.pending.size === 0) {
+      pauseInBackground();
+    }
+    return;
+  }
+  const { type } = entry;
   if (line.result === "accepted" && type === "prompt.send") {
     part.field.value = "";
     say("Sent: the agent got the message.", "ok", type);
@@ -687,13 +777,17 @@ const showResult = (line) => {
     say(`${what}${reason ? ` (${reason})` : ""}. Look at the terminal before you send it again.`, "warn", type);
   }
   drawComposer();
+  if (bgPauseAfterPending && document.hidden && composer.pending.size === 0) {
+    pauseInBackground();
+  }
 };
 
 // The socket closed: a command with no answer can have taken effect.
 const lostPending = () => {
-  const types = new Set(composer.pending.values());
+  const entries = [...composer.pending.values()];
   composer.pending.clear();
   composer.socket = null;
+  const types = new Set(entries.map((entry) => entry.type));
   if (types.has("prompt.send")) {
     say("The connection ended before the answer of the chat bridge. The message may have gone out: look at the "
       + "terminal before you send it again.", "warn");
@@ -701,6 +795,9 @@ const lostPending = () => {
   if (types.has("turn.stop")) {
     say("The connection ended before the answer to Stop. The stop key may have gone out: look at the terminal.",
       "warn", "turn.stop");
+  }
+  for (const entry of entries) {
+    if (entry.type === "question.answer") entry.card?.setLost();
   }
 };
 
@@ -717,20 +814,21 @@ const loginEnded = (words) => {
   setLoading("");
   showEnd(words, "Log in again", `/login?next=${encodeURIComponent(location.pathname)}`);
   chat.dataset.ended = "";
+  drawWaitingAsk();
   keepEnd();
 };
 
 // True when servr answers that this page has no login session. False also when servr gives no answer, or none in
 // LOGIN_WAIT: a reply that never comes must not stop the new tries.
-const loggedOut = async () => {
-  const stop = new AbortController();
-  const timer = setTimeout(() => stop.abort(), LOGIN_WAIT);
+const loggedOut = async (controller) => {
+  const timer = setTimeout(() => controller.abort(), LOGIN_WAIT);
   try {
-    return (await fetch("/api/login", { cache: "no-store", signal: stop.signal })).status === 401;
+    return (await fetch("/api/login", { cache: "no-store", signal: controller.signal })).status === 401;
   } catch {
     return false;
   } finally {
     clearTimeout(timer);
+    if (loginAbort === controller) loginAbort = null;
   }
 };
 
@@ -745,6 +843,7 @@ const drop = (words) => {
   // The page moves the view to the top: that scroll is not the reader's own.
   lastY = 0;
   view.earlier.hidden = true;
+  drawWaitingAsk();
   setLoading(words);
 };
 
@@ -761,7 +860,20 @@ const READ = {
     building = new Thread();
     const model = [text(line.model), text(line.thinking)].filter(Boolean).join(", ");
     view.model.textContent = model;
-    view.where.textContent = [address, text(line.cwd)].filter(Boolean).join(" · ");
+    const cwd = text(line.cwd);
+    const sep = /^[A-Za-z]:[\\/]/.test(cwd) || cwd.startsWith("\\\\") ? /[\\/]/ : "/";
+    const folder = cwd.split(sep).filter(Boolean).pop() || cwd;
+    if (folder) {
+      const host = remoteMachine || hostName || address;
+      const parts = [];
+      if (host) parts.push(el("span", "where-host", `${host} · `));
+      parts.push(el("span", "where-folder", folder));
+      view.where.replaceChildren(...parts);
+      view.where.title = cwd;
+    } else {
+      view.where.textContent = remoteMachine || hostName || address;
+      view.where.removeAttribute("title");
+    }
     if (part.root) setTray(line);
     setState(line.state, line.kind, null);
     const total = number(line.turns_total);
@@ -779,6 +891,7 @@ const READ = {
     const earlier = `${plural(shown.earlier, "earlier turn")} of this session ${verb} not shown.`;
     view.earlier.textContent = shown.earlier ? earlier : "";
     if (!session.noSession) view.problem.hidden = true;
+    drawWaitingAsk();
     setLoading("");
     // A reader who did not follow keeps the place in the thread of the same session after a new connection.
     if (!follow) area.scrollTop = place;
@@ -802,14 +915,19 @@ const READ = {
     target()?.end(line);
   },
   "item.removed"(line) {
-    target()?.remove(line);
+    const current = target();
+    current?.remove(line);
+    if (current === shown) drawWaitingAsk();
   },
   error(line) {
-    if (line.fatal === true) {
+    if (line.code === "busy" || line.fatal === true) {
       session.ended = true;
-      session.endText = text(line.text) || "The chat bridge stopped with an error.";
-      composer.why = "Send and Stop are off: the chat bridge ended.";
+      session.endText = line.code === "busy"
+        ? (text(line.text) || BUSY_NOTE)
+        : (text(line.text) || "The chat bridge stopped with an error.");
+      composer.why = noSendWhy(": the chat bridge ended.");
       drawComposer();
+      drawWaitingAsk();
       return;
     }
     session.noSession = line.code === "no_session";
@@ -819,8 +937,9 @@ const READ = {
   exit(line) {
     if (!session.ended) session.endText = pick(EXITS, line.reason) ?? "The chat bridge ended.";
     session.ended = true;
-    composer.why = "Send and Stop are off: the chat bridge ended.";
+    composer.why = noSendWhy(": the chat bridge ended.");
     drawComposer();
+    drawWaitingAsk();
   },
   "command.result"(line) {
     showResult(line);
@@ -830,6 +949,17 @@ const READ = {
     composer.frameBytes = number(limits.command_bytes) ?? FRAME_BYTES;
   },
   "servr.error"() {
+    if (composer.pending.size === 1) {
+      const [[id, entry]] = [...composer.pending.entries()];
+      if (entry.type === "question.answer") {
+        composer.pending.delete(id);
+        entry.card?.setOutcome("refused", "servr refused the answer frame");
+        if (bgPauseAfterPending && document.hidden && composer.pending.size === 0) {
+          pauseInBackground();
+        }
+        return;
+      }
+    }
     if (part.root) say("servr gave a frame of this page to no chat bridge: the frame was no command.", "bad");
   },
   "servr.rtt"(line) {
@@ -839,16 +969,116 @@ const READ = {
 };
 for (const type of Object.keys(KINDS)) {
   READ[type] = (line) => {
-    if (number(line.turn) !== null && typeof line.item === "string") target()?.put(line);
+    if (number(line.turn) !== null && typeof line.item === "string") {
+      const current = target();
+      current?.put(line);
+      if (current === shown && KINDS[type] === "question") drawWaitingAsk();
+    }
   };
+}
+
+// -- read-only screen fallback (fetches GET /chat/screen/<address> only; sends no keys and no other command) --------
+const screenBtn = byId("screen-btn");
+const screenPanel = byId("screen-panel");
+const screenClose = byId("screen-close");
+const screenRefresh = byId("screen-refresh");
+const screenLoader = screenPanel ? createScreenLoader({
+  address,
+  textEl: byId("screen-text"),
+  cutEl: byId("screen-cut"),
+  statusEl: byId("screen-status"),
+  refreshBtn: screenRefresh,
+}) : null;
+
+const setScreenOpen = (open) => {
+  if (!screenPanel || !screenBtn || !screenLoader) return;
+  screenPanel.hidden = !open;
+  screenBtn.setAttribute("aria-expanded", String(open));
+  if (open) {
+    screenLoader.load();
+    screenClose?.focus({ preventScroll: true });
+  } else {
+    screenLoader.abort();
+    screenBtn.focus({ preventScroll: true });
+  }
+};
+
+if (screenBtn && screenPanel && screenLoader) {
+  screenBtn.addEventListener("click", () => setScreenOpen(screenPanel.hidden));
+  screenClose?.addEventListener("click", () => setScreenOpen(false));
+  screenRefresh?.addEventListener("click", () => screenLoader.load());
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !screenPanel.hidden) setScreenOpen(false);
+  });
+  if (location.hash === "#screen") setScreenOpen(true);
 }
 
 let wait = FIRST_WAIT;
 let countdown = null;
+let reconnectTimer = null;
+let loginAbort = null;
+let connectGen = 0;
+let activeSocket = null;
+let bgTimer = null;
+let bgDeadlineTimer = null;
+let bgHiddenAt = null;
+let bgPauseAfterPending = false;
+let pausedInBackground = false;
+const isPhoneContext = () => (isTailnet || (typeof window.matchMedia === "function"
+  && (window.matchMedia("(max-width: 720px)").matches || window.matchMedia("(display-mode: standalone)").matches)));
+
+const clearBackgroundTimers = () => {
+  clearTimeout(bgTimer);
+  bgTimer = null;
+  clearTimeout(bgDeadlineTimer);
+  bgDeadlineTimer = null;
+  bgHiddenAt = null;
+  bgPauseAfterPending = false;
+};
+
+const cancelReconnect = () => {
+  connectGen += 1;
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  clearInterval(countdown);
+  countdown = null;
+  if (loginAbort) {
+    loginAbort.abort();
+    loginAbort = null;
+  }
+};
+
+const pauseInBackground = () => {
+  clearBackgroundTimers();
+  if (!document.hidden || session.ended || pausedInBackground) return;
+  pausedInBackground = true;
+  cancelReconnect();
+  if (activeSocket) {
+    try {
+      activeSocket.close(1000);
+    } catch {
+      // Ignore close errors.
+    }
+  } else {
+    setLive("connecting", "Paused");
+  }
+};
 
 const connect = () => {
+  cancelReconnect();
+  const prev = activeSocket;
+  activeSocket = null;
+  if (prev) {
+    if (composer.socket === prev) lostPending();
+    try {
+      prev.close(1000);
+    } catch {
+      // Ignore close errors.
+    }
+  }
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
   const socket = new WebSocket(`${scheme}//${location.host}/chat/ws/${address}`);
+  activeSocket = socket;
   let opened = null;
   let closed = null; // the reason of servr.closed
   session.ended = false;
@@ -859,11 +1089,13 @@ const connect = () => {
   setState(null, null, null);
 
   socket.addEventListener("open", () => {
+    if (activeSocket !== socket) return;
     opened = Date.now();
     setLive("live", "Live");
   });
 
   socket.addEventListener("message", (event) => {
+    if (activeSocket !== socket) return;
     let line;
     try {
       line = JSON.parse(event.data);
@@ -882,23 +1114,30 @@ const connect = () => {
   });
 
   socket.addEventListener("close", () => {
+    if (activeSocket !== socket) return;
+    activeSocket = null;
     lostPending();
-    composer.why = "Send and Stop are off until the connection is back.";
+    if (pausedInBackground) {
+      setLive("connecting", "Paused");
+      return;
+    }
+    composer.why = noSendWhy(" until the connection is back.");
     drawComposer();
     if (closed === "session_end") {
-      composer.why = "Send and Stop are off: the login of this page ended.";
+      composer.why = noSendWhy(": the login of this page ended.");
       drawComposer();
       loginEnded("The login session of this page ended, so servr closed the connection.");
       return;
     }
     if (session.ended || CLOSED_FOR_GOOD.includes(closed)) {
-      composer.why = "Send and Stop are off: the connection ended.";
+      composer.why = noSendWhy(": the connection ended.");
       drawComposer();
       setLive("ended", "Ended");
       setLoading("");
       if (closed === "bridge_missing") view.missing.hidden = false;
       showEnd(session.ended && session.endText ? session.endText : pick(CLOSED, closed) ?? "The connection ended.");
       chat.dataset.ended = "";
+      drawWaitingAsk();
       keepEnd();
       return;
     }
@@ -911,11 +1150,19 @@ const connect = () => {
       left -= 1;
       if (left > 0) setLive("retry", `Reconnecting, next try in ${left}s`);
     }, 1000);
-    setTimeout(async () => {
+    const gen = connectGen;
+    reconnectTimer = setTimeout(async () => {
+      reconnectTimer = null;
       clearInterval(countdown);
+      countdown = null;
+      if (gen !== connectGen || pausedInBackground || activeSocket !== null) return;
       setLive("retry", "Reconnecting");
-      if (await loggedOut()) {
-        composer.why = "Send and Stop are off: the login of this page ended.";
+      const controller = new AbortController();
+      loginAbort = controller;
+      const out = await loggedOut(controller);
+      if (gen !== connectGen || pausedInBackground || activeSocket !== null) return;
+      if (out) {
+        composer.why = noSendWhy(": the login of this page ended.");
         drawComposer();
         loginEnded("The login of this page ended, for example at a restart of servr.");
         return;
@@ -925,6 +1172,54 @@ const connect = () => {
     wait = Math.min(wait * 2, LONGEST_WAIT);
   });
 };
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearBackgroundTimers();
+    if (!isPhoneContext()) return;
+    if (reconnectTimer !== null || loginAbort !== null) {
+      cancelReconnect();
+      if (!session.ended && !chat.hasAttribute("data-ended")) {
+        pausedInBackground = true;
+        setLive("connecting", "Paused");
+      }
+      return;
+    }
+    if (!activeSocket || session.ended) return;
+    bgHiddenAt = Date.now();
+    bgTimer = setTimeout(() => {
+      bgTimer = null;
+      if (!document.hidden || session.ended) return;
+      if (composer.pending.size === 0) {
+        pauseInBackground();
+        return;
+      }
+      const elapsed = Date.now() - (bgHiddenAt ?? Date.now());
+      const remaining = BG_DEADLINE_MS - elapsed;
+      if (remaining <= 0) {
+        pauseInBackground();
+        return;
+      }
+      bgPauseAfterPending = true;
+      bgDeadlineTimer = setTimeout(() => {
+        bgDeadlineTimer = null;
+        if (document.hidden && bgPauseAfterPending) pauseInBackground();
+      }, remaining);
+    }, BG_PAUSE_MS);
+  } else {
+    clearBackgroundTimers();
+    const shouldResume = pausedInBackground || (isPhoneContext() && (reconnectTimer !== null || loginAbort !== null));
+    if (shouldResume) {
+      pausedInBackground = false;
+      cancelReconnect();
+      if (!activeSocket && !session.ended && !chat.hasAttribute("data-ended")) {
+        wait = FIRST_WAIT;
+        setLive("connecting", "Connecting");
+        connect();
+      }
+    }
+  }
+});
 
 setLoading("The session loads.");
 connect();

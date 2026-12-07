@@ -1,4 +1,4 @@
-// Pickr selection, naming, wheel stepping, text/Markdown block structure and rating rules for Compare and Feedback.
+// Pickr selection, naming, wheel stepping and text/Markdown block structure for Compare and Feedback.
 // Pure DOM and state helpers with no external dependency, so the page and JSDOM tests run the same code.
 
 /** Attribute on the Pickr overlay inside an option frame or container. The overlay and its children are never part of a chain or path. */
@@ -16,13 +16,18 @@ export const PICKR_LIMITS = Object.freeze({
   comment: 8000,
 });
 
-/** The four star ratings and their meanings. The store sets `meaning` from `rating` using `slug`. */
-export const PICKR_RATINGS = Object.freeze({
-  1: Object.freeze({ rating: 1, slug: "do-not-use", short: "do not use", text: "Bad. Do not use it." }),
-  2: Object.freeze({ rating: 2, slug: "redeeming", short: "redeeming", text: "It has redeeming qualities. See the comment." }),
-  3: Object.freeze({ rating: 3, slug: "like-needs-work", short: "like, needs work", text: "I like it or its concept, but it needs improvement or an alternate." }),
-  4: Object.freeze({ rating: 4, slug: "use", short: "use / adapt", text: "Use it, or adapt the concept." }),
-});
+/** A mark of a legacy client: a star rating of 1 to 4 and no comment (absent or blank). It says nothing now. */
+export function legacyRatingOnly(mark) {
+  return Number.isInteger(mark.rating) && mark.rating >= 1 && mark.rating <= 4 &&
+    (mark.comment === undefined || (typeof mark.comment === "string" && !mark.comment.trim()));
+}
+
+/** The saved marks that a view or a reply shows: a legacy rating-only mark is left out, and no mark keeps `rating` or `meaning`. */
+export function shownMarks(list) {
+  return list
+    .filter((mark) => !(Object.hasOwn(mark, "rating") && !(typeof mark.comment === "string" && mark.comment.trim())))
+    .map(({ rating: _rating, meaning: _meaning, ...rest }) => rest);
+}
 
 const SKIP_TEXT_TAGS = new Set(["script", "style", "noscript", "template"]);
 
@@ -106,16 +111,6 @@ const ownDom = (scope) => safeDom(typeof window !== "undefined" ? window : (scop
 
 /** The root element of a Pickr scope: `body` for a Document (HTML iframe), or the container Element itself (text/Markdown). */
 const pickrRoot = (scope, dom) => (!scope ? null : dom.type(scope) === 9 ? dom.body(scope) : dom.type(scope) === 1 ? scope : null);
-
-/** True when `value` is a whole number from 1 to 4. */
-export function isPickrRating(value) {
-  return Number.isInteger(value) && value >= 1 && value <= 4;
-}
-
-/** The store slug (`do-not-use`, `redeeming`, `like-needs-work`, `use`) for a rating from 1 to 4, or null. */
-export function pickrMeaning(rating) {
-  return isPickrRating(rating) ? PICKR_RATINGS[rating].slug : null;
-}
 
 /** True when `node` is the Pickr overlay or sits inside it, and for a node with more than MAX_STEPS ancestors. */
 export function isPickrOverlay(node, dom) {
@@ -351,9 +346,9 @@ export function createWheelStepper({ threshold = 24, intervalMs = 70 } = {}) {
 
 /**
  * Handle one Pickr key while the reticle shows on `current`.
- * Returns `{ handled, preventDefault, action, rating? }`.
+ * Returns `{ handled, preventDefault, action }`.
  */
-export function applyPickrKey(key, { current, existingComment = "", onStep, onSetRating, onRemove, onOpenDialog, onResetLevel } = {}) {
+export function applyPickrKey(key, { current, onStep, onRemove, onOpenDialog, onResetLevel } = {}) {
   if (!current) return { handled: false, preventDefault: false };
   const k = String(key ?? "").toLowerCase();
   if (k === "[") {
@@ -363,12 +358,6 @@ export function applyPickrKey(key, { current, existingComment = "", onStep, onSe
   if (k === "]") {
     onStep?.(-1);
     return { handled: true, preventDefault: true, action: "step" };
-  }
-  if (/^[1-4]$/.test(k)) {
-    const rating = Number(k);
-    onSetRating?.(current, rating);
-    if (rating === 2 && !String(existingComment).trim()) onOpenDialog?.(current, rating);
-    return { handled: true, preventDefault: true, action: "rate", rating };
   }
   if (k === "0" || k === "delete" || k === "backspace") {
     onRemove?.(current);

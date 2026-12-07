@@ -56,7 +56,7 @@ process.stdout.write(argv[1] === "create" ? JSON.stringify({ sessionId: id, url:
   const scratch = useScratchDir(t, dir, { stateDir });
   const read = async (file) => { try { return JSON.parse(await fs.readFile(file, "utf8")); } catch { return null; } };
   const cli = (args, extra = {}, input = "") => new Promise((resolve) => {
-    const child = spawn(process.execPath, [CLI, ...args], { env: { ...env, ...extra } });
+    const child = spawn(process.execPath, [CLI, ...args], { cwd: dir, env: { ...env, ...extra } });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => { stdout += chunk; });

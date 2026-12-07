@@ -192,3 +192,10 @@
 .a2ui-surface .a2-option-card > .a2-option:has(input:focus-visible) { outline: none; }
 .a2ui-surface .a2-option-extra { display: flex; flex-direction: column; gap: 8px; padding-left: 22px; min-width: 0; }
 .a2ui-surface .a2-option-card input[type="radio"] { accent-color: var(--keep, var(--accent)); }
+
+/* A fold button with a heading child (walkr_expanded): the heading holds the button. No browser margin; the title keeps
+   the size of its a2-hN class (on the heading and on the inner span), and the button takes the font of the heading. */
+.a2ui-surface .a2-tile-heading { margin: 0; }
+.a2ui-surface .a2-tile-heading > .a2-button { display: inline; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; letter-spacing: inherit; }
+.a2ui-surface .a2-tile-heading > .a2-button:hover:not(:disabled) { background: none; border-color: transparent; }
+.a2ui-surface .a2-tile-heading > .a2-button .a2-text { white-space: normal; }

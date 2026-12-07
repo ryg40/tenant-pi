@@ -40,7 +40,7 @@ function loopbackPeerCheck() {
   return (peer) => Boolean(peer) && isIP(peer) !== 0 && peers.check(peer, isIP(peer) === 6 ? "ipv6" : "ipv4");
 }
 
-/** The public origin of the servr config key walkrPublicOrigin, read once at the start; a bad value logs one line. */
+/** The public origin of the servr config key publicOrigin, read once at the start; a bad value logs one line. */
 function startPublicOrigin() {
   return publicOrigin(configPath(), (line) => {
     console.error(line);
@@ -138,7 +138,7 @@ export function createServer({ ownFiles = [], publicSite = startPublicOrigin(), 
       const frontHost = Boolean(anyPort) && Number(anyPort[1]) >= 1 && Number(anyPort[1]) <= 65535 && !hosted && loopbackPeer(peer);
       // A host of HUMAN_REVIEW_ALLOWED_HOSTS reaches Compare and the theme files from another computer.
       const allowedHost = allowedHosts().includes(host.toLowerCase());
-      // The host of the public origin (walkrPublicOrigin): a reverse proxy sends it unchanged through an SSH forward,
+      // The host of the public origin (publicOrigin): a reverse proxy sends it unchanged through an SSH forward,
       // so the peer is loopback. It reaches Compare and the theme files only, and the agent token is not valid for it.
       const publicHost = Boolean(publicSite) && host.toLowerCase() === publicSite.host && !hosted && loopbackPeer(peer);
       const page = pathname.startsWith("/_walkr/compare/") || pathname.startsWith("/_walkr/feedback/") || Object.hasOwn(THEME, pathname);
@@ -149,7 +149,9 @@ export function createServer({ ownFiles = [], publicSite = startPublicOrigin(), 
 
       // Compare and Feedback check the Origin of a page write only for a request that the front exception alone admitted.
       // A request of the public host has the rules of the public origin (compare-server.js, feedback-server.js).
-      const context = { viaFront: frontHost && !loopbackHost && !allowedHost, publicOrigin: publicHost ? publicSite.origin : null };
+      // `sections`: the page shows the band of servr, through a local front or on the public origin of the whole server.
+      const viaFront = frontHost && !loopbackHost && !allowedHost;
+      const context = { viaFront, publicOrigin: publicHost ? publicSite.origin : null, sections: viaFront || publicHost && publicSite.site === true };
       if (await compare(req, res, context)) return;
       if (await feedback(req, res, context)) return;
 

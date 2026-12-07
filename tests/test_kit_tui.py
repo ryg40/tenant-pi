@@ -17,6 +17,7 @@ from scripts import kit_tui
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/kit_tui.py'
+# A frozen fixture, not the active catalog: its texts are historical, for example the Walkr rating.
 FIXTURES = ROOT / 'tests/fixtures/kit_tui'
 DOWN = b'\x1bOB'
 

@@ -18,6 +18,7 @@ import shutil
 import stat
 import tempfile
 import unicodedata
+from urllib.parse import urlsplit
 
 # The service name of servr: the `service` of /healthz, the Server header and the folder of the config and the state.
 SERVICE = 'tenant-servr'
@@ -46,15 +47,54 @@ REMOTE = re.compile(r'(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,31}@)?[A-Za-z0-9][A-Za-z0-
 REMOTE_RULE = ('remote is a plain SSH destination: a host name or alias, or user@host, of letters, digits, '
                '".", "_" and "-"; it starts with a letter or a digit; at most 32 characters for the user and 253 '
                'for the host')
-# The key `walkrPublicOrigin`: the one public origin of the Walkr Compare page behind a reverse proxy, exactly
-# `https://<name>` or `https://<name>:<port>`. The name is a DNS name of letters, digits, "-" and "."; it is no IP
-# address and no loopback name; the port is 1 to 65535 with no leading zero and not 443 (write no port for 443, as a
-# browser sends none). The JavaScript copy of this rule is PUBLIC_ORIGIN in packages/walkr/src/allowed-hosts.js.
-PUBLIC_KEY = 'walkrPublicOrigin'
+# The key `publicOrigin`: the one public origin of the whole server behind a reverse proxy, exactly `https://<name>`
+# or `https://<name>:<port>`. The name is a DNS name of letters, digits, "-" and "."; it is no IP address and no
+# loopback name; the port is 1 to 65535 with no leading zero and not 443 (write no port for 443, as a browser sends
+# none). The old key `walkrPublicOrigin` has the same rule and its old scope: it counts only when `publicOrigin` is
+# absent, and then opens only the Walkr page (/walkr and its pass list), as before. The JavaScript copy of this rule is
+# PUBLIC_ORIGIN in packages/walkr/src/allowed-hosts.js.
+PUBLIC_KEY = 'publicOrigin'
+OLD_PUBLIC_KEY = 'walkrPublicOrigin'
 LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
 PUBLIC_ORIGIN = re.compile(r'https://(?P<name>' + LABEL + r'(?:\.' + LABEL + r')*)(?::(?P<port>[1-9][0-9]{0,4}))?')
-PUBLIC_RULE = ('walkrPublicOrigin is one origin https://NAME or https://NAME:PORT: a DNS name (no IP address, no '
+PUBLIC_RULE = ('publicOrigin is one origin https://NAME or https://NAME:PORT: a DNS name (no IP address, no '
                'loopback name), no path, no query, no user part; a port from 1 to 65535 and not 443')
+# The keys `tailnetServeHost` and `tailnetOwnerLogin`: the host of `tailscale serve` for this server, `NAME` or
+# `NAME:PORT` by the name and port rule of publicOrigin, with a name that ends in `.ts.net`; and the Tailscale login of
+# the owner, 1 to 320 visible ASCII characters (an RFC 2047 value of a non-ASCII login is ASCII too). Only both keys
+# together turn the admission of the serve host on.
+TAILNET_HOST_KEY = 'tailnetServeHost'
+TAILNET_LOGIN_KEY = 'tailnetOwnerLogin'
+TAILNET_RULE = (f'{TAILNET_HOST_KEY} is NAME or NAME:PORT, a name that ends in .ts.net (the port rule of '
+                f'publicOrigin), and {TAILNET_LOGIN_KEY} is 1 to 320 visible ASCII characters; set both keys or '
+                'neither')
+# The key `ownerRailUpstream`: the loopback WebSocket address of the owner-task producer, `ws://127.0.0.1:<port>/a2ui`
+# with port 1 to 65535 and no leading zero. Absent or null turns the owner-rail proxy off.
+OWNER_RAIL_KEY = 'ownerRailUpstream'
+OWNER_RAIL_UPSTREAM = re.compile(r'ws://127\.0\.0\.1:(?P<port>[1-9][0-9]{0,4})/a2ui')
+OWNER_RAIL_RULE = f'{OWNER_RAIL_KEY} is ws://127.0.0.1:PORT/a2ui on loopback, with PORT from 1 to 65535'
+# The key `ownerRailHostName`: the name of the host of the owner-task producer, shown as a label on each owner row of
+# the inbox. Absent or null shows no label.
+OWNER_RAIL_HOST_KEY = 'ownerRailHostName'
+OWNER_RAIL_HOST_MAX = 40
+OWNER_RAIL_HOST_RULE = (f'{OWNER_RAIL_HOST_KEY} is a string of 1 to {OWNER_RAIL_HOST_MAX} characters with no '
+                        'control character')
+# The Chatr phone PWA keys: per-host manifest name, theme color, icon tint, and the optional link to another host's
+# Chatr PWA. Absent or null values take the safe defaults below.
+CHAT_PWA_NAME_KEY = 'chatPwaName'
+CHAT_PWA_THEME_KEY = 'chatPwaThemeColor'
+CHAT_PWA_TINT_KEY = 'chatPwaIconTint'
+CHAT_OTHER_HOST_URL_KEY = 'chatOtherHostUrl'
+CHAT_OTHER_HOST_NAME_KEY = 'chatOtherHostName'
+CHAT_PWA_DEFAULTS = {
+    'name': 'Herdr',
+    'theme_color': '#1a1446',
+    'icon_tint': '#ffd000',
+    'other_host_url': None,
+    'other_host_name': None,
+}
+HEX_COLOR = re.compile(r'#[0-9a-fA-F]{6}')
+PWA_PATH = re.compile(r'(?:/[A-Za-z0-9._~-]*)*')
 # The config keys of the old remote and clone design: the CLI keeps them in the file and ignores them.
 OLD_KEYS = ('origin', 'tokenFile', 'clone')
 # A file of an artifact directory opens with no symlink at the last part of its path.
@@ -147,15 +187,132 @@ def valid_public_origin(value):
 
 
 def public_origin_of(data):
-    """The origin of the key walkrPublicOrigin, or None when the key is absent. Raises ConfigError for a value that
-    does not fit PUBLIC_RULE."""
-    value = data.get(PUBLIC_KEY)
+    """(origin, site): the origin of the key publicOrigin with site True (the whole server), or of the old key
+    walkrPublicOrigin with site False (the Walkr page only) when publicOrigin is absent; (None, False) when both keys
+    are absent or null. Raises ConfigError for a value that does not fit PUBLIC_RULE: a bad publicOrigin never falls
+    back to the old key."""
+    key = PUBLIC_KEY if PUBLIC_KEY in data else OLD_PUBLIC_KEY
+    value = data.get(key)
     if value is None:
-        return None
+        return None, False
     origin = valid_public_origin(value)
     if origin is None:
-        raise ConfigError(f'{PUBLIC_RULE}; the value in {config_path()} is not one')
-    return origin
+        raise ConfigError(f'{PUBLIC_RULE.replace(PUBLIC_KEY, key, 1)}; the value in {config_path()} is not one')
+    return origin, key == PUBLIC_KEY
+
+
+def tailnet_of(data):
+    """(serve host, owner login) of the keys tailnetServeHost and tailnetOwnerLogin, the host in lower case; None when
+    both keys are absent or null. Raises ConfigError when only one is set or a value does not fit TAILNET_RULE."""
+    host, login = data.get(TAILNET_HOST_KEY), data.get(TAILNET_LOGIN_KEY)
+    if host is None and login is None:
+        return None
+    origin = valid_public_origin('https://' + host) if isinstance(host, str) else None
+    host = origin and origin.removeprefix('https://')
+    if (not host or not host.partition(':')[0].endswith('.ts.net')
+            or not isinstance(login, str) or not re.fullmatch(r'[!-~]{1,320}', login)):
+        raise ConfigError(f'{TAILNET_RULE}; the values in {config_path()} are not')
+    return host, login
+
+
+def owner_rail_upstream_of(data):
+    """('127.0.0.1', port, '/a2ui') of the key ownerRailUpstream; None when the key is absent or null. Raises
+    ConfigError for any other value."""
+    value = data.get(OWNER_RAIL_KEY)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.isascii():
+        raise ConfigError(f'{OWNER_RAIL_RULE}; the value in {config_path()} is not')
+    match = OWNER_RAIL_UPSTREAM.fullmatch(value)
+    if match is None or int(match.group('port')) > 65535:
+        raise ConfigError(f'{OWNER_RAIL_RULE}; the value in {config_path()} is not')
+    return '127.0.0.1', int(match.group('port')), '/a2ui'
+
+
+def owner_rail_host_name_of(data):
+    """The label of the key ownerRailHostName (valid_pwa_label, at most OWNER_RAIL_HOST_MAX characters); None when the
+    key is absent or null. Raises ConfigError for any other value, also for a control character anywhere in the raw
+    string."""
+    value = data.get(OWNER_RAIL_HOST_KEY)
+    if value is None:
+        return None
+    if isinstance(value, str) and re.search(r'[\x00-\x1f\x7f-\x9f]', value):
+        raise ConfigError(f'{OWNER_RAIL_HOST_RULE}; the value in {config_path()} is not')
+    label = valid_pwa_label(value)
+    if label is None or len(label) > OWNER_RAIL_HOST_MAX:
+        raise ConfigError(f'{OWNER_RAIL_HOST_RULE}; the value in {config_path()} is not')
+    return label
+
+
+def valid_pwa_label(value):
+    """A clean single-line label of 1 to 60 characters, or None."""
+    if not isinstance(value, str):
+        return None
+    cleaned = without_format(value).strip()
+    if not cleaned or len(cleaned) > 60 or re.search(r'[\x00-\x1f\x7f-\x9f]', cleaned):
+        return None
+    return cleaned
+
+
+def valid_hex_color(value):
+    """A 6-digit hex color `#rrggbb` in lower case, or None."""
+    if not isinstance(value, str) or not HEX_COLOR.fullmatch(value):
+        return None
+    return value.lower()
+
+
+def valid_other_host_url(value):
+    """An https URL of another host's PWA (valid public origin plus optional safe path), or None."""
+    if not isinstance(value, str) or not value.isascii() or len(value) > 256:
+        return None
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return None
+    if parts.scheme.lower() != 'https' or parts.username is not None or parts.password is not None:
+        return None
+    if parts.query or parts.fragment:
+        return None
+    origin = valid_public_origin(f'https://{parts.netloc}')
+    if origin is None or not PWA_PATH.fullmatch(parts.path):
+        return None
+    if '..' in parts.path.split('/'):
+        return None
+    return origin + (parts.path or '/chat')
+
+
+def chat_pwa_of(data):
+    """The Chatr phone PWA settings dict from `data` with safe defaults for absent or null keys. Raises ConfigError
+    when a present non-null value is not valid."""
+    result = dict(CHAT_PWA_DEFAULTS)
+    if data.get(CHAT_PWA_NAME_KEY) is not None:
+        name = valid_pwa_label(data[CHAT_PWA_NAME_KEY])
+        if name is None:
+            raise ConfigError(f'{CHAT_PWA_NAME_KEY} in {config_path()} is not a single-line name of 1 to 60 characters')
+        result['name'] = name
+    if data.get(CHAT_PWA_THEME_KEY) is not None:
+        color = valid_hex_color(data[CHAT_PWA_THEME_KEY])
+        if color is None:
+            raise ConfigError(f'{CHAT_PWA_THEME_KEY} in {config_path()} is not a #rrggbb hex color')
+        result['theme_color'] = color
+    if data.get(CHAT_PWA_TINT_KEY) is not None:
+        tint = valid_hex_color(data[CHAT_PWA_TINT_KEY])
+        if tint is None:
+            raise ConfigError(f'{CHAT_PWA_TINT_KEY} in {config_path()} is not a #rrggbb hex color')
+        result['icon_tint'] = tint
+    if data.get(CHAT_OTHER_HOST_URL_KEY) is not None:
+        url = valid_other_host_url(data[CHAT_OTHER_HOST_URL_KEY])
+        if url is None:
+            raise ConfigError(f'{CHAT_OTHER_HOST_URL_KEY} in {config_path()} is not an https PWA address')
+        result['other_host_url'] = url
+    if data.get(CHAT_OTHER_HOST_NAME_KEY) is not None:
+        other_name = valid_pwa_label(data[CHAT_OTHER_HOST_NAME_KEY])
+        if other_name is None:
+            raise ConfigError(f'{CHAT_OTHER_HOST_NAME_KEY} in {config_path()} is not a single-line name of 1 to 60 characters')
+        result['other_host_name'] = other_name
+    if result['other_host_url'] and not result['other_host_name']:
+        result['other_host_name'] = urlsplit(result['other_host_url']).hostname
+    return result
 
 
 KEY_STORE_KEY = 'keyStore'

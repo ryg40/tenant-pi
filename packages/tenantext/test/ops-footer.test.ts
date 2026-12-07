@@ -576,6 +576,18 @@ function harness(gitRefresh: () => Promise<GitSnapshot> = async () => unknown(),
     stats: () => ({ contextDisposed, subscriptions, gitDisposed, healthDisposed, gitRefreshes, refreshes, renders, handlers: [...handlers.values()].reduce((n, s) => n + s.size, 0), bus: [...bus.values()].reduce((n, s) => n + s.size, 0) }),
   };
 }
+/** Sets a color-capable environment for one runtime test and restores TERM and NO_COLOR after it. */
+function withColorEnv(t: { after(fn: () => void): void }) {
+  const saved = { TERM: process.env.TERM, NO_COLOR: process.env.NO_COLOR };
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.TERM = "xterm-256color";
+  delete process.env.NO_COLOR;
+}
 test("runtime has no factory work, owns footer after start, and cleans all resources", async () => {
   const h = harness(); h.install();
   assert.equal(h.stats().gitRefreshes, 0); assert.equal(h.stats().refreshes, 0); assert.equal(Boolean(h.component), false);
@@ -635,7 +647,8 @@ test("runtime: a new session uses layout v4 with no row above the editor; layout
   await h.command("help"); assert.match(h.notices.at(-1)!, /layout v4\|v3\|help/);
   await h.emit("session_shutdown"); assert.equal(h.top, undefined);
 });
-test("runtime report uses only published MCP state and secret-free bus data", async () => {
+test("runtime report uses only published MCP state and secret-free bus data", async t => {
+  withColorEnv(t);
   const h = harness(); h.install(); await h.emit("session_start");
   await h.command("report"); assert.ok(!h.notices.at(-1)!.includes("MCP ok"));
   h.extStatuses.set("openviking", "OV ✗ sessionId=SECRET");
@@ -844,7 +857,8 @@ async function runQuota(source: ReturnType<typeof codexSource>, seconds: number,
   }
 }
 const codexRow = (h: ReturnType<typeof harness>) => h.footer(160).split("\n").find(row => row.includes("Codex1")) ?? "";
-test("an idle footer shows no stale quota while one refresh a poll works, then stale after two polls and one fetch", async () => {
+test("an idle footer shows no stale quota while one refresh a poll works, then stale after two polls and one fetch", async t => {
+  withColorEnv(t);
   mock.timers.enable({ apis: ["setInterval", "Date"], now: idleStart });
   try {
     const h = harness(async () => cleanRepo()); const source = codexSource(h);
@@ -882,7 +896,8 @@ test("the footer gives a Claude and a Copilot reading its floor: no stale before
     } finally { mock.timers.reset(); }
   }
 });
-test("a long footer poll shows no stale quota while the refresh works", async () => {
+test("a long footer poll shows no stale quota while the refresh works", async t => {
+  withColorEnv(t);
   mock.timers.enable({ apis: ["setInterval", "Date"], now: idleStart });
   try {
     const h = harness(async () => cleanRepo()); const source = codexSource(h);

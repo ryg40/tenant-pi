@@ -281,9 +281,11 @@ const text = (value: string) => [{ type: "text" as const, text: value }];
 interface SpawnRun { code: number | null; signal: string | null; stdout: string; stderr: string; timedOut: boolean; aborted: boolean }
 
 /** Run spawn.py with an argument list and no shell, in a process group of its own. A timeout or an abort ends the group. */
-function runSpawn(script: string, args: string[], cwd: string, limitSeconds: number, abort?: AbortSignal): Promise<SpawnRun> {
+function runSpawn(script: string, args: string[], cwd: string, limitSeconds: number, abort?: AbortSignal, sessionFile?: string): Promise<SpawnRun> {
 	return new Promise((done, fail) => {
-		const child = spawn("python3", [script, ...args], { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+		// PI_SESSION_FILE names the transcript of this session, as the bash tool of Pi does: spawn.py reads the role models in it.
+		const env = sessionFile ? { ...process.env, PI_SESSION_FILE: sessionFile } : process.env;
+		const child = spawn("python3", [script, ...args], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
 		let stdout = "", stderr = "", timedOut = false, aborted = false;
 		child.stdout?.setEncoding("utf8").on("data", (chunk: string) => { stdout = (stdout + chunk).slice(-CAPTURE_LIMIT); });
 		child.stderr?.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-CAPTURE_LIMIT); });
@@ -304,13 +306,16 @@ function runSpawn(script: string, args: string[], cwd: string, limitSeconds: num
 }
 
 /** The facts of a started pane from the JSON line of spawn.py. */
-export interface SpawnFacts { name: string; say?: string; pane_id: string; model: string | null; model_source: string | null; thinking: string | null; placement: string | null; status: string | null }
+export interface SpawnFacts { name: string; say?: string; pane_id: string; model: string | null; model_source: string | null; thinking: string | null; placement: string | null; status: string | null; role_models?: Record<string, unknown> }
 
 function spawnFacts(line: Record<string, unknown> | undefined): SpawnFacts | undefined {
 	const field = (key: string) => typeof line?.[key] === "string" ? line[key] as string : null;
 	const name = field("name"), pane = field("pane_id"), say = field("say");
 	if (!name || !pane) return undefined;
-	return { name, ...(say ? { say } : {}), pane_id: pane, model: field("model"), model_source: field("model_source"), thinking: field("thinking"), placement: field("placement"), status: field("status") };
+	// role_models: the role models in force and the check of spawn.py (SPAWN.md), when spawn.py reports them.
+	const roleModels = line?.role_models;
+	const audit = roleModels && typeof roleModels === "object" && !Array.isArray(roleModels) ? { role_models: roleModels as Record<string, unknown> } : {};
+	return { name, ...(say ? { say } : {}), pane_id: pane, model: field("model"), model_source: field("model_source"), thinking: field("thinking"), placement: field("placement"), status: field("status"), ...audit };
 }
 
 interface SpawnParams {
@@ -326,11 +331,12 @@ interface SpawnParams {
 	label?: string;
 	unattended?: boolean;
 	strict?: boolean;
+	owner_word?: string;
 	extra_args?: string[];
 }
 
 /** The argument list of spawn.py. The native arguments of the harness follow `--`. */
-export function spawnArgs(params: Pick<SpawnParams, "harness" | "role" | "account" | "model" | "thinking" | "cwd" | "unattended" | "strict" | "extra_args">): string[] {
+export function spawnArgs(params: Pick<SpawnParams, "harness" | "role" | "account" | "model" | "thinking" | "cwd" | "unattended" | "strict" | "owner_word" | "extra_args">): string[] {
 	const args = ["--harness", params.harness, "--role", params.role];
 	if (params.account) args.push("--account", params.account);
 	if (params.model?.trim()) args.push("--model", params.model.trim());
@@ -338,6 +344,7 @@ export function spawnArgs(params: Pick<SpawnParams, "harness" | "role" | "accoun
 	args.push("--cwd", params.cwd);
 	if (params.strict) args.push("--strict");
 	if (params.unattended) args.push("--unattended");
+	if (params.owner_word?.trim()) args.push("--owner-word", params.owner_word.trim());
 	if (params.extra_args?.length) args.push("--", ...params.extra_args);
 	return args;
 }
@@ -481,7 +488,7 @@ export default function herdrWatch(pi: ExtensionAPI) {
 		if (abort?.aborted) throw new Error("The tool call was stopped before spawn.py started. No pane was started.");
 
 		const limit = spawnTimeoutSeconds(params.harness);
-		const run = await runSpawn(found.path, spawnArgs({ ...params, cwd }), ctx.cwd, limit, abort);
+		const run = await runSpawn(found.path, spawnArgs({ ...params, cwd }), ctx.cwd, limit, abort, ctx.sessionManager?.getSessionFile?.());
 		const facts = spawnFacts(lastJsonLine(run.stdout));
 		// An agy spawn that was stopped in the wait for its first turn printed no JSON line, but named its pane on stderr.
 		const started = facts ? undefined : startedPane(run.stderr);
@@ -583,8 +590,8 @@ export default function herdrWatch(pi: ExtensionAPI) {
 			harness: stringEnum(HARNESSES, { description: "The agent program: pi, claude or agy (the Antigravity CLI; it gets the role prompt and the task like the other harnesses)" }),
 			role: stringEnum(ROLES, { description: "The role of the task session. coordinator is refused: a coordinator is a primary session." }),
 			account: Type.Optional(stringEnum(["1", "2"] as const, { description: "claude only: start claude1 or claude2 in place of claude, as spawn.py --account. spawn.py refuses it for another harness." })),
-			model: Type.Optional(Type.String({ description: "pi: provider/model or a name that pi --list-models finds one time. claude: a model ID or a CLI alias. agy: a slug of agy models. Omit it only when models.json of the herdr skill names a model for the role and the harness: without a model, spawn.py starts no pi or claude pane and the call returns its exit 2; agy starts with its default model." })),
-			thinking: Type.Optional(Type.String({ description: "off, minimal, low, medium, high, xhigh or max. Omit it for the level of models.json or of the harness." })),
+			model: Type.Optional(Type.String({ description: "pi: provider/model or a name that pi --list-models finds one time. claude: a model ID or a CLI alias. agy: a slug of agy models. Omit it only when the role models in force or models.json of the herdr skill name a model for the role and the harness: without a model, spawn.py starts no pi or claude pane and the call returns its exit 2; agy starts with its default model. With role models in force, give their exact model ID (no alias) or omit it; another model, or a model, provider, thinking or effort flag in extra_args (for claude also --settings), is refused with exit 5 unless owner_word is given." })),
+			thinking: Type.Optional(Type.String({ description: "off, minimal, low, medium, high, xhigh or max. Omit it for the level of the role models in force (same harness and account; an agy slug that carries an effort keeps it), else of models.json or of the harness." })),
 			cwd: Type.String({ description: "Absolute working directory of the new agent" }),
 			prompt: Type.Optional(Type.String({ description: "The task text. Give this or prompt_file." })),
 			prompt_file: Type.Optional(Type.String({ description: "Path of a file with the task. Give this or prompt." })),
@@ -592,6 +599,7 @@ export default function herdrWatch(pi: ExtensionAPI) {
 			label: Type.Optional(Type.String({ description: "A short label for the notification" })),
 			unattended: Type.Optional(Type.Boolean({ description: "claude write roles only: allow edits in advance; the auto mode still decides each shell command. Only when the user asks for an unattended worker. Default false." })),
 			strict: Type.Optional(Type.Boolean({ description: "Hard tool limits of the role (SPAWN.md). Only when the user asks for them. Default false." })),
+			owner_word: Type.Optional(Type.String({ description: "A later word of the owner for this task or this role, as spawn.py --owner-word. Only when the owner chose inputs that differ from the role models in force (exit 5 of spawn.py); give the words of the owner." })),
 			extra_args: Type.Optional(Type.Array(Type.String(), { description: "Native arguments of the harness, passed after --" })),
 		}),
 		execute: async (_id, params, signal, _onUpdate, ctx) => spawnAndWatch(params, signal, ctx),

@@ -8,9 +8,9 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
 import { listen, request, stopProcess, useScratchDir } from "./server-fixtures.js";
-import { readRating, starsLabel, starsText, stepRating } from "../src/compare-stars.js";
 import { FROM_FEEDBACK, NO_FIT } from "../src/compare.js";
 import { CompareStore } from "../src/compare-store.js";
+import { hash } from "../src/store-files.js";
 import { tmpRoot } from "./tmp-root.js";
 
 const run = promisify(execFile);
@@ -86,7 +86,7 @@ test("a session keeps its exact options, takes one final result from the page, a
 
   const session = `sessions/${first.result.sessionId}`;
   const browser = await owner(s, first.path);
-  for (const [route, payload] of [["submit", { actionId: "x", pick: "a" }], ["rate", { actionId: "x", rating: 4 }], ["seen", {}]]) {
+  for (const [route, payload] of [["submit", { actionId: "x", pick: "a" }], ["seen", {}]]) {
     const refused = await s.agent(`${session}/${route}`, { method: "POST", body: payload });
     assert.equal(refused.status, 403, `the agent credential must not ${route}`);
   }
@@ -125,40 +125,77 @@ test("a session keeps its exact options, takes one final result from the page, a
   assert.equal((await s.agent(session)).json.error.code, "RECOVERY_REQUIRED", "a changed record fails its checksum");
 });
 
-test("a rating is a whole number from 1 to 4, comes only from the page, and a later rating replaces the shown one", async (t) => {
+test("an old stored session with rating fields still loads without exposing ratings", async (t) => {
   const f = await setup(t);
-  const s = await serve(t, f);
-  const { result, path: pagePath } = await created(s);
-  const session = `sessions/${result.sessionId}`;
-  const browser = await owner(s, pagePath);
-  for (const rating of [0, 5, 2.5, "3", null]) {
-    const refused = await browser.call(`${session}/rate`, { method: "POST", body: { actionId: `bad-${rating}`, rating, scale: 4 } });
-    assert.equal(refused.json.error.code, "INVALID_REQUEST", `rating ${rating} must be refused`);
-  }
-  const pending = await browser.call(`${session}/rate`, { method: "POST", body: { actionId: "pending", rating: 4 } });
-  assert.equal(pending.json.view.rating.value, 2);
-  const legacy = { actionId: "rate-1", rating: 9, note: "Good options" };
-  const first = await browser.call(`${session}/rate`, { method: "POST", body: legacy });
-  assert.equal(first.status, 200, first.text);
-  assert.equal(first.json.view.rating.value, 3);
-  assert.equal((await browser.call(`${session}/rate`, { method: "POST", body: legacy })).json.result.replay, true);
-  assert.equal((await browser.call(`${session}/rate`, { method: "POST", body: { actionId: "rate-1", rating: 11 } })).json.error.code, "ACTION_CONFLICT");
-  const later = await browser.call(`${session}/rate`, { method: "POST", body: { actionId: "rate-2", rating: 4, scale: 4 } });
-  assert.equal(later.json.view.rating.value, 4);
-  assert.deepEqual(later.json.view.ratings.map((rating) => rating.value), [2, 3, 4], "each rating stays in the record");
-  assert.equal((await s.agent("sessions")).json.sessions[0].rating, 4);
+  const store = new CompareStore({ root: f.root });
+  const sid = "20261128T200000Z-abcdef012345";
+  const dir = path.join(f.root, "sessions", sid);
+  await fs.mkdir(f.root, { recursive: true, mode: 0o700 });
+  await fs.mkdir(path.join(f.root, "sessions"), { mode: 0o700 });
+  await fs.mkdir(dir, { mode: 0o700 });
+  const ts = "2026-11-28T20:00:00.000Z";
+  const legacyDoc = {
+    schema: "walkr-compare-session",
+    version: 1,
+    sessionId: sid,
+    createdAt: ts,
+    updatedAt: ts,
+    revision: 2,
+    status: "submitted",
+    createAction: { actionId: "legacy-create", requestSha256: hash("legacy-create"), at: ts },
+    workflow: "cfn-options",
+    title: "Legacy rated session",
+    brief: "Old record with session ratings and Pickr stars.",
+    clarifications: [],
+    repo: null,
+    source: null,
+    options: [
+      { optionId: "a", label: "Option A", format: "text", content: "Alpha", contentSha256: hash("Alpha") },
+      { optionId: "b", label: "Option B", format: "text", content: "Beta", contentSha256: hash("Beta") },
+    ],
+    seenAt: ts,
+    result: {
+      actionId: "legacy-submit",
+      requestSha256: hash("legacy-submit"),
+      pick: "a",
+      comments: {},
+      pickr: [
+        { optionId: "a", component: "p", path: "option > p", rating: 4, meaning: "use", comment: "Keep this", text: "Alpha" },
+        { optionId: "b", component: "p", path: "option > p", rating: 1, meaning: "avoid", text: "Beta" },
+      ],
+      submittedAt: ts,
+    },
+    outcome: null,
+    ratings: [{ actionId: "legacy-rate", requestSha256: hash("legacy-rate"), at: ts, value: 4, scale: 4, note: "Helpful" }],
+  };
+  const recordPath = path.join(dir, "session.json");
+  const raw = `${JSON.stringify({ ...legacyDoc, checksum: hash(JSON.stringify(legacyDoc)) })}\n`;
+  await fs.writeFile(recordPath, raw, { mode: 0o600 });
 
-  assert.equal(starsLabel(3), "3 of 4 stars");
-  assert.equal(starsLabel(null), "Not rated");
-  assert.equal(starsText(3), "★★★");
-  assert.equal(starsText(4), "★★★★");
-  assert.deepEqual([stepRating(null, 1), stepRating(1, -1), stepRating(4, 1), stepRating(2, 1)], [1, 1, 4, 3]);
+  const loaded = await store.read(sid);
+  assert.equal(loaded.status, "submitted");
+  assert.equal(loaded.result.pick, "a");
+  assert.equal(loaded.rating, undefined);
+  assert.equal(loaded.ratings, undefined);
+  const shown = [{ optionId: "a", component: "p", path: "option > p", comment: "Keep this", text: "Alpha" }];
+  assert.deepEqual(loaded.result.pickr, shown, "no rating, no meaning, no rating-only mark");
+  assert.deepEqual((await store.submit(sid, { actionId: "other", pick: "b" })).result.result.pickr, shown, "the same in a reply");
+  const listed = await store.list();
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].sessionId, sid);
+  assert.equal(listed[0].rating, undefined);
+  assert.equal(await fs.readFile(recordPath, "utf8"), raw);
 });
 
-test("older session ratings convert from half points to whole stars", () => {
-  for (const [points, stars] of [[10, 4], [9, 3], [5, 3], [4, 2], [3, 2], [2, 1], [1, 1]]) {
-    assert.equal(readRating({ value: points }).value, stars);
-  }
+test("a pick drops the star-only mark of an older client and refuses an invalid legacy mark", async (t) => {
+  const store = new CompareStore({ root: (await setup(t)).root });
+  const kept = { optionId: "short", component: "li", path: "option > li", comment: "Keep" };
+  const first = (await store.create(textRequest("legacy-1"))).result.sessionId;
+  const saved = await store.submit(first, { actionId: "s1", pick: "short", pickr: [{ optionId: "short", component: "p", path: "option > p", rating: 3 }, { ...kept, rating: 2 }] });
+  assert.deepEqual(saved.result.result.pickr, [kept]);
+  const second = (await store.create(textRequest("legacy-2"))).result.sessionId;
+  await assert.rejects(store.submit(second, { actionId: "s2", pick: "short", pickr: [{ optionId: "short", component: "p", path: "option > p", rating: 4, text: 42 }] }), { code: "INVALID_REQUEST" });
+  await assert.rejects(store.submit(second, { actionId: "s3", pick: "short", pickr: [{ optionId: "short", component: "p", path: "option > p", rating: 3 }, { ...kept, path: "option > p" }] }), { code: "INVALID_REQUEST" });
 });
 
 test("the session list is in time order and marks a session as new until the page opens it", async (t) => {
@@ -360,13 +397,6 @@ test("the page lists the sessions newest first, shows the type and the format of
   assert.match(page.$("decision").textContent, /Option B/, "the result shows the pick");
   assert.deepEqual(page.usable(), [], "no Submit can be used");
 
-  page.$("stars").querySelector('[data-rating="3"]').click();
-  assert.match(page.$("rateText").textContent, /3 of 4 stars, not saved/);
-  await page.click(page.$("rate"));
-  assert.equal((await s.agent(`sessions/${html.result.sessionId}`)).json.view.rating.value, 3);
-  assert.equal(page.$("stars").querySelectorAll(".is-on").length, 3);
-  assert.equal(page.$("rateText").textContent, "3 of 4 stars");
-
   // The older and newer buttons step through the list; a text session shows each version as clean text, with the original folded above.
   await page.click(page.$("newer"));
   assert.equal(page.$("type").dataset.type, "compare");
@@ -458,7 +488,7 @@ test("a submitted session with a long note and a long outcome still shows its re
   assert.deepEqual(page.usable(), [], "no Submit can be used");
 });
 
-test("folding and Solo keep frames, zoom, drafts and picks in place, including saved results and ratings", async (t) => {
+test("folding and Solo keep frames, zoom, drafts and picks in place, including saved results", async (t) => {
   const s = await serve(t, await setup(t));
   const made = await created(s);
   const page = await bootPage(t, s, made.path);
@@ -474,9 +504,6 @@ test("folding and Solo keep frames, zoom, drafts and picks in place, including s
   cards[0].querySelector(".zoom-out").click();
   const zoom = cards[0].querySelector(".cmp-body").dataset.zoom;
   cards[0].querySelector("[data-pick]").click();
-  page.$("stars").querySelector('[data-rating="3"]').click();
-  page.$("rateNote").value = "Useful options";
-  page.$("rateNote").dispatchEvent(new page.window.Event("input"));
 
   fold(cards[0], "left").click();
   const rail = cards[0].querySelector(".cmp-rail");
@@ -509,47 +536,12 @@ test("folding and Solo keep frames, zoom, drafts and picks in place, including s
   assert.equal(cards[0].querySelector(".cmp-body").dataset.zoom, zoom);
   assert.equal(cards[0].querySelector("textarea").value, "Keep this draft");
   assert.equal(cards[0].querySelector("[data-pick]").getAttribute("aria-pressed"), "true");
-  assert.equal(page.$("stars").querySelector('[aria-checked="true"]').dataset.rating, "3");
-  assert.equal(page.$("rateNote").value, "Useful options");
-  await page.click(page.$("rate"));
   await page.click(page.part("submit"));
   const saved = (await s.agent(`sessions/${made.result.sessionId}`)).json.view;
   assert.equal(saved.result.pick, "a");
   assert.deepEqual(saved.result.comments, { a: "Keep this draft" });
-  assert.equal(saved.rating.value, 3);
-  assert.equal(saved.rating.note, "Useful options");
   assert.equal(stage.querySelector('[data-option="a"]').dataset.fold, "right");
   assert.equal(stage.querySelector('[data-option="a"] .cmp-rail-pick').hidden, false);
-});
-
-test("the rating is a fold that is closed at the start, shows the saved rating in its summary, stays open through a new draw of the panel and a poll, and starts closed for a newly selected session", async (t) => {
-  const s = await serve(t, await setup(t));
-  const first = await created(s, htmlRequest("create-fold-1"));
-  const second = await created(s, textRequest("create-fold-2"));
-  const page = await bootPage(t, s, first.path);
-  const fold = page.$("rating");
-  const summary = () => fold.querySelector("summary").textContent;
-  assert.equal(fold.tagName, "DETAILS");
-  assert.ok(fold.contains(page.$("stars")) && fold.contains(page.$("rate")), "the stars and Save rating are in the fold");
-  assert.equal(fold.open, false, "the fold is closed at the start");
-  assert.match(summary(), /Rate this session.*Not rated/, "the summary names the action and the rating");
-
-  fold.open = true;
-  page.radio("b").click();
-  await page.click(page.part("submit"));
-  assert.deepEqual(page.usable(), [], "the panel is drawn again with the result: no Submit can be used");
-  assert.equal(fold.open, true, "a new draw of the panel keeps the fold open");
-  page.$("stars").querySelector('[data-rating="3"]').click();
-  await page.click(page.$("rate"));
-  assert.match(summary(), /Rate this session.*3 of 4 stars/, "the summary shows the saved rating");
-  await page.app.load();
-  assert.equal(fold.open, true, "a poll keeps the fold open");
-
-  page.$("sessions").querySelector(`[data-session="${second.result.sessionId}"]`).click();
-  await page.app.load();
-  assert.equal(page.$("sessions").querySelector('[aria-current="true"]').dataset.session, second.result.sessionId);
-  assert.equal(fold.open, false, "a newly selected session starts with the fold closed");
-  assert.match(summary(), /Rate this session.*Not rated/);
 });
 
 test("two-option folds support no pick, reset on session changes, and leave One option unchanged", async (t) => {
@@ -725,7 +717,6 @@ test("a held poll does not overwrite a submitted view", { timeout: 10000 }, asyn
   const made = await created(s, textRequest("create-held-poll"));
   const browser = await owner(s, made.path);
   const session = `sessions/${made.result.sessionId}`;
-  await browser.call(`${session}/seen`, { method: "POST", body: {} });
   let hold = false, release, captured;
   const held = new Promise((resolve) => { release = resolve; });
   const started = new Promise((resolve) => { captured = resolve; });
@@ -737,8 +728,8 @@ test("a held poll does not overwrite a submitted view", { timeout: 10000 }, asyn
       await held;
     }
   } });
-  // Change the list row so the next poll reads the still-open session again.
-  await browser.call(`${session}/rate`, { method: "POST", body: { actionId: "rate-before-poll", rating: 3, scale: 4 } });
+  // Change the list row (isNew: true -> false) so the next poll reads the still-open session again.
+  await browser.call(`${session}/seen`, { method: "POST", body: {} });
   hold = true;
   const poll = page.app.load();
   await started;

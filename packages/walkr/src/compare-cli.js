@@ -9,16 +9,17 @@ import { isCanonicalAbsolute } from "./canonical-path.js";
 import { posixOnlyRefusal } from "./posix-only.js";
 import { connect, disconnect } from "./sheprd-link.js";
 import { REMOTE_TIMEOUT_S, configPath, remoteHost, runRemote } from "./compare-remote.js";
+import { fillCreateOrigin, omitFields, unsupportedOriginFields } from "./session-origin.js";
 
 const HELP = `walkr-compare [--here] <command> (compatibility: walkr compare)
   create <absolute-request.json>|-             Submit { actionId, workflow, title, brief, options } with 2 to 4 options;
                                                print JSON with the session ID and the private page URL.
                                                With -, the JSON request comes on standard input.
-                                               With the key walkrPublicOrigin of the servr config file,
+                                               With the key publicOrigin of the servr config file,
                                                url is <public origin>/walkr#<session-id> (no secret) and
                                                localUrl is the private page URL on this computer
   open [<session-id>]                          Print the private page URL of this server run
-  list                                         Print the saved sessions, oldest first, with pick and rating
+  list                                         Print the saved sessions, oldest first, with pick
   view <session-id>                            Print one saved record as JSON. It sends no receipt.
   wait <session-id> [--timeout <seconds>]      Wait for the submitted result of the owner (default 240, max 3600).
                                                On a result it confirms the receipt to the page and prints receivedAt;
@@ -28,18 +29,17 @@ const HELP = `walkr-compare [--here] <command> (compatibility: walkr compare)
   outcome <session-id> <absolute-request.json>|-
                                                Save { actionId, summary }: what you did with the result
   close                                        Tell Sheprd that the run ended; print { "sheprd": ... }. Starts no server.
-                                               It does not close the page in Sheprd: Sheprd keeps it open for a rating.
 
 An option has { optionId, label, format, content } and an optional summary. format is html, text or markdown.
-Optional request fields: clarifications [{ question, answer }], repo { name, revision }, source { label, format, content }.
+Optional request fields: clarifications [{ question, answer }], repo { name, revision }, herdr { workspace }, source { label, format, content }.
 An HTML option shows in a sandboxed frame without scripts and without network. Inline styles, inline SVG
 and data: images work. Text and Markdown show as plain text. With a source, the page can mark the changed words.
 
 Sessions are saved under HUMAN_REVIEW_COMPARE_ROOT, default ~/.local/.walkr/compare, as
 <root>/sessions/<timestamped-session-id>/session.json. Records are never deleted.
 The page lists every session, the newest first, and marks a session as new until the owner opens it.
-Only the private page of the owner records the pick, the comments and the rating (1 to 4 whole stars).
-Relay the page URL to the owner; never open it, pick or rate.
+Only the private page of the owner records the pick and the comments.
+Relay the page URL to the owner; never open it or pick.
 Retry an uncertain request with the exact same file and action ID.
 A command starts the background Walkr server when none runs for the state directory.
 No browser opens automatically.
@@ -143,9 +143,22 @@ export async function runCompare(argv) {
     // The words are checked here first, so a refusal of valid words on the host means an older walkr-compare there.
     const options = parse(args);
     if (options.input) {
-      const input = await readRequest(options.input);
-      const words = options.command === "create" ? ["create", "-"] : ["outcome", options.session, "-"];
-      return runRemote(host, options.command, words, { input });
+      const raw = await readRequest(options.input);
+      if (options.command === "create") {
+        const parsed = JSON.parse(raw.toString("utf8"));
+        const { body, added } = fillCreateOrigin(parsed);
+        const input = added.length ? Buffer.from(JSON.stringify(body), "utf8") : raw;
+        return runRemote(host, options.command, ["create", "-"], {
+          input,
+          retryOnRefusal: added.length
+            ? (stderr) => {
+                const drop = unsupportedOriginFields(stderr, added);
+                return drop.length ? Buffer.from(JSON.stringify(omitFields(body, drop)), "utf8") : null;
+              }
+            : null,
+        });
+      }
+      return runRemote(host, options.command, ["outcome", options.session, "-"], { input: raw });
     }
     const seconds = options.command === "wait" ? options.seconds + REMOTE_TIMEOUT_S : REMOTE_TIMEOUT_S;
     return runRemote(host, options.command, args, { seconds });
@@ -163,9 +176,17 @@ export async function runCompare(argv) {
   const url = (route) => `http://${remote || `127.0.0.1:${server.port}`}${route}`;
   const session = options.session && `sessions/${options.session}`;
   if (options.command === "create") {
-    const answer = await request(server, "sessions", { method: "POST", body: await readJson(options.input) });
+    const { body, added } = fillCreateOrigin(await readJson(options.input));
+    let answer;
+    try {
+      answer = await request(server, "sessions", { method: "POST", body });
+    } catch (error) {
+      const drop = error.code === "INVALID_REQUEST" ? unsupportedOriginFields(error.message, added) : [];
+      if (!drop.length) throw error;
+      answer = await request(server, "sessions", { method: "POST", body: omitFields(body, drop) });
+    }
     const local = url(answer.path);
-    // With the key walkrPublicOrigin, the owner opens the short address on the public origin: its /walkr redirects to
+    // With the key publicOrigin, the owner opens the short address on the public origin: its /walkr redirects to
     // the page, and the browser keeps the fragment. A bad value is a line on standard error and no public address.
     const site = publicOrigin(configPath(), (line) => process.stderr.write(`${line}\n`));
     const made = { ...answer.result, status: answer.view.status, url: site ? `${site.origin}/walkr#${answer.result.sessionId}` : local,
@@ -208,7 +229,7 @@ export async function runCompare(argv) {
         receipt = { received: false };
         process.stderr.write(`The page did not get the receipt: ${error.message} Run walkr-compare received ${view.sessionId} to retry it.\n`);
       }
-      return json({ status: "ready", sessionId: view.sessionId, ...receipt, result: { ...result, ...(picked ? { pickLabel: picked.label } : {}) }, rating: view.rating?.value ?? null });
+      return json({ status: "ready", sessionId: view.sessionId, ...receipt, result: { ...result, ...(picked ? { pickLabel: picked.label } : {}) } });
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) return json({ status: "timeout" });

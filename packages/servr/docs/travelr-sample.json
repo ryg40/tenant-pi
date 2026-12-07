@@ -161,19 +161,19 @@
     {
       "id": "pi-walkr-compare",
       "title": "Walkr Compare",
-      "purpose": "Show two or three options of one change with star ratings and comments.",
+      "purpose": "Show two or three options of one change with picks and comments.",
       "stage": "released",
       "stageNote": null,
       "initiative": "local-server",
       "repos": ["tenant-pi"],
-      "milestone": "Shipped option ratings and comments in v0.14.2",
+      "milestone": "Shipped option picks and comments in v0.14.2",
       "milestoneDate": "2026-11-24",
       "milestoneSource": {
         "kind": "release",
         "label": "v0.14.2",
         "href": "https://forgejo.example/owner/tenant-pi/releases/tag/v0.14.2"
       },
-      "nextStep": "Close the merged star rating issue after verifying star persistence",
+      "nextStep": "Close the merged comment persistence issue after verifying it across reloads",
       "updatedAt": "2026-11-24T19:00:00Z",
       "issues": [
         {
@@ -188,7 +188,7 @@
         },
         {
           "number": 92,
-          "title": "Persist Walkr Compare star ratings across reloads",
+          "title": "Persist Walkr Compare comments across reloads",
           "state": "open",
           "labels": ["walkr"],
           "updatedAt": "2026-11-23",
@@ -780,14 +780,14 @@
       "kind": "close with evidence",
       "repo": "tenant-pi",
       "issueNumber": 92,
-      "issueTitle": "Persist Walkr Compare star ratings across reloads",
+      "issueTitle": "Persist Walkr Compare comments across reloads",
       "staleReason": "open, but its work is merged",
       "evidence": {
         "kind": "release",
         "label": "v0.14.2 / a4c91f0",
         "href": "https://forgejo.example/owner/tenant-pi/releases/tag/v0.14.2"
       },
-      "draftLines": "Closing as completed. Star ratings and comments shipped in v0.14.2 (commit a4c91f0), verified across reloads and dark themes."
+      "draftLines": "Closing as completed. Picks and comments shipped in v0.14.2 (commit a4c91f0), verified across reloads and dark themes."
     },
     {
       "id": "prop-2",

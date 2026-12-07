@@ -43,7 +43,7 @@ Older tickets can contain `## Ticket` or `Stage:` lines. Compute the stage from 
     - New ticket: fill `T/ticket.md` with the approved picture, map link and one `Tags:` line. Tags are text, not labels. Create the ticket with `wayfinder:parent:<map>` and `wayfinder:grilling`. Use its plain title without a prefix.
     - Existing map without a category: create or reuse only the picked category label and apply it to that map.
     - Existing ticket: show its named link. Selecting it for the next run does not change it.
-11. Verify the picked writes. Read the session rating and note with `{{LOCAL_FEEDBACK_COMMAND}} view <session-id>`. Report both, or state that no rating exists. Send `F/end.json` with a short `summary` to the original pane ID (`herdr_watch_start` in Pi, `ask.py` elsewhere).
+11. Verify the picked writes. Send `F/end.json` with a short `summary` to the original pane ID (`herdr_watch_start` in Pi, `ask.py` elsewhere).
 12. Close that pane by ID only after verifying the worker's `done` reply. Report maps and tickets as named links. Stop with one proposed next stage.
 
 ## Grilling stage

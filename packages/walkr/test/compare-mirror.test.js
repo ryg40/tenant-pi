@@ -57,7 +57,7 @@ test("the mirror shows the sessions of its root at a fixed address and refuses e
   assert.equal((await m.get(`${pagePath.replace("/g/", "/o/")}/${f.sessionId}/a`)).status, 200);
   for (const file of ["/theme.css", "/theme.js", "/_walkr/compare/app.js", "/_walkr/compare/a2ui.js", "/_walkr/compare/a2ui.css", "/health"]) assert.equal((await m.get(file)).status, 200, file);
 
-  for (const route of ["seen", "submit", "rate", "outcome"]) {
+  for (const route of ["seen", "submit", "outcome"]) {
     const answer = await m.get(`/_walkr/compare/api/sessions/${f.sessionId}/${route}`, { method: "POST", headers, body: "{}" });
     assert.equal(answer.status, 403, route);
     assert.equal((await answer.json()).error.code, "READ_ONLY");

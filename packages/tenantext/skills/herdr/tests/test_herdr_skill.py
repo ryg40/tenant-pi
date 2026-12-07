@@ -842,7 +842,7 @@ class Roles254(IsolatedConfig):
         expected = "4. In Pi, start each task session with `herdr_spawn` (herdr skill, section B)."
         for harness, text in self.prompts.items():
             with self.subTest(harness=harness):
-                self.assertIn(expected, text.splitlines())
+                self.assertTrue(any(line.startswith(expected) for line in text.splitlines()))
                 for removed in ("herdr_watch_start", "blocking `ask.py`", "not to use the watch"):
                     self.assertNotIn(removed, text)
 

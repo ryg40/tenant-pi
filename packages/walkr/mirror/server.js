@@ -14,7 +14,7 @@ const PREFIX = "/_walkr/compare/";
 const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" };
 // The file name comes from this table, never from the request.
 const THEME = { "/theme.css": ["theme.css", "text/css; charset=utf-8"], "/theme.js": ["theme.js", "text/javascript; charset=utf-8"] };
-const READ_ONLY = "This page is a read-only mirror. Pick, rate and submit on the Walkr page of the computer that made the session.";
+const READ_ONLY = "This page is a read-only mirror. Pick and submit on the Walkr page of the computer that made the session.";
 // The page lists the Compare sessions in <root>/sessions. The handler reads them and writes nothing. A folder
 // <root>/hosts/ of an older copy script (records of the retired modes) is not read.
 

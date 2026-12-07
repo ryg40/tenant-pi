@@ -16,7 +16,6 @@ const STATIC = {
   "/_walkr/compare/app.js": ["compare.js", SCRIPT],
   "/_walkr/compare/a2ui.js": ["a2ui.js", SCRIPT],
   "/_walkr/compare/a2ui.css": ["a2ui.css", "text/css; charset=utf-8"],
-  "/_walkr/compare/compare-stars.js": ["compare-stars.js", SCRIPT],
   "/_walkr/compare/feedback.js": ["feedback.js", SCRIPT],
   "/_walkr/compare/feedback.css": ["feedback.css", "text/css; charset=utf-8"],
   "/_walkr/compare/frame-zoom.js": ["frame-zoom.js", SCRIPT],
@@ -46,9 +45,10 @@ const STATUS = {
 };
 const fail = (code, message) => { throw new StoreError(code, message); };
 const secret = () => randomBytes(32).toString("hex");
-// The sections of the local web app, for a page that a local front passes (servr, the local server of the kit): the same
-// links as in the band of each section there. On the own port of the Walkr server these paths do not exist, so
-// the page has the links only through a front. The last link ends the login session of servr.
+// The sections of the local web app, for a page that a local front passes (servr, the local server of the kit) or that
+// comes on the public origin of the whole servr (the key publicOrigin): the same links as in the band of each section there. On the own port of the
+// Walkr server these paths do not exist, so the page has the links only through a front. The last link ends the login
+// session of servr.
 const SECTIONS = '<nav class="app-nav" aria-label="Sections"><a href="/artifactr">Artifactr</a>' +
   '<a href="/walkr" aria-current="page">Walkr</a><a href="/memory/">Memory</a><a href="/travelr">Travelr</a>' +
   '<a href="/chat">Chatr</a><a class="logout" href="/logout">Log out</a></nav>';
@@ -57,7 +57,7 @@ const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (char) => ({ "&": 
 /** How to start a Compare session, as static HTML: the page shows it while no session exists. */
 function guidance(mirror) {
   return `<p>Launch name: <code>walkr-compare</code>. An agent starts a session with <code>walkr-compare create</code> and 2 to 4 prepared options.</p>
-      <p>${mirror ? "This read-only page shows the result. Pick, rate and submit on the Walkr page of the computer that made the session." : "<code>walkr-compare open</code> prints the private URL of this page. You pick one option, comment, submit and rate here."}</p>`;
+      <p>${mirror ? "This read-only page shows the result. Pick and submit on the Walkr page of the computer that made the session." : "<code>walkr-compare open</code> prints the private URL of this page. You pick one option, comment and submit here."}</p>`;
 }
 
 function matches(provided, expected) {
@@ -94,7 +94,7 @@ function sameOrigin(origin, host) {
 /**
  * Local-only Compare routes under /_walkr/compare/.
  * The agent credential creates sessions, reads them, confirms that it received a submitted result and records its
- * outcome. It cannot submit, rate or mark a session as seen: only the credential of the private page can. The page
+ * outcome. It cannot submit or mark a session as seen: only the credential of the private page can. The page
  * credential cannot send the receipt or the outcome. The page is one view of every session of the root, with one
  * capability URL for each server run. The agent relays that URL to the owner and can therefore reach the page
  * credential, so this split guards against mistakes, not against a hostile or steered agent.
@@ -129,9 +129,10 @@ export function createCompareHandler({ token, root, hosted, platform = process.p
   const pagePath = (sessionId) => `${PREFIX}g/${page.shell}${sessionId ? `#${sessionId}` : ""}`;
 
   // `viaFront`: only the any-port loopback Host of a local front admitted the request (src/server.js).
-  // `publicOrigin`: the request has the host of the public origin (walkrPublicOrigin). The agent token is then never
+  // `publicOrigin`: the request has the host of the public origin (publicOrigin). The agent token is then never
   // valid, so the agent routes refuse it, and a page write needs an Origin header equal to that origin.
-  async function handle(req, res, { viaFront = false, publicOrigin = null } = {}) {
+  // `sections`: the page shows the band of servr (src/server.js).
+  async function handle(req, res, { viaFront = false, publicOrigin = null, sections = viaFront } = {}) {
     const raw = req.url.split("?")[0];
     if (!raw.startsWith(PREFIX)) return false;
     try {
@@ -152,7 +153,7 @@ export function createCompareHandler({ token, root, hosted, platform = process.p
         const shell = withFoot(await fs.readFile(path.join(here, "compare.html"), "utf8"));
         const values = { __TOKEN__: page.token, __FRAMES__: `${PREFIX}o/${page.shell}`, __FEEDBACK_FRAMES__: `/_walkr/feedback/o/${page.shell}` };
         send(res, 200, shell.replace(/__TOKEN__|__FRAMES__|__FEEDBACK_FRAMES__/g, (name) => escapeHtml(values[name])).replace("<!--walkr-guides-->", guide)
-          .replace("<!--walkr-sections-->", viaFront ? SECTIONS : ""),
+          .replace("<!--walkr-sections-->", sections ? SECTIONS : ""),
           "text/html; charset=utf-8", { "content-security-policy": SHELL_CSP });
         return true;
       }
@@ -203,7 +204,7 @@ export function createCompareHandler({ token, root, hosted, platform = process.p
         send(res, 200, { ...answer, path: pagePath(answer.view.sessionId) });
         return true;
       }
-      const match = route.match(/^sessions\/([^/]+)(?:\/(seen|submit|rate|outcome|received))?$/);
+      const match = route.match(/^sessions\/([^/]+)(?:\/(seen|submit|outcome|received))?$/);
       if (!match) fail("NOT_FOUND", "Unknown Compare API route.");
       const sessionId = sessionName(match[1]);
       const operation = match[2] || "view";
@@ -215,7 +216,7 @@ export function createCompareHandler({ token, root, hosted, platform = process.p
       // The receipt and the outcome are writes of the agent. The other writes come from the page.
       const agentWrite = operation === "outcome" || operation === "received";
       if (agentWrite) agentOnly();
-      else if (!browser) fail("FORBIDDEN", "The pick, the rating and the seen mark come only from the private Compare page of the user.");
+      else if (!browser) fail("FORBIDDEN", "The pick and the seen mark come only from the private Compare page of the user.");
       // Through a local front, a page write with an Origin must name the HTTP origin of the Host. No Origin passes.
       if (viaFront && !agentWrite && req.headers.origin !== undefined && !sameOrigin(req.headers.origin, req.headers.host)) {
         fail("FORBIDDEN", "This request comes from a page of another origin.");
@@ -234,7 +235,7 @@ export function createCompareHandler({ token, root, hosted, platform = process.p
         sockets.notify(sessionId, answer);
         send(res, 200, answer);
       } else {
-        const call = { seen: "markSeen", rate: "rate", outcome: "recordOutcome", received: "markReceived" }[operation];
+        const call = { seen: "markSeen", outcome: "recordOutcome", received: "markReceived" }[operation];
         send(res, 200, await store[call](sessionId, body));
       }
     } catch (error) {

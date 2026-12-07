@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Wait until a result file exists and is not empty. The panel of Claude Code and the status line of agy name the wait.
 
-Usage: watch.py --pane <pane-id> --file <path> [--timeout SECONDS]
+Usage: watch.py --pane <pane-id> --file <path> [--timeout SECONDS] [--blocked]
 
 The pane is the target that writes the file. The command writes the watch record of ask.py for it, checks the file
-every 2 seconds, and removes the record at its end. It sends nothing and reads no pane.
+every 2 seconds, and removes the record at its end. It sends nothing. Without --blocked it reads no pane.
 
-Exit codes: 0 the file is a regular file and not empty | 2 usage | 124 timed out (default --timeout 3600, 0 checks
-once; run it again)
+--blocked  also read the status of the pane every 10 seconds, each read bounded to 20 seconds. A pane that waits on a question or an approval ends the
+           wait with exit 4 and the screen tail. This option selects the backend first (contract.json, `backend`).
+
+Exit codes: 0 the file is a regular file and not empty | 2 usage | 4 (--blocked) the pane waits on a question or an
+approval | 124 timed out (default --timeout 3600, 0 checks once; run it again)
 """
 import os
 import stat
@@ -15,9 +18,14 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import begin_watch, read_record, say_name  # noqa: E402
+from _common import (CONTRACT, agent_info, begin_watch, clip, core_get, core_screen, read_record,  # noqa: E402
+                     require_backend, say_name, screen_tail)
 
 POLL_SECONDS = 2
+STATUS_SECONDS = 10  # --blocked: how often the status of the pane is read
+READ_SECONDS = 20  # --blocked: the longest status or screen read; a stalled CLI cannot hold the wait
+BLOCKED_EXIT = CONTRACT["ask"]["exit"]["blocked"]["code"]
+BLOCKED_LINE = CONTRACT["ask"]["blocked_line_prefix"]
 
 
 def usage():
@@ -26,10 +34,14 @@ def usage():
 
 
 def parse(argv):
-    opts = {"pane": None, "file": None, "timeout": "3600"}
+    opts = {"pane": None, "file": None, "timeout": "3600", "blocked": False}
     i = 0
     while i < len(argv):
         key = argv[i][2:] if argv[i].startswith("--") else None
+        if key == "blocked":
+            opts["blocked"] = True
+            i += 1
+            continue
         if key not in opts or i + 1 >= len(argv):
             usage()
         opts[key] = argv[i + 1]
@@ -54,13 +66,36 @@ def ready(path):
     return stat.S_ISREG(st.st_mode) and st.st_size > 0
 
 
+def status_reader(pane):
+    """(status, screen) functions for the pane on the selected backend. A pane that is gone gives the status None."""
+    found = require_backend("watch", core=True)
+    if found["backend"] == "core":
+        def status():
+            state, terminal = core_get(pane)
+            return ((terminal.get("status") or {}).get("state") if state == "ok" and terminal.get("state") == "live"
+                    else None)
+        return status, lambda: core_screen(pane, 40)
+    return (lambda: (agent_info(pane, timeout=READ_SECONDS) or {}).get("agent_status"),
+            lambda: screen_tail(pane, 40, timeout=READ_SECONDS))
+
+
 def main():
     opts = parse(sys.argv[1:])
+    status, screen = status_reader(opts["pane"]) if opts["blocked"] else (None, None)
     record = read_record(opts["pane"])
     name = record.get("name") if isinstance(record, dict) else None
     begin_watch(opts["pane"], say_name(name) or name, opts["timeout"])
     deadline = time.monotonic() + opts["timeout"]
+    checked = None
     while not ready(opts["file"]):
+        if status and (checked is None or time.monotonic() - checked >= STATUS_SECONDS):
+            checked = time.monotonic()
+            if status() == "blocked" and not ready(opts["file"]):
+                print(f"{BLOCKED_LINE} the pane {opts['pane']} waits on a question or an approval, and {opts['file']} "
+                      "is not ready. Show this to the user; do not answer it yourself.")
+                print("--- screen tail ---")
+                print(clip(screen(), 3000))
+                sys.exit(BLOCKED_EXIT)
         left = deadline - time.monotonic()
         if left <= 0:
             print(f"TIMED OUT: {opts['file']} is still absent or empty after {opts['timeout']} seconds.")

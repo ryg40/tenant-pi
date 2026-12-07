@@ -12,9 +12,10 @@ const STATIC = {
   "/_walkr/feedback/feedback.js": ["feedback.js", "text/javascript; charset=utf-8"],
   "/_walkr/feedback/feedback.css": ["feedback.css", "text/css; charset=utf-8"],
 };
-// Current-round HTML preview of a component item: shares the page origin so Pickr can read its parts, still no scripts and no network (matches src/compare-server.js).
+// Current-round HTML preview of a component item (Pickr) and current-round open option overview (height fit):
+// share the page origin, still no scripts and no network (matches src/compare-server.js).
 const COMPONENT_PREVIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; sandbox allow-same-origin";
-// Option concept overviews, archived rounds, and every other Feedback HTML frame keep the opaque origin of a plain sandbox.
+// Archived rounds, answered option overviews, and every other Feedback HTML frame keep the opaque origin of a plain sandbox.
 const OPTION_CSP = COMPONENT_PREVIEW_CSP.replace(/ allow-same-origin$/, "");
 const HOST = /^[a-z0-9.-]+:\d{1,5}$/i;
 const optionPolicy = (csp, host, publicOrigin) => `${csp}; frame-ancestors 'self'${publicOrigin ? ` ${publicOrigin}` : HOST.test(host ?? "") ? ` http://${host}` : ""}`;
@@ -121,7 +122,8 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
         }
         if (!served || served.format !== "html") fail("NOT_FOUND", "This Feedback item has no HTML preview of that name.");
         const isCurrentComponentPreview = item.kind === "component" && frame[4] === undefined && frame[5] === "preview";
-        const csp = isCurrentComponentPreview ? COMPONENT_PREVIEW_CSP : OPTION_CSP;
+        const isCurrentOptionOverview = (item.kind === "decision" || item.kind === "grill") && frame[4] === undefined && item.status === "open" && !item.response;
+        const csp = isCurrentComponentPreview || isCurrentOptionOverview ? COMPONENT_PREVIEW_CSP : OPTION_CSP;
         send(res, 200, served.content, "text/html; charset=utf-8", { "content-security-policy": optionPolicy(csp, req.headers.host, publicOrigin) });
         return true;
       }
@@ -150,7 +152,7 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
         send(res, 200, { ...answer, path: pagePath(answer.view.sessionId) });
         return true;
       }
-      const match = route.match(/^sessions\/([^/]+)(?:\/(seen|expand|respond|rate|patch|round|received|outcome))?$/);
+      const match = route.match(/^sessions\/([^/]+)(?:\/(seen|expand|respond|patch|round|received|outcome))?$/);
       if (!match) fail("NOT_FOUND", "Unknown Feedback API route.");
       const sessionId = sessionName(match[1]);
       const operation = match[2] || "view";
@@ -161,7 +163,7 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
       }
       const agentWrite = operation === "patch" || operation === "round" || operation === "received" || operation === "outcome";
       if (agentWrite) agentOnly();
-      else if (!browser) fail("FORBIDDEN", "Seen, expand, respond and rate come only from the private Walkr page of the user.");
+      else if (!browser) fail("FORBIDDEN", "Seen, expand and respond come only from the private Walkr page of the user.");
       if (viaFront && !agentWrite && req.headers.origin !== undefined && !sameOrigin(req.headers.origin, req.headers.host)) {
         fail("FORBIDDEN", "This request comes from a page of another origin.");
       }
@@ -177,7 +179,6 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
         seen: "markSeen",
         expand: "requestExpand",
         respond: "respond",
-        rate: "rate",
         patch: "patchExpand",
         round: "addRound",
         received: "markReceived",

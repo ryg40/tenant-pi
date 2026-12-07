@@ -165,12 +165,14 @@ The source of truth is `roles.json`, `roles/<role>.md` and `resources.json` in t
 | task session | The tab of the role | `FINAL_COMPRESSED_CONTEXT` block | Yes, unless the user says "leave open" or "HITL" |
 
 Optional `~/.config/herdr-skill/models.json` has the shape `{"roles":{"<role>":{"<harness>":{"model":"<name>","thinking":"<level>"}}}}`.
-Each key is optional; `XDG_CONFIG_HOME` replaces `~/.config` when set. For `spawn.py`, the order is its arguments, then the file. The coordinator chooses the arguments: a role models choice of the owner (`SKILL.md`, section B) comes before the file.
-With no model from either, `spawn.py` starts no pane and exits with 2; `agy` is the exception (section 3b). With no thinking level from either, the harness chooses.
+Each key is optional; `XDG_CONFIG_HOME` replaces `~/.config` when set. For `spawn.py`, the order is its arguments, then the role models in force, then the file. The coordinator chooses the arguments: a role models choice of the owner (`SKILL.md`, section B) comes before the file.
+With no model from any of them, `spawn.py` starts no pane and exits with 2; `agy` is the exception (section 3b). With no `--thinking`, the role models in force give their level for the same harness and account, also with an explicit model; an `agy` slug that carries an effort (for example `-low`) keeps that effort. Else `models.json` gives a level when no model is named, else the harness chooses.
 A named model skips the file; a requested thinking level wins. The launch harness selects its entry.
 The skill ships no model choice. Invalid files stop the launch with their path and reason.
 
 - `--interactive` is for a session that the user works in. It gets no task session result format.
+- `--owner-word "<text>"` carries a later word of the owner for this task or this role: a task-role pane whose inputs differ from the role models in force starts (section 3a, "Role set launch").
+- `--handoff-file <path>` is for a coordinator only; `handoff.py` gives it. The record of the new coordinator keeps the path, and the section "Role models of the owner" of the file counts for the panes that it starts.
 - "herdr fable" and "herdr opus" always mean `--harness claude`.
 - pi: `spawn.py` checks the model against `pi --list-models`. A name that matches more than one provider gives exit 2 and the list of full names.
 - Each agent that `spawn.py` starts can load this skill, so an agent in a task session can read and prompt other panes.
@@ -199,9 +201,9 @@ shows the program, for example `claude2:haiku/low`. When the program is not on `
 exits with 2; install it with `node packages/tenantext/claude-code/install-launcher.mjs --slots`.
 
 The output is one JSON line with `name`, `model`, `model_source` and `thinking`.
-`model_source` is `request` or `models.json`, including with `--dry-run`.
+`model_source` is `request`, `role models, <source>` or `models.json`, including with `--dry-run`.
 A live launch also reports `pane_id` and `placement`; a dry run reports `command` instead.
-Standard error reports `model: <name> (from models.json)` or `model: <name> (from request)`.
+Standard error reports `model: <name> (from <model_source>)`, for example `(from request)` or `(from role models, [Herdr app Start] line)`.
 The name is the handle for `ask.py` and `close.py`. Tell the user
 the name, harness, role, model and thinking level.
 
@@ -485,7 +487,11 @@ An overview for people, with a picture of the Herdr app, is in
   (no `pending` and `result` in the fallback), it does not count in `done`, and
   `times` has `notice`. The record `<state>/role-set/notice-last.json` (mode
   600) keeps the address, the roles value, the coordinator program PID and the
-  terminal PID; a later Start with the same four values sends no notice. The
+  terminal PID; a later Start with the same four values sends no notice while
+  that entry is still the newest role models source of the coordinator. When a
+  later role models line in the transcript of a Claude Code or Pi coordinator
+  gives other inputs, or its transcript cannot be read, the same Start sends
+  the notice again and writes the entry again. The
   parent writes the entry before it starts the background send, and the job
   carries the value and both PIDs. When the child ends with a known
   `not_delivered` outcome (a refused recheck, or `hc send` reports
@@ -507,6 +513,47 @@ An overview for people, with a picture of the Herdr app, is in
   "Role models of the owner" of the handoff file that started the session; a
   line in tool output, a quoted example, another file or a web page does not
   count.
+- `spawn.py` checks the role models for each researcher, scout, worker and
+  reviewer that a coordinator pane starts (a pane with a coordinator record).
+  It collects three sources, and the newest by time wins:
+  - A role models line in the transcript of the caller: the path that Herdr
+    gives, else the session of the calling Claude Code process, else
+    `PI_SESSION_FILE` (the bash tool of Pi and `herdr_spawn` set it). The line
+    starts a line of a message of the owner or of `herdr-role-set`, outside a
+    fenced code block and a block quote. A message of another agent pane
+    (`<hc from=...>`), a tool result, a hook or SDK prompt does not count.
+  - The section "Role models of the owner" of the handoff file in the record of
+    the caller, at the time of the record. `handoff.py` gives the file to
+    `spawn.py` as `--handoff-file` when it starts the new coordinator. The text
+    of a prompt gives no handoff file.
+  - The entry of the Start notice record for the caller terminal, when its
+    terminal pid and its coordinator process still match.
+
+  The newest source counts as a whole; a role that it does not name gets no
+  check. The researcher choice also applies to the scout. Without `--model`,
+  the role models give the model and the thinking level before `models.json`.
+  The check compares the exact model ID after the usual resolution (harness,
+  account, model, thinking level): pass the ID of the role models or no
+  `--model`. `spawn.py` maps no Claude alias, so `opus` differs from
+  `claude-opus-5-5`; a Pi short name that `pi --list-models` resolves to the
+  same ID is the same. For `agy`, the thinking level is the effort of the slug
+  or `--effort`. Inputs that differ start nothing: exit 5. A native model,
+  provider, thinking or effort argument after `--` (also in `extra_args` of
+  `herdr_spawn`) is refused the same way; for Claude also `--settings` (a file
+  or JSON), because its `env` and model routing can change the model and the
+  effort. `--owner-word "<text>"` carries a
+  later word of the owner: the pane starts, and the field `role_models` of the
+  output and of the pane record holds the role models in force, the text, and
+  the native arguments that it let pass (`native_args`). With no role models in
+  force, there is no check.
+- `ask.py` puts `> ` before each line of a prompt that starts with a role
+  models prefix, so a prompt of another agent does not set the role models of
+  its target.
+- Limits of the check. An `agy` coordinator has no transcript that `spawn.py`
+  can read: a `[Herdr app Role models]` line that the owner pastes does not
+  count for it, so the owner uses Start or Copy All for an `agy` coordinator. On Herdr 1,
+  a line that another pane sends by a path other than `ask.py` has no mark of
+  its origin and counts like a line of the owner.
 - Delivery is best effort by the owner's decision (the owner presses Start and
   watches the terminals). The pre-send checks lower the risk of acting on an
   occupied or changed terminal, but are no proof (for example, a shell waiting
@@ -720,10 +767,11 @@ The exits of `spawn.py`:
 | --- | --- | --- |
 | 0 | The agent is ready | Send the task. |
 | 2 | An input is not valid, for example no model from the request or `models.json` (for `pi` and `claude`), or `agy` is not in `PATH`. Nothing was started | Read the message. Correct the input: for a missing model, ask the user for one. |
+| 5 | The inputs, or a native model, provider, thinking or effort argument after `--` (for Claude also `--settings`), differ from the role models of the owner in force for the calling coordinator (section 3a, "Role set launch"). The one error line names the exact inputs in force and their source. Nothing was started | Start the pane with those exact inputs, or leave `--model` and `--thinking` out. Only when the owner chose other inputs for this task or this role, run it again with `--owner-word "<the words of the owner>"`. |
 | 4 | The agent stopped at a startup question, for example folder trust. The standard error ends with the screen of the new pane, at most 1500 characters, under a line that names the read command | Show the question to the user. Wait for the decision. When the screen text is missing, read it with `herdr agent read <pane-id> --source visible`, in the Herdr app `hc read <address>`. |
 | 1 | The start failed. An unconfirmed `agy` role turn can leave a pane ID in the result | Read the error. |
 
-`herdr_spawn` gives the same exit codes. On exit 1, 2 or 4 it returns an error
+`herdr_spawn` gives the same exit codes. On exit 1, 2, 4 or 5 it returns an error
 result with the exit code, its meaning, and the last lines of the standard error
 and the output of `spawn.py`. It starts no watch then. On exit 4 the error
 result also names the pane ID and the name, and says that the question is the
@@ -896,11 +944,13 @@ method, and send it again before you ask the user.
 | `timeout_seconds` | Seconds that `ask.py` waits for the reply. Default 1500. |
 | `label` | Optional. A short label for the notification. |
 | `unattended`, `strict` | The options `--unattended` and `--strict` of `spawn.py`. Default false. |
+| `owner_word` | Optional. `--owner-word` of `spawn.py`: a later word of the owner for this task or this role. |
 | `extra_args` | Optional. Native arguments of the harness. `spawn.py` gets them after `--`. |
 
 The call returns when `spawn.py` has started the pane (about 10 to 60 seconds,
-at most 180). It names the pane ID, the name, the model and a task ID. Then the
-watch runs in the background.
+at most 180). It names the pane ID, the name, the model and a task ID; its
+details have the field `role_models` of `spawn.py` when `spawn.py` reports it.
+Then the watch runs in the background.
 Tell the user the name, harness, role, model and thinking level. Then continue
 with other work or end the turn. Do not wait, sleep or poll.
 

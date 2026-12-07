@@ -170,7 +170,7 @@ DUMMIES_SKILL = KIT / "packages" / "tenantext" / "skills" / "coordinator-skills"
 # The command-line scripts of the herdr skill that an agent pane runs. A rule command(<prefix>) of agy matches the
 # words of the command literally, so each script needs its own rule; a folder rule would not match.
 HERDR_SCRIPTS = ("init.py", "panes.py", "spawn.py", "ask.py", "last-reply.py", "close.py", "handoff.py",
-                 "resources.py", "watch.py")
+                 "resources.py", "watch.py", "delegate.py")
 # The commands of the dummies skill that an agent pane runs outside the sandbox. The state check gets the word status
 # in its rule, so the words on, off, log and format of state.py, which change the state file, keep the normal approval.
 DUMMIES_COMMANDS = ("page.py", "state.py status")

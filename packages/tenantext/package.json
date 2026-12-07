@@ -31,7 +31,8 @@
       "./extensions/herdr-watch/index.ts",
       "./extensions/next-prompt/index.ts",
       "./extensions/cross-session-recall/index.ts",
-      "./extensions/command-rules/index.ts"
+      "./extensions/command-rules/index.ts",
+      "./extensions/settled-compact/index.ts"
     ],
     "skills": [
       "./skills"

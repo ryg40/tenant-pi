@@ -28,7 +28,7 @@ import unittest
 from unittest import mock
 import urllib.parse
 
-from tests.test_servr import PROTOCOL, ROOT, Scratch, free_port, health_pid, signed
+from tests.test_servr import PROTOCOL, ROOT, Scratch, free_port, health_pid, request, signed
 
 SERVER_DIR = ROOT / 'packages/servr/server'
 
@@ -145,7 +145,6 @@ class PassTests(unittest.TestCase):
             ('POST', f'/_walkr/feedback/api/sessions/{sid}/seen'),
             ('POST', f'/_walkr/feedback/api/sessions/{sid}/expand'),
             ('POST', f'/_walkr/feedback/api/sessions/{sid}/respond'),
-            ('POST', f'/_walkr/feedback/api/sessions/{sid}/rate'),
         ]
         for method, path in passed_post:
             self.assertEqual(200, send(port, method, path, headers, '{}')[0], path)
@@ -232,8 +231,8 @@ FEEDBACK_CALLS = {
     '/sessions/${wanted}/seen': [('POST', '/_walkr/feedback/api/sessions/{session}/seen')],
     '/sessions/${item.sessionId}/${item.op}': [('POST', '/_walkr/feedback/api/sessions/{session}/{op}')],
 }
-COMPARE_OPS = {'submit', 'rate'}
-FEEDBACK_OPS = {'expand', 'respond', 'rate'}
+COMPARE_OPS = {'submit'}
+FEEDBACK_OPS = {'expand', 'respond'}
 
 
 class PageRefs(html.parser.HTMLParser):
@@ -571,36 +570,124 @@ class WalkrLinkTests(unittest.TestCase):
 
 
 class PublicOriginTests(unittest.TestCase):
-    """The key walkrPublicOrigin: a loopback peer with the host of that origin in the Host header is a public request.
-    It reaches only /walkr and the pass list, and a page write needs the public Origin."""
+    """The key publicOrigin: a loopback peer with the host of that origin in the Host header is a public request. It
+    reaches each page but the local routes and the Memory review write, each page but GET /walkr and the Walkr pass
+    list needs the login, the CLI token is not valid for it, and a page write needs the public Origin. The old key
+    walkrPublicOrigin opens only the Walkr page, as before."""
 
     def setUp(self):
         self.scratch = Scratch(self)
-        self.name = '.'.join(('walkr', 'example', 'org'))
+        self.name = '.'.join(('servr', 'example', 'org'))
         self.origin = 'https://' + self.name
 
     def start(self, key=True):
         if key:
-            self.scratch.servr_ok('setup', '--walkr-public-origin', self.origin)
+            self.scratch.servr_ok('setup', '--public-origin', self.origin)
         self.live, _ = fake_walkr(self, self.scratch)
 
-    def test_a_public_request_reaches_only_walkr_and_the_pass_list(self):
+    def public(self, path, method='GET', headers=None, body=None, cookie=None):
+        """(status, headers, body) of one public request with no CLI token, with the session cookie `cookie`."""
+        fields = dict(headers or {})
+        if cookie:
+            fields['Cookie'] = cookie
+        return request(self.scratch.port, path, host=self.name, method=method, headers=fields, body=body,
+                       token=False)
+
+    def log_in(self, origin=None):
+        """(status, headers) of POST /login on the public origin with the key of the scratch file store."""
+        key = (self.scratch.home / '.config/tenant-servr/admin-key').read_text().strip()
+        body = urllib.parse.urlencode({'user': 'admin', 'key': key, 'next': '/'}).encode()
+        status, headers, _ = self.public('/login', 'POST', body=body, headers={
+            'Origin': origin or self.origin, 'Content-Type': 'application/x-www-form-urlencoded'})
+        return status, headers
+
+    def session(self):
+        status, headers = self.log_in()
+        self.assertEqual((303, '/'), (status, headers['location']))
+        return headers['set-cookie'].split(';', 1)[0]
+
+    def test_setup_writes_public_origin_and_the_old_key_opens_only_the_walkr_page(self):
+        config = self.scratch.home / '.config/tenant-servr/config.json'
+        self.scratch.servr_ok('setup', '--walkr-public-origin', self.origin)
+        data = json.loads(config.read_text())
+        self.assertEqual((self.origin, None), (data.get('publicOrigin'), data.get('walkrPublicOrigin')))
+        # The config of a host before the update: only the old key.
+        data['walkrPublicOrigin'] = data.pop('publicOrigin')
+        config.write_text(json.dumps(data))
+        self.start(key=False)
+        self.assertEqual([404, 404, 200], [self.public(path)[0] for path in ('/login', '/artifactr', '/theme.css')])
+        self.scratch.servr_ok('setup', '--no-public-origin')
+        self.assertEqual(set(data) - {'walkrPublicOrigin'}, set(json.loads(config.read_text())))
+
+    def test_a_public_request_needs_the_login_and_never_reaches_the_local_routes(self):
         self.start()
         slug = self.scratch.upload('page.html', '<p>stored</p>')
-        secret, _ = page_values()
-        fake_open(self.scratch, f'echo "http://127.0.0.1:1/_walkr/compare/g/{secret}"\n')
-        port, public = self.scratch.port, {'Host': self.name}
-        missing = get(port, '/no-such-page')
-        self.assertEqual(404, missing[0])
-        for method, path in (('GET', '/healthz'), ('GET', '/'), ('GET', '/artifactr'), ('GET', f'/a/{slug}'),
-                             ('GET', f'/v/{slug}'), ('GET', '/events/v2'), ('GET', '/memory/'),
-                             ('POST', f'/api/archive/{slug}'), ('HEAD', '/walkr')):
-            status, _, body = get(port, path, method, public)
-            self.assertEqual((404, missing[2] if method != 'HEAD' else b''), (status, body), path)
-        status, headers, _ = get(port, '/walkr', headers=public)
-        self.assertEqual((303, f'/_walkr/compare/g/{secret}'), (status, headers.get('location')))
-        self.assertEqual(200, get(port, '/theme.css', headers=public)[0])
+        for path in ('/', '/artifactr', f'/v/{slug}', '/memory/', '/travelr', '/chat'):
+            status, headers, _ = self.public(path)
+            self.assertEqual((303, '/login'), (status, headers.get('location', '').split('?')[0]), path)
+        for path in (f'/a/{slug}', '/api/state'):
+            self.assertEqual(401, self.public(path)[0], path)
+        # The CLI token is not valid on the public origin.
+        token = signed(self.scratch.port, {})
+        self.assertEqual(401, self.public('/api/state', headers=token)[0])
+        # The pass list of the Walkr page needs no session, as before.
+        self.assertEqual(200, self.public('/theme.css')[0])
         self.assertEqual([('GET', '/theme.css')], [(got['method'], got['path']) for got in self.live.got])
+        status, headers = self.log_in()
+        self.assertEqual(['HttpOnly', 'SameSite=Lax', 'Secure'],
+                         [part for part in headers['set-cookie'].split('; ') if part in
+                          ('HttpOnly', 'SameSite=Lax', 'SameSite=Strict', 'Secure')])
+        cookie = headers['set-cookie'].split(';', 1)[0]
+        missing = self.public('/no-such-page', cookie=cookie)
+        self.assertEqual(404, missing[0])
+        review = {'Origin': self.origin, 'Content-Type': 'application/json', 'X-Tenant-Memory-Action': 'review'}
+        self.assertEqual((404, missing[2]), self.public('/memory/api/sources/notes/review', 'POST', review, b'{}',
+                                                        cookie)[::2])
+        for path in ('/healthz', '/events/v2', '/api/login'):
+            self.assertEqual((404, missing[2]), self.public(path, cookie=cookie)[::2], path)
+        status, _, body = self.public('/', cookie=cookie)
+        self.assertEqual(200, status)
+        nav = re.search(r'<nav class="app-nav".*?</nav>', body.decode()).group(0)
+        self.assertEqual(['Artifactr', 'Walkr', 'Memory', 'Travelr', 'Chatr'], re.findall(r'>([A-Za-z]+)</a>', nav))
+        self.assertIn('href="/logout"', body.decode())
+        status, headers, _ = self.public(f'/a/{slug}', cookie=cookie)
+        self.assertEqual((200, f'frame-ancestors {self.origin}'),
+                         (status, headers['content-security-policy'].rsplit('; ', 1)[1]))
+
+    def test_the_login_and_a_write_on_the_public_origin_need_its_exact_origin(self):
+        self.start()
+        slug = self.scratch.upload('page.html', '<p>stored</p>')
+        for origin in ('http://' + self.name, f'http://127.0.0.1:{self.scratch.port}'):
+            self.assertEqual(403, self.log_in(origin)[0], origin)
+        cookie = self.session()
+        write = {'Content-Type': 'application/json'}
+        for origin, status in (('http://' + self.name, 403), (self.origin, 200)):
+            got = self.public(f'/api/archive/{slug}', 'POST', {**write, 'Origin': origin}, b'{}', cookie)[0]
+            self.assertEqual(status, got, origin)
+        # Two values of the session cookie: no session, also with a tab before the second name.
+        self.assertEqual(303, self.public('/artifactr', cookie=f'{cookie};\t{cookie}')[0])
+        # A GET /logout with no fetch metadata (a link of another site carries the Lax cookie) shows only the form.
+        status, _, body = self.public('/logout', cookie=cookie)
+        self.assertEqual((200, True), (status, 'action="/logout"' in body.decode()))
+        self.assertEqual(200, self.public('/artifactr', cookie=cookie)[0])
+        for origins in ({}, {'Origin': 'http://' + self.name}):
+            self.assertEqual(403, self.public('/logout', 'POST', origins, b'', cookie)[0], origins)
+        self.assertEqual(303, self.public('/logout', 'POST', {'Origin': self.origin}, b'', cookie)[0])
+        self.assertEqual(303, self.public('/artifactr', cookie=cookie)[0])
+
+    def test_a_public_memory_pass_gives_the_viewer_the_loopback_address_of_this_server(self):
+        server, _ = server_modules()
+        handler = bare_handler([('Host', self.name), ('Origin', self.origin)])
+        handler.public, handler.command, handler.server.server_port = self.origin, 'GET', 6790
+        handler.server.memory.target.return_value = (1, 'parent-secret')
+        with mock.patch.object(server, 'check_peer', return_value=(200, None)), \
+                mock.patch.object(server.memory_front, 'forward', return_value=(200, {}, b'')) as forward:
+            self.assertEqual(200, server.memory_pass(handler, '/memory/api/sources').status)
+            handler.headers.replace_header('Origin', 'http://' + self.name)
+            self.assertEqual(403, server.memory_pass(handler, '/memory/api/sources').status)
+        sent = forward.call_args.args[2]
+        self.assertEqual(('127.0.0.1:6790', None), (sent['Host'], sent.get('Origin')))
+        self.assertEqual(1, forward.call_count)
 
     def test_a_public_page_write_needs_the_public_origin(self):
         self.start()
@@ -628,21 +715,31 @@ class PublicOriginTests(unittest.TestCase):
                           for got in self.live.got])
 
     def test_a_public_walkr_and_pass_read_refuse_a_foreign_origin_or_referer(self):
+        # GET /walkr needs no servr session on the public origin, so a link /walkr#<session-id> keeps its fragment.
         self.start()
         secret, _ = page_values()
         fake_open(self.scratch, f'echo "http://127.0.0.1:1/_walkr/compare/g/{secret}"\n')
-        port, foreign = self.scratch.port, 'https://other.' + self.name
+        foreign = 'https://other.' + self.name
+        # A sibling subdomain is `same-site`: on the public origin that is refused too.
         for name, value, status in (('Origin', foreign, 403), ('Referer', foreign + '/', 403),
-                                    ('Referer', self.origin + '/walkr', 303)):
-            got = get(port, '/walkr', headers=[('Host', self.name), (name, value)])[0]
-            self.assertEqual(status, got, (name, value))
-        self.assertEqual(403, get(port, '/theme.css', headers=[('Host', self.name), ('Origin', foreign)])[0])
+                                    ('Sec-Fetch-Site', 'same-site', 403), ('Referer', self.origin + '/walkr', 303)):
+            got = self.public('/walkr', headers={name: value})
+            self.assertEqual(status, got[0], (name, value))
+        self.assertEqual(f'/_walkr/compare/g/{secret}', got[1]['location'])
+        self.assertEqual(403, get(self.scratch.port, '/theme.css', headers=[('Host', self.name), ('Origin', foreign)])[0])
         self.assertEqual([], self.live.got)
 
-    def test_without_the_key_the_public_host_is_refused_as_today(self):
+    def test_without_a_valid_key_the_public_host_is_refused_as_today(self):
+        # No key, then a bad publicOrigin beside a valid old key: a bad publicOrigin never falls back.
+        config = self.scratch.home / '.config/tenant-servr/config.json'
         self.start(key=False)
-        for path in ('/walkr', '/theme.css', '/healthz'):
-            self.assertEqual(403, get(self.scratch.port, path, headers={'Host': self.name})[0], path)
+        for data in ({}, {'publicOrigin': 'https://127.0.0.1', 'walkrPublicOrigin': self.origin}):
+            if data:
+                self.scratch.servr_ok('off')
+                config.write_text(json.dumps({**json.loads(config.read_text()), **data}))
+                self.scratch.servr_ok('start')
+            for path in ('/walkr', '/theme.css', '/healthz'):
+                self.assertEqual(403, get(self.scratch.port, path, headers={'Host': self.name})[0], (data, path))
         self.assertEqual([], self.live.got)
 
 

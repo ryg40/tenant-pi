@@ -6,20 +6,22 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { canonical, capture, fail, hash, id, inspect, readBytes } from "./store-files.js";
 import { isCanonicalAbsolute } from "./canonical-path.js";
 import { POSIX_ONLY_CODE, posixOnlyRefusal } from "./posix-only.js";
-import { RATING_MAX, ratingStars, readRating } from "./compare-stars.js";
-import { PICKR_LIMITS, isPickrRating, pickrMeaning } from "./pickr.js";
+import { PICKR_LIMITS, legacyRatingOnly, shownMarks } from "./pickr.js";
+import { REPO_NAME, isHerdrWorkspace } from "./session-origin.js";
 
 export const SCHEMA = "walkr-feedback-session";
 export const VERSION = 1;
 const RECORD = "session.json";
 const SESSION = /^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$/;
 const WORKFLOW = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const REPO = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const REPO = REPO_NAME;
 const FORMATS = new Set(["html", "text", "markdown"]);
 
 export const KINDS = Object.freeze(["component", "decision", "grill"]);
 export const LAYOUTS = Object.freeze(["single", "list", "tree"]);
 export const ITEM_STATUS = Object.freeze(["open", "settled", "skipped"]);
+/** The widths of a Feedback tile (the optional item field `tileWidth`). src/a2ui.js keeps the same list. */
+export const TILE_WIDTHS = Object.freeze(["full", "half", "third"]);
 export const ACTIONS = Object.freeze({
   "accept-revise": Object.freeze(["accept", "another-round"]),
   "submit-revise": Object.freeze(["submit", "another-round"]),
@@ -111,7 +113,10 @@ function receipt(prior, requestSha256) {
   if (prior.requestSha256 !== requestSha256) fail("ACTION_CONFLICT", "A different request already owns this action ID.");
 }
 
-/** Validate Pickr marks of one Feedback item response and derive `meaning` from `rating`. */
+/**
+ * Validate Pickr marks of one Feedback item response. Any legacy `rating` field is ignored and never stored. A legacy
+ * mark with a rating and no comment says nothing now, so it is dropped and the rest of the response stays.
+ */
 function normalizePickr(raw, item) {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) fail("INVALID_REQUEST", "pickr must be a list of marks.");
@@ -120,25 +125,23 @@ function normalizePickr(raw, item) {
   }
   if (raw.length > PICKR_LIMITS.marks) fail("INVALID_REQUEST", `Supply at most ${PICKR_LIMITS.marks} Pickr marks.`);
   const seen = new Set();
-  return raw.map((mark) => {
-    shape(mark, ["component", "path", "rating"], ["comment", "text"]);
+  return raw.flatMap((mark) => {
+    shape(mark, ["component", "path"], ["comment", "text", "rating"]);
     const component = text(mark.component, "Pickr component", { max: PICKR_LIMITS.component });
     const partPath = text(mark.path, "Pickr path", { max: PICKR_LIMITS.path });
-    if (!isPickrRating(mark.rating)) {
-      fail("INVALID_REQUEST", "Pickr rating must be a whole number from 1 to 4.");
-    }
-    const comment = text(mark.comment, "Pickr comment", { optional: true, empty: true, max: PICKR_LIMITS.comment });
+    const legacy = legacyRatingOnly(mark);
+    const comment = text(mark.comment, "Pickr comment", legacy ? { optional: true, empty: true, max: PICKR_LIMITS.comment } : { max: PICKR_LIMITS.comment });
     const snippet = text(mark.text, "Pickr text", { optional: true, empty: true, max: PICKR_LIMITS.text });
+    // A dropped legacy mark still reserves its path, so two marks on one path stay refused.
     if (seen.has(partPath)) fail("INVALID_REQUEST", `Two Pickr marks on item ${item.itemId} cannot share the same path.`);
     seen.add(partPath);
-    return {
+    if (legacy) return [];
+    return [{
       component,
       path: partPath,
-      rating: mark.rating,
-      meaning: pickrMeaning(mark.rating),
-      ...(comment?.trim() ? { comment } : {}),
+      comment,
       ...(snippet?.trim() ? { text: snippet } : {}),
-    };
+    }];
   });
 }
 
@@ -216,7 +219,7 @@ function normalizeItem(item) {
   shape(
     item,
     ["itemId", "kind", "title"],
-    ["summary", "parentId", "branchLabel", "status", "settledAnswer", "actions", "prompt", "explanation", "preview", "options", "recommended"],
+    ["summary", "parentId", "branchLabel", "status", "settledAnswer", "actions", "prompt", "explanation", "preview", "options", "recommended", "tileWidth"],
   );
   tokenId(item.itemId, "itemId");
   if (!KINDS.includes(item.kind)) fail("INVALID_REQUEST", `Item kind must be one of ${KINDS.join(", ")}.`);
@@ -235,6 +238,10 @@ function normalizeItem(item) {
   if (item.summary !== undefined) saved.summary = text(item.summary, "Item summary", { max: LIMITS.summary });
   if (item.parentId !== undefined) saved.parentId = tokenId(item.parentId, "parentId");
   if (item.branchLabel !== undefined) saved.branchLabel = text(item.branchLabel, "Branch label", { max: LIMITS.branch });
+  if (item.tileWidth !== undefined) {
+    if (!TILE_WIDTHS.includes(item.tileWidth)) fail("INVALID_REQUEST", "Item tileWidth must be one of full, half, third.");
+    saved.tileWidth = item.tileWidth;
+  }
   if (status === "settled") {
     saved.settledAnswer = text(item.settledAnswer, "Settled answer", { max: LIMITS.settledAnswer });
   } else if (item.settledAnswer !== undefined) {
@@ -292,7 +299,7 @@ function checkTree(items) {
 }
 
 function normalizeCreate(body) {
-  shape(body, ["actionId", "workflow", "title", "brief", "items"], ["layout", "clarifications", "repo", "previous"]);
+  shape(body, ["actionId", "workflow", "title", "brief", "items"], ["layout", "clarifications", "repo", "herdr", "previous"]);
   shortId(body.actionId, "actionId");
   if (typeof body.workflow !== "string" || !WORKFLOW.test(body.workflow)) {
     fail("INVALID_REQUEST", "workflow uses 1-64 lowercase letters, digits or hyphens, and starts with a letter or digit.");
@@ -309,6 +316,13 @@ function normalizeCreate(body) {
     }
     out.repo = { name: body.repo.name };
     if (body.repo.revision !== undefined) out.repo.revision = text(body.repo.revision, "Repository revision", { max: LIMITS.short });
+  }
+  if (body.herdr !== undefined) {
+    shape(body.herdr, ["workspace"]);
+    if (!isHerdrWorkspace(body.herdr.workspace)) {
+      fail("INVALID_REQUEST", "herdr.workspace uses 1-100 visible characters with spaces allowed inside and no control or format characters.");
+    }
+    out.herdr = { workspace: body.herdr.workspace };
   }
   out.clarifications = [];
   if (body.clarifications !== undefined) {
@@ -576,7 +590,6 @@ export class FeedbackStore {
         receivedAt: null,
         receivedRevision: 0,
         outcome: null,
-        ratings: [],
       };
       await this.#commit(dir, doc, null);
       return { result: { sessionId, replay: false }, view: view(doc) };
@@ -964,24 +977,13 @@ export class FeedbackStore {
       return { value: { outcome: doc.outcome, replay: false } };
     });
   }
+}
 
-  /** Owner: rate the session from 1 to 4 stars. */
-  rate(sessionId, input) {
-    const body = capture(input);
-    shape(body, ["actionId", "rating"], ["scale", "note"]);
-    shortId(body.actionId, "actionId");
-    const requestSha256 = hash(canonical(body));
-    return this.#mutate(sessionId, (doc) => {
-      const prior = doc.ratings.find((rating) => rating.actionId === body.actionId);
-      if (prior) { receipt(prior, requestSha256); return { replay: true, value: { rating: readRating(prior), replay: true } }; }
-      const value = ratingStars(body.rating, body.scale);
-      if (value === null) fail("INVALID_REQUEST", "Use 1 to 4 whole stars with scale 4, or 1 to 10 whole points without scale.");
-      const note = text(body.note, "Rating note", { optional: true, empty: true, max: LIMITS.summary });
-      const rating = { actionId: body.actionId, requestSha256, scale: RATING_MAX, value, ...(note?.trim() ? { note } : {}), at: now() };
-      doc.ratings.push(rating);
-      return { value: { rating, replay: false } };
-    });
-  }
+/** A saved response without legacy rating-only marks and Pickr ratings. The record on disk keeps them. */
+function shownResponse(response) {
+  if (!Array.isArray(response?.pickr)) return;
+  response.pickr = shownMarks(response.pickr);
+  if (!response.pickr.length) delete response.pickr;
 }
 
 function pendingExpandsOf(doc) {
@@ -1023,7 +1025,6 @@ function summary(doc) {
     answeredCount,
     openCount,
     pendingExpands: pendingExpands.length,
-    rating: readRating(doc.ratings.at(-1))?.value ?? null,
     hasOutcome: Boolean(doc.outcome),
     // The owner answered and the agent must act: an answer that no agent read yet, or an item that waits for its next round in a session with no final outcome.
     awaitsAgent: (doc.lastResponseRevision ?? 0) > (doc.receivedRevision ?? 0) ||
@@ -1031,15 +1032,21 @@ function summary(doc) {
     isNew: !doc.seenAt,
     ...(doc.round > 1 ? { round: doc.round } : {}),
     ...(doc.previous ? { previousSessionId: doc.previous.sessionId } : {}),
+    ...(doc.repo ? { repo: { ...doc.repo } } : {}),
+    ...(doc.herdr ? { herdr: { ...doc.herdr } } : {}),
   };
 }
 
 function view(doc) {
   const copy = structuredClone(doc);
-  copy.ratings = copy.ratings.map(readRating);
+  delete copy.ratings;
+  delete copy.rating;
+  for (const item of copy.items ?? []) {
+    shownResponse(item.response);
+    for (const round of item.rounds ?? []) shownResponse(round.response);
+  }
   return {
     ...copy,
-    rating: copy.ratings.at(-1) ?? null,
     isNew: !doc.seenAt,
     pendingExpands: pendingExpandsOf(doc),
     ...countsOf(doc),

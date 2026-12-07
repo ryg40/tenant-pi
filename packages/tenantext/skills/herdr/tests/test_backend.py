@@ -53,6 +53,9 @@ RUNS = {
     "panes": ["panes.py"],
     "close": ["close.py", "w:task"],
     "last-reply": ["last-reply.py", "w:task"],
+    "delegate": ["delegate.py", "--harness", "pi", "--role", "worker", "--model", "example/model", "--task", "HANDOFF",
+                 "--result", "NO-RESULT"],
+    "watch": ["watch.py", "--pane", "w:task", "--file", "NO-RESULT", "--timeout", "0", "--blocked"],
 }
 
 
@@ -98,7 +101,8 @@ class Backend(unittest.TestCase):
     def run_script(self, argv, **fake):
         if os.path.exists(self.log):
             os.remove(self.log)
-        argv = [self.handoff if a == "HANDOFF" else a for a in argv]
+        argv = [self.handoff if a == "HANDOFF" else os.path.join(self.root, "result.md") if a == "NO-RESULT" else a
+                for a in argv]
         return subprocess.run([sys.executable, os.path.join(SCRIPTS, argv[0]), *argv[1:]],
                               env=dict(self.env, **fake), capture_output=True, text=True, timeout=60)
 
@@ -124,7 +128,8 @@ class Backend(unittest.TestCase):
                 # (test_core_handoff.py): the caller has no coordinator record, so it refuses with the usage exit.
                 # ask.py, close.py and last-reply.py are ported (test_core_ask.py): the fake terminal of their target
                 # hosts no agent and has no record, so they refuse it with the same exit and no action.
-                self.assert_each_script_does_nothing(skip=("spawn", "init", "panes"), **fake)
+                # delegate.py and watch.py --blocked are ported: delegate.py starts spawn.py, and watch.py waits.
+                self.assert_each_script_does_nothing(skip=("spawn", "init", "panes", "delegate", "watch"), **fake)
 
     def test_spawn_on_a_live_ancestor_terminal_with_stale_herdr_values_starts_with_hc_run_only(self):
         me = str(os.getpid())

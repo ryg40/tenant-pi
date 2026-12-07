@@ -3,6 +3,7 @@
 Run: python3 -m unittest discover -s skills/herdr/tests
 """
 import contextlib
+import datetime
 import importlib.util
 import io
 import json
@@ -139,6 +140,100 @@ class StartupQuestion(unittest.TestCase):
         self.assertIn(self.QUESTION, err[-2000:])
         self.assertIn("herdr agent read w1:p9 --source visible", err[-2000:])
 
+
+class RoleModels(unittest.TestCase):
+    """A task-role pane that a coordinator starts takes the role models in force of the coordinator session (--dry-run)."""
+    ME = {"workspace": "proj", "workspace_id": "w1", "tab_id": "t1", "pane_id": "p1"}
+    LINE = ('[Herdr app Start] The owner chose these role models in the window "Role models": worker: --harness claude '
+            "--model model-a --thinking high. Start each pane of these roles with these inputs.")
+
+    def run_spawn(self, entries, *args, terminal=None):
+        """Run spawn.py --dry-run for a worker from a coordinator whose transcript holds `entries`: (exit code, JSON line)."""
+        with tempfile.TemporaryDirectory(prefix="herdr-spawn-test-") as home:
+            transcript = os.path.join(home, "session.jsonl")
+            with open(transcript, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(e) + "\n" for e in entries)
+            caller = ({"pane_id": "p1", "role": "coordinator"}, {"agent": "claude", "agent_session": {"kind": "path", "value": transcript}}, "p1", terminal)
+            argv = ["spawn.py", "--harness", "claude", "--role", "worker", "--cwd", home, "--dry-run", *args]
+            out, err = io.StringIO(), io.StringIO()
+            code = 0
+            with mock.patch.dict(os.environ, {"HOME": home, "XDG_CONFIG_HOME": os.path.join(home, "config")}), \
+                    mock.patch.multiple(spawn, require_herdr_env=lambda: None, ensure_layout_readonly=lambda: self.ME,
+                                        live_agents=lambda: [], caller_coordinator=lambda app: caller), \
+                    mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    spawn.main()
+                except SystemExit as exc:
+                    code = exc.code
+        return code, (json.loads(out.getvalue()) if out.getvalue().strip() else None)
+
+    def owner(self, text):
+        return {"type": "user", "promptSource": "typed", "timestamp": "2026-12-05T10:00:00Z",
+                "message": {"role": "user", "content": text}}
+
+    def test_a_pane_whose_model_differs_from_an_owner_line_starts_nothing(self):
+        code, line = self.run_spawn([self.owner("start B\n" + self.LINE)], "--model", "model-b")
+        self.assertEqual(code, spawn.EXIT["role_models"])
+        self.assertIsNone(line)
+
+    def test_the_same_line_in_a_tool_result_or_a_fenced_block_does_not_count(self):
+        result = {"type": "user", "toolUseResult": {}, "timestamp": "2026-12-05T10:00:00Z",
+                  "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x", "content": self.LINE}]}}
+        fenced = self.owner("An example only:\n```text\n" + self.LINE + "\n```")
+        for entry in (result, fenced):
+            code, line = self.run_spawn([entry], "--model", "model-b")
+            self.assertEqual(code, 0)
+            self.assertEqual(line["model"], "model-b")
+            self.assertNotIn("role_models", line)
+
+    def test_a_native_model_argument_after_the_separator_starts_nothing(self):
+        code, line = self.run_spawn([self.owner(self.LINE)], "--", "--model", "model-b")
+        self.assertEqual(code, spawn.EXIT["role_models"])
+        self.assertIsNone(line)
+
+    def test_with_no_model_the_role_models_give_the_model_and_the_thinking_level(self):
+        code, line = self.run_spawn([self.owner(self.LINE)])
+        self.assertEqual(code, 0)
+        self.assertEqual((line["model"], line["thinking"]), ("model-a", "high"))
+        self.assertTrue(line["model_source"].startswith("role models"))
+
+    def test_an_owner_word_lets_a_differing_pane_start_and_records_it(self):
+        code, line = self.run_spawn([self.owner(self.LINE)], "--model", "model-b", "--owner-word", "use model-b for this task")
+        self.assertEqual(code, 0)
+        self.assertEqual(line["model"], "model-b")
+        self.assertEqual(line["role_models"]["owner_word"], "use model-b for this task")
+        self.assertEqual(spawn.parse_inputs(line["role_models"]["inputs"]), {"harness": "claude", "model": "model-a", "thinking": "high"})
+
+    def test_start_again_after_a_paste_of_other_role_models_puts_its_choices_in_force_again(self):
+        import role_set
+        first = {"worker": {"model": "claude/opus", "thinking": "high"}}
+        other = {"worker": {"model": "claude/haiku", "thinking": "high"}}
+        value, pid, start = role_set.handoff_roles_value(first), os.getpid(), 1_900_000_000
+
+        def said(text, at):
+            stamp = datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat()
+            return dict(self.owner(text), timestamp=stamp)
+
+        # All three events fall in one second. The second Start leaves no readable line: only its record
+        # (at .20, after the paste at .10) can put the first choices in force again.
+        with tempfile.TemporaryDirectory(prefix="herdr-spawn-test-") as state, \
+                mock.patch.object(role_set._common, "STATE_DIR", state), mock.patch.object(spawn, "STATE_DIR", state):
+            transcript = os.path.join(state, "session.jsonl")
+            entries = [said(role_set.role_models_notice(first), start + 0.05),
+                       said(role_set.role_models_notice(other, prefix=role_set.COPY_NOTICE_PREFIX), start + 0.10)]
+            with mock.patch.object(role_set.time, "time", return_value=start + 0.05):
+                role_set.write_notice_record("p1", value, pid, pid)  # the first Start
+            with open(transcript, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(e) + "\n" for e in entries)
+            plan = {"coordinator": {"address": "p1"}, "do_handoff": False, "coord_transcript": transcript,
+                    "coord_identity": {"harness": "claude", "cpid": pid, "tpid": pid}}
+            with mock.patch.object(role_set.time, "time", return_value=start + 0.20):
+                notice = role_set.plan_notice(plan, first)  # the second Start, after the paste
+                if notice:  # the record of the send, as send_role_models_notice writes it
+                    role_set.write_notice_record("p1", notice["value"], pid, pid)
+            code, line = self.run_spawn(entries, terminal={"pid": pid})
+        self.assertEqual(code, 0)
+        self.assertEqual(line["model"], spawn.value_roles(value)["worker"]["model"])
 
 if __name__ == "__main__":
     unittest.main()

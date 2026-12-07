@@ -1,8 +1,9 @@
-/* Walkr Feedback mode layout: flat tenant-agents chat workspace drawn from A2UI surfaces.
+/* Walkr Feedback mode: one screen of tiles drawn from A2UI surfaces (src/feedback.js).
    Uses only the shared tokens from /theme.css so every Walkr theme applies.
-   Shell rules for the rail and main column are scoped to #app[data-mode="feedback"] so Compare stays unchanged. */
+   Shell rules are scoped to #app[data-mode="feedback"] so Compare stays unchanged.
+   The page does not scroll in Feedback mode: the board is the one scroll container of the work area. */
 
-/* ---- Feedback shell in the tenant-agents flat style (left rail rows + centered chat column) ---- */
+/* ---- Session list rows (the left rail) ---- */
 #app[data-mode="feedback"] .cmp-list {
   padding: 10px 8px;
   border-right: 1px solid var(--hair);
@@ -27,11 +28,13 @@
   box-shadow: none;
 }
 #app[data-mode="feedback"] .cmp-row-title { font-size: 13.5px; font-weight: 550; }
+#app[data-mode="feedback"] .cmp-row-origin { color: var(--mute-2, var(--mute)); }
 #app[data-mode="feedback"] .cmp-row-meta { color: var(--faint); font-size: 11.5px; }
 
+/* ---- Main area: fixed strips, then the work area (board and dock). ---- */
 #app[data-mode="feedback"] .cmp-main {
-  gap: 14px;
-  padding: 16px 24px 0;
+  display: flex; flex-direction: column; gap: 8px; min-height: 0;
+  padding: 12px 20px 10px; overflow: hidden;
   background: var(--stage, var(--canvas));
 }
 #app[data-mode="feedback"] .cmp-session-head,
@@ -39,94 +42,236 @@
 #app[data-mode="feedback"] .cmp-rounds,
 #app[data-mode="feedback"] .cmp-context,
 #app[data-mode="feedback"] .cmp-pickr-bar {
+  flex: none;
   width: 100%;
   max-width: none;
   margin-inline: auto;
 }
-/* The session head stays at the top of the scrolling workspace, so the title and the answer count stay in view. */
-#app[data-mode="feedback"] .cmp-session-head {
-  position: sticky; top: -12px; z-index: 6; margin-top: -12px; padding: 12px 0 8px;
-  background: var(--stage, var(--canvas)); box-shadow: 0 6px 8px -8px var(--shadow);
+#app[data-mode="feedback"] .cmp-session-head { flex-wrap: wrap; gap: 4px 10px; min-height: 36px; }
+#app[data-mode="feedback"] .cmp-session-head h1 {
+  flex: 1 1 220px; min-width: 0; overflow: hidden; font-size: 17px; font-weight: 700; line-height: 1.3;
+  letter-spacing: -0.01em; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal;
 }
-#app[data-mode="feedback"] .cmp-session-head h1 { font-size: 19px; font-weight: 650; }
+#app[data-mode="feedback"] .cmp-rounds { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #app[data-mode="feedback"] .cmp-context {
   border: 1px solid var(--hair);
-  border-radius: 14px;
+  border-radius: 10px;
   background: var(--card);
 }
 
-/* ---- Feedback workspace (A2UI surfaces) ---- */
+/* ---- Work area and the layout surface ---- */
 .fb-work {
-  display: flex; flex: 1 1 auto; flex-direction: column;
-  width: 100%; max-width: none; margin: 0 auto; padding-bottom: 28px; min-width: 0;
+  display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0;
+  width: 100%; max-width: none; margin: 0 auto; overflow: hidden;
+}
+/* The live region says where an item went after a move; it is visually hidden. */
+.fb-work .fb-live {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
 }
 
-/* Transparent structural & sub-surface hosts so only cards and folds carry card chrome. */
+/* Transparent structural and sub-surface hosts, so only tiles, rows and inner boxes carry card chrome. */
 .fb-work [data-a2ui-surface="fb-layout"],
+.fb-work [data-a2ui-surface^="fb-item-"],
 .fb-work [data-a2ui-surface^="fb-r-"],
 .fb-work [data-a2ui-surface^="fb-c-"],
 .fb-work [data-a2ui-surface^="fb-ov-"],
 .fb-work [data-a2ui-surface^="fb-out-"],
 .fb-work [data-a2ui-surface="fb-batch"],
-.fb-work [data-a2ui-surface="fb-receipt"],
-.fb-work [data-a2ui-surface="fb-rating"] {
+.fb-work [data-a2ui-surface="fb-receipt"] {
   padding: 0; border: 0; border-radius: 0; background: transparent;
 }
 
-.fb-work [data-a2ui-surface="fb-layout"] [data-a2ui-id="root"] { gap: 16px; }
-.fb-work [data-a2ui-surface="fb-layout"] [data-a2ui-id="items"] { gap: 16px; }
-.fb-work [data-a2ui-id^="node-"] { gap: 12px; }
-.fb-work [data-a2ui-id^="kids-"] {
-  gap: 14px; margin-left: 16px; padding-left: 16px;
-  border-left: 2px solid var(--card-border);
+/* The layout host, its surface and its root fill the work area. */
+.fb-work > .a2ui-host,
+.fb-work [data-a2ui-surface="fb-layout"],
+.fb-work [data-a2ui-surface="fb-layout"] > .a2-content,
+.fb-work [data-a2ui-surface="fb-layout"] > .a2-content > [data-a2ui-id="root"] {
+  display: flex; flex: 1 1 0; flex-direction: column; gap: 8px; min-width: 0; min-height: 0;
 }
 
-/* ---- Item cards on the ground surface ---- */
-.fb-work [data-a2ui-surface^="fb-item-"] {
-  padding: 18px 20px; border: 1px solid var(--card-border); border-radius: 16px;
-  background: var(--card);
+/* ---- The board: the one scroll container. A size container, so an open tile caps itself to the board height. ---- */
+.fb-work [data-a2ui-id="board"] {
+  display: block; flex: 1 1 0; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
+  padding: 2px 2px 16px; container: fb-board / size;
 }
-.fb-work [data-a2ui-surface^="fb-item-"] > .a2-content > [data-a2ui-id="root"] { gap: 14px; }
-.fb-work [data-answered="true"] > [data-a2ui-surface^="fb-item-"] {
-  border-color: color-mix(in srgb, var(--keep, var(--accent)) 42%, var(--card-border));
-}
-.fb-work [data-status="settled"] > [data-a2ui-surface^="fb-item-"] {
-  padding: 11px 16px; border-radius: 14px;
-  border-color: color-mix(in srgb, var(--keep, var(--accent)) 38%, var(--card-border));
-  background: var(--keep-soft, var(--accent-soft));
-}
-.fb-work [data-status="skipped"] > [data-a2ui-surface^="fb-item-"] {
-  padding: 10px 16px; border-radius: 14px; border-style: dashed;
-  background: var(--soft); opacity: 0.86;
-}
-.fb-work [data-status="settled"] [data-a2ui-id="root"],
-.fb-work [data-status="skipped"] [data-a2ui-id="root"] { gap: 6px; }
+.fb-work [data-a2ui-id="board"] > [data-a2ui-id="outcome"] { margin-bottom: 12px; }
+.fb-work [data-a2ui-id="board"] > [data-a2ui-id="outcome"]:empty { display: none; }
 
-.fb-work [data-a2ui-id="branch"] { align-self: flex-start; }
-.fb-work [data-a2ui-id="head"] { gap: 5px; padding-bottom: 12px; border-bottom: 1px solid var(--hair); }
-.fb-work [data-a2ui-id="badges"] { gap: 6px; }
-.fb-work [data-a2ui-id="title"] { font-size: 16.5px; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
-.fb-work [data-a2ui-id="summary"] { font-size: 13px; line-height: 1.45; }
-.fb-work [data-a2ui-id="settled-answer"] { font-size: 13.5px; color: var(--txt); }
+/* Masonry: 6 tracks, 4 px rows; the page sets the row span of each slot from its height (`dense` fills a hole). */
+.fb-work [data-a2ui-id="wall"] {
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-rows: 4px; grid-auto-flow: row dense;
+  column-gap: 12px; row-gap: 0; align-items: start;
+}
+.fb-work [data-a2ui-id="wall"] > [data-a2ui-tile-width] { grid-column: span 3; }
+.fb-work [data-a2ui-id="wall"] > [data-a2ui-tile-width="full"] { grid-column: span 6; }
+.fb-work [data-a2ui-id="wall"] > [data-a2ui-tile-width="third"] { grid-column: span 2; }
+@container fb-board (width < 1080px) {
+  .fb-work [data-a2ui-id="wall"] > [data-a2ui-tile-width="third"] { grid-column: span 3; }
+}
+@container fb-board (width < 720px) {
+  .fb-work [data-a2ui-id="wall"] > [data-a2ui-tile-width] { grid-column: span 6; }
+}
 
-/* ---- Chat thread inside each item ---- */
-.fb-work [data-a2ui-id="thread"] { gap: 14px; }
-.fb-work [data-a2ui-id="past-rounds"] { gap: 14px; }
-.fb-work [data-a2ui-surface^="fb-r-"] [data-a2ui-id="root"] { gap: 14px; }
-.fb-work [data-a2ui-id="curr-body"] { gap: 10px; }
+/* ---- A tile: one card recipe for each state ---- */
+.fb-work [data-a2ui-id^="slot-"] { position: relative; min-width: 0; }
+.fb-work [data-a2ui-id="wall"] > [data-a2ui-id^="slot-"] {
+  display: flex; flex-direction: column;
+  border: 1px solid var(--card-border); border-radius: 14px; background: var(--card);
+}
+.fb-work [data-a2ui-id^="slot-"] > .a2ui-host { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
+.fb-work [data-a2ui-id^="slot-"] > .a2ui-host > [data-a2ui-surface^="fb-item-"],
+.fb-work [data-a2ui-surface^="fb-item-"] > .a2-content,
+.fb-work [data-a2ui-surface^="fb-item-"] > .a2-content > [data-a2ui-id="root"] {
+  display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0;
+}
+
+/* Folded tile (waiting, agent): natural height; a click anywhere on it toggles it. */
+.fb-work [data-a2ui-id="wall"] > [data-open="false"] {
+  cursor: pointer;
+  transition: border-color 150ms cubic-bezier(0.2, 0.7, 0.2, 1), background-color 150ms cubic-bezier(0.2, 0.7, 0.2, 1), transform 90ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.fb-work [data-a2ui-id="wall"] > [data-open="false"] [data-a2ui-id="root"] { gap: 4px; padding: 10px 14px 12px; }
+@media (hover: hover) and (pointer: fine) {
+  .fb-work [data-a2ui-id="wall"] > [data-open="false"]:hover {
+    border-color: var(--strong-border); background: color-mix(in srgb, var(--soft) 55%, var(--card));
+  }
+}
+.fb-work [data-a2ui-id="wall"] > [data-open="false"]:active { transform: translateY(1px); }
+.fb-work [data-a2ui-id="wall"] > [data-tile="agent"] { border-style: dashed; background: var(--soft); }
+
+/* Unfolded tile (active, open): head, body (the inner scroll container) and foot. The cap keeps it inside the board. */
+.fb-work [data-a2ui-id="wall"] > [data-open="true"] {
+  container: tile / inline-size;
+  max-height: max(320px, calc(100cqh - var(--peek, 0px) - 12px));
+}
+.fb-work [data-a2ui-id="wall"] > [data-open="true"][data-fill="true"] {
+  height: max(320px, calc(100cqh - var(--peek, 0px) - 12px));
+}
+.fb-work [data-a2ui-id="wall"][data-more="true"] > [data-tile="active"][data-a2ui-tile-width="full"] { --peek: 104px; }
+@container fb-board (width < 720px) {
+  .fb-work [data-a2ui-id="wall"][data-more="true"] > [data-tile="active"] { --peek: 96px; }
+}
+.fb-work [data-a2ui-id="wall"] > [data-tile="active"] {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--card-border));
+  box-shadow: inset 0 3px 0 -1px var(--accent);
+}
+.fb-work [data-open="true"] [data-a2ui-surface^="fb-item-"] > .a2-content > [data-a2ui-id="root"] { gap: 0; }
+
+/* ---- Tile head: pills, trail, title, winner line ---- */
+.fb-work [data-a2ui-id="pills"] { flex-wrap: nowrap; gap: 6px; min-width: 0; min-height: 22px; }
+.fb-work [data-a2ui-id="pills"] > .a2-pill { flex: none; }
+.fb-work [data-a2ui-id="pills"] > .a2-pill:empty { display: none; }
+/* `Ready` takes the colours of pill-ok; `Draft` keeps the plain pill. */
+.fb-work [data-a2ui-id="draft-pill"][data-ready="true"] {
+  border-color: color-mix(in srgb, var(--keep, var(--accent)) 45%, var(--card-border));
+  background: var(--keep-soft, var(--accent-soft)); color: var(--strong-txt);
+}
+.fb-work [data-a2ui-id="pos"] {
+  flex: none; margin-left: auto; color: var(--mute-2, var(--mute)); font-size: 12px;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+/* The chevron: a CSS shape that turns when the tile or row opens. */
+.fb-work [data-a2ui-id="pills"]::after,
+.fb-work [data-a2ui-id="row"]::after {
+  content: ""; flex: none; width: 8px; height: 8px; margin: 0 4px 0 6px;
+  border-right: 1.5px solid var(--mute-2, var(--mute)); border-bottom: 1.5px solid var(--mute-2, var(--mute));
+  transform: rotate(-45deg); transition: transform 150ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.fb-work [data-open="true"] [data-a2ui-id="pills"]::after,
+.fb-work [data-open="true"] [data-a2ui-id="row"]::after { transform: rotate(45deg); }
+
+.fb-work [data-a2ui-id="trail"] { gap: 6px; color: var(--mute-2, var(--mute)); font-size: 12px; }
+.fb-work [data-a2ui-id="trail"] .a2-caption { font-size: 12px; }
+
+.fb-work .a2-tile-heading { min-width: 0; color: var(--strong-txt); line-height: 1.3; letter-spacing: -0.005em; }
+.fb-work .a2-tile-heading.a2-h3 { font-size: 16px; font-weight: 700; }
+.fb-work .a2-tile-heading.a2-h2 { flex: 1 1 16ch; font-size: 17px; font-weight: 700; }
+.fb-work .a2-tile-heading > .a2-button { cursor: pointer; overflow-wrap: anywhere; }
+.fb-work .a2-tile-heading > .a2-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.fb-work [data-open="false"] .a2-tile-heading > .a2-button .a2-text {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+/* The stretched title button: a click anywhere on a folded tile or a Done row toggles it; the ring goes round the card. */
+.fb-work [data-a2ui-id="wall"] > [data-open="false"] .a2-tile-heading > .a2-button::after,
+.fb-work [data-a2ui-id="row"] .a2-tile-heading > .a2-button::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit;
+}
+.fb-work [data-a2ui-id="wall"] > [data-open="false"] .a2-tile-heading > .a2-button:focus-visible,
+.fb-work [data-a2ui-id="row"] .a2-tile-heading > .a2-button:focus-visible { outline: none; }
+.fb-work [data-a2ui-id="wall"] > [data-open="false"]:has(.a2-tile-heading > .a2-button:focus-visible),
+.fb-work [data-a2ui-id="row"]:has(.a2-tile-heading > .a2-button:focus-visible) {
+  outline: 2px solid var(--focus); outline-offset: 2px;
+}
+
+/* The winner line: lead word, bold label, rest; two lines at most on a folded tile. */
+.fb-work [data-a2ui-id="winner"],
+.fb-work [data-a2ui-id="asked"] {
+  display: block; color: var(--txt); font-size: 13px; line-height: 1.45;
+}
+.fb-work [data-open="false"] :is([data-a2ui-id="winner"], [data-a2ui-id="asked"]) {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.fb-work :is([data-a2ui-id="winner"], [data-a2ui-id="asked"]) > * { display: inline; font-size: inherit; line-height: inherit; }
+.fb-work :is([data-a2ui-id="w-lead"], [data-a2ui-id="asked-lead"]) {
+  margin-right: 0.4em; color: var(--mute-2, var(--mute)); font-weight: 600;
+}
+.fb-work [data-a2ui-id="w-lead"]:empty,
+.fb-work [data-a2ui-id="w-label"]:empty { display: none; }
+.fb-work [data-a2ui-id="w-label"] { color: var(--strong-txt); font-weight: 700; }
+
+/* Head of an unfolded tile. The title row wraps, so the zoom row goes below the title in a narrow tile. */
+.fb-work [data-a2ui-id="head"] {
+  flex: none; gap: 4px; padding: 10px 14px; border-bottom: 1px solid var(--hair);
+}
+.fb-work [data-a2ui-id="title-row"] { flex-wrap: wrap; align-items: flex-start; gap: 6px 10px; min-width: 0; }
+/* The head summary: two lines at most, as the winner line. The toggle "Full summary" under it opens the whole text in a
+   scroll box of six lines at most, so the head never pushes the body and the buttons out of the tile. A lean surface
+   (over the byte limit) has no toggle and shows the summary in the same box. */
+.fb-work [data-a2ui-id="head"] :is([data-a2ui-id="summary"], [data-a2ui-id="summary-box"]) {
+  color: var(--txt); font-size: 13px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.fb-work [data-a2ui-id="head"] [data-a2ui-id="summary"]:not([data-open="true"]) {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.fb-work [data-a2ui-id="head"] :is([data-a2ui-id="summary"][data-open="true"], [data-a2ui-id="summary-box"]) {
+  display: block; max-height: calc(6 * 1.45em); overflow: auto; overscroll-behavior: contain;
+}
+.fb-work [data-a2ui-id="head"] [data-a2ui-id="summary-toggle"] {
+  align-self: flex-start; min-height: 0; padding: 1px 4px; margin-left: -4px; border-radius: 6px;
+}
+.fb-work [data-a2ui-id="head"] [data-a2ui-id="summary-toggle"] .a2-text { font-size: 12.5px; font-weight: 600; color: inherit; }
+
+/* ---- Body: the inner scroll container ---- */
+.fb-work [data-a2ui-id="body"] {
+  flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain;
+  gap: 10px; padding: 12px 14px; scrollbar-gutter: stable;
+}
+.fb-work [data-a2ui-id="body"] > *,
+.fb-work [data-a2ui-id="thread"] > * { flex: none; }
+.fb-work [data-a2ui-id="body"]:empty { display: none; }
 .fb-work [data-a2ui-id="prompt"],
 .fb-work [data-a2ui-id="explanation"],
 .fb-work [data-a2ui-id^="opt-exp-"],
 .fb-work [data-a2ui-id$="-prompt"],
 .fb-work [data-a2ui-id$="-exp"] {
-  font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
+  max-width: 80ch; font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.fb-work [data-a2ui-id="settled-answer"] { font-size: 13.5px; color: var(--txt); }
+
+/* Earlier rounds: a fold at the top of the body, closed at start. */
+.fb-work details[data-a2ui-id="earlier"] {
+  border: 1px solid var(--hair); border-radius: 10px; background: var(--rail); overflow: hidden;
+}
+.fb-work details[data-a2ui-id="earlier"] > summary { padding: 6px 12px; font-size: 12.5px; font-weight: 600; }
+.fb-work details[data-a2ui-id="earlier"] > .a2-column { gap: 12px; padding: 10px 12px 12px; border-top: 1px solid var(--hair); }
+.fb-work [data-a2ui-id="past-rounds"] { gap: 12px; }
+.fb-work [data-a2ui-surface^="fb-r-"] [data-a2ui-id="root"] { gap: 12px; }
 
 /* Owner bubbles: pill header + pre-wrapped comment text. */
 .fb-work .a2-chat-owner [data-a2ui-id$="-ohead"] { gap: 6px 8px; }
 .fb-work .a2-chat-owner [data-a2ui-id$="-otime"] { margin-left: auto; font-variant-numeric: tabular-nums; }
 .fb-work .a2-chat-owner [data-a2ui-id$="-comment"] {
-  font-size: 14.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .fb-work .a2-chat-owner [data-a2ui-id$="-pickr-head"] { font-weight: 650; }
 .fb-work .a2-chat-owner [data-a2ui-id$="-pickr-list"],
@@ -137,9 +282,9 @@
   background: color-mix(in srgb, var(--card) 72%, transparent);
 }
 
-/* Past-round fold inside an agent message: tenant-agents work-block style. */
+/* The fold of one past round inside an agent turn. */
 .fb-work .a2-chat-agent details.a2-fold {
-  border: 1px solid var(--hair); border-radius: 12px; background: var(--rail); overflow: hidden;
+  border: 1px solid var(--hair); border-radius: 10px; background: var(--rail); overflow: hidden;
 }
 .fb-work .a2-chat-agent details.a2-fold > summary {
   padding: 7px 12px; font-size: 12.5px; font-weight: 600; color: var(--mute-2, var(--mute));
@@ -148,37 +293,41 @@
 .fb-work .a2-chat-agent details.a2-fold > .a2-column {
   gap: 10px; padding: 10px 12px 12px; border-top: 1px solid var(--hair); background: var(--card);
 }
-/* Settled item: the whole thread is one fold below the item head. */
-.fb-work details.a2-fold[data-a2ui-id="thread"] {
-  border: 1px solid var(--hair); border-radius: 12px; background: var(--rail); overflow: hidden;
-}
-.fb-work details.a2-fold[data-a2ui-id="thread"] > summary {
-  padding: 8px 12px; font-size: 13px; font-weight: 600; color: var(--strong-txt); cursor: pointer;
-}
-.fb-work details.a2-fold[data-a2ui-id="thread"] > summary:hover { background: var(--soft); }
-.fb-work details.a2-fold[data-a2ui-id="thread"] > .a2-column {
-  padding: 12px; border-top: 1px solid var(--hair); background: var(--card);
-}
 .fb-work [data-a2ui-id$="-opts"] { gap: 8px; }
 .fb-work [data-a2ui-id$="-card"].a2-card {
-  border: 1px solid var(--hair); border-radius: 12px; background: var(--rail); padding: 10px 12px;
+  border: 1px solid var(--hair); border-radius: 10px; background: var(--rail); padding: 10px 12px;
 }
 
-/* ---- HTML preview frames, text/Markdown block previews, concept overviews & zoom controls ---- */
+/* ---- HTML preview: fills the free height of the body and starts at Fit ---- */
 .fb-work [data-a2ui-id="preview-stage"] { position: relative; gap: 0; }
+.fb-work [data-a2ui-id="body"] > [data-a2ui-id="preview-wrap"] {
+  position: relative; flex: 1 1 auto; width: 100%; min-height: 220px;
+  overflow: hidden; border: 1px solid var(--card-border); border-radius: 10px;
+  background: #fff; resize: vertical;
+}
+/* A fill tile gives the frame all free height; a request height (an inline height) keeps its own size. */
+.fb-work [data-fill="true"] [data-a2ui-id="body"] > [data-a2ui-id="preview-wrap"] { height: auto; resize: none; }
+.fb-work [data-fill="false"] [data-a2ui-id="body"] > [data-a2ui-id="preview-wrap"] { flex: none; }
+.fb-work [data-a2ui-id="preview-pickr"] { gap: 6px; }
+.fb-work [data-a2ui-id="preview-pickr"]:not(:has(> :not([hidden]))) { display: none; }
+
+/* Text or Markdown preview: each line wraps at the box width; the box shrinks to the free height and scrolls down. */
 .fb-work .fb-preview-blocks {
-  margin: 0; padding: 12px 14px; max-height: 360px; overflow: auto;
-  border: 1px solid var(--hair); border-radius: 12px;
+  flex: 0 1 auto; min-height: 120px; margin: 0; padding: 12px 16px;
+  overflow-x: hidden; overflow-y: auto;
+  border: 1px solid var(--hair); border-radius: 10px;
   background: var(--rail); color: var(--txt); font: 13px/1.55 var(--mono);
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.fb-work [data-a2ui-id="preview-pickr"] { gap: 6px; }
-.fb-work [data-a2ui-id="preview-pickr"]:not(:has(> :not([hidden]))) { display: none; }
-.fb-work [data-a2ui-id="preview-wrap"] {
-  position: relative; width: 100%; height: 640px; min-height: 160px;
-  overflow: hidden; border: 1px solid var(--card-border); border-radius: 12px;
-  background: #fff; resize: vertical;
-}
+.fb-work [data-a2ui-id="body"] > [data-a2ui-id="preview-stage"] { flex: 0 1 auto; min-height: 120px; }
+.fb-work [data-a2ui-id="preview-stage"] > .fb-preview-blocks { max-height: 100%; }
+.fb-work .fb-preview-blocks.format-markdown { font: 14.5px/1.6 var(--sans); }
+.fb-work .fb-preview-blocks.format-markdown > * { max-width: 80ch; }
+.fb-work .fb-preview-blocks.format-markdown table,
+.fb-work .fb-preview-blocks.format-markdown pre,
+.fb-work .fb-preview-blocks.format-markdown code { font: 13px/1.6 var(--mono); }
+
+/* Archived round frames and option overviews: own zoom and resize; archived rounds and answered or Done overviews stay opaque. */
 .fb-work [data-a2ui-id$="-fwrap"] {
   position: relative; width: 100%; height: 320px; min-height: 160px;
   overflow: hidden; border: 1px solid var(--hair); border-radius: 10px;
@@ -186,7 +335,7 @@
 }
 .fb-work [data-a2ui-id^="ov-wrap-"],
 .fb-work [data-a2ui-id$="-ovw"] {
-  position: relative; width: 100%; height: 480px; min-height: 140px;
+  position: relative; width: 100%; height: clamp(160px, 28cqh, 480px); min-height: 140px;
   overflow: hidden; background: #fff; resize: vertical;
 }
 .fb-work [data-a2ui-id="preview-wrap"] > iframe,
@@ -195,6 +344,7 @@
 .fb-work [data-a2ui-id$="-ovw"] > iframe {
   display: block; width: 100%; height: 100%; border: 0; background: #fff;
 }
+/* The frame is scaled by --zoom: a fixed level maps by data-zoom; Fit writes the level inline. */
 .fb-work [data-zoom] { overflow: hidden; }
 .fb-work [data-zoom] > iframe {
   width: calc(100% / var(--zoom, 1)); height: calc(100% / var(--zoom, 1));
@@ -208,12 +358,13 @@
 .fb-work [data-zoom="75%"] { --zoom: 0.75; }
 .fb-work [data-zoom="100%"] { --zoom: 1; }
 
-.fb-work [data-a2ui-id$="-zoom"] { gap: 4px; flex: none; margin-left: auto; }
+.fb-work [data-a2ui-id$="-zoom"] { flex: none; flex-wrap: nowrap; gap: 4px; margin-left: auto; }
 .fb-work [data-a2ui-id$="-zoom"] .a2-button {
-  min-width: 24px; padding: 2px 8px; border-radius: 999px;
+  min-width: 26px; padding: 2px 8px; border-radius: 999px;
   border-color: var(--card-border); background: var(--card); color: var(--mute-2, var(--mute));
   font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
 }
+.fb-work [data-a2ui-id$="-zoom"] .a2-button:disabled { opacity: 0.45; cursor: default; }
 .fb-work [data-a2ui-id$="-zoom"] .a2-button[aria-pressed="true"] {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--card-border));
   background: var(--accent-soft); color: var(--accent);
@@ -221,25 +372,24 @@
 
 .fb-work [data-a2ui-id^="ov-box-"],
 .fb-work [data-a2ui-id$="-ov"] {
-  gap: 0; border: 1px solid var(--hair); border-radius: 12px; overflow: hidden; background: var(--rail);
+  gap: 0; border: 1px solid var(--hair); border-radius: 10px; overflow: hidden; background: var(--rail);
 }
 .fb-work [data-a2ui-id^="ov-bar-"] {
   padding: 5px 10px; border-bottom: 1px solid var(--hair); background: var(--rail);
 }
 .fb-work [data-a2ui-id^="ov-lbl-"],
 .fb-work [data-a2ui-id$="-ovlbl"] {
-  color: var(--mute-2, var(--mute)); font: 700 11px/1.3 var(--mono);
-  text-transform: uppercase; letter-spacing: 0.04em;
+  color: var(--mute-2, var(--mute)); font: 600 12px/1.3 var(--sans);
 }
 .fb-work [data-a2ui-id$="-ovlbl"] { padding: 5px 10px; border-bottom: 1px solid var(--hair); }
 .fb-work [data-a2ui-id^="ov-text-"],
 .fb-work [data-a2ui-id$="-ovc"] { border: 0; border-radius: 0; max-height: 260px; }
 
-/* ---- Decision / Grill options & Expand bar ---- */
-.fb-work [data-a2ui-id="pick"] .a2-choices { gap: 10px; }
-.fb-work [data-a2ui-id="pick"] .a2-option[data-value="__custom__"] {
-  padding: 11px 13px; border-radius: 12px;
-}
+/* ---- Options of a decision or a grill ---- */
+/* One column at every tile width; Custom takes its own row. */
+.fb-work [data-a2ui-id="pick"] .a2-choices { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.fb-work [data-a2ui-id="pick"] .a2-choices > [data-value="__custom__"] { grid-column: 1 / -1; }
+.fb-work [data-a2ui-id="pick"] .a2-option[data-value="__custom__"] { padding: 10px 12px; border-radius: 10px; }
 .fb-work [data-a2ui-id="pick"] .a2-option[data-value="__custom__"]:not(.is-on) {
   border-style: dashed; background: var(--soft);
 }
@@ -250,7 +400,7 @@
 }
 .fb-work [data-a2ui-id^="opt-picked-"] { align-self: flex-start; }
 .fb-work [data-a2ui-id="expand-bar"] {
-  padding: 10px 14px; border: 1px dashed var(--strong-border); border-radius: 12px;
+  padding: 10px 14px; border: 1px dashed var(--strong-border); border-radius: 10px;
   background: var(--rail); gap: 8px 12px;
 }
 .fb-work [data-a2ui-id="expand-all"],
@@ -261,77 +411,193 @@
 .fb-work [data-a2ui-id^="expand-opt-"] { align-self: flex-start; }
 .fb-work [data-a2ui-id="expand-hint"] { flex: 1 1 220px; font-size: 12.5px; line-height: 1.4; }
 
-/* ---- Chat composer & action bar (item composer, batch dock, rating composer) ---- */
-.fb-work .a2-composer [data-a2ui-id="include"] {
-  padding: 4px 14px 2px; font-size: 12.5px; color: var(--mute-2, var(--mute));
+/* ---- Foot (the item composer): comment box and buttons in one row; hint and include below ---- */
+.fb-work [data-a2ui-surface^="fb-item-"] .a2-composer[data-a2ui-id="composer"] {
+  flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "box actions" "hint include";
+  align-items: end; gap: 6px 8px; padding: 10px 14px 12px;
+  border: 0; border-top: 1px solid var(--hair); border-radius: 0 0 14px 14px; background: transparent; overflow: visible;
 }
-.fb-work .a2-composer [data-a2ui-id="action-bar"],
-.fb-work .a2-composer [data-a2ui-id="batch-bar"],
-.fb-work .a2-composer [data-a2ui-id="rate-bar"] {
-  padding: 6px 10px 8px 14px; gap: 8px;
+.fb-work .a2-composer[data-a2ui-id="composer"]:has(textarea:focus-visible) { outline: none; }
+.fb-work .a2-composer[data-a2ui-id="composer"] > [data-a2ui-id="comment"] { grid-area: box; }
+.fb-work .a2-composer[data-a2ui-id="composer"] > [data-a2ui-id="action-bar"] { display: contents; }
+.fb-work .a2-composer[data-a2ui-id="composer"] [data-a2ui-id="actions"] { grid-area: actions; flex-wrap: nowrap; gap: 6px; }
+.fb-work .a2-composer[data-a2ui-id="composer"] [data-a2ui-id="hint"] {
+  grid-area: hint; align-self: center; color: var(--mute-2, var(--mute)); font-size: 12px; line-height: 1.4;
 }
-.fb-work .a2-composer [data-a2ui-id="hint"] {
-  flex: 1 1 180px; color: var(--faint); font-size: 12px; line-height: 1.4;
+.fb-work .a2-composer[data-a2ui-id="composer"] [data-a2ui-id="hint"]:empty { display: none; }
+.fb-work .a2-composer[data-a2ui-id="composer"] > [data-a2ui-id="include"] {
+  grid-area: include; justify-self: end; padding: 0; color: var(--mute-2, var(--mute)); font-size: 12.5px;
 }
-.fb-work .a2-composer [data-a2ui-id="actions"],
-.fb-work .a2-composer [data-a2ui-id="batch-actions"] {
-  margin-left: auto; gap: 6px;
+.fb-work .a2-composer[data-a2ui-id="composer"] textarea.a2-input {
+  display: block; width: 100%; box-sizing: border-box; height: 38px; min-height: 38px; max-height: 120px;
+  padding: 8px 12px; border: 1px solid var(--strong-border); border-radius: 10px;
+  background: var(--input-bg); font-size: 14px; line-height: 1.45; resize: vertical;
 }
+@supports (field-sizing: content) {
+  .fb-work .a2-composer[data-a2ui-id="composer"] textarea.a2-input { height: auto; field-sizing: content; resize: none; }
+}
+.fb-work .a2-composer[data-a2ui-id="composer"] textarea.a2-input:focus-visible {
+  border: 1px solid var(--strong-border); outline: 2px solid var(--focus); outline-offset: 1px;
+}
+.fb-work .a2-composer[data-a2ui-id="composer"] .a2-button {
+  min-height: 38px; padding: 6px 16px; border-radius: 8px; font-size: 13.5px; font-weight: 650; white-space: nowrap;
+}
+.fb-work .a2-composer[data-a2ui-id="composer"] .a2-button:active:not(:disabled) { transform: translateY(1px); }
+@container tile (width <= 520px) {
+  .fb-work [data-a2ui-surface^="fb-item-"] .a2-composer[data-a2ui-id="composer"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "box" "actions" "hint" "include";
+  }
+  .fb-work .a2-composer[data-a2ui-id="composer"] [data-a2ui-id="actions"] { justify-self: end; }
+}
+
+/* ---- The Done stack: one-line rows at the foot of the board, the newest last ---- */
+.fb-work [data-a2ui-id="done-head"] {
+  display: flex; align-items: center; gap: 10px; margin: 12px 2px 8px;
+  color: var(--mute-2, var(--mute)); font-size: 13px; font-weight: 650;
+}
+.fb-work [data-a2ui-id="done-head"]::after { content: ""; flex: 1; height: 1px; background: var(--hair); }
+.fb-work [data-a2ui-id="done"] { gap: 6px; }
+.fb-work [data-a2ui-id="done"] > [data-a2ui-id^="slot-"] {
+  border: 1px solid color-mix(in srgb, var(--keep, var(--accent)) 38%, var(--card-border));
+  border-radius: 10px; background: var(--keep-soft, var(--accent-soft));
+}
+.fb-work [data-a2ui-id="done"] > [data-a2ui-id^="slot-"]:has([data-status="skipped"]) {
+  border-style: dashed; border-color: var(--card-border); background: var(--soft);
+}
+.fb-work [data-a2ui-id="done"] [data-a2ui-id="root"] { gap: 0; }
+/* One line: the pill, the title, the answer, an empty column, the time and the chevron. The title and the answer get
+   the free width in equal shares (the grid grows both tracks evenly up to their text width), so a long answer cannot
+   take the width of a title. A short title or a short answer gives the rest of its share to the other. The empty
+   column takes the width that is left and keeps the time at the end of the line; the time and the chevron keep
+   their own auto columns, so their width counts before the shares. */
+.fb-work [data-a2ui-id="row"] {
+  position: relative; display: grid; gap: 10px; min-height: 40px; padding: 6px 12px; cursor: pointer;
+  grid-template-columns: auto minmax(0, max-content) minmax(0, max-content) minmax(0, 1fr) auto auto;
+  border-radius: 10px;
+}
+.fb-work [data-a2ui-id="row"] > [data-a2ui-id="state"] { justify-self: start; }
+.fb-work [data-a2ui-id="row"] > .a2-tile-heading { min-width: 0; font-size: 13.5px; font-weight: 650; }
+/* The title keeps one line with an ellipsis: the button does not grow past its heading, and this rule wins over the
+   two-line clamp of a folded title. */
+.fb-work [data-a2ui-id="row"] > .a2-tile-heading > .a2-button { max-width: 100%; }
+.fb-work [data-a2ui-id="row"] > .a2-tile-heading > .a2-button > .a2-text {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* An open Done row shows its whole title: the title wraps. */
+.fb-work [data-open="true"] [data-a2ui-id="row"] > .a2-tile-heading > .a2-button > .a2-text {
+  overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere;
+}
+.fb-work [data-a2ui-id="row"] > [data-a2ui-id="answer"] {
+  min-width: 0; overflow: hidden; color: var(--txt); font-size: 13px;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.fb-work [data-a2ui-id="row"] > [data-a2ui-id="time"] {
+  grid-column: 5; color: var(--mute-2, var(--mute)); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.fb-work [data-a2ui-id="row"]::after { grid-column: 6; }
+/* A narrow board: two lines. The pill and the title on the first line, the answer and the time on the second line,
+   the chevron at the end of both lines. */
+@container fb-board (width < 720px) {
+  .fb-work [data-a2ui-id="done"] [data-a2ui-id="row"] {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 2px 10px;
+    grid-template-areas: "state title title chev" "answer answer time chev";
+  }
+  .fb-work [data-a2ui-id="done"] [data-a2ui-id="row"] > [data-a2ui-id="state"] { grid-area: state; justify-self: start; }
+  .fb-work [data-a2ui-id="done"] [data-a2ui-id="row"] > .a2-tile-heading { grid-area: title; }
+  .fb-work [data-a2ui-id="done"] [data-a2ui-id="row"] > [data-a2ui-id="answer"] { grid-area: answer; }
+  .fb-work [data-a2ui-id="done"] [data-a2ui-id="row"] > [data-a2ui-id="time"] { grid-area: time; justify-self: end; }
+  .fb-work [data-a2ui-id="done"] [data-a2ui-id="row"]::after { grid-area: chev; }
+}
+/* An open Done row: the read-only thread below the row, with the cap and its own scroll. */
+.fb-work [data-a2ui-id="thread"] {
+  gap: 10px; max-height: max(320px, calc(100cqh - 64px)); overflow: auto; overscroll-behavior: contain;
+  margin: 0 6px 6px; padding: 10px 14px; border: 1px solid var(--hair); border-radius: 10px; background: var(--card);
+  font-size: 13px;
+}
+.fb-work [data-a2ui-id="thread"] > [data-a2ui-id="preview-wrap"] {
+  position: relative; width: 100%; height: clamp(220px, 50cqh, 640px);
+  overflow: hidden; border: 1px solid var(--card-border); border-radius: 10px; background: #fff;
+}
+.fb-work [data-a2ui-id="empty"] { margin: 4px 2px 12px; color: var(--mute-2, var(--mute)); font-size: 13.5px; }
+
+/* ---- Dock: one row below the board, outside its scroll: the receipt and, with two or more open items, the batch ---- */
+.fb-work [data-a2ui-id="dock"] { flex: none; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.fb-work [data-a2ui-id="dock"] > [data-a2ui-id="receipt"] { flex: 0 1 auto; min-width: 0; max-width: 46ch; }
+.fb-work [data-a2ui-id="dock"] > [data-a2ui-id="batch"] { flex: 1 1 520px; min-width: 0; }
+.fb-work [data-a2ui-surface="fb-receipt"] [data-a2ui-id="root"] {
+  flex-direction: row; align-items: center; gap: 6px; overflow: hidden; color: var(--mute-2, var(--mute)); font-size: 12px;
+  white-space: nowrap;
+}
+.fb-work [data-a2ui-surface="fb-receipt"] [data-a2ui-id="root"]::before {
+  content: ""; flex: none; width: 7px; height: 7px; border-radius: 999px; background: var(--amber, var(--accent));
+}
+.fb-work [data-a2ui-surface="fb-receipt"] [data-receipt="received"]::before { background: var(--keep, var(--accent)); }
+.fb-work [data-a2ui-surface="fb-receipt"] .a2-text { overflow: hidden; text-overflow: ellipsis; }
+.fb-work .a2-composer [data-a2ui-id="batch-bar"] { padding: 6px 10px 8px 14px; gap: 8px; }
+.fb-work .a2-composer [data-a2ui-id="batch-actions"] { margin-left: auto; gap: 6px; }
 .fb-work .a2-composer [data-a2ui-id="batch-count"] {
-  font-size: 13px; font-weight: 600; color: var(--strong-txt);
+  font-size: 13px; font-weight: 600; color: var(--strong-txt); font-variant-numeric: tabular-nums;
 }
-
-/* Sticky batch dock at the bottom of multi-item sessions */
-.fb-work [data-a2ui-id="batch"] {
-  position: sticky; bottom: 0; z-index: 3;
-  padding: 8px 0 4px; background: var(--stage, var(--canvas));
-}
-.fb-work [data-a2ui-surface="fb-batch"] .a2-composer {
-  box-shadow: 0 -8px 22px -12px var(--shadow);
-}
+.fb-work [data-a2ui-surface="fb-batch"] .a2-composer { border-radius: 12px; }
 .fb-work [data-a2ui-surface="fb-batch"] textarea.a2-input {
-  height: 40px; min-height: 36px; padding: 9px 14px 2px;
+  height: 38px; min-height: 34px; max-height: 96px; padding: 9px 14px 2px;
 }
 
-/* ---- Outcome & Rating ---- */
+/* ---- Outcome: the first part of the board, full width, with the cap and its own scroll ---- */
 .fb-work [data-a2ui-surface="fb-outcome"] {
-  padding: 14px 18px; border: 1px solid var(--card-border); border-radius: 16px; background: var(--card);
+  max-height: max(320px, calc(100cqh - 24px)); overflow: auto;
+  padding: 14px 18px; border: 1px solid var(--card-border); border-radius: 14px; background: var(--card);
 }
-.fb-work [data-a2ui-id="outcome-head"] {
-  color: var(--mute); font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
-}
+.fb-work [data-a2ui-id="outcome-head"] { color: var(--mute-2, var(--mute)); font-size: 12.5px; font-weight: 650; }
 .fb-work [data-a2ui-id="outcome-text"] {
   font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 
-.fb-work [data-a2ui-surface="fb-rating"] details.a2-fold {
-  border: 1px solid var(--card-border); border-radius: 16px; background: var(--card); overflow: hidden;
-}
-.fb-work [data-a2ui-surface="fb-rating"] details.a2-fold > summary {
-  padding: 11px 16px; color: var(--strong-txt); font-size: 13px; font-weight: 650;
-}
-.fb-work [data-a2ui-surface="fb-rating"] details.a2-fold > summary:hover { background: var(--rail); }
-.fb-work [data-a2ui-surface="fb-rating"] details.a2-fold > .a2-column {
-  gap: 12px; padding: 12px 16px 16px; border-top: 1px solid var(--hair); background: var(--rail);
-}
-.fb-work [data-a2ui-id="readout"] { color: var(--strong-txt); font-size: 12.5px; font-weight: 600; }
-
-/* ---- Responsive narrow viewports ---- */
+/* ---- 900 px or less: the page stays one screen; the list is a drawer over the main area; the bar is one row ---- */
 @media (max-width: 900px) {
-  #app[data-mode="feedback"] .cmp-main { padding: 12px 14px 16px; }
-  .fb-work [data-a2ui-id="batch"] { position: static; padding: 4px 0; }
-  .fb-work [data-a2ui-surface="fb-batch"] .a2-composer { box-shadow: none; }
-  .fb-work [data-a2ui-id^="kids-"] { margin-left: 8px; padding-left: 10px; }
+  html:has(#app[data-mode="feedback"]),
+  html:has(#app[data-mode="feedback"]) body { height: 100%; overflow: hidden; }
+  #app.cmp-app[data-mode="feedback"],
+  #app.cmp-app[data-mode="feedback"].is-list-closed {
+    display: grid; grid-template: "bar" auto "main" minmax(0, 1fr) / minmax(0, 1fr); height: 100dvh;
+  }
+  #app[data-mode="feedback"] .cmp-list {
+    grid-area: main; justify-self: start; z-index: 9; width: min(320px, 88vw); max-height: none;
+    border-right: 1px solid var(--hair); border-bottom: 0; box-shadow: 12px 0 32px -16px var(--shadow);
+  }
+  #app[data-mode="feedback"] .cmp-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  #app[data-mode="feedback"] .cmp-bar-end { flex: none; flex-wrap: nowrap; margin-left: 0; }
+  #app[data-mode="feedback"] .cmp-main { overflow: hidden; padding: 10px 12px; }
+  #app[data-mode="feedback"] .cmp-bar :is(button, select),
+  .fb-work .a2-composer .a2-button { min-height: 44px; }
+  .fb-work [data-a2ui-id="head"],
+  .fb-work [data-a2ui-id="body"],
+  .fb-work [data-a2ui-surface^="fb-item-"] .a2-composer[data-a2ui-id="composer"] { padding: 10px 12px; }
+  .fb-work [data-a2ui-id="row"] { min-height: 44px; }
   .fb-work .a2-option-extra { padding-left: 0; }
 }
 
 @media (max-width: 600px) {
-  #app[data-mode="feedback"] .cmp-main { padding: 10px 10px 16px; }
-  .fb-work [data-a2ui-surface^="fb-item-"] { padding: 14px 14px; border-radius: 14px; }
-  .fb-work .a2-chat-agent > :not(:first-child) { margin-left: 4px; padding-left: 10px; }
+  #app[data-mode="feedback"] .cmp-type { display: none; }
+  #app[data-mode="feedback"] .cmp-session-head h1 { flex-basis: 160px; font-size: 15.5px; }
+  #app[data-mode="feedback"] .cmp-main { gap: 6px; padding: 8px 10px; }
+  /* The batch is one row: the note field and the buttons stand side by side; the count text hides. The batch keeps
+     its room first: when the receipt and the batch do not fit side by side, the receipt goes to its own line above. */
+  .fb-work [data-a2ui-id="dock"] > [data-a2ui-id="batch"] { flex: 1 1 0; min-width: min(100%, 18rem); }
+  .fb-work [data-a2ui-surface="fb-batch"] .a2-composer { flex-direction: row; align-items: center; }
+  .fb-work [data-a2ui-surface="fb-batch"] .a2-composer > [data-a2ui-id="batch-note"] { flex: 1 1 auto; min-width: 0; }
+  .fb-work .a2-composer [data-a2ui-id="batch-bar"] { flex: none; flex-wrap: nowrap; padding: 4px 6px; }
+  .fb-work .a2-composer [data-a2ui-id="batch-count"] { display: none; }
   .fb-work .a2-chat-owner { max-width: 90%; padding: 9px 14px; }
-  .fb-work [data-a2ui-id="preview-wrap"] { height: 420px; min-height: 160px; }
-  .fb-work [data-a2ui-id$="-fwrap"],
-  .fb-work [data-a2ui-id^="ov-wrap-"],
-  .fb-work [data-a2ui-id$="-ovw"] { height: 320px; min-height: 140px; }
+  .fb-work [data-a2ui-id$="-zoom"] .a2-button { position: relative; }
+  .fb-work [data-a2ui-id$="-zoom"] .a2-button::after { content: ""; position: absolute; inset: -11px -2px; }
+}
+
+/* Reduced motion: everything rests; nothing stays hidden. */
+@media (prefers-reduced-motion: reduce) {
+  .fb-work *, .fb-work *::before, .fb-work *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
+  .fb-work [data-a2ui-id="wall"] > [data-open="false"]:active,
+  .fb-work .a2-composer .a2-button:active { transform: none !important; }
 }

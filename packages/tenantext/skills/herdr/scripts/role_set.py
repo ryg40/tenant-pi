@@ -23,8 +23,8 @@ it. The handoff line has `action` "handoff_staged" and counts in `done`; a stage
 without `hc type` adds `method` "viewer" and a `detail`.
 
 A real --set run that stages no handoff for a live coordinator sends it one line with the task-role choices (the role
-models notice) when the coordinator is at its prompt and the record `notice-last.json` shows no equal send to the same
-coordinator session. The notice line has `action` "role_models"; `times` has `notice`. A dry run has `role_models` and
+models notice) when the coordinator is at its prompt, unless the record `notice-last.json` shows an equal send to the
+same coordinator session and no newer role models line in its transcript gives other inputs. The notice line has `action` "role_models"; `times` has `notice`. A dry run has `role_models` and
 `role_models_text`.
 
 Delivery is best effort by the owner's decision: pre-send checks lower the risk of acting on
@@ -63,6 +63,7 @@ from _common import (CLOCK_SLACK, CORE_APP_HARNESS, PI_AGENTS, ROLES, core_coord
 import ask  # noqa: E402
 import spawn  # noqa: E402
 from init import name_role  # noqa: E402
+from role_models_text import COPY_NOTICE_PREFIX, START_NOTICE_PREFIX  # noqa: E402
 
 VERSION = 1
 EXIT = exit_codes("role_set")
@@ -1622,10 +1623,6 @@ NOTICE_RULES = ("Start each pane of these roles with these inputs. They come bef
                 "your work.")
 
 
-START_NOTICE_PREFIX = "[Herdr app Start]"
-COPY_NOTICE_PREFIX = "[Herdr app Role models]"
-
-
 def role_models_notice(roles, *, prefix=START_NOTICE_PREFIX):
     """The one-line role models notice for the task roles of the payload, or None with no task role."""
     parts = []
@@ -1672,7 +1669,7 @@ def write_notice_record(address, value, cpid, tpid):
     with contextlib.suppress(OSError):
         os.makedirs(_result_folder(), mode=0o700, exist_ok=True)
         data = read_notice_record()
-        data[address] = {"value": value, "pid": cpid, "tpid": tpid, "time": round(time.time())}
+        data[address] = {"value": value, "pid": cpid, "tpid": tpid, "time": time.time()}
         _write_private(_notice_record_path(), data)
 
 
@@ -1691,10 +1688,30 @@ def remove_notice_record(address, value, cpid, tpid):
         _write_private(_notice_record_path(), data)
 
 
+def notice_still_newest(plan, value):
+    """True when the recorded notice `value` of the coordinator is still the role models source in force for
+    spawn.py: no newer role models line in the transcript of the coordinator gives other inputs.
+
+    spawn.py reads no agy transcript, so for agy the record stays the newest source. A Claude Code or Pi coordinator
+    whose transcript cannot be read gives False: a newer paste cannot be ruled out."""
+    entry = read_notice_record().get(plan["coordinator"]["address"]) or {}
+    if (plan.get("coord_identity") or {}).get("harness") == "agy":
+        return True
+    path = plan.get("coord_transcript")
+    lines = spawn.transcript_sources(path) if path else None
+    if lines is None:
+        return False
+    recorded = spawn.value_roles(value)
+    newest = spawn.newest_source([*lines, {"time": entry.get("time"), "roles": recorded}])
+    return newest["roles"] == recorded
+
+
 def plan_notice(plan, roles):
     """The role models notice of a plan: None, {"skip": reason}, or {"value": ..., "text": ...}.
 
-    A notice needs a live coordinator, no handoff, one or more task roles, and no equal entry in the record."""
+    A notice needs a live coordinator, no handoff and one or more task roles. An equal entry in the record skips it
+    only while that notice is still the role models source in force (notice_still_newest): after a paste of other
+    role models, the same Start sends its notice again."""
     coordinator = plan["coordinator"]
     if not coordinator or plan["do_handoff"]:
         return None
@@ -1705,7 +1722,7 @@ def plan_notice(plan, roles):
     if not value:
         return None
     ident = plan["coord_identity"]
-    if notice_already_sent(coordinator["address"], value, ident["cpid"], ident["tpid"]):
+    if notice_already_sent(coordinator["address"], value, ident["cpid"], ident["tpid"]) and notice_still_newest(plan, value):
         return None
     return {"value": value, "text": role_models_notice(roles)}
 

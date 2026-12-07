@@ -15,6 +15,7 @@ The Pi extensions that `pi.extensions` of `package.json` lists form the installa
 - **herdr-watch**: `herdr_spawn` starts a task session in a new Herdr pane and sends its task; `herdr_watch_start` prompts a pane that exists. Both wait on the pane in the background and deliver its reply as a task notification. See [docs/herdr-watch.md](docs/herdr-watch.md).
 - **next-prompt**: One faint next-action suggestion in the empty editor, read from the final dummies report; Tab takes it as a draft. See [docs/next-prompt.md](docs/next-prompt.md).
 - **command-rules**: Blocks a shell command that matches a deny rule of `claude-code/scripts/command-rules.mjs`. The first rule sends `find / ...` to `rg`. Two rules deny a bare `env` or `printenv`, alone or before a pipe, because they print every secret; `printenv NAME`, `env NAME=value command` and `env -i ...` pass. One rule denies the AWS CLI read of a Secrets Manager secret value, also with global options of the AWS CLI. The Claude Code plugin applies the same rules.
+- **settled-compact**: Compacts the session one time when a run is finished and the context is at 200,000 tokens or more. It arms after a turn and waits for `agent_settled`, because `ctx.compact()` aborts a running agent. After any compaction it waits for a new turn, so a token count of before the compaction does not arm it again. It does not compact in print or JSON mode. `TENANTEXT_COMPACT_AT_TOKENS` sets another threshold; `0` or `off` turns it off.
 - **cross-session-recall**: Every interactive input in one SQLite store of the user; the newest distinct inputs seed Up/Down, `/recall [query]` searches all of them. See [docs/cross-session-recall.md](docs/cross-session-recall.md).
 
 The suite also ships the **tracker-site** skill: restart briefs that tell you where a repository stands after a long session or days away. It is a Python package in `tracker/`, not a Pi extension.
@@ -75,6 +76,7 @@ The suite loads these stable resources:
 | next-prompt | `extensions/next-prompt/index.ts` |
 | cross-session-recall | `extensions/cross-session-recall/index.ts` |
 | command-rules | `extensions/command-rules/index.ts` |
+| settled-compact | `extensions/settled-compact/index.ts` |
 | herdr skill | `skills/herdr/SKILL.md` |
 | side-browser skill (the `side-browser` command of the Herdr app) | `skills/side-browser/SKILL.md` |
 | coordinator skills (the table in [skills/coordinator-skills/README.md](skills/coordinator-skills/README.md)) | `skills/coordinator-skills/<skill>/SKILL.md` |
@@ -134,11 +136,12 @@ Defaults: rules on, guard on.
 
 ## Prompts
 
-The package also ships a Pi prompt, outside the `tenantext` extension.
+The package also ships two Pi prompts, outside the `tenantext` extension.
 
 | Command | Effect |
 | --- | --- |
 | `/council [what to review] [members]` | The Pi prompt `prompts/council.md`: loads the `council` skill of `coordinator-skills` for the request |
+| `/context-swarm-review [pi\|claude\|claude1\|claude2\|agy] [<model>] [<thinking>] [<n>d] [<map number>] [no-walkr]` | The Pi prompt `prompts/context-swarm-review.md`: starts the `context-swarm-review` skill of `coordinator-skills` for the request |
 
 ## The language rules
 

@@ -4,6 +4,9 @@ The fake `hc` of test_core_layout.py keeps the terminals. A fake `subprocess` st
 No herdr-core is needed.
 Run: python3 -m unittest discover -s skills/herdr/tests
 """
+import errno
+import fcntl
+import io
 import json
 import os
 import select
@@ -500,6 +503,41 @@ class CoreHandoff(CoreCase):
                 with open(os.path.join(self.home, "handoffs.jsonl")) as f:
                     self.assertEqual(json.loads(f.readlines()[-1])["new_pane_id"], "t9")
 
+    def test_a_failed_journal_write_keeps_the_entry_of_another_handoff(self):
+        # Handoff A writes a part of its line and fails. Handoff B appends when it gets the journal: with no lock in
+        # A, between the part and the failure, and the rollback of A then cut the entry of B too.
+        path = os.path.join(self.home, "handoff.md")
+        journal = handoff.record_handoff(path, "t1", "t2", "first", "failed", "earlier")
+        other = json.dumps({"new_pane_id": "t8", "status": "recorded"}) + "\n"
+        waiting = []
+
+        def other_handoff():
+            with open(journal, "a", encoding="utf-8") as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    waiting.append(other)  # B waits for the lock of A
+                    return
+                f.write(other)
+
+        class FailsAfterAPart(io.FileIO):
+            def write(self, data):
+                if len(data) > 8:
+                    return super().write(bytes(data[:8]))
+                other_handoff()
+                raise OSError(errno.EIO, "injected write failure")
+
+        def journal_open(file, mode="r", *args, **kwargs):
+            return FailsAfterAPart(file, "ab") if file == journal else open(file, mode, *args, **kwargs)
+
+        with mock.patch.object(handoff, "open", journal_open, create=True):
+            with self.assertRaises(OSError):
+                handoff.record_handoff(path, "t1", "t3", "second", "failed", "short write")
+        with open(journal, "a", encoding="utf-8") as f:
+            f.writelines(waiting)
+        with open(journal, encoding="utf-8") as f:
+            self.assertEqual(["t2", "t8"], [json.loads(line)["new_pane_id"] for line in f])
+
     def test_ordinary_close_failure_does_not_mask_delivery_failure(self):
         coordinator_record("t1")
         core = FailingCore(terminal("t1", role="coordinator"), fail="kill", answer=(1, None, "refused"))
@@ -725,6 +763,21 @@ class CoreHandoff(CoreCase):
         self.assertEqual(code, EXIT["done"])
 
 
+class CutSection(unittest.TestCase):
+    def test_a_section_heading_inside_a_fence_starts_no_cut_and_the_text_after_it_stays(self):
+        heading = handoff.SECTION
+        kept = f"# Handoff\n\nIntro.\n\n```\n{heading}\n```\n\nText after the fence.\n\n"
+        text = kept + f"{heading}\n\n- t2 worker\n\n## Next\n\nKept too.\n"
+        self.assertEqual(kept + "## Next\n\nKept too.\n", handoff.cut_section(text, heading))
+        # A tilde fence ends only at a tilde fence: a backtick line inside it ends nothing.
+        kept = f"# Handoff\n\n  ~~~~ text\n```\n{heading}\n~~~~\n\n"
+        text = kept + f"{heading}\n\n- t2 worker\n\n## Next\n"
+        self.assertEqual(kept + "## Next\n", handoff.cut_section(text, heading))
+        # A no-break space after a fence is no fence whitespace: that line closes nothing, so the heading stays.
+        text = f"# Handoff\n\n~~~\n~~~ \n{heading}\n~~~\n\nText after the fence.\n"
+        self.assertEqual(text, handoff.cut_section(text, heading))
+
+
 @unittest.skipUnless(LINUX_PROC, "requires Linux /proc and pidfd")
 class LongCommands(CoreCase):
     """Classify process and file metadata from owned Linux fixtures only."""
@@ -819,6 +872,156 @@ class LongCommands(CoreCase):
             jobs = handoff.long_commands(self.ident(agent))
         self.assertEqual({j["pid"]: j["plan"] for j in jobs}, {kids[1]: "gate", kids[3]: "free", kids[4]: "gate"})
 
+    def test_freeze_stops_only_the_owned_child_of_the_given_start(self):
+        child = self.proc(["sleep", "30"])
+        pid, start = self.ident(child)
+        self.assertFalse(handoff.freeze((pid, start + 1)))  # another start: a reused PID is not stopped
+        self.assertNotEqual("T", handoff.proc_stat(pid)[0])
+        self.assertTrue(handoff.freeze((pid, start)))
+        self.assertEqual("T", handoff.proc_stat(pid)[0])
+
+    def test_watchdog_pipe_protocol_runs_end_to_end_against_a_fake_hc(self):
+        # The process tree of a real handoff: a harness root (`pi`), the handoff script under it (the sender), and
+        # the watchdog that start_watchdog starts. The sender is `python handoff.py --file x`: a sitecustomize.py runs
+        # the test steps in place of main(), so sender_in_scope of the watchdog sees the argv of a real handoff.
+        deadline = time.monotonic() + 9  # one deadline for each wait of this test
+        # Each Python process of the fixture (root, sender, watchdog, fake herdr-core) adds its (pid, start ticks) to
+        # this file as its first step, before it can start another process or wait for a receipt.
+        children = os.path.join(self.home, "children")
+        tools, site = os.path.join(self.home, "bin"), os.path.join(self.home, "site")
+        os.mkdir(tools)
+        os.mkdir(site)
+        python = os.path.realpath(sys.executable)
+        os.symlink(python, os.path.join(tools, "pi"))
+        state = os.path.join(self.home, "terminal.json")
+        # The fake herdr-core keeps the old terminal in a file. `get` reads it. `kill` of that terminal marks it
+        # finished; a kill while the sender still runs marks it killed_early, which no later kill or rm repairs. `rm`
+        # removes a finished terminal. Another address or a removed terminal is not_found.
+        fake = (f"#!{python}\n"
+                "import json, os, sys\n"
+                "path, (verb, address) = os.environ['FAKE_HC_STATE'], sys.argv[1:3]\n"
+                "term = json.load(open(path)) if os.path.exists(path) else None\n"
+                "if term is None or term['address'] != address:\n"
+                "    print(json.dumps({'error': {'kind': 'not_found'}}))\n"
+                "    sys.exit(3)\n"
+                "def runs(pid):\n"
+                "    try:\n"
+                "        return open(f'/proc/{pid}/stat').read().rsplit(')', 1)[1].split()[0] not in 'ZX'\n"
+                "    except OSError:\n"
+                "        return False\n"
+                "if verb == 'kill' and term['state'] == 'live':\n"
+                "    term['state'] = 'killed_early' if runs(os.environ['FAKE_HC_SENDER']) else 'finished'\n"
+                "    with open(path, 'w') as f:\n"
+                "        json.dump(term, f)\n"
+                "elif verb == 'rm':\n"
+                "    if term['state'] != 'finished':\n"
+                "        sys.exit(1)\n"
+                "    os.remove(path)\n"
+                "print(json.dumps(term))\n")
+        with open(os.path.join(tools, "herdr-core"), "w", encoding="utf-8") as f:
+            f.write(fake)
+        os.chmod(os.path.join(tools, "herdr-core"), 0o755)
+        # Only the sender runs the steps: the root runs `-c`, and the watchdog no longer has HANDOFF_TEST_DRIVER.
+        # The sender reports the processes, then the receipt A, then waits on the test pipe (its stdin).
+        driver = ("import os, sys\n"
+                  "if os.environ.get('FIXTURE_CHILDREN'):\n"
+                  "    with open('/proc/self/stat') as f:\n"
+                  "        tick = f.read().rsplit(')', 1)[1].split()[19]\n"
+                  "    with open(os.environ['FIXTURE_CHILDREN'], 'a') as f:\n"
+                  "        f.write(f'{os.getpid()} {tick}\\n')\n"
+                  "if os.path.basename(sys.argv[0]) == 'handoff.py' and os.environ.pop('HANDOFF_TEST_DRIVER', None):\n"
+                  "    import importlib.util, json, traceback\n"
+                  "    try:\n"
+                  "        spec = importlib.util.spec_from_file_location('handoff_driver', sys.argv[0])\n"
+                  "        handoff = importlib.util.module_from_spec(spec)\n"
+                  "        spec.loader.exec_module(handoff)\n"
+                  "        root, me = os.getppid(), os.getpid()\n"
+                  "        os.environ['FAKE_HC_SENDER'] = str(me)\n"
+                  "        with open(os.environ['FAKE_HC_STATE'], 'w') as f:\n"
+                  "            json.dump({'address': 't1', 'state': 'live', 'pid': root, 'created_ms': 1,\n"
+                  "                       'labels': {'herdr.space': 'sp1', 'skill.role': handoff.RETIRED_ROLE}}, f)\n"
+                  "        watch = handoff.start_watchdog('t1', 'sp1', 1, root, (root, handoff.proc_stat(root)[4]))\n"
+                  "        ident = lambda pid: [pid, (handoff.proc_stat(pid) or [None] * 5)[4]]\n"
+                  "        print(json.dumps({'sender': ident(me), 'watch': watch and ident(watch.pid)}), flush=True)\n"
+                  "        accepted = watch is not None and handoff.release_watchdog(watch, b'D')\n"
+                  "        print(json.dumps({'accepted': accepted}), flush=True)\n"
+                  "        os.read(0, 1)\n"
+                  "    except BaseException:\n"
+                  "        traceback.print_exc()\n"
+                  "    finally:\n"
+                  "        os._exit(0)\n")
+        with open(os.path.join(site, "sitecustomize.py"), "w", encoding="utf-8") as f:
+            f.write(driver)
+        env = dict(os.environ, PATH=tools + os.pathsep + "/usr/bin:/bin", PYTHONPATH=site, HC_TERMINAL_ID="t1",
+                   HANDOFF_TEST_DRIVER="1", PYTHONDONTWRITEBYTECODE="1", FAKE_HC_STATE=state,
+                   FIXTURE_CHILDREN=children)
+        root = subprocess.Popen([os.path.join(tools, "pi"), "-c",
+                                 "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))",
+                                 python, os.path.join(handoff.HERE, "handoff.py"), "--file", "x"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, start_new_session=True)
+
+        def owned():
+            try:
+                with open(children, encoding="utf-8") as f:
+                    return [tuple(map(int, row.split())) for row in f if len(row.split()) == 2]
+            except FileNotFoundError:
+                return []
+
+        def cleanup():
+            # One bound for the whole cleanup. A process that a killed parent started just before still adds its
+            # line, so read again until a read after a short pause finds no new or live process.
+            end = time.monotonic() + 5
+            root.stdin.close()  # EOF ends a held sender
+            root.kill()
+            seen = None
+            while time.monotonic() < end:
+                found = owned()
+                for pid, start in found:
+                    self.kill_owned(pid, start)
+                if found == seen and all(handoff.alive(*p) is False for p in found):
+                    break
+                seen = found
+                time.sleep(0.2)
+            root.wait(timeout=max(0.1, end - time.monotonic()))
+            root.stdout.close()
+            running = [p for p in owned() if handoff.alive(*p) is not False]
+            self.assertEqual([], running, "fixture processes still run after the cleanup")
+
+        self.addCleanup(cleanup)
+        pending = bytearray()
+
+        def line():
+            while b"\n" not in pending:
+                left = deadline - time.monotonic()
+                ready = left > 0 and select.select([root.stdout], [], [], left)[0]
+                chunk = os.read(root.stdout.fileno(), 4096) if ready else b""
+                self.assertTrue(chunk, "the sender gave no whole line before the deadline")
+                pending.extend(chunk)
+            end = pending.index(b"\n")
+            text = bytes(pending[:end])
+            del pending[:end + 1]
+            return json.loads(text)
+
+        def until(done, seconds=None):
+            end = deadline if seconds is None else min(deadline, time.monotonic() + seconds)
+            while not done():
+                if time.monotonic() >= end:
+                    return False
+                time.sleep(0.05)
+            return True
+
+        def terminal_state():
+            with open(state, encoding="utf-8") as f:
+                return json.load(f)["state"]
+
+        first = line()
+        self.assertIsNotNone(first["watch"])  # start_watchdog got the receipt R
+        self.assertIs(True, line()["accepted"])  # release_watchdog sent D and got the receipt A
+        # The test holds the sender for one second: the watchdog leaves the old terminal live while the sender runs.
+        self.assertFalse(until(lambda: terminal_state() != "live", seconds=1), "closed while the sender runs")
+        root.stdin.close()  # the sender ends
+        self.assertTrue(until(lambda: not os.path.exists(state)), "the old terminal was not finished and removed")
+        self.assertTrue(until(lambda: handoff.alive(*first["watch"]) is False), "the watchdog did not end")
 
 if __name__ == "__main__":
     unittest.main()

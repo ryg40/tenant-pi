@@ -8,9 +8,9 @@ The mirror is optional. `install.sh` of the kit and the Walkr setup do not insta
 ## What it does
 
 - `/` leads to the page. This address stays the same after a restart.
-- The page lists each session of the root, newest first. A session shows the options, the result, the rating and the outcome.
+- The page lists each session of the root, newest first. A session shows the options, the result and the outcome.
 - A row has no computer name: all computers share `sessions/`.
-- The server accepts GET only. Each write returns `403` with the code `READ_ONLY`. You pick, rate and submit on the Walkr page of the computer that made the session.
+- The server accepts GET only. Each write returns `403` with the code `READ_ONLY`. You pick and submit on the Walkr page of the computer that made the session.
 - The server writes nothing, so the root can be a read-only mount.
 - `/health` answers `{ "ok": true }`.
 
@@ -58,7 +58,7 @@ A folder `<root>/hosts/` of an older copy script holds records of the retired mo
 
 ## Fill the root
 
-`sync.sh` copies the records one way with `rsync`. It deletes nothing. A changed record, for example after a rating, replaces its copy.
+`sync.sh` copies the records one way with `rsync`. It deletes nothing. A changed record, for example after an outcome, replaces its copy.
 
 ```sh
 packages/walkr/mirror/sync.sh /srv/walkr-mirror server=/home/me desk=desk.example:

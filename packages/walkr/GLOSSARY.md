@@ -19,16 +19,12 @@ _Avoid_: Winner, keeper, vote
 The type of a Compare session, for example `cfn-options` or `text-revision`. It names the display format and the steps of the agent.
 _Avoid_: Mode
 
-**Rating**:
-The judgment of the user on one session: a whole number from 1 to 4. Each point is one star.
-_Avoid_: Score, rank
-
 **Outcome**:
 The short report of the agent on what it did with the pick.
 _Avoid_: Result
 
 **Session**:
-One saved Compare record: the brief, the options, the result, the ratings and the outcome.
+One saved Compare record: the brief, the options, the result and the outcome.
 _Avoid_: Run, review
 
 **Session list**:
@@ -38,3 +34,27 @@ _Avoid_: Dashboard, home page
 **Mirror**:
 A persistent, read-only Compare page over a mirror root that holds copies of the session records of one or more computers ([mirror](mirror/README.md)).
 _Avoid_: History mirror
+
+## Feedback
+
+[Feedback](docs/feedback.md) shows components, decisions and grill questions of one task as tiles for an answer each.
+
+**Tile**:
+The card of one item on the board of a Feedback session: folded (the title and one line) or unfolded (the whole item with its comment box).
+_Avoid_: Card, panel
+
+**Active unit**:
+The open item that the owner works on: the first tile on the board, unfolded. After its answer the next open item becomes the active unit.
+_Avoid_: Current item, focus item
+
+**Done stack**:
+The rows below the open tiles: the answered items and the items that the agent created as settled or skipped, the newest answer last.
+_Avoid_: Settled stack, because `settled` is a status of an item
+
+**Dock**:
+The row below the board, outside its scroll: the receipt and, with two or more open items, the batch controls.
+_Avoid_: Footer, sticky bar
+
+**Fit**:
+The zoom mode of a current HTML preview that shows the whole width of the document in its frame, at least 25%.
+_Avoid_: Auto zoom, fit to page

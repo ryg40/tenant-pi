@@ -4,11 +4,16 @@
 index of the artifacts (/artifactr), and to /walkr, which redirects to the Walkr Compare page on this origin. The server answers
 GET and HEAD, the archive, restore and delete writes, the WebSocket of a chat page (chat_front.py), and the requests that it
 passes to Walkr and Memory. It admits only a loopback peer with a loopback name in the Host header, and runs a retention
-sweep at its start and then once an hour. With the config key walkrPublicOrigin, a loopback peer with the host of
-that origin in the Host header is a public request (a reverse proxy sends it through an SSH forward): it reaches only
-/walkr and the pass of the Compare page (`public_route`). Each other local request but /login, /logout, /healthz,
-/static/ and /events/v2 needs a session of the admin login or the local CLI token (`login_refusal`, login.py). It
-runs until `servr off`. Python 3 standard library only.
+sweep at its start and then once an hour. With the config key publicOrigin, a loopback peer with the host of
+that origin in the Host header is a public request (a reverse proxy sends it through an SSH forward): it reaches the
+pages of `public_route`, and never /healthz, /api/login or /events/v2. With only the old key walkrPublicOrigin, a
+public request reaches only GET /walkr and the pass list of the Walkr page, as before. Each local request but /login,
+/logout, /healthz, /static/ and /events/v2 needs a session of the admin login or the local CLI token
+(`login_refusal`, login.py). A public request needs a session for each page but /login, /logout, /static/, GET /walkr
+and the pass list of the Walkr page, and the CLI token is not valid for it. With the config keys tailnetServeHost
+and tailnetOwnerLogin, a request on the Unix socket serve.sock with the serve host of `tailscale serve` in
+X-Forwarded-Host and the owner login in Tailscale-User-Login reaches the Chatr pages with no cookie (tailnet_admission);
+each other request of that host is refused. It runs until `servr off`. Python 3 standard library only.
 
 To add a screen, add one entry to ROUTES. To add a content type, add one entry to VIEWS (and to the upload types of
 the CLI).
@@ -27,6 +32,7 @@ import re
 import signal
 import socket
 import socketserver
+import stat
 import sys
 import threading
 import time
@@ -40,6 +46,9 @@ import events
 import local_sockets
 import login as login_lib
 import memory_front
+import push_front
+import push_watcher
+import rail_front
 import travelr_page
 
 WEB = Path(__file__).resolve().parent / 'web'
@@ -56,6 +65,8 @@ PAGE_POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; frame-s
                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 # The login page has its own policy: its form posts to this origin. Each other page keeps form-action 'none'.
 LOGIN_POLICY = PAGE_POLICY.replace("form-action 'none'", "form-action 'self'")
+# The Chatr pages also allow same-origin icons, a service worker and a manifest (phone PWA).
+CHAT_POLICY = PAGE_POLICY + "; img-src 'self'; worker-src 'self'; manifest-src 'self'"
 COMMON_HEADERS = {'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
                   'Cache-Control': 'no-store'}
 # The static files: URL name -> content type. The server reads no other file of its web directory.
@@ -72,6 +83,14 @@ STATIC = {
     'travelr.css': 'text/css; charset=utf-8',
     'chat.css': 'text/css; charset=utf-8',
     'chat.js': 'text/javascript; charset=utf-8',
+    'chat-theme.js': 'text/javascript; charset=utf-8',
+    'chat-cards.js': 'text/javascript; charset=utf-8',
+    'chat-inbox.js': 'text/javascript; charset=utf-8',
+    'chat-push.js': 'text/javascript; charset=utf-8',
+    'chat-rail.js': 'text/javascript; charset=utf-8',
+    'chat-rail-state.js': 'text/javascript; charset=utf-8',
+    'a2ui.js': 'text/javascript; charset=utf-8',
+    'chat-screen.js': 'text/javascript; charset=utf-8',
     'chat-markdown.js': 'text/javascript; charset=utf-8',
     'vendor/marked.umd.js': 'text/javascript; charset=utf-8',
     'vendor/highlight.min.js': 'text/javascript; charset=utf-8',
@@ -227,8 +246,8 @@ PAGE_HEAD = """<!doctype html>
 THEME_LIST = ('<label class="theme-control" hidden>Theme <select data-theme-picker>'
               + ''.join(f'<option value="{value}">{html.escape(label)}</option>' for value, label in THEME_CHOICES)
               + '</select></label>')
-# The logout link of the band. A GET: PAGE_POLICY keeps form-action 'none', and a cross-site GET carries no Strict
-# cookie, so it ends no session.
+# The logout link of the band. A GET: PAGE_POLICY keeps form-action 'none'. On loopback a cross-site GET carries no
+# Strict cookie, so it ends no session. On the public origin GET /logout only shows a form (logout_route).
 LOGOUT = '<a class="logout" href="/logout">Log out</a>'
 
 
@@ -293,8 +312,8 @@ def retention_text():
     return 'Retention: none' if days is None else f'Retention: {days} day' + ('' if days == 1 else 's')
 
 
-def page(body, status=200):
-    return Answer(status, body.encode('utf-8'), 'text/html; charset=utf-8', {'Content-Security-Policy': PAGE_POLICY})
+def page(body, status=200, policy=PAGE_POLICY):
+    return Answer(status, body.encode('utf-8'), 'text/html; charset=utf-8', {'Content-Security-Policy': policy})
 
 
 def listing(server, fresh):
@@ -450,15 +469,15 @@ SIMPLE_BODY = """\
 """
 
 
-def simple_page(title, body, status=200, section=None, scripts='', main='plain'):
+def simple_page(title, body, status=200, section=None, scripts='', main='plain', policy=PAGE_POLICY):
     """A page with the band and `body` (HTML). The band shows the name of the server, the links to the
     sections (`section` marks the one of this page) and the title of the page. `scripts` goes into the head, and
-    `main` is the class of the main element."""
+    `main` is the class of the main element. `policy` is its Content-Security-Policy."""
     e = html.escape
     name = (f'<h1 class="mark">{MARK_NAME}</h1>' if title == SERVER_NAME
             else f'<a class="mark" href="/">{MARK_NAME}</a>\n<h1 class="page-name">{e(title)}</h1>')
     return page(PAGE_HEAD.format(title=e(title), scripts=scripts)
-                + SIMPLE_BODY.format(name=name, sections=section_links(section), body=body, main=main), status)
+                + SIMPLE_BODY.format(name=name, sections=section_links(section), body=body, main=main), status, policy)
 
 
 def not_found():
@@ -486,15 +505,245 @@ def travelr(handler, match):
     return page(body)
 
 
+# The head of Chatr phone PWA pages: interactive-widget=resizes-content (no viewport-fit=cover so Android 3-button nav
+# bars do not cover the bottom composer), host theme-color, manifest, icon, 4-theme + text-size bootstrapper before
+# first paint, and host tint sheet.
+CHAT_PAGE_HEAD = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<meta name="theme-color" content="{theme_color}">
+<title>{title}</title>
+{pwa_links}<script src="/static/chat-theme.js"></script>
+<link rel="stylesheet" href="/static/theme.css">
+<link rel="stylesheet" href="/static/index.css">
+{host_css}<link rel="stylesheet" href="/static/chat.css">
+{scripts}</head>
+"""
+CHAT_PWA_LINKS = (
+    '<link rel="manifest" href="/chat/manifest.webmanifest" crossorigin="use-credentials">\n'
+    '<link rel="icon" href="/chat/icon.svg" type="image/svg+xml">\n'
+)
+CHAT_HOST_CSS_LINK = '<link rel="stylesheet" href="/chat/host.css">\n'
+CHAT_DESKTOP_BAND = (
+    '<header class="band chat-desktop-band">\n'
+    f'<a class="mark" href="/">{MARK_NAME}</a>\n'
+    '<h1 class="page-name">Chatr</h1>\n'
+    + section_links('chat') + '\n'
+    f'<span class="band-end">{LOGOUT}</span>\n'
+    '</header>\n'
+)
+
+
+def chat_pwa_config():
+    """The Chatr PWA config dict read from config.json, falling back to safe defaults on absence or error."""
+    data = read_config_object()
+    if data is None:
+        return dict(store_lib.CHAT_PWA_DEFAULTS)
+    try:
+        return store_lib.chat_pwa_of(data)
+    except store_lib.ConfigError:
+        return dict(store_lib.CHAT_PWA_DEFAULTS)
+
+
+def chat_pwa_page(handler, title, body, pwa, scripts='', main='chat'):
+    """Render a Chatr page with CHAT_PAGE_HEAD and CHAT_POLICY. Omits the desktop servr band on the serve host and
+    omits PWA asset links on publicOrigin (where PWA routes are closed)."""
+    e = html.escape
+    band = '' if handler.tailnet else CHAT_DESKTOP_BAND
+    with_pwa = not public_of(handler)
+    doc = (CHAT_PAGE_HEAD.format(
+        title=e(title),
+        theme_color=e(pwa['theme_color']),
+        pwa_links=CHAT_PWA_LINKS if with_pwa else '',
+        host_css=CHAT_HOST_CSS_LINK if with_pwa else '',
+        scripts=scripts,
+    ) + f'<body>\n{band}<main class="{main}">\n{body}\n</main>\n</body>\n</html>\n')
+    return page(doc, 200, CHAT_POLICY)
+
+
 def chat_list(handler, match):
-    """The start page of the section Chatr (chat_front.py): the terminals that the chat bridge lists."""
-    return simple_page('Chatr', handler.server.terminals.body(), section='chat')
+    """The inbox page of the section Chatr (chat_front.py): local terminals grouped by space."""
+    pwa = chat_pwa_config()
+    is_public = bool(public_of(handler))
+    rail_enabled = handler.server.rail is not None and not is_public
+    body = handler.server.terminals.body(
+        pwa=pwa,
+        rail_enabled=rail_enabled,
+        rail_host=handler.server.rail_host_name,
+        allow_screen=not is_public,
+        allow_question_answer=not is_public,
+        allow_push=not is_public,
+    )
+    scripts = chat_front.INBOX_HEAD if (chat_front.installed() or rail_enabled or not is_public) else ''
+    return chat_pwa_page(handler, pwa['name'], body, pwa, scripts=scripts, main='chat')
 
 
 def chat_page(handler, match):
     """The thread page of one terminal address (chat_front.py): the live thread of its chat bridge."""
-    head, body = chat_front.page(match.group('address'))
-    return simple_page('Chatr', body, section='chat', scripts=head, main='chat' if head else 'plain')
+    pwa = chat_pwa_config()
+    address = match.group('address')
+    is_public = bool(public_of(handler))
+    remote_machine = None
+    if chat_front.is_remote_address(address):
+        term = handler.server.terminals.remote_coordinator(address)
+        if term is None:
+            return not_found()
+        remote_machine = term['machine']
+    head, body = chat_front.page(
+        address,
+        pwa=pwa,
+        rail_enabled=handler.server.rail is not None and not is_public,
+        allow_stop=True,
+        allow_screen=False if remote_machine else (not is_public),
+        allow_question_answer=not is_public,
+        remote_machine=remote_machine,
+        tailnet=bool(handler.tailnet),
+    )
+    return chat_pwa_page(handler, f'{address} - {pwa["name"]}', body, pwa, scripts=head,
+                         main='chat' if head else 'plain')
+
+
+def chat_screen_page(handler, match):
+    """Standalone read-only screen page for a pane with no chat (`chat: "none"`). Opens no WebSocket and no stream."""
+    pwa = chat_pwa_config()
+    address = match.group('address')
+    if chat_front.is_remote_address(address):
+        return not_found()
+    head, body = chat_front.screen_page(address, pwa=pwa)
+    return chat_pwa_page(handler, f'Screen {address} - {pwa["name"]}', body, pwa, scripts=head,
+                         main='chat' if head else 'plain')
+
+
+def chat_screen(handler, match):
+    """Read-only terminal screen snapshot (`herdr-chat-bridge screen <address>` only)."""
+    status, payload = handler.server.screens.snapshot(match.group('address'))
+    return Answer(status, json.dumps(payload).encode('utf-8'), 'application/json')
+
+
+def chat_manifest(handler, match):
+    """Per-host Web App Manifest for the Chatr phone PWA."""
+    pwa = chat_pwa_config()
+    return Answer(200, chat_front.manifest_bytes(pwa), 'application/manifest+json; charset=utf-8')
+
+
+def chat_host_css(handler, match):
+    """Host band and tint CSS custom properties for Chatr pages (safe under style-src 'self')."""
+    pwa = chat_pwa_config()
+    return Answer(200, chat_front.host_css_bytes(pwa), 'text/css; charset=utf-8')
+
+
+def chat_icon_svg(handler, match):
+    """Tinted SVG icon for this host's Chatr PWA."""
+    pwa = chat_pwa_config()
+    return Answer(200, chat_front.icon_svg_bytes(pwa), 'image/svg+xml')
+
+
+def chat_icon_png(handler, match):
+    """Tinted 192x192 or 512x512 PNG icon for Chrome WebAPK installation."""
+    size = 192 if handler.path.split('?', 1)[0] == chat_front.ICON_192_PATH else 512
+    pwa = chat_pwa_config()
+    return Answer(200, chat_front.icon_png_bytes(size, pwa), 'image/png')
+
+
+def chat_sw(handler, match):
+    """Minimal no-cache service worker for Chatr PWA installation and push notifications (scope `/chat`)."""
+    return Answer(200, chat_front.SW_JS, 'text/javascript; charset=utf-8',
+                  {'Cache-Control': 'no-cache', 'Service-Worker-Allowed': chat_front.LIST_PATH})
+
+
+def _read_push_json(handler):
+    """Validate method, session, Origin, Sec-Fetch-Site and JSON body for POST /chat/push/subscribe|unsubscribe|held."""
+    if handler.command != 'POST':
+        return None, Answer(405, b'method not allowed\n', headers={'Allow': 'POST'})
+    if not handler.has_session and not live_session(handler):
+        return None, json_error(401, 'UNAUTHORIZED', 'Log in on /login first.')
+    foreign = same_origin_refusal(handler, origin_needed=True)
+    if foreign:
+        return None, json_error(403, 'FORBIDDEN', foreign)
+    headers = handler.headers
+    if len(headers.get_all('Content-Type', [])) != 1 or headers.get_content_type() != 'application/json':
+        return None, json_error(415, 'INVALID_REQUEST', 'The content type must be application/json.')
+    lengths = headers.get_all('Content-Length', [])
+    if 'Transfer-Encoding' in headers or len(lengths) != 1 or not re.fullmatch(r'[0-9]+', lengths[0]):
+        return None, json_error(411, 'INVALID_REQUEST', 'The body needs one whole Content-Length.')
+    length = lengths[0].lstrip('0') or '0'
+    if len(length) > 5 or int(length) > push_front.BODY_LIMIT:
+        return None, json_error(413, 'INVALID_REQUEST', f'The body is larger than {push_front.BODY_LIMIT} bytes.')
+    raw = handler.rfile.read(int(length))
+    try:
+        obj = json.loads(raw, parse_constant=invalid_constant)
+    except (ValueError, RecursionError):
+        obj = None
+    if not isinstance(obj, dict) or len(raw) != int(length):
+        return None, json_error(400, 'INVALID_REQUEST', 'The body must be a complete JSON object.')
+    return obj, None
+
+
+def chat_push_key(handler, match):
+    """GET /chat/push/key: VAPID public key when push is enabled on this host, else `{enabled: false}`."""
+    if not handler.has_session and not live_session(handler):
+        return json_error(401, 'UNAUTHORIZED', 'Log in on /login first.')
+    foreign = same_origin_refusal(handler, origin_needed=False)
+    if foreign:
+        return json_error(403, 'FORBIDDEN', foreign)
+    return Answer(200, json.dumps(handler.server.push.status_payload()).encode('utf-8'), 'application/json')
+
+
+def chat_push_subscribe(handler, match):
+    """POST /chat/push/subscribe: store one Web Push subscription (mode 0600, max 4)."""
+    obj, refusal = _read_push_json(handler)
+    if refusal is not None:
+        return refusal
+    if not handler.server.push.enabled():
+        return json_error(503, 'PUSH_DISABLED', 'Push is off on this host.')
+    try:
+        count = handler.server.push.subscribe(obj)
+    except ValueError:
+        return json_error(400, 'INVALID_REQUEST', 'The subscription must have an allowed https push endpoint and valid p256dh/auth keys.')
+    except OSError:
+        return json_error(500, 'STORE_ERROR', 'The server could not store the push subscription.')
+    return Answer(200, json.dumps({'ok': True, 'count': count}).encode('utf-8'), 'application/json')
+
+
+def chat_push_held(handler, match):
+    """POST /chat/push/held: whether the server holds this Web Push subscription (the same endpoint and keys). Reads
+    only, so the switch of the inbox can show "On" on each load and write nothing."""
+    obj, refusal = _read_push_json(handler)
+    if refusal is not None:
+        return refusal
+    if not handler.server.push.enabled():
+        return json_error(503, 'PUSH_DISABLED', 'Push is off on this host.')
+    try:
+        held = handler.server.push.holds(obj)
+    except ValueError:
+        return json_error(400, 'INVALID_REQUEST', 'The subscription must have an allowed https push endpoint and valid p256dh/auth keys.')
+    return Answer(200, json.dumps({'ok': True, 'held': held}).encode('utf-8'), 'application/json')
+
+
+def chat_push_unsubscribe(handler, match):
+    """POST /chat/push/unsubscribe: remove one stored Web Push subscription by endpoint."""
+    obj, refusal = _read_push_json(handler)
+    if refusal is not None:
+        return refusal
+    try:
+        removed, count = handler.server.push.unsubscribe(obj.get('endpoint'))
+    except ValueError:
+        return json_error(400, 'INVALID_REQUEST', 'The body must name the subscription endpoint.')
+    except OSError:
+        return json_error(500, 'STORE_ERROR', 'The server could not update the push subscriptions.')
+    return Answer(200, json.dumps({'ok': True, 'removed': removed, 'count': count}).encode('utf-8'), 'application/json')
+
+
+def _socket_alive(handler):
+    """The live-session callback for a WebSocket: re-checks the tailnet config on the serve host, else the login
+    session."""
+    if handler.tailnet:
+        server, admission = handler.server, handler.tailnet
+        return lambda: tailnet_config(server) == admission
+    sid, logins = session_id(handler), handler.server.logins
+    return lambda: logins.alive(sid)
 
 
 def chat_socket(handler, match):
@@ -502,7 +751,8 @@ def chat_socket(handler, match):
     token alone does not pass), the method, the origin, the handshake headers and a free socket. Each refusal is a
     plain answer and starts no bridge. The socket is the whole answer of this request, so this function then returns
     None. The socket lives only as long as the login session of its handshake: it checks the session at each ping
-    and before each command goes to the bridge."""
+    and before each command goes to the bridge. On the serve host (tailnet_admission), that session is the admission
+    of the handshake: the check reads the config again and needs the same serve host and owner login."""
     if not handler.has_session and not live_session(handler):
         return json_error(401, 'UNAUTHORIZED', 'Log in on /login first.')
     if handler.command != 'GET':
@@ -510,8 +760,39 @@ def chat_socket(handler, match):
     foreign = same_origin_refusal(handler, origin_needed=True)
     if foreign:
         return json_error(403, 'FORBIDDEN', foreign)
-    sid, logins = session_id(handler), handler.server.logins
-    refused = chat_front.serve(handler, match.group('address'), handler.server.chats, lambda: logins.alive(sid))
+    address = match.group('address')
+    # Only a remote coordinator of the current bridge list opens a socket; it then gets the command set of its origin.
+    if chat_front.is_remote_address(address) and handler.server.terminals.remote_coordinator(address) is None:
+        return json_error(404, 'NOT_FOUND', 'No such remote coordinator.')
+    if handler.tailnet:
+        commands, route = chat_front.TAILNET_COMMANDS, 'tailnet'
+    elif public_of(handler):
+        commands, route = chat_front.PUBLIC_COMMANDS, 'public'
+    else:
+        commands, route = chat_front.COMMANDS, 'local'
+    refused = chat_front.serve(handler, address, handler.server.chats, _socket_alive(handler),
+                               commands=commands, route=route)
+    if refused is None:
+        return None
+    status, code, message, headers = refused
+    answer = json_error(status, code, message)
+    answer.headers.update(headers)
+    return answer
+
+
+def rail_socket(handler, match):
+    """The owner-rail WebSocket proxy (/chat/rail/ws). Without ownerRailUpstream, answers 404. Otherwise enforces the
+    same admission, Origin, Sec-Fetch-Site and live-session rules as chat_socket."""
+    if handler.server.rail is None:
+        return not_found()
+    if not handler.has_session and not live_session(handler):
+        return json_error(401, 'UNAUTHORIZED', 'Log in on /login first.')
+    if handler.command != 'GET':
+        return Answer(405, b'method not allowed\n', headers={'Allow': 'GET'})
+    foreign = same_origin_refusal(handler, origin_needed=True)
+    if foreign:
+        return json_error(403, 'FORBIDDEN', foreign)
+    refused = rail_front.serve(handler, handler.server.rail, _socket_alive(handler))
     if refused is None:
         return None
     status, code, message, headers = refused
@@ -529,8 +810,10 @@ CHECK_SLOTS = threading.BoundedSemaphore(CHECKS)
 # check refuses a request of another user, so such a request never holds this lock. On macOS each request passes the
 # user check, so a request of another local user can hold it.
 OPEN_LOCK = threading.Lock()
-# The values of Sec-Fetch-Site that pass; an absent header passes too.
+# The values of Sec-Fetch-Site that pass; an absent header passes too. A public request (public_of) passes only with
+# PUBLIC_SITES: a page on a sibling subdomain of the public origin is `same-site` and is not this server.
 SITES = ('none', 'same-origin', 'same-site')
+PUBLIC_SITES = ('none', 'same-origin')
 # The fixed text page of each refusal of stale_record. It names the command for a shell, and it says that the command
 # has no such check.
 STALE_TEXT = ('<p>This server cannot prove that only the recorded Walkr server listens on the port of the Walkr '
@@ -608,8 +891,9 @@ def walkr_page(handler, match):
 def foreign_page(handler):
     """The reason when the headers of this request show a page of another origin, else None.
 
-    - `Sec-Fetch-Site`: absent, or one field with one of SITES (case and spaces do not count). `cross-site`, an empty
-      or combined value, an unknown value or two fields: refused. A browser sends `cross-site` for a request that a
+    - `Sec-Fetch-Site`: absent, or one field with one of SITES, for a public request one of PUBLIC_SITES (case and
+      spaces do not count). `cross-site`, an empty or combined value, an unknown value or two fields: refused. On the
+      public origin `same-site` is refused too: a page on a sibling subdomain is not this server. A browser sends `cross-site` for a request that a
       page of another site starts. In the Servo source at the Sheprd pin (read, not seen on the wire), the web view
       of Sheprd sends `same-origin` for a click on a link of this server, and `cross-site` for an address that
       Sheprd opens or the user types (its request has an opaque origin).
@@ -620,11 +904,11 @@ def foreign_page(handler):
     if sites == ['cross-site']:
         return ('The browser marks this request as one from another site. Servo, the web view of Sheprd, marks an '
                 'address that you type or that Sheprd opens the same way.')
-    if sites and (len(sites) > 1 or sites[0] not in SITES):
+    public = public_of(handler)
+    if sites and (len(sites) > 1 or sites[0] not in (PUBLIC_SITES if public else SITES)):
         return 'The Sec-Fetch-Site header of this request is not one valid value.'
     origins = handler.headers.get_all('Origin') or []
     referers = handler.headers.get_all('Referer') or []
-    public = public_of(handler)
     if public:
         if (len(origins) > 1 or origins and origins[0].strip().lower() != public
                 or len(referers) > 1 or referers and not public_page(referers[0], public)):
@@ -649,6 +933,14 @@ def public_page(value, public):
     except ValueError:
         return False
     return f'{address.scheme}://{address.netloc}' == public and not address.username
+
+
+def own_origin(handler):
+    """The origin of this server for this request: the public origin for a public request, https://<serve host> for
+    a request of the serve host, else http://<Host>."""
+    if handler.tailnet:
+        return 'https://' + handler.tailnet[0]
+    return public_of(handler) or 'http://' + handler.headers['Host'].strip().lower()
 
 
 def check_peer(handler):
@@ -773,7 +1065,7 @@ def archive_write(handler, match):
     if handler.command != 'POST':
         return Answer(405, b'method not allowed\n', headers={'Allow': 'POST'})
     headers = handler.headers
-    origin = 'http://' + headers['Host'].strip().lower()
+    origin = own_origin(handler)
     if [v.strip().lower() for v in headers.get_all('Origin', [])] != [origin]:
         return json_error(403, 'FORBIDDEN', 'The origin must match this server.')
     if headers.get_all('Sec-Fetch-Site', []) not in ([], ['same-origin']):
@@ -839,7 +1131,7 @@ def delete_write(handler, slug):
 def walkr_pass(handler):
     """Pass one request of walkr_front.PASSED to the live Walkr server and give its answer back. The pass adds one
     rule: an Origin header must be an HTTP origin with a loopback name. For a public request, an Origin must be the
-    public origin, and a POST (a page write: seen, submit, rate) needs exactly one Origin header with that value. The
+    public origin, and a POST (a page write: seen, submit, expand, respond) needs exactly one Origin header with that value. The
     page token and the checks of the live server decide the rest."""
     origins = handler.headers.get_all('Origin') or []
     public = public_of(handler)
@@ -885,10 +1177,14 @@ def memory_text(status, sentence):
 def memory_pass(handler, raw):
     """Pass one request of memory_front.PASSED to the memory viewer and give its answer back. The viewer is a child
     process of this server on a loopback port; the pass adds the secret of this start. An Origin header must be an
-    HTTP origin with a loopback name, as for the Walkr pass. While the viewer cannot run, the page gets one
-    sentence that says what is missing, and each other path a JSON reason."""
+    HTTP origin with a loopback name, as for the Walkr pass; for a public request, the public origin. While the viewer
+    cannot run, the page gets one sentence that says what is missing, and each other path a JSON reason."""
     origins = handler.headers.get_all('Origin') or []
-    if len(origins) > 1 or origins and not walkr_front.loopback_origin(origins[0].strip().lower(), loopback_host):
+    public = public_of(handler)
+    if public:
+        if len(origins) > 1 or origins and origins[0].strip().lower() != public:
+            return json_error(403, 'FORBIDDEN', 'This request comes from a page that is not on the public origin.')
+    elif len(origins) > 1 or origins and not walkr_front.loopback_origin(origins[0].strip().lower(), loopback_host):
         return json_error(403, 'FORBIDDEN', 'This request comes from a page that is not on a loopback origin.')
     status, reason = check_peer(handler)
     if reason:
@@ -902,6 +1198,12 @@ def memory_pass(handler, raw):
             if re.search(r'[\x00-\x08\x0a-\x1f\x7f]|[^\x00-\xff]', value):
                 return json_error(400, 'INVALID_REQUEST', 'A request header holds a character that is not valid.')
             headers[name] = value
+    if public:
+        # The viewer admits only a loopback Host, so the child gets the loopback address of this server. It gets no
+        # Origin: public_route refuses the review write on the public origin, and the child refuses a review write
+        # with no Origin too.
+        headers['Host'] = f'127.0.0.1:{handler.server.server_port}'
+        headers.pop('Origin', None)
     body = b''
     if handler.command == 'POST':
         length = handler.headers.get('Content-Length')
@@ -942,9 +1244,10 @@ def memory_root(handler, match):
 def artifact_policy(handler):
     """The policy of an artifact answer. Only a page of this server may frame an artifact. The policy names the
     admitted Host value and not 'self': the web view of Sheprd compares 'self' with the opaque origin of the
-    sandboxed answer and then refuses the frame. A source cannot hold an IPv6 literal, so that host keeps 'self'."""
+    sandboxed answer and then refuses the frame. A source cannot hold an IPv6 literal, so that host keeps 'self'. A
+    public request names the public origin."""
     host = handler.headers.get('Host').strip().lower()
-    parent = "'self'" if host.startswith('[') else f'http://{host}'
+    parent = public_of(handler) or ("'self'" if host.startswith('[') else f'http://{host}')
     return f'sandbox {SANDBOX}; frame-ancestors {parent}'
 
 
@@ -978,22 +1281,27 @@ def artifact(handler, match):
 DOWNLOAD_POLICY = "sandbox; default-src 'none'; frame-ancestors 'none'"
 # The characters of a file name that RFC 5987 lets stand in `filename*` without a percent escape.
 ATTR_CHARS = "!#$&+-.^_`|~"
+# The Windows device names: a saved file with such a stem (any case, any extension) opens the device, not a file.
+DEVICE_STEM = re.compile(r'(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])', re.IGNORECASE)
 
 
 def disposition(meta, extension):
     """The Content-Disposition value of a download. The file name comes from an upload, so it is data: only its last
-    path part, no control or format character, a quote or backslash becomes `_`, and a name that is not ASCII goes
-    in `filename*` (RFC 6266) with an ASCII copy in `filename`. The spaces at both ends are removed before the check.
+    path part, with no control or format character. `filename` holds only letters, digits, `.`, `-` and `_`; each
+    other character, also a quote, becomes `_` there, and the whole name goes percent-encoded in `filename*` (RFC
+    6266, RFC 5987), so a quote stays in it as `%22`. The spaces at both ends are removed before the check.
     A client may save the name with no dialog, so a name that starts with a dot, ends with a dot, or is longer than
-    200 bytes in UTF-8 is not usable.
+    200 bytes in UTF-8 is not usable, and so is a name with a Windows device stem (DEVICE_STEM: the part before the
+    first dot, with no trailing space).
     With no usable name: the slug and the extension of the content type."""
     name = meta.get('fileName') if isinstance(meta.get('fileName'), str) else ''
     name = re.split(r'[/\\]', name)[-1]
     name = ''.join(ch for ch in name if not unicodedata.category(ch).startswith('C'))
-    name = name.replace('"', '_').strip()
-    if not name or name.startswith('.') or name.endswith(('.', ' ')) or len(name.encode('utf-8')) > 200:
+    name = name.strip()
+    if (not name or name.startswith('.') or name.endswith(('.', ' ')) or len(name.encode('utf-8')) > 200
+            or DEVICE_STEM.fullmatch(name.split('.', 1)[0].rstrip(' '))):
         name = meta['slug'] + extension
-    plain = ''.join(ch if ' ' <= ch <= '~' else '_' for ch in name)
+    plain = re.sub(r'[^A-Za-z0-9._-]', '_', name)
     if plain == name:
         return f'attachment; filename="{name}"'
     return f'attachment; filename="{plain}"; filename*=UTF-8\'\'{quote(name, safe=ATTR_CHARS)}'
@@ -1057,6 +1365,22 @@ makes a new key and ends each session.</p>
 </body>
 </html>
 """
+# The logout page of the public origin: GET /logout shows it and changes no session; its form sends POST /logout.
+LOGOUT_BODY = """\
+<body>
+<header class="band">
+<span class="mark">""" + MARK_NAME + """</span>
+<h1 class="page-name">Log out</h1>
+<span class="band-end">""" + THEME_LIST + """</span>
+</header>
+<main class="plain">
+<form class="login" method="post" action="/logout">
+<p><button type="submit">Log out</button></p>
+</form>
+</main>
+</body>
+</html>
+"""
 # The largest body of POST /login.
 LOGIN_BYTES = 4096
 
@@ -1067,18 +1391,23 @@ def cookie_name(handler):
 
 
 def session_id(handler):
-    """The value of the session cookie of this server in the Cookie headers, or None."""
+    """The value of the session cookie of this server in the Cookie headers, or None. Spaces and tabs around a part do
+    not count. A public request with the name of the cookie two times gets None: a cookie of another site of the same
+    domain can carry that name too, so the choice of one value is not safe."""
     name = cookie_name(handler)
-    for header in handler.headers.get_all('Cookie') or []:
-        for part in header.split(';'):
-            key, eq, value = part.strip().partition('=')
-            if eq and key == name and re.fullmatch(r'[A-Za-z0-9_-]{20,100}', value):
-                return value
-    return None
+    values = [value for header in handler.headers.get_all('Cookie') or [] for key, eq, value in
+              (part.strip(' \t').partition('=') for part in header.split(';')) if eq and key == name]
+    if len(values) > 1 and public_of(handler):
+        return None
+    return next((value for value in values if re.fullmatch(r'[A-Za-z0-9_-]{20,100}', value)), None)
 
 
 def set_cookie(handler, sid, seconds=login_lib.SESSION_SECONDS):
-    # No Secure flag: the server speaks plain HTTP on loopback.
+    # No Secure flag on loopback: the server speaks plain HTTP there. The public origin is https. On the public
+    # origin the cookie is SameSite=Lax, so a link from another site (the Herdr app, a chat) opens a page with the live
+    # session; each write still needs the exact Origin. On loopback it stays Strict.
+    if public_of(handler):
+        return f'{cookie_name(handler)}={sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age={seconds}; Secure'
     return f'{cookie_name(handler)}={sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age={seconds}'
 
 
@@ -1103,7 +1432,7 @@ def same_origin_refusal(handler, origin_needed):
     """The reason when the headers name another site, else None: the checks of the archive writes. With
     `origin_needed`, exactly one Origin header is required; else an absent Origin passes, and so does
     `Sec-Fetch-Site: none` (an address that the user typed)."""
-    origin = 'http://' + handler.headers['Host'].strip().lower()
+    origin = own_origin(handler)
     origins = [v.strip().lower() for v in handler.headers.get_all('Origin', [])]
     if origins != [origin] and (origin_needed or origins):
         return 'The origin must match this server.'
@@ -1163,15 +1492,26 @@ def login_route(handler):
 
 
 def logout_route(handler):
-    """GET /logout: end the session of the cookie and go to /login."""
-    if handler.command not in ('GET', 'HEAD'):
-        return Answer(405, b'method not allowed\n', headers={'Allow': 'GET, HEAD'})
-    refused = same_origin_refusal(handler, origin_needed=False)
-    # A link in a framed Compare option has the origin of this server. Only a top-level navigation (the Log out link
-    # of the band, or an address that the user typed) ends the session; a client with no such header passes.
-    dests = [v.strip().lower() for v in handler.headers.get_all('Sec-Fetch-Dest', [])]
-    if not refused and dests not in ([], ['document']):
-        refused = 'The logout must be a top-level navigation.'
+    """GET /logout on loopback: end the session of the cookie and go to /login. On the public origin, the cookie is
+    SameSite=Lax, so a link of another site carries it: there GET /logout only shows a form, and POST /logout with
+    exactly the public Origin ends the session."""
+    public = public_of(handler)
+    if handler.command == 'POST' and public:
+        refused = same_origin_refusal(handler, origin_needed=True)
+    elif handler.command not in ('GET', 'HEAD'):
+        return Answer(405, b'method not allowed\n', headers={'Allow': 'GET, HEAD, POST' if public else 'GET, HEAD'})
+    elif public:
+        body = PAGE_HEAD.format(title='Log out - ' + SERVER_NAME, scripts='') + LOGOUT_BODY
+        # Referrer-Policy same-origin: with no-referrer, a browser sends `Origin: null` with the POST of the form.
+        return Answer(200, body.encode('utf-8'), 'text/html; charset=utf-8',
+                      {'Content-Security-Policy': LOGIN_POLICY, 'Referrer-Policy': 'same-origin'})
+    else:
+        refused = same_origin_refusal(handler, origin_needed=False)
+        # A link in a framed Compare option has the origin of this server. Only a top-level navigation (the Log out
+        # link of the band, or an address that the user typed) ends the session; a client with no such header passes.
+        dests = [v.strip().lower() for v in handler.headers.get_all('Sec-Fetch-Dest', [])]
+        if not refused and dests not in ([], ['document']):
+            refused = 'The logout must be a top-level navigation.'
     if refused:
         return text(403, 'forbidden: ' + refused)
     sid = session_id(handler)
@@ -1186,10 +1526,27 @@ def open_path(path):
     return path == '/healthz' or path.startswith('/static/')
 
 
+CHAT_ASSET_PATHS = frozenset((
+    chat_front.MANIFEST_PATH,
+    chat_front.HOST_CSS_PATH,
+    chat_front.ICON_SVG_PATH,
+    chat_front.ICON_192_PATH,
+    chat_front.ICON_512_PATH,
+    chat_front.SW_PATH,
+    push_front.KEY_PATH,
+    push_front.SUBSCRIBE_PATH,
+    push_front.UNSUBSCRIBE_PATH,
+    push_front.HELD_PATH,
+))
+
+
 def page_request(handler, path, raw):
     """True for a request of a page, which gets a redirect to /login; False for a JSON, download, write, WebSocket or
     pass request, which gets 401."""
-    if handler.command not in ('GET', 'HEAD') or path.startswith(('/api/', '/a/', '/d/', chat_front.SOCKET_PREFIX)):
+    if (handler.command not in ('GET', 'HEAD')
+            or path.startswith(('/api/', '/a/', '/d/', chat_front.SOCKET_PREFIX, chat_front.SCREEN_PREFIX))
+            or path == rail_front.SOCKET_PATH
+            or path in CHAT_ASSET_PATHS):
         return False
     if walkr_front.listed(handler.command, handler.path):
         return walkr_front.PAGE.fullmatch(handler.path) is not None
@@ -1210,8 +1567,11 @@ def live_session(handler):
 
 def login_refusal(handler, path, raw):
     """None when the request carries the local CLI token or a live session, else the answer: 303 to /login for a
-    page, 401 with no data for each other request. A wrong CLI token is 401 also with a session."""
+    page, 401 with no data for each other request. A wrong CLI token is 401 also with a session. A public request
+    never counts as a local client: a CLI token there is 401."""
     tokens = handler.headers.get_all(login_lib.TOKEN_HEADER) or []
+    if tokens and public_of(handler):
+        return json_error(401, 'UNAUTHORIZED', 'The local token is not valid on the public origin.')
     if tokens:
         # An empty token of the server (before main writes the token file) passes nothing.
         expected = handler.server.cli_token.encode('ascii')
@@ -1239,9 +1599,22 @@ ROUTES = (
     (re.compile(r'/walkr'), walkr_page),
     (re.compile(r'/memory'), memory_root),
     (re.compile(r'/travelr'), travelr),
-    (re.compile(chat_front.LIST_PATH), chat_list),
+    (re.compile(re.escape(chat_front.LIST_PATH)), chat_list),
     (chat_front.PAGE_PATH, chat_page),
+    (chat_front.SCREEN_PAGE_PATH, chat_screen_page),
     (chat_front.SOCKET_PATH, chat_socket),
+    (chat_front.SCREEN_PATH, chat_screen),
+    (re.compile(re.escape(chat_front.MANIFEST_PATH)), chat_manifest),
+    (re.compile(re.escape(chat_front.HOST_CSS_PATH)), chat_host_css),
+    (re.compile(re.escape(chat_front.ICON_SVG_PATH)), chat_icon_svg),
+    (re.compile(re.escape(chat_front.ICON_192_PATH)), chat_icon_png),
+    (re.compile(re.escape(chat_front.ICON_512_PATH)), chat_icon_png),
+    (re.compile(re.escape(chat_front.SW_PATH)), chat_sw),
+    (re.compile(re.escape(push_front.KEY_PATH)), chat_push_key),
+    (re.compile(re.escape(push_front.SUBSCRIBE_PATH)), chat_push_subscribe),
+    (re.compile(re.escape(push_front.UNSUBSCRIBE_PATH)), chat_push_unsubscribe),
+    (re.compile(re.escape(push_front.HELD_PATH)), chat_push_held),
+    (re.compile(re.escape(rail_front.SOCKET_PATH)), rail_socket),
     (re.compile(r'/healthz'), healthz),
     (re.compile(r'/a/(?P<slug>[^/]*)'), artifact),
     (re.compile(r'/v/(?P<slug>[^/]*)'), viewer),
@@ -1250,6 +1623,11 @@ ROUTES = (
     (re.compile(r'/api/login'), api_login),
     (re.compile(r'/static/(?P<name>[A-Za-z0-9_./-]+)'), static),
 )
+# The routes of ROUTES that a public request reaches (public_route). Each other route, also a new one, answers 404 to
+# it: /healthz holds the facts of the process for the CLI, /api/login the verifier generation for the CLI, and the
+# screen/PWA routes and /chat/rail/ws stay on loopback and tailnetServeHost only.
+PUBLIC_ROUTES = frozenset((root, index, archive_page, browse, walkr_page, memory_root, travelr, chat_list, chat_page,
+                           chat_socket, artifact, viewer, download, api_state, static))
 
 
 # ---------------------------------------------------------------------------
@@ -1273,31 +1651,140 @@ def loopback_host(value):
 
 def admitted(handler):
     """LOCAL for a loopback TCP peer and one Host header with a loopback name. PUBLIC for a loopback TCP peer and one
-    Host header equal to the host of the public origin of the server (the key walkrPublicOrigin: the name, and the
-    port when the origin names one; no port for 443). None for each other request. This stops DNS rebinding."""
+    Host header equal to the host of the public origin of the server (the key publicOrigin or the old key
+    walkrPublicOrigin: the name, and the port when the origin names one; no port for 443), unless tailnetServeHost
+    names the same host (conflict: refused). TAILNET only on the Unix socket (UnixHandler), for one Host header and one
+    X-Forwarded-Host header equal to the serve host of tailnet_config, which it sets in handler.tailnet;
+    tailnet_admission then checks the login. `tailscale serve` sends `Host: localhost` to a Unix backend and the host
+    of the browser in X-Forwarded-Host, which it overwrites. Only the Unix path reads X-Forwarded-Host. The TCP
+    listener refuses the serve host. None for each other request. This stops DNS rebinding."""
+    hosts = handler.headers.get_all('Host') or []
+    if isinstance(handler, UnixHandler):
+        forwarded = handler.headers.get_all('X-Forwarded-Host') or []
+        tailnet = tailnet_config(handler.server) if len(hosts) == len(forwarded) == 1 else None
+        if tailnet and forwarded[0].strip().lower() == tailnet[0]:
+            handler.tailnet = tailnet
+            return TAILNET
+        return None
     try:
         peer = ipaddress.ip_address(handler.client_address[0])
     except ValueError:
         return None
     peer = getattr(peer, 'ipv4_mapped', None) or peer
-    hosts = handler.headers.get_all('Host') or []
     if not peer.is_loopback or len(hosts) != 1:
         return None
     if loopback_host(hosts[0]):
         return LOCAL
+    host = hosts[0].strip().lower()
     public = getattr(handler.server, 'public', None)
-    if public and hosts[0].strip().lower() == public.removeprefix('https://'):
-        return PUBLIC
+    conflict = tailnet_read(handler.server)[1]
+    if public and host == public.removeprefix('https://'):
+        return None if conflict else PUBLIC
     return None
 
 
-LOCAL, PUBLIC = 'local', 'public'
+LOCAL, PUBLIC, TAILNET = 'local', 'public', 'tailnet'
+# The header that `tailscale serve` sets to the login of the tailnet user of a request. Serve removes such a header
+# that the client sends. Only the Unix socket (mode 0600, in the state folder) admits it, so a process of another user
+# cannot send it; a process of the owner can: the accepted risk R1 of the README.
+TAILNET_LOGIN_HEADER = 'Tailscale-User-Login'
+# The routes that the serve host reaches: the Chatr pages, their sockets, screen snapshots, PWA assets, push routes and kit files.
+TAILNET_ROUTES = frozenset((chat_list, chat_page, chat_screen_page, chat_socket, chat_screen, chat_manifest,
+                            chat_host_css, chat_icon_svg, chat_icon_png, chat_sw, chat_push_key,
+                            chat_push_subscribe, chat_push_unsubscribe, chat_push_held, rail_socket, static))
+# The push routes that take a POST (a JSON body). chat_push_held only reads.
+PUSH_POST_ROUTES = frozenset((chat_push_subscribe, chat_push_unsubscribe, chat_push_held))
 
 
-def public_route(command, path):
-    """True for the requests that a public request reaches: GET /walkr and the pass list of the Compare page
-    (walkr_front.PASSED, with the theme files). Each other request, also a new route, answers 404 with no data."""
-    return command == 'GET' and path == '/walkr' or walkr_front.listed(command, path)
+def read_config_object():
+    """The configuration JSON object from config_path(), or None when the file is absent, unreadable or not a JSON
+    object."""
+    try:
+        data = json.loads(store_lib.config_path().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def tailnet_conflict(data, public):
+    """True when tailnetServeHost in `data` names the host of `public` (from publicOrigin or walkrPublicOrigin)."""
+    if not public:
+        return False
+    raw = data.get(store_lib.TAILNET_HOST_KEY)
+    return isinstance(raw, str) and raw.strip().lower() == public.removeprefix('https://')
+
+
+def _tailnet_read(server):
+    public = getattr(server, 'public', None)
+    public_host = public.removeprefix('https://') if public else None
+    data = read_config_object()
+    if data is None:
+        return None, bool(public_host and getattr(server, 'tailnet_conflict_host', None) == public_host)
+    if tailnet_conflict(data, public):
+        if server is not None:
+            server.tailnet_conflict_host = public_host
+        return None, True
+    raw_host = data.get(store_lib.TAILNET_HOST_KEY)
+    if raw_host is not None and not isinstance(raw_host, str):
+        return None, bool(public_host and getattr(server, 'tailnet_conflict_host', None) == public_host)
+    if server is not None:
+        server.tailnet_conflict_host = None
+    try:
+        return store_lib.tailnet_of(data), False
+    except store_lib.ConfigError:
+        return None, False
+
+
+def tailnet_read(server):
+    """(tailnet, conflict): tailnet is (serve host, owner login) or None; conflict is True when tailnetServeHost
+    names the host of `server.public` (both fail closed for that host). A config read failure (absent, unreadable or
+    malformed file) keeps the last known conflict host blocked until a valid read clears it."""
+    lock = getattr(server, 'tailnet_lock', None)
+    if lock is not None:
+        with lock:
+            return _tailnet_read(server)
+    return _tailnet_read(server)
+
+
+def tailnet_config(server):
+    """(serve host, owner login) of the keys tailnetServeHost and tailnetOwnerLogin, read from the config at each
+    call, or None: no keys, a file or a value that is not valid, or a serve host equal to the host of the public
+    origin (fail closed)."""
+    return tailnet_read(server)[0]
+
+
+def tailnet_admission(handler, path):
+    """None when a request of the serve host passes: exactly one Tailscale-User-Login header equal to the owner
+    login, and a route of TAILNET_ROUTES. Else the refusal: 403 for the login, 404 for the route. No answer of the
+    serve host is a login page or a redirect to it."""
+    if (handler.headers.get_all(TAILNET_LOGIN_HEADER) or []) != [handler.tailnet[1]]:
+        return text(403, 'forbidden: only the owner login of tailscale serve')
+    route = next((route for pattern, route in ROUTES if pattern.fullmatch(path)), None)
+    return None if route in TAILNET_ROUTES else not_found()
+
+
+def walkr_open(handler, path):
+    """True for the public requests outside the servr login: GET /walkr and the pass list of the Walkr page. The login
+    of the proxy guards them, the pass paths hold the page secret, and /walkr only redirects to the page."""
+    return handler.command == 'GET' and path == '/walkr' or walkr_front.listed(handler.command, handler.path)
+
+
+def public_route(handler, path, raw):
+    """True for the requests that a public request reaches. With the key publicOrigin (the whole server): /login,
+    /logout, the routes of PUBLIC_ROUTES, the archive, restore and delete writes, the reads of the Memory pass (not its
+    review write) and the pass list of the Walkr page. With only the old key walkrPublicOrigin: GET /walkr and the
+    pass list of the Walkr page. Each other request answers 404 with no data: the event channel, /healthz, /api/login,
+    the Memory review write and a route that a later version adds."""
+    if walkr_open(handler, path):
+        return True
+    if not handler.server.public_site:
+        return False
+    if path in ('/login', '/logout') or WRITE_PATH.fullmatch(path):
+        return True
+    if handler.command == 'GET' and memory_front.listed(handler.command, raw):
+        return True
+    route = next((route for pattern, route in ROUTES if pattern.fullmatch(path)), None)
+    return route in PUBLIC_ROUTES
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -1308,6 +1795,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     cookie = None
     # True when this request already proved a live admin session (not only the local CLI token).
     has_session = False
+    # (serve host, owner login) for a request of the serve host (admitted), else None.
+    tailnet = None
 
     def version_string(self):
         return store_lib.SERVICE
@@ -1333,32 +1822,46 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def route(self):
         self.cookie = None
         self.has_session = False
+        self.tailnet = None
         kind = admitted(self)
         if kind is None:
             return text(403, 'forbidden: only a loopback peer with Host 127.0.0.1, localhost or [::1]')
         # Set for each request, so that a later request on the same connection never keeps the value of one before.
         self.public = self.server.public if kind == PUBLIC else None
-        if kind == PUBLIC:
-            # Before each route: a public request reaches only public_route, so a new route stays closed to it.
-            if not public_route(self.command, self.path):
-                return not_found()
-        # The event channel of the Herdr app: the exact path, with no query. It writes its own answer.
-        if self.path == events.PATH:
-            return self.events()
         # BaseHTTPRequestHandler folds leading slashes in self.path. Match and pass the original target.
         raw_target = self.requestline.split()[1]
         path = self.path.split('?', 1)[0].split('#', 1)[0]
-        # The login: a public request keeps its own rule (public_route), and each local request but the open paths
-        # needs the CLI token or a session. The check comes before the passes.
-        if kind == LOCAL:
-            if path == '/login':
-                return login_route(self)
-            if path == '/logout':
-                return logout_route(self)
-            if not open_path(path):
-                refused = login_refusal(self, path, raw_target)
-                if refused:
-                    return refused
+        # Before each route: a public request reaches only public_route, so a new route stays closed to it.
+        if kind == PUBLIC and not public_route(self, path, raw_target):
+            return not_found()
+        # The serve host: the owner login of tailscale serve is the session, with no cookie, for the Chatr pages
+        # only. No other check of the login runs for it.
+        if kind == TAILNET:
+            refused = tailnet_admission(self, path)
+            if refused:
+                return refused
+            self.has_session = True
+            matched = next((route, match) for pattern, route in ROUTES if (match := pattern.fullmatch(path)))
+            route, match = matched
+            if route in PUSH_POST_ROUTES:
+                return route(self, match)
+            if self.command not in ('GET', 'HEAD'):
+                return Answer(405, b'method not allowed\n', headers={'Allow': 'GET, HEAD'})
+            return route(self, match)
+        # The event channel of the Herdr app: the exact path, with no query. It writes its own answer.
+        if self.path == events.PATH:
+            return self.events()
+        # The login: each request but the open paths needs a session (or, for a local request, the CLI token). On
+        # the public origin, GET /walkr and the pass list of the Walkr page keep their rule of before (walkr_open).
+        # The check comes before the passes.
+        if path == '/login':
+            return login_route(self)
+        if path == '/logout':
+            return logout_route(self)
+        if not open_path(path) and not (kind == PUBLIC and walkr_open(self, path)):
+            refused = login_refusal(self, path, raw_target)
+            if refused:
+                return refused
         # The raw path: a path with a query or a fragment is not in the list.
         if walkr_front.listed(self.command, self.path):
             return walkr_pass(self)
@@ -1367,6 +1870,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         write = WRITE_PATH.fullmatch(path)
         if write:
             return archive_write(self, write)
+        if path == push_front.SUBSCRIBE_PATH:
+            return chat_push_subscribe(self, None)
+        if path == push_front.UNSUBSCRIBE_PATH:
+            return chat_push_unsubscribe(self, None)
+        if path == push_front.HELD_PATH:
+            return chat_push_held(self, None)
         if self.command not in ('GET', 'HEAD'):
             return Answer(405, b'method not allowed\n', headers={'Allow': 'GET, HEAD'})
         for pattern, handler in ROUTES:
@@ -1407,22 +1916,50 @@ class Handler(http.server.BaseHTTPRequestHandler):
         raise AttributeError(name)
 
 
-class Server(http.server.ThreadingHTTPServer):
+class QuietDrops:
+    """A client that closes its connection early gives one short log line, not a traceback. Other errors keep the
+    traceback of socketserver."""
+
+    def handle_error(self, request, client_address):
+        error = sys.exc_info()[1]
+        if isinstance(error, (BrokenPipeError, ConnectionResetError)):
+            peer = client_address[0] if isinstance(client_address, tuple) and client_address else 'unix'
+            log(f'the client {peer} closed the connection early ({type(error).__name__})')
+        else:
+            super().handle_error(request, client_address)
+
+
+class Server(QuietDrops, http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, port, store, hub=None, memory=None, public=None, logins=None, cli_token=''):
+    def __init__(self, port, store, hub=None, memory=None, public=None, logins=None, cli_token='', public_site=True,
+                 tailnet_conflict=None, rail=None, rail_host_name=None):
         self.store = str(store)
         # The admin login (login.Logins) and the local CLI token of this run.
         self.logins = logins
         self.cli_token = cli_token
-        # The public origin of the key walkrPublicOrigin (admitted), or None.
+        # The public origin (admitted), or None. public_site: True for the key publicOrigin (the whole server), False
+        # for the old key walkrPublicOrigin (the Walkr page only).
         self.public = public
+        self.public_site = public_site
+        # The last known conflicting serve host (tailnet_read), kept blocked across config read errors.
+        self.tailnet_lock = threading.Lock()
+        self.tailnet_conflict_host = tailnet_conflict
         # The event channel (events.py) and the child process of the Memory section (memory_front.py).
         self.hub = hub
         self.memory = memory
-        # The open chat sockets and the list of the terminals (chat_front.py).
+        # The open chat sockets, the list of the terminals, screen snapshots (chat_front.py) and the optional
+        # owner-rail proxy (rail_front.py).
         self.chats = chat_front.Chats(log)
         self.terminals = chat_front.Terminals(log)
+        self.screens = chat_front.Screens(log)
+        self.rail = rail
+        # The label of the producer host on each owner row (config key ownerRailHostName), or None.
+        self.rail_host_name = rail_host_name
+        self.push = push_front.PushService(state_dir=store_lib.state_dir(), log=log, pwa_reader=chat_pwa_config,
+                                           tailnet_reader=lambda: tailnet_config(self))
+        self.push_watcher = push_watcher.PushWatcher(self.push, rail_hub=self.rail, log=log)
+        self.push.set_on_change(self.push_watcher.sync)
         # The last read of the store (see listing).
         self.listing_lock = threading.Lock()
         self.listed = None
@@ -1433,6 +1970,77 @@ class Server(http.server.ThreadingHTTPServer):
         # (macOS) before the server listens. No answer uses the name.
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
+
+
+class UnixHandler(Handler):
+    """A request of the Unix socket. Its peer has no address (client_address is ''), so the log names it `unix`."""
+
+    def address_string(self):
+        return 'unix'
+
+
+# The socket file of the serve host in the state folder: `tailscale serve unix:<path>` sends the requests there.
+SERVE_SOCKET = 'serve.sock'
+
+
+class UnixServer(QuietDrops, socketserver.ThreadingUnixStreamServer):
+    """The listener of the serve host on a Unix stream socket. Each request goes to a UnixHandler whose `server` is the
+    TCP server: the same state, port, cookie name, config reads and open sockets."""
+    daemon_threads = True
+
+    def __init__(self, path, main):
+        self.main = main
+        super().__init__(str(path), UnixHandler)
+
+    def finish_request(self, request, client_address):
+        UnixHandler(request, client_address, self.main)
+
+
+def serve_socket(main, path):
+    """The UnixServer at `path` with mode 0600, or None with one log line. A socket file that no server answers on is
+    removed first; any other file at `path` stays and turns the Unix listener off (TCP keeps running)."""
+    try:
+        try:
+            mode = os.lstat(path).st_mode
+        except FileNotFoundError:
+            mode = None
+        if mode is not None and not stat.S_ISSOCK(mode):
+            log(f'serve socket off: {path} is not a socket; it stays')
+            return None
+        if mode is not None:
+            with socket.socket(socket.AF_UNIX) as probe:
+                probe.settimeout(1)
+                try:
+                    probe.connect(str(path))
+                except ConnectionRefusedError:
+                    os.unlink(path)
+                else:
+                    log(f'serve socket off: a server answers on {path}')
+                    return None
+        mask = os.umask(0o177)
+        try:
+            unix = UnixServer(path, main)
+        finally:
+            os.umask(mask)
+        os.chmod(path, 0o600)
+        unix.inode = os.lstat(path).st_ino
+    except OSError as error:
+        log(f'serve socket off: {error}')
+        return None
+    log(f'tailnet serve socket {path}: the only listener of the serve host')
+    return unix
+
+
+def close_serve_socket(unix, path):
+    """Stop the Unix listener and remove its socket file, only when it is still the file of this listener."""
+    unix.shutdown()
+    unix.server_close()
+    try:
+        info = os.lstat(path)
+        if stat.S_ISSOCK(info.st_mode) and info.st_ino == unix.inode:
+            os.unlink(path)
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -1479,17 +2087,87 @@ def module_states(memory):
     return states
 
 
-def public_origin():
-    """The public origin of the config key walkrPublicOrigin, read once at the start. A file or a value that is not
-    valid logs one line and gives None: the server then admits only local requests (fail closed)."""
+def startup_config():
+    """Read the configuration file once at startup. Returns `(data, error)`: either `(dict, None)` (with `{}` when
+    absent) or `(None, ConfigError)`."""
     try:
-        origin = store_lib.public_origin_of(store_lib.load_config())
+        return store_lib.load_config(), None
     except store_lib.ConfigError as error:
-        log(f'walkr: public origin off: {error}')
-        return None
+        return None, error
+
+
+def public_origin(data=None, error=None):
+    """(origin, site) of the config key publicOrigin or the old key walkrPublicOrigin (store_lib.public_origin_of),
+    derived from the startup config snapshot. A file or a value that is not valid logs one line and gives
+    (None, False): the server then admits only local requests (fail closed)."""
+    if data is None and error is None:
+        data, error = startup_config()
+    if error is not None:
+        log(f'public origin off: {error}')
+        return None, False
+    try:
+        origin, site = store_lib.public_origin_of(data)
+    except store_lib.ConfigError as config_error:
+        log(f'public origin off: {config_error}')
+        return None, False
     if origin:
-        log(f'walkr: public origin {origin}')
-    return origin
+        log(f'public origin {origin} ({"the whole server" if site else "the Walkr page only: the old key"})')
+    return origin, site
+
+
+def tailnet_log(public, data=None, error=None):
+    """One line in the log at the start when a tailnet key is set (configured, invalid or conflicting with
+    publicOrigin or walkrPublicOrigin), or a `tailnet serve host off` line when the configuration file cannot be read
+    or parsed. No line when the file is absent or both keys are absent or null. Returns the conflicting host, or None.
+    Derived from the same startup config snapshot as public_origin; the server reads the keys again at each request."""
+    if data is None and error is None:
+        data, error = startup_config()
+    if error is not None:
+        log(f'tailnet serve host off: {error}')
+        return public.removeprefix('https://') if public else None
+    if tailnet_conflict(data, public):
+        log('tailnet serve host conflict: it is the host of the public origin; requests for that host are refused')
+        return public.removeprefix('https://')
+    try:
+        tailnet = store_lib.tailnet_of(data)
+    except store_lib.ConfigError as config_error:
+        log(f'tailnet serve host off: {config_error}')
+        return None
+    if tailnet:
+        log(f'tailnet serve host {tailnet[0]}: the Chatr pages for the owner login of tailscale serve')
+    return None
+
+
+def owner_rail_upstream(data=None, error=None):
+    """('127.0.0.1', port, '/a2ui') of the config key ownerRailUpstream (store_lib.owner_rail_upstream_of), derived
+    from the startup config snapshot, or None when absent or invalid (fail closed)."""
+    if data is None and error is None:
+        data, error = startup_config()
+    if error is not None:
+        return None
+    try:
+        upstream = store_lib.owner_rail_upstream_of(data)
+    except store_lib.ConfigError as config_error:
+        log(f'owner rail upstream off: {config_error}')
+        return None
+    if upstream:
+        host, port, path = upstream
+        log(f'owner rail upstream ws://{host}:{port}{path}')
+    return upstream
+
+
+def owner_rail_host_name(data=None, error=None):
+    """The label of the config key ownerRailHostName (store_lib.owner_rail_host_name_of), derived from the startup
+    config snapshot, or None when absent or invalid (fail closed: no label)."""
+    if data is None and error is None:
+        data, error = startup_config()
+    if error is not None:
+        return None
+    try:
+        return store_lib.owner_rail_host_name_of(data)
+    except store_lib.ConfigError as config_error:
+        log(f'owner rail host label off: {config_error}')
+        return None
 
 
 def main(argv=None):
@@ -1508,10 +2186,31 @@ def main(argv=None):
     if logins.current() is None:
         log('login: no valid verifier file; each protected route is refused until servr login rotate')
     # The bind comes first: a server that cannot bind writes no token file, so the tokens of a running server stay.
-    server = Server(args.port, store, memory=memory, public=public_origin(), logins=logins)
+    # Derive public admission, tailnet conflict seed and owner-rail upstream from one startup config read.
+    config_data, config_error = startup_config()
+    public, public_site = public_origin(config_data, config_error)
+    conflict_host = tailnet_log(public, config_data, config_error)
+    try:
+        if config_data is not None:
+            store_lib.chat_pwa_of(config_data)
+    except store_lib.ConfigError as pwa_error:
+        # Another name: `except ... as config_error` would unbind config_error, which the next line reads.
+        log(f'chat pwa defaults used: {pwa_error}')
+    rail_upstream = owner_rail_upstream(config_data, config_error)
+    rail = rail_front.RailHub(*rail_upstream, log=log) if rail_upstream else None
+    server = Server(args.port, store, memory=memory, public=public, logins=logins, public_site=public_site,
+                    tailnet_conflict=conflict_host, rail=rail,
+                    rail_host_name=owner_rail_host_name(config_data, config_error))
+    server.push.startup_log()
     server.cli_token = events.write_token(store_lib.state_dir(), login_lib.CLI_TOKEN_FILE)
     hub = server.hub = events.Hub(events.write_token(store_lib.state_dir()), lambda: artifact_facts(str(store)),
                                   lambda: module_states(memory))
+    # The serve host has its own listener only when the tailnet keys are valid at the start (before other threads,
+    # because serve_socket sets the umask).
+    socket_path = store_lib.state_dir() / SERVE_SOCKET
+    unix = serve_socket(server, socket_path) if tailnet_config(server) else None
+    if unix is not None:
+        threading.Thread(target=unix.serve_forever, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     # The first sweep runs before the first answer, so a /healthz answer means that it is done.
     sweep_once(str(store))
@@ -1519,19 +2218,26 @@ def main(argv=None):
     threading.Thread(target=sweeper, args=(str(store), stop), daemon=True).start()
     threading.Thread(target=events.watcher, args=(hub, stop), daemon=True).start()
     threading.Thread(target=memory.target, daemon=True).start()
+    server.push_watcher.sync()
     log(f'listening on 127.0.0.1:{args.port}, pid {os.getpid()}, store {store}')
     try:
         server.serve_forever()
     finally:
         stop.set()
+        server.push_watcher.stop()
         server.terminals.stop()
+        server.screens.stop()
         # Each client of the event channel gets the stop event; its thread has a moment to send it.
         watched = hub.watched()
         hub.close()
         if watched:
             time.sleep(0.3)
         server.chats.stop()
+        if server.rail is not None:
+            server.rail.stop()
         memory.stop()
+        if unix is not None:
+            close_serve_socket(unix, socket_path)
         server.server_close()
         log('stopped')
     return 0

@@ -30,8 +30,12 @@ import unittest
 from unittest import mock
 
 from packages.servr.server.artifactr_store import CHAT_PWA_DEFAULTS
+from tests.servr_test_support import CLOSE, TEXT, WS_GUID, Client, FakeRailProducer, _ws_unmasked, masked_text
 from tests.test_servr import Scratch, free_port, health_pid, request, serve_headers, signed
+from tests.test_servr_contract import start_with_app
+from tests.test_servr_last_result import SERVER_DIR as LAST_RESULT_SERVER_DIR, FakeClock, elements_by_id
 from tests.test_servr_login import cookie_of, log_in, stored_key
+from tests.test_servr_walkr import server_modules
 
 FAKE = Path(__file__).with_name('fake_chat_bridge.py')
 WEB = Path(__file__).resolve().parents[1] / 'packages/servr/server/web'
@@ -45,81 +49,6 @@ const marked = createRequire(`${web}/`)("./vendor/marked.umd.js");
 const { markdownHtml } = await import(pathToFileURL(`${web}/chat-markdown.js`).href);
 process.stdout.write(markdownHtml(marked, text));
 """
-TEXT, CLOSE = 0x1, 0x8
-WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
-
-
-def masked_text(payload):
-    """One masked text frame of a client, with the length form that fits the payload."""
-    size, mask = len(payload), secrets.token_bytes(4)
-    if size < 126:
-        head = bytes((0x80 | TEXT, 0x80 | size))
-    elif size < 65536:
-        head = bytes((0x80 | TEXT, 0x80 | 126)) + size.to_bytes(2, 'big')
-    else:
-        head = bytes((0x80 | TEXT, 0x80 | 127)) + size.to_bytes(8, 'big')
-    return head + mask + bytes(byte ^ mask[at % 4] for at, byte in enumerate(payload))
-
-
-class Client:
-    """One raw WebSocket client: `status` and `headers` (lower-case names) of the handshake answer, then the frames
-    of the server. `key` is the Sec-WebSocket-Key of the handshake. A field of `headers` replaces the default field
-    of the same name (the Host fields and the fields of the handshake): the request has each name once."""
-
-    def __init__(self, port, address, headers, host=None, path=None, unix=None, method='GET'):
-        if unix:
-            self.sock = socket.socket(socket.AF_UNIX)
-            self.sock.settimeout(10)
-            self.sock.connect(str(unix))
-        else:
-            self.sock = socket.create_connection(('127.0.0.1', port), timeout=10)
-        target = path or f'/chat/ws/{address}'
-        self.key = next((value for name, value in headers if name.lower() == 'sec-websocket-key'),
-                        base64.b64encode(secrets.token_bytes(16)).decode())
-        # On the Unix socket, the headers of `tailscale serve` for a Unix backend (serve_headers).
-        fields = {**(serve_headers(host) if unix else {'Host': host or f'127.0.0.1:{port}'}),
-                  'Upgrade': 'websocket', 'Connection': 'Upgrade', 'Sec-WebSocket-Version': '13',
-                  'Sec-WebSocket-Key': self.key}
-        own = {name.lower() for name, _ in headers}
-        lines = [f'{method} {target} HTTP/1.1',
-                 *(f'{name}: {value}' for name, value in fields.items() if name.lower() not in own)]
-        lines += [f'{name}: {value}' for name, value in headers]
-        self.sock.sendall(('\r\n'.join(lines) + '\r\n\r\n').encode())
-        self.file = self.sock.makefile('rb')
-        self.status = int(self.file.readline().split()[1])
-        self.headers = {}
-        while line := self.file.readline().strip():
-            name, _, value = line.decode('latin-1').partition(':')
-            self.headers[name.strip().lower()] = value.strip()
-
-    def send(self, payload):
-        """One masked text frame."""
-        self.sock.sendall(masked_text(payload))
-
-    def frame(self):
-        """(opcode, payload) of the next frame, or None at the end of the connection."""
-        head = self.file.read(2)
-        if len(head) < 2:
-            return None
-        size = head[1]
-        if size > 125:
-            size = int.from_bytes(self.file.read(2 if size == 126 else 8), 'big')
-        return head[0] & 0x0F, self.file.read(size)
-
-    def texts(self, count=None):
-        """The JSON objects of the next text frames: `count` of them, or all up to the Close frame."""
-        found = []
-        while count is None or len(found) < count:
-            frame = self.frame()
-            if frame is None or frame[0] == CLOSE:
-                break
-            if frame[0] == TEXT:
-                found.append(json.loads(frame[1]))
-        return found
-
-    def close(self):
-        self.file.close()
-        self.sock.close()
 
 
 def gone(pid):
@@ -656,170 +585,6 @@ class MessageTextTests(unittest.TestCase):
             self.assertFalse(''.join(ch for ch in href if ch > ' ').lower().startswith('javascript'), href)
         for part in (image, script, '<b>bold</b>'):
             self.assertIn(part, page.text)
-
-
-def _ws_unmasked(opcode, payload=b''):
-    size = len(payload)
-    if size < 126:
-        head = bytes((0x80 | opcode, size))
-    elif size < 65536:
-        head = bytes((0x80 | opcode, 126)) + size.to_bytes(2, 'big')
-    else:
-        head = bytes((0x80 | opcode, 127)) + size.to_bytes(8, 'big')
-    return head + payload
-
-
-class FakeRailProducer:
-    """Minimal loopback A2UI WebSocket server enforcing the producer's Host, Origin and path gates."""
-
-    def __init__(self, initial_messages):
-        self.initial_messages = initial_messages
-        self.lock = threading.Lock()
-        self.sockets = []
-        self.active = 0
-        self.peak = 0
-        self.connects = 0
-        self.received = []
-        self.handshakes = []
-        self.stopped = False
-        self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.srv.bind(('127.0.0.1', 0))
-        self.port = self.srv.getsockname()[1]
-        self.srv.listen(8)
-        self.srv.settimeout(0.2)
-        self.thread = threading.Thread(target=self._accept_loop, daemon=True)
-        self.thread.start()
-
-    def _accept_loop(self):
-        while not self.stopped:
-            try:
-                conn, _ = self.srv.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
-
-    def _handle(self, conn):
-        conn.settimeout(5)
-        buf = bytearray()
-        try:
-            while b'\r\n\r\n' not in buf and len(buf) < 8192:
-                chunk = conn.recv(4096)
-                if not chunk:
-                    conn.close()
-                    return
-                buf += chunk
-            head, _, rest = bytes(buf).partition(b'\r\n\r\n')
-            lines = head.decode('latin-1').split('\r\n')
-            parts = lines[0].split()
-            path = parts[1] if len(parts) >= 2 else ''
-            headers = {}
-            for line in lines[1:]:
-                if ':' in line:
-                    k, v = line.split(':', 1)
-                    headers[k.strip().lower()] = v.strip()
-            with self.lock:
-                self.handshakes.append((path, headers.get('host'), headers.get('origin')))
-            if headers.get('host') != f'127.0.0.1:{self.port}' or 'origin' in headers:
-                conn.sendall(b'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n')
-                conn.close()
-                return
-            if path != '/a2ui':
-                conn.sendall(b'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n')
-                conn.close()
-                return
-            key = headers.get('sec-websocket-key', '')
-            accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode('ascii')).digest()).decode('ascii')
-            conn.sendall((f'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
-                          f'Sec-WebSocket-Accept: {accept}\r\n\r\n').encode('ascii'))
-            with self.lock:
-                self.connects += 1
-                self.active += 1
-                self.peak = max(self.peak, self.active)
-                self.sockets.append(conn)
-            if self.initial_messages:
-                conn.sendall(_ws_unmasked(TEXT, json.dumps(self.initial_messages).encode('utf-8')))
-            inbox = bytearray(rest)
-            conn.settimeout(0.2)
-            while not self.stopped:
-                while len(inbox) >= 2:
-                    opcode = inbox[0] & 0x0F
-                    size = inbox[1] & 0x7F
-                    start = 2
-                    if size == 126:
-                        if len(inbox) < 4:
-                            break
-                        size = int.from_bytes(inbox[2:4], 'big')
-                        start = 4
-                    elif size == 127:
-                        if len(inbox) < 10:
-                            break
-                        size = int.from_bytes(inbox[2:10], 'big')
-                        start = 10
-                    end = start + 4 + size
-                    if len(inbox) < end:
-                        break
-                    mask = inbox[start:start + 4]
-                    payload = bytes(b ^ mask[i % 4] for i, b in enumerate(inbox[start + 4:end]))
-                    del inbox[:end]
-                    if opcode == 0x9:
-                        conn.sendall(_ws_unmasked(0xA, payload))
-                    elif opcode == CLOSE:
-                        return
-                    elif opcode == TEXT:
-                        with self.lock:
-                            self.received.append(payload.decode('utf-8'))
-                try:
-                    chunk = conn.recv(4096)
-                except socket.timeout:
-                    continue
-                if not chunk:
-                    break
-                inbox += chunk
-        except OSError:
-            pass
-        finally:
-            with self.lock:
-                if conn in self.sockets:
-                    self.sockets.remove(conn)
-                    self.active -= 1
-            try:
-                conn.close()
-            except OSError:
-                pass
-
-    def broadcast(self, messages):
-        frame = _ws_unmasked(TEXT, json.dumps(messages).encode('utf-8'))
-        with self.lock:
-            targets = list(self.sockets)
-        for conn in targets:
-            try:
-                conn.sendall(frame)
-            except OSError:
-                pass
-
-    def drop_all(self):
-        with self.lock:
-            targets = list(self.sockets)
-        for conn in targets:
-            try:
-                conn.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            try:
-                conn.close()
-            except OSError:
-                pass
-
-    def close(self):
-        self.stopped = True
-        self.drop_all()
-        try:
-            self.srv.close()
-        except OSError:
-            pass
 
 
 class OwnerRailProxyTests(unittest.TestCase):
@@ -4015,6 +3780,395 @@ class ChatApiTests(unittest.TestCase):
         status, _, body = request(self.port, '/chat/api/hello', headers=self.session, token=False)
         self.assertEqual(200, status)
         self.assertIs(False, json.loads(body)['bridge_installed'])
+
+
+class ChatAppShellContractTests(unittest.TestCase):
+    def _source_hash(self):
+        servr, _ = server_modules()
+        return servr.app_build.source_hash()
+
+    def test_chat_app_page_has_the_chat_policy_the_head_of_each_host_the_worker_and_the_version(self):
+        src_hash = self._source_hash()
+        head = ('<meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />'
+                '<script src="/static/theme.js"></script><link rel="stylesheet" href="/static/theme.css" />'
+                '<title>Servr</title>')
+        worker = b'self.addEventListener("push", () => {});\n'
+        server, _, (expected_hash, _, _) = start_with_app(
+            self, ['chat'], src_hash, extra_assets={'service-worker.js': worker}, head=head)
+
+        def get(path, address, sign_in='session', headers=None):
+            return server.send({'path': path, 'method': 'GET', 'address': address,
+                                'sign_in': 'owner' if address == 'serve' and sign_in == 'session' else sign_in,
+                                'headers': {'Accept-Encoding': 'identity', **(headers or {})}, 'expect': {}})
+
+        pages = {}
+        for address in ('loopback', 'public', 'serve'):
+            status, headers, body, _ = get('/chat', address)
+            pages[address] = body.decode('utf-8')
+            self.assertEqual((200, 'no-cache', src_hash), (status, headers.get('cache-control'),
+                                                          headers.get('x-servr-app-version')), address)
+            csp = headers.get('content-security-policy') or ''
+            self.assertIn(expected_hash, csp, address)
+            for part in ("img-src 'self'", "worker-src 'self'", "manifest-src 'self'"):
+                self.assertIn(part, csp, address)
+            text = pages[address]
+            self.assertIn('build-one', text)
+            self.assertIn('<script src="/static/chat-theme.js"></script>', text)
+            self.assertNotIn('/static/theme.js', text)
+            self.assertIn('interactive-widget=resizes-content', text)
+            self.assertIn('<meta name="theme-color" content="#1a1446">', text)
+            self.assertIn('<title>Herdr</title>', text)
+        for address in ('loopback', 'serve'):
+            self.assertIn('/chat/manifest.webmanifest', pages[address])
+            self.assertIn('/chat/host.css', pages[address])
+        self.assertNotIn('/chat/manifest.webmanifest', pages['public'])
+        self.assertNotIn('/chat/host.css', pages['public'])
+        self.assertIn('<meta name="servr-band" content="none">', pages['serve'])
+        self.assertNotIn('servr-band', pages['loopback'])
+
+        # The other sections keep PAGE_POLICY: the Chatr policy is by section.
+        status, headers, _, _ = get('/travelr', 'loopback')
+        self.assertNotIn("worker-src", headers.get('content-security-policy') or '')
+
+        # The worker of the build on the worker path, with its scope; the public origin still has no worker.
+        for address in ('loopback', 'serve'):
+            status, headers, body, _ = get('/chat/sw.js', address)
+            self.assertEqual((200, worker, '/chat', 'no-cache', src_hash),
+                             (status, body, headers.get('service-worker-allowed'), headers.get('cache-control'),
+                              headers.get('x-servr-app-version')), address)
+        self.assertEqual(404, get('/chat/sw.js', 'public')[0])
+
+        # The reads of the Chatr page answer on the serve host with the owner login only, with the build version.
+        for path in ('/api/v1/session', '/api/v1/chat/terminals'):
+            for address in ('loopback', 'public', 'serve'):
+                status, headers, _, _ = get(path, address)
+                self.assertEqual((200, src_hash), (status, headers.get('x-servr-app-version')), (path, address))
+            status, headers, _, _ = get(path, 'serve', sign_in='none')
+            self.assertEqual((403, None), (status, headers.get('x-servr-app-version')), path)
+            status, headers, _, _ = get(path, 'loopback', sign_in='none')
+            self.assertEqual((401, None), (status, headers.get('x-servr-app-version')), path)
+        # The build files on the serve host: the owner login only; the Travelr and Artifactr reads stay closed there.
+        status, headers, _, _ = get('/_app/immutable/entry/start.js', 'serve')
+        self.assertEqual((200, 'public, max-age=31536000, immutable'), (status, headers.get('cache-control')))
+        self.assertEqual(403, get('/_app/immutable/entry/start.js', 'serve', sign_in='none')[0])
+        for path in ('/travelr', '/artifactr', '/api/v1/travelr/summary', '/api/v1/artifactr/items'):
+            self.assertEqual(404, get(path, 'serve')[0], path)
+        self.assertEqual(['chat'], json.loads(get('/api/v1/session', 'serve')[2])['appPages'])
+
+        # Rollback: no `chat` in appPages gives the classic inbox and the classic worker SW_JS again.
+        classic, _, _ = start_with_app(self, ['travelr'], src_hash, extra_assets={'service-worker.js': worker},
+                                       head=head)
+        status, headers, body, _ = classic.send({'path': '/chat', 'method': 'GET', 'address': 'loopback',
+                                                 'sign_in': 'session', 'expect': {}})
+        self.assertEqual((200, 'no-store', None), (status, headers.get('cache-control'),
+                                                   headers.get('x-servr-app-version')))
+        self.assertIn(b'chat-inbox-view', body)
+        status, _, body, _ = classic.send({'path': '/chat/sw.js', 'method': 'GET', 'address': 'loopback',
+                                           'sign_in': 'session', 'expect': {}})
+        self.assertEqual(200, status)
+        self.assertIn(b'Stores no cache and no pane text', body)
+
+    def test_a_build_page_with_another_head_gives_the_classic_inbox(self):
+        src_hash = self._source_hash()
+        server, _, _ = start_with_app(self, ['chat'], src_hash)
+        status, headers, body, _ = server.send({'path': '/chat', 'method': 'GET', 'address': 'loopback',
+                                                'sign_in': 'session', 'expect': {}})
+        self.assertEqual((200, 'no-store'), (status, headers.get('cache-control')))
+        self.assertIn(b'chat-inbox-view', body)
+
+
+def _stale_terminal(address, name):
+    return {'address': address, 'name': name, 'machine': None, 'space': 'demo', 'agent': 'claude-code',
+            'state': 'idle', 'kind': None, 'chat': 'record', 'can_send': True}
+
+
+class ChatStaleResultTests(unittest.TestCase):
+    def setUp(self):
+        with mock.patch.object(sys, 'dont_write_bytecode', True), \
+             mock.patch.object(sys, 'path', [LAST_RESULT_SERVER_DIR] + sys.path):
+            import chat_front
+            import last_result
+        self.last_result, self.chat_front = last_result, chat_front
+
+    def test_stale_answer_does_not_wait_for_running_refresh(self):
+        clock = FakeClock()
+        chat_started, chat_release = threading.Event(), threading.Event()
+        chat_calls = [0]
+
+        def slow_chat():
+            chat_calls[0] += 1
+            if chat_calls[0] == 1:
+                return 'ok', [_stale_terminal('t1', 'pane-v1')]
+            chat_started.set()
+            chat_release.wait(timeout=5)
+            return 'ok', [_stale_terminal('t2', 'pane-v2')]
+
+        terminals = self.chat_front.Terminals(
+            lambda _line: None, ttl=2, runner=slow_chat, monotonic=clock.monotonic, wall=clock.time)
+        self.addCleanup(terminals.stop)
+        self.addCleanup(chat_release.set)
+
+        first = terminals.body()
+        self.assertIn('pane-v1', first)
+        self.assertEqual(1, chat_calls[0])
+
+        clock.advance(5)
+        stale = terminals.body()
+        self.assertTrue(chat_started.wait(timeout=2))
+        self.assertFalse(chat_release.is_set())
+        self.assertIn('pane-v1', stale)
+        self.assertNotIn('pane-v2', stale)
+
+        chat_release.set()
+        self.assertTrue(terminals._cache.wait_idle(timeout=2))
+        updated = terminals.body()
+        self.assertIn('pane-v2', updated)
+
+    def test_old_result_shows_result_age_not_request_time(self):
+        clock = FakeClock(mono=100.0, wall=1_700_000_000.0)
+        original_utc = self.last_result.utc_text(clock.wall)
+        release = threading.Event()
+        chat_calls = [0]
+
+        def chat_runner():
+            chat_calls[0] += 1
+            if chat_calls[0] == 1:
+                return 'ok', [_stale_terminal('t1', 'pane-v1')]
+            release.wait(timeout=5)
+            return 'ok', [_stale_terminal('t1', 'pane-v1')]
+
+        terminals = self.chat_front.Terminals(
+            lambda _line: None, ttl=2, runner=chat_runner, monotonic=clock.monotonic, wall=clock.time)
+        self.addCleanup(terminals.stop)
+        self.addCleanup(release.set)
+
+        terminals.body()
+        clock.advance(125)
+        request_utc = self.last_result.utc_text(clock.wall)
+        self.assertNotEqual(original_utc, request_utc)
+
+        body = terminals.body()
+        by_id = elements_by_id(body)
+        self.assertIn('inbox-age', by_id)
+        self.assertEqual('125', by_id['inbox-age'].get('data-age-seconds'))
+        self.assertEqual(original_utc, by_id['inbox-age'].get('data-fetched-at'))
+        self.assertNotIn(request_utc, body)
+
+    def test_failed_refresh_keeps_last_result_and_old_age_and_reports_failure(self):
+        clock = FakeClock(mono=100.0, wall=1_700_000_000.0)
+        original_utc = self.last_result.utc_text(clock.wall)
+        chat_phase = [0]
+
+        def chat_runner():
+            chat_phase[0] += 1
+            if chat_phase[0] == 1:
+                return 'ok', [_stale_terminal('t1', 'pane-kept')]
+            if chat_phase[0] == 2:
+                return 'err', self.chat_front.list_failure()
+            return 'ok', [_stale_terminal('t2', 'pane-recovered')]
+
+        terminals = self.chat_front.Terminals(
+            lambda _line: None, ttl=20, runner=chat_runner, monotonic=clock.monotonic, wall=clock.time)
+        self.addCleanup(terminals.stop)
+
+        terminals.body()
+        clock.advance(90)
+        terminals.body()
+        self.assertTrue(terminals._cache.wait_idle(timeout=2))
+
+        clock.advance(10)
+        after_fail = terminals.body()
+        by_id = elements_by_id(after_fail)
+        self.assertIn('pane-kept', after_fail)
+        self.assertIn('inbox-refresh-error', by_id)
+        self.assertEqual('100', by_id['inbox-age'].get('data-age-seconds'))
+        self.assertEqual(original_utc, by_id['inbox-age'].get('data-fetched-at'))
+        self.assertEqual(2, chat_phase[0])
+
+        clock.advance(15)
+        terminals.body()
+        self.assertTrue(terminals._cache.wait_idle(timeout=2))
+        recovered_utc = self.last_result.utc_text(clock.wall)
+        after_recover = terminals.body()
+        by_id = elements_by_id(after_recover)
+        self.assertIn('pane-recovered', after_recover)
+        self.assertNotIn('inbox-refresh-error', by_id)
+        self.assertEqual('0', by_id['inbox-age'].get('data-age-seconds'))
+        self.assertEqual(recovered_utc, by_id['inbox-age'].get('data-fetched-at'))
+        self.assertEqual(3, chat_phase[0])
+
+    def test_only_one_refresh_runs_at_a_time(self):
+        clock = FakeClock()
+        started, release = threading.Event(), threading.Event()
+        lock = threading.Lock()
+        active = [0]
+        peak = [0]
+        calls = [0]
+
+        def run(*_args):
+            with lock:
+                calls[0] += 1
+                call_num = calls[0]
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+            try:
+                if call_num > 1:
+                    started.set()
+                    release.wait(timeout=5)
+                return 'ok', [_stale_terminal('t1', f'v{call_num}')]
+            finally:
+                with lock:
+                    active[0] -= 1
+
+        subject = self.chat_front.Terminals(
+            lambda _line: None, ttl=2, runner=run, monotonic=clock.monotonic, wall=clock.time)
+        self.addCleanup(subject.stop)
+        self.addCleanup(release.set)
+
+        subject.body()
+        self.assertEqual(1, calls[0])
+        clock.advance(120)
+
+        barrier = threading.Barrier(8)
+        results = []
+        errors = []
+
+        def reader():
+            try:
+                barrier.wait(timeout=2)
+                results.append(subject.body())
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=reader) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=2)
+
+        self.assertEqual([], errors)
+        self.assertEqual(8, len(results))
+        self.assertTrue(started.wait(timeout=2))
+        self.assertFalse(release.is_set())
+        self.assertEqual(1, peak[0])
+        self.assertEqual(2, calls[0])
+
+        release.set()
+        self.assertTrue(subject._cache.wait_idle(timeout=2))
+
+    def test_warm_cache_returns_bridge_missing_when_bridge_program_is_removed(self):
+        clock = FakeClock()
+        terminals = self.chat_front.Terminals(
+            lambda _line: None, ttl=60, monotonic=clock.monotonic, wall=clock.time)
+        self.addCleanup(terminals.stop)
+
+        with mock.patch.object(self.chat_front, 'program', return_value='/fake/herdr-chat-bridge'), \
+             mock.patch.object(self.chat_front.Terminals, 'run',
+                               return_value=('ok', [_stale_terminal('t1', 'pane-warm')], None)):
+            status, payload = terminals.list_json()
+        self.assertEqual(200, status)
+        self.assertEqual('pane-warm', payload['groups'][0]['rows'][0]['name'])
+
+        with mock.patch.object(self.chat_front, 'program', return_value=None):
+            status, payload = terminals.list_json()
+            result, snap = terminals.snapshot()
+            html = terminals.body()
+        self.assertEqual(503, status)
+        self.assertEqual('bridge_missing', payload['error']['code'])
+        self.assertEqual('missing', result[0])
+        self.assertIsNone(snap)
+        self.assertNotIn('pane-warm', json.dumps(payload))
+        self.assertNotIn('pane-warm', html)
+
+    def test_chat_list_runner_exception_returns_502_and_hides_exception_text(self):
+        clock = FakeClock()
+        logs = []
+        marker = 'private-list-exception-marker'
+
+        def failing_runner():
+            raise RuntimeError(f'boom {marker}')
+
+        terminals = self.chat_front.Terminals(
+            logs.append, ttl=60, runner=failing_runner, monotonic=clock.monotonic, wall=clock.time)
+        self.addCleanup(terminals.stop)
+
+        status, payload = terminals.list_json()
+        html = terminals.body()
+
+        self.assertEqual(502, status)
+        self.assertEqual('list_failed', payload['error']['code'])
+        self.assertIn('chat: list: RuntimeError', logs)
+        self.assertNotIn(marker, json.dumps(payload))
+        self.assertNotIn(marker, html)
+        self.assertFalse(any(marker in line for line in logs))
+
+    def test_list_json_reports_freshness_and_refresh_failure_without_leaking_error(self):
+        clock = FakeClock(mono=100.0, wall=1_700_000_000.0)
+        original_iso = self.last_result.utc_iso(clock.wall)
+        started, release = threading.Event(), threading.Event()
+        marker = 'private-refresh-error-marker'
+        phase = [0]
+
+        def runner():
+            phase[0] += 1
+            if phase[0] == 1:
+                return 'ok', [_stale_terminal('t1', 'pane-kept')], None
+            if phase[0] == 2:
+                started.set()
+                release.wait(timeout=5)
+                return 'err', self.chat_front.list_failure(f' ({marker})'), (502, 'no_core', f'down {marker}')
+            return 'ok', [_stale_terminal('t2', 'pane-recovered')], None
+
+        terminals = self.chat_front.Terminals(
+            lambda _line: None, ttl=20, runner=runner, monotonic=clock.monotonic, wall=clock.time)
+        self.addCleanup(terminals.stop)
+        self.addCleanup(release.set)
+
+        status, first = terminals.list_json()
+        self.assertEqual(200, status)
+        self.assertEqual('pane-kept', first['groups'][0]['rows'][0]['name'])
+        self.assertEqual(original_iso, first['fetched_at'])
+        self.assertIs(int, type(first['age_seconds']))
+        self.assertEqual(0, first['age_seconds'])
+        self.assertIs(False, first['refreshing'])
+        self.assertIs(False, first['refresh_failed'])
+
+        clock.advance(90)
+        status, during = terminals.list_json()
+        self.assertTrue(started.wait(timeout=2))
+        self.assertEqual(200, status)
+        self.assertEqual('pane-kept', during['groups'][0]['rows'][0]['name'])
+        self.assertEqual(original_iso, during['fetched_at'])
+        self.assertEqual(90, during['age_seconds'])
+        self.assertIs(True, during['refreshing'])
+        self.assertIs(False, during['refresh_failed'])
+
+        release.set()
+        self.assertTrue(terminals._cache.wait_idle(timeout=2))
+        clock.advance(10)
+        status, after_fail = terminals.list_json()
+        self.assertEqual(200, status)
+        self.assertEqual('pane-kept', after_fail['groups'][0]['rows'][0]['name'])
+        self.assertEqual(original_iso, after_fail['fetched_at'])
+        self.assertEqual(100, after_fail['age_seconds'])
+        self.assertIs(False, after_fail['refreshing'])
+        self.assertIs(True, after_fail['refresh_failed'])
+        encoded = json.dumps(after_fail)
+        self.assertNotIn(marker, encoded)
+        self.assertNotIn('no_core', encoded)
+        self.assertNotIn('error', after_fail)
+
+        clock.advance(15)
+        terminals.list_json()
+        self.assertTrue(terminals._cache.wait_idle(timeout=2))
+        recovered_iso = self.last_result.utc_iso(clock.wall)
+        status, after_recover = terminals.list_json()
+        self.assertEqual(200, status)
+        self.assertEqual('pane-recovered', after_recover['groups'][0]['rows'][0]['name'])
+        self.assertEqual(recovered_iso, after_recover['fetched_at'])
+        self.assertEqual(0, after_recover['age_seconds'])
+        self.assertIs(False, after_recover['refreshing'])
+        self.assertIs(False, after_recover['refresh_failed'])
 
 
 if __name__ == '__main__':

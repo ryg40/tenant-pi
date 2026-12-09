@@ -239,8 +239,8 @@ python3 $S/spawn.py --harness pi --role scout --cwd "$PWD"                      
 python3 $S/spawn.py --harness claude --account 2 --role worker --model haiku --thinking low --cwd "$PWD"   # "launch claude2 haiku low worker"
 ```
 
-`--account 1` or `2` starts the program `claude1` or `claude2` in place of `claude`, with the login of that
-account slot (`docs/claude-accounts.md`, section "claude1 and claude2"). It applies only to `--harness claude`.
+`--account 1`, `2` or `3` starts the program `claude1`, `claude2` or `claude3` in place of `claude`, with the login of that
+account slot (`docs/claude-accounts.md`, section "claude1, claude2 and claude3"). It applies only to `--harness claude`.
 The flags, the role prompt and the session variables stay the same. The output gets `account`, and the pane label
 shows the program, for example `claude2:haiku/low`. When the program is not on `PATH`, `spawn.py` starts no pane and
 exits with 2; install it with `node packages/tenantext/claude-code/install-launcher.mjs --slots`.
@@ -298,6 +298,15 @@ are the same. These points differ:
   app splits the largest pane of the role tab, with the same split rule as
   Herdr 1. The app reuses no free pane. An older app ignores the value and
   puts the pane to the right of the last pane.
+- A launch with a model gives the label `agent.model=<model>` (the resolved
+  model ID, for example `claude-opus-5-5`), and `agent.thinking=<level>`
+  when a thinking level is in force. For agy the level is its effort; a slug
+  that carries the effort (`-high`) gets no `agent.thinking`. herdr-core puts
+  both into its note to the parent: `<hc>t7 proj-worker-1 (claude-opus-5-5
+  medium) is blocked (permission). See: hc read t7</hc>`. An older core
+  ignores them. A launch with the default model of the harness gets neither
+  label. The labels hold the model and level of the launch; a later model
+  change inside the agent does not change them.
 - Each role other than coordinator gets the label
   `skill.coordinator=<address>` in the same `hc run`: the address of the
   caller when the caller is a coordinator, else the valid `skill.coordinator`
@@ -399,7 +408,7 @@ An overview for people, with a picture of the Herdr app, is in
   `spawn.py` inputs of researcher, worker and reviewer, in this order, for each
   role that is not on Any, then the filled reviewer slots `reviewer2` to
   `reviewer4` (section "Reviewer slots"). A `claude` slot with an account has
-  the harness field `claude1` or `claude2`. A value with a space, a comma or a colon refuses the
+  the harness field `claude1`, `claude2` or `claude3`. A value with a space, a comma or a colon refuses the
   run before any launch. A coordinator choice with the `agy` harness hands off
   to an `agy` coordinator: the command carries `agy` and the slug of the choice,
   for example `gemini-4-neon-xhigh`, and no thinking level, because the slug
@@ -775,15 +784,15 @@ An overview for people, with a picture of the Herdr app, is in
 A handoff transfers coordinator ownership only and closes the old pane after a confirmed handoff; use a worker pane for delegated edits and a reviewer pane for review. To hand your work to the next coordinator session, write the handoff file (state of the work, open items, files, decisions) at a path agreed with the user, then run one command:
 
 ```bash
-python3 $S/handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2] [--model m] [--thinking t] [--timeout 900] [--roles <value>] [--job-wait 600] [--job-limit 86400]
+python3 $S/handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2|3] [--model m] [--thinking t] [--timeout 900] [--roles <value>] [--job-wait 600] [--job-limit 86400]
 python3 $S/handoff.py --check-caller
 ```
 
 `--check-caller` checks the role of the calling pane on both backends, prints `role=...`, and starts or writes nothing.
 
-`--account 1` or `2` starts the new coordinator with the program `claude1` or `claude2`, as `spawn.py --account` does. The user says `claude1` or `claude2` in place of `claude`, before the model: give `--harness claude --account 1` or `2`. With another harness, `handoff.py` exits 2 and starts nothing.
+`--account 1`, `2` or `3` starts the new coordinator with the program `claude1`, `claude2` or `claude3`, as `spawn.py --account` does. The user says `claude1`, `claude2` or `claude3` in place of `claude`, before the model: give `--harness claude --account 1`, `2` or `3`. With another harness, `handoff.py` exits 2 and starts nothing.
 
-`--roles` takes the value of the `roles=` argument of the handoff command unchanged: `<role>:<harness>:<model>[:<thinking>]`, joined by commas. The roles are researcher, scout, worker and reviewer, and the reviewer slots `reviewer2` to `reviewer4` (section "Reviewer slots"); the new coordinator gets the same slots in force. The harness is `pi`, `claude` or `agy`, or `claude1` or `claude2` for an account of `claude`, which the section "Role models of the owner" writes as `--harness claude --account 1` or `2`. A bad value exits 2 and starts nothing. Without a handoff, the dry-run field `role_models_text` of `herdr-role-set` gives the same task-role choices as one copyable `[Herdr app Role models]` line for a live coordinator.
+`--roles` takes the value of the `roles=` argument of the handoff command unchanged: `<role>:<harness>:<model>[:<thinking>]`, joined by commas. The roles are researcher, scout, worker and reviewer, and the reviewer slots `reviewer2` to `reviewer4` (section "Reviewer slots"); the new coordinator gets the same slots in force. The harness is `pi`, `claude` or `agy`, or `claude1`, `claude2` or `claude3` for an account of `claude`, which the section "Role models of the owner" writes as `--harness claude --account 1`, `2` or `3`. A bad value exits 2 and starts nothing. Without a handoff, the dry-run field `role_models_text` of `herdr-role-set` gives the same task-role choices as one copyable `[Herdr app Role models]` line for a live coordinator.
 
 Before the run, check that your pane runs no long command: a long command belongs in a worker pane (coordinator role, rule 2). Put each open question for the owner into the handoff file, in a section for the new coordinator, and open no question dialog in your last message before the run: the new coordinator gets the questions, not the owner.
 

@@ -1,7 +1,7 @@
 // The Artifactr app page: the row actions, the merge of a changes answer and the links of the shell.
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ArtifactrChanges, ArtifactrItem, ArtifactrPage } from '../src/lib/client/artifactr.ts';
-import { createRowActions, mergeChanges } from '../src/lib/artifactr/list.ts';
+import { CONFIRM_MIN_MS, createRowActions, mergeChanges } from '../src/lib/artifactr/list.ts';
 import { createLiveList, pressRow } from '../src/lib/artifactr/live.ts';
 import { sectionLinks } from '../src/lib/client/shell.ts';
 
@@ -38,6 +38,9 @@ const page = (items: ArtifactrItem[], state = 'state-1'): ArtifactrPage => ({
 });
 
 describe('row actions', () => {
+	beforeEach(() => vi.useFakeTimers());
+	afterEach(() => vi.useRealTimers());
+
 	it('sends a delete only for an archived item and only after the confirm click', async () => {
 		const sent: string[] = [];
 		const actions = createRowActions({
@@ -50,9 +53,44 @@ describe('row actions', () => {
 		const archived = item('old-1', { archived: true });
 		expect((await actions.press(archived, 'delete')).kind).toBe('armed');
 		expect(sent).toEqual([]);
+		vi.advanceTimersByTime(CONFIRM_MIN_MS);
 		expect((await actions.press(archived, 'delete')).kind).toBe('done');
 		expect(sent).toEqual(['delete old-1']);
 		actions.disarm();
+	});
+
+	it('writes nothing for a confirm that comes too soon after the arm, and keeps the arm', async () => {
+		const sent: string[] = [];
+		const actions = createRowActions({
+			write: async (action, slug) => {
+				sent.push(`${action} ${slug}`);
+				return { ok: true, value: { slug } };
+			}
+		});
+		const archived = item('old-1', { archived: true });
+		expect((await actions.press(archived, 'delete')).kind).toBe('armed');
+		vi.advanceTimersByTime(50);
+		expect((await actions.press(archived, 'delete')).kind).not.toBe('done');
+		expect(sent).toEqual([]);
+		// A new arm after a disarm waits CONFIRM_MIN_MS again, also when the window of the last arm has passed.
+		vi.advanceTimersByTime(CONFIRM_MIN_MS);
+		actions.disarm();
+		expect((await actions.press(archived, 'delete')).kind).toBe('armed');
+		vi.advanceTimersByTime(50);
+		expect((await actions.press(archived, 'delete')).kind).not.toBe('done');
+		expect(sent).toEqual([]);
+		// A cancel before CONFIRM_MIN_MS: the new arm waits its own CONFIRM_MIN_MS, not the rest of the old one.
+		actions.disarm();
+		expect((await actions.press(archived, 'delete')).kind).toBe('armed');
+		vi.advanceTimersByTime(CONFIRM_MIN_MS - 100);
+		actions.disarm();
+		expect((await actions.press(archived, 'delete')).kind).toBe('armed');
+		vi.advanceTimersByTime(150);
+		expect((await actions.press(archived, 'delete')).kind).not.toBe('done');
+		expect(sent).toEqual([]);
+		vi.advanceTimersByTime(CONFIRM_MIN_MS);
+		expect((await actions.press(archived, 'delete')).kind).toBe('done');
+		expect(sent).toEqual(['delete old-1']);
 	});
 
 	it('keeps the row when the delete answers 409 NOT_ARCHIVED or the archive fails', async () => {
@@ -68,6 +106,7 @@ describe('row actions', () => {
 		const archived = item('old-1', { archived: true });
 		const archive = createLiveList('archived', page([archived]), () => {});
 		await pressRow(actions, archive, archived, 'delete');
+		vi.advanceTimersByTime(CONFIRM_MIN_MS);
 		const error = await pressRow(actions, archive, archived, 'delete');
 		expect(error?.code).toBe('NOT_ARCHIVED');
 		expect(archive.snapshot.items.map((i) => i.slug)).toEqual(['old-1']);

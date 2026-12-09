@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { hasChatRoute } from '../scripts/has-chat-route.mjs';
 
 const APP_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const INLINE_SCRIPT = /<script(?<attrs>(?:\s[^>]*)?)>(?<text>[\s\S]*?)<\/script\s*>/gi;
@@ -103,12 +104,18 @@ describe('build output (Seam B)', () => {
 		expect(styleHits).toEqual([]);
 	});
 
-	it('writes the cache list of the Chatr worker: the shell and the Chatr files, no other route', () => {
-		const worker = readFileSync(join(outDir, 'service-worker.js'), 'utf8');
-		expect(worker).not.toContain('__SERVR_CHAT_PRECACHE__');
-		const list = JSON.parse(/\[("\/_app\/[^\]]*)\]/.exec(worker)?.[0] ?? '[]') as string[];
+	it('writes the cache list of the Chatr worker when present, or omits worker and chat route', () => {
 		const routes = JSON.parse(readFileSync(join(outDir, 'route-preloads.json'), 'utf8')).routes as { id: string; modules: string[] }[];
 		const chat = routes.find((route) => route.id === '/chat');
+		const workerPath = join(outDir, 'service-worker.js');
+		if (!hasChatRoute()) {
+			expect(chat).toBeUndefined();
+			expect(existsSync(workerPath)).toBe(false);
+			return;
+		}
+		const worker = readFileSync(workerPath, 'utf8');
+		expect(worker).not.toContain('__SERVR_CHAT_PRECACHE__');
+		const list = JSON.parse(/\[("\/_app\/[^\]]*)\]/.exec(worker)?.[0] ?? '[]') as string[];
 		const travelr = routes.find((route) => route.id === '/travelr');
 		expect(chat?.modules.every((file) => list.includes(file))).toBe(true);
 		expect(travelr?.modules.filter((file) => !chat?.modules.includes(file)).some((file) => list.includes(file))).toBe(false);

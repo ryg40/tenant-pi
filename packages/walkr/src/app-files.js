@@ -26,7 +26,7 @@ export const PLACEHOLDERS = Object.freeze(["__TOKEN__", "__FRAMES__", "__FEEDBAC
 /**
  * The marker of the fallback page where the server draws the first view of the page (src/compare-server.js). The app
  * build holds it once (app/tests/build.test.ts); a page without it, such as the no-framework page of
- * scripts/walkr_phone.py, gets no drawn view.
+ * the Walkr phone benchmark (full edition only), gets no drawn view.
  */
 export const PAGE_MARKER = "<!--walkr-page-->";
 const SKIP_DIRS = new Set(["node_modules", ".svelte-kit", "build", ".vite"]);

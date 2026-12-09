@@ -32,7 +32,8 @@ function withDescriptor(path, flags, mode, job) {
 
 /**
  * Append one record line: folder 0700, file 0600. It removes no file.
- * The record holds times, kinds, reasons, store names, counts, opaque identifiers, scores and lengths only.
+ * The record holds times, kinds, reasons, store names, counts, opaque identifiers, scores, lengths and the
+ * gate probability only.
  * A symbolic link at the record folder, at a folder that the chain creates, or at the day file is
  * refused: the call throws and writes nothing.
  */
@@ -54,6 +55,16 @@ export function writeShadowRecord(record, { env = process.env, now = Date.now() 
 		if (writeSync(fd, line, 0, line.length) !== line.length) throw new Error("record line cut");
 	});
 	return file;
+}
+
+const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/;
+
+/**
+ * The session id of a record line, or "" when the value is not an opaque id: at most 128 letters, digits, `.`,
+ * `_` and `-`. The report command links a line to the tool calls of the session file through it.
+ */
+export function recordSessionId(value) {
+	return typeof value === "string" && SESSION_ID.test(value) ? value : "";
 }
 
 /** The fixed reasons of a `skipped` line. A line takes no other string. */

@@ -117,6 +117,13 @@ function setMode(mode) {
 // A standalone server has no other section, so the links hide there. theme.js owns the theme and its list.
 const appNav = document.getElementById('app-nav');
 if (appNav && !location.pathname.startsWith('/memory/')) appNav.hidden = true;
+// Inside servr, the script of servr puts the count badges on the Artifactr and Walkr links.
+if (appNav && !appNav.hidden) {
+  const counts = document.createElement('script');
+  counts.type = 'module';
+  counts.src = '/static/band-counts.js';
+  document.head.append(counts);
+}
 
 function parseRoute() {
   const raw = location.hash.replace(/^#/, '') || '/';

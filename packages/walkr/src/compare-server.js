@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,15 +54,27 @@ const secret = () => randomBytes(32).toString("hex");
 // comes on the public origin of the whole servr (the key publicOrigin): the same links as in the band of each section there. On the own port of the
 // Walkr server these paths do not exist, so the page has the links only through a front. The last link ends the login
 // session of servr.
-const SECTIONS = '<nav class="app-nav" aria-label="Sections">' +
-  '<span class="nav-group" role="group" aria-label="Live"><span class="nav-label" aria-hidden="true">Live</span>' +
-  '<a href="/artifactr">Artifactr</a><a href="/walkr" aria-current="page">Walkr</a><a href="/chat">Chatr</a></span>' +
-  '<span class="nav-group" role="group" aria-label="Preview"><span class="nav-label" aria-hidden="true">Preview</span>' +
-  '<a href="/configuratr">Configuratr</a><a href="/travelr">Travelr</a><a href="/memory/">Memory</a></span>' +
-  '<a class="logout" href="/logout">Log out</a></nav>';
+const PHONE_ROUTES_PATH = path.resolve(here, "../../servr/server/phone_routes.py");
+export const hasChatSection = () => existsSync(PHONE_ROUTES_PATH);
+export function sectionsMarkup(hasChat = hasChatSection()) {
+  return '<nav class="app-nav" aria-label="Sections">' +
+    '<span class="nav-group" role="group" aria-label="Live"><span class="nav-label" aria-hidden="true">Live</span>' +
+    `<a href="/artifactr">Artifactr</a><a href="/walkr" aria-current="page">Walkr</a>${hasChat ? '<a href="/chat">Chatr</a>' : ""}</span>` +
+    '<span class="nav-group" role="group" aria-label="Preview"><span class="nav-label" aria-hidden="true">Preview</span>' +
+    '<a href="/configuratr">Configuratr</a><a href="/travelr">Travelr</a><a href="/memory/">Memory</a></span>' +
+    '<a class="logout" href="/logout">Log out</a></nav>';
+}
+const SECTIONS = sectionsMarkup();
 const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+// The count badges on the Artifactr and Walkr links of the section links: a script of servr (its file
+// web/band-counts.js), so only a page with the section links loads it. It goes before </body>: the app page keeps the
+// links in a <template>, where a script does not run, and the script finds the links that the app draws.
+const BAND_SCRIPT = '<script type="module" src="/static/band-counts.js"></script>';
 /** The logo, the start guidance and the section links in their markers of a page template. */
-const fillMarkers = (html, guide, sections) => withFoot(html).replace("<!--walkr-guides-->", guide).replace("<!--walkr-sections-->", sections ? SECTIONS : "");
+const fillMarkers = (html, guide, sections) => {
+  const filled = withFoot(html).replace("<!--walkr-guides-->", guide).replace("<!--walkr-sections-->", sections ? SECTIONS : "");
+  return sections ? filled.replace("</body>", () => `${BAND_SCRIPT}</body>`) : filled;
+};
 /** A page template with the values of this server run: the classic compare.html, or the fallback page of the app. */
 const fillPage = (html, values, guide, sections) => fillMarkers(html.replace(/__TOKEN__|__FRAMES__|__FEEDBACK_FRAMES__/g, (name) => escapeHtml(values[name])), guide, sections);
 // The empty session list of compare.html, and each script element of it.

@@ -52,7 +52,7 @@ from unittest import mock
 from urllib.parse import quote, urlencode
 
 from tests.test_servr import ROOT, TOKEN_HEADER, Scratch, UnixConnection, request, serve_headers
-from tests.test_servr_chat import WS_GUID, Client, FakeRailProducer
+from tests.servr_test_support import WS_GUID, Client, FakeRailProducer
 from tests.test_servr_login import cookie_of, stored_key
 from tests.test_servr_walkr import FakeWalkr, fake_open, fake_walkr, page_values, server_modules
 
@@ -132,7 +132,10 @@ sys.stdin.read()
 
 
 def load_table():
-    return json.loads(TABLE.read_text(encoding='utf-8'))
+    table = json.loads(TABLE.read_text(encoding='utf-8'))
+    for extra in sorted(TABLE.parent.glob('servr_contract_cases_*.json')):
+        table['cases'] = table['cases'] + json.loads(extra.read_text(encoding='utf-8')).get('cases', [])
+    return table
 
 
 def fill(text, values):
@@ -504,8 +507,9 @@ class ContractTests(unittest.TestCase):
             path = PLACEHOLDER.sub(lambda match: values.get(match.group(1), 'x'), case['path']).split('?', 1)[0]
             row = next((pattern.pattern for pattern, _ in servr.ROUTES if pattern.fullmatch(path)), None)
             covered.add((row, case['address']))
+        addresses = ADDRESSES if servr.phone_routes is not None else ('loopback', 'public')
         missing = [f'{pattern.pattern} ({handler.__name__}): {kind}' for pattern, handler in servr.ROUTES
-                   for kind in ADDRESSES if (pattern.pattern, kind) not in covered]
+                   for kind in addresses if (pattern.pattern, kind) not in covered]
         self.assertEqual([], missing, 'rows of ROUTES with no case for an address kind')
 
     def test_the_table_is_well_formed(self):
@@ -645,35 +649,41 @@ def write_scratch_app_build(app_root, folder_name, source_hash, inline_script, a
     return f"'sha256-{digest}'", br_marker, asset_gz
 
 
+def start_with_app(test, app_pages, build_source_hash=None, extra_assets=None, route_preloads=None,
+                   head='<title>Servr</title>'):
+    """Start a ContractServer configured with `appPages` and an optional scratch app build."""
+    server = ContractServer(test)
+    # Reconfigure and restart with the requested appPages and build state.
+    server.stop()
+    config_path = server.scratch.home / '.config/tenant-servr/config.json'
+    cfg = json.loads(config_path.read_text(encoding='utf-8'))
+    if app_pages is None:
+        cfg.pop('appPages', None)
+    else:
+        cfg['appPages'] = app_pages
+    config_path.write_text(json.dumps(cfg), encoding='utf-8')
+    app_root = server.scratch.home / '.local/share/tenant-servr/app'
+    app_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = None
+    if build_source_hash is not None:
+        info = write_scratch_app_build(
+            app_root, build_source_hash, build_source_hash,
+            'window.__servr_boot = "build-one";',
+            b'export const marker = "' + (b'x' * 2048) + b'";\n',
+            extra_assets=extra_assets,
+            route_preloads=route_preloads,
+            head=head,
+        )
+    server.start()
+    server.sessions = {kind: server.log_in(kind) for kind in ('loopback', 'public')}
+    return server, app_root, info
+
+
 class AppShellContractTests(unittest.TestCase):
     def _start_with_app(self, app_pages, build_source_hash=None, extra_assets=None, route_preloads=None,
                         head='<title>Servr</title>'):
-        """Start a ContractServer configured with `appPages` and an optional scratch app build."""
-        server = ContractServer(self)
-        # Reconfigure and restart with the requested appPages and build state.
-        server.stop()
-        config_path = server.scratch.home / '.config/tenant-servr/config.json'
-        cfg = json.loads(config_path.read_text(encoding='utf-8'))
-        if app_pages is None:
-            cfg.pop('appPages', None)
-        else:
-            cfg['appPages'] = app_pages
-        config_path.write_text(json.dumps(cfg), encoding='utf-8')
-        app_root = server.scratch.home / '.local/share/tenant-servr/app'
-        app_root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        info = None
-        if build_source_hash is not None:
-            info = write_scratch_app_build(
-                app_root, build_source_hash, build_source_hash,
-                'window.__servr_boot = "build-one";',
-                b'export const marker = "' + (b'x' * 2048) + b'";\n',
-                extra_assets=extra_assets,
-                route_preloads=route_preloads,
-                head=head,
-            )
-        server.start()
-        server.sessions = {kind: server.log_in(kind) for kind in ('loopback', 'public')}
-        return server, app_root, info
+        return start_with_app(self, app_pages, build_source_hash=build_source_hash, extra_assets=extra_assets,
+                              route_preloads=route_preloads, head=head)
 
     def _source_hash(self):
         servr, _ = server_modules()
@@ -940,96 +950,6 @@ class AppShellContractTests(unittest.TestCase):
             'expect': {'status': 200}
         })
         self.assertEqual((200, []), (status, json.loads(body)['appPages']))
-
-    def test_chat_app_page_has_the_chat_policy_the_head_of_each_host_the_worker_and_the_version(self):
-        src_hash = self._source_hash()
-        head = ('<meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />'
-                '<script src="/static/theme.js"></script><link rel="stylesheet" href="/static/theme.css" />'
-                '<title>Servr</title>')
-        worker = b'self.addEventListener("push", () => {});\n'
-        server, _, (expected_hash, _, _) = self._start_with_app(
-            ['chat'], src_hash, extra_assets={'service-worker.js': worker}, head=head)
-        version = {'x-servr-app-version': src_hash}
-
-        def get(path, address, sign_in='session', headers=None):
-            return server.send({'path': path, 'method': 'GET', 'address': address,
-                                'sign_in': 'owner' if address == 'serve' and sign_in == 'session' else sign_in,
-                                'headers': {'Accept-Encoding': 'identity', **(headers or {})}, 'expect': {}})
-
-        pages = {}
-        for address in ('loopback', 'public', 'serve'):
-            status, headers, body, _ = get('/chat', address)
-            pages[address] = body.decode('utf-8')
-            self.assertEqual((200, 'no-cache', src_hash), (status, headers.get('cache-control'),
-                                                          headers.get('x-servr-app-version')), address)
-            csp = headers.get('content-security-policy') or ''
-            self.assertIn(expected_hash, csp, address)
-            for part in ("img-src 'self'", "worker-src 'self'", "manifest-src 'self'"):
-                self.assertIn(part, csp, address)
-            text = pages[address]
-            self.assertIn('build-one', text)
-            self.assertIn('<script src="/static/chat-theme.js"></script>', text)
-            self.assertNotIn('/static/theme.js', text)
-            self.assertIn('interactive-widget=resizes-content', text)
-            self.assertIn('<meta name="theme-color" content="#1a1446">', text)
-            self.assertIn('<title>Herdr</title>', text)
-        for address in ('loopback', 'serve'):
-            self.assertIn('/chat/manifest.webmanifest', pages[address])
-            self.assertIn('/chat/host.css', pages[address])
-        self.assertNotIn('/chat/manifest.webmanifest', pages['public'])
-        self.assertNotIn('/chat/host.css', pages['public'])
-        self.assertIn('<meta name="servr-band" content="none">', pages['serve'])
-        self.assertNotIn('servr-band', pages['loopback'])
-
-        # The other sections keep PAGE_POLICY: the Chatr policy is by section.
-        status, headers, _, _ = get('/travelr', 'loopback')
-        self.assertNotIn("worker-src", headers.get('content-security-policy') or '')
-
-        # The worker of the build on the worker path, with its scope; the public origin still has no worker.
-        for address in ('loopback', 'serve'):
-            status, headers, body, _ = get('/chat/sw.js', address)
-            self.assertEqual((200, worker, '/chat', 'no-cache', src_hash),
-                             (status, body, headers.get('service-worker-allowed'), headers.get('cache-control'),
-                              headers.get('x-servr-app-version')), address)
-        self.assertEqual(404, get('/chat/sw.js', 'public')[0])
-
-        # The reads of the Chatr page answer on the serve host with the owner login only, with the build version.
-        for path in ('/api/v1/session', '/api/v1/chat/terminals'):
-            for address in ('loopback', 'public', 'serve'):
-                status, headers, _, _ = get(path, address)
-                self.assertEqual((200, src_hash), (status, headers.get('x-servr-app-version')), (path, address))
-            status, headers, _, _ = get(path, 'serve', sign_in='none')
-            self.assertEqual((403, None), (status, headers.get('x-servr-app-version')), path)
-            status, headers, _, _ = get(path, 'loopback', sign_in='none')
-            self.assertEqual((401, None), (status, headers.get('x-servr-app-version')), path)
-        # The build files on the serve host: the owner login only; the Travelr and Artifactr reads stay closed there.
-        status, headers, _, _ = get('/_app/immutable/entry/start.js', 'serve')
-        self.assertEqual((200, 'public, max-age=31536000, immutable'), (status, headers.get('cache-control')))
-        self.assertEqual(403, get('/_app/immutable/entry/start.js', 'serve', sign_in='none')[0])
-        for path in ('/travelr', '/artifactr', '/api/v1/travelr/summary', '/api/v1/artifactr/items'):
-            self.assertEqual(404, get(path, 'serve')[0], path)
-        self.assertEqual(['chat'], json.loads(get('/api/v1/session', 'serve')[2])['appPages'])
-
-        # Rollback: no `chat` in appPages gives the classic inbox and the classic worker SW_JS again.
-        classic, _, _ = self._start_with_app(['travelr'], src_hash, extra_assets={'service-worker.js': worker},
-                                             head=head)
-        status, headers, body, _ = classic.send({'path': '/chat', 'method': 'GET', 'address': 'loopback',
-                                                 'sign_in': 'session', 'expect': {}})
-        self.assertEqual((200, 'no-store', None), (status, headers.get('cache-control'),
-                                                   headers.get('x-servr-app-version')))
-        self.assertIn(b'chat-inbox-view', body)
-        status, _, body, _ = classic.send({'path': '/chat/sw.js', 'method': 'GET', 'address': 'loopback',
-                                           'sign_in': 'session', 'expect': {}})
-        self.assertEqual(200, status)
-        self.assertIn(b'Stores no cache and no pane text', body)
-
-    def test_a_build_page_with_another_head_gives_the_classic_inbox(self):
-        src_hash = self._source_hash()
-        server, _, _ = self._start_with_app(['chat'], src_hash)
-        status, headers, body, _ = server.send({'path': '/chat', 'method': 'GET', 'address': 'loopback',
-                                                'sign_in': 'session', 'expect': {}})
-        self.assertEqual((200, 'no-store'), (status, headers.get('cache-control')))
-        self.assertIn(b'chat-inbox-view', body)
 
     def test_configuratr_app_page_keeps_the_login_and_without_the_key_the_classic_page(self):
         # Defect: the app page of Configuratr skips the login, or the rollback (no name in appPages) loses the classic

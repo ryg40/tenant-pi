@@ -29,7 +29,10 @@ export interface IntegrationSnapshot extends StatusSnapshot {
   index?: "ready" | "building" | "unknown";
   failedNames?: string[];
 }
-export interface LimitsWindow { name: string; percent?: number; unavailable: boolean; resetsAt?: number; remaining?: number; entitlement?: number }
+export interface LimitsWindow {
+  name: string; percent?: number; unavailable: boolean; resetsAt?: number; remaining?: number; entitlement?: number;
+  /** The text of a money chip in place of the percent, for example `$18.18` (OpenRouter). */ amount?: string;
+}
 /**
  * The saved subscription period end of a Codex account: cached evidence, never a billing date. `endsAt` is absent when the source
  * gave no valid date. `providerCheckedAt` is the provider's last check; `collectedAt` is only the local read.
@@ -42,7 +45,7 @@ export interface LimitsAccount {
   login?: false;
   /** Codex accounts with a token file only. Kept apart from the windows and their reset times. */
   period?: LimitsPeriod;
-  /** A short fact after the chips of a stacked row, in a long and a short form; for example the spend of the OpenRouter budget. Never an alert. */
+  /** A short fact after the chips of a stacked row, in a long and a short form; for example the source of the OpenRouter money left. Never an alert. */
   note?: { full: string; short: string };
 }
 export interface LimitsSnapshot extends StatusSnapshot {

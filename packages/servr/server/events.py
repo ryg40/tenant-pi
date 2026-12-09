@@ -97,9 +97,20 @@ def compare_root():
     return Path.home() / '.local/.walkr/compare'
 
 
-def read_session(sessions_fd, name):
+def compare_facts(name, doc):
+    """The few short fields of one Compare record that the channel keeps, or None for a record that is not one."""
+    if not isinstance(doc, dict) or doc.get('sessionId') != name or doc.get('status') not in ('open', 'submitted'):
+        return None
+    repo = doc.get('repo') if isinstance(doc.get('repo'), dict) else {}
+    return {'status': doc['status'], 'title': short(doc.get('title')), 'createdAt': short(doc.get('createdAt'), 40),
+            'workflow': short(doc.get('workflow'), 64), 'repo': short(repo.get('name'), 100),
+            'received': isinstance(doc.get('receivedAt'), str), 'outcome': isinstance(doc.get('outcome'), dict)}
+
+
+def read_session(sessions_fd, name, facts=compare_facts):
     """(stamp, facts) of the record of one session folder, or None. The read follows no symlink, takes only a regular
-    file of at most RECORD_BYTES and keeps a few short fields. `stamp` changes when a writer replaces the record."""
+    file of at most RECORD_BYTES and keeps the fields that `facts(name, record)` gives (None: the record is left
+    out). `stamp` changes when a writer replaces the record."""
     flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0)
     try:
         folder = os.open(name, flags | getattr(os, 'O_DIRECTORY', 0), dir_fd=sessions_fd)
@@ -122,12 +133,8 @@ def read_session(sessions_fd, name):
         doc = json.loads(raw)
     except (ValueError, RecursionError):
         return None
-    if not isinstance(doc, dict) or doc.get('sessionId') != name or doc.get('status') not in ('open', 'submitted'):
-        return None
-    repo = doc.get('repo') if isinstance(doc.get('repo'), dict) else {}
-    return stamp, {'status': doc['status'], 'title': short(doc.get('title')), 'createdAt': short(doc.get('createdAt'), 40),
-                   'workflow': short(doc.get('workflow'), 64), 'repo': short(repo.get('name'), 100),
-                   'received': isinstance(doc.get('receivedAt'), str), 'outcome': isinstance(doc.get('outcome'), dict)}
+    kept = facts(name, doc)
+    return None if kept is None else (stamp, kept)
 
 
 def stamp_of(sessions_fd, name):
@@ -139,9 +146,10 @@ def stamp_of(sessions_fd, name):
     return (info.st_ino, info.st_mtime_ns, info.st_size) if stat.S_ISREG(info.st_mode) else None
 
 
-def compare_sessions(root, known):
-    """{session ID: (stamp, facts)} of the Compare root. `known` is the answer of the call before: a record with the
-    same stamp is not read again. A missing root gives {}. A record that cannot be read is left out."""
+def compare_sessions(root, known, facts=compare_facts):
+    """{session ID: (stamp, facts)} of the Compare root, or of another Walkr root of the same layout with its own
+    `facts` (read_session). `known` is the answer of the call before: a record with the same stamp is not read again.
+    A missing root gives {}. A record that cannot be read is left out."""
     flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0)
     try:
         sessions_fd = os.open(Path(root) / 'sessions', flags)
@@ -157,7 +165,7 @@ def compare_sessions(root, known):
             if name in known and known[name][0] == stamp:
                 found[name] = known[name]
                 continue
-            record = read_session(sessions_fd, name)
+            record = read_session(sessions_fd, name, facts)
             if record is not None:
                 found[name] = record
     except OSError:

@@ -1,7 +1,7 @@
 {
 	"extends": "$app/tsconfig",
 	"include": ["src", "vite.config.ts", "vitest.config.ts", "tests/client.test.ts"],
-	"exclude": ["src/service-worker.ts"],
+	"exclude": ["src/service-worker.*"],
 	"compilerOptions": {
 		"strict": true,
 		"allowImportingTsExtensions": true,

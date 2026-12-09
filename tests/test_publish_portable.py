@@ -664,5 +664,114 @@ class SnapshotTagTests(RepositoryCase):
         self.assertEqual(snapshot_tags(self.root, again), ["portable/20300101-0000aaa"])
 
 
+class CoreEditionTests(PublisherFixture, RepositoryCase):
+    """Core edition remote/branch refusals and core/<yyyymmdd>-<sha> tag form."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "scripts/editions").mkdir(parents=True, exist_ok=True)
+        (self.root / "scripts/editions/core.txt").write_text("drop.txt\n")
+        (self.root / "scripts/editions/core-allow.txt").write_text("# empty\n")
+        (self.root / "drop.txt").write_text("drop\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "core edition fixture")
+        git(self.root, "remote", "add", "github", "https://example.invalid/owner/full.git")
+        git(self.root, "remote", "add", "same-as-github", "https://EXAMPLE.INVALID/owner/full/")
+        git(self.root, "remote", "add", "scp-github", "git@example.invalid:owner/full.git")
+        git(self.root, "remote", "add", "ssh-github", "ssh://git@example.invalid/owner/full")
+        git(self.root, "remote", "add", "ssh-port-github", "ssh://git@example.invalid:22/owner/full.git")
+        git(self.root, "remote", "add", "core-remote", "https://example.invalid/owner/core.git")
+        self.make_stamp()
+
+    def run_core(self, *options):
+        import publish_portable
+        (self.root / ".git/check-mode").write_text("stamp")
+        real_git = publish_portable.git
+
+        def local_git(*args, **kwargs):
+            kwargs.setdefault("root", self.root)
+            return real_git(*args, **kwargs)
+
+        core_paths = ("keep.txt", "scripts/editions/core.txt", "scripts/editions/core-allow.txt")
+        output = io.StringIO()
+        with mock.patch.object(publish_portable, "ROOT", self.root), \
+                mock.patch.object(publish_portable, "git", side_effect=local_git), \
+                mock.patch.object(publish_portable, "check", return_value=core_paths) as check_mock, \
+                mock.patch.object(publish_portable, "public_report", return_value=0) as public_mock, \
+                mock.patch.object(publish_portable, "publish_files", return_value=core_paths), \
+                contextlib.redirect_stdout(output):
+            self.check_mock = check_mock
+            self.public_report_mock = public_mock
+            return publish_portable.main(["--no-push", "--skip-chain-check", "--notes", str(self.notes), *options])
+
+    def test_core_edition_refusals_and_tag_format(self):
+        before = git(self.root, "show-ref")
+        for args in (("--edition", "core"),
+                     ("--edition", "core", "--remote", "github"),
+                     ("--edition", "core", "--remote", "same-as-github"),
+                     ("--edition", "core", "--remote", "scp-github"),
+                     ("--edition", "core", "--remote", "ssh-github"),
+                     ("--edition", "core", "--remote", "ssh-port-github"),
+                     ("--edition", "core", "--remote", "https://example.invalid/owner/core.git"),
+                     ("--edition", "core", "--remote", "unconfigured"),
+                     ("--edition", "core", "--remote", "core-remote", "--branch", "portable"),
+                     ("--branch", "portable-core")):
+            with self.subTest(args=args):
+                with self.assertRaises(SystemExit):
+                    self.run_core(*args)
+                self.check_mock.assert_not_called()
+                self.public_report_mock.assert_not_called()
+                self.assertEqual([], self.calls())
+                self.assertEqual(before, git(self.root, "show-ref"))
+        self.assertEqual(0, self.run_core("--edition", "core", "--remote", "core-remote"))
+        tags = snapshot_tags(self.root, "portable-core", edition="core")
+        self.assertEqual(1, len(tags))
+        self.assertRegex(tags[0], r"^core/[0-9]{8}-[0-9a-f]{7}$")
+
+    def test_core_edition_refuses_when_github_remote_is_missing(self):
+        git(self.root, "remote", "remove", "github")
+        before = git(self.root, "show-ref")
+        with self.assertRaises(SystemExit):
+            self.run_core("--edition", "core", "--remote", "core-remote")
+        self.check_mock.assert_not_called()
+        self.public_report_mock.assert_not_called()
+        self.assertEqual([], self.calls())
+        self.assertEqual(before, git(self.root, "show-ref"))
+
+    def test_full_edition_refuses_github_core_remote_and_allows_default(self):
+        git(self.root, "remote", "add", "github-core", "https://example.invalid/owner/core.git")
+        git(self.root, "remote", "add", "core-scp", "git@example.invalid:owner/core.git")
+        before = git(self.root, "show-ref")
+        with self.assertRaises(SystemExit):
+            self.run_core("--remote", "core-scp")
+        self.check_mock.assert_not_called()
+        self.public_report_mock.assert_not_called()
+        self.assertEqual([], self.calls())
+        self.assertEqual(before, git(self.root, "show-ref"))
+        self.assertEqual(0, self.run_core())
+        self.check_mock.assert_called_once_with()
+        self.public_report_mock.assert_called_once_with()
+        tags = snapshot_tags(self.root, "portable", edition="full")
+        self.assertEqual(1, len(tags))
+
+    def test_normalize_remote_url_resolves_ssh_aliases_and_github_443(self):
+        import publish_portable
+        seen = []
+
+        def fake_run(command, *args, **kwargs):
+            seen.append(command)
+            host = command[-1]
+            if host == "gh-alias":
+                return subprocess.CompletedProcess(command, 0, "hostname github.com\nport 22\n", "")
+            return subprocess.CompletedProcess(command, 0, f"hostname {host}\nport 22\n", "")
+
+        https_url = "https://github.com/owner/repo.git"
+        with mock.patch.object(publish_portable.subprocess, "run", side_effect=fake_run):
+            expected = publish_portable.normalize_remote_url(https_url)
+            self.assertEqual([], seen)
+            self.assertEqual(expected, publish_portable.normalize_remote_url("git@gh-alias:owner/repo.git"))
+            self.assertEqual(expected, publish_portable.normalize_remote_url("ssh://git@ssh.github.com:443/owner/repo.git"))
+
+
 if __name__ == "__main__":
     unittest.main()

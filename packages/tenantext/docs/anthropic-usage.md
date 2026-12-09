@@ -4,7 +4,7 @@
 
 The extension only reads. It never refreshes a token and never writes a credential file.
 
-One command of the kit writes a credential: `claude-account`, which the owner runs to switch between two Claude accounts. See [Claude accounts](claude-accounts.md). The meter still writes no credential. With that account store, the meter shows one row for each account.
+One command of the kit writes a credential: `claude-account`, which the owner runs to switch between up to three Claude accounts. See [Claude accounts](claude-accounts.md). The meter still writes no credential. With that account store, the meter shows one row for each account.
 
 ## Verification state
 
@@ -64,7 +64,7 @@ The meter tries each active credential in order. HTTP 401 or 403 moves to the ne
 | State | Footer |
 | --- | --- |
 | A source gives a reading | A `Claude` row (short form `CL`) after the Codex accounts and before Copilot: `Claude [5h 72%] [7d 41%]` |
-| An account store of `claude-account` exists | One row per slot, `Claude1` and `Claude2` (short forms `CL1`, `CL2`). `*` marks the slot of the live login. See [Claude accounts](claude-accounts.md#meters) |
+| An account store of `claude-account` exists | One row per slot, `Claude1`, `Claude2` and `Claude3` (short forms `CL1`, `CL2`, `CL3`). `*` marks the slot of the live login. See [Claude accounts](claude-accounts.md#meters) |
 | No active credential, or `mode: off` | Nothing, and no request. An earlier reading is not reused |
 | An active credential, but the request fails or the response has no known window (`mode: auto`), with an earlier good reading | The row stays with the last good reading and no error chip. The snapshot state is `unknown`. This lasts until a window of that reading resets, or until the reading is 24 hours old |
 | The same failure with no earlier good reading, or after that limit | Nothing. `/anthropic-usage` shows the fixed error text |

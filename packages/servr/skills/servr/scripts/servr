@@ -35,7 +35,6 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(os.path.realpath(__file__)).parents[3] / 'server'))
 import app_build  # noqa: E402
 import artifactr_store as store_lib  # noqa: E402
-import chat_front  # noqa: E402
 import walkr_front  # noqa: E402
 import local_sockets  # noqa: E402
 import events as events_lib  # noqa: E402
@@ -43,13 +42,20 @@ import memory_front  # noqa: E402
 import login as login_lib  # noqa: E402
 import key_store  # noqa: E402
 import migrate as migrate_lib  # noqa: E402
-import push_front  # noqa: E402
 import travelr_issue_jobs as travelr_issue_jobs_lib  # noqa: E402
 import travelr_job as travelr_job_lib  # noqa: E402
 import travelr_records as travelr_records_lib  # noqa: E402
 import travelr_runner as travelr_runner_lib  # noqa: E402
 from cli_shared import (HEALTH_TIMEOUT, SERVER, Stop, artifactr_url, config, earlier_server, health,  # noqa: E402
                         index_url, port_free, port_of, remote_call, remote_of, run, valid_pid, walkr_page_url)
+
+try:
+    import chat_front  # noqa: E402
+    import push_front  # noqa: E402
+except ImportError:
+    chat_front = push_front = None
+
+NO_PHONE = 'the phone parts are not in this edition'
 
 HEALTH_WAIT = 30
 STOP_WAIT = 10
@@ -340,12 +346,15 @@ def server_env():
     `walkr-compare open` too, so the server and walkr-url use the same ~/.human-review. The server also gets the other
     variables of the chat bridge (chat_front.child_env), because it starts the bridge, the optional VAPID private key
     and outbound TLS/proxy variables for Web Push (push_front), and the test seam of the chat ping time when set."""
-    env = chat_front.child_env()
-    for name in (push_front.VAPID_KEY_ENV, 'TMPDIR', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
-                 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy'):
+    env = chat_front.child_env() if chat_front is not None else walkr_front.child_env()
+    names = ('TMPDIR', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
+             'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy')
+    if push_front is not None:
+        names = (push_front.VAPID_KEY_ENV,) + names
+    for name in names:
         if name in os.environ:
             env[name] = os.environ[name]
-    if chat_front.PING_ENV in os.environ:
+    if chat_front is not None and chat_front.PING_ENV in os.environ:
         print(f'warning: {chat_front.PING_ENV} is set (a test seam); the chat sockets of the server ping faster',
               file=sys.stderr)
         env[chat_front.PING_ENV] = os.environ[chat_front.PING_ENV]
@@ -396,13 +405,13 @@ def facts(port, answer):
         if memory not in ('running', 'stopped'):
             memory = None
         travelr = 'travelr' in listed
-        chat = 'chat' in listed
+        chat = 'chat' in listed and chat_front is not None
     else:
         walkr = walkr_front.installed()
         socket_word = walkr_front.socket_state() if walkr else None
         memory = 'stopped' if memory_front.installed() else None
         travelr = True
-        chat = chat_front.installed()
+        chat = chat_front.installed() if chat_front is not None else False
     pages = {'root': root, 'artifactr': artifactr_url(port)}
     if walkr:
         pages['walkr'] = walkr_page_url(port)
@@ -450,6 +459,8 @@ def serve_socket_line(data):
     """The line with the path of the serve socket for `tailscale serve unix:<path>`, and the warning of a path over
     the limit of a Unix socket address or the note of a conflict with the public origin; None unless both tailnet keys
     are valid."""
+    if chat_front is None:
+        return None
     try:
         if store_lib.tailnet_of(data) is None:
             return None
@@ -779,6 +790,8 @@ def cmd_migrate(args):
 
 def cmd_push_keygen(args):
     """Write a new P-256 VAPID private key (base64url raw 32 bytes) to stdout only, for piping into credsync."""
+    if push_front is None:
+        raise Stop(2, NO_PHONE)
     sys.stdout.write(push_front.generate_vapid_private_key() + '\n')
     sys.stdout.flush()
     return 0

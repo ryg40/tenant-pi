@@ -22,10 +22,13 @@ export function decodeSession(input: unknown): Session {
 export const getSession = (options?: RequestOptions) => getJson('/api/v1/session', decodeSession, options);
 
 // The sections of the band. A new app page adds `id` to APP_PAGE_NAMES on the server; the list here stays the same.
-// `head`: a section with its own head and policy (Chatr: CHAT_POLICY, its theme controller chat-theme.js and the PWA
-// links of each host, servr_server.chat_app_head). A soft link stays inside one head; a link to a section of another
-// head loads in full, so the server sends the head and the policy of that section.
+// `head`: a section with its own head and policy (for example Chatr, when present, with its own theme controller and
+// PWA links). A soft link stays inside one head; a link to a section of another head loads in full, so the server
+// sends the head and the policy of that section.
 // `group`: the group of the band, Live or Preview (section_links in servr_server.py draws the same groups).
+declare const __SERVR_HAS_CHAT__: boolean | undefined;
+const HAS_CHAT = typeof __SERVR_HAS_CHAT__ === 'undefined' || __SERVR_HAS_CHAT__ !== false;
+
 export type SectionGroupName = 'Live' | 'Preview';
 export type Section = {
 	id: string;
@@ -38,7 +41,7 @@ export type Section = {
 export const SECTIONS: readonly Section[] = [
 	{ id: 'artifactr', href: '/artifactr', label: 'Artifactr', prefix: '/artifactr', group: 'Live' },
 	{ id: 'walkr', href: '/walkr', label: 'Walkr', prefix: '/walkr', group: 'Live' },
-	{ id: 'chat', href: '/chat', label: 'Chatr', prefix: '/chat', group: 'Live', head: 'chat' },
+	...(HAS_CHAT ? [{ id: 'chat', href: '/chat', label: 'Chatr', prefix: '/chat', group: 'Live' as const, head: 'chat' as const }] : []),
 	{ id: 'configuratr', href: '/configuratr', label: 'Configuratr', prefix: '/configuratr', group: 'Preview' },
 	{ id: 'travelr', href: '/travelr', label: 'Travelr', prefix: '/travelr', group: 'Preview' },
 	{ id: 'memory', href: '/memory/', label: 'Memory', prefix: '/memory', group: 'Preview' }
@@ -67,3 +70,37 @@ export const sectionGroups = (links: readonly SectionLink[]): SectionGroup[] =>
 
 // True on a page of a section with the Chatr head (the band of Chatr: no theme list, and none on the serve host).
 export const isChatPath = (pathname: string): boolean => pathname === '/chat' || pathname.startsWith('/chat/');
+
+// The count badges on the links of the band (GET /api/v1/band/counts, band_counts_read of servr_server.py): the
+// artifacts that the user has not opened and the Walkr sessions that wait for the owner. Each count has the label
+// of its badge from the server, so this band and the server-drawn bands (web/band-counts.js) show the same text.
+export type BandCount = { count: number; label: string };
+export type BandCounts = Readonly<Record<string, BandCount>>;
+
+export function decodeBandCounts(input: unknown): BandCounts {
+	const counts = typeof input === 'object' && input !== null ? (input as { counts?: unknown }).counts : undefined;
+	if (typeof counts !== 'object' || counts === null) {
+		throw new Error('The counts answer has no counts.');
+	}
+	const kept: Record<string, BandCount> = {};
+	for (const [id, entry] of Object.entries(counts)) {
+		const value = entry as { count?: unknown; label?: unknown } | null;
+		if (value && Number.isInteger(value.count) && typeof value.label === 'string') {
+			kept[id] = { count: value.count as number, label: value.label };
+		}
+	}
+	return kept;
+}
+
+// One read with no retry: the band reads again in a minute.
+export const getBandCounts = (options?: RequestOptions) =>
+	getJson('/api/v1/band/counts', decodeBandCounts, { delays: [], ...options });
+
+// The badge of the section `id`: none for a count of 0, a count that the answer leaves out or a failed read (null).
+export const sectionBadge = (id: string, counts: BandCounts | null): BandCount | null => {
+	const entry = counts?.[id];
+	return entry && entry.count > 0 ? entry : null;
+};
+
+// The band reads the counts this often while the page is visible.
+export const BAND_COUNTS_MS = 60_000;

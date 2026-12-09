@@ -309,7 +309,7 @@ class ContractTests(unittest.TestCase):
             self.assertTrue(component["gaps"], cid)
             self.assertEqual(items, component["resources"][kind])
             # Only a skill component of several skills names more than one resource. Walkr installs its
-            # six skills and its six prompts as one set, through its own setup. scripts/kit_agy.py links the rule
+            # six skills and its six prompts as one set, through its own setup. The agy installer of the full edition links the rule
             # files of agy as one set.
             self.assertTrue(len(items) == 1 or (kind == "skills" and cid in ("coordinator-skills", "knowledge-skills", "walkr"))
                             or (kind == "prompts" and cid == "walkr-prompts") or (kind == "rules" and cid == "agy"), cid)

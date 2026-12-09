@@ -17,6 +17,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'install.sh'
 MANIFEST = json.loads((ROOT / 'config/manifest.json').read_text())
+# agy is in the full edition only: the core edition has no agy package, so its agy cases skip.
+HAS_AGY = (ROOT / 'packages/agy').is_dir()
 DECLARED_SKILL = next(item for component in MANIFEST['components'].values()
                       if component['source'] == {'kind': 'tree', 'path': 'packages/tenantext'}
                       for item in component['resources']['skills'])
@@ -540,8 +542,9 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.assertTrue((self.home / '.claude/skills' / Path(DECLARED_SKILL).name).is_symlink())
         self.assertFalse(os.path.lexists(self.home / '.claude/skills/draft-skill'))
 
+    @unittest.skipUnless(HAS_AGY, 'no packages/agy in this edition')
     def test_a_skill_that_the_configuratr_page_turned_off_stays_off_after_a_reinstall(self):
-        # Defect: install.sh or scripts/kit_agy.py links again a skill that a Save of the Configuratr page turned off,
+        # Defect: install.sh or the agy installer of the full edition links again a skill that a Save of the Configuratr page turned off,
         # or a Save that turns it on again leaves it out of the next run.
         sys.dont_write_bytecode = True
         if str(ROOT / 'packages/servr/server') not in sys.path:
@@ -639,6 +642,7 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.assertEqual({k: v for k, v in before.items() if k != calls},
                          {k: v for k, v in self.snapshot().items() if k != calls})
 
+    @unittest.skipUnless(HAS_AGY, 'no packages/agy in this edition')
     def test_agy_without_agy_config_writes_nothing_for_agy_and_installs_the_rest(self):
         # agy never ran for this user: no ~/.gemini/config. The run skips agy with one line and finishes servr.
         result = self.install(shell='none', modules='servr,agy')
@@ -646,6 +650,22 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.assertFalse(os.path.lexists(self.home / '.gemini'))
         self.assertTrue((self.home / '.local/bin/servr').is_symlink())
         self.assertTrue((self.profile / 'settings.json').is_file())
+
+    def test_agy_in_a_clone_without_packages_agy_is_refused_before_a_write(self):
+        # The core edition has no agy package: --with agy stops with one line, also when agy ran for this user.
+        kit = self.kit_copy(self.base / 'kit')
+        # ~/.gemini/config: agy ran for this user, the state in which the agy step would write below ~/.gemini.
+        (self.home / '.gemini' / 'config').mkdir(parents=True)
+        before = self.snapshot()
+        result = self.install(shell='none', modules='servr,agy', script=kit / 'install.sh')
+        self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+        # The refusal line, not the failure of a missing agy installer script, which also exits 2.
+        self.assertIn('agy is not in this edition', result.stderr)
+        self.assertNotIn('kit_agy', result.stderr)
+        self.assertEqual(before, self.snapshot())
+        written = [os.path.relpath(os.path.join(top, name), self.home / '.gemini')
+                   for top, dirs, files in os.walk(self.home / '.gemini') for name in dirs + files]
+        self.assertEqual(['config'], written)
 
     def test_memory_search_adds_the_package_of_the_memory_chain_only_when_chosen(self):
         def sources():
@@ -658,6 +678,7 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.success(self.install(mode='upgrade', shell='none', modules='memory-search'))
         self.assertEqual(1, sources().count(package))
 
+    @unittest.skipUnless(HAS_AGY, 'no packages/agy in this edition')
     def test_agy_with_memory_search_keeps_its_agy_skill_and_rule(self):
         # Defect: each install with agy removed a link to the agy skill of the memory search.
         config = self.home / '.gemini/config'
@@ -891,6 +912,20 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.success(self.install(mode='upgrade', shell='none'))
         self.assertEqual(['plugin marketplace update tenantext', 'plugin update tenantext@tenantext --scope user'],
                          [line for line in calls.read_text().splitlines() if '--json' not in line])
+
+    def test_claude_plugin_steps_unset_slot_claude_config_dir(self):
+        self.command('uname', 'echo Linux\n')
+        (self.home / '.claude').mkdir()
+        slot_dir = self.home / '.local/state/claude-accounts/2'
+        slot_dir.mkdir(parents=True)
+        self.command('claude', 'printf "%s|%s\\n" "${CLAUDE_CONFIG_DIR-unset}" "$*" >> "$HOME/claude-env-calls"\n'
+                               'echo "[]"\n')
+        self.success(self.run_install('--new', 'demo', '--shell', 'none', '--with', 'computer-use',
+                                      '--yes', '--claude-plugin', env={'CLAUDE_CONFIG_DIR': str(slot_dir)}))
+        lines = (self.home / 'claude-env-calls').read_text().splitlines()
+        self.assertTrue(lines)
+        for line in lines:
+            self.assertTrue(line.startswith('unset|'), line)
 
     def test_dummies_runs_the_skill_script_for_the_profile_only_on_its_yes(self):
         # A fake state.py records its call; the real one would write the state file of the tester.

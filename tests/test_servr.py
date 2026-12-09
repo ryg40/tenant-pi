@@ -1049,6 +1049,44 @@ class StartOffTests(unittest.TestCase):
         self.assertEqual(saved, path.read_bytes())
         scratch.servr_ok('off')
 
+    def test_server_runs_without_phone_routes(self):
+        scratch = Scratch(self)
+        site = scratch.base / 'site'
+        site.mkdir()
+        (site / 'sitecustomize.py').write_text(
+            'import importlib.abc, sys\n'
+            'class BlockPhone(importlib.abc.MetaPathFinder):\n'
+            '    def find_spec(self, name, path=None, target=None):\n'
+            '        if name == "phone_routes":\n'
+            '            raise ModuleNotFoundError(name)\n'
+            'sys.meta_path.insert(0, BlockPhone())\n'
+        )
+        log = scratch.base / 'server.log'
+        program = ROOT / 'packages/servr/server/servr_server.py'
+        with log.open('w') as out:
+            server = subprocess.Popen([sys.executable, '-B', str(program), '--port', str(scratch.port)],
+                                      env=scratch.env | {'PYTHONPATH': str(site)}, stdin=subprocess.DEVNULL,
+                                      stdout=out, stderr=out)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.kill)
+        for _ in range(100):
+            if health_pid(scratch.port) == server.pid or server.poll() is not None:
+                break
+            time.sleep(0.1)
+        self.assertEqual(server.pid, health_pid(scratch.port), log.read_text())
+        status, _, body = request(scratch.port, '/healthz', token=False)
+        self.assertEqual(200, status)
+        health = json.loads(body)
+        self.assertNotIn('chat', health['pages'])
+        self.assertNotIn('chat', health['modules'])
+        token = (scratch.state.parent / 'cli-token').read_text().strip()
+        status, _, root_body = request(scratch.port, '/', headers={TOKEN_HEADER: token}, token=False)
+        self.assertEqual(200, status)
+        self.assertIn(b'/artifactr', root_body)
+        self.assertNotIn(b'href="/chat"', root_body)
+        status, _, _ = request(scratch.port, '/chat', headers={TOKEN_HEADER: token}, token=False)
+        self.assertEqual(404, status)
+
 
 class RemoteStoreTests(unittest.TestCase):
     """The key `remote`: upload, list, delete and open work on the store of another computer. The test seam replaces

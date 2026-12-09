@@ -3,27 +3,28 @@
    thread, the screen panel, the request cards and the composer are not here. Each color comes from the chat tokens of
    theme.css (--chat-*) and the host tint sheet (/chat/host.css, --host-*). */
 
-/* Text-size steps set on <html> by chat-theme.js (default step 1 = +1 above desktop base, 15.5px body). */
+/* Text-size steps set on <html> by chat-theme.js (default step 1 = +1 above desktop base, 15.5px body). The values are
+   in rem, so each step also follows the font size of the browser: 0.875rem is 14 px at the default of 16 px. */
 :root {
-  --t-xs: 11.5px; --t-sm: 12.5px; --t-md: 14px; --t-lg: 15.5px; --t-xl: 17px; --t-mono: 12px;
+  --t-xs: 0.71875rem; --t-sm: 0.78125rem; --t-md: 0.875rem; --t-lg: 0.96875rem; --t-xl: 1.0625rem; --t-mono: 0.75rem;
 }
 :root[data-text-size="-1"] {
-  --t-xs: 10px; --t-sm: 11px; --t-md: 11.5px; --t-lg: 12.5px; --t-xl: 14.5px; --t-mono: 11px;
+  --t-xs: 0.6875rem; --t-sm: 0.6875rem; --t-md: 0.71875rem; --t-lg: 0.78125rem; --t-xl: 0.90625rem; --t-mono: 0.6875rem;
 }
 :root[data-text-size="0"] {
-  --t-xs: 11px; --t-sm: 11.5px; --t-md: 12.5px; --t-lg: 13.5px; --t-xl: 15.5px; --t-mono: 11.5px;
+  --t-xs: 0.6875rem; --t-sm: 0.71875rem; --t-md: 0.78125rem; --t-lg: 0.84375rem; --t-xl: 0.96875rem; --t-mono: 0.71875rem;
 }
 :root[data-text-size="1"] {
-  --t-xs: 11.5px; --t-sm: 12.5px; --t-md: 14px; --t-lg: 15.5px; --t-xl: 17px; --t-mono: 12px;
+  --t-xs: 0.71875rem; --t-sm: 0.78125rem; --t-md: 0.875rem; --t-lg: 0.96875rem; --t-xl: 1.0625rem; --t-mono: 0.75rem;
 }
 :root[data-text-size="2"] {
-  --t-xs: 12.5px; --t-sm: 14px; --t-md: 15.5px; --t-lg: 17px; --t-xl: 19px; --t-mono: 13.5px;
+  --t-xs: 0.78125rem; --t-sm: 0.875rem; --t-md: 0.96875rem; --t-lg: 1.0625rem; --t-xl: 1.1875rem; --t-mono: 0.84375rem;
 }
 :root[data-text-size="3"] {
-  --t-xs: 13.5px; --t-sm: 15.5px; --t-md: 17px; --t-lg: 19px; --t-xl: 20.5px; --t-mono: 15px;
+  --t-xs: 0.84375rem; --t-sm: 0.96875rem; --t-md: 1.0625rem; --t-lg: 1.1875rem; --t-xl: 1.28125rem; --t-mono: 0.9375rem;
 }
 :root[data-text-size="4"] {
-  --t-xs: 15px; --t-sm: 16.5px; --t-md: 19px; --t-lg: 20.5px; --t-xl: 22.5px; --t-mono: 16px;
+  --t-xs: 0.9375rem; --t-sm: 1.03125rem; --t-md: 1.1875rem; --t-lg: 1.28125rem; --t-xl: 1.40625rem; --t-mono: 1rem;
 }
 
 .chat {
@@ -103,7 +104,7 @@ main.chat > .chat { display: flex; flex: 1 1 auto; flex-direction: column; min-h
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 15.5px;
+  font-size: var(--fs-15-5);
   font-weight: 700;
   line-height: 1.2;
 }
@@ -130,7 +131,7 @@ main.chat > .chat { display: flex; flex: 1 1 auto; flex-direction: column; min-h
   border-radius: var(--r-full);
   background: var(--host-band-soft, var(--chat-band-soft));
   color: var(--host-band-ink, var(--chat-band-foreground));
-  font: 600 11.5px/1 var(--sans);
+  font: 600 var(--fs-11-5)/1 var(--sans);
   cursor: pointer;
 }
 .chat .icon-btn { width: 34px; padding: 0; }
@@ -160,10 +161,10 @@ main.chat > .chat { display: flex; flex: 1 1 auto; flex-direction: column; min-h
   border: 0;
   background: transparent;
   color: var(--host-band-ink, var(--chat-band-foreground));
-  font: 600 11.5px/1 var(--sans);
+  font: 600 var(--fs-11-5)/1 var(--sans);
   cursor: pointer;
 }
-.chat .size-btn.plus { font-size: 13px; font-weight: 700; }
+.chat .size-btn.plus { font-size: var(--fs-13); font-weight: 700; }
 .chat .size-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .chat .size-sep { width: 1px; height: 16px; background: var(--host-band-border, var(--chat-band-line)); }
 
@@ -206,8 +207,8 @@ main.chat > .chat { display: flex; flex: 1 1 auto; flex-direction: column; min-h
   background: var(--chat-accent);
 }
 .chat .theme-choice-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.chat .theme-choice-text b { font-weight: 600; font-size: 12.5px; color: var(--chat-strong); }
-.chat .theme-choice-text small { font-size: 11px; color: var(--chat-muted-foreground); }
+.chat .theme-choice-text b { font-weight: 600; font-size: var(--fs-12-5); color: var(--chat-strong); }
+.chat .theme-choice-text small { font-size: var(--fs-11); color: var(--chat-muted-foreground); }
 .chat .theme-swatch {
   flex: none;
   width: 22px;
@@ -243,8 +244,8 @@ main.chat > .chat { display: flex; flex: 1 1 auto; flex-direction: column; min-h
 .chat .push-switch-row:hover:not(:disabled) { background: var(--chat-muted); }
 .chat .push-switch-row:disabled { opacity: 0.7; cursor: not-allowed; }
 .chat .push-switch-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.chat .push-switch-text b { font-weight: 600; font-size: 12.5px; color: var(--chat-strong); }
-.chat .push-switch-text small { font-size: 11px; color: var(--chat-muted-foreground); }
+.chat .push-switch-text b { font-weight: 600; font-size: var(--fs-12-5); color: var(--chat-strong); }
+.chat .push-switch-text small { font-size: var(--fs-11); color: var(--chat-muted-foreground); }
 .chat .switch-track {
   position: relative;
   flex: none;
@@ -469,7 +470,7 @@ main.chat > .chat { display: flex; flex: 1 1 auto; flex-direction: column; min-h
   border: 1px solid var(--chat-border-strong);
   background: var(--chat-accent);
   color: var(--chat-accent-foreground);
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 600;
   line-height: 1.45;
 }
@@ -480,7 +481,7 @@ main.chat > .chat { display: flex; flex: 1 1 auto; flex-direction: column; min-h
   gap: 5px;
   padding: 1px 8px;
   border-radius: var(--r-full);
-  font-size: 11.5px;
+  font-size: var(--fs-11-5);
   font-weight: 600;
   line-height: 1.45;
 }

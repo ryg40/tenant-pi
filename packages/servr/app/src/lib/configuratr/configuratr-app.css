@@ -1,6 +1,7 @@
 /* The parts of the Configuratr app page that the classic page does not have: the facts line of the page header (the
    band line "Host" and "Inventory read" of the classic page) and the open buttons of the sections and explanations.
-   configuratr.css and configuratr-look.css are copies of the server files; this file changes no rule of them. */
+   configuratr.css and configuratr-look.css started as copies of the server files (server/web/); their text sizes are now
+   the rem tokens of app.css, so a copy of a server file over them loses those sizes. This file changes no rule of them. */
 .shell-main > main.cfg {
 	padding-top: 0;
 	padding-bottom: 32px;

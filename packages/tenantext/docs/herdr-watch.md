@@ -23,7 +23,7 @@ The tools give this rule to the model as prompt guidelines. The herdr skill (`SK
 3. The extension writes the prompt to a file and starts `ask.py` of the herdr skill as a child process. The tool returns with a task id. It does not wait for the reply.
 4. The session goes on. The owner can send other prompts.
 5. `ask.py` sends the prompt to the pane, waits for the reply and exits.
-   On exit 4 after a `BLOCKED:` line, the extension runs `auto_approve.py answer --pane <pane>` of the herdr skill: the same check as `watch.py --blocked`. When it answers an agy permission card in a space with auto-approval on (exit 0), the extension runs `ask.py --wait-only` with the time that is left, and the line of `auto_approve.py` goes to `stderr.txt`. Else the watch ends with exit 4. For an agy pane, the wait-only run gives the screen tail and the status `no transcript path, read the screen`: read the result file of the task.
+   On exit 4 after a `BLOCKED:` line, the extension runs `auto_approve.py answer --pane <pane>` of the herdr skill (full edition only, when present): the same check as `watch.py --blocked`. When it answers an agy permission card in a space with auto-approval on (exit 0), the extension runs `ask.py --wait-only` with the time that is left, and the line of `auto_approve.py` goes to `stderr.txt`. Else the watch ends with exit 4. For an agy pane, the wait-only run gives the screen tail and the status `no transcript path, read the screen`: read the result file of the task.
 6. The extension sends one custom message of the type `herdr-watch` into the session. When Pi is idle, the message starts a turn. When a turn runs, the message waits as a follow-up until that turn ends.
 
 The extension starts no process when it loads. A pane or a watch starts only from a tool.
@@ -63,7 +63,7 @@ Each tool has `executionMode: "sequential"`. Pi runs it one at a time with the o
 | --- | --- | --- |
 | `harness` | `pi`, `claude` or `agy` (the Antigravity CLI; see `SPAWN.md` of the herdr skill, section "The agy harness") | `--harness` |
 | `role` | `researcher`, `scout`, `worker` or `reviewer`. `coordinator` is refused. | `--role` |
-| `account` | Optional. `1` or `2`, claude only: the pane starts `claude1` or `claude2`. | `--account` |
+| `account` | Optional. `1`, `2` or `3`, claude only: the pane starts `claude1`, `claude2` or `claude3`. | `--account` |
 | `model` | Optional only when `models.json` of the herdr skill names a model for the role and the harness. Without a model, `spawn.py` starts no `pi` or `claude` pane, and the tool returns its exit 2 with the message. An `agy` pane starts with the default model of `agy`. | `--model` |
 | `thinking` | Optional. `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` | `--thinking` |
 | `cwd` | Required. The absolute working directory of the new agent. | `--cwd` |
@@ -116,6 +116,8 @@ Each session that starts a watch makes one state directory `herdr-watch-<random>
 The extension passes `--max-chars 1000000` to `ask.py`. Without it, `ask.py` clips the reply at 8000 characters. The extension does not delete the state directory.
 
 ## The watch row of Claude Code and agy
+
+The `agy` part of this section is for the full edition only.
 
 Claude Code and `agy` have no watch tool: a coordinator there waits with `ask.py` or `watch.py` of the herdr skill in a background shell. While such a wait runs, one row names each wait, for example `watch: tenant-pi/worker1 12m · tenant-pi/reviewer1 3m`. With more than three waits, the row gives the count and the longest time. With no wait, the row is absent.
 

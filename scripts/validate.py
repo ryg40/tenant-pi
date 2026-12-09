@@ -36,7 +36,7 @@ PACKAGES = "packages"
 MANIFEST = "config/manifest.json"
 RESOURCE_KINDS = ("extensions", "skills", "prompts", "themes")
 # An optional kind: rule files that the own installer script of a tree component links for another harness
-# (scripts/kit_agy.py for agy). No Pi or Claude Code reader takes them.
+# (the agy installer of the full edition for agy). No Pi or Claude Code reader takes them.
 OPTIONAL_RESOURCE_KINDS = ("rules",)
 GAP_CODE = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*\Z")
 # Character bound of each name in the `hint` of a refusal.

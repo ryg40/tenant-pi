@@ -204,7 +204,7 @@ class Handoff(unittest.TestCase):
                 return []
 
         usage = CONTRACT["handoff"]["exit"]["usage"]["code"]
-        for extra in (("--account", "3"), ("--account", "1", "--harness", "pi"), ("--account", "1", "--harness", "agy")):
+        for extra in (("--account", "4"), ("--account", "1", "--harness", "pi"), ("--account", "1", "--harness", "agy")):
             with self.subTest(extra=extra):
                 code, out, closes = run(self.script, self.handoff, self.env, *extra)
                 self.assertEqual((code, closes, spawns()), (usage, [], []), out)

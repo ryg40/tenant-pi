@@ -7,7 +7,7 @@ The Pi extensions that `pi.extensions` of `package.json` lists form the installa
 - **tenantext**: Simplified English output rules, a startup guard, and a context report.
 - **codex-accounts**: Isolated Codex OAuth accounts, subscription limits, and optional LiteLLM automatic routing.
 - **context-meter**: Full-width context-source visualization, transition guidance, and system-prompt warnings.
-- **ops-footer**: A multi-row session dashboard with context, quotas, Git worktrees, and integration health. It runs `agy -p "/usage"` for an `Antigravity` quota row when `agy` is on the `PATH` (setting `antigravityUsage`). It asks the OpenRouter key endpoint for an `OpenRouter` budget row when `OPENROUTER_API_KEY` or the Pi `openrouter` provider has a key (setting `openrouterUsage`). The setting `timeZone` sets the zone of every shown time.
+- **ops-footer**: A multi-row session dashboard with context, quotas, Git worktrees, and integration health. It runs `agy -p "/usage"` for an `Antigravity` quota row when `agy` is on the `PATH` (setting `antigravityUsage`). It asks the OpenRouter key endpoint for an `OpenRouter` row of the money left (the balance on a $25 scale) when `OPENROUTER_API_KEY` or the Pi `openrouter` provider has a key (setting `openrouterUsage`). The setting `timeZone` sets the zone of every shown time.
 - **copilot-usage**: A GitHub Copilot quota meter that finds a local credential by itself and feeds the footer.
 - **anthropic-usage**: An Anthropic subscription quota meter that reads an active Claude Code or Pi login and feeds the footer.
 - **doctor**: `/tenantext-doctor` checks what this machine has and writes the matching settings.
@@ -143,7 +143,7 @@ The package also ships two Pi prompts, outside the `tenantext` extension.
 | Command | Effect |
 | --- | --- |
 | `/council [what to review] [members]` | The Pi prompt `prompts/council.md`: loads the `council` skill of `coordinator-skills` for the request |
-| `/context-swarm-review [pi\|claude\|claude1\|claude2\|agy] [<model>] [<thinking>] [<n>d] [<map number>] [no-walkr]` | The Pi prompt `prompts/context-swarm-review.md`: starts the `context-swarm-review` skill of `coordinator-skills` for the request |
+| `/context-swarm-review [pi\|claude\|claude1\|claude2\|claude3\|agy] [<model>] [<thinking>] [<n>d] [<map number>] [no-walkr]` | The Pi prompt `prompts/context-swarm-review.md`: starts the `context-swarm-review` skill of `coordinator-skills` for the request |
 
 ## The language rules
 
@@ -550,7 +550,7 @@ Commands:
 | --- | --- | --- | --- |
 | Claude Code | `Edit`, `MultiEdit`, `Write`, `NotebookEdit`, `Glob`, `Grep`, `LS`, `WebFetch`, `WebSearch`: the hook denies each call | `Read` of a `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` file only | `~/.claude/tenantext/bash-mode/<session id>.json`; the hook reads `session_id` of its input. `/clear` starts a new session id, so bash-mode is off after it |
 | Pi | `edit`, `write`, `grep`, `find`, `ls` leave the active tool set; `off` restores the set of before `on` | `read` of an image file only | A custom entry `bash-mode` in the session; a reload or a resume keeps the switch |
-| agy | See [the agy README](../agy/README.md#bash-mode) | | |
+| agy | Full edition only. See "bash-mode" in `packages/agy/README.md`. | | |
 
 The shell tool, skills, subagents and MCP tools stay. Claude Code still declares the denied tools to the model; Pi removes them from the declared set. The refusal text tells the agent to use the shell tool. The image rule checks the file name, not the content. bash-mode is a working mode, not a security boundary: the shell can still write each file.
 
@@ -774,14 +774,14 @@ Files:
 | `claude-code/scripts/permission-profile.mjs` | Shared mode state and launch validation |
 | `claude-code/scripts/claude-mode.mjs` | Controller used by the user-only `/claude-mode` command |
 | `claude-code/bin/tenant-claude.mjs` | Separate shell selection and launch actions |
-| `claude-code/install-launcher.mjs` | Standalone, collision-preserving launcher installation. `--account` links `claude-account`. `--slots` links `claude1` and `claude2` |
+| `claude-code/install-launcher.mjs` | Standalone, collision-preserving launcher installation. `--account` links `claude-account`. `--slots` links `claude1`, `claude2` and `claude3` |
 | `claude-code/hooks/panel.tsx` | The panel above the prompt: the watch row and the effort switch |
 | `claude-code/hooks/watch-row.ts` | The rules of the watch row, without `$` and without Node |
 | `claude-code/install-statusline.mjs` | Standalone opt-in installer (`plan`, `apply`, `remove`) for the Claude Code `statusLine` key in `settings.json` and the panel keys in `keybindings.json`, each with backup and ownership record |
 | `claude-code/scripts/statusline-pi-footer.mjs` | Claude Code `statusLine` script rendering `extensions/ops-footer` and caching context window metadata in `session-<id>.json` |
-| `claude-code/bin/claude-slot.sh` | The `claude1` and `claude2` launchers: Claude Code with the login of one account slot and the shared setup of `~/.claude`. See [Claude accounts](docs/claude-accounts.md#claude1-and-claude2) |
-| `claude-code/bin/claude-slot.mjs` | The checks and the mirror of `claude1` and `claude2`, before `claude-slot.sh` starts `claude` |
-| `claude-code/bin/claude-account.mjs` | The `claude-account` command: log in two Claude accounts and switch the live login. See [Claude accounts](docs/claude-accounts.md) |
+| `claude-code/bin/claude-slot.sh` | The `claude1`, `claude2` and `claude3` launchers: Claude Code with the login of one account slot and the shared setup of `~/.claude`. See [Claude accounts](docs/claude-accounts.md#claude1-claude2-and-claude3) |
+| `claude-code/bin/claude-slot.mjs` | The checks and the mirror of `claude1`, `claude2` and `claude3`, before `claude-slot.sh` starts `claude` |
+| `claude-code/bin/claude-account.mjs` | The `claude-account` command: log in Claude accounts and switch the live login. See [Claude accounts](docs/claude-accounts.md) |
 | `claude-code/scripts/claude-accounts.mjs` | The account store of `claude-account`. The Anthropic meter and the status line read it |
 | `claude-code/scripts/pre-tool-use.mjs` | `PreToolUse` hook for `Bash`. Denies a command that matches a rule, and allows the call on every failure |
 | `claude-code/scripts/bash-mode.mjs` | Backs `/bash-mode` and its `PreToolUse` hook (`bash-mode.mjs hook`). Prints `{}` on every failure |

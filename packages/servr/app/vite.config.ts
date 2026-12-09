@@ -1,6 +1,7 @@
 import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig, type Plugin } from 'vite';
+import { hasChatRoute } from './scripts/has-chat-route.mjs';
 
 // The route announcer of SvelteKit (`@sveltejs/kit/src/runtime/components/root.svelte`) has a static style attribute.
 // The Servr policy (`style-src 'self'`, no 'unsafe-inline') refuses it. This plugin removes the attribute before the
@@ -64,6 +65,9 @@ const outDir = env.SERVR_APP_OUT_DIR || 'node_modules/.cache/servr-app-build';
 const versionName = env.SERVR_APP_VERSION || 'dev';
 
 export default defineConfig({
+	define: {
+		__SERVR_HAS_CHAT__: JSON.stringify(hasChatRoute())
+	},
 	plugins: [
 		announcerStyle(),
 		firstViewChunk(),
@@ -76,7 +80,7 @@ export default defineConfig({
 				precompress: true
 			}),
 			version: { name: versionName },
-			// The Chatr page registers its worker itself (chat-theme.js, chat-push.js): /chat/sw.js with the scope /chat.
+			// When a section ships an optional service worker (for example Chatr at /chat/sw.js), that page registers it itself.
 			serviceWorker: { register: false }
 		})
 	]

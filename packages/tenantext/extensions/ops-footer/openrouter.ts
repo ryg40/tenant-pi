@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import type { OpenRouterAbsence } from "./types.ts";
 
 /**
- * The OpenRouter budget row. The source is the key endpoint of OpenRouter (`GET /api/v1/key`): the limit of the API key, its
+ * The OpenRouter row of the money left. The source is the key endpoint of OpenRouter (`GET /api/v1/key`): the limit of the API key, its
  * spend in the current period and the reset time. The credits endpoint (`GET /api/v1/credits`) adds the account balance when
  * the key may read it. Both requests are free. The key goes only into the Authorization header of these two requests: never
  * into the shared reading, the report or an error text.

@@ -1,6 +1,6 @@
 // The shadow run of the chain for one prompt: the switch, the eligibility rules, the store set of the
-// harness, and the record line (`record.mjs`). `runPrompt` is the one run that the shadow run and the
-// replay share. A shadow run never changes the prompt: the callers drop the block.
+// harness, the gate question (`gate.mjs`) and the record line (`record.mjs`). `runPrompt` is the one run that
+// the shadow run and the replay share. A shadow run never changes the prompt: the callers drop the block.
 // The entries load this module only after the switch says `shadow` (see `switch.mjs`).
 import { existsSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -11,7 +11,8 @@ import { isBypassed } from "../../openviking-pi/shared/session-model.mjs";
 import { resolveWorkspaceIdentity } from "../../openviking-pi/shared/workspace-identity.mjs";
 import { resolveEffectivePeerId } from "../../openviking-pi/shared/workspace-peer.mjs";
 import { realClock, runChain, testRanker } from "./core.mjs";
-import { writeShadowRecord } from "./record.mjs";
+import { askGate } from "./gate.mjs";
+import { recordSessionId, writeShadowRecord } from "./record.mjs";
 import { fsProjectKey, hermesGlobalStore, hermesProjectStore, openvikingStore, ovProjectKey, wikiStore } from "./stores.mjs";
 import { configDir, home, readJson, readMode, stateDir } from "./switch.mjs";
 
@@ -29,12 +30,17 @@ export function readApproved(env = process.env) {
 	return new Set(list.filter((item) => typeof item === "string" && item.trim()).map((item) => item.trim()));
 }
 
-/** The record of one run. Never a prompt, a memory text, a source address or a digest. */
-export function shadowRecord(harness, result, now) {
+/**
+ * The record of one run. Never a prompt, a memory text, a source address or a digest.
+ * `session` is the opaque session id of the harness (see `recordSessionId`); `gate` is the answer of `askGate`.
+ */
+export function shadowRecord(harness, result, now, { session, gate } = {}) {
+	const id = recordSessionId(session);
 	return {
 		v: 1,
 		at: new Date(now).toISOString(),
 		harness,
+		...(id ? { session: id } : {}),
 		kind: result.kind,
 		totalMs: result.totalMs,
 		storeDeadlineMs: result.storeDeadlineMs,
@@ -42,6 +48,7 @@ export function shadowRecord(harness, result, now) {
 		omitted: result.omitted.map((item) => ({ store: item.store, reason: item.reason })),
 		chars: result.chars,
 		selected: result.selected.map((item) => ({ id: item.id, score: item.score, length: item.length })),
+		...(gate ? { gate } : {}),
 	};
 }
 
@@ -117,9 +124,9 @@ export function loadOvConfig(harness, cwd, env) {
 /**
  * Run the chain once for a prompt, in shadow. Returns `{ran: false}` for off and for a skipped
  * prompt; else `{ran: true, result}`. The caller never puts `result.block` into the prompt.
- * @param {{harness: "pi"|"claude-code", prompt: unknown, cwd: string, sessionId?: string,
+ * @param {{harness: "pi"|"claude-code", prompt: unknown, cwd: string, sessionId?: string, session?: string,
  *   env?: Record<string, string|undefined>, clock?: object, startedAt?: number, fetchImpl?: typeof fetch,
- *   rank?: Function, record?: boolean}} input
+ *   rank?: Function, record?: boolean, decider?: object}} input
  */
 export async function runShadow(input) {
 	const env = input.env ?? process.env;
@@ -133,12 +140,16 @@ export async function runShadow(input) {
 /**
  * One run of the chain for one prompt, without the switch: the prompt rules, the store set of the
  * harness and the project scope, the chain and the record line. The shadow run and the replay both
- * call it, so they cannot drift apart. `record: false` writes no record line.
+ * call it, so they cannot drift apart. `record: false` writes no record line and asks no gate.
+ * With a record line, the gate question (`askGate`) runs beside the chain on the eligible query; its answer goes
+ * into the line only. `decider` takes the options of `askGate` (address, key, shorter limits).
+ * `sessionId` serves the bypass rules and the record; `session` serves the record only, so a caller that
+ * passes no `sessionId` today keeps its eligibility rules.
  * Returns `{ran: false, reason}` for a skipped prompt; else `{ran: true, query, cfg, result}`.
  * `cfg` is the OpenViking plugin config of the harness, or null; it holds the connection.
- * @param {{harness: "pi"|"claude-code", prompt: unknown, cwd: string, sessionId?: string,
+ * @param {{harness: "pi"|"claude-code", prompt: unknown, cwd: string, sessionId?: string, session?: string,
  *   env?: Record<string, string|undefined>, clock?: object, startedAt?: number, fetchImpl?: typeof fetch,
- *   rank?: Function, record?: boolean}} input
+ *   rank?: Function, record?: boolean, decider?: object}} input
  */
 export async function runPrompt(input) {
 	const env = input.env ?? process.env;
@@ -164,13 +175,17 @@ export async function runPrompt(input) {
 		stores.push(wikiStore({ root: project.root, home: home(env) }));
 		if ([...approved].some((id) => id.startsWith("hermes-global:"))) stores.push(hermesGlobalStore({ agentDir, approved }));
 	}
+	// The gate runs beside the stores; its limits (`GATE_LIMITS`, 700 ms at most) end before the 2-second chain budget.
+	const asking = input.record !== false ? askGate(query, { decider: input.decider, env }) : null;
 	const result = await runChain({
 		query, stores, projects, approved, fixedOmissions: FIXED_OMISSIONS,
 		rank: input.rank ?? testRanker, clock, startedAt,
 	});
+	const gate = asking ? await asking : undefined;
 	if (input.record !== false) {
 		try {
-			writeShadowRecord(shadowRecord(input.harness, result, clock.now()), { env, now: clock.now() });
+			const extra = { session: input.session ?? input.sessionId, gate };
+			writeShadowRecord(shadowRecord(input.harness, result, clock.now(), extra), { env, now: clock.now() });
 		} catch { /* a record failure never touches the prompt */ }
 	}
 	return { ran: true, query, cfg, result };

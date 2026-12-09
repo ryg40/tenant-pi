@@ -35,7 +35,7 @@ and panes by hand.
 
 Each script selects its backend before it acts: Herdr 1, or herdr-core in a
 terminal of the Herdr app (`HC_TERMINAL_ID` is set). `spawn.py`, `init.py`,
-`panes.py`, `ask.py`, `last-reply.py`, `close.py`, `handoff.py`, `delegate.py`, `free_review.py` and `auto_approve.py` work on
+`panes.py`, `ask.py`, `last-reply.py`, `close.py`, `handoff.py`, `delegate.py`, `free_review.py` and `auto_approve.py` (full edition only) work on
 both; on herdr-core the pane ID is the core address, for example `t13`. When
 the backend is not clear, a script
 does nothing and prints one line that names the cause. Its exit code is in the `backend`
@@ -114,6 +114,8 @@ Exit 0: the file is a regular file and not empty; read it. Exit 124: the timeout
 
 #### Auto-approval of agy permission cards
 
+Full edition only.
+
 After one approval of the owner for a space, the watcher answers each agy permission card of the panes of that space with option 1, "allow this call": `watch.py --blocked` (also in the wait of `delegate.py`) and, in Pi, the watch of `herdr_spawn` and `herdr_watch_start`. It presses only the key of option 1, never "this conversation" or a permanent rule, at most two times for one card. Each press writes one JSON line to `<state folder>/auto-approve/log.jsonl`.
 
 ```bash
@@ -147,7 +149,7 @@ One command, four inputs. Read `SPAWN.md` in this skill directory before the fir
 Do not read `SPAWN.md` at the start of a session. For a launch, read the sections that it needs: 1, 2 and 3, also 2a when the launch uses a machine file of resources, 3a in a pane of the Herdr app and 3b for an `agy` pane. For a handoff, read only "Coordinator handoff". When this file points to one section of `SPAWN.md`, read that section when you need it. In `agy`, one read gives at most 46,080 bytes, so read a section by its line range. For the inputs of a script, read only the usage text at its top, or run `spawn.py --dry-run`.
 
 ```bash
-python3 $S/spawn.py --harness <pi|claude|agy> --role <role> [--account <1|2>] [--model <name>] [--thinking <level>] --cwd "$PWD"
+python3 $S/spawn.py --harness <pi|claude|agy> --role <role> [--account <1|2|3>] [--model <name>] [--thinking <level>] --cwd "$PWD"
 ```
 
 In Pi with the `herdr_spawn` tool (the `herdr-watch` extension), start every
@@ -168,7 +170,7 @@ exists, use `herdr_watch_start`. Use the blocking `ask.py` only in these cases:
 | role | `coordinator`, `researcher` (context gatherer, the web first), `scout` (context gatherer, local files and repositories first), `worker`, `reviewer` | Choose from the task. Ask only if two roles fit. |
 | model | The name that the user gives. pi: `provider/model` or a name that `pi --list-models` finds one time. claude: a model ID or a CLI alias. agy: a slug of `agy models`. | Leave it out only when the local file names a model for the role and the harness. Else ask the user: without a model, `spawn.py` starts no `pi` or `claude` pane and exits with 2. `agy` without a model starts with its own default model. |
 | thinking | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. agy: `low` to `max` only | Leave it out. The local file can supply a level. |
-| account | claude only: `1` or `2`. The user says `claude1` or `claude2` in place of `claude`, before the model. Give `--harness claude --account 1` or `2`; with `herdr_spawn`: `account` | Leave it out. The pane starts plain `claude`. |
+| account | claude only: `1`, `2` or `3`. The user says `claude1`, `claude2` or `claude3` in place of `claude`, before the model. Give `--harness claude --account 1`, `2` or `3`; with `herdr_spawn`: `account` | Leave it out. The pane starts plain `claude`. |
 
 Example: "launch claude2 haiku low worker to print hello" is
 `--harness claude --account 2 --role worker --model haiku --thinking low`, then the task "print hello".

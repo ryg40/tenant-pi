@@ -7,6 +7,9 @@
 	--peek-w: 384px;
 	--peek-h: 240px;
 	--peek-scale: 0.32;
+	/* The size container of the narrow table (the @container rule below). It holds the table and the Sort select, so
+	   both change at one width. */
+	container: artifactr / inline-size;
 }
 
 .artifactr .facts {
@@ -15,7 +18,7 @@
 	gap: 2px 14px;
 	margin: 0 0 10px;
 	color: var(--mute);
-	font-size: 11.5px;
+	font-size: var(--fs-11-5);
 }
 
 .artifactr .note {
@@ -81,7 +84,13 @@
 	align-items: center;
 	gap: 6px;
 	color: var(--mute);
-	font-size: 11.5px;
+	font-size: var(--fs-11-5);
+}
+
+/* The table sorts with the buttons of its header row. Below 600px the header row is hidden and the select shows
+   (the @container rule below). */
+.artifactr[data-view='table'] .sorter {
+	display: none;
 }
 
 .artifactr .empty {
@@ -101,6 +110,7 @@
 	vertical-align: middle;
 }
 
+/* The spacer rows of a long table (LongList.svelte) hold the place of the rows away from the window. */
 .artifactr td.spacer {
 	padding: 0;
 	border: 0;
@@ -113,7 +123,7 @@
 	border-bottom-color: var(--card-border);
 	background: var(--rail);
 	color: var(--mute);
-	font-size: 11px;
+	font-size: var(--fs-11);
 	font-weight: 700;
 	white-space: nowrap;
 }
@@ -187,7 +197,7 @@
 	justify-content: center;
 	overflow: hidden;
 	color: var(--mute);
-	font: 700 9.5px/1.3 var(--mono);
+	font: 700 var(--fs-11)/1.3 var(--mono);
 	letter-spacing: 0.04em;
 	text-transform: uppercase;
 }
@@ -260,7 +270,7 @@
 .artifactr .file {
 	margin-right: 10px;
 	color: var(--mute);
-	font-size: 11.5px;
+	font-size: var(--fs-11-5);
 	overflow-wrap: anywhere;
 }
 
@@ -271,7 +281,7 @@
 	border-radius: 6px;
 	background: var(--card);
 	color: var(--txt);
-	font: 11px/1.45 var(--sans);
+	font: var(--fs-11)/1.45 var(--sans);
 	cursor: pointer;
 }
 
@@ -296,6 +306,62 @@
 	background: var(--danger-soft);
 }
 
+/* The confirm dialog of a Delete in the archive. The dialog has no padding, so a click on the dialog itself is a click
+   on its backdrop, outside .confirm-box. */
+.artifactr .confirm {
+	width: min(26rem, calc(100vw - 24px));
+	padding: 0;
+	border: 1px solid var(--card-border);
+	border-top: 4px solid var(--danger);
+	border-radius: 12px;
+	background: var(--card);
+	color: var(--txt);
+}
+
+/* The half of the screen away from the Delete click of the row, so no button of the dialog is under that click. */
+.artifactr .confirm.top {
+	margin-top: 16px;
+	margin-bottom: auto;
+}
+
+.artifactr .confirm.bottom {
+	margin-top: auto;
+	margin-bottom: 16px;
+}
+
+.artifactr .confirm::backdrop {
+	background: rgb(0 0 0 / 45%);
+}
+
+.artifactr .confirm-box {
+	padding: 6px 18px 16px;
+}
+
+/* At most 2 lines of the title (the h2 has the full title in its title attribute), so a long title does not make the
+   dialog higher than the half of a short screen. */
+.artifactr .confirm h2 {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	line-clamp: 2;
+	overflow: hidden;
+	margin: 8px 0;
+	color: var(--strong-txt);
+	font-size: 0.99rem;
+	overflow-wrap: anywhere;
+}
+
+.artifactr .confirm-actions {
+	display: flex;
+	gap: 10px;
+	justify-content: flex-end;
+}
+
+.artifactr .confirm .row-action {
+	padding: 6px 14px;
+	font-size: var(--fs-13);
+}
+
 .artifactr .none {
 	color: var(--mute);
 }
@@ -305,7 +371,7 @@
 	padding: 1px 8px;
 	border: 1px solid var(--strong-border);
 	border-radius: 999px;
-	font: 10.5px/1.5 var(--mono);
+	font: var(--fs-11)/1.5 var(--mono);
 	white-space: nowrap;
 }
 
@@ -316,7 +382,7 @@
 	border-radius: 999px;
 	background: var(--chip);
 	color: var(--txt);
-	font: 10.5px/1.5 var(--mono);
+	font: var(--fs-11)/1.5 var(--mono);
 	white-space: nowrap;
 }
 
@@ -333,7 +399,7 @@
 .artifactr .created {
 	display: block;
 	color: var(--mute);
-	font-size: 11px;
+	font-size: var(--fs-11);
 	white-space: nowrap;
 }
 
@@ -342,12 +408,35 @@
 	font-variant-numeric: tabular-nums;
 }
 
-/* The gallery: each virtual row holds --cols cards. A narrow window gives one column. */
+/* The gallery: one grid of cards at least 320px wide. A window narrower than one card gives one column. */
+.artifactr .gallery {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
+	gap: 14px;
+	padding-bottom: 14px;
+}
+
+/* The browser skips the layout and paint of the content of a card away from the window; the find of the browser still
+   reaches its title. Before its first paint a card is 300px high inside its padding; then it keeps its last height.
+   The first 12 cards (a first screen of 4 columns by 3 rows) always paint, so the first screen waits for no check of
+   the distance to the window. */
+.artifactr .gallery > .card:nth-child(n + 13) {
+	content-visibility: auto;
+	contain-intrinsic-size: auto 300px;
+}
+
+/* The gallery of a long list (LongList.svelte): each virtual row is a grid of --cols cards. */
 .artifactr .gallery-row {
 	display: grid;
 	grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr));
 	gap: 14px;
 	padding-bottom: 14px;
+}
+
+/* No scroll anchoring in the list: while the long list measures its rows, the anchor moved the page back during a
+   touch scroll. */
+.artifactr .list {
+	overflow-anchor: none;
 }
 
 .artifactr .card {
@@ -380,7 +469,7 @@
 
 .artifactr .card .meta {
 	color: var(--mute);
-	font-size: 11.5px;
+	font-size: var(--fs-11-5);
 }
 
 .artifactr .card .file {
@@ -400,14 +489,14 @@
 	flex-direction: column;
 	gap: 6px;
 	padding: 0 16px;
-	font-size: 11.5px;
+	font-size: var(--fs-11-5);
 	text-align: center;
 }
 
 /* A large page gets its live preview only on demand: the tile of its card says how. */
 .artifactr .card.large .tile::after {
 	content: 'Large page, ' attr(data-size) '. Point at the card to load the preview.';
-	font: 400 11px/1.4 var(--sans);
+	font: 400 var(--fs-11)/1.4 var(--sans);
 	letter-spacing: 0;
 	text-transform: none;
 }
@@ -437,15 +526,168 @@
 	outline: 0;
 }
 
+/* The ring stays inside the card: content-visibility (above) clips what a card paints outside its box. */
 .artifactr .card a.title:focus-visible::after {
 	outline: 2px solid var(--focus);
-	outline-offset: 2px;
+	outline-offset: -4px;
 	border-radius: 9px;
+}
+
+/* The Load preview button of a large card shows only on a screen with no hover (see below). */
+.artifactr button.load {
+	display: none;
+}
+
+/* A touch screen (a coarse pointer): each control is a target of at least 44px by 44px, and the buttons of a row stand
+   8px apart, also when they wrap. A fine pointer keeps the look above. */
+@media (pointer: coarse) {
+	.artifactr .row-action,
+	.artifactr a.download,
+	.artifactr .views button,
+	.artifactr button.repo,
+	.artifactr thead button,
+	.artifactr .filter,
+	.artifactr select {
+		box-sizing: border-box;
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
+
+	.artifactr a.download,
+	.artifactr button.repo {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.artifactr .row-actions {
+		display: inline-flex;
+		flex-wrap: wrap;
+		gap: 8px;
+	}
+
+	/* The small links: "N archived", the titles of the archive and "Back to artifactr". The text keeps its size. */
+	.artifactr .facts a,
+	.artifactr td.title > a,
+	.artifactr .back a {
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
+
+	.artifactr .facts {
+		align-items: center;
+	}
+}
+
+/* A screen with no hover cannot point at a card: a large card asks for a tap on its Load preview button. */
+@media (hover: none) {
+	.artifactr .card.large .tile::after {
+		content: 'Large page, ' attr(data-size) '.';
+	}
+
+	.artifactr .card .thumb {
+		position: relative;
+	}
+
+	.artifactr .card button.load {
+		display: block;
+		position: absolute;
+		bottom: 12px;
+		left: 50%;
+		transform: translateX(-50%);
+		white-space: nowrap;
+	}
 }
 
 @media (max-width: 700px) {
 	.artifactr th,
 	.artifactr td {
 		padding: 6px 8px;
+	}
+}
+
+/* The narrow table (a phone): below a container width of 600px each row of the main list and of the archive is a
+   block, with no side scroll. Line 1 holds the cells with no label: the name with its actions (main list), or the
+   title and the actions (archive). Each cell with a data-label follows below, with its label before the value, and
+   these cells wrap as the width allows. The header row is hidden: a screen reader reads the labels in place of the
+   column headers, and the Sort select stands in for the sort buttons. The preview tile is hidden: the title opens the
+   viewer, and the Type cell names the type. The spacer rows of a long list (LongList.svelte) keep only their height. */
+@container artifactr (width < 600px) {
+	.artifactr table,
+	.artifactr tbody,
+	.artifactr tbody tr,
+	.artifactr tbody td {
+		display: block;
+	}
+
+	.artifactr thead,
+	.artifactr tbody td.thumb {
+		display: none;
+	}
+
+	.artifactr tbody tr[data-slug] {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		column-gap: 16px;
+		padding: 10px 2px;
+		border-bottom: 1px solid var(--hair);
+	}
+
+	/* The line break after the cells of line 1. */
+	.artifactr tbody tr[data-slug]::after {
+		content: '';
+		order: 1;
+		flex-basis: 100%;
+	}
+
+	.artifactr tbody td {
+		min-inline-size: 0;
+		padding: 0;
+		border: 0;
+		overflow-wrap: anywhere;
+	}
+
+	.artifactr tbody td.name,
+	.artifactr tbody td.title {
+		flex: 1 1 0;
+	}
+
+	.artifactr tbody td.actions {
+		flex: none;
+	}
+
+	.artifactr tbody td[data-label] {
+		order: 2;
+		margin-block-start: 6px;
+	}
+
+	/* The space after the label is text, so a screen reader reads the label and the value as two words. */
+	.artifactr tbody td[data-label]::before {
+		content: attr(data-label) ' ';
+		margin-inline-end: 3px;
+		color: var(--mute);
+		font-size: var(--fs-11);
+		font-weight: 700;
+	}
+
+	.artifactr tbody button.repo {
+		white-space: normal;
+	}
+
+	.artifactr[data-view='table'] .sorter {
+		display: inline-flex;
+	}
+
+	/* A select is as wide as its longest option, for example a long repo name: it gets no wider than the tools row. */
+	.artifactr .tools label {
+		min-inline-size: 0;
+	}
+
+	.artifactr .tools select {
+		max-inline-size: 100%;
 	}
 }

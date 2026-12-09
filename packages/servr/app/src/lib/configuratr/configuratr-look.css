@@ -97,7 +97,7 @@ main.cfg {
   --td-gap: 14px;
   color: var(--td-text, var(--txt));
   font-family: var(--td-font);
-  font-size: 15.5px;
+  font-size: var(--fs-15-5);
   line-height: 1.75;
 }
 main.cfg :is(code, pre, .cfg-value, .cfg-diff) { font-family: var(--td-mono); }
@@ -142,7 +142,7 @@ main.cfg code {
   border-radius: var(--td-r-chip);
   background: var(--td-code-bg, var(--accent-soft));
   color: var(--td-text, var(--txt));
-  font-size: 0.86em;
+  font-size: max(var(--fs-11), 0.86em);
 }
 
 /* Surfaces: the tenantdocs radii and border color. Today's flat cards, no shadow. */
@@ -175,7 +175,7 @@ main.cfg .cfg-sub { color: var(--td-muted, var(--mute)); font-size: 0.72rem; }
 main.cfg .cfg-value { font-size: 0.72rem; }
 main.cfg .cfg-yes { color: var(--td-accent, var(--accent)); }
 main.cfg .cfg-skills-table input[type="checkbox"] { accent-color: var(--td-accent-fill, var(--accent)); }
-main.cfg .cfg-lock { color: var(--td-muted, var(--mute)); font-size: 0.61rem; letter-spacing: 0.02em; }
+main.cfg .cfg-lock { color: var(--td-muted, var(--mute)); font-size: var(--fs-11); letter-spacing: 0.02em; }
 
 /* State chips: the tenantdocs callout tones. */
 main.cfg .cfg-state { padding: 0.05rem 0.65rem; font-size: 0.7rem; line-height: 1.6; background: var(--td-bg-soft, var(--chip)); }

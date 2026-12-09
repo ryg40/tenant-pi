@@ -37,8 +37,8 @@ APP_FALLBACK = '200.html'
 BUILD_META = 'build-meta.json'
 ROUTE_PRELOADS = 'route-preloads.json'
 ROUTE_PRELOADS_SCRIPT = 'scripts/write-route-preloads.mjs'
-# The service worker of the build (src/service-worker.ts), at the top of the build folder. Only the worker route of
-# its section serves it (servr_server.chat_sw); `/_app/` never names it.
+# Optional service worker of the build, when present at the top of the build folder. Only the worker route of
+# its section serves it; `/_app/` never names it.
 SERVICE_WORKER = '/service-worker.js'
 # The build version on each app page and on each answer of a read below /api/v1/ while a build is active. A shell of
 # another build reads no answer with it: it reloads (src/lib/client/http.ts).

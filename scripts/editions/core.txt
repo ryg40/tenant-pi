@@ -1,0 +1,64 @@
+# The paths that leave the core edition: the agy parts and the phone parts of servr.
+# One repository-relative file path or directory prefix ending in / per line.
+# Blank lines and lines starting with # are ignored.
+# scripts/edition_check.py reads this list. The core edition keeps servr without its phone parts.
+
+# agy packages and the agy installer
+packages/agy/
+packages/agy-codemode/
+scripts/kit_agy.py
+tests/test_kit_agy.py
+
+# agy skill and rule of memory-search
+packages/memory-chain/agy-skills/
+packages/memory-chain/agy-rules/
+
+# agy auto-approval of the herdr skill and its tests
+packages/tenantext/skills/herdr/scripts/auto_approve.py
+packages/tenantext/skills/herdr/tests/test_auto_approve.py
+packages/tenantext/skills/herdr/tests/test_agy_harness.py
+packages/tenantext/skills/herdr/tests/agy-cards/
+
+# agy source of skill-doctor (the class AgyRoleFilterTest of test_role_filter.py moves out with it)
+packages/tenantext/skills/coordinator-skills/skill-doctor/tests/test_agy_source.py
+packages/tenantext/skills/coordinator-skills/skill-doctor/tests/fixtures/agy-home/
+
+# servr phone server: Chatr, Web Push, the phone owner rail
+packages/servr/server/chat_front.py
+packages/servr/server/phone_routes.py
+packages/servr/server/push_front.py
+packages/servr/server/push_sender.mjs
+packages/servr/server/push_watcher.py
+packages/servr/server/queue_front.py
+packages/servr/server/rail_front.py
+packages/servr/server/websocket.py
+packages/servr/docs/chat-websocket.md
+
+# servr phone pages: the classic Chatr page and the app chat route, the PWA service worker
+# (web/chat-markdown.js stays: the kept Configuratr pages and their test load it.)
+packages/servr/server/web/chat-cards.js
+packages/servr/server/web/chat-inbox.js
+packages/servr/server/web/chat-oldest.js
+packages/servr/server/web/chat-push.js
+packages/servr/server/web/chat-rail-state.js
+packages/servr/server/web/chat-rail.js
+packages/servr/server/web/chat-screen.js
+packages/servr/server/web/chat-theme.js
+packages/servr/server/web/chat.css
+packages/servr/server/web/chat.js
+packages/servr/app/src/lib/chat/
+packages/servr/app/src/lib/client/chat.ts
+packages/servr/app/src/routes/chat/
+packages/servr/app/src/service-worker.ts
+packages/servr/app/tests/chat.test.ts
+
+# phone tools and their tests
+scripts/servr_phone.py
+scripts/walkr_phone.py
+tests/test_walkr_phone.py
+tests/servr_contract_cases_phone.json
+tests/test_servr_chat.py
+tests/fake_chat_bridge.py
+tests/fixtures/chat-api/
+tests/fixtures/chat-requests/
+tests/fixtures/chat-stream-v1.jsonl

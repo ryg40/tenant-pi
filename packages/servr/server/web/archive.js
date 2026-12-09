@@ -2,18 +2,23 @@
 import { localTimes } from "/static/live.js";
 
 // A button with data-confirm (Delete) sends its write only on a second click within ARM_MS. The first click arms
-// it and shows the data-confirm text; the time limit, or a click elsewhere, disarms it.
+// it and shows the data-confirm text; the time limit, or a click elsewhere, disarms it. A second click sooner than
+// CONFIRM_MIN_MS after the first writes nothing and keeps the arm, so a double tap does not delete.
 const ARM_MS = 4000;
+const CONFIRM_MIN_MS = 500;
 const disarm = (button) => {
   if (!button.dataset.label) return;
   clearTimeout(Number(button.dataset.timer));
   button.textContent = button.dataset.label;
   delete button.dataset.label;
   delete button.dataset.timer;
+  delete button.dataset.since;
 };
 const armed = (button) => {
-  if (!button.dataset.confirm || button.dataset.label) return true;
+  if (!button.dataset.confirm) return true;
+  if (button.dataset.label) return performance.now() - Number(button.dataset.since) >= CONFIRM_MIN_MS;
   button.dataset.label = button.textContent;
+  button.dataset.since = String(performance.now());
   button.textContent = button.dataset.confirm;
   button.dataset.timer = String(setTimeout(() => disarm(button), ARM_MS));
   return false;

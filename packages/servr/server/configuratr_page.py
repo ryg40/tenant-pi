@@ -394,8 +394,8 @@ def front_matter(path):
 
 # The skills of the module walkr (SKILL_NAMES of packages/walkr/src/setup.js). Their kit folders are templates: the
 # Walkr setup writes a rendered copy to <base>/skills/<name> for the bases ~/.claude and ~/.agents and records the
-# SHA-256 of each copy in <base>/.walkr-setup.json; the agy step of the kit links ~/.gemini/config/skills/<name> to
-# the copy in ~/.agents/skills (scripts/kit_agy.py).
+# SHA-256 of each copy in <base>/.walkr-setup.json; the agy step of the full edition links ~/.gemini/config/skills/<name> to
+# the copy in ~/.agents/skills.
 WALKR_SKILLS = ('walkr', 'walkr-compare', 'walkr-feedback', 'walkr-wayfinder', 'walkr-grill-me')
 WALKR_PLACEHOLDER = re.compile(r'\{\{(?:LOCAL_COMPARE_COMMAND|LOCAL_FEEDBACK_COMMAND|REPOSITORY)\}\}')
 # Pi: a package source that is not a local path.

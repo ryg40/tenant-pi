@@ -1145,13 +1145,13 @@ test("antigravity privacy: no description, unknown field or other group name of 
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test("openrouter: a key reading of effective_budget gives the spent, limit, percent and reset of the row; the key is in no saved field", async () => {
+test("openrouter: a key reading of effective_budget gives the money left on the $25 scale (full at $25 or more, empty at $0); the key is in no saved field", async () => {
   const dir = await mkdtemp(join(tmpdir(), "openrouter-"));
   try {
     const marker = "MARKER4OR";
     const resetsAt = "2027-01-01T00:00:00Z";
     const bodies: Record<string, unknown> = {
-      key: { data: { label: marker, effective_budget: { scope: "key_limit", limit_usd: 40, spend_usd: 10, remaining_usd: 30, reset_interval: "monthly", resets_at: resetsAt } } },
+      key: { data: { label: marker, effective_budget: { scope: "key_limit", limit_usd: 200, spend_usd: 10, remaining_usd: 190, reset_interval: "monthly", resets_at: resetsAt } } },
       credits: { data: { total_credits: 45, total_usage: 5 } },
     };
     const seen: boolean[] = [];
@@ -1164,14 +1164,12 @@ test("openrouter: a key reading of effective_budget gives the spent, limit, perc
     assert.ok(seen.length > 0 && seen.every(Boolean), "control: each request carries the key");
     assert.equal(result.kind, "reading");
     const status = openrouterStatus(result)!;
-    assert.equal(status.spent, 10); assert.equal(status.limit, 40); assert.equal(status.balance, 40);
-    assert.equal(status.accounts[0].windows[0].percent, 75);
-    assert.equal(status.accounts[0].windows[0].resetsAt, Date.parse(resetsAt));
+    assert.equal(status.spent, 10); assert.equal(status.limit, 200); assert.equal(status.balance, 40);
+    assert.equal(status.accounts[0].windows[0].percent, 100, "a $40 balance (smaller than the $190 limit left) is a full chip");
     const rows = plain(render({ ...healthy(), openrouter: status }, contextStub(), 200, plainPaint, { maximumRows: 12 }));
     assert.ok(rows.some(r => r.startsWith("OpenRouter")), "the footer has the row");
-    const low = result.kind === "reading" ? openrouterStatus({ ...result, reading: { ...result.reading, balance: 4 } }) : undefined;
-    assert.equal(low?.accounts[0].windows[0].percent, 10,
-      "a balance smaller than the limit left sets the chip");
+    const empty = result.kind === "reading" ? openrouterStatus({ ...result, reading: { ...result.reading, balance: 0 } }) : undefined;
+    assert.deepEqual([empty?.accounts[0].windows[0].percent, empty?.state], [0, "warning"], "a balance of $0 is an empty chip and an alert");
     const shared = await readFile(openrouterReadingPath(env), "utf8");
     assert.ok(!shared.includes(marker), "the shared reading holds no key and no other text of the payload");
   } finally { await rm(dir, { recursive: true, force: true }); }

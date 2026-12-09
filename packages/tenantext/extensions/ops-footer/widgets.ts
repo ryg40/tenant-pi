@@ -46,9 +46,9 @@ const chipRest = palette.free;
 export function chipText(w: QuotaWindow): string {
   if (w.level === "unavailable") return `${w.name} n/a`;
   const glyph = w.level === "exhausted" ? "✗ " : w.level === "low" ? "⚠ " : "";
-  return `${glyph}${w.name} ${Math.round(w.percent ?? 0)}%`;
+  return `${glyph}${w.name} ${w.amount ?? `${Math.round(w.percent ?? 0)}%`}`;
 }
-/** A chip whose fill width encodes remaining percent. Text sits inside the chip; the fill boundary passes under the text. */
+/** A chip whose fill width encodes remaining percent (a money chip: the money left on its scale). Text sits inside the chip; the fill boundary passes under the text. */
 export function quotaChip(w: QuotaWindow, paint: Paint, options: { width?: number; aged?: boolean } = {}): string {
   const text = chipText(w);
   if (!paint.color) return `[${text}]`;

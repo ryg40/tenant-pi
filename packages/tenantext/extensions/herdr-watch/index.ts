@@ -7,6 +7,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { findSkillScript, KIT_HERDR_SCRIPTS } from "../../src/herdr-skill.ts";
+import { SLOTS as CLAUDE_ACCOUNT_SLOTS } from "../../claude-code/scripts/claude-accounts.mjs";
 
 export { findSkillScript };
 
@@ -434,7 +435,7 @@ export default function herdrWatch(pi: ExtensionAPI) {
 	}
 
 	/**
-	 * The end of ask.py. Exit 4 after a BLOCKED line: auto_approve.py answer makes the check of watch.py --blocked. When it
+	 * The end of ask.py. Exit 4 after a BLOCKED line: the agy auto-approval helper of the full edition, when present, makes the check of watch.py --blocked. When it
 	 * answered an agy permission card (exit 0), ask.py --wait-only goes on with the time that is left; else the
 	 * notification has exit 4 as before, with the line of the answer step in the stderr text.
 	 */
@@ -648,7 +649,7 @@ export default function herdrWatch(pi: ExtensionAPI) {
 		parameters: Type.Object({
 			harness: stringEnum(HARNESSES, { description: "The agent program: pi, claude or agy (the Antigravity CLI; it gets the role prompt and the task like the other harnesses)" }),
 			role: stringEnum(ROLES, { description: "The role of the task session. coordinator is refused: a coordinator is a primary session." }),
-			account: Type.Optional(stringEnum(["1", "2"] as const, { description: "claude only: start claude1 or claude2 in place of claude, as spawn.py --account. spawn.py refuses it for another harness." })),
+			account: Type.Optional(stringEnum(CLAUDE_ACCOUNT_SLOTS, { description: "claude only: start claude1, claude2 or claude3 in place of claude, as spawn.py --account. spawn.py refuses it for another harness." })),
 			model: Type.Optional(Type.String({ description: "pi: provider/model or a name that pi --list-models finds one time. claude: a model ID or a CLI alias. agy: a slug of agy models. Omit it only when the role models in force or models.json of the herdr skill name a model for the role and the harness: without a model, spawn.py starts no pi or claude pane and the call returns its exit 2; agy starts with its default model. With role models in force, give their exact model ID (no alias) or omit it; another model, or a model, provider, thinking or effort flag in extra_args (for claude also --settings), is refused with exit 5 unless owner_word is given." })),
 			thinking: Type.Optional(Type.String({ description: "off, minimal, low, medium, high, xhigh or max. Omit it for the level of the role models in force (same harness and account; an agy slug that carries an effort keeps it), else of models.json or of the harness." })),
 			cwd: Type.String({ description: "Absolute working directory of the new agent" }),

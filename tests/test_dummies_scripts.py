@@ -880,6 +880,20 @@ class StateTests(Sandbox):
                 self.assertEqual("Pi.\n", recorded.read_text(encoding="utf-8"))
                 recorded.unlink()
 
+    def test_claude_instruction_file_ignores_slot_config_dir_and_keeps_custom_dir(self):
+        state = load_module(STATE, "dummies_state_slot_dir")
+        live = str(self.home / ".claude/CLAUDE.md")
+        custom = self.work / "custom-claude"
+        custom.mkdir()
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=False):
+            for slot in ("1", "2", "3"):
+                slot_dir = self.home / ".local/state/claude-accounts" / slot
+                slot_dir.mkdir(parents=True, exist_ok=True)
+                env = {"HOME": str(self.home), "CLAUDE_CONFIG_DIR": str(slot_dir)}
+                self.assertEqual(live, state.instruction_file("claude", env), f"slot {slot}")
+            custom_env = {"HOME": str(self.home), "CLAUDE_CONFIG_DIR": str(custom)}
+            self.assertEqual(str(custom / "CLAUDE.md"), state.instruction_file("claude", custom_env))
+
 
 class PageTests(Sandbox):
     def page(self, *args, stdin=None, okknow=True, harness=True, **extra):

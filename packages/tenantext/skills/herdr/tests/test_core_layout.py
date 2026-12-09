@@ -110,10 +110,11 @@ class CoreCase(unittest.TestCase):
                     code = exc.code if isinstance(exc.code, int) else 1
         return code, out.getvalue()
 
-    def spawn_run(self, me, role, harness="claude", core=None):
+    def spawn_run(self, me, role, harness="claude", core=None, thinking=None):
         """The `hc run` argv of one spawn.py run, or None when it ran none."""
         core = core or FakeCore(me)
         argv = ["spawn.py", "--harness", harness, "--role", role, "--model", "prov/m", "--cwd", self.home]
+        argv += ["--thinking", thinking] if thinking else []
         with mock.patch.multiple(spawn, app_wait=lambda a, s, **kw: "idle", system_prompt=lambda r, cfg=None: "prompt",
                                  resolve_pi_model=lambda m: m, pi_executable=lambda: "/opt/fake-bin/pi-launcher"), \
                 mock.patch.object(spawn, "herdr") as herdr:
@@ -192,6 +193,13 @@ class RoleTabs(CoreCase):
             self.assertEqual(code, 0)
             self.assertEqual([a for a in run if a.startswith("herdr.split=")], want)
             self.assertNotIn("--no-parent", run)  # the parent stays the caller; for a handoff the app places the pane below it
+
+    def test_the_new_terminal_carries_its_model_and_its_thinking_level_for_the_notes_of_the_core(self):
+        for thinking, want in (("medium", {"agent.model=prov/m", "agent.thinking=medium"}), (None, {"agent.model=prov/m"})):
+            with self.subTest(thinking=thinking):
+                code, run = self.spawn_run(terminal("t1"), "worker", harness="pi", thinking=thinking)
+                self.assertEqual(code, 0)
+                self.assertEqual({a for a in run if a.startswith("agent.")}, want)
 
     def test_the_core_launch_keeps_the_terminal_and_starts_pi_through_pi_executable(self):
         code, run = self.spawn_run(terminal("t1"), "worker", harness="pi")

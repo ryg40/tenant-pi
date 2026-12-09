@@ -1,7 +1,7 @@
 // The Claude Code panel of the kit: the watch row against watchLine() of the agy status line, and its key bindings.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -9,7 +9,7 @@ import { test, type TestContext } from "node:test";
 import { type WatchIo, watchFolder, watchRow } from "../claude-code/hooks/watch-row.ts";
 
 const root = join(import.meta.dirname, "..", "..", "..");
-const agyScript = join(root, "packages", "agy", "scripts", "statusline-ops-footer.mjs");
+const agyScript = join(root, "packages/agy/scripts/statusline-ops-footer.mjs");
 const installScript = join(import.meta.dirname, "..", "claude-code", "install-statusline.mjs");
 
 function scratch(t: TestContext): string {
@@ -33,7 +33,8 @@ const nodeIo: WatchIo = {
 	remove: async path => unlinkSync(path),
 };
 
-test("the watch row gives the text of watchLine() of the agy status line and handles the records the same way", async (t) => {
+// The agy status line is in the full edition only: a clone without the agy package (the core edition) skips the case.
+test("the watch row gives the text of watchLine() of the agy status line and handles the records the same way", { skip: !existsSync(agyScript) && "no packages/agy in this edition" }, async (t) => {
 	const dir = scratch(t);
 	const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
 	t.after(() => sleeper.kill());

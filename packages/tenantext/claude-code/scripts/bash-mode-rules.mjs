@@ -1,5 +1,5 @@
 // The rules of bash-mode, shared by the Claude Code hook (bash-mode.mjs), the Pi extension
-// (extensions/command-rules/bash-mode.ts) and the agy hook (packages/agy/hooks/bash-mode.mjs).
+// (extensions/command-rules/bash-mode.ts) and the agy hook of the full edition, when present.
 // While bash-mode is on for a session, the built-in file, search and web tools are off, the shell
 // tool stays, and the read tool reads only image files. Skills, subagents and MCP tools stay.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";

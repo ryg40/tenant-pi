@@ -88,7 +88,7 @@ The header command form `!<command>` is the one of pi-mcp-adapter 7.0.0 and 7.0.
 
 `okknow auth-header` and the Pi adapter: Claude Code sets `CLAUDE_CODE_MCP_SERVER_URL` for a header helper, and `auth-header` refuses a URL that is not under the configured origin. pi-mcp-adapter sets no such variable, so for Pi the only rule is that standard output is not a terminal. Any process of the user that runs `okknow auth-header` into a pipe gets the header. That process already has the two credential variables in its environment, so it gets nothing new. The header is always for the configured origin: `auth-header` reads no origin from its caller.
 
-Claude Code MCP is a separate step of the user. The header helper runs the CLI with the credentials of the Claude Code process:
+Claude Code MCP is a separate step of the user. The header helper runs the CLI with the credentials of the Claude Code process. Run this step in a shell with `CLAUDE_CONFIG_DIR` unset:
 
 ```sh
 claude mcp add-json -s user okknow "{\"type\":\"http\",\"url\":\"$(okknow origin)/mcp\",\"headersHelper\":\"$HOME/.local/bin/okknow --json auth-header\"}"

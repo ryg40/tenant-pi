@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -667,8 +668,11 @@ class PublicOriginTests(PublicOrigin, unittest.TestCase):
 
     def test_a_public_request_needs_the_login_and_never_reaches_the_local_routes(self):
         self.start()
+        servr_server, _ = server_modules()
+        has_phone = servr_server.phone_routes is not None
         slug = self.scratch.upload('page.html', '<p>stored</p>')
-        for path in ('/', '/artifactr', f'/v/{slug}', '/memory/', '/travelr', '/chat'):
+        paths = ('/', '/artifactr', f'/v/{slug}', '/memory/', '/travelr') + (('/chat',) if has_phone else ())
+        for path in paths:
             status, headers, _ = self.public(path)
             self.assertEqual((303, '/login'), (status, headers.get('location', '').split('?')[0]), path)
         for path in (f'/a/{slug}', '/api/state'):
@@ -694,8 +698,10 @@ class PublicOriginTests(PublicOrigin, unittest.TestCase):
         status, _, body = self.public('/', cookie=cookie)
         self.assertEqual(200, status)
         nav = re.search(r'<nav class="app-nav".*?</nav>', body.decode(), re.DOTALL).group(0)
-        self.assertEqual({'/artifactr', '/walkr', '/memory/', '/travelr', '/chat', '/configuratr'},
-                         set(re.findall(r'href="([^"]*)"', nav)))
+        expected_nav = {'/artifactr', '/walkr', '/memory/', '/travelr', '/configuratr'}
+        if has_phone:
+            expected_nav.add('/chat')
+        self.assertEqual(expected_nav, set(re.findall(r'href="([^"]*)"', nav)))
         self.assertIn('href="/logout"', body.decode())
         status, headers, _ = self.public(f'/a/{slug}', cookie=cookie)
         self.assertEqual((200, f'frame-ancestors {self.origin}'),
@@ -813,32 +819,71 @@ class AppPagesNameTests(unittest.TestCase):
 
 
 class SectionNavTests(unittest.TestCase):
-    def test_each_band_draws_the_same_groups_and_paths_in_the_same_order(self):
-        # Defect: one place that draws the band (the server, the Svelte app, the Walkr page through a front or the
-        # memory viewer) loses a group, a link or the order of the others.
-        def groups(markup):
-            parts = re.findall(r'role="group" aria-label="([^"]*)"|<a href="([^"]*)"', markup)
-            return [(group or None, path or None) for group, path in parts]
+    @staticmethod
+    def _groups(markup):
+        parts = re.findall(r'role="group" aria-label="([^"]*)"|<a href="([^"]*)"', markup)
+        return [(group or None, path or None) for group, path in parts]
 
-        servr_server, _ = server_modules()
-        expected = groups(servr_server.section_links())
-        self.assertEqual(['Live', 'Preview'], [group for group, _ in expected if group])
-        walkr = (ROOT / 'packages/walkr/src/compare-server.js').read_text()
-        walkr = walkr[walkr.index('const SECTIONS ='):walkr.index('const escapeHtml')]
-        memory = (ROOT / 'packages/memory/ui/index.html').read_text()
-        memory = memory[memory.index('<nav class="app-nav"'):memory.index('</nav>', memory.index('<nav class="app-nav"'))]
-        for name, markup in (('walkr', walkr), ('memory', memory)):
-            self.assertEqual(expected, groups(markup), name)
-        shell = (ROOT / 'packages/servr/app/src/lib/client/shell.ts').read_text()
-        shell = shell[shell.index('export const SECTIONS'):]
-        shell = shell[:shell.index('];')]
-        app = re.findall(r"href: '([^']*)'.*?group: '([^']*)'", shell, re.DOTALL)
+    @staticmethod
+    def _drawn_pairs(groups):
         current, drawn = None, []
-        for group, path in expected:
+        for group, path in groups:
             current = group or current
             if path:
                 drawn.append((path, current))
-        self.assertEqual(drawn, app)
+        return drawn
+
+    @staticmethod
+    def _bands(has_chat=None):
+        script = (
+            "import { readFileSync } from 'node:fs';\n"
+            "import { pathToFileURL } from 'node:url';\n"
+            "const root = process.argv[1];\n"
+            "const forced = process.argv[2] === 'false' ? false : undefined;\n"
+            "const url = (rel) => pathToFileURL(`${root}/${rel}`).href;\n"
+            "const { sectionsMarkup } = await import(url('packages/walkr/src/compare-server.js'));\n"
+            "const { renderIndexHtml } = await import(url('packages/memory/lib/web.mjs'));\n"
+            "const { hasChatRoute } = await import(url('packages/servr/app/scripts/has-chat-route.mjs'));\n"
+            "globalThis.__SERVR_HAS_CHAT__ = forced === undefined ? hasChatRoute() : forced;\n"
+            "const { SECTIONS } = await import(url('packages/servr/app/src/lib/client/shell.ts'));\n"
+            "const rawMemory = readFileSync(`${root}/packages/memory/ui/index.html`, 'utf8');\n"
+            "const memoryHtml = forced === undefined ? renderIndexHtml(rawMemory) : renderIndexHtml(rawMemory, forced);\n"
+            "const navStart = memoryHtml.indexOf('<nav class=\"app-nav\"');\n"
+            "const memoryNav = memoryHtml.slice(navStart, memoryHtml.indexOf('</nav>', navStart));\n"
+            "console.log(JSON.stringify({\n"
+            "  walkr: forced === undefined ? sectionsMarkup() : sectionsMarkup(forced),\n"
+            "  memory: memoryNav,\n"
+            "  app: SECTIONS.map((s) => [s.href, s.group]),\n"
+            "}));\n"
+        )
+        node = shutil.which('node')
+        if not node:
+            raise unittest.SkipTest('node is not on PATH')
+        mode = 'false' if has_chat is False else 'auto'
+        done = subprocess.run([node, '--input-type=module', '-e', script, str(ROOT), mode],
+                              capture_output=True, text=True, check=True)
+        return json.loads(done.stdout)
+
+    def test_each_band_draws_the_same_groups_and_paths_in_the_same_order(self):
+        # Defect: one place that draws the band (the server, the Svelte app, the Walkr page through a front or the
+        # memory viewer) loses a group, a link or the order of the others.
+        servr_server, _ = server_modules()
+        expected = self._groups(servr_server.section_links())
+        self.assertEqual(['Live', 'Preview'], [group for group, _ in expected if group])
+        bands = self._bands()
+        for name in ('walkr', 'memory'):
+            self.assertEqual(expected, self._groups(bands[name]), name)
+        self.assertEqual(self._drawn_pairs(expected), [tuple(pair) for pair in bands['app']], 'app')
+
+    def test_without_chat_paths_no_band_or_app_shell_draws_chat(self):
+        servr_server, _ = server_modules()
+        with mock.patch.object(servr_server, 'phone_routes', None):
+            expected = self._groups(servr_server.section_links())
+        self.assertNotIn('/chat', [path for _, path in expected])
+        bands = self._bands(has_chat=False)
+        for name in ('walkr', 'memory'):
+            self.assertEqual(expected, self._groups(bands[name]), name)
+        self.assertEqual(self._drawn_pairs(expected), [tuple(pair) for pair in bands['app']], 'app')
 
 
 @unittest.skipUnless(Path('/proc/net/tcp').is_file(), 'the TCP table of Linux')

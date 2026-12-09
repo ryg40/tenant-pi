@@ -144,8 +144,11 @@ export function mergeChanges(
 // The row actions: Archive on the main list, Restore and Delete on the archive.
 // ---------------------------------------------------------------------------
 // A Delete sends its write only on a second click within ARM_MS, and only for an archived item. The first click arms
-// it; the time limit, or a click elsewhere (disarm), disarms it.
+// it; the time limit, or a click elsewhere (disarm), disarms it. A second click sooner than CONFIRM_MIN_MS after the
+// arm writes nothing and keeps the arm, so a double tap does not delete. hold() ends the time limit of the armed item:
+// the archive page holds the arm while its confirm dialog is open.
 export const ARM_MS = 4000;
+export const CONFIRM_MIN_MS = 500;
 
 export type PressResult =
 	| { kind: 'armed' }
@@ -157,6 +160,7 @@ export type PressResult =
 export type RowActions = {
 	readonly armed: string | null;
 	disarm(): void;
+	hold(): void;
 	press(item: ArtifactrItem, action: ArtifactrAction): Promise<PressResult>;
 };
 
@@ -167,11 +171,19 @@ export function createRowActions(options: {
 }): RowActions {
 	let armed: string | null = null;
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	// True from CONFIRM_MIN_MS after the arm. A timer and no clock, so a change of the system time does not count.
+	let ready = false;
+	let readyTimer: ReturnType<typeof setTimeout> | undefined;
 	const busy = new Set<string>();
 	const arm = (slug: string | null) => {
 		clearTimeout(timer);
+		clearTimeout(readyTimer);
 		armed = slug;
-		if (slug !== null) timer = setTimeout(() => arm(null), options.armMs ?? ARM_MS);
+		ready = false;
+		if (slug !== null) {
+			timer = setTimeout(() => arm(null), options.armMs ?? ARM_MS);
+			readyTimer = setTimeout(() => (ready = true), CONFIRM_MIN_MS);
+		}
 		options.onArmed?.(slug);
 	};
 	return {
@@ -181,6 +193,9 @@ export function createRowActions(options: {
 		disarm() {
 			if (armed !== null) arm(null);
 		},
+		hold() {
+			clearTimeout(timer);
+		},
 		async press(item, action) {
 			if (busy.has(item.slug)) return { kind: 'busy' };
 			if (action === 'delete') {
@@ -189,6 +204,8 @@ export function createRowActions(options: {
 					arm(item.slug);
 					return { kind: 'armed' };
 				}
+				// Too soon after the arm: no write, and the arm stays.
+				if (!ready) return { kind: 'armed' };
 			}
 			if (armed !== null) arm(null);
 			busy.add(item.slug);

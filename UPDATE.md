@@ -24,6 +24,8 @@ A pull changes no file of the profile directory. The profile keeps its `settings
 
 When an update block names a package folder on the line `npm ci --ignore-scripts needed in:`, run `npm ci --ignore-scripts` in that folder.
 
+With `claude-account` slots (`claude1`, `claude2`, `claude3`), run upgrades outside a slot session, because manual `claude plugin ...` and `claude mcp ...` commands follow `CLAUDE_CONFIG_DIR`. An upgrade reaches each account at its next start, and running sessions keep the old config until they restart. After an update that adds a slot, run `node packages/tenantext/claude-code/install-launcher.mjs --slots` again from the checkout that the `claude1` link points into.
+
 ## Checks
 
 A clean clone of a release tag needs no test run. For a clone with your own changes, run the checks. Each command must exit with 0.
@@ -123,7 +125,7 @@ The [Pi-Bolt 1.4.0 release notes](https://github.com/opensec-git/Pi-Bolt/release
 
 Pi 1.8.0 has three breaking changes. On Windows, `getShellConfig()` gives `commandTransport: "env"` for `bash.exe`, and the command goes in the variable that `SHELL_COMMAND_ENV_VAR` names. `SessionManager.open(path)` without `sessionDir` creates the sessions of `/new`, `/fork` and `/clone` in the default folder of the cwd, not in the folder of the opened file. The OpenRouter image API of chat completions is now `openrouter-chat-images`, and `openrouter-images` is the `POST /images` endpoint. No kit file calls `getShellConfig()` or `SessionManager.open()`, and no kit template sets an OpenRouter API. The Tenantext extensions start each program with `execFile` or `spawn` and a fixed program name. The Herdr scripts read Pi sessions in `<agent dir>/sessions/<folder of the cwd>`, the default folder, and no kit launcher opens a session with `--session <path>`. Pi now creates a session folder only at the first write of a session file; the Herdr search of a missing folder finds no file. No kit installer, settings, extension or skill migration is identified. Not verified: Windows, an interactive session and live MCP servers with the new MCP revision 2026-07-28.
 
-`packages/agy-codemode` moves `@earendil-works/pi-codemode` and `@earendil-works/pi-mcp` to 1.8.0. `install.sh` keeps installed 1.7.0 packages, so after this update run `npm ci --ignore-scripts --omit=dev` in `packages/agy-codemode` on a host that uses `agy` with `mcp-codemode`.
+Full edition only. `packages/agy-codemode` moves `@earendil-works/pi-codemode` and `@earendil-works/pi-mcp` to 1.8.0. `install.sh` keeps installed 1.7.0 packages, so after this update run `npm ci --ignore-scripts --omit=dev` in `packages/agy-codemode` on a host that uses `agy` with `mcp-codemode`.
 
 ## The module versions
 
@@ -174,7 +176,7 @@ Do these steps one time on each computer with the old module. With a remote stor
 2. Pull the changes, then run `install.sh --upgrade <name>` with `servr` in place of `artifacts` in `--with`. The run adds `<clone>/packages/servr` to the profile and links `servr`, `artifactr` and their two skills.
 3. Run `servr migrate --dry-run`, then `servr migrate`. It copies the configuration files of the server and the store into the new folders, keeps their modes, and deletes nothing. A second run says `already migrated`.
 4. Do what each `owner:` line of the migration says: rename the Bitwarden item, or move the Vault secret, to the new name. The key stays the same.
-5. Remove the old entries that the `stale:` lines name, for example the entry `<clone>/packages/artifacts` in the `packages` list of the profile settings, `~/.local/bin/artifacts`, the links `~/.claude/skills/artifacts` and `~/.claude/skills/artifacts-server`, and the agy rule link `~/.gemini/config/rules/tenant-kit-artifacts.md`. The installer leaves them.
+5. Remove the old entries that the `stale:` lines name, for example the entry `<clone>/packages/artifacts` in the `packages` list of the profile settings, `~/.local/bin/artifacts`, the links `~/.claude/skills/artifacts` and `~/.claude/skills/artifacts-server`, and the agy rule link `~/.gemini/config/rules/tenant-kit-artifacts.md` (full edition only). The installer leaves them.
 6. Start the server: `servr start`. Log in again in the browser with the same key: the session cookie has a new name.
 7. In each `ops-footer/settings.json` with the key `showArtifactServer`, rename the key to `showServr`.
 

@@ -167,7 +167,7 @@ SHELL_NAMES = frozenset({"bash", "zsh", "sh", "dash", "fish", "ksh"})
 # The foreground program names (`foreground.name` of `hc get`) under which each supported harness runs. A fallback
 # coordinator (_fallback_agent) needs its live harness here and its foreground in the set of that harness.
 # - claude: a live Claude Code terminal reports "claude". The kit launchers claude.sh and claude-slot.sh (claude1,
-#   claude2) and credsync-launch.sh (credsync run) replace themselves with `claude` through exec.
+#   claude2, claude3) and external wrapper scripts replace themselves with `claude` through exec.
 # - pi, pi-bolt: a live Pi terminal and a live Pi-Bolt terminal report "pi". The Pi-Bolt release file is `pi`,
 #   and its start helper replaces itself with that file, so the process name stays `pi` (UPDATE.md).
 # - agy: spawn.py starts the program `agy` (the Antigravity CLI); _proc_is_agy reads the same process name.
@@ -1597,8 +1597,8 @@ HANDOFF_TASK_ROLES = ("researcher", "worker", *REVIEWER_SLOTS)
 def handoff_roles_value(roles):
     """Return `<role>:<harness>:<model>[:<thinking>],...` for the task roles and reviewer slots of the payload, or None.
 
-    A reviewer slot is its key (reviewer2 to reviewer4); a claude choice with an account has the harness field claude1
-    or claude2, as handoff.py --roles reads it."""
+    A reviewer slot is its key (reviewer2 to reviewer4); a claude choice with an account has the harness field claude1,
+    claude2 or claude3, as handoff.py --roles reads it."""
     parts = []
     for role in HANDOFF_TASK_ROLES:
         spec = (roles or {}).get(role)

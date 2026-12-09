@@ -651,8 +651,13 @@ def marketplace_name(clone):
         return "agent-toolkit-for-aws"
 
 
+def claude_env():
+    """Environment for `claude` plugin/MCP calls: always target live ~/.claude and ~/.claude.json."""
+    return {key: value for key, value in os.environ.items() if key != "CLAUDE_CONFIG_DIR"}
+
+
 def claude_json(run, *args):
-    done = run(["claude", *args, "--json"], capture_output=True, text=True)
+    done = run(["claude", *args, "--json"], capture_output=True, text=True, env=claude_env())
     if done.returncode:
         raise RuntimeError("claude " + " ".join(args) + " --json exited " + str(done.returncode))
     try:
@@ -788,7 +793,7 @@ def claude_apply(home, clone, rows, selected, commit, adopt, run=subprocess.run)
             saved[0] = text
 
     def call(*args):
-        done = run(["claude", *args], capture_output=True, text=True)
+        done = run(["claude", *args], capture_output=True, text=True, env=claude_env())
         if done.returncode:
             failed.append(args)
             print("claude-aws: claude " + " ".join(args[:3]) + " exited " + str(done.returncode), file=sys.stderr)

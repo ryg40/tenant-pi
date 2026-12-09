@@ -277,6 +277,33 @@ test("the slot installation keeps an unrelated claude2 and creates no claude1", 
 	f.unchanged();
 });
 
+test("the slot installation adds claude3 beside existing claude1 and claude2 links, and a second run changes nothing", () => {
+	const f = fixture();
+	const directory = join(f.home, ".local", "bin");
+	const target = join(plugin, "bin", "claude-slot.sh");
+	mkdirSync(directory, { recursive: true });
+	symlinkSync(target, join(directory, "claude1"));
+	symlinkSync(target, join(directory, "claude2"));
+	const mtimesBeforeFirst = Object.fromEntries(["claude1", "claude2"].map(name => [name, lstatSync(join(directory, name)).mtimeMs]));
+
+	f.ok(installer, ["--slots"]);
+	for (const name of ["claude1", "claude2", "claude3"]) {
+		const link = join(directory, name);
+		assert.equal(lstatSync(link).isSymbolicLink(), true, name);
+		assert.equal(readlinkSync(link), target, name);
+	}
+	for (const name of ["claude1", "claude2"]) {
+		assert.equal(lstatSync(join(directory, name)).mtimeMs, mtimesBeforeFirst[name], `${name} unchanged on first run`);
+	}
+	const mtimesBeforeSecond = Object.fromEntries(["claude1", "claude2", "claude3"].map(name => [name, lstatSync(join(directory, name)).mtimeMs]));
+
+	f.ok(installer, ["--slots"]);
+	for (const name of ["claude1", "claude2", "claude3"]) {
+		assert.equal(lstatSync(join(directory, name)).mtimeMs, mtimesBeforeSecond[name], `${name} unchanged on second run`);
+	}
+	f.unchanged();
+});
+
 test("ordinary Claude installation preserves native arguments and unapproved starts", () => {
 	const f = fixture();
 	f.ok(installer, ["--claude"]);

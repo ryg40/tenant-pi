@@ -601,6 +601,20 @@ class CheckTests(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertIn("publish_secret_pattern: " + path, result.stderr)
 
+    def test_core_edition_excludes_listed_paths(self):
+        self.add("docs/drop.md", "# Drop\n")
+        self.add("scripts/editions/core.txt", "docs/drop.md\n")
+        self.add("scripts/editions/core-allow.txt", "# empty\n")
+        files = repository_files(self.root)
+        full_names = set(publish_check.publish_files(files, root=self.root))
+        core_names = set(publish_check.publish_files(files, root=self.root, edition="core"))
+        self.assertIn("docs/drop.md", full_names)
+        self.assertNotIn("docs/drop.md", core_names)
+        self.assertIn("scripts/editions/core.txt", core_names)
+        self.assertIn("scripts/editions/core-allow.txt", core_names)
+        checked = publish_check.check(root=self.root, files=self.explicit, edition="core")
+        self.assertNotIn("docs/drop.md", checked)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -22,6 +22,28 @@ python3 scripts/publish_portable.py            # checks, snapshot, tag, push to 
 `scripts/publish_check.py` accepts a private copy with reviewed exclusions and a portable copy without those files.
 A reader of the published copy can run the same checks.
 
+## Core edition
+
+The core edition publishes the portable set minus the paths in `scripts/editions/core.txt` (the `agy` parts and the phone parts of `servr`). The full edition publishes to the repository `tenant-pi` (the remote `github`), and the core edition publishes to the repository `tenant-pi-core` of the same account (the remote `github-core`). Both `scripts/editions/core.txt` and `scripts/editions/core-allow.txt` stay in the published tree.
+
+```sh
+python3 scripts/publish_portable.py --edition core --remote <core remote> --no-push
+python3 scripts/publish_portable.py --edition core --remote <core remote>
+```
+
+- **Order**: publish the full edition first, then the core edition from the same committed `HEAD`. Both release notes record that source commit.
+- **Branch rules**: `--edition core` defaults to `portable-core` and refuses any branch outside `portable-core` or `portable-core/*`. The full edition refuses `portable-core` and `portable-core/*`.
+- **Remote rule**: `--edition core` refuses the default remote `github` (which receives the full edition) and refuses when no remote named `github` is configured, because it compares against `github` to prove that `--remote` is not the full repository. It requires `--remote` to be another configured Git remote name (not a URL or path) whose push URL differs from the push URL of `github` across HTTPS, SSH and SCP forms. When a remote named `github-core` is configured, the full edition refuses any `--remote` whose push URL matches a push URL of `github-core`. For SSH and SCP URLs, the comparison resolves host aliases with `ssh -G` and maps `ssh.github.com` (port 443) to `github.com`. Both refusals run before any check, build or ref write.
+- **Tag chain and edition check**: core tags use the prefix `core/` (`core/<yyyymmdd>-<source sha>`), separate from the `portable/` chain. Before writing a commit or tag, the publisher runs `scripts/edition_check.py` in fail mode on the candidate snapshot tree with the file list of the source commit (`--source`). Release notes record the edition, the SHA-256 of the edition list and allow list, the edition check line, the source commit and the snapshot commit.
+- **Manual release check on the core archive**: before pushing a core snapshot, export it and run the full check set on the reduced tree with the package dependencies installed as CI installs them:
+
+```sh
+tmp=$(mktemp -d)
+git archive portable-core | tar -x -C "$tmp"
+# Install npm packages for the kept packages in "$tmp" as .github/workflows/checks.yml does, then:
+python3 "$tmp/scripts/check.py" --all
+```
+
 ## Offline checks and local stamps
 
 [The combined offline check](guides/release-checklist.md#combined-offline-check) describes `scripts/check.py`.

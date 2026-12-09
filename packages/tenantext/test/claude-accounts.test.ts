@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountsRoot, AccountError, adopt, use } from "../claude-code/scripts/claude-accounts.mjs";
+import { accountsRoot, AccountError, adopt, status, use } from "../claude-code/scripts/claude-accounts.mjs";
 import { createAnthropicMeter } from "../extensions/anthropic-usage/accounts.ts";
 import { parseAnthropicSettings } from "../extensions/anthropic-usage/settings.ts";
 import { fileSharedStore, sharedReadingPath } from "../extensions/anthropic-usage/shared.ts";
@@ -45,6 +45,27 @@ test("use saves the live login to its slot first, then changes only claudeAiOaut
 		assert.deepEqual(f.read(f.claudeJson), { oauthAccount: account("two"), projects: { kept: 1 }, theme: "dark" });
 		assert.equal(statSync(f.credentials).mode & 0o777, 0o600);
 		assert.equal(statSync(f.claudeJson).mode & 0o777, 0o600);
+	} finally { f.done(); }
+});
+
+test("use 3 saves the live login back to its own slot first, then makes slot 3 live", () => {
+	const f = fixtureHome();
+	try {
+		f.write(f.credentials, { claudeAiOauth: oauth("one"), mcpOAuth: { server: { kept: true } } });
+		f.write(f.claudeJson, { oauthAccount: account("one"), projects: { kept: 1 } });
+		adopt("1", { env: f.env, home: f.home, now: NOW });
+		f.write(f.slot("2", ".credentials.json"), { claudeAiOauth: oauth("two") });
+		f.write(f.slot("2", ".claude.json"), { oauthAccount: account("two") });
+		f.write(f.slot("3", ".credentials.json"), { claudeAiOauth: oauth("three") });
+		f.write(f.slot("3", ".claude.json"), { oauthAccount: account("three") });
+		const renewed = { ...oauth("one"), accessToken: part("onerenewed"), refreshToken: part("onerotated") };
+		f.write(f.credentials, { claudeAiOauth: renewed, mcpOAuth: { server: { kept: true } } });
+
+		use("3", { env: f.env, home: f.home, now: NOW + 1000 });
+		assert.deepEqual(f.read(f.slot("1", ".credentials.json")).claudeAiOauth, renewed, "the renewed live login is saved to slot 1");
+		assert.deepEqual(f.read(f.slot("2", ".credentials.json")).claudeAiOauth, oauth("two"), "slot 2 is unchanged");
+		assert.deepEqual(f.read(f.credentials), { claudeAiOauth: oauth("three"), mcpOAuth: { server: { kept: true } } });
+		assert.deepEqual(f.read(f.claudeJson), { oauthAccount: account("three"), projects: { kept: 1 } });
 	} finally { f.done(); }
 });
 
@@ -169,5 +190,45 @@ test("the usage reading of one account never shows on the row of the other after
 		// The first client after the switch, with failed requests: each row keeps its own last reading.
 		now += 6 * 60_000; fail = true;
 		assert.deepEqual(rows(await first.refresh(true)), [[70], [20]]);
+	} finally { f.done(); }
+});
+
+test("status reports real slot entries that also exist in ~/.claude as unshared, ignoring links and slot-own files", () => {
+	const f = fixtureHome();
+	try {
+		f.write(f.credentials, { claudeAiOauth: oauth("one") });
+		f.write(f.claudeJson, { oauthAccount: account("one") });
+		adopt("1", { env: f.env, home: f.home, now: NOW });
+		f.write(f.slot("2", ".credentials.json"), { claudeAiOauth: oauth("two") });
+		f.write(f.slot("2", ".claude.json"), { oauthAccount: account("two") });
+		f.write(f.slot("3", ".credentials.json"), { claudeAiOauth: oauth("three") });
+		f.write(f.slot("3", ".claude.json"), { oauthAccount: account("three") });
+
+		// Shared entries in ~/.claude: CLAUDE.md, settings.json, skills/.
+		writeFileSync(join(f.home, ".claude", "CLAUDE.md"), "shared-secret-marker");
+		writeFileSync(join(f.home, ".claude", "settings.json"), "{}");
+		mkdirSync(join(f.home, ".claude", "skills"), { recursive: true });
+		mkdirSync(join(f.home, ".claude", "backups"), { recursive: true });
+
+		// Slot 1 (live): a real directory in its slot folder is not reported as unshared.
+		mkdirSync(f.slot("1", "skills"), { recursive: true });
+
+		// Slot 2: CLAUDE.md is a real file (unshared), settings.json is a symlink (shared), backups is slot-own.
+		writeFileSync(f.slot("2", "CLAUDE.md"), "own-content-never-printed");
+		symlinkSync(join(f.home, ".claude", "settings.json"), f.slot("2", "settings.json"));
+		mkdirSync(f.slot("2", "backups"), { recursive: true });
+		writeFileSync(f.slot("2", "slot-only.txt"), "not-in-main");
+
+		// Slot 3: skills is a real directory (unshared).
+		mkdirSync(f.slot("3", "skills"), { recursive: true });
+
+		const report = status({ env: f.env, home: f.home, now: NOW });
+		const bySlot = Object.fromEntries(report.slots.map(s => [s.slot, s.unshared]));
+		assert.deepEqual(bySlot["1"], []);
+		assert.deepEqual(bySlot["2"], ["CLAUDE.md"]);
+		assert.deepEqual(bySlot["3"], ["skills"]);
+		const serialized = JSON.stringify(report);
+		assert.equal(serialized.includes("shared-secret-marker"), false);
+		assert.equal(serialized.includes("own-content-never-printed"), false);
 	} finally { f.done(); }
 });

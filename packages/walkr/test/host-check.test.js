@@ -3,6 +3,7 @@ import test from "./posix-only-mode.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { hasChatSection } from "../src/compare-server.js";
 import { createServer } from "../src/server.js";
 import { listen, request, useScratchDir } from "./server-fixtures.js";
 import { tmpRoot } from "./tmp-root.js";
@@ -76,7 +77,9 @@ test("the public host needs the public Origin for a page write and never takes t
   // The page and its reads work on the public host, and the page has the sections of servr.
   const publicPage = await as({}, { route: made.json.path.split("#")[0] });
   assert.equal(publicPage.status, 200);
-  assert.match(publicPage.text, /<nav class="app-nav"[^>]*>.*Artifactr.*Chatr.*href="\/logout"/);
+  assert.match(publicPage.text, /<nav class="app-nav"[^>]*>.*Artifactr.*Walkr.*href="\/logout"/);
+  if (hasChatSection()) assert.match(publicPage.text, /<nav class="app-nav"[^>]*>.*href="\/chat"/);
+  else assert.doesNotMatch(publicPage.text, /href="\/chat"/);
   assert.doesNotMatch(page.text, /class="app-nav"/);
   assert.equal((await as({}, { route: `${api}/history`, token: pageToken })).status, 200);
   // A page write: no Origin and a foreign Origin are refused; the public Origin passes.

@@ -102,11 +102,13 @@ optional_modules=wiki,hermes,mcp,$desktop_module,okknow,servr,heliumpublic,walkr
 # memory-search too: its tool guidelines go into each prompt, and its main store openviking is a manual module.
 # The AWS rows: the components of config/manifest.json with a git source (scripts/kit_aws.py). all leaves them out.
 aws_modules=aws-core,aws-agents,aws-data-analytics,aws-agents-for-devsecops,aws-startup-advisor,aws-emulator
+manual_modules="mcp-codemode, memory-search"
+[ -d "$kit/packages/agy" ] && manual_modules="$manual_modules, agy"
 # The checks of a --with value that ask nothing and write nothing. A refused platform exits before the first write.
 check_modules() {
   case ,$modules, in
     ,all,) modules=$optional_modules ;;
-    *,all,*) fail "all stands alone; use $optional_modules, mcp-codemode, memory-search, agy, $aws_modules, all or none" ;;
+    *,all,*) fail "all stands alone; use $optional_modules, $manual_modules, $aws_modules, all or none" ;;
   esac
   # The memory viewer is a section of servr, the local server of the servr module.
   case ,$modules, in
@@ -126,6 +128,10 @@ check_modules() {
       case ,$modules, in
         *,mcp,*) fail "choose one of mcp and mcp-codemode; see docs/guides/modules.md#mcp-with-codemode" ;;
       esac ;;
+  esac
+  # agy is in the full edition only: a clone without the agy package (the core edition) refuses it before a write.
+  case ,$modules, in
+    *,agy,*) [ -d "$kit/packages/agy" ] || fail "agy is not in this edition" ;;
   esac
   case ,$modules, in
     *,computer-use,*) [ "$(uname -s)" = Linux ] || fail "computer-use supports Linux only. On macOS use computer-use-macos; see docs/guides/modules.md#computer-use" ;;
@@ -196,12 +202,15 @@ if [ -z "$modules" ] && [ "$ui" != plain ] && [ "$approved" != yes ] &&
         [ -z "$claude_aws" ] || set -- "$@" --claude-aws
         [ "$adopt" = no ] || set -- "$@" --adopt-aws
         [ -z "$runtime_choice" ] || set -- "$@" --runtime "$runtime_choice"
+        # A clone without the agy package (the core edition) has no agy: the screen leaves out its item.
+        tui_hide=
+        [ -d "$kit/packages/agy" ] || tui_hide=agy
         # Ctrl-C ends the run as q does. The screen restores the terminal first; the trap runs after it exits.
         trap 'fail "cancelled"' INT
         if ! profile_state=$(python3 "$kit/scripts/kit_inventory.py" "$@"); then
           echo 'tui:     the inventory did not run (see the line above), so the plain questions follow' >&2
         elif selection=$(printf '%s\n' "$profile_state" |
-            python3 "$kit/scripts/kit_tui.py" --inventory - --catalog "$kit/config/catalog.json" --no-remove \
+            python3 "$kit/scripts/kit_tui.py" --inventory - --catalog "$kit/config/catalog.json" --no-remove --hide "$tui_hide" \
               --choices "$optional_modules,mcp-codemode,memory-search,agy,$aws_modules" --exclusive mcp,mcp-codemode --replaces mcp-codemode=mcp \
               --requires aws-agents=aws-core --requires aws-data-analytics=aws-core \
               --requires aws-agents-for-devsecops=aws-core --requires aws-startup-advisor=aws-core \
@@ -243,7 +252,7 @@ print("on" if "dummies" in data["enable"] else "")
 fi
 # all holds mcp, and mcp-codemode replaces it, so all leaves out mcp-codemode. all leaves out memory-search, agy and the
 # AWS rows too.
-if [ -z "$modules" ]; then ask "Optional modules [$optional_modules, mcp-codemode, memory-search, agy, $aws_modules, all or none]:"; modules=$answer; asked=yes; fi
+if [ -z "$modules" ]; then ask "Optional modules [$optional_modules, $manual_modules, $aws_modules, all or none]:"; modules=$answer; asked=yes; fi
 check_modules
 # A module that needs consent and that the screen turned on gets an explicit yes here. A no cancels the run.
 if [ -n "$tui_consent" ]; then
@@ -599,7 +608,7 @@ esac'''
     if 'heliumpublic' in modules:
         skills += [heliumpublic_package / item for item in manifest['components']['heliumpublic']['resources']['skills']]
     # The skills that the Configuratr page turned off for Claude Code get no link (scripts/kit_skills_off.py); a bad
-    # record counts as no skill turned off. scripts/kit_agy.py reads the same record for agy.
+    # record counts as no skill turned off. The agy installer of the full edition reads the same record for agy.
     off_names, off_note = kit_skills_off.read(home)
     off_record = kit_skills_off.path(home)
 
@@ -613,7 +622,7 @@ esac'''
         if 'servr' in modules:
             args.append('--artifactr')
         if 'memory-search' in modules:
-            # The agy skill of the memory search; with it, scripts/kit_agy.py also links its rule and allow rule.
+            # The agy skill of the memory search; with it, the agy installer of the full edition also links its rule and allow rule.
             args += ['--skill', str(memory_search_package / 'agy-skills/memory-search')]
         if 'walkr' in modules:
             # The Walkr skills of the kit are templates: agy gets links to the copies that the Walkr setup renders.
@@ -947,8 +956,9 @@ esac'''
     elif action == 'plugin':
         # Compare the installed Claude Code plugin with the kit pin; report a difference, never hide it.
         import subprocess
+        claude_env = {k: v for k, v in os.environ.items() if k != 'CLAUDE_CONFIG_DIR'}
         pin = manifest['components']['computer-use']['source']['spec'].rsplit('@', 1)[1]
-        listed = subprocess.run(['claude', 'plugin', 'list', '--json'], capture_output=True, text=True)
+        listed = subprocess.run(['claude', 'plugin', 'list', '--json'], capture_output=True, text=True, env=claude_env)
         if listed.returncode:
             fail('`claude plugin list --json` exited ' + str(listed.returncode) + '; kit pin ' + pin)
         try:
@@ -970,14 +980,15 @@ esac'''
     elif action == 'tenantext-plugin':
         # The kit plugin for the user: add the marketplace and install the plugin when absent, else update both.
         import subprocess
+        claude_env = {k: v for k, v in os.environ.items() if k != 'CLAUDE_CONFIG_DIR'}
 
         def claude(*args):
-            done = subprocess.run(['claude', *args])
+            done = subprocess.run(['claude', *args], env=claude_env)
             if done.returncode:
                 fail('`claude ' + ' '.join(args) + '` exited ' + str(done.returncode))
 
         def listed(*args):
-            done = subprocess.run(['claude', *args, '--json'], capture_output=True, text=True)
+            done = subprocess.run(['claude', *args, '--json'], capture_output=True, text=True, env=claude_env)
             if done.returncode:
                 fail('`claude ' + ' '.join(args) + ' --json` exited ' + str(done.returncode))
             try:
@@ -1243,11 +1254,11 @@ PY
       fi
     fi ;;
 esac
-# agy: the rules, the kit skills, the command rules and, with the OpenViking Claude Code plugin, the memory hooks in
-# ~/.gemini/config (scripts/kit_agy.py). With walkr, also the links to the Walkr skills that the Walkr setup renders
+# agy (full edition only): the rules, the kit skills, the command rules and, with the OpenViking Claude Code plugin, the memory hooks in
+# ~/.gemini/config (handled by the agy installer). With walkr, also the links to the Walkr skills that the Walkr setup renders
 # into ~/.agents/skills, so this step runs after the walkr step. Without that folder the step prints one line and
-# writes nothing. A later run without agy removes nothing: python3 scripts/kit_agy.py remove does that.
-# With mcp-codemode too: first the dependencies of the codemode server of agy (packages/agy-codemode), then the step
+# writes nothing. A later run without agy removes nothing: the remove subcommand of the agy installer does that.
+# With mcp-codemode too: first the dependencies of the codemode server of agy (full edition only), then the step
 # writes its entry, its list file and the allow rule of codemode_read.
 agy_failed=no
 case ,$modules, in
@@ -1298,14 +1309,15 @@ if [ "$dummies" = yes ]; then
 fi
 plugin_failed=no
 if [ "$plugin" = yes ]; then
+  # Target live ~/.claude and ~/.claude.json even if run inside a slot session (CLAUDE_CONFIG_DIR set).
   # On a rerun the marketplace exists and its add can fail; continue only when the list names it.
-  if claude plugin marketplace add agent-sh/computer-use-linux; then :
-  elif claude plugin marketplace list 2>/dev/null | grep -q computer-use-linux; then
+  if (unset CLAUDE_CONFIG_DIR; claude plugin marketplace add agent-sh/computer-use-linux); then :
+  elif (unset CLAUDE_CONFIG_DIR; claude plugin marketplace list 2>/dev/null) | grep -q computer-use-linux; then
     echo "plugin:  the marketplace computer-use-linux exists"
   else
     plugin_failed=yes
   fi
-  if [ "$plugin_failed" = no ] && claude plugin install computer-use-linux@computer-use-linux; then
+  if [ "$plugin_failed" = no ] && (unset CLAUDE_CONFIG_DIR; claude plugin install computer-use-linux@computer-use-linux); then
     helper plugin || plugin_failed=yes
   else
     plugin_failed=yes

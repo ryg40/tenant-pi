@@ -1,4 +1,5 @@
-// The decider ranker: one `choice` question over the memory candidates to the local decision model.
+// The decider ranker: one `choice` question over the memory candidates to the local decision model. It also
+// holds `askNoul`, one yes-or-no question about a prompt, for the gate of the shadow run (`gate.mjs`).
 // Plain ESM with no import of Pi, Claude Code or packages/tenantext. The loopback check and the health
 // check are ports of packages/tenantext/owner-popup/decider.ts (`assertLoopbackUrl`, `checkDeciderHealth`).
 // It prints and logs nothing: no key, no candidate text.
@@ -243,7 +244,58 @@ function fallback(prepared, reason) {
 	};
 }
 
+// One decider call at a time in each process: the ranker and the yes-or-no question (`askNoul`) share this flag.
 let busy = false;
+
+/**
+ * One `POST /v1/systemone` with the guards of every caller: the loopback check, the key, the `busy` flag,
+ * the health check and the limits (`deciderLimits`). `buildBody(model)` gives the request object.
+ * Resolves `{ json }` with the parsed answer, or `{ reason }` with the fallback reason. It never throws.
+ */
+async function askDecider(buildBody, options) {
+	let target;
+	try {
+		target = loopbackTarget(options.baseUrl ?? DEFAULT_DECIDER_URL);
+	} catch {
+		return { reason: "not loopback" };
+	}
+	const env = options.env ?? process.env;
+	const key = options.apiKey !== undefined ? options.apiKey : env[KEY_ENV];
+	if (typeof key !== "string" || !key) return { reason: "no key" };
+	if (busy) return { reason: "busy" };
+	busy = true;
+	try {
+		const signal = options.signal;
+		const limits = deciderLimits(options);
+		if (!(await healthy(target, limits.healthTimeoutMs, signal))) return { reason: "decider down" };
+		const body = JSON.stringify(buildBody(options.model ?? DEFAULT_DECIDER_MODEL));
+		let res;
+		try {
+			res = await exchange(target, {
+				method: "POST",
+				path: "/v1/systemone",
+				headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body), Authorization: `Bearer ${key}` },
+				body,
+				timeoutMs: limits.questionTimeoutMs,
+				signal,
+			});
+		} catch (error) {
+			return { reason: isTimeoutError(error) ? "decider slow" : error?.name === "TooLarge" ? "bad answer" : "decider error" };
+		}
+		// A redirect is a bad answer: it is never followed.
+		if (res.status >= 300 && res.status < 400) return { reason: "bad answer" };
+		if (res.status !== 200) return { reason: `decider http ${res.status}` };
+		try {
+			return { json: JSON.parse(res.text) };
+		} catch {
+			return { reason: "bad answer" };
+		}
+	} catch {
+		return { reason: "decider error" };
+	} finally {
+		busy = false;
+	}
+}
 
 /**
  * Rank `candidates` (`{ id, text }[]`) for `query` with the decider. Returns `{ ranked, fallback, reason }`, and
@@ -259,52 +311,37 @@ export async function rankWithDecider(query, candidates, options = {}) {
 	const prepared = prepareCandidates(candidates, candidateLimit(options.maxCandidates));
 	if (!prepared.length) return { ranked: [], fallback: true, reason: "no candidates" };
 	if (typeof query !== "string" || !query.trim()) return fallback(prepared, "no query");
-	let target;
-	try {
-		target = loopbackTarget(options.baseUrl ?? DEFAULT_DECIDER_URL);
-	} catch {
-		return fallback(prepared, "not loopback");
-	}
-	const env = options.env ?? process.env;
-	const key = options.apiKey !== undefined ? options.apiKey : env[KEY_ENV];
-	if (typeof key !== "string" || !key) return fallback(prepared, "no key");
-	if (busy) return fallback(prepared, "busy");
-	busy = true;
-	try {
-		const signal = options.signal;
-		const limits = deciderLimits(options);
-		if (!(await healthy(target, limits.healthTimeoutMs, signal))) return fallback(prepared, "decider down");
-		const body = JSON.stringify(buildRankPayload(query, prepared, options.model ?? DEFAULT_DECIDER_MODEL));
-		let res;
-		try {
-			res = await exchange(target, {
-				method: "POST",
-				path: "/v1/systemone",
-				headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body), Authorization: `Bearer ${key}` },
-				body,
-				timeoutMs: limits.questionTimeoutMs,
-				signal,
-			});
-		} catch (error) {
-			return fallback(prepared, isTimeoutError(error) ? "decider slow" : error?.name === "TooLarge" ? "bad answer" : "decider error");
-		}
-		// A redirect is a bad answer: it is never followed.
-		if (res.status >= 300 && res.status < 400) return fallback(prepared, "bad answer");
-		if (res.status !== 200) return fallback(prepared, `decider http ${res.status}`);
-		let json;
-		try {
-			json = JSON.parse(res.text);
-		} catch {
-			return fallback(prepared, "bad answer");
-		}
-		const probabilities = parseRankResponse(json, prepared.length);
-		if (!probabilities) return fallback(prepared, "bad answer");
-		return { ranked: keepRanked(prepared, probabilities), order: rankOrder(prepared, probabilities), fallback: false, reason: "ok" };
-	} catch {
-		return fallback(prepared, "decider error");
-	} finally {
-		busy = false;
-	}
+	const answer = await askDecider((model) => buildRankPayload(query, prepared, model), options);
+	if (answer.reason) return fallback(prepared, answer.reason);
+	const probabilities = parseRankResponse(answer.json, prepared.length);
+	if (!probabilities) return fallback(prepared, "bad answer");
+	return { ranked: keepRanked(prepared, probabilities), order: rankOrder(prepared, probabilities), fallback: false, reason: "ok" };
+}
+
+const NOUL_ID = "gate";
+
+/**
+ * One yes-or-no (`noul`) question about `prompt`. Resolves `{ p, reason: "ok" }` with the probability of yes, or
+ * `{ p: null, reason }` on a fallback. The prompt loses its privacy placeholders. Same guards, limits, options and
+ * `busy` flag as `rankWithDecider`; it never throws.
+ * @param {string} prompt
+ * @param {string} instructions
+ * @param {{baseUrl?: string, model?: string, apiKey?: string, env?: Record<string, string|undefined>,
+ *   healthTimeoutMs?: number, questionTimeoutMs?: number, signal?: AbortSignal}} [options]
+ */
+export async function askNoul(prompt, instructions, options = {}) {
+	const text = stripPrivacyTokens(prompt);
+	if (!text) return { p: null, reason: "no query" };
+	const answer = await askDecider((model) => ({
+		model,
+		state: { prompt: text },
+		questions: { [NOUL_ID]: { type: "noul", instructions } },
+	}), options);
+	if (answer.reason) return { p: null, reason: answer.reason };
+	const gate = isRecord(answer.json) && isRecord(answer.json.answers) ? answer.json.answers[NOUL_ID] : undefined;
+	const value = isRecord(gate) ? gate.noul : undefined;
+	if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) return { p: null, reason: "bad answer" };
+	return { p: value, reason: "ok" };
 }
 
 /**

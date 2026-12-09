@@ -10,7 +10,8 @@ untracked and not ignored. The check selects:
     the Python test folders of PACKAGE_PY) and each root test module that names the file or a folder of it;
   - any other changed file: all root test modules.
 Each run also parses the tracked JSON files and Markdown frontmatter, scans the tree with
-scripts/scan.sh and runs git diff --check. --all, or no merge base, selects everything.
+scripts/scan.sh and runs git diff --check. --all, or no merge base, selects everything; --all
+also runs scripts/edition_check.py in fail mode on the working tree.
 Only --all with tier full on a clean tree, with nothing skipped, writes the stamp.
 """
 import sys
@@ -35,7 +36,7 @@ import subprocess
 import tempfile
 import time
 
-CHECK_SET_VERSION = 2
+CHECK_SET_VERSION = 3
 MAX_SHARD_TIMEOUT = 86_400
 ROOT = Path(__file__).resolve().parents[1]
 # The publish rules run when a snapshot is cut (scripts/publish_portable.py), not here.
@@ -345,6 +346,9 @@ def checks(root, tier, jobs, shard_timeout=900, everything=False):
             parts.append((name, "skipped (betterleaks not found; the pre-push hook still scans each push)"))
         else:
             parts.append((name, (command, root)))
+    if everything and (root / "scripts/edition_check.py").is_file() and (root / "scripts/editions/core.txt").is_file():
+        parts.append(("edition", ((sys.executable, "-B", "scripts/edition_check.py",
+                                   "--root", str(root), "--fail", "--allow-listed"), root)))
 
     def shard(module):
         try:

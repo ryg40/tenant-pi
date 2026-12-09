@@ -1,7 +1,15 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import ThemeSwitch from '../lib/ThemeSwitch.svelte';
-	import { isChatPath, sectionGroups, sectionLinks } from '../lib/client/shell.ts';
+	import {
+		BAND_COUNTS_MS,
+		getBandCounts,
+		isChatPath,
+		sectionBadge,
+		sectionGroups,
+		sectionLinks,
+		type BandCounts
+	} from '../lib/client/shell.ts';
 	import '../lib/app.css';
 
 	let { data, children } = $props();
@@ -15,6 +23,36 @@
 	// servr-band in the head of that host).
 	const chat = $derived(isChatPath(page.url.pathname));
 	const noBand = document.querySelector('meta[name="servr-band"][content="none"]') !== null;
+
+	// The count badges of the links (sectionBadge): read on load, every BAND_COUNTS_MS while the page is visible and at
+	// once when it is shown again. A failed read shows no badge.
+	let counts = $state<BandCounts | null>(null);
+	$effect(() => {
+		if (!data.session.ok || (chat && noBand)) {
+			counts = null;
+			return;
+		}
+		let alive = true;
+		let busy = false;
+		const read = async () => {
+			if (busy || document.hidden) return;
+			busy = true;
+			const result = await getBandCounts();
+			if (alive) counts = result.ok ? result.value : null;
+			busy = false;
+		};
+		const shown = () => {
+			if (!document.hidden) void read();
+		};
+		void read();
+		const timer = setInterval(read, BAND_COUNTS_MS);
+		document.addEventListener('visibilitychange', shown);
+		return () => {
+			alive = false;
+			clearInterval(timer);
+			document.removeEventListener('visibilitychange', shown);
+		};
+	});
 </script>
 
 {#if !(chat && noBand)}
@@ -25,10 +63,17 @@
 				<span class="nav-group" role="group" aria-label={group.name}>
 					<span class="nav-label" aria-hidden="true">{group.name}</span>
 					{#each group.links as item (item.id)}
+						{@const badge = sectionBadge(item.id, counts)}
 						{#if item.soft}
-							<a href={item.href} aria-current={item.current ? 'page' : undefined}>{item.label}</a>
+							<a href={item.href} aria-current={item.current ? 'page' : undefined}
+								>{item.label}{#if badge}<span class="nav-count" role="img" aria-label={badge.label}>{badge.count}</span
+									>{/if}</a
+							>
 						{:else}
-							<a href={item.href} data-sveltekit-reload>{item.label}</a>
+							<a href={item.href} data-sveltekit-reload
+								>{item.label}{#if badge}<span class="nav-count" role="img" aria-label={badge.label}>{badge.count}</span
+									>{/if}</a
+							>
 						{/if}
 					{/each}
 				</span>

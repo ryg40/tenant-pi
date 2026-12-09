@@ -75,9 +75,9 @@ function runStatusline(root: string, stub: string, input: Record<string, unknown
 	return { result, cacheDir: join(cacheHome, "claude-pi-footer") };
 }
 
-function runInstaller(args: string[], home: string) {
+function runInstaller(args: string[], home: string, extraEnv: NodeJS.ProcessEnv = {}) {
 	return spawnSync(process.execPath, ["--no-warnings", installScript, ...args], {
-		env: { PATH: process.env.PATH, HOME: home },
+		env: { PATH: process.env.PATH, HOME: home, ...extraEnv },
 		encoding: "utf8",
 		timeout: 10_000,
 	});
@@ -324,4 +324,25 @@ test("install-statusline preserves a user statusLine unless --replace is passed"
 	assert.equal(removeEdited.status, 0, removeEdited.stderr);
 	assert.equal(readFileSync(settingsPath, "utf8"), editedText);
 	assert.deepEqual(JSON.parse(readFileSync(recordPath, "utf8")), { version: 1, statusLine: null });
+});
+
+test("install-statusline writes live ~/.claude when CLAUDE_CONFIG_DIR is a slot folder, and refuses explicit --claude-dir on a slot folder", (t) => {
+	const root = scratch(t);
+	const home = join(root, "home");
+	const liveDir = join(home, ".claude");
+	const slot2 = join(home, ".local", "state", "claude-accounts", "2");
+	mkdirSync(liveDir, { recursive: true });
+	mkdirSync(slot2, { recursive: true });
+
+	// Inherited CLAUDE_CONFIG_DIR pointing to slot 2 redirects to live ~/.claude.
+	const applied = runInstaller(["apply"], home, { CLAUDE_CONFIG_DIR: slot2 });
+	assert.equal(applied.status, 0, applied.stderr);
+	assert.equal(existsSync(join(liveDir, "settings.json")), true);
+	assert.equal(existsSync(join(slot2, "settings.json")), false);
+
+	// Explicit --claude-dir pointing to slot 2 refuses and writes nothing there.
+	const refused = runInstaller(["apply", "--claude-dir", slot2], home);
+	assert.equal(refused.status, 1);
+	assert.equal(existsSync(join(slot2, "settings.json")), false);
+	assert.equal(existsSync(join(slot2, "tenantext")), false);
 });

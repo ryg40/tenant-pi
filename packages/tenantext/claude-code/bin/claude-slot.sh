@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# claude1 and claude2: start Claude Code with the login of one claude-account slot.
+# claude1, claude2 and claude3: start Claude Code with the login of one claude-account slot.
 # See packages/tenantext/docs/claude-accounts.md.
 #
-# Both commands use the settings, plugins, skills, hooks, memory, MCP servers and sessions of plain `claude`.
+# All commands use the settings, plugins, skills, hooks, memory, MCP servers and sessions of plain `claude`.
 # Only the login is different.
 #
 # claude-slot.mjs, beside the real path of this script, makes every check before any change. It refuses when the
 # state file of the store or the live login does not agree with the slot. Then:
 # - The active slot (`active` in the state file of the store) is the live login in ~/.claude.
 #   Its command starts plain `claude`. So one login is never used from two files.
-# - The other slot starts with CLAUDE_CONFIG_DIR=<slot folder>. Before each start, the helper links each entry of
+# - A non-active slot starts with CLAUDE_CONFIG_DIR=<slot folder>. Before each start, the helper links each entry of
 #   ~/.claude into the slot folder, except the login files. It copies ~/.claude.json into <slot folder>/.claude.json
 #   and keeps the oauthAccount of the slot.
 #
@@ -22,11 +22,12 @@ name=$(basename -- "$0")
 case "$name" in
   claude1) slot=1 ;;
   claude2) slot=2 ;;
+  claude3) slot=3 ;;
   *) slot=${1:-}; shift || true ;;
 esac
-case "$slot" in 1 | 2) ;; *) echo "usage: claude1|claude2 [claude arguments]" >&2; exit 2 ;; esac
+case "$slot" in 1 | 2 | 3) ;; *) echo "usage: claude1|claude2|claude3 [claude arguments]" >&2; exit 2 ;; esac
 
-# The real folder of this script: ~/.local/bin/claude1 and claude2 are links to it.
+# The real folder of this script: ~/.local/bin/claude1, claude2 and claude3 are links to it.
 self=$0
 while [ -L "$self" ]; do
   target=$(readlink -- "$self")
@@ -34,7 +35,7 @@ while [ -L "$self" ]; do
 done
 here=$(cd -P -- "$(dirname -- "$self")" && pwd)
 
-command -v node >/dev/null 2>&1 || { echo "$name: node is not on PATH. claude1 and claude2 need Node.js. Nothing was changed." >&2; exit 1; }
+command -v node >/dev/null 2>&1 || { echo "$name: node is not on PATH. claude1, claude2 and claude3 need Node.js. Nothing was changed." >&2; exit 1; }
 decision=$(node "$here/claude-slot.mjs" "$name" "$slot") || exit 1
 
 export CLAUDE_ACCOUNT_SLOT="$slot"

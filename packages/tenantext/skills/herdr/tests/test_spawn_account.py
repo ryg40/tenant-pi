@@ -1,4 +1,4 @@
-"""spawn.py --account starts claude1 or claude2 in place of claude, and only for the harness claude.
+"""spawn.py --account starts claude1, claude2 or claude3 in place of claude, and only for the harness claude.
 
 Run: python3 -m unittest discover -s skills/herdr/tests
 """
@@ -41,19 +41,21 @@ class Account(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def test_account_2_launches_claude2_and_no_account_launches_claude(self):
+    def test_account_2_and_3_launch_slot_program_and_no_account_launches_claude(self):
         with mock.patch.object(spawn.shutil, "which", side_effect=lambda name: f"/fixture/{name}"):
-            r = spawn.resolve(opts(account="2"), CFG)
-            executable, args, argv = spawn.build_command(r, CFG, "proj-worker-1", None, write=False)
-            self.assertEqual(executable, "claude2")
-            self.assertIn("claude2", argv)
-            self.assertNotIn("claude", argv)
+            for account, program in (("2", "claude2"), ("3", "claude3")):
+                with self.subTest(account=account):
+                    r = spawn.resolve(opts(account=account), CFG)
+                    executable, args, argv = spawn.build_command(r, CFG, "proj-worker-1", None, write=False)
+                    self.assertEqual(executable, program)
+                    self.assertIn(program, argv)
+                    self.assertNotIn("claude", argv)
             plain = spawn.resolve(opts(), CFG)
             self.assertEqual(spawn.build_command(plain, CFG, "proj-worker-1", None, write=False)[0], "claude")
             self.assertNotIn("account", plain)
 
     def test_account_with_another_harness_or_value_is_refused(self):
-        for harness, account in (("pi", "2"), ("agy", "1"), ("claude", "3")):
+        for harness, account in (("pi", "2"), ("agy", "1"), ("claude", "4")):
             with self.subTest(harness=harness, account=account), \
                     mock.patch.object(spawn.shutil, "which", side_effect=lambda name: f"/fixture/{name}"), \
                     mock.patch.object(spawn, "resolve_pi_model", side_effect=lambda model, **kw: model), \

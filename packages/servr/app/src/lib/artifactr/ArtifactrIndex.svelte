@@ -1,11 +1,11 @@
 <script lang="ts">
 	// The main list of Artifactr: the table or the gallery, the sort, the filter, the repo filter, the view state in
 	// the URL fragment, the live previews on demand and the live refresh. The rules are those of the classic page
-	// (packages/servr/server/web/index.js). The rows are virtual: only the rows near the window are in the page.
+	// (packages/servr/server/web/index.js). Up to LONG_LIST rows each row is in the page, so the find of the browser
+	// reaches each title; the gallery skips the paint of the cards away from the window with content-visibility
+	// (artifactr.css). A longer list draws only the rows near the window (LongList.svelte).
 	import { onMount, untrack } from 'svelte';
-	import { get } from 'svelte/store';
 	import { replaceState } from '$app/navigation';
-	import { createWindowVirtualizer } from '@tanstack/svelte-virtual';
 	import { writeArtifact, type ArtifactrItem, type ArtifactrPage } from '../client/artifactr.ts';
 	import {
 		COLUMNS,
@@ -83,63 +83,33 @@
 		note = (await pressRow(actions, live, item, 'archive'))?.message ?? null;
 	}
 
-	// ---------------------------------------------------------------------------
-	// The virtual rows. The table has one virtual row for each artifact; the gallery one for each row of cards.
-	// ---------------------------------------------------------------------------
-	const CARD_MIN = 320;
-	const CARD_GAP = 14;
 	let listEl: HTMLElement | undefined = $state();
-	let listWidth = $state(1000);
-	let scrollMargin = $state(0);
-	const columns = $derived(view.gallery ? Math.max(1, Math.floor((listWidth + CARD_GAP) / (CARD_MIN + CARD_GAP))) : 1);
-	const rowCount = $derived(view.gallery ? Math.ceil(shown.length / columns) : shown.length);
 
-	const virtualizer = createWindowVirtualizer<HTMLElement>({
-		count: 0,
-		estimateSize: () => 46,
-		overscan: 6
-	});
-
+	// ---------------------------------------------------------------------------
+	// A long list. With all rows in the page, the switch to the gallery took 80 ms at 300 rows, 124 ms at 500 and
+	// 232 ms at 1,000 on the phone profile. Above LONG_LIST rows the page draws only the rows near the
+	// window. It loads LongList.svelte, and @tanstack/svelte-virtual with it, only when the list is that long; a failed
+	// load keeps all rows in the page.
+	// ---------------------------------------------------------------------------
+	const LONG_LIST = 400;
+	let LongList = $state<typeof import('./LongList.svelte').default | null>(null);
+	const long = $derived(LongList !== null && shown.length > LONG_LIST);
 	$effect(() => {
-		const count = rowCount;
-		const gallery = view.gallery;
-		const margin = scrollMargin;
-		const width = listWidth;
-		const cols = columns;
-		const keys = shown;
-		untrack(() => {
-			const v = get(virtualizer);
-			v.setOptions({
-				count,
-				scrollMargin: margin,
-				estimateSize: () => (gallery ? Math.round(((width - (cols - 1) * CARD_GAP) / cols) * 0.625 + 104) : 46),
-				getItemKey: (index) => (gallery ? `g${cols}-${keys[index * cols]?.slug ?? index}` : (keys[index]?.slug ?? index))
-			});
-			v.measure();
-		});
+		if (LongList || Math.max(snap.items.length, snap.counts.live) <= LONG_LIST) return;
+		import('./LongList.svelte').then(
+			(module) => (LongList = module.default),
+			() => {}
+		);
 	});
-
-	const measure = (node: HTMLElement) => {
-		get(virtualizer).measureElement(node);
-	};
-
-	const virtualRows = $derived($virtualizer.getVirtualItems());
-	const padTop = $derived(virtualRows.length ? virtualRows[0].start - scrollMargin : 0);
-	const padBottom = $derived(
-		virtualRows.length ? $virtualizer.getTotalSize() - (virtualRows[virtualRows.length - 1].end - scrollMargin) : 0
-	);
-
-	function place() {
-		if (!listEl) return;
-		listWidth = listEl.clientWidth;
-		scrollMargin = Math.round(listEl.getBoundingClientRect().top + window.scrollY);
-	}
+	const measured = (node: HTMLElement, measure?: (node: HTMLElement) => void) => measure?.(node);
 
 	// ---------------------------------------------------------------------------
 	// The live previews: a frame of /a/<slug>?thumb only on demand, never more than LIVE_FRAMES at one time.
 	// - Gallery: the cards in view, from the top; the card under the pointer or with the focus first. A large page
-	//   (above LARGE_BYTES) gets a frame only when the pointer or the focus rests on its card.
-	// - Table: no frame at load. The row under the pointer or with the focus shows one frame in a card (the peek).
+	//   (above LARGE_BYTES) gets a frame only when the pointer or the focus rests on its card, or after a tap on its
+	//   Load preview button (on a screen with no hover).
+	// - Table: no frame at load. On a screen with hover, the row under the pointer or with the focus shows one frame in
+	//   a card (the peek).
 	// The page looks at the view only after the scroll, the window size and the rows are quiet for SETTLE_MS, and
 	// at most LOADS previews start at one time. A preview that needs more than LOAD_MS frees its place.
 	// An artifact is untrusted HTML: the frame has the sandbox attribute with no allow-same-origin.
@@ -150,7 +120,6 @@
 	const LOAD_MS = 4000;
 	const SETTLE_MS = 150;
 	const PEEK_MS = 300;
-	const PEEK_MIN_WIDTH = 700;
 
 	let theme = $state('');
 	let frames = $state<string[]>([]); // the slugs with a live frame in the gallery
@@ -221,7 +190,9 @@
 				const slug = card.dataset.slug ?? '';
 				if (slug === pointed) continue;
 				const box = card.getBoundingClientRect();
-				if (box.top >= innerHeight || box.bottom <= 0) continue;
+				// The cards follow the order of the grid: no card after the first card below the window is in view.
+				if (box.top >= innerHeight) break;
+				if (box.bottom <= 0) continue;
 				if (!card.classList.contains('large') || asked.has(slug)) wanted.push(slug);
 			}
 		} else {
@@ -260,7 +231,8 @@
 	function showPeek(slug: string | null, anchor: HTMLElement | null) {
 		if (slug === peekWant) return;
 		hidePeek();
-		if (!slug || !anchor || view.gallery || innerWidth < PEEK_MIN_WIDTH) return;
+		// A screen with no hover gets no peek: a tap on a row opens the viewer.
+		if (!slug || !anchor || view.gallery || !matchMedia('(hover: hover)').matches) return;
 		peekWant = slug;
 		peekTimer = setTimeout(() => {
 			if (peekWant !== slug || !anchor.isConnected) return;
@@ -276,15 +248,18 @@
 		}, PEEK_MS);
 	}
 
+	// The card that the pointer, the focus or the Load preview button of a large card asks a frame for.
+	function pointCard(slug: string) {
+		pointed = slug;
+		lookSoon();
+	}
+
 	// The row that the pointer or the focus asks a preview for: its tile or its title, and no other part of the row.
 	function point(target: EventTarget | null) {
 		if (!(target instanceof Element)) return;
 		if (view.gallery) {
 			const slug = target.closest<HTMLElement>('.card[data-slug]')?.dataset.slug ?? null;
-			if (slug && slug !== pointed) {
-				pointed = slug;
-				lookSoon();
-			}
+			if (slug && slug !== pointed) pointCard(slug);
 		} else {
 			const part = target.closest('.thumb a, a.title');
 			const row = part?.closest<HTMLElement>('tr[data-slug]') ?? null;
@@ -329,7 +304,7 @@
 	// The view changes the rows: hide the peek and look at the view again.
 	$effect(() => {
 		void shown;
-		void columns;
+		void view.gallery;
 		untrack(() => {
 			hidePeek();
 			lookSoon();
@@ -338,7 +313,6 @@
 
 	onMount(() => {
 		theme = document.documentElement.dataset.theme ?? '';
-		place();
 		const stop = live.start();
 		if (!complete) void live.loadRest().then(() => (complete = true));
 		const onScroll = () => {
@@ -346,7 +320,6 @@
 			lookSoon();
 		};
 		const onResize = () => {
-			place();
 			hidePeek();
 			lookSoon();
 		};
@@ -380,13 +353,6 @@
 			document.removeEventListener('servr-theme', onTheme);
 			document.removeEventListener('keydown', onKey);
 		};
-	});
-
-	// After a change of the tools row (it shows with the first artifact), the list can move.
-	$effect(() => {
-		void snap.items.length;
-		void note;
-		untrack(place);
 	});
 </script>
 
@@ -425,8 +391,43 @@
 {#snippet nameCell(item: ArtifactrItem)}
 	<a class="title" href="/v/{encodeURIComponent(item.slug)}" data-sveltekit-reload>{item.title}</a>
 	<span class="file">{item.file}</span>
-	<a class="download" href="/d/{encodeURIComponent(item.slug)}" download data-sveltekit-reload>Download</a>
-	<button type="button" class="row-action" onclick={() => archiveRow(item)}>Archive</button>
+	<span class="row-actions">
+		<a class="download" href="/d/{encodeURIComponent(item.slug)}" download data-sveltekit-reload>Download</a>
+		<button type="button" class="row-action" onclick={() => archiveRow(item)}>Archive</button>
+	</span>
+{/snippet}
+
+{#snippet card(item: ArtifactrItem)}
+	<article class="card" class:large={item.size > LARGE_BYTES} data-slug={item.slug}>
+		<div class="thumb">
+			{@render thumb(item)}
+			{#if item.size > LARGE_BYTES && !frames.includes(item.slug)}
+				<button
+					type="button"
+					class="row-action load"
+					aria-label="Load preview of {item.title}"
+					onclick={() => pointCard(item.slug)}>Load preview</button
+				>
+			{/if}
+		</div>
+		<div class="name">{@render nameCell(item)}</div>
+		<span class="meta"><span class="type">{item.type}</span></span>
+		<span class="meta">{@render repoCell(item)}</span>
+		<span class="meta">{@render updatedCell(item)}</span>
+	</article>
+{/snippet}
+
+<!-- The index and the measure come from LongList.svelte: a row of a long list. The data-label of a cell is its label
+     in the narrow table, where the header row is hidden (artifactr.css). -->
+{#snippet row(item: ArtifactrItem, index?: number, measure?: (node: HTMLElement) => void)}
+	<tr data-slug={item.slug} data-index={index} use:measured={measure}>
+		<td class="thumb">{@render thumb(item)}</td>
+		<td class="name">{@render nameCell(item)}</td>
+		<td data-label={COLUMN_LABELS.type}><span class="type">{item.type}</span></td>
+		<td data-label={COLUMN_LABELS.repo}>{@render repoCell(item)}</td>
+		<td data-label={COLUMN_LABELS.updated}>{@render updatedCell(item)}</td>
+		<td class="size" data-label={COLUMN_LABELS.size}>{humanSize(item.size)}</td>
+	</tr>
 {/snippet}
 
 <svelte:head>
@@ -472,20 +473,20 @@
 				<button type="button" aria-pressed={!view.gallery} onclick={() => setGallery(false)}>Table</button>
 				<button type="button" aria-pressed={view.gallery} onclick={() => setGallery(true)}>Gallery</button>
 			</div>
-			{#if view.gallery}
-				<label class="sorter"
-					>Sort
-					<select
-						value="{view.column}:{view.direction === 'ascending' ? 'asc' : 'desc'}"
-						onchange={(event) => setSort(event.currentTarget.value)}
-					>
-						{#each COLUMNS as column (column)}
-							<option value="{column}:asc">{COLUMN_LABELS[column]} ascending</option>
-							<option value="{column}:desc">{COLUMN_LABELS[column]} descending</option>
-						{/each}
-					</select>
-				</label>
-			{/if}
+			<!-- The gallery has no header row, so it shows the Sort select. The table sorts with its header row and hides the
+			     select (artifactr.css), except below a content width of 600px, where the header row is hidden. -->
+			<label class="sorter"
+				>Sort
+				<select
+					value="{view.column}:{view.direction === 'ascending' ? 'asc' : 'desc'}"
+					onchange={(event) => setSort(event.currentTarget.value)}
+				>
+					{#each COLUMNS as column (column)}
+						<option value="{column}:asc">{COLUMN_LABELS[column]} ascending</option>
+						<option value="{column}:desc">{COLUMN_LABELS[column]} descending</option>
+					{/each}
+				</select>
+			</label>
 		</div>
 	{:else}
 		<p class="empty">No artifact is on the main list.</p>
@@ -508,21 +509,15 @@
 		role="presentation"
 	>
 		{#if view.gallery}
-			<div class="gallery" style:padding-top="{padTop}px" style:padding-bottom="{padBottom}px">
-				{#each virtualRows as row (row.key)}
-					<div class="gallery-row" data-index={row.index} style:--cols={columns} use:measure>
-						{#each shown.slice(row.index * columns, row.index * columns + columns) as item (item.slug)}
-							<article class="card" class:large={item.size > LARGE_BYTES} data-slug={item.slug}>
-								<div class="thumb">{@render thumb(item)}</div>
-								<div class="name">{@render nameCell(item)}</div>
-								<span class="meta"><span class="type">{item.type}</span></span>
-								<span class="meta">{@render repoCell(item)}</span>
-								<span class="meta">{@render updatedCell(item)}</span>
-							</article>
-						{/each}
-					</div>
-				{/each}
-			</div>
+			{#if long && LongList}
+				<LongList items={shown} gallery list={listEl} {card} {row} />
+			{:else}
+				<div class="gallery">
+					{#each shown as item (item.slug)}
+						{@render card(item)}
+					{/each}
+				</div>
+			{/if}
 		{:else}
 			<table>
 				<thead>
@@ -538,24 +533,12 @@
 					</tr>
 				</thead>
 				<tbody>
-					{#if padTop > 0}
-						<tr aria-hidden="true"><td class="spacer" colspan="6" style:height="{padTop}px"></td></tr>
-					{/if}
-					{#each virtualRows as row (row.key)}
-						{@const item = shown[row.index]}
-						{#if item}
-							<tr data-slug={item.slug} data-index={row.index} use:measure>
-								<td class="thumb">{@render thumb(item)}</td>
-								<td class="name">{@render nameCell(item)}</td>
-								<td><span class="type">{item.type}</span></td>
-								<td>{@render repoCell(item)}</td>
-								<td>{@render updatedCell(item)}</td>
-								<td class="size">{humanSize(item.size)}</td>
-							</tr>
-						{/if}
-					{/each}
-					{#if padBottom > 0}
-						<tr aria-hidden="true"><td class="spacer" colspan="6" style:height="{padBottom}px"></td></tr>
+					{#if long && LongList}
+						<LongList items={shown} gallery={false} list={listEl} {card} {row} />
+					{:else}
+						{#each shown as item (item.slug)}
+							{@render row(item)}
+						{/each}
 					{/if}
 				</tbody>
 			</table>

@@ -475,6 +475,32 @@ class CloneSafetyTests(unittest.TestCase):
         self.assertEqual(self.second, self.git("rev-parse", "HEAD"))
         self.assertFalse(self.marker.exists())
 
+    def test_claude_env_omits_claude_config_dir(self):
+        slot_dir = str(self.home / ".local/state/claude-accounts/2")
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": slot_dir}):
+            env = kit_aws.claude_env()
+        self.assertNotIn("CLAUDE_CONFIG_DIR", env)
+
+    def test_claude_json_and_call_pass_env_without_claude_config_dir(self):
+        slot_dir = str(self.home / ".local/state/claude-accounts/2")
+        seen = []
+
+        def record_run(cmd, **kwargs):
+            seen.append((cmd, kwargs.get("env")))
+            if "--json" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, "[]", "")
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": slot_dir}):
+            kit_aws.claude_json(record_run, "plugin", "list")
+            kit_aws.claude_apply(self.home, self.clone, ROWS, ["aws-core"], COMMIT, False, run=record_run)
+
+        self.assertTrue(any("--json" in cmd for cmd, _ in seen), "claude_json called run")
+        self.assertTrue(any("--json" not in cmd for cmd, _ in seen), "call inside claude_apply called run")
+        for cmd, env in seen:
+            self.assertIsNotNone(env, f"explicit env passed for {cmd}")
+            self.assertNotIn("CLAUDE_CONFIG_DIR", env, f"CLAUDE_CONFIG_DIR omitted for {cmd}")
+
 
 if __name__ == "__main__":
     unittest.main()

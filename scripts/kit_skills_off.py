@@ -1,5 +1,5 @@
 """The off record of the kit skills: the skills that the owner turned off for Claude Code or agy on the Configuratr
-page of Servr. install.sh and scripts/kit_agy.py do not link them again; scripts/kit_inventory.py names them.
+page of Servr. install.sh and (in the full edition) the agy installer do not link them again; scripts/kit_inventory.py names them.
 
 The record is <home>/.local/share/tenant-pi/skills-off.json, the folder of the other host record of the kit
 (kit-aws-claude.json of scripts/kit_aws.py). It is outside the clone and outside each Pi profile:
@@ -50,7 +50,7 @@ def parse(text):
 
 def folder_reason(home):
     """Why a folder of the record path below `home` cannot hold the record (a link or no folder), or None. As
-    safe_dir() of scripts/kit_agy.py: a record behind a link to another place is not read."""
+    safe_dir() of the agy installer of the full edition: a record behind a link to another place is not read."""
     current = Path(home)
     for part in RECORD.parts[:-1]:
         current = current / part

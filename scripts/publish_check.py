@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check the explicit and directory-rule publish set; never traverse private inputs."""
+import argparse
 import hashlib
 import os
 import re
@@ -66,9 +67,9 @@ PUBLISH_DIRS = (
     ("packages/okknow", ()),
     ("packages/servr", ("app/node_modules/", "app/build/", "app/.svelte-kit/")),
     ("packages/heliumpublic", ()),
-    # The files of the agy component that scripts/kit_agy.py links into the agy user folder.
+    # The files of the agy component (full edition); this row publishes nothing when the folder is absent (core).
     ("packages/agy", ()),
-    # The codemode MCP server of agy that scripts/kit_agy.py registers with the module mcp-codemode.
+    # The codemode MCP server of agy (full edition); this row publishes nothing when the folder is absent (core).
     ("packages/agy-codemode", ("node_modules/",)),
     # The Walkr package. Its hosted deployment and upstream design files are in the private-copy list.
     ("packages/walkr", ("node_modules/", "app/node_modules/", "app/build/", "app/.svelte-kit/")),
@@ -78,6 +79,9 @@ PUBLISH_DIRS = (
 # Optional list of repository-relative files or directory prefixes ending in "/".
 # The list excludes itself. A portable copy has neither the list nor its excluded files.
 DEV_ONLY_REL = "scripts/dev-only-files.txt"
+EDITIONS = ("full", "core")
+EDITION_LIST_REL = {"core": "scripts/editions/core.txt"}
+EDITION_ALLOW_REL = {"core": "scripts/editions/core-allow.txt"}
 PATTERNS = (
     re.compile(r"-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----"),
     re.compile(r"(?i)(?:api[_-]?key|bearer|token|password)\s*[:=]\s*['\"]?[A-Za-z0-9_./+-]{20,}"),
@@ -250,6 +254,50 @@ def validate_private_excludes(entries, tracked):
             fail("private_exclude_unused", DEV_ONLY_REL)
 
 
+def edition_excludes(edition="full", root=None, ref=None):
+    """Read edition exclusions from the checkout or the exact snapshot source commit."""
+    if edition in (None, "full"):
+        return ()
+    if edition not in EDITION_LIST_REL:
+        fail("edition_unknown", str(edition))
+    rel = EDITION_LIST_REL[edition]
+    root = ROOT if root is None else Path(root)
+    if ref is None:
+        path = root / rel
+        if path.is_symlink() or not path.is_file():
+            fail("edition_list_missing", rel)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            fail("edition_list_unreadable", rel)
+    else:
+        exists = subprocess.run(["git", "ls-tree", ref, "--", rel], cwd=root,
+                                text=True, capture_output=True, check=True).stdout
+        if not exists or not exists.startswith(("100644 blob ", "100755 blob ")):
+            fail("edition_list_missing", rel)
+        try:
+            text = subprocess.run(["git", "show", f"{ref}:{rel}"], cwd=root,
+                                  text=True, capture_output=True, check=True).stdout
+        except (OSError, UnicodeError, subprocess.CalledProcessError):
+            fail("edition_list_unreadable", rel)
+    entries = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
+    for entry in entries:
+        if any(c.isspace() for c in entry) or "#" in entry or any(c in "*?[" for c in entry):
+            fail("edition_exclude_text", rel)
+        parts = entry.removesuffix("/").split("/")
+        if any(part in ("", ".", "..") for part in parts) or "\\" in entry or any(ord(c) < 32 for c in entry):
+            fail("edition_exclude_path", rel)
+    return tuple(entries)
+
+
+def validate_edition_excludes(entries, tracked, edition="core"):
+    """Reject directory entries that lack a trailing slash."""
+    rel = EDITION_LIST_REL[edition]
+    for entry in entries:
+        if not entry.endswith("/") and any(name.startswith(entry + "/") for name in tracked):
+            fail("edition_exclude_directory", rel)
+
+
 def excluded_files(names, entries):
     """Match exact paths or directory prefixes, never a sibling with a similar name."""
     return {name for name in names if any(name.startswith(item) if item.endswith("/") else name == item
@@ -272,14 +320,18 @@ def rule_files(tracked, rules=None):
     return published, excluded
 
 
-def publish_files(tracked, rules=None, *, root=None, ref=None):
-    """Explicit files and directory rule files, minus optional private-copy exclusions."""
+def publish_files(tracked, rules=None, *, root=None, ref=None, edition="full"):
+    """Explicit files and directory rule files, minus optional private-copy and edition exclusions."""
     entries = private_excludes(root, ref)
     if excluded_files(PUBLISH, entries):
         fail("private_excludes_explicit", DEV_ONLY_REL)
     validate_private_excludes(entries, tracked)
+    edition_entries = edition_excludes(edition, root, ref)
+    if edition_entries:
+        validate_edition_excludes(edition_entries, tracked, edition)
+    explicit = tuple(name for name in PUBLISH if name not in excluded_files(PUBLISH, edition_entries))
     published = rule_files(tracked, rules)[0]
-    return PUBLISH + tuple(sorted(published - excluded_files(published, (*entries, DEV_ONLY_REL))))
+    return explicit + tuple(sorted(published - excluded_files(published, (*entries, DEV_ONLY_REL, *edition_entries))))
 
 
 def tracked_files(root=ROOT, ref=None):
@@ -339,7 +391,7 @@ def inventory_files(root):
     return found
 
 
-def check(root=None, files=None):
+def check(root=None, files=None, edition="full"):
     root = Path(ROOT if root is None else root).resolve()
     files = PUBLISH if files is None else tuple(files)
     actual = inventory_files(root)
@@ -347,14 +399,19 @@ def check(root=None, files=None):
     node_modules_guard(tracked or ())
     build_output_guard(tracked or ())
     # Without Git metadata (an unpacked portable snapshot), every file counts as tracked.
-    published, excluded = rule_files(actual if tracked is None else tracked)
+    source = actual if tracked is None else tracked
+    published, excluded = rule_files(source)
     entries = private_excludes(root)
     if excluded_files(files, entries):
         fail("private_excludes_explicit", DEV_ONLY_REL)
-    validate_private_excludes(entries, actual if tracked is None else tracked)
-    private = excluded_files(actual if tracked is None else tracked, (*entries, DEV_ONLY_REL))
-    published -= private
-    explicit = explicit_files(root, files)
+    validate_private_excludes(entries, source)
+    private = excluded_files(source, (*entries, DEV_ONLY_REL))
+    edition_entries = edition_excludes(edition, root)
+    if edition_entries:
+        validate_edition_excludes(edition_entries, source, edition)
+    edition_dropped = excluded_files(source, edition_entries)
+    published -= private | edition_dropped
+    explicit = tuple(name for name in explicit_files(root, files) if name not in edition_dropped)
     files = [root / name for name in explicit + tuple(sorted(published))]
     if len(set(files)) != len(files):
         fail("publish_duplicates", "publish set")
@@ -379,7 +436,7 @@ def check(root=None, files=None):
     # A candidate release must account for every non-private tracked file.
     # Without Git metadata, compare against a reviewed explicit repository inventory.
     # Accept reviewed private-copy files when present; no exclusion list is needed in a snapshot.
-    reviewed = set(explicit) | published | excluded | private
+    reviewed = set(explicit) | published | excluded | private | edition_dropped
     if actual != reviewed:
         # One path for each line after the finding line: a file that no list names, then a
         # reviewed file that the checkout does not hold (with the prefix `missing: `).
@@ -396,7 +453,7 @@ def check(root=None, files=None):
     return [file.relative_to(root).as_posix() for file in files]
 
 
-def public_report(hashes=False, root=None, files=None):
+def public_report(hashes=False, root=None, files=None, edition="full"):
     """Print each public reader finding of the whole publish set; return the exit code.
 
     A line is `<rule id>: <path>:<line>`. It holds no text of the file and no deny-list
@@ -406,7 +463,8 @@ def public_report(hashes=False, root=None, files=None):
     tracked = tracked_files(root)
     if tracked is None:
         tracked = inventory_files(root)
-    names = [name for name in (publish_files(tracked, root=root) if files is None else files) if (root / name).is_file()]
+    names = [name for name in (publish_files(tracked, root=root, edition=edition) if files is None else files)
+             if (root / name).is_file()]
     findings = public_findings(names, root)
     if hashes:
         lines = {}
@@ -427,12 +485,23 @@ def public_report(hashes=False, root=None, files=None):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] in (["--public"], ["--public", "--hashes"]):
-        raise SystemExit(public_report(hashes=len(sys.argv) == 3))
-    if sys.argv[1:]:
-        raise SystemExit("usage: publish_check.py [--public [--hashes]]")
+    parser = argparse.ArgumentParser(prog="publish_check.py", description=__doc__)
+    parser.add_argument("--public", action="store_true", help="print each public reader finding of the publish set")
+    parser.add_argument("--hashes", action="store_true", help="print <path><TAB><sha256> lines with --public")
+    parser.add_argument("--edition", choices=EDITIONS, default="full", help="edition to check (default: full)")
+    args = parser.parse_args()
+    if args.hashes and not args.public:
+        parser.error("--hashes requires --public")
+    if args.public:
+        raise SystemExit(public_report(hashes=args.hashes, edition=args.edition))
     try:
-        names = check()
+        names = check(edition=args.edition)
     except (Invalid, UnicodeError) as exc:
         raise SystemExit(str(exc) if isinstance(exc, Invalid) else "publish_text: publish set") from None
-    print(f"publish set valid: {len(names)} files, {len(explicit_files())} explicit (not a release approval)")
+    if args.edition == "full":
+        print(f"publish set valid: {len(names)} files, {len(explicit_files())} explicit (not a release approval)")
+    else:
+        dropped = excluded_files(PUBLISH, edition_excludes(args.edition))
+        explicit_count = len([name for name in explicit_files() if name not in dropped])
+        print(f"publish set valid ({args.edition}): {len(names)} files, {explicit_count} explicit "
+              "(not a release approval)")

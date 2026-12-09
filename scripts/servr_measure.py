@@ -15,7 +15,7 @@ Safety:
 - The script sends GET only. Each request goes through `allowed()`: a page of PAGES, a thread page, a file below
   /static/ or a Chatr file of CHAT_FILES. Any other path is listed as skipped and never sent. A path of STATE_PATHS
   changes state (a GET of /walkr starts walkr-compare, /logout ends the session), so `allowed()` refuses it also
-  when a later pattern would take it. servr_phone.py blocks the same paths in the browser.
+  when a later pattern would take it. The phone profiler of the full edition, when present, blocks the same paths in the browser.
 - The host is a loopback address only. The CLI token goes from its file into the header TOKEN_HEADER and is never
   printed. A page or a file of a page that does not answer 200 stops the run with exit 3, with no redirect followed:
   a missing file would lower the byte counts, and a later run could take that for a gain.
@@ -54,7 +54,7 @@ CHAT_FILES = frozenset(('/chat/manifest.webmanifest', '/chat/host.css', '/chat/i
 NEVER = re.compile(r'/(?:walkr|_walkr|logout|login|api)(?:[/?#]|$)')
 # The paths whose request changes state, and each path below them: a GET of /walkr starts walkr-compare, /logout ends
 # the session, /memory starts the memory child, the others are write routes of Artifactr, Configuratr and the push
-# control. allowed() refuses each one, and servr_phone.py blocks each one in the browser.
+# control. allowed() refuses each one, and the phone profiler of the full edition, when present, blocks each one in the browser.
 STATE_PATHS = ('/walkr', '/_walkr/', '/logout', '/memory', '/api/archive/', '/api/restore/', '/api/delete/',
                '/api/configuratr/', '/chat/push/subscribe', '/chat/push/unsubscribe', '/chat/push/held')
 TIMEOUT = 60

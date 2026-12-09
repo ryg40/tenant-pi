@@ -8,7 +8,7 @@ every 2 seconds, and removes the record at its end. It sends nothing. Without --
 
 --blocked  also read the status of the pane every 10 seconds, each read bounded to 20 seconds. A pane that waits on a question or an approval ends the
            wait with exit 4 and the screen tail. This option selects the backend first (contract.json, `backend`).
-           In a space with the auto-approval on (auto_approve.py), an agy permission card is no stop: the wait presses the
+           In a space with the auto-approval on (full edition only, when present), an agy permission card is no stop: the wait presses the
            key of option 1 (allow this call), checks that the card is gone, prints one line, logs the press and goes on.
            A card that stays after the second press ends the wait with exit 4 and one line that says so.
 
@@ -21,7 +21,6 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import auto_approve  # noqa: E402
 from _common import (CONTRACT, agent_info, begin_watch, clip, core_get, core_screen, read_record,  # noqa: E402
                      require_backend, say_name, screen_tail)
 
@@ -30,6 +29,18 @@ STATUS_SECONDS = 10  # --blocked: how often the status of the pane is read
 READ_SECONDS = 20  # --blocked: the longest status or screen read; a stalled CLI cannot hold the wait
 BLOCKED_EXIT = CONTRACT["ask"]["exit"]["blocked"]["code"]
 BLOCKED_LINE = CONTRACT["ask"]["blocked_line_prefix"]
+
+
+def answer(pane, backend):
+    """The answer step of the agy auto-approval helper (full edition only). Without that module (an edition with no agy), every
+    blocked pane stays blocked: ("blocked", None), as with the auto-approval off."""
+    try:
+        import auto_approve
+    except ModuleNotFoundError as exc:
+        if exc.name != "auto_approve":
+            raise
+        return "blocked", None
+    return auto_approve.answer(pane, backend)
 
 
 def usage():
@@ -95,7 +106,7 @@ def main():
         if status and (checked is None or time.monotonic() - checked >= STATUS_SECONDS):
             checked = time.monotonic()
             if status() == "blocked" and not ready(opts["file"]):
-                outcome, line = auto_approve.answer(opts["pane"], backend)
+                outcome, line = answer(opts["pane"], backend)
                 if line:
                     print(line, flush=True)
                 if outcome != "blocked":

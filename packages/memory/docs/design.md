@@ -36,7 +36,7 @@ It changes these:
 
 The viewer is one section of the local web app of the kit, beside Artifactr and Walkr. It has their eleven themes, with Torch Light by default. One stored choice (the key `human-review:theme`) serves each section.
 `ui/theme.css` holds a copy of the palettes; their source is `packages/walkr/src/theme.css` of the kit. `ui/app.css` gives its own names their theme values in one block at its top.
-The top bar is the band of each section, navy in the Torch themes: the name of the section, the section links in two groups (Live: Artifactr, Walkr and Chatr; Preview: Configuratr, Travelr and Memory), the search, and the Theme list.
+The top bar is the band of each section, navy in the Torch themes: the name of the section, the section links in two groups (Live: Artifactr, Walkr and Chatr; Preview: Configuratr, Travelr and Memory; Chatr is in the full edition only), the search, and the Theme list.
 
 The five source hues and the logos are the identity of a source, not theme colors. A logo sits on a white plate in each theme.
 A source hue marks a source only, as a 4 px rule and the color of its name.

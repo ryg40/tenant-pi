@@ -1,5 +1,5 @@
-export type Slot = "1" | "2";
-export const SLOTS: Slot[];
+export type Slot = "1" | "2" | "3";
+export const SLOTS: readonly Slot[];
 export class AccountError extends Error {}
 export interface Login { oauth?: Record<string, unknown>; account?: Record<string, unknown> }
 export interface SlotSource { slot: Slot; active: boolean; configDir: string; renewable: boolean; accountKey?: string }
@@ -9,6 +9,8 @@ export function slotDir(root: string, slot: string): string;
 export function liveDir(env?: NodeJS.ProcessEnv, home?: string): string;
 export function liveClaudeJson(env?: NodeJS.ProcessEnv, home?: string): string;
 export function isSlot(value: unknown): value is Slot;
+export function isSlotOwnEntry(entry: string): boolean;
+export function slotOfDir(dir: string, root: string): Slot | undefined;
 export function writeAtomic(path: string, value: unknown): void;
 export function readState(root: string): { active: Slot; switchedAt: number } | undefined;
 export function storeExists(root: string): boolean;
@@ -22,7 +24,7 @@ export function slotSources(root: string, env?: NodeJS.ProcessEnv, home?: string
 export function adopt(slot: string, options?: Options): { slot: Slot };
 export function use(slot: string, options?: Options): { slot: Slot; previous?: Slot; changed: boolean };
 export function login(slot: string, options?: Options & { claude?: string; run?: (...args: never[]) => { status: number | null; error?: Error } }): { slot: Slot; status: number };
-export interface SlotStatus { slot: Slot; active: boolean; login: boolean; plan?: string; token: "none" | "valid" | "expired"; expiresAt?: number; email?: string }
+export interface SlotStatus { slot: Slot; active: boolean; login: boolean; plan?: string; token: "none" | "valid" | "expired"; expiresAt?: number; unshared: string[]; email?: string }
 export function status(options?: Options & { email?: boolean }): { store: boolean; stateActive?: Slot; liveSaved: boolean; slots: SlotStatus[] };
 export const RENEW_PERIOD_MS: number;
 export function claimRenew(cacheDir: string, slot: string, now: number): boolean;

@@ -29,7 +29,7 @@ Facts of the components:
 - The extensions of `packages/tenantext` need no `node_modules/` at load time. OpenViking and AgentCore need `npm ci --ignore-scripts` before their first start; see [the memory modules](memory-modules.md).
 - `memory` is the memory viewer: a read-only web app for the memories of several memory systems. It was a separate container app with its own sign-in; in the kit it is a local module with no container, no proxy and no separate sign-in. servr protects the viewer with its login. It is no Pi package: servr, the local server of the `servr` module, starts it as its section `/memory/`. It needs Node 24 and `npm ci --ignore-scripts --omit=dev` (the AWS SDK of its AgentCore source); `install.sh --with memory` runs that step. `npm test` in the package runs its unit tests, which need no network; 2 live checks are skipped. See [memory](guides/modules.md#memory).
 - `walkr` provides Compare and Feedback, from a fork of Human Review 0.8.2 that moved into the kit on 2026-11-10. The release tag `portable/20261122-548259a` is the last release with the retired modes. It keeps its own license file, change log, glossary and tests in `packages/walkr`. It needs Node 20.19 or later and has no runtime dependency; `npm ci --ignore-scripts` installs the two packages that its tests need. The planning skills `walkr-wayfinder` and `walkr-grill-me` use Feedback. Its skills and prompts are templates: `install.sh --with walkr` runs the Walkr setup, which writes them for Claude Code, Codex, the shared agents folder and the Pi profile. See [walkr](guides/modules.md#walkr). `npm test` in the package runs its tests; 2 of them need `HUMAN_REVIEW_TEST_PI_PACKAGE` and are skipped without it.
-- `agy-codemode` is the codemode MCP server of the kit for `agy`: the tools `codemode_read` and `codemode` run a script in the QuickJS sandbox of `@earendil-works/pi-codemode` that calls the MCP tools of the servers of a Pi profile, with the MCP client `@earendil-works/pi-mcp`. It is no Pi package and no manifest component: `scripts/kit_agy.py` writes its `agy` entry with the modules `agy` and `mcp-codemode`. It needs Node 22.19 or later and `npm ci --ignore-scripts --omit=dev`; `install.sh --with agy,mcp-codemode` runs that step. `npm ci --ignore-scripts` and `npm test` in the package run its tests, with no network. See [the server README](../packages/agy-codemode/README.md) and [codemode in agy](guides/modules.md#codemode-in-agy).
+- `agy-codemode` (full edition only) is the codemode MCP server of the kit for `agy`: the tools `codemode_read` and `codemode` run a script in the QuickJS sandbox of `@earendil-works/pi-codemode` that calls the MCP tools of the servers of a Pi profile, with the MCP client `@earendil-works/pi-mcp`. It is no Pi package and no manifest component: `scripts/kit_agy.py` writes its `agy` entry with the modules `agy` and `mcp-codemode`. It needs Node 22.19 or later and `npm ci --ignore-scripts --omit=dev`; `install.sh --with agy,mcp-codemode` runs that step. `npm ci --ignore-scripts` and `npm test` in the package run its tests, with no network. See `packages/agy-codemode/README.md` and [codemode in agy](guides/modules.md#codemode-in-agy).
 - `heliumpublic` (`packages/heliumpublic`) holds the skill `heliumpublic` and the Python 3.11+ standard-library CLI `scripts/heliumpublic` for a configured remote Helium browser seat over SSH. `install.sh --with heliumpublic` adds it to the profile, links `~/.local/bin/heliumpublic` and links the skill for Claude Code (and for `agy` with `--with agy`). See [the package README](../packages/heliumpublic/README.md) and [heliumpublic](guides/modules.md#heliumpublic).
 - `servr` (`packages/servr`) also holds an optional static SvelteKit front-end app in `packages/servr/app/` (SvelteKit 3.5, Svelte 5, Vite 8, Effect Schema 4.2, exact pins in `package.json` and `package-lock.json`). `servr build` builds it with Node 24 into `~/.local/share/tenant-servr/app/<source hash>/` and switches `current` in one rename; no build output stays in the checkout. `install.sh --with servr` runs `servr build --if-needed` when Node 24 and `npm` are available, and keeps the classic pages otherwise. `npm ci --ignore-scripts`, `npm test` and `npm run typecheck` in `packages/servr/app` run its offline unit and build tests. See [the package README](../packages/servr/README.md).
 
@@ -71,19 +71,19 @@ See [the command interface and safety boundaries](../packages/tenantext/README.m
 
 ### Claude accounts
 
-`claude-account` keeps the logins of two Claude subscription accounts and switches the live login of Claude Code. It changes only the login data, so both accounts share one set of memory, settings and sessions. Install its link from the kit root:
+`claude-account` keeps the logins of up to three Claude subscription accounts and switches the live login of Claude Code. It changes only the login data, so all accounts share one set of memory, settings and sessions. Install its link from the kit root:
 
 ```sh
 node packages/tenantext/claude-code/install-launcher.mjs --account
 ```
 
-`claude1` and `claude2` start Claude Code with the login of slot 1 or slot 2, so both accounts can run at the same time with the same setup. Install their links from the kit root:
+`claude1`, `claude2` and `claude3` start Claude Code with the login of slot 1, slot 2 or slot 3, so saved accounts can run at the same time with the same setup. Install their links from the kit root:
 
 ```sh
 node packages/tenantext/claude-code/install-launcher.mjs --slots
 ```
 
-See [Claude accounts](../packages/tenantext/docs/claude-accounts.md) for the commands, the store, the two launchers and the quota rows.
+See [Claude accounts](../packages/tenantext/docs/claude-accounts.md) for the commands, the store, the slot launchers and the quota rows.
 
 ### Claude status line
 

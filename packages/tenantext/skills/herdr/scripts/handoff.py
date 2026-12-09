@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hand the work of this coordinator pane to a new coordinator, then close this pane.
 
-Usage: handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2] [--model NAME] [--thinking LEVEL]
+Usage: handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2|3] [--model NAME] [--thinking LEVEL]
                   [--timeout SECONDS] [--roles ROLE:HARNESS:MODEL[:THINKING],...] [--job-wait SECONDS]
                   [--job-limit SECONDS]
        handoff.py --check-caller
@@ -11,15 +11,15 @@ Usage: handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2] 
    nothing. --account applies only when the harness of the new coordinator is claude.
 2. Appends the open task panes of the workspace to the handoff file. A rerun replaces that section.
    With --roles (the Role models choices of the owner, from role_set.py) it also writes the section
-   "## Role models of the owner": the spawn.py inputs of each role. The harness field claude1 or claude2 gives
-   `--harness claude --account 1` or `2` there. The roles reviewer2 to reviewer4 are the reviewer slots 2 to 4
+   "## Role models of the owner": the spawn.py inputs of each role. The harness field claude1, claude2 or claude3 gives
+   `--harness claude --account 1`, `2` or `3` there. The roles reviewer2 to reviewer4 are the reviewer slots 2 to 4
    (the reviewer is slot 1); the section carries them, and the new coordinator gets them in force. Without --roles
    it removes that section. While the free review of this coordinator is on (free_review.py), it writes the section
    "## Free review" with `State: on.`; spawn.py puts that state into the record of the new coordinator. Else it
    removes that section, so a copied handoff file cannot turn the free review on.
 3. Starts the new coordinator with spawn.py --role coordinator (model and thinking: the request,
    else models.json, as spawn.py resolves them). The harness defaults to the harness of this pane.
-   --account 1 or 2 goes to spawn.py, which starts the program claude1 or claude2 in place of claude.
+   --account 1, 2 or 3 goes to spawn.py, which starts the program claude1, claude2 or claude3 in place of claude.
    The new coordinator starts in the start folder of this pane, not in the last `cd` of its shell tool
    (start_folder).
 4. The new pane reads the handoff but waits for a separate work prompt. Before the accepted reply is
@@ -66,8 +66,6 @@ NOT_SENT_PREFIX = CONTRACT["ask"]["not_sent_line_prefix"]
 BLOCKED_PREFIX = CONTRACT["ask"]["blocked_line_prefix"]
 REPLY_LINE = "--- reply ---\n"
 HARNESSES = ("claude", "pi", "agy")
-# The values of --account: the values of spawn.py --account (claude1 or claude2 in place of claude).
-ACCOUNTS = ("1", "2")
 # The second prompt only has to start a turn: ask.py waits this long, then exit 124 means the turn still works.
 SEND_SECONDS = 45
 # ask.py ends by itself at --timeout; this extra time only guards against a hung ask.py.
@@ -75,9 +73,9 @@ ASK_GRACE = 300
 SECTION = "## Open panes at the handoff"
 FENCE = re.compile(r"( {0,3})(`{3,}|~{3,})(.*)")  # a Markdown code fence line (CommonMark)
 LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")  # a Markdown line: only LF, CR and CRLF end it
-from role_models_text import EXTRA_SLOTS, ROLES_SECTION  # noqa: E402  (shared with spawn.py)
+from role_models_text import ACCOUNTS, EXTRA_SLOTS, ROLES_SECTION  # noqa: E402  (shared with spawn.py)
 ROLES_HARNESSES = ("pi", "claude", "agy")
-# The harness field of --roles for an account slot of claude: claude1 or claude2 (as the owner says it).
+# The harness field of --roles for an account slot of claude: claude1, claude2 or claude3 (as the owner says it).
 ROLES_ACCOUNTS = {f"claude{n}": n for n in ACCOUNTS}
 # The task roles of --roles, and the reviewer slots 2 to 4 (reviewer2 to reviewer4; slot 1 is the reviewer).
 TASK_ROLES = ("researcher", "scout", "worker", "reviewer", *EXTRA_SLOTS)
@@ -141,7 +139,7 @@ def parse_roles(value):
     """Parse `<role>:<harness>:<model>[:<thinking>],...` into [(role, harness, model, thinking or None, account
     or None)].
 
-    The harness field claude1 or claude2 gives the harness claude and the account 1 or 2. A bad form, an unknown
+    The harness field claude1, claude2 or claude3 gives the harness claude and the account 1, 2 or 3. A bad form, an unknown
     role, a role two times, an empty field, an unknown harness or an account on another harness exits with usage."""
     out = []
     for part in value.split(","):

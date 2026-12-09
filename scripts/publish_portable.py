@@ -12,12 +12,16 @@ Git identity and the signing key of the publishing host do not leave with a snap
 """
 import argparse
 import datetime
+import hashlib
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,8 +29,12 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(ROOT / "scripts"))
 
+import edition_check  # noqa: E402
 from check import stamp_path  # noqa: E402
-from publish_check import check, public_report, publish_files, tracked_files  # noqa: E402
+from publish_check import (  # noqa: E402
+    EDITIONS, EDITION_ALLOW_REL, EDITION_LIST_REL, check, edition_excludes, excluded_files, public_report,
+    publish_files, tracked_files,
+)
 
 DEFAULT_NAME = "tenant-pi portable"
 DEFAULT_EMAIL = "portable@tenant-pi.invalid"
@@ -65,11 +73,161 @@ def identity_env(identity):
                 GIT_COMMITTER_NAME=name, GIT_COMMITTER_EMAIL=email, TZ="UTC")
 
 
-def check_snapshot_branch(root, branch):
-    """Reserve snapshot updates for the portable namespace, never a checked-out branch."""
+def tag_prefix(edition="full"):
+    return "core" if edition == "core" else "portable"
+
+
+def default_branch(edition="full"):
+    return "portable-core" if edition == "core" else "portable"
+
+
+DEFAULT_PORTS = {22, 80, 443, 9418}
+NETWORK_SCHEMES = {"https", "http", "ssh", "git"}
+SCP_URL_RE = re.compile(r"^(?:(?P<user>[^/:@]+)@)?(?P<host>\[[^\]]+\]|[^/:@]+):(?P<path>.+)$")
+SSH_CONFIG_TIMEOUT = 5
+
+
+def _strip_git_suffix(value):
+    while True:
+        trimmed = value.rstrip("/")
+        if trimmed.endswith(".git"):
+            trimmed = trimmed[:-4]
+        if trimmed == value:
+            return value
+        value = trimmed
+
+
+def _resolve_ssh_host(host, port=None):
+    """Resolve an SSH host alias via `ssh -G` (config only, no network) and fold GitHub's port-443 host."""
+    resolved_host = None
+    resolved_port = None
+    try:
+        result = subprocess.run(["ssh", "-G", "--", host], text=True, capture_output=True,
+                                timeout=SSH_CONFIG_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        result = None
+    if result is not None and result.returncode == 0:
+        for line in result.stdout.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) != 2:
+                continue
+            key, value = parts[0].lower(), parts[1].strip()
+            if key == "hostname" and value and resolved_host is None:
+                resolved_host = value.strip("[]").lower()
+            elif key == "port" and value and resolved_port is None:
+                try:
+                    resolved_port = int(value)
+                except ValueError:
+                    pass
+    host = resolved_host or host
+    if port is None:
+        port = resolved_port
+    if host == "ssh.github.com" and port == 443:
+        host, port = "github.com", None
+    return host, port
+
+
+def normalize_remote_url(url, root=None):
+    """Canonicalize a Git remote URL for comparison across HTTPS, SSH, SCP and local forms."""
+    raw = url.strip()
+    if not raw:
+        return ""
+    if "://" in raw:
+        parsed = urllib.parse.urlsplit(raw)
+        scheme = parsed.scheme.lower()
+        if scheme in NETWORK_SCHEMES and parsed.hostname:
+            host = parsed.hostname.lower()
+            try:
+                port = parsed.port
+            except ValueError:
+                port = None
+            if scheme == "ssh":
+                host, port = _resolve_ssh_host(host, port)
+            if port in DEFAULT_PORTS:
+                port = None
+            path = _strip_git_suffix(parsed.path.lstrip("/").lower())
+            return (host, port, path)
+        if scheme == "file" and parsed.hostname in (None, "", "localhost"):
+            raw = parsed.path
+    else:
+        match = SCP_URL_RE.match(raw)
+        if match:
+            host = match.group("host").strip("[]").lower()
+            host, port = _resolve_ssh_host(host)
+            if port in DEFAULT_PORTS:
+                port = None
+            path = _strip_git_suffix(match.group("path").lstrip("/").lower())
+            return (host, port, path)
+    candidate = Path(raw)
+    if root is not None and not candidate.is_absolute():
+        candidate = Path(root) / candidate
+    if candidate.exists():
+        resolved = str(candidate.resolve())
+    else:
+        with_git = Path(raw.rstrip("/") + ".git")
+        if root is not None and not with_git.is_absolute():
+            with_git = Path(root) / with_git
+        resolved = str(with_git.resolve()) if with_git.exists() else raw
+    return _strip_git_suffix(resolved)
+
+
+def _remote_push_urls(remote, root):
+    return {normalize_remote_url(url, root=root)
+            for url in git("remote", "get-url", "--push", "--all", "--", remote, root=root).splitlines()
+            if url.strip()}
+
+
+def check_edition_remote(edition, remote, root=None):
+    """Resolve the remote for `edition` and block cross-edition push targets."""
+    root = ROOT if root is None else root
+    if edition != "core":
+        target = "github" if remote is None else remote
+        remotes = set(git("remote", root=root).splitlines())
+        if "github-core" not in remotes:
+            return target
+        if target == "github-core":
+            raise SystemExit("full edition refuses --remote github-core")
+        core_urls = _remote_push_urls("github-core", root)
+        if not core_urls:
+            return target
+        if target in remotes:
+            target_urls = _remote_push_urls(target, root)
+        else:
+            normalized = normalize_remote_url(target, root=root)
+            target_urls = {normalized} if normalized else set()
+        if target_urls & core_urls:
+            raise SystemExit(f"full edition refuses --remote {target}: push URL matches remote github-core")
+        return target
+    if remote is None or not remote.strip() or remote == "github":
+        raise SystemExit("core edition requires an explicit --remote other than github")
+    remotes = set(git("remote", root=root).splitlines())
+    if "://" in remote or ":" in remote or remote.startswith(("/", "./", "../", "~")) or remote not in remotes:
+        raise SystemExit(f"core edition requires a configured remote name, not {remote}")
+    target_urls = _remote_push_urls(remote, root)
+    if not target_urls:
+        raise SystemExit(f"core edition refuses --remote {remote}: no push URL configured")
+    if "github" not in remotes:
+        raise SystemExit("core edition requires remote github to be configured to verify that --remote is not the full repository")
+    github_urls = _remote_push_urls("github", root)
+    if not github_urls:
+        raise SystemExit("core edition requires remote github to have a push URL to verify that --remote is not the full repository")
+    if target_urls & github_urls:
+        raise SystemExit(f"core edition refuses --remote {remote}: push URL matches remote github")
+    return remote
+
+
+def check_snapshot_branch(root, branch, edition="full"):
+    """Reserve snapshot updates for the edition's namespace, never a checked-out branch."""
     git("check-ref-format", f"refs/heads/{branch}", root=root)
-    if not (branch == "portable" or branch.startswith(("portable-", "portable/"))):
-        raise SystemExit("snapshot branch must be named portable, portable-* or portable/*")
+    is_core = branch == "portable-core" or branch.startswith("portable-core/")
+    if edition == "core":
+        if not is_core:
+            raise SystemExit("core snapshot branch must be named portable-core or portable-core/*")
+    else:
+        if is_core:
+            raise SystemExit("full snapshot branch must not be named portable-core or portable-core/*")
+        if not (branch == "portable" or branch.startswith(("portable-", "portable/"))):
+            raise SystemExit("snapshot branch must be named portable, portable-* or portable/*")
     worktrees = git("worktree", "list", "--porcelain", "-z", root=root).split("\0")
     if f"branch refs/heads/{branch}" in worktrees:
         raise SystemExit("snapshot branch is checked out in a worktree")
@@ -108,18 +266,19 @@ def commit_known(root, commit):
                           capture_output=True).returncode == 0
 
 
-def unpublished_tags(root, published, keep=""):
-    """Local `portable/*` tags of unpublished snapshots on the published chain, sorted.
+def unpublished_tags(root, published, keep="", edition="full"):
+    """Local snapshot tags of `edition` for unpublished snapshots on the published chain, sorted.
 
     A tag is listed when its commit descends from the `published` head and is not that head:
     the tag of a snapshot that was built on the published head and never pushed. `keep` is the
     head of the local snapshot branch, a build that waits for its push; its tags are not listed.
-    Tags of another chain are not listed. With no published head ("") no tag is listed.
+    Tags of another chain or edition are not listed. With no published head ("") no tag is listed.
     """
     if not published:
         return []
+    prefix = tag_prefix(edition)
     lines = git("for-each-ref", "--format=%(refname:short) %(*objectname) %(objectname)",
-                "refs/tags/portable/", root=root).splitlines()
+                f"refs/tags/{prefix}/", root=root).splitlines()
     stale = []
     for line in lines:
         name, commit = line.split()[:2]  # the peeled commit of an annotated tag, else the commit itself
@@ -128,27 +287,27 @@ def unpublished_tags(root, published, keep=""):
     return sorted(stale)
 
 
-def chain_check(root, branch, tree, published, remote):
+def chain_check(root, branch, tree, published, remote, edition="full"):
     """Stop with one line unless a snapshot of `tree` can build on the published head.
 
     The local `branch` must be the published head (or both are absent), or hold `tree` already on a
     commit that contains the published head: a `--no-push` build that waits for its push.
-    No other local `portable/*` tag may point at an unpublished snapshot on the published head, so
-    that the tag of a rejected snapshot never becomes the previous release.
+    No other local snapshot tag of this edition may point at an unpublished snapshot on the published
+    head, so that the tag of a rejected snapshot never becomes the previous release.
     `remote` is the pair (remote, remote branch).
     """
-    check_snapshot_branch(root, branch)
+    check_snapshot_branch(root, branch, edition=edition)
     parent = git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}", root=root, check_call=False)
     known = bool(published) and commit_known(root, published)
     pending = bool(parent) and git("rev-parse", f"{parent}^{{tree}}", root=root) == tree and (
         not published or (known and is_ancestor(root, published, parent)))
     if parent != published and not pending:
         line = chain_error(root, branch, parent, published, remote)
-        tags = unpublished_tags(root, published) if known else []
+        tags = unpublished_tags(root, published, edition=edition) if known else []
         if tags:
             line += f"; then delete the tags of unpublished snapshots: git tag -d {' '.join(tags)}"
         raise SystemExit(line)
-    tags = unpublished_tags(root, published, keep=parent)
+    tags = unpublished_tags(root, published, keep=parent, edition=edition)
     if tags:
         raise SystemExit(f"local tag {', '.join(tags)} is an unpublished snapshot on the published head of "
                          f"{'/'.join(remote)}; "
@@ -193,7 +352,7 @@ def snapshot_tree(root, paths, source_ref):
 
 
 def snapshot(root, paths, source_ref, branch, *, message, identity=None, tag=None, published=None,
-             remote=("the remote", "main")):
+             remote=("the remote", "main"), edition="full"):
     """Write a commit on `branch` whose tree is exactly `paths` as they are in `source_ref`.
 
     Returns (commit, tree, changed). Uses a temporary index; the working tree is untouched.
@@ -205,7 +364,7 @@ def snapshot(root, paths, source_ref, branch, *, message, identity=None, tag=Non
     An unchanged tree writes nothing and passes, so an earlier `--no-push` build can still be pushed.
     """
     identity = resolve_identity() if identity is None else identity
-    check_snapshot_branch(root, branch)
+    check_snapshot_branch(root, branch, edition=edition)
     if tag is not None:
         git("check-ref-format", f"refs/tags/{tag}", root=root)
     tree = snapshot_tree(root, paths, source_ref)
@@ -225,7 +384,7 @@ def snapshot(root, paths, source_ref, branch, *, message, identity=None, tag=Non
         tag_update = f"create refs/tags/{tag} {tag_object}\n"
     branch_update = (f"update refs/heads/{branch} {commit} {parent}\n" if parent
                      else f"create refs/heads/{branch} {commit}\n")
-    check_snapshot_branch(root, branch)
+    check_snapshot_branch(root, branch, edition=edition)
     git("update-ref", "--stdin", root=root, input="start\n" + branch_update + tag_update + "prepare\ncommit\n")
     return commit, tree, True
 
@@ -243,15 +402,22 @@ def push_command(remote, branch, remote_branch, tags=()):
 
 
 SNAPSHOT_TAG = re.compile(r"portable/[0-9]{8}-[0-9a-f]{7}")
+CORE_SNAPSHOT_TAG = re.compile(r"core/[0-9]{8}-[0-9a-f]{7}")
 
 
-def snapshot_tags(root, commit):
-    """Tags of the form `portable/<yyyymmdd>-<source sha>` that point at `commit`, sorted.
+def tag_pattern(edition="full"):
+    return CORE_SNAPSHOT_TAG if edition == "core" else SNAPSHOT_TAG
 
-    A tag with another name on the same commit is not a snapshot tag, and the push does not send it.
+
+def snapshot_tags(root, commit, edition="full"):
+    """Tags of the form `<prefix>/<yyyymmdd>-<source sha>` that point at `commit`, sorted.
+
+    A tag with another name or edition prefix on the same commit is not listed, and the push does not send it.
     """
-    names = git("tag", "--points-at", commit, "--list", "portable/*", root=root).split()
-    return sorted(name for name in names if SNAPSHOT_TAG.fullmatch(name))
+    prefix = tag_prefix(edition)
+    pattern = tag_pattern(edition)
+    names = git("tag", "--points-at", commit, "--list", f"{prefix}/*", root=root).split()
+    return sorted(name for name in names if pattern.fullmatch(name))
 
 
 def publish_tracked(root, ref):
@@ -274,10 +440,11 @@ def stamp_record(root):
         raise SystemExit("matching stamp could not be read") from error
 
 
-def release_tags(root):
-    """Newest annotated snapshot tags first; old tags without a class are full releases."""
+def release_tags(root, edition="full"):
+    """Newest annotated snapshot tags of `edition` first; old tags without a class are full releases."""
+    prefix = tag_prefix(edition)
     names = git("for-each-ref", "--sort=-refname", "--sort=-taggerdate",
-                "--format=%(refname:short)", "refs/tags/portable/", root=root).splitlines()
+                "--format=%(refname:short)", f"refs/tags/{prefix}/", root=root).splitlines()
     records = []
     for name in names:
         message = git("for-each-ref", "--format=%(contents)", f"refs/tags/{name}", root=root)
@@ -291,6 +458,44 @@ def release_tags(root):
     return records
 
 
+def blob_sha256(root, ref, rel):
+    """Exact SHA-256 hex digest of the blob `rel` at `ref`."""
+    result = subprocess.run(["git", "cat-file", "blob", f"{ref}:{rel}"], cwd=root, capture_output=True)
+    if result.returncode != 0:
+        raise SystemExit(f"cannot read {rel} at {ref}")
+    return hashlib.sha256(result.stdout).hexdigest()
+
+
+def check_snapshot_edition(root, tree, source_ref, edition):
+    """Run edition_check in fail mode on the extracted snapshot tree with the source commit's file list."""
+    list_rel = EDITION_LIST_REL[edition]
+    allow_rel = EDITION_ALLOW_REL[edition]
+    archive = subprocess.run(["git", "archive", "--format=tar", tree], cwd=root, capture_output=True)
+    if archive.returncode != 0:
+        detail = archive.stderr.decode("utf-8", "replace").strip()
+        raise SystemExit(f"git archive {tree}: {detail}")
+    with tempfile.TemporaryDirectory(prefix="tenant-pi-edition-check-") as temp_name:
+        temp = Path(temp_name)
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout), mode="r:") as bundle:
+            bundle.extractall(temp, filter="data")
+        try:
+            entries = edition_check.read_list(temp / list_rel)
+            allow_entries = edition_check.read_allow(temp / allow_rel)
+            source_files = edition_check.source_tree_files(root, source_ref)
+            findings = edition_check.check(temp, entries, allow_listed=False, source_files=source_files)
+        except edition_check.ListError as error:
+            raise SystemExit(f"edition check: {error}") from None
+        active, allowed = edition_check.apply_allow(findings, allow_entries)
+        line = edition_check.summary_line(active, len(allowed), len(entries), fail=True, source=source_ref)
+        if active:
+            for kind, name, lineno, detail in active:
+                print("%s %s%s %s" % (kind, name, "" if lineno is None else ":%d" % lineno, detail), file=sys.stderr)
+            print(line, file=sys.stderr)
+            raise SystemExit("edition check failed; no snapshot built")
+        print(line, flush=True)
+        return line
+
+
 PACKAGE_LOCKS = (":(glob)packages/*/package-lock.json", ":(glob)packages/*/*/package-lock.json")
 SERVR_APP_PATH = "packages/servr/app/"
 RANGES = (("piAcceptedRange", "Accepted range"), ("nodeRange", "Node range"), ("pythonRange", "Python range"))
@@ -300,7 +505,7 @@ TEMPLATES = ("config/settings.example.json", "config/models.example.json")
 UPDATE_COMMAND = "git pull"
 
 
-def update_block(root, previous, source):
+def update_block(root, previous, source, edition="full"):
     """Lines for a client that moves from the `previous` release record (or None) to `source`.
 
     The first line is the heading without a Markdown mark. The other lines hold facts of the two
@@ -309,12 +514,17 @@ def update_block(root, previous, source):
     if previous is None:
         return ["Update", "- First release: no update data."]
     old_source = previous[2]
+    edition_entries = edition_excludes(edition, root=root, ref=source) if edition != "full" else ()
 
     def changed(*paths, only=None):
         """Changed paths; `only` is a `--diff-filter` value, for example `d` for all but the deleted files."""
         choice = [f"--diff-filter={only}"] if only else []
-        return git("diff", "--no-color", "--name-only", *choice, old_source, source, "--", *paths,
-                   root=root).splitlines()
+        found = git("diff", "--no-color", "--name-only", *choice, old_source, source, "--", *paths,
+                    root=root).splitlines()
+        if edition_entries:
+            dropped = excluded_files(found, edition_entries)
+            found = [path for path in found if path not in dropped]
+        return found
 
     old, new = (json.loads(git("show", f"{ref}:config/manifest.json", root=root))["runtime"]
                 for ref in (old_source, source))
@@ -337,22 +547,29 @@ def update_block(root, previous, source):
                     "- A clean clone at this tag needs no test run."]
 
 
-def release_notes(root, tag, source, commit, release_class, tags, record, scan):
+def release_notes(root, tag, source, commit, release_class, tags, record, scan, *, edition="full", edition_info=None):
     """Render the known evidence and leave all other checks for the maintainer."""
     runtime = json.loads(git("show", f"{source}:config/manifest.json", root=root))["runtime"]
     previous = tags[0] if tags else None
     last_full = next((name for name, kind, _ in tags if kind == "full"), "<no full tag recorded>")
     revisions = f"{previous[2]}..{source}" if previous else source
     changes = git("log", revisions, "--merges", "--format=%s", root=root).splitlines()
-    lines = [f"# Portable release: {release_class}", "", f"- Tag: {tag}",
-             f"- Source commit: {source}", f"- Snapshot commit: {commit}",
-             f"- Kind of release: {release_class} release",
-             f"- Pi pin (runtime.piVersion): {runtime['piVersion']}"]
+    title = f"# Portable release ({edition}): {release_class}" if edition != "full" else f"# Portable release: {release_class}"
+    lines = [title, "", f"- Tag: {tag}"]
+    if edition != "full":
+        lines.append(f"- Edition: {edition}")
+    lines += [f"- Source commit: {source}", f"- Snapshot commit: {commit}"]
+    if edition_info is not None:
+        lines += [f"- Edition list ({edition_info['list_rel']}) SHA-256: {edition_info['list_sha256']}",
+                  f"- Edition allow list ({edition_info['allow_rel']}) SHA-256: {edition_info['allow_sha256']}",
+                  f"- Edition check: {edition_info['check_line']}"]
+    lines += [f"- Kind of release: {release_class} release",
+              f"- Pi pin (runtime.piVersion): {runtime['piVersion']}"]
     if release_class == "full":
         lines += [f"- Accepted range (runtime.piAcceptedRange): {runtime['piAcceptedRange']}",
                   "- Qualification: <full qualification, or fast track: gate 6 not run, approved by the maintainer>"]
     # A client reads the first lines; the update block comes before the gates of the maintainer.
-    heading, *facts = update_block(root, previous, source)
+    heading, *facts = update_block(root, previous, source, edition=edition)
     lines += ["", f"## {heading}", "", *facts]
     lines += ["", "## Gates", "", "1. The check set (stamp record)",
               *[f"   - {line}" for line in record], "5. Scanner",
@@ -410,9 +627,13 @@ def check_set(root):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--remote", default="github", help="git remote that receives the portable branch")
+    parser.add_argument("--edition", choices=EDITIONS, default="full",
+                        help="edition to publish: full or core (default: full)")
+    parser.add_argument("--remote", default=None,
+                        help="git remote that receives the snapshot branch (default: github for full; required configured remote name with a push URL other than github for core)")
     parser.add_argument("--remote-branch", default="main", help="branch name on the remote")
-    parser.add_argument("--branch", default="portable", help="local snapshot branch: portable, portable-* or portable/*")
+    parser.add_argument("--branch", default=None,
+                        help="local snapshot branch (default: portable for full, portable-core for core)")
     parser.add_argument("--no-push", action="store_true", help="build and tag only")
     parser.add_argument("--skip-chain-check", action="store_true",
                         help="build without reading the published head of the remote (the maintainer checks the chain)")
@@ -431,46 +652,72 @@ def main(argv=None):
         if any(path.is_relative_to(ROOT.resolve()) for path in (notes_path, notes_path.resolve())):
             raise SystemExit("--notes must be outside the checkout")
 
+    remote = check_edition_remote(args.edition, args.remote, root=ROOT)
+    branch = default_branch(args.edition) if args.branch is None else args.branch
+    check_snapshot_branch(ROOT, branch, edition=args.edition)
+
     if git("status", "--porcelain", "--untracked-files=all"):
         raise SystemExit("working tree not clean: commit or stash first; the snapshot comes from HEAD only")
     head = git("rev-parse", "HEAD")
     short = head[:7]
     # Read the published head before the long checks: an unpublished snapshot must not become a parent.
-    label = f"{args.remote}/{args.remote_branch}"
+    label = f"{remote}/{args.remote_branch}"
     if args.skip_chain_check:
         published = None
         print(f"chain check skipped: {label} not read", flush=True)
     else:
-        published, error = published_head(ROOT, args.remote, args.remote_branch)
+        published, error = published_head(ROOT, remote, args.remote_branch)
         if published is None:
             raise SystemExit(f"cannot read {label}: {error}; no snapshot built "
                              "(--skip-chain-check builds without the check)")
     # Compare before the long checks; snapshot() compares again before it writes.
-    paths = publish_files(publish_tracked(ROOT, head), root=ROOT, ref=head)
+    if args.edition == "full":
+        paths = publish_files(publish_tracked(ROOT, head), root=ROOT, ref=head)
+    else:
+        paths = publish_files(publish_tracked(ROOT, head), root=ROOT, ref=head, edition=args.edition)
     if published is not None:
-        chain_check(ROOT, args.branch, snapshot_tree(ROOT, paths, head), published,
-                    (args.remote, args.remote_branch))
+        chain_check(ROOT, branch, snapshot_tree(ROOT, paths, head), published,
+                    (remote, args.remote_branch), edition=args.edition)
     record = check_set(ROOT)
-    tags_before = release_tags(ROOT)
+    tags_before = release_tags(ROOT, edition=args.edition)
     # The publish rules run here, not in the everyday check: first each public reader finding, then the publish set.
-    if public_report():
+    if (public_report() if args.edition == "full" else public_report(edition=args.edition)):
         raise SystemExit("public reader check failed; no snapshot built")
-    names = check()
+    names = check() if args.edition == "full" else check(edition=args.edition)
     print(f"check ok: publish set ({len(names)} files)")
+    edition_info = None
+    if args.edition != "full":
+        candidate_tree = snapshot_tree(ROOT, paths, head)
+        check_line = check_snapshot_edition(ROOT, candidate_tree, head, args.edition)
+        list_rel = EDITION_LIST_REL[args.edition]
+        allow_rel = EDITION_ALLOW_REL[args.edition]
+        edition_info = {
+            "list_rel": list_rel,
+            "list_sha256": blob_sha256(ROOT, head, list_rel),
+            "allow_rel": allow_rel,
+            "allow_sha256": blob_sha256(ROOT, head, allow_rel),
+            "check_line": check_line,
+        }
     date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     # The commit and the tag carry the update block: a client reads it with `git log -1` or through `update`.
-    block = "\n".join(update_block(ROOT, tags_before[0] if tags_before else None, head))
-    message = (f"Portable snapshot of {short} ({date})\n\nclass: {args.release_class}\n\n{block}\n\n"
-               f"Exactly the reviewed publish set from scripts/publish_check.py at\n"
-               f"source commit {head}. Only reviewed files are included.\n")
-    tag = f"portable/{date.replace('-', '')}-{short}"
-    commit, tree, changed = snapshot(ROOT, paths, head, args.branch, message=message, identity=identity, tag=tag,
-                                     published=published, remote=(args.remote, args.remote_branch))
+    block = "\n".join(update_block(ROOT, tags_before[0] if tags_before else None, head, edition=args.edition))
+    if args.edition == "full":
+        message = (f"Portable snapshot of {short} ({date})\n\nclass: {args.release_class}\n\n{block}\n\n"
+                   f"Exactly the reviewed publish set from scripts/publish_check.py at\n"
+                   f"source commit {head}. Only reviewed files are included.\n")
+    else:
+        message = (f"Portable snapshot of {short} ({date})\n\nclass: {args.release_class}\nedition: {args.edition}\n\n"
+                   f"{block}\n\n"
+                   f"Exactly the reviewed publish set from scripts/publish_check.py --edition {args.edition} at\n"
+                   f"source commit {head}. Only reviewed files are included.\n")
+    tag = f"{tag_prefix(args.edition)}/{date.replace('-', '')}-{short}"
+    commit, tree, changed = snapshot(ROOT, paths, head, branch, message=message, identity=identity, tag=tag,
+                                     published=published, remote=(remote, args.remote_branch), edition=args.edition)
     if changed:
         print(f"portable commit {commit[:7]} (tree {tree[:7]}), tag {tag}")
     else:
         print(f"no change: portable branch already holds tree {tree[:7]} (commit {commit[:7]})")
-    tags = snapshot_tags(ROOT, commit)
+    tags = snapshot_tags(ROOT, commit, edition=args.edition)
     if not changed:
         existing = next((entry for entry in tags_before if entry[0] in tags), None)
         if existing is None:
@@ -486,22 +733,23 @@ def main(argv=None):
         tags_before = [entry for entry in tags_before if entry[0] != tag]
     # Render before the push so missing source metadata cannot cause a publication without notes.
     notes = release_notes(ROOT, tag, head, commit, args.release_class, tags_before, record,
-                          ["not run (no push)"])
+                          ["not run (no push)"], edition=args.edition, edition_info=edition_info)
     if args.notes is None:
         descriptor, path = tempfile.mkstemp(prefix="tenant-pi-release-", suffix=".md")
         os.close(descriptor)
         args.notes = Path(path)
     args.notes.write_text(notes, encoding="utf-8")
     if not args.no_push:
-        push = push_command(args.remote, args.branch, args.remote_branch, tags)
+        push = push_command(remote, branch, args.remote_branch, tags)
         result, scan = push_snapshot(ROOT, push)
-        args.notes.write_text(release_notes(ROOT, tag, head, commit, args.release_class, tags_before, record, scan),
+        args.notes.write_text(release_notes(ROOT, tag, head, commit, args.release_class, tags_before, record, scan,
+                                            edition=args.edition, edition_info=edition_info),
                               encoding="utf-8")
         print(f"notes: {args.notes}", flush=True)
         if result.returncode:
             detail = "\n".join(part.strip() for part in (result.stdout, result.stderr) if part.strip())
             raise SystemExit(f"push failed: {detail}")
-        print(f"pushed {args.branch} to {args.remote}/{args.remote_branch}" + "".join(f", tag {tag}" for tag in tags))
+        print(f"pushed {branch} to {remote}/{args.remote_branch}" + "".join(f", tag {tag}" for tag in tags))
     else:
         print(f"notes: {args.notes}", flush=True)
     return 0

@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
+import { hasChatRoute } from './has-chat-route.mjs';
 
 const APP_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const outDir = resolve(APP_ROOT, process.env.SERVR_APP_OUT_DIR || 'node_modules/.cache/servr-app-build');
@@ -48,11 +49,12 @@ if (existsSync(readsPath)) {
 const { manifest } = await import(pathToFileURL(manifestPath).href);
 const nodes = await Promise.all(manifest.nodes.map((load) => load()));
 
+const chatPresent = hasChatRoute();
 const knownRouteIds = new Set(manifest.routes.map((route) => route.id));
 for (const declaredId of Object.keys(routeReadsMap)) {
-	if (!knownRouteIds.has(declaredId)) {
-		throw new Error(`write-route-preloads: route-reads.json declares unknown route ${declaredId}`);
-	}
+	if (knownRouteIds.has(declaredId)) continue;
+	if (!chatPresent && (declaredId === '/chat' || declaredId.startsWith('/chat/'))) continue;
+	throw new Error(`write-route-preloads: route-reads.json declares unknown route ${declaredId}`);
 }
 
 const PARAM_REF = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
@@ -126,7 +128,7 @@ for (const route of manifest.routes) {
 const payload = { version: 1, routes };
 writeFileSync(join(outDir, 'route-preloads.json'), JSON.stringify(payload, null, 2) + '\n', 'utf8');
 
-// The cache list of the Chatr worker (src/service-worker.ts): the build files of the shell and of the Chatr routes, in
+// The cache list of the optional service worker (when built): the build files of the shell and of the Chatr routes, in
 // place of its one marker. The worker files .br and .gz are written again. The build stops when the marker is not there
 // exactly once.
 const workerPath = join(outDir, 'service-worker.js');

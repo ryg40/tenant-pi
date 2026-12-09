@@ -12,11 +12,11 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve as resolvePath } from "node:path";
 
-export const SLOTS = ["1", "2"];
+export const SLOTS = ["1", "2", "3"];
 const STATE_FILE = "state.json";
 
 export class AccountError extends Error {}
@@ -31,6 +31,8 @@ export const liveDir = (env = process.env, home = homedir()) => env.CLAUDE_CONFI
 export const liveClaudeJson = (env = process.env, home = homedir()) =>
 	env.CLAUDE_CONFIG_DIR ? join(env.CLAUDE_CONFIG_DIR, ".claude.json") : join(home, ".claude.json");
 export const isSlot = value => SLOTS.includes(value);
+/** Entries of ~/.claude that a slot folder owns and does not share: the login and its backups. */
+export const isSlotOwnEntry = entry => entry === ".credentials.json" || entry.startsWith(".credentials.json.") || entry === ".claude.json" || entry === "backups";
 
 function record(value) {
 	return value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
@@ -39,10 +41,11 @@ function readJson(path) {
 	try { return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined; } catch { return undefined; }
 }
 /** A file that exists but does not parse stops a write: the swap must not replace a file that it cannot read. */
-function readJsonStrict(path) {
+function readJsonStrict(path, label) {
 	if (!existsSync(path)) return undefined;
-	try { return JSON.parse(readFileSync(path, "utf8")); } catch { throw new AccountError(`A login file does not parse; nothing was changed. Check ${path.endsWith(".claude.json") ? ".claude.json" : ".credentials.json"}.`); }
+	try { return JSON.parse(readFileSync(path, "utf8")); } catch { throw new AccountError(`A login file does not parse; nothing was changed. Check ${label ?? (path.endsWith(".claude.json") ? ".claude.json" : ".credentials.json")}.`); }
 }
+const readSlotStrict = slot => path => readJsonStrict(path, `slot ${slot} ${path.endsWith(".claude.json") ? ".claude.json" : ".credentials.json"}`);
 /** A temp file in the same folder, then a rename: a reader never sees half a file. */
 export function writeAtomic(path, value) {
 	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -139,15 +142,19 @@ function requireSlot(slot) {
 	if (!isSlot(slot)) throw new AccountError(`Unknown slot "${String(slot ?? "")}". Use one of: ${SLOTS.join(", ")}.`);
 }
 const realPath = path => { try { return realpathSync(path); } catch { return resolvePath(path); } };
+/** The slot whose folder `dir` resolves to, or undefined. */
+export function slotOfDir(dir, root) {
+	const target = realPath(dir);
+	return SLOTS.find(s => realPath(slotDir(root, s)) === target);
+}
 /**
  * `adopt` and `use` refuse when the live config folder is a slot folder: in a session of the non-active slot command
- * (claude1 or claude2), where `CLAUDE_CONFIG_DIR` is a slot folder, or when `~/.claude` is a link to a slot folder.
+ * (claude1, claude2 or claude3), where `CLAUDE_CONFIG_DIR` is a slot folder, or when `~/.claude` is a link to a slot folder.
  * Then the live files are the files of that slot: `use` would write the login of another account into it, and the
  * login of that slot would be lost.
  */
 function refuseInsideSlot(root, env, home) {
-	const live = realPath(liveDir(env, home));
-	const slot = SLOTS.find(s => realPath(slotDir(root, s)) === live);
+	const slot = slotOfDir(liveDir(env, home), root);
 	if (slot) throw new AccountError(`The live config folder (CLAUDE_CONFIG_DIR, or ~/.claude) is the folder of slot ${slot}, as in a session of claude${slot}. Nothing was changed. Run this command in a shell outside that session, with ~/.claude as a real folder.`);
 }
 function ensureSlotDir(root, slot) {
@@ -212,7 +219,7 @@ export function use(slot, { env = process.env, home = homedir(), now = Date.now(
 	requireSlot(slot);
 	const root = accountsRoot(env, home);
 	refuseInsideSlot(root, env, home);
-	const target = slotLogin(root, slot, readJsonStrict);
+	const target = slotLogin(root, slot, readSlotStrict(slot));
 	if (!hasLogin(target)) throw new AccountError(`Slot ${slot} has no login. Run: claude-account login ${slot}.`);
 	const credentialsPath = join(liveDir(env, home), ".credentials.json"), claudeJsonPath = liveClaudeJson(env, home);
 	const liveCredentials = record(readJsonStrict(credentialsPath)) ?? {};
@@ -220,7 +227,7 @@ export function use(slot, { env = process.env, home = homedir(), now = Date.now(
 	const live = { oauth: record(liveCredentials.claudeAiOauth), account: record(liveClaude.oauthAccount) };
 	let liveSlot, finish = false;
 	if (hasLogin(live)) {
-		const saved = Object.fromEntries(SLOTS.map(s => [s, slotLogin(root, s, readJsonStrict)]));
+		const saved = Object.fromEntries(SLOTS.map(s => [s, slotLogin(root, s, readSlotStrict(s))]));
 		liveSlot = SLOTS.find(s => hasLogin(saved[s]) && sameAccount(live, saved[s]));
 		const tokenSlot = SLOTS.find(s => hasLogin(saved[s]) && sameToken(live.oauth, saved[s].oauth));
 		if (tokenSlot && tokenSlot !== liveSlot) {
@@ -254,7 +261,23 @@ export function login(slot, { env = process.env, home = homedir(), claude = "cla
 	return { slot, status: result.status ?? 1 };
 }
 
-/** The slots without a token: the active mark, the plan, the token expiry. The email only with `email: true`. */
+/** Entry names that are real (not symlinks) in the slot folder and also exist in `~/.claude`, so they are not shared. */
+function unsharedEntries(root, slot, home) {
+	const main = join(home, ".claude"), dir = slotDir(root, slot);
+	if (realPath(main) === realPath(dir)) return [];
+	let entries;
+	try { entries = readdirSync(main); } catch { return []; }
+	const found = [];
+	for (const entry of entries) {
+		if (isSlotOwnEntry(entry)) continue;
+		try {
+			if (!lstatSync(join(dir, entry)).isSymbolicLink()) found.push(entry);
+		} catch { /* Absent in slot: shared on next mirror. */ }
+	}
+	return found.sort();
+}
+
+/** The slots without a token: the active mark, the plan, the token expiry, and unshared entry names. The email only with `email: true`. */
 export function status({ env = process.env, home = homedir(), now = Date.now(), email = false } = {}) {
 	const root = accountsRoot(env, home);
 	const state = readState(root), live = slotOfLive(root, env, home);
@@ -266,6 +289,7 @@ export function status({ env = process.env, home = homedir(), now = Date.now(), 
 			slot, active: slot === live, login: hasLogin(login),
 			plan: typeof login.oauth?.subscriptionType === "string" ? login.oauth.subscriptionType : undefined,
 			token: expiresAt === undefined ? "none" : expiresAt > now ? "valid" : "expired", expiresAt,
+			unshared: slot === live && realPath(liveDir(env, home)) !== realPath(slotDir(root, slot)) ? [] : unsharedEntries(root, slot, home),
 			...(email && typeof login.account?.emailAddress === "string" ? { email: login.account.emailAddress } : {}),
 		};
 	});

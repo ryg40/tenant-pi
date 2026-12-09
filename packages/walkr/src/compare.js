@@ -839,7 +839,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
         position: "absolute",
         right: winW && r.right > winW - 10 ? "2px" : "-8px",
         top: r.top < 10 ? "2px" : "-9px",
-        font: `700 10px/18px ${pal.mono}`, color: pal.markFg, background: color, borderRadius: "999px",
+        font: `700 11px/18px ${pal.mono}`, color: pal.markFg, background: color, borderRadius: "999px",
         minWidth: "18px", height: "18px", display: "inline-flex", alignItems: "center", justifyContent: "center",
         padding: "0 6px", boxShadow: `0 0 0 2px ${pal.card}`,
       }, "Note"));
@@ -896,7 +896,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     const ls = dom.style(entry.retLabel);
     Object.assign(ls, {
       background: `color-mix(in srgb, ${pal.card} 95%, transparent)`, color: pal.strong,
-      border: `1px solid ${pal.border}`, boxShadow: `0 2px 10px ${pal.shadow}`, font: `10px/1.4 ${pal.mono}`,
+      border: `1px solid ${pal.border}`, boxShadow: `0 2px 10px ${pal.shadow}`, font: `11px/1.4 ${pal.mono}`,
       maxWidth: entry.isInline && winW ? `${Math.max(120, winW - 16)}px` : "calc(100vw - 16px)",
     });
     const gap = 8;

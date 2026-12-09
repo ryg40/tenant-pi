@@ -4,11 +4,18 @@ tenant-pi is a kit for a Pi profile. `install.sh` writes a settings template and
 
 Status: portable release candidate. Linux is the first target. The offline stages are tested. Not verified: a complete live run on a clean client, with authentication and a model reply. No optional module is `ready` in this release. macOS, Windows, browser-hosted Pi and Pi inside Herdr are not qualified; see [the release checklist](docs/guides/release-checklist.md#platforms-that-are-not-qualified). See [the module guide](docs/guides/modules.md#status-labels) for the labels.
 
-The published copy of the kit is a snapshot mirror: the maintainer updates it with a reviewed snapshot of the kit. The published copy takes no issues. Each snapshot has a tag of the form `portable/<yyyymmdd>-<source sha>`. A tag can have a release entry: the release page of the tag on the publication service. The release entry holds [the release notes](docs/guides/release-checklist.md#release-notes) of that snapshot: the result of each gate of the release checklist and the open gaps. A tag with no release entry has no release notes.
+The published copy of the kit is a snapshot mirror: the maintainer updates it with a reviewed snapshot of the kit. The published copy takes no issues. Each snapshot has a tag of the form `portable/<yyyymmdd>-<source sha>` (full edition) or `core/<yyyymmdd>-<source sha>` (core edition). A tag can have a release entry: the release page of the tag on the publication service. The release entry holds [the release notes](docs/guides/release-checklist.md#release-notes) of that snapshot: the result of each gate of the release checklist and the open gaps. A tag with no release entry has no release notes.
 
 Promptr and slopscore were removed on 2026-10-21. Their last state is in the tag `kit-legacy/20261021`. Restore with `git checkout kit-legacy/20261021 -- packages/promptr`.
 
 The profile generator, the private overlay and the candidate lifecycle were removed on 2026-10-22. Their last state is in the tag `kit-legacy/20261022`.
+
+## Editions
+
+Two editions publish from one source tree:
+
+- **Full edition** (the repository `tenant-pi`, tags `portable/<yyyymmdd>-<source sha>`): every kit package, including Antigravity CLI (`agy`) support and the phone and Chatr parts of `servr`.
+- **Core edition** (the repository `tenant-pi-core` of the same account, tags `core/<yyyymmdd>-<source sha>`): leaves out Antigravity CLI (`agy`) support and the phone and Chatr parts of `servr` (`scripts/editions/core.txt`). Steps marked "Full edition only" apply only to the full edition.
 
 ## Install
 

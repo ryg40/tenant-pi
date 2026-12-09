@@ -1,4 +1,4 @@
-// The Markdown of a chat message as HTML, for the thread page of the section Chatr (chat.js). It uses the vendored
+// Safe Markdown as HTML, used by Configuratr explanations and (in the full edition, when present) the Chatr thread page. It uses the vendored
 // marked of servr with stricter rules than the Markdown view of an artifact, because the thread page is no sandboxed
 // frame: it runs on the server origin.
 //

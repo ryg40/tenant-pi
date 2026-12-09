@@ -6,7 +6,7 @@ own data (configuratr_page.places and skills), never from the request, and refus
 
 - Claude Code (~/.claude/skills) and agy (~/.gemini/config/skills): Save removes an entry only when it is a link whose
   real path is the kit skill folder, and adds the link <place>/<folder name> -> <kit skill folder> (the name and the
-  target form of install.sh and scripts/kit_agy.py) only when that name is free.
+  target form of install.sh and the agy installer of the full edition) only when that name is free.
 - Pi: one write of the profile settings file with the parts of configuratr_write (the lock folder of Pi, a backup
   copy, a temporary file and a rename). Off drops a plain or `+` entry of the skill, then adds a `-` entry for each
   place that still loads it; on drops each `!` and `-` entry that names the skill, then adds a `+` entry (after a `!`
@@ -22,7 +22,7 @@ own data (configuratr_page.places and skills), never from the request, and refus
   and a request that turns on both for one harness is refused.
 - The off record ~/.local/share/tenant-pi/skills-off.json, {"version": 1, "claude": [names], "agy": [names]}, names
   the skills that Save turned off for Claude Code and agy (a name is the link name, the folder name of the kit
-  skill). install.sh and scripts/kit_agy.py link no skill that it names (scripts/kit_skills_off.py reads it there).
+  skill). install.sh and the agy installer of the full edition link no skill that it names (scripts/kit_skills_off.py reads it there).
   Save writes it before the links, in the same step: off adds the name for that harness, on takes it out. When a link
   step fails, Save writes the record again with only the changes of the done link steps, or puts the old bytes back.
   A missing record names no skill. A record that is a link, that has a link or a non-folder in its folders below the
@@ -49,7 +49,7 @@ import configuratr_page as page
 import configuratr_write as write
 
 HARNESSES = page.SKILL_HARNESSES
-# The link places of the kit skills: the links of install.sh (Claude Code) and of scripts/kit_agy.py (agy).
+# The link places of the kit skills: the links of install.sh (Claude Code) and of the agy installer of the full edition (agy).
 LINK_PLACES = {'claude': ('.claude', 'skills'), 'agy': ('.gemini', 'config', 'skills')}
 # The off record of the skills that Save turned off for Claude Code and agy, below the home folder: the folder of the
 # other host record of the kit (kit-aws-claude.json of scripts/kit_aws.py). This server reads it with its own code.
@@ -315,7 +315,7 @@ def off_names(data):
 
 def off_folders(home, path, create=False):
     """Why the folders of the off record `path` below `home` cannot hold it, or None. A folder that is a link or no
-    folder refuses it (as safe_dir() of scripts/kit_agy.py), so no write goes through a link to another place. With
+    folder refuses it (as safe_dir() of the agy installer of the full edition), so no write goes through a link to another place. With
     `create`, each missing folder is made; without, the walk stops at the first missing one."""
     home = Path(home)
     current = home

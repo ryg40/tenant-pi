@@ -10,12 +10,23 @@
 // the header itself; a browser never gets it.
 
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { publicError, SourceError } from './model.mjs';
 
 const UI_DIR = fileURLToPath(new URL('../ui/', import.meta.url));
+const PHONE_ROUTES_PATH = fileURLToPath(new URL('../../servr/server/phone_routes.py', import.meta.url));
+const CHAT_LINK_LINE = /[ \t]*<a href="\/chat">Chatr<\/a>\r?\n?/;
+
+export function hasChatSection() {
+  return existsSync(PHONE_ROUTES_PATH);
+}
+
+export function renderIndexHtml(html, hasChat = hasChatSection()) {
+  return hasChat ? html : html.replace(CHAT_LINK_LINE, '');
+}
 const STATIC = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
@@ -108,7 +119,9 @@ export function createHandler({ hub, auth, parentSecret = null, allowedHosts = [
       if (req.method === 'GET' && STATIC.has(url.pathname)) {
         route = 'static';
         const [file, type] = STATIC.get(url.pathname);
-        const body = await readFile(path.join(UI_DIR, file));
+        const body = file === 'index.html'
+          ? renderIndexHtml(await readFile(path.join(UI_DIR, file), 'utf8'))
+          : await readFile(path.join(UI_DIR, file));
         res.writeHead(200, { 'Content-Type': type });
         return res.end(body);
       }

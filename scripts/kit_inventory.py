@@ -85,14 +85,17 @@ from urllib.parse import unquote  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts import check_runtime, kit_agy, kit_aws, kit_skills_off, mcp_to_native  # noqa: E402
+from scripts import check_runtime, kit_aws, kit_skills_off, mcp_to_native  # noqa: E402
 from scripts.validate import Invalid, load, manifest as checked_manifest, npm_parts  # noqa: E402
 
 PLANS = ("install", "upgrade", "keep", "remove", "skip")
 # The --with names of install.sh. questions is in the core install; its old --with name stays valid.
-MODULES = ("wiki", "hermes", "mcp", "mcp-codemode", "computer-use", "computer-use-macos", "okknow", "servr",
-           "heliumpublic", "walkr", "memory", "memory-search", "questions", "agy", "aws-core", "aws-agents",
-           "aws-data-analytics", "aws-agents-for-devsecops", "aws-startup-advisor", "aws-emulator")
+# agy is in the full edition only: a clone without the agy package (the core edition) has no agy module.
+MODULES = tuple(one for one in ("wiki", "hermes", "mcp", "mcp-codemode", "computer-use", "computer-use-macos", "okknow",
+                                "servr", "heliumpublic", "walkr", "memory", "memory-search", "questions", "agy",
+                                "aws-core", "aws-agents", "aws-data-analytics", "aws-agents-for-devsecops",
+                                "aws-startup-advisor", "aws-emulator")
+                if one != "agy" or (ROOT / "packages/agy").is_dir())
 # Catalog items that one --with name selects.
 MODULE_ITEMS = {"servr": ("servr", "artifactr", "servr-prompt"), "walkr": ("walkr", "walkr-prompts")}
 # Catalog items that are not manifest components.
@@ -1008,12 +1011,14 @@ def kit_package_state(inv, cid, component):
 
 
 def agy_state(inv):
-    """agy (scripts/kit_agy.py): installed and active when the kit rule links and the hooks.json key tenant-kit of this
-    kit are in ~/.gemini/config. Without that folder agy never ran, so the run installs nothing."""
+    """agy (full edition only): installed and active when the kit rule links and the hooks.json key tenant-kit of this
+    kit are in ~/.gemini/config. Without that folder agy never ran, so the run installs nothing. A kit without the
+    agy package (the core edition) has no agy: the same state, and the agy installer is not loaded."""
     config = inv.home / ".gemini/config"
     pinned = version_of(inv.kit / "packages/agy")
-    if not config.is_dir():
+    if not config.is_dir() or not (inv.kit / "packages/agy").is_dir():
         return state(False, None, None, pinned, installs=False)
+    from scripts import kit_agy
     kit = inv.kit.resolve()
     links = [config / "rules" / name for name in kit_agy.RULES]
     found = [link for link in links

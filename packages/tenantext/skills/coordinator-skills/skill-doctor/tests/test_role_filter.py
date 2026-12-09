@@ -1,6 +1,7 @@
 """The collector selects sessions by Herdr role (--role).
 
-The fixtures are synthetic. A session with no role prompt file counts as a coordinator session.
+The fixtures are synthetic. A session with no role prompt file counts as a coordinator session. The agy cases live in
+the separate agy source test suite of the full edition and leave the core edition with the agy fixture.
 Run: python3 -m unittest discover -s skills/coordinator-skills/skill-doctor/tests
 """
 import json
@@ -15,9 +16,6 @@ from pathlib import Path
 TESTS = Path(__file__).resolve().parent
 SCRIPTS = TESTS.parent / "scripts"
 COLLECTOR = SCRIPTS / "collect_sessions.py"
-AGY_SESSION = TESTS / "fixtures" / "agy-home" / "brain" / "00000000-0000-4000-8000-000000000428"
-WORKER_ID = "00000000-0000-4000-8000-000000000001"
-PLAIN_ID = "00000000-0000-4000-8000-000000000002"
 
 
 def collect(env, out, *args):
@@ -29,48 +27,6 @@ def collect(env, out, *args):
         raise AssertionError(result.stderr)
     inventory = json.loads((out / "inventory.json").read_text(encoding="utf-8"))
     return {session["meta"]["id"] for session in inventory["sessions"]}
-
-
-class AgyRoleFilterTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.agy_home = self.tmp / "agy"
-        # The worker session: spawn.py sends the role prompt file as the first message of the agy pane.
-        self.add_session(WORKER_ID, "Read the file /state/herdr-skill/prompts/demo-project-worker-1.md. "
-                                    "It gives your role.")
-        self.add_session(PLAIN_ID, None)
-        self.env = {key: value for key, value in os.environ.items() if not key.startswith("OPENVIKING_")}
-        self.env.update({"HOME": str(self.tmp / "home"), "PYTHONDONTWRITEBYTECODE": "1"})
-
-    def add_session(self, session_id, request):
-        shutil.copytree(AGY_SESSION, self.agy_home / "brain" / session_id)
-        if request is None:
-            return
-        transcript = self.agy_home / "brain" / session_id / ".system_generated" / "logs" / "transcript_full.jsonl"
-        lines = transcript.read_text(encoding="utf-8").splitlines()
-        first = json.loads(lines[0])
-        first["content"] = f"<USER_REQUEST>\n{request}\n</USER_REQUEST>"
-        lines[0] = json.dumps(first)
-        transcript.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    def selected(self, *roles):
-        role_args = [arg for role in roles for arg in ("--role", role)]
-        return collect(self.env, self.tmp / ("out-" + "-".join(roles)),
-                       "--harness", "agy", "--agy-home", str(self.agy_home), *role_args)
-
-    def test_a_worker_session_is_selected_by_worker_and_not_by_coordinator(self):
-        self.assertEqual(self.selected("worker"), {WORKER_ID})
-
-    def test_a_session_with_no_role_file_is_selected_by_coordinator(self):
-        self.assertEqual(self.selected("coordinator"), {PLAIN_ID})
-        self.assertEqual(self.selected(), {WORKER_ID, PLAIN_ID})
-
-    def test_a_worker_prompt_path_outside_the_launch_message_sets_no_role(self):
-        owner_id = "00000000-0000-4000-8000-000000000003"
-        self.add_session(owner_id, "Edit app/prompts/summarize-worker-2.md in the repo.")
-
-        self.assertEqual(self.selected("coordinator"), {PLAIN_ID, owner_id})
 
 
 class PiRoleFilterTest(unittest.TestCase):

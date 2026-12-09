@@ -29,6 +29,22 @@
         }
       }
     },
+    "/api/v1/band/counts": {
+      "get": {
+        "operationId": "getBandCounts",
+        "tags": ["session"],
+        "summary": "The counts of the badges of the band for the signed-in user",
+        "responses": {
+          "200": {
+            "description": "The counts that can be read now. A count that cannot be read is left out, and the band shows no badge for it.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BandCounts"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
     "/api/v1/travelr/summary": {
       "get": {
         "operationId": "getTravelrSummary",
@@ -542,6 +558,30 @@
           "user": {"type": "string"},
           "role": {"type": "string", "enum": ["admin", "viewer"]},
           "appPages": {"type": "array", "items": {"type": "string"}, "description": "The sections that the app serves (the config key appPages). The shell makes a full-load link to each other section."}
+        }
+      },
+      "BandCount": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["count", "label"],
+        "properties": {
+          "count": {"type": "integer", "description": "0 or more. The band shows no badge for 0."},
+          "label": {"type": "string", "description": "The accessible label of the badge."}
+        }
+      },
+      "BandCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["counts"],
+        "properties": {
+          "counts": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "artifactr": {"$ref": "#/components/schemas/BandCount", "description": "The artifacts that the user has not opened yet: not archived, and created after the rollout time of the seen marks."},
+              "walkr": {"$ref": "#/components/schemas/BandCount", "description": "The Walkr sessions that wait for the owner. Absent when Walkr is not installed."}
+            }
+          }
         }
       },
       "TravelrStaleCounts": {

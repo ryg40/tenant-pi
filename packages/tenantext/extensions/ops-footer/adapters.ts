@@ -1,4 +1,5 @@
 import type { AnthropicStatusSnapshot } from "../anthropic-usage/status.ts";
+import { SLOTS as CLAUDE_ACCOUNT_SLOTS } from "../../claude-code/scripts/claude-accounts.mjs";
 import type { CodexStatusSnapshot } from "../codex-accounts/status.ts";
 import type { CopilotStatusSnapshot } from "../copilot-usage/status.ts";
 import { CLOCK_SKEW_MS, parseZonedTimestamp } from "../../src/period-end.ts";
@@ -182,7 +183,7 @@ const ANTHROPIC_PLANS = new Set(["free", "pro", "max", "team", "enterprise"]);
 const ANTHROPIC_WINDOWS = new Set(["5h", "7d", "opus", "sonnet", "fable"]);
 const ANTHROPIC_SOURCES = new Set(["claude-code", "pi"]);
 /** The slots of the account store (`claude-account`). Any other slot never crosses the boundary. */
-const ANTHROPIC_SLOTS = new Set(["1", "2"]);
+const ANTHROPIC_SLOTS = new Set<string>(CLAUDE_ACCOUNT_SLOTS);
 /** The windows of one reading through the label allow-list, and the severity they give. */
 function anthropicWindows(rawWindows: unknown, state: unknown): { windows: LimitsWindow[]; severity: StatusState } {
   const windows: LimitsWindow[] = [];
@@ -204,7 +205,8 @@ const accountState = (state: unknown): StatusState => state === "error" ? "error
 const rankState = (s: StatusState) => ({ ok: 0, unknown: 1, warning: 2, error: 3 })[s];
 /**
  * Anthropic quota as one `Claude` account after the Codex accounts and before Copilot. With an account store, one
- * `Claude1` and one `Claude2` account; the active one has the label mark `*`. `absent` or a malformed value clears the meter.
+ * `Claude<slot>` account per slot (`Claude1`, `Claude2`, `Claude3`); the active one has the label mark `*`. `absent`
+ * or a malformed value clears the meter.
  */
 export function anthropicStatus(value: unknown, now = Date.now(), lifetimeFloor = 0): (LimitsSnapshot & { source?: string; plan?: string }) | undefined {
   const v = record(value);
@@ -250,21 +252,35 @@ export function antigravityStatus(result: AntigravityResult, lifetimeFloor = 0):
 
 /** The window name of a budget by its reset interval; `total` for a limit that never resets. */
 const BUDGET_WINDOWS: Readonly<Record<string, string>> = { daily: "daily", weekly: "weekly", monthly: "month" };
+/** The fixed US dollar scale of the OpenRouter chip: empty at $0 left, full at $25 left or more. */
+export const OPENROUTER_SCALE_DOLLARS = 25;
 /**
- * The OpenRouter budget as one `OpenRouter` account after Antigravity. The chip is the part of the limit that is left; with a
- * known balance, the smaller of the limit left and the balance, so the low alert fires before the credit runs out. The note
- * gives the spend of the limit and, when the credits endpoint answered, the account balance. The lifetime is three poll periods.
+ * The money that the key can still spend. The account balance when the credits endpoint answered; the limit left
+ * (limit less spend) when it did not, or when the limit left is smaller than the balance. `undefined` with neither.
+ */
+export function openrouterLeft(reading: { limit?: number; spent: number; balance?: number }): { left: number; source: "balance" | "limit" } | undefined {
+  const limitLeft = reading.limit !== undefined && reading.limit > 0 ? reading.limit - reading.spent : undefined;
+  if (reading.balance !== undefined && (limitLeft === undefined || reading.balance <= limitLeft)) return { left: reading.balance, source: "balance" };
+  return limitLeft !== undefined ? { left: limitLeft, source: "limit" } : undefined;
+}
+/**
+ * The OpenRouter money left as one `OpenRouter` account after Antigravity. The chip fills with the money left on a fixed $25
+ * scale and shows the dollars (`left $18.18`); a limit chip (no balance, or a smaller limit left) is named by the reset
+ * interval and keeps the reset time. The low alert of the other quota rows uses the same percent, so an empty chip is the alarm.
+ * The note says where the amount comes from. The lifetime is three poll periods.
  */
 export function openrouterStatus(result: OpenRouterResult, lifetimeFloor = 0): DashboardSnapshot["openrouter"] {
   if (result.kind !== "reading" || !(result.reading.limit > 0)) return;
   const { limit, spent, interval, resetsAt, balance } = result.reading;
-  const left = balance !== undefined ? Math.min(limit - spent, balance) : limit - spent;
-  const percent = Math.max(0, Math.min(100, left / limit * 100));
+  const { left, source } = openrouterLeft(result.reading)!;
+  const percent = Math.max(0, Math.min(100, left / OPENROUTER_SCALE_DOLLARS * 100));
   const severity: StatusState = percent <= 10 ? "warning" : "ok";
-  const short = `${dollars(spent)}/${dollars(limit)}`;
-  const full = `${dollars(spent)} of ${dollars(limit)} spent${balance !== undefined ? ` · balance ${dollars(balance)}` : ""}`;
+  const window = source === "balance" ? { name: "left", percent, amount: dollars(left), unavailable: false }
+    : { name: BUDGET_WINDOWS[interval ?? ""] ?? "total", percent, amount: dollars(left), unavailable: false, resetsAt };
+  const note = source === "balance" ? { full: `${dollars(left)} left of the balance`, short: `${dollars(left)} left` }
+    : { full: `${dollars(left)} left of the key limit${balance === undefined ? " (no balance)" : ""}`, short: `${dollars(left)} left (limit)` };
   return { state: severity, summary: severity, spent, limit, ...(interval ? { interval } : {}), ...(balance !== undefined ? { balance } : {}),
-    accounts: [{ label: "OpenRouter", order: 1200, state: "ok", windows: [{ name: BUDGET_WINDOWS[interval ?? ""] ?? "total", percent, unavailable: false, resetsAt }], note: { full, short } }],
+    accounts: [{ label: "OpenRouter", order: 1200, state: "ok", windows: [window], note }],
     route: { state: "unknown" }, checkedAt: result.at, staleAfter: Math.max(3 * OPENROUTER_POLL_MS, lifetimeFloor) };
 }
 

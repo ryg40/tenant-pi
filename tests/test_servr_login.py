@@ -349,8 +349,15 @@ class ProxyLoginTests(unittest.TestCase):
         for headers in ((), (('X-Authentik-Username', 'other'),), (owner, owner)):
             self.assertEqual(303, get(tcp(), public, *headers), headers)
         self.assertEqual(303, get(tcp(), f'127.0.0.1:{scratch.port}', owner))
-        # The socket of the serve host never reads the header.
-        self.assertEqual(403, get(UnixConnection(scratch.socket), public, owner))
+        # The socket of the serve host never reads the header (and stays off without the phone routes).
+        server_dir = str(Path(__file__).resolve().parents[1] / 'packages/servr/server')
+        if server_dir not in sys.path:
+            sys.path.insert(0, server_dir)
+        import servr_server
+        if servr_server.phone_routes is not None:
+            self.assertEqual(403, get(UnixConnection(scratch.socket), public, owner))
+        else:
+            self.assertFalse(scratch.socket.exists())
         with self.subTest('a client of another user'):
             if os.geteuid() != 0:
                 self.skipTest('only root can start a client of another user')

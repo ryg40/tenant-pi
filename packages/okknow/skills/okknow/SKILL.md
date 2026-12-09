@@ -18,7 +18,7 @@ Use the first path that works.
 | Never | Write, edit, move, or delete files in the content directory of the server | Writes bypass the collaboration server, lose attribution, and conflict with open editors. |
 | Never | `ok mcp`, `ok start` or `npx @inkeep/open-knowledge` against the content directory of a running server | OK allows one server process per project. |
 
-Claude Code has the MCP server only after a step of the user; the kit installer does not add it. Until then, a Claude Code session uses path 2. The step:
+Claude Code has the MCP server only after a step of the user; the kit installer does not add it. Until then, a Claude Code session uses path 2. Run this step in a shell with `CLAUDE_CONFIG_DIR` unset:
 
 ```sh
 claude mcp add-json -s user okknow "{\"type\":\"http\",\"url\":\"$(~/.local/bin/okknow origin)/mcp\",\"headersHelper\":\"$HOME/.local/bin/okknow --json auth-header\"}"

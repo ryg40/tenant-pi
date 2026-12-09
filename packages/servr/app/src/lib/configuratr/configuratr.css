@@ -9,7 +9,7 @@ main.cfg { max-width: 72rem; margin: 0 auto; padding-top: 16px; }
   border-radius: 999px;
   background: var(--card);
   color: var(--txt);
-  font-size: 11.5px;
+  font-size: var(--fs-11-5);
   font-weight: 600;
   text-decoration: none;
 }
@@ -34,22 +34,22 @@ main.cfg { max-width: 72rem; margin: 0 auto; padding-top: 16px; }
 .cfg-table thead th { position: static; }
 .cfg-table tbody th { font-weight: 600; white-space: nowrap; }
 .cfg-table td { overflow-wrap: anywhere; }
-.cfg-desc { min-width: 14rem; color: var(--mute-2); font-size: 11.5px; }
-.cfg-sub { display: block; color: var(--mute); font-size: 11px; overflow-wrap: anywhere; }
-.cfg-mark { text-align: center; font-size: 11px; font-weight: 700; }
+.cfg-desc { min-width: 14rem; color: var(--mute-2); font-size: var(--fs-11-5); }
+.cfg-sub { display: block; color: var(--mute); font-size: var(--fs-11); overflow-wrap: anywhere; }
+.cfg-mark { text-align: center; font-size: var(--fs-11); font-weight: 700; }
 .cfg-yes { color: var(--accent); }
 .cfg-no { color: var(--faint-2); }
 
-.cfg-state { display: inline-block; padding: 1px 9px; border-radius: 999px; background: var(--chip); font-size: 11px;
+.cfg-state { display: inline-block; padding: 1px 9px; border-radius: 999px; background: var(--chip); font-size: var(--fs-11);
   font-weight: 700; white-space: nowrap; }
 .cfg-on { background: var(--accent-soft); color: var(--accent); }
 .cfg-off, .cfg-absent, .cfg-unknown { color: var(--mute-2); }
 .cfg-partial { background: var(--danger-soft); color: var(--danger); }
 
-.cfg-value { margin: 0; max-height: 18rem; overflow: auto; font-family: var(--mono); font-size: 11px;
+.cfg-value { margin: 0; max-height: 18rem; overflow: auto; font-family: var(--mono); font-size: var(--fs-11);
   white-space: pre-wrap; overflow-wrap: anywhere; }
 .cfg-none { color: var(--mute); font-style: italic; }
-.cfg-note { margin: 0 0 8px; color: var(--mute-2); font-size: 11.5px; }
+.cfg-note { margin: 0 0 8px; color: var(--mute-2); font-size: var(--fs-11-5); }
 .cfg-alert { padding: 8px 12px; border-left: 3px solid var(--danger); background: var(--danger-soft); }
 .cfg-path { margin: 0 0 8px; }
 
@@ -64,10 +64,10 @@ main.cfg { max-width: 72rem; margin: 0 auto; padding-top: 16px; }
 .cfg-explain dt { color: var(--mute-2); font-weight: 700; }
 .cfg-explain dd { margin: 0; }
 .cfg-guide summary { cursor: pointer; color: var(--accent); font-weight: 600; }
-.cfg-guide pre.md-source { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
+.cfg-guide pre.md-source { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-11); }
 
 /* The Markdown of the module guide (the same look as markdown.css, scoped to this page). */
-.cfg .markdown { margin-top: 8px; font-size: 12.5px; line-height: 1.55; }
+.cfg .markdown { margin-top: 8px; font-size: var(--fs-12-5); line-height: 1.55; }
 .cfg .markdown h2, .cfg .markdown h3, .cfg .markdown h4 { margin: 1.1em 0 0.4em; color: var(--strong-txt);
   font-size: 0.9rem; }
 .cfg .markdown code { padding: 0.1em 0.35em; border-radius: 4px; background: var(--soft); }
@@ -95,7 +95,7 @@ main.cfg { max-width: 72rem; margin: 0 auto; padding-top: 16px; }
   accent-color: var(--accent); cursor: pointer; }
 .cfg-skills-table input[type="checkbox"]:disabled { cursor: not-allowed; }
 .cfg-locked { cursor: help; }
-.cfg-lock { display: block; color: var(--mute); font-size: 10px; font-weight: 600; line-height: 1.3; }
+.cfg-lock { display: block; color: var(--mute); font-size: var(--fs-11); font-weight: 600; line-height: 1.3; }
 .cfg-skill-actions { display: flex; justify-content: flex-end; margin: 10px 0 0; }
 .cfg-snapshot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0 0; }
 .cfg-snapshot .cfg-note { margin: 0; }
@@ -130,7 +130,7 @@ main.cfg { max-width: 72rem; margin: 0 auto; padding-top: 16px; }
   background: var(--soft);
   color: var(--txt);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--fs-11-5);
 }
 .cfg-edit input[type="text"], .cfg-edit textarea { flex: 1 1 12rem; font-family: var(--mono); }
 .cfg-edit input[type="number"] { width: 9rem; }
@@ -140,7 +140,7 @@ main.cfg { max-width: 72rem; margin: 0 auto; padding-top: 16px; }
   border-radius: 999px;
   background: var(--card);
   color: var(--strong-txt);
-  font-size: 11.5px;
+  font-size: var(--fs-11-5);
   font-weight: 600;
   cursor: pointer;
 }
@@ -151,13 +151,13 @@ main.cfg { max-width: 72rem; margin: 0 auto; padding-top: 16px; }
 .cfg-herdr { display: block; padding: 4px 14px 14px; border: 1px solid var(--card-border); border-radius: 12px;
   background: var(--card); }
 .cfg-fields { display: grid; gap: 8px; margin: 0 0 10px; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); }
-.cfg-fields label { display: grid; gap: 2px; color: var(--mute-2); font-size: 11px; font-weight: 700; }
+.cfg-fields label { display: grid; gap: 2px; color: var(--mute-2); font-size: var(--fs-11); font-weight: 700; }
 .cfg-review { width: min(40rem, calc(100vw - 24px)); padding: 6px 18px 16px; border: 1px solid var(--card-border);
   border-top: 4px solid var(--brand); border-radius: 12px; background: var(--card); color: var(--txt); }
 .cfg-review::backdrop { background: rgb(0 0 0 / 45%); }
 .cfg-review h2 { margin: 8px 0; color: var(--strong-txt); font-size: 0.99rem; }
 .cfg-diff { max-height: 50vh; margin: 0 0 8px; padding: 8px 10px; overflow: auto; border: 1px solid var(--card-border);
-  border-radius: 8px; background: var(--soft); font-family: var(--mono); font-size: 11px; white-space: pre-wrap;
+  border-radius: 8px; background: var(--soft); font-family: var(--mono); font-size: var(--fs-11); white-space: pre-wrap;
   overflow-wrap: anywhere; }
 .cfg-add { color: var(--accent); }
 .cfg-del { color: var(--danger); }

@@ -16,12 +16,12 @@ export interface Group extends Alert { alert: boolean }
 /** `url`: the render step makes the row an OSC 8 hyperlink to it. The row text never holds the URL. */
 export interface MemoryGroup extends Group { minimal: string; url?: string }
 export type QuotaLevel = "normal" | "low" | "exhausted" | "unavailable";
-export interface QuotaWindow { name: string; percent?: number; level: QuotaLevel; resetsAt?: number; alert?: Alert }
+export interface QuotaWindow { name: string; percent?: number; amount?: string; level: QuotaLevel; resetsAt?: number; alert?: Alert }
 export interface QuotaAccount {
   label: string; short: string; state: StatusState; windows: QuotaWindow[]; alert?: Alert; /** `false`: configured, no login. Dim text, no alert. */ login?: false;
   /** The saved period end of this account and its state at `now`. Cached evidence, never a billing date. Never raises an alert. */
   period?: { endsAt: number; state: PeriodState };
-  /** A short fact after the chips of a stacked row (the spend of a budget). Never an alert. */
+  /** A short fact after the chips of a stacked row (the source of the OpenRouter money left). Never an alert. */
   note?: { full: string; short: string };
 }
 export interface QuotaView {
@@ -147,10 +147,13 @@ export function quotaView(limits: LimitsSnapshot, now: number, timeZone?: string
       const level: QuotaLevel = w.percent <= EXHAUSTED_PERCENT ? "exhausted" : w.percent <= LOW_PERCENT ? "low" : "normal";
       const alert = level === "normal" ? undefined : {
         key: `quota:${account.label}:${name}:${level}`, kind: level === "exhausted" ? "error" as const : "warning" as const,
-        glyph: level === "exhausted" ? "✗" : "⚠", text: `${account.label} ${name} ${percent(w.percent)}`, compact: `${short} ${name} ${percent(w.percent)}`,
+        glyph: level === "exhausted" ? "✗" : "⚠", ...(name === "left" && w.amount !== undefined
+          // The money left reads `OpenRouter $1.20 left`; every other window reads `<label> <window> <amount or percent>`.
+          ? { text: `${account.label} ${w.amount} left`, compact: `${short} ${w.amount} left` }
+          : { text: `${account.label} ${name} ${w.amount ?? percent(w.percent)}`, compact: `${short} ${name} ${w.amount ?? percent(w.percent)}` }),
       };
       if (alert) alerts.push(alert);
-      return { name, percent: w.percent, level, resetsAt: w.resetsAt, alert };
+      return { name, percent: w.percent, ...(w.amount !== undefined ? { amount: w.amount } : {}), level, resetsAt: w.resetsAt, alert };
     });
     const alert = account.state === "error" ? { key: `quota:${account.label}:error`, kind: "error" as const, glyph: "✗", text: `${account.label} ✗ error`, compact: `${short} ✗` } : undefined;
     if (alert) alerts.unshift(alert);

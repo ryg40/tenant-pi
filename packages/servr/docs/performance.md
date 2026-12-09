@@ -20,7 +20,7 @@ python3 scripts/servr_measure.py            # a table
 python3 scripts/servr_measure.py --json     # each file, each status and each run
 ```
 
-- Pages: `/chat`, one thread page `/chat/t/<address>`, `/travelr`, `/artifactr` and `/configuratr`. The thread is `--thread <address>`, or else the first thread link of the `/chat` page, a local pane first.
+- Pages: `/chat` and one thread page `/chat/t/<address>` (full edition only), `/travelr`, `/artifactr` and `/configuratr`. The thread is `--thread <address>`, or else the first thread link of the `/chat` page, a local pane first.
 - Safety: the script sends GET only. Each request passes one allow-list: the five pages, a file below `/static/` and the Chatr files `/chat/manifest.webmanifest`, `/chat/host.css` and the icons. It never requests `/login`, a path below `/api/` or a path of `STATE_PATHS`, the paths whose request changes state: `/walkr` (that GET starts `walkr-compare`), `/_walkr/`, `/logout`, `/memory`, the write paths of Artifactr and Configuratr and the push control. A link to another path is listed as skipped. A page or a file of a page that does not answer 200 stops the run with exit 3: a missing file would make a page look lighter. The script follows no redirect.
 - Sign-in: the header `X-Tenant-Servr-Token` with the CLI token of `$XDG_STATE_HOME/tenant-servr/cli-token` (default `~/.local/state/tenant-servr/cli-token`). The host is a loopback address only. The script never prints the token.
 - Files of a page: each `src` and `href` of a `<script>`, `<link>` or `<img>` tag of the HTML, then the static imports of each script and the `@import` lines of each style sheet, to the end. A dynamic `import()` is listed as lazy and not fetched. A file that more pages use is counted for each page: each page is a first view with an empty cache.
@@ -35,7 +35,9 @@ python3 scripts/servr_measure.py --json     # each file, each status and each ru
 
 ## The phone profile
 
-[`scripts/servr_phone.py`](../../../scripts/servr_phone.py) loads each page in a Chromium-based browser over the DevTools protocol and measures the paint times, the blocking time, the requests, the bytes and the WebSockets. It needs a browser that the run may drive: a separate browser with its own profile, not the browser of a person. The baseline used Chrome/157.0.8103.78 on the public host, with Servr at `http://127.0.0.1:6790`.
+Full edition only.
+
+`scripts/servr_phone.py` loads each page in a Chromium-based browser over the DevTools protocol and measures the paint times, the blocking time, the requests, the bytes and the WebSockets. It needs a browser that the run may drive: a separate browser with its own profile, not the browser of a person. The baseline used Chrome/157.0.8103.78 on the public host, with Servr at `http://127.0.0.1:6790`.
 
 ```sh
 python3 scripts/servr_phone.py --cdp 127.0.0.1:<devtools port> /chat /chat/t/<address> /travelr /artifactr /configuratr
@@ -118,6 +120,8 @@ Run at 2026-12-07T20:54:10Z, `--runs 3`, from a copy of the script outside the c
 | `/configuratr` | 9 | 340,042 | 337,191 | 217,987 | 55,037 | 64,167 | 0 | 81,773 | 2,093 | 0.2578 | 0.0267 |
 
 ### Phone profile, public host
+
+Full edition only for `scripts/servr_phone.py` and the `/chat` pages.
 
 Runs from 2026-12-07T21:52:34Z to 2026-12-07T21:57:22Z, `scripts/servr_phone.py` with the defaults, signed in with a session.
 
@@ -223,6 +227,8 @@ Runs on 2026-12-08 from 06:43Z to 06:49Z on one scratch server (`appPages: ["tra
 
 ### The Chatr app page, made-up bridge, development host
 
+Full edition only.
+
 Runs on 2026-12-08 from 09:36Z to 09:40Z, at a 1-minute load from 19.7 to 8.7. The worktree code of the app page of the Chatr inbox. Two scratch servers on loopback ports, each with its own home and the same made-up chat bridge: 9 terminals in 4 groups and one coordinator of another machine. One server has no `appPages` (the classic inbox); the other has `"appPages": ["chat"]` and one `servr build`. Browser: Chrome/148.0.7778.96 headless, a scratch profile.
 
 - Quiet data: no pane waits, so the open queue is empty and the first view stays on `/chat`. `scripts/servr_phone.py --runs 5 /chat`.
@@ -258,6 +264,8 @@ The marks of the worker, from a DevTools script on the same two servers and in t
 - Not measured: a real phone, the cold start with open items (the move to the oldest item leaves the inbox), and a host with more panes.
 
 ### The Walkr Compare page, scratch servers, development host
+
+Full edition only for the phone benchmark script `scripts/walkr_phone.py`.
 
 Runs on 2026-12-08 from 08:16Z to 08:26Z, 1-minute load 11.6 at the start and 8.1 at the end. `scripts/walkr_phone.py --runs 5 --window 3` (below), Chromium `Chrome/148.0.7778.96` headless, medians with the range. Three forms on scratch Walkr servers with the same made-up sessions (one Compare session of 3 HTML options, newest, and one Feedback session of 6 items): `classic` is the classic page; `app` is the SvelteKit app page (`walkr build`, source `19e2428998394818`); `nofw` is the same page bundled by Rolldown with no framework (minified, hashed names, stored `.br` and `.gz` files, 4 build files). "Direct" is the own port of the Walkr server with `Accept-Encoding: br, gzip`; "servr" is the pass of a scratch servr, which forwards `Accept-Encoding`. Bytes are the bytes on the wire of every request of the view (CDP `encodedDataLength`), also the API reads and the option frames. "Build files" is the share of `/_walkr/compare/_app/`.
 

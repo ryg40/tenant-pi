@@ -8,8 +8,8 @@ import { homedir } from "node:os";
 /**
  * The Anthropic meter with an optional account store (`claude-account`). With no store it is the one meter of
  * status.ts, unchanged. With a store it runs one meter per slot: the live slot reads the live Claude Code login, the
- * other slot reads its slot folder. Each slot has its own shared reading and its own last good reading, so the
- * reading of one account never shows on the row of the other. The meter never refreshes a token: for a slot that is
+ * other slots read their slot folders. Each slot has its own shared reading and its own last good reading, so the
+ * reading of one account never shows on the row of another. The meter never refreshes a token: for a slot that is
  * not live, it starts the official `claude auth status` in the slot folder, at most once per `RENEW_PERIOD_MS` for all
  * clients, and does not wait for it: the next refresh reads the new token.
  */

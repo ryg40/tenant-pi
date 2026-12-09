@@ -8,7 +8,7 @@
  *   node packages/tenantext/claude-code/install-statusline.mjs apply  [--claude-dir DIR] [--replace]
  *   node packages/tenantext/claude-code/install-statusline.mjs remove [--claude-dir DIR]
  *
- * Ownership follows scripts/kit_agy.py (Status line): the record <claude-dir>/tenantext/tenant-kit-statusline.json
+ * Ownership follows the agy status-line installer of the full edition: the record <claude-dir>/tenantext/tenant-kit-statusline.json
  * holds {"version": 1, "statusLine": <object or null>}. A statusLine in settings.json is the kit's only while it
  * equals the recorded object as JSON. Without --replace, a user's statusLine stays untouched. Before modifying an
  * existing settings.json, one backup settings.json.bak-<UTC time> is created with O_EXCL.
@@ -31,6 +31,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { accountsRoot, slotOfDir } from "./scripts/claude-accounts.mjs";
 
 const SELF = realpathSync(fileURLToPath(import.meta.url));
 export const STATUSLINE_SCRIPT = join(dirname(SELF), "scripts", "statusline-pi-footer.mjs");
@@ -144,15 +145,25 @@ function parseArgs(argv, env = process.env, home = homedir()) {
   if (action === "remove" && replace) {
     throw new UsageError("--replace cannot be used with remove.");
   }
+  const root = home && isAbsolute(home) ? accountsRoot(env, home) : undefined;
   let claudeDir;
   if (claudeDirArg !== undefined) {
     if (!claudeDirArg.trim()) throw new UsageError("--claude-dir must not be empty.");
     claudeDir = resolve(expandHome(claudeDirArg, home));
+    const slot = root ? slotOfDir(claudeDir, root) : undefined;
+    if (slot) {
+      throw new RefusalError(`${claudeDir} is the folder of slot ${slot} of the account store. Nothing was changed. Run this command outside a slot session, against ~/.claude.`);
+    }
   } else if (env.CLAUDE_CONFIG_DIR) {
     if (!isAbsolute(env.CLAUDE_CONFIG_DIR)) {
       throw new UsageError("CLAUDE_CONFIG_DIR must be an absolute path.");
     }
-    claudeDir = resolve(env.CLAUDE_CONFIG_DIR);
+    const candidate = resolve(env.CLAUDE_CONFIG_DIR);
+    if (root && slotOfDir(candidate, root)) {
+      claudeDir = join(home, ".claude");
+    } else {
+      claudeDir = candidate;
+    }
   } else {
     if (!home || !isAbsolute(home)) throw new UsageError("HOME must be absolute.");
     claudeDir = join(home, ".claude");

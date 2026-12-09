@@ -2,15 +2,16 @@
 import { lstatSync, mkdirSync, readlinkSync, symlinkSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SLOTS } from "./scripts/claude-accounts.mjs";
 
 try {
 	// No flag: tenant-claude. `--claude`: the ordinary claude launcher. `--account`: the claude-account command.
-	// `--slots`: claude1 and claude2, one launcher for each account slot.
+	// `--slots`: claude1, claude2 and claude3, one launcher for each account slot.
 	const LAUNCHERS = {
 		"": [["tenant-claude", "./bin/tenant-claude.mjs"]],
 		"--claude": [["claude", "./bin/claude.sh"]],
 		"--account": [["claude-account", "./bin/claude-account.mjs"]],
-		"--slots": [["claude1", "./bin/claude-slot.sh"], ["claude2", "./bin/claude-slot.sh"]],
+		"--slots": SLOTS.map(slot => [`claude${slot}`, "./bin/claude-slot.sh"]),
 	};
 	const flag = process.argv.length === 3 && process.argv[2] ? process.argv[2] : process.argv.length === 2 ? "" : undefined;
 	if (flag === undefined || !Object.hasOwn(LAUNCHERS, flag)) throw new Error("Usage: node packages/tenantext/claude-code/install-launcher.mjs [--claude | --account | --slots]");
@@ -30,7 +31,7 @@ try {
 	if (missing.length) mkdirSync(directory, { recursive: true });
 	// Exclusive creation also preserves an entry that appears after the check.
 	for (const { target, link } of missing) symlinkSync(target, link);
-	const names = links.map(({ name }) => name).join(" and ");
+	const names = links.length > 2 ? `${links.slice(0, -1).map(({ name }) => name).join(", ")} and ${links.at(-1).name}` : links.map(({ name }) => name).join(" and ");
 	console.log(`${names} ${links.length > 1 ? "are" : "is"} linked in ~/.local/bin. Add that directory to PATH if needed. No mode was selected.`);
 } catch (error) {
 	console.error(error.code ? "Launcher install failed; existing entries were not replaced." : error.message);

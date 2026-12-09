@@ -1443,7 +1443,7 @@ class RoleSetTests(unittest.TestCase):
 
     def test_agy_coordinator_with_single_presence_lock_counts_transcript(self):
         proc_root = os.path.join(self.root, "proc")
-        agy_home = os.path.join(self.root, "agy-home")
+        agy_home = os.path.join(self.root, "agy-state-tokens")
         self.write_agy_transcript(agy_home, "conv-explicit", [
             {"type": "USER_INPUT", "status": "DONE", "content": "hi"},
             {"type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 1000, "cache_read_tokens": 5000},
@@ -1483,7 +1483,7 @@ class RoleSetTests(unittest.TestCase):
 
     def test_agy_coordinator_without_unique_presence_lock_returns_null(self):
         proc_root = os.path.join(self.root, "proc")
-        agy_home = os.path.join(self.root, "agy-home")
+        agy_home = os.path.join(self.root, "agy-state-nolock")
         self.write_agy_transcript(agy_home, "conv-a", [
             {"type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 50000, "cache_read_tokens": 10000},
         ])

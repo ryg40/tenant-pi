@@ -3,10 +3,11 @@
 # Install with scripts/install-hooks.sh. See docs/secret-handling.md.
 #
 # A secret or a policy finding refuses the push. A host value refuses a push
-# of the branch portable or of a tag portable/*, and a push to a remote ref
-# with such a name; for other refs it prints a warning. The level does not
-# change the range: also for a portable ref the scan covers the commits that
-# the remote does not have.
+# of the branch portable, portable-core, portable-core/*, or of a tag
+# portable/* or core/*, and a push to a remote ref with such a name; for
+# other refs it prints a warning. The level does not change the range: also
+# for a portable ref the scan covers the commits that the remote does not
+# have.
 # scripts/publish_portable.py pushes the local branch portable to the remote
 # branch main, so the local ref and the remote ref both set the level.
 
@@ -47,17 +48,23 @@ while read -r local_ref local_sha remote_ref remote_sha; do
             range="$local_sha --not --remotes=$remote"
         else
             range=$local_sha
-            case "$local_ref $remote_ref" in
-                refs/heads/portable\ *|*\ refs/heads/portable|*refs/tags/portable/*)
-                    # A first publication of a portable ref must be clean in all of its history.
-                    echo "pre-push: no remote-tracking ref of $remote; scan all of the history of $local_ref" >&2 ;;
-            esac
+            for ref in "$local_ref" "$remote_ref"; do
+                case $ref in
+                    refs/heads/portable|refs/tags/portable/*|refs/heads/portable-core|refs/heads/portable-core/*|refs/tags/core/*)
+                        # A first publication of a portable ref must be clean in all of its history.
+                        echo "pre-push: no remote-tracking ref of $remote; scan all of the history of $local_ref" >&2
+                        break ;;
+                esac
+            done
         fi
     else
         range="$remote_sha..$local_sha"
     fi
     for ref in "$local_ref" "$remote_ref"; do
-        case $ref in refs/heads/portable|refs/tags/portable/*) level=fail ;; esac
+        case $ref in
+            refs/heads/portable|refs/tags/portable/*|refs/heads/portable-core|refs/heads/portable-core/*|refs/tags/core/*)
+                level=fail ;;
+        esac
     done
     set -f
     # shellcheck disable=SC2086 # range contains Git revisions, never a URL.

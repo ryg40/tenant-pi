@@ -1,0 +1,48 @@
+# Reviewed findings allowed in the core edition check (scripts/edition_check.py).
+# Format: <kept file> <finding kind> <listed path or target> # <reason>
+# Line numbers are omitted so line shifts do not break entries.
+# An entry that matches no finding is reported as stale-allow and fails --fail.
+
+# Runtime-guarded Python import
+scripts/kit_inventory.py python-import scripts.kit_agy # guarded by packages/agy directory check before the import
+
+# Negative-control string fixture matched by the JS import regex
+packages/memory/tests/check-readonly.test.mjs js-import ./model.mjs # string literal inside a negative-control test fixture
+
+# Catalog, manifest, and architecture model entries (full-edition metadata)
+config/catalog.json names-removed-path packages/agy-codemode/ # full-edition catalog description
+config/catalog.json names-removed-path scripts/kit_agy.py # full-edition catalog description
+config/manifest.json names-removed-path packages/agy/ # optional tree component path
+config/manifest.json names-removed-path scripts/kit_agy.py # full-edition manifest gap note
+config/manifest.json names-removed-path packages/agy-codemode/ # full-edition manifest gap note
+docs/architecture/model.json names-removed-path packages/agy-codemode/ # full-edition architecture model summary
+docs/architecture/model.json names-removed-path scripts/kit_agy.py # full-edition architecture model summary
+
+# Installer existence guards and guarded full-edition paths
+install.sh names-removed-path packages/agy/ # directory existence guards for core edition
+install.sh names-removed-path scripts/kit_agy.py # guarded full-edition agy installer call
+install.sh names-removed-path agy-skills # guarded full-edition memory-search skill link
+install.sh names-removed-path packages/agy-codemode/ # guarded full-edition codemode install
+
+# Runtime existence guards and script constants
+packages/memory/lib/web.mjs names-removed-path phone_routes.py # PHONE_ROUTES_PATH existence check
+packages/walkr/src/compare-server.js names-removed-path phone_routes.py # PHONE_ROUTES_PATH existence check
+packages/tenantext/extensions/herdr-watch/index.ts names-removed-path auto_approve.py # AUTO_APPROVE_SCRIPT constant guarded by existsSync
+scripts/kit_inventory.py names-removed-path packages/agy/ # MODULES filter and directory existence guard
+
+# Configuratr UI help text
+packages/servr/app/src/lib/configuratr/SkillsTable.svelte names-removed-path scripts/kit_agy.py # Configuratr UI help copy
+packages/servr/server/configuratr_page.py names-removed-path scripts/kit_agy.py # Configuratr HTML help copy
+
+# Publish script directory rules (publish nothing when the folders are absent)
+scripts/publish_check.py names-removed-path packages/agy/ # PUBLISH_DIRS entry; publishes nothing when absent
+scripts/publish_check.py names-removed-path packages/agy-codemode/ # PUBLISH_DIRS entry; publishes nothing when absent
+
+# Guarded tests and edition-check unit test fixture
+packages/tenantext/test/claude-code.test.ts names-removed-path auto_approve.py # existsSync test guard
+packages/tenantext/test/claude-panel.test.ts names-removed-path packages/agy/ # guarded agy footer test path and skip reason
+tests/test_edition_check.py names-removed-path scripts/kit_agy.py # edition check unit test fixture
+tests/test_install.py names-removed-path packages/agy/ # HAS_AGY guard and skipUnless decorators
+tests/test_install.py names-removed-path scripts/kit_agy.py # guarded full-edition agy install test
+tests/test_install.py names-removed-path agy-skills # guarded full-edition memory-search test
+tests/test_install.py names-removed-path agy-rules # guarded full-edition memory-search test

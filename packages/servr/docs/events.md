@@ -4,7 +4,7 @@ servr, the local server of `packages/servr`, has one live channel for a desktop 
 
 The channel goes one way: from the server to the app. It is an event stream over plain HTTP (`text/event-stream`, Server-Sent Events). This document is the contract. Its version is 2.
 
-The live chat of the section Chatr is another channel: a WebSocket of the signed-in thread page, with its own contract, [the chat WebSocket](chat-websocket.md).
+The live chat of the section Chatr (full edition only) is another channel: a WebSocket of the signed-in thread page, with its own contract, `packages/servr/docs/chat-websocket.md`.
 
 ## Address
 

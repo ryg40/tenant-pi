@@ -53,7 +53,7 @@ export function quotaCandidates(quota: QuotaView, paint: Paint, aged: Aged, now:
     const qualifier = a.period.state === "cached" ? "cached" : `cached, ${a.period.state}`;
     return paint.fg("muted", `${form === "full" ? "period end" : "end"} ${formatDay(a.period.endsAt, quota.timeZone)} (${qualifier})`);
   };
-  // The note of an account (the spend of a budget) goes with the period end: optional, never an alert, dropped before a relative reset.
+  // The note of an account (the source of the OpenRouter money left) goes with the period end: optional, never an alert, dropped before a relative reset.
   const note = (a: QuotaView["accounts"][number], form: PeriodForm) => a.note && form !== "none" ? paint.fg("muted", form === "full" ? a.note.full : a.note.short) : undefined;
   const account = (a: QuotaView["accounts"][number], short: boolean, chip: number, low: ResetForm, normal: ResetForm, onlyLow: boolean) => {
     const name = paint.fg("muted", short ? a.short : a.label);
@@ -393,7 +393,7 @@ export function detailedReport(data: DashboardSnapshot, context: ContextService,
     const checked = p.providerCheckedAt !== undefined ? `${iso(p.providerCheckedAt)} (${formatRelative(now - p.providerCheckedAt)} ago)` : "age unknown";
     return `${a.label} period end: ${iso(p.endsAt)} (local ${formatLocalTime(p.endsAt, timeZone)}); state:${state}${state === "past" ? " (not an upcoming charge)" : ""}; provider checked:${checked}; source:${source}; billing date not verified`;
   };
-  const windows = (a: { windows: NonNullable<typeof limits>["accounts"][number]["windows"] }) => a.windows.map(w => w.unavailable ? `${w.name} n/a` : `${w.name} ${Math.round(w.percent ?? 0)}%${w.resetsAt ? ` resets ${new Date(w.resetsAt).toISOString()} (${formatWhen(w.resetsAt, timeZone)}, in ${formatRelative(w.resetsAt - now)})` : ""}`).join("; ");
+  const windows = (a: { windows: NonNullable<typeof limits>["accounts"][number]["windows"] }) => a.windows.map(w => w.unavailable ? `${w.name} n/a` : `${w.name} ${w.amount ?? `${Math.round(w.percent ?? 0)}%`}${w.resetsAt ? ` resets ${new Date(w.resetsAt).toISOString()} (${formatWhen(w.resetsAt, timeZone)}, in ${formatRelative(w.resetsAt - now)})` : ""}`).join("; ");
   return [
     `MODEL ${s.state} ${s.provider}/${s.model} think:${s.thinking}`,
     `Session:${s.session}; host:${s.hostname}; remote:${s.remote ? "yes" : "no"}; duration:${Math.max(0, Math.floor((now - s.startedAt) / 1000))}s`,

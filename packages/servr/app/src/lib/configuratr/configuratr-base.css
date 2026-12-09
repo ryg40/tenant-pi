@@ -1,7 +1,7 @@
 /* The rules of the classic page frame (packages/servr/server/web/index.css) that the Configuratr page needs and the
    app shell does not give: the tables, the lists and the code chips. Each one is below :where(main.cfg), so it keeps
    the specificity of index.css: configuratr.css and configuratr-look.css (copies of the server files, loaded after
-   this file) win over it as on the classic page. */
+   this file) win over it as on the classic page. The copies give the text sizes as the rem tokens of app.css. */
 :where(main.cfg) code {
 	padding: 1px 5px;
 	border-radius: 5px;
@@ -39,7 +39,7 @@
 	border-bottom-color: var(--card-border);
 	background: var(--rail);
 	color: var(--mute);
-	font-size: 11px;
+	font-size: var(--fs-11);
 	font-weight: 700;
 	white-space: nowrap;
 }

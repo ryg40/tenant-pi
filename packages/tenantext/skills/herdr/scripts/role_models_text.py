@@ -17,6 +17,8 @@ ROLES_SECTION = "## Role models of the owner"
 # with no slot key is the text of slot 1 only, as before the slots.
 REVIEWER_SLOTS = ("reviewer", "reviewer2", "reviewer3", "reviewer4")
 EXTRA_SLOTS = REVIEWER_SLOTS[1:]
+# The account slots of claude-account (`claude-code/scripts/claude-accounts.mjs` SLOTS), started as claude1 to claude3.
+ACCOUNTS = ("1", "2", "3")
 
 
 def slot_number(key):

@@ -1,9 +1,7 @@
 <script lang="ts">
-	// The archive of Artifactr: Restore, and Delete with the confirm step of the classic page (web/archive.js). The
-	// rows are virtual; the live refresh follows the same poll as the main list.
+	// The archive of Artifactr: Restore, and Delete with a confirm step. Each row is in the page; the live refresh
+	// follows the same poll as the main list.
 	import { onMount, untrack } from 'svelte';
-	import { get } from 'svelte/store';
-	import { createWindowVirtualizer } from '@tanstack/svelte-virtual';
 	import { writeArtifact, type ArtifactrAction, type ArtifactrItem, type ArtifactrPage } from '../client/artifactr.ts';
 	import { createRowActions, humanSize, localTime } from './list.ts';
 	import { createLiveList, pressRow, type LiveSnapshot } from './live.ts';
@@ -14,6 +12,9 @@
 	const live = createLiveList('archived', untrack(() => first), (next) => (snap = next));
 	let note = $state<string | null>(null);
 	let armed = $state<string | null>(null);
+	// The item of the last Delete click: the confirm dialog names it, also when the live refresh drops its row.
+	let target = $state<ArtifactrItem | null>(null);
+	let dialog: HTMLDialogElement | undefined = $state();
 
 	const actions = createRowActions({
 		write: (action, slug) => writeArtifact(action, slug),
@@ -25,53 +26,39 @@
 		note = (await pressRow(actions, live, item, action))?.message ?? null;
 	}
 
-	let listEl: HTMLElement | undefined = $state();
-	let scrollMargin = $state(0);
-	const virtualizer = createWindowVirtualizer<HTMLElement>({ count: 0, estimateSize: () => 38, overscan: 8 });
+	// The half of the screen for the confirm dialog: the half away from the Delete click of the row.
+	let half = $state<'top' | 'bottom'>('bottom');
 
-	$effect(() => {
-		const count = snap.items.length;
-		const margin = scrollMargin;
-		const keys = snap.items;
-		untrack(() => {
-			const v = get(virtualizer);
-			v.setOptions({ count, scrollMargin: margin, getItemKey: (index) => keys[index]?.slug ?? index });
-			v.measure();
-		});
-	});
-
-	const measure = (node: HTMLElement) => {
-		get(virtualizer).measureElement(node);
-	};
-	const virtualRows = $derived($virtualizer.getVirtualItems());
-	const padTop = $derived(virtualRows.length ? virtualRows[0].start - scrollMargin : 0);
-	const padBottom = $derived(
-		virtualRows.length ? $virtualizer.getTotalSize() - (virtualRows[virtualRows.length - 1].end - scrollMargin) : 0
-	);
-
-	function place() {
-		if (listEl) scrollMargin = Math.round(listEl.getBoundingClientRect().top + window.scrollY);
+	function askDelete(item: ArtifactrItem, event: MouseEvent) {
+		target = item;
+		half = event.clientY > window.innerHeight / 2 ? 'top' : 'bottom';
+		void press(item, 'delete');
 	}
 
+	// The Delete click of a row arms the item and opens the confirm dialog in the other half of the screen, so no
+	// button of the dialog is under that click. The open dialog holds the arm: the time limit does not close it. Cancel,
+	// Escape, a click outside the box and the confirm close it; the close disarms. A confirm sooner than CONFIRM_MIN_MS
+	// writes nothing.
 	$effect(() => {
-		void snap.items.length;
-		void note;
-		untrack(place);
+		if (!dialog) return;
+		if (armed !== null && !dialog.open) {
+			dialog.showModal();
+			actions.hold();
+		} else if (armed === null && dialog.open) {
+			dialog.close();
+		}
 	});
 
 	onMount(() => {
-		place();
 		const stop = live.start();
 		if (first.next !== null) void live.loadRest();
-		// A click elsewhere disarms an armed button.
+		// A click outside the box of the confirm dialog disarms: a click on its backdrop, or on the page.
 		const onClick = (event: MouseEvent) => {
-			if (!(event.target instanceof Element) || !event.target.closest('button.row-action.armed')) actions.disarm();
+			if (!(event.target instanceof Element) || !event.target.closest('.confirm-box')) actions.disarm();
 		};
-		window.addEventListener('resize', place);
 		document.addEventListener('click', onClick, true);
 		return () => {
 			stop();
-			window.removeEventListener('resize', place);
 			document.removeEventListener('click', onClick, true);
 		};
 	});
@@ -83,7 +70,7 @@
 
 <section class="artifactr">
 	<p class="facts"><span>{snap.items.length} archived</span></p>
-	<p><a href="/artifactr">Back to artifactr</a></p>
+	<p class="back"><a href="/artifactr">Back to artifactr</a></p>
 	{#if note}
 		<p class="note" role="status">{note}</p>
 	{/if}
@@ -94,7 +81,7 @@
 		<p class="empty">No artifact is archived.</p>
 	{/if}
 
-	<div class="list" bind:this={listEl} hidden={!snap.items.length}>
+	<div class="list" hidden={!snap.items.length}>
 		<table>
 			<thead>
 				<tr>
@@ -107,34 +94,39 @@
 				</tr>
 			</thead>
 			<tbody>
-				{#if padTop > 0}
-					<tr aria-hidden="true"><td class="spacer" colspan="6" style:height="{padTop}px"></td></tr>
-				{/if}
-				{#each virtualRows as row (row.key)}
-					{@const item = snap.items[row.index]}
-					{#if item}
-						<tr data-slug={item.slug} data-index={row.index} use:measure>
-							<td><a href="/v/{encodeURIComponent(item.slug)}" data-sveltekit-reload>{item.title}</a></td>
-							<td>{item.file}</td>
-							<td>{item.repo || 'none'}</td>
-							<td><time datetime={item.created} title="{item.created} (UTC)">{localTime(item.created)}</time></td>
-							<td>{humanSize(item.size)}</td>
-							<td>
+				<!-- The data-label of a cell is its label in the narrow table, where the header row is hidden (artifactr.css). -->
+				{#each snap.items as item (item.slug)}
+					<tr data-slug={item.slug}>
+						<td class="title"><a href="/v/{encodeURIComponent(item.slug)}" data-sveltekit-reload>{item.title}</a></td>
+						<td data-label="File">{item.file}</td>
+						<td data-label="Repo">{item.repo || 'none'}</td>
+						<td data-label="Created"><time datetime={item.created} title="{item.created} (UTC)">{localTime(item.created)}</time></td>
+						<td data-label="Size">{humanSize(item.size)}</td>
+						<td class="actions">
+							<span class="row-actions">
 								<button type="button" class="row-action" onclick={() => press(item, 'restore')}>Restore</button>
 								<button
 									type="button"
 									class="row-action danger"
 									class:armed={armed === item.slug}
-									onclick={() => press(item, 'delete')}>{armed === item.slug ? 'Confirm delete' : 'Delete'}</button
+									onclick={(event) => askDelete(item, event)}>Delete</button
 								>
-							</td>
-						</tr>
-					{/if}
+							</span>
+						</td>
+					</tr>
 				{/each}
-				{#if padBottom > 0}
-					<tr aria-hidden="true"><td class="spacer" colspan="6" style:height="{padBottom}px"></td></tr>
-				{/if}
 			</tbody>
 		</table>
 	</div>
+
+	<dialog class="confirm {half}" aria-labelledby="confirm-title" bind:this={dialog} onclose={() => actions.disarm()}>
+		<div class="confirm-box">
+			<h2 id="confirm-title" title={target?.title}>Delete {target?.title ?? ''}?</h2>
+			<p>The file is deleted for good.</p>
+			<div class="confirm-actions">
+				<button type="button" class="row-action" onclick={() => dialog?.close()}>Cancel</button>
+				<button type="button" class="row-action danger" onclick={() => target && press(target, 'delete')}>Delete</button>
+			</div>
+		</div>
+	</dialog>
 </section>

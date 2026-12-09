@@ -1,5 +1,5 @@
 """scripts/servr_measure.py against a scratch server that records each request: GET only, and never /walkr, a path
-below /walkr, /logout or another path of STATE_PATHS (the block list of scripts/servr_phone.py too), also when the
+below /walkr, /logout or another path of STATE_PATHS (the block list of the phone profiler of the full edition too, when present), also when the
 pages and the scripts link them."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path

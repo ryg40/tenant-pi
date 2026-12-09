@@ -285,7 +285,7 @@
   background: var(--chat-live);
   color: var(--chat-live-ink);
   border: 1px solid var(--chat-live-line);
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 700;
   line-height: 1.45;
 }

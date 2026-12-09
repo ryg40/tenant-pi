@@ -152,11 +152,22 @@ def herdr_role(agent):
     return None
 
 
+def is_claude_slot_dir(path, env):
+    """True when `path` resolves to a slot folder of the Claude account store."""
+    state_home = env.get("XDG_STATE_HOME") or os.path.join(home(), ".local", "state")
+    root = os.path.join(state_home, "claude-accounts")
+    target = os.path.realpath(path)
+    return any(os.path.realpath(os.path.join(root, slot)) == target for slot in ("1", "2", "3"))
+
+
 def instruction_file(harness, env=None):
     """The user instruction file that the harness loads in each session."""
     env = os.environ if env is None else env
     if harness == "claude":
-        return os.path.join(env.get("CLAUDE_CONFIG_DIR") or os.path.join(home(), ".claude"), "CLAUDE.md")
+        config_dir = env.get("CLAUDE_CONFIG_DIR")
+        if not config_dir or is_claude_slot_dir(config_dir, env):
+            config_dir = os.path.join(home(), ".claude")
+        return os.path.join(config_dir, "CLAUDE.md")
     if harness == "agy":
         return os.path.join(home(), ".gemini", "GEMINI.md")
     directory = env.get("PI_CODING_AGENT_DIR") or os.path.join(home(), ".pi", "agent")

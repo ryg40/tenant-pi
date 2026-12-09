@@ -2,7 +2,7 @@
 """Start one new agent in the tab of its role. Does not send a task.
 
 Usage: spawn.py --harness pi|claude|agy --role coordinator|researcher|scout|worker|reviewer
-                [--account 1|2] [--model NAME] [--thinking LEVEL] [--cwd PATH] [--interactive]
+                [--account 1|2|3] [--model NAME] [--thinking LEVEL] [--cwd PATH] [--interactive]
                 [--strict] [--unattended] [--owner-word TEXT] [--handoff-file PATH] [--start-timeout SECONDS]
                 [--dry-run]
                 [-- <extra native arguments>]
@@ -10,7 +10,7 @@ Usage: spawn.py --harness pi|claude|agy --role coordinator|researcher|scout|work
 Inputs
   --harness      the agent program: pi, claude or agy (the Antigravity CLI; see SPAWN.md, "The agy harness")
   --role         sets the tab, the focus and the access (read or write); see roles.json
-  --account      claude only: start the program claude1 or claude2 in place of claude, with the login of that
+  --account      claude only: start the program claude1, claude2 or claude3 in place of claude, with the login of that
                  account slot (docs/claude-accounts.md). Install them with
                  node packages/tenantext/claude-code/install-launcher.mjs --slots
   --model        pi: provider/model, or a model name that `pi --list-models` finds one time
@@ -79,7 +79,7 @@ import free_review  # noqa: E402
 from _common import (COORDINATOR_LABEL, STATE_DIR, agent_info, api, catalog_lines, clip, coordinator_link, core_local, core_screen, core_project, core_role, core_role_tab, ensure_layout, error_code, exit_codes, hc, herdr,  # noqa: E402
                      herdr_app_pane, live_agents, load_catalog, load_launch, make_name, mcp_servers, pane_label, panes, place_role_tab,
                      read_record, remove_record, require_backend, require_herdr_env, say_name, screen_tail, tabs, write_record)
-from role_models_text import EXTRA_SLOTS, NOTICE_PREFIXES, REVIEWER_SLOTS, ROLES_SECTION, slot_number  # noqa: E402
+from role_models_text import ACCOUNTS, EXTRA_SLOTS, NOTICE_PREFIXES, REVIEWER_SLOTS, ROLES_SECTION, slot_number  # noqa: E402
 
 EXIT = exit_codes("spawn")
 # herdr_spawn (herdr-watch) shows the last 2000 characters of stderr: the screen text at exit 4 and its header fit in them.
@@ -87,8 +87,6 @@ SCREEN_CHARS = 1500
 
 THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
 HARNESSES = ("pi", "claude", "agy")
-# The values of --account: the account slots of claude-account, started as claude1 or claude2.
-ACCOUNTS = ("1", "2")
 SLOT_INSTALL = "node packages/tenantext/claude-code/install-launcher.mjs --slots"
 # The values of `agy --effort` (agy --help of agy 1.5.15). A slug of `agy models` can end with one of them.
 AGY_EFFORT = ["low", "medium", "high", "xhigh", "max"]
@@ -498,7 +496,7 @@ def notice_record_source(address, terminal):
 def value_roles(value):
     """The role inputs of a notice record value `<role>:<harness>:<model>[:<thinking>],...`, or None.
 
-    The role can be a reviewer slot (reviewer2 to reviewer4), and the harness claude1 or claude2 (claude with that
+    The role can be a reviewer slot (reviewer2 to reviewer4), and the harness claude1, claude2 or claude3 (claude with that
     account), as in the `roles=` value of handoff.py."""
     roles = {}
     for part in value.split(","):
@@ -692,7 +690,7 @@ def check_role_models(opts, cfg, app, extra=()):
 
 
 def program(r):
-    """The program that starts the agent: claude1 or claude2 for an account, else the harness."""
+    """The program that starts the agent: claude1, claude2 or claude3 for an account, else the harness."""
     return f"claude{r['account']}" if r.get("account") else r["harness"]
 
 
@@ -1188,8 +1186,8 @@ def main():
             remove_record(pane)
             fail("could not set the session environment in the new pane", EXIT["failed"])
     project = os.path.isfile(os.path.join(cwd, ".credsync.json"))
-    # `herdr agent start` runs the program of its kind (claude). A shell function in the new pane makes it claude1 or
-    # claude2; claude<N> starts `claude` from PATH, so the function does not call itself.
+    # `herdr agent start` runs the program of its kind (claude). A shell function in the new pane makes it claude1,
+    # claude2 or claude3; claude<N> starts `claude` from PATH, so the function does not call itself.
     if r["harness"] == "pi" or project or r.get("account"):
         try:
             prepare_pi_launcher(pane, executable, project=project, harness=r["harness"], account=bool(r.get("account")))
@@ -1352,6 +1350,14 @@ def spawn_in_app(me, r, cfg, opts, extra, cwd):
             else coordinator_link(caller_labels.get(COORDINATOR_LABEL))
         if link:
             labels[COORDINATOR_LABEL] = link
+    if r["model"]:
+        # The model and the thinking level in force: herdr-core puts them into its notes to the parent, for example
+        # `<hc>t7 proj-worker-1 (claude-opus-5-5 medium) is blocked (permission). ...</hc>`. For agy the level in
+        # force is its effort; a slug that carries the effort (`-high`) has none of its own.
+        labels["agent.model"] = r["model"]
+        level = r.get("effort") if r["harness"] == "agy" else r["thinking"]
+        if level:
+            labels["agent.thinking"] = level
     run = ["run", "--json", "--bg", "--keep", "--outlive-parent", "--name", name, "--cwd", cwd]
     for key, value in labels.items():
         run += ["--label", f"{key}={value}"]

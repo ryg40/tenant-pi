@@ -44,11 +44,11 @@
  * (~/.pi/agent/anthropic-usage/settings.json `pollSeconds`), a background run of this script
  * (`--refresh-usage`) asks the usage endpoint one time, with the Claude Code login, as the Pi footer does.
  *
- * Two Claude accounts: when the account store of the `claude-account` command exists (tenantext
- * claude-code/scripts/claude-accounts.mjs), the quota shows one row per slot, `Claude1` and `Claude2`, and `*`
+ * Multiple Claude accounts: when the account store of the `claude-account` command exists (tenantext
+ * claude-code/scripts/claude-accounts.mjs), the quota shows one row per slot (`Claude1`, `Claude2`, `Claude3`), and `*`
  * marks the slot of the live login. The `5h`/`7d` chips of the status line JSON go on that row only when the session
  * started at or after the last switch (`switchedAt` of the store state; start = now - `cost.total_duration_ms`). An
- * older session can still use the old account: then the live row, as the other slot, shows its own reading from
+ * older session can still use the old account: then the live row, as the other slots, shows its own reading from
  * ~/.cache/claude-pi-footer/usage-<slot>.json, and the chips of that session are not cached. A reading whose account
  * hash is not the hash of the slot's account is not used. A checkout without that module, or no store, gives the
  * one `Claude` row as before.
@@ -437,8 +437,8 @@ function pluginEnabled(name) {
 }
 
 /**
- * One `Claude` row, or with an account store one row per slot: the live slot from the status line JSON, the other from
- * its reading. A session that started before the last switch can still use the old account, so its JSON does not go on
+ * One `Claude` row, or with an account store one row per slot: the live slot from the status line JSON, the others from
+ * their readings. A session that started before the last switch can still use the old account, so its JSON does not go on
  * the live row: that row then shows the slot's own reading, and the session's chips are not cached.
  */
 async function anthropicRows(input, now, pollMs) {

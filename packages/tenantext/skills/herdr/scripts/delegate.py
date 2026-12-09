@@ -2,7 +2,7 @@
 """Start one task pane, send it the task file one time, and wait for its result file. One background call.
 
 Usage: delegate.py --harness pi|claude|agy --role researcher|scout|worker|reviewer
-                   [--account 1|2] [--model NAME] [--thinking LEVEL] [--cwd PATH] [--owner-word TEXT]
+                   [--account 1|2|3] [--model NAME] [--thinking LEVEL] [--cwd PATH] [--owner-word TEXT]
                    [--unattended] [--strict]
                    --task <task-file> --result <result-file> [--timeout SECONDS] [--notes <NOTES.md>]
                    [-- <extra native arguments>]
@@ -15,7 +15,7 @@ The steps run as child processes, with their own checks and exit codes:
          the task was sent before the pane stopped on a question.
   wait   watch.py --pane <pane> --file <result-file> --timeout <timeout> --blocked. The result file, not the end of a
          turn, ends the task. A pane that stops on a question or an approval ends the wait with exit 4. In a space
-         with auto-approval on, the watcher answers agy permission cards (auto_approve.py) and waits on.
+         with auto-approval on, the watcher answers agy permission cards (full edition only, when present) and waits on.
 
 --timeout   the wait for the result file in seconds (default 3600)
 --notes     an existing session NOTES.md: after the send, one launch line is appended (UTC time, the say name and the

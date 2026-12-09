@@ -129,6 +129,9 @@ STATIC_IMPORT = re.compile(
     r'["\']([^"\']+)["\']'
 )
 MODULE_SCRIPT = re.compile(r'<script\s+type="module"\s+src="/static/([^"]+)"\s*></script>')
+# The limits of Handler.discard_body: the request body that servr reads and drops after a refusal.
+DISCARD_BYTES = 1 << 20
+DISCARD_SECONDS = 2.0
 
 
 class Answer:
@@ -2680,6 +2683,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if result is not None:
             app_version(self, result)
             self.send(result, body=self.command != 'HEAD')
+            if result.status >= 400:
+                self.discard_body()
+
+    def discard_body(self):
+        """After a refusal to a request with a body: close the write side and read what the client still sends, up
+        to DISCARD_BYTES and DISCARD_SECONDS. A refusal comes before the route reads the body; a close with the body
+        unread gives the client EPIPE (Unix socket) or a reset (TCP) in place of the answer."""
+        if 'Content-Length' not in self.headers and 'Transfer-Encoding' not in self.headers:
+            return
+        self.close_connection = True
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            deadline = time.monotonic() + DISCARD_SECONDS
+            left = DISCARD_BYTES
+            while left > 0:
+                wait = deadline - time.monotonic()
+                if wait <= 0:
+                    break
+                self.connection.settimeout(wait)
+                chunk = self.rfile.read1(min(65536, left))
+                if not chunk:
+                    break
+                left -= len(chunk)
+        except OSError:
+            pass
 
     def __getattr__(self, name):
         # BaseHTTPRequestHandler looks up do_<METHOD>; each method goes through the same route checks.

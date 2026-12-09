@@ -87,12 +87,20 @@ PLACEHOLDER = re.compile(r'\{([a-z_]+)\}')
 # the secret of its parent on its input, prints the ready line, writes each request with the result of the secret
 # check and the Content-Type of its answer to $HOME/memory-got, and ends when its parent closes its input.
 FAKE_MEMORY = '''#!{python}
-import http.server, json, os, sys, threading
+import http.server, json, os, socketserver, sys, threading
 if sys.argv[1:] == ['--version']:
     print('v24.0.0')
     sys.exit(0)
 secret = sys.stdin.readline().strip()
 got = os.path.join(os.environ['HOME'], 'memory-got')
+
+
+class Server(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer.server_bind calls socket.getfqdn, a reverse lookup that can wait on the network (macOS) before
+        # listening. No answer uses the name.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class Child(http.server.BaseHTTPRequestHandler):
@@ -116,7 +124,7 @@ class Child(http.server.BaseHTTPRequestHandler):
         pass
 
 
-server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Child)
+server = Server(('127.0.0.1', 0), Child)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 print(json.dumps({{'ready': True, 'port': server.server_address[1], 'mode': 'sample'}}), flush=True)
 sys.stdin.read()

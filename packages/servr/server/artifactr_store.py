@@ -16,6 +16,7 @@ import re
 import secrets
 import shutil
 import stat
+import sys
 import tempfile
 import unicodedata
 from urllib.parse import urlsplit
@@ -68,6 +69,13 @@ TAILNET_LOGIN_KEY = 'tailnetOwnerLogin'
 TAILNET_RULE = (f'{TAILNET_HOST_KEY} is NAME or NAME:PORT, a name that ends in .ts.net (the port rule of '
                 f'publicOrigin), and {TAILNET_LOGIN_KEY} is 1 to 320 visible ASCII characters; set both keys or '
                 'neither')
+# The key `publicAuthentikUsers`: the user names whose Authentik login of the reverse proxy counts as the login of this
+# server for a public request whose client socket is of the user of this server (the SSH forward of the proxy), a list
+# of 0 to PUBLIC_USERS_MAX names of 1 to 150 visible ASCII characters each. It needs the key publicOrigin.
+PUBLIC_USERS_KEY = 'publicAuthentikUsers'
+PUBLIC_USERS_MAX = 16
+PUBLIC_USERS_RULE = (f'{PUBLIC_USERS_KEY} is a list of 0 to {PUBLIC_USERS_MAX} user names, each 1 to 150 visible '
+                     'ASCII characters')
 # The key `ownerRailUpstream`: the loopback WebSocket address of the owner-task producer, `ws://127.0.0.1:<port>/a2ui`
 # with port 1 to 65535 and no leading zero. Absent or null turns the owner-rail proxy off.
 OWNER_RAIL_KEY = 'ownerRailUpstream'
@@ -95,6 +103,21 @@ CHAT_PWA_DEFAULTS = {
 }
 HEX_COLOR = re.compile(r'#[0-9a-fA-F]{6}')
 PWA_PATH = re.compile(r'(?:/[A-Za-z0-9._~-]*)*')
+# The key `appPages`: the list of sections served from a built SvelteKit app (for example ["travelr"]). Absent or
+# null keeps every section on its classic page. One name on each line, so two tickets that add a name do not change
+# the same line. `walkr` switches the Compare page of the Walkr server to its own app (packages/walkr/src/app-files.js
+# reads this key); servr itself serves no page for it, so /walkr stays the redirect (OTHER_SERVER_APP_PAGES).
+APP_PAGES_KEY = 'appPages'
+APP_PAGE_NAMES = frozenset((
+    'artifactr',
+    'chat',
+    'configuratr',
+    'travelr',
+    'walkr',
+))
+# The names of APP_PAGE_NAMES that another server reads: servr leaves them out of its app manager and /api/v1/session.
+OTHER_SERVER_APP_PAGES = frozenset(('walkr',))
+APP_PAGES_RULE = f'{APP_PAGES_KEY} is a list of app section names ({", ".join(sorted(APP_PAGE_NAMES))})'
 # The config keys of the old remote and clone design: the CLI keeps them in the file and ignores them.
 OLD_KEYS = ('origin', 'tokenFile', 'clone')
 # A file of an artifact directory opens with no symlink at the last part of its path.
@@ -119,8 +142,44 @@ def state_dir():
     return (absolute_env('XDG_STATE_HOME') or Path.home() / '.local/state') / SERVICE
 
 
+# The Unix socket of the serve host in the state folder (`tailscale serve unix:<path>`), and the longest path in bytes
+# that bind and connect take by name: sun_path less its closing zero byte, 108 bytes on Linux and 104 on macOS.
+SERVE_SOCKET = 'serve.sock'
+SERVE_SOCKET_LIMITS = {True: 107, False: 103}
+# Since Tailscale 1.104.4, tailscaled on Linux connects to a Unix target through /proc/self/fd/<n> of the opened
+# socket file, with no length limit; older versions and other systems dial the path by name.
+TAILSCALE_PINNED_DIAL = '1.104.4'
+
+
+def serve_socket_path():
+    return state_dir() / SERVE_SOCKET
+
+
+def serve_socket_fit(path):
+    """(by_folder, warning) of the serve socket at `path`, for the server and the CLI alike. A path within the limit
+    of SERVE_SOCKET_LIMITS: (False, None). On Linux, a longer path: (True, warning); the server binds and checks it
+    through /proc/self/fd/<n> of its folder. On another system, a longer path: (False, warning), and the server opens
+    no listener. The platform is read at each call."""
+    linux = sys.platform.startswith('linux')
+    size, limit = len(os.fsencode(str(path))), SERVE_SOCKET_LIMITS[linux]
+    if size <= limit:
+        return False, None
+    if linux:
+        return True, (f'{size} bytes, over the {limit}-byte limit of a Unix socket address: servr binds it through '
+                      f'its folder, and the phone reaches it only when Tailscale on this computer is '
+                      f'{TAILSCALE_PINNED_DIAL} or newer')
+    return False, (f'{size} bytes, over the {limit}-byte limit of a Unix socket address on this system: the serve '
+                   'socket stays off; set XDG_STATE_HOME to a shorter absolute folder and restart servr')
+
+
 def store_dir():
     return (absolute_env('XDG_DATA_HOME') or Path.home() / '.local/share') / STORE_FOLDER / 'store'
+
+
+def app_data_dir():
+    """The data folder of servr app builds outside the checkout: `$XDG_DATA_HOME/tenant-servr/app` or
+    `~/.local/share/tenant-servr/app`."""
+    return (absolute_env('XDG_DATA_HOME') or Path.home() / '.local/share') / SERVICE / 'app'
 
 
 def load_config():
@@ -213,6 +272,27 @@ def tailnet_of(data):
             or not isinstance(login, str) or not re.fullmatch(r'[!-~]{1,320}', login)):
         raise ConfigError(f'{TAILNET_RULE}; the values in {config_path()} are not')
     return host, login
+
+
+def public_users_of(data):
+    """The frozenset of the user names of the key publicAuthentikUsers (it can be empty); None when the key is absent
+    or null. Raises ConfigError for any other value."""
+    value = data.get(PUBLIC_USERS_KEY)
+    if value is None:
+        return None
+    if (not isinstance(value, list) or len(value) > PUBLIC_USERS_MAX
+            or not all(isinstance(name, str) and re.fullmatch(r'[!-~]{1,150}', name) for name in value)):
+        raise ConfigError(f'{PUBLIC_USERS_RULE}; the value in {config_path()} is not')
+    return frozenset(value)
+
+
+def tailnet_conflict(data, public):
+    """True when tailnetServeHost in `data` names the host of the origin `public`: the origin of public_origin_of that
+    the server reads at its start, None when absent or not valid. The server and the CLI use this one rule."""
+    if not public:
+        return False
+    raw = data.get(TAILNET_HOST_KEY)
+    return isinstance(raw, str) and raw.strip().lower() == public.removeprefix('https://')
 
 
 def owner_rail_upstream_of(data):
@@ -313,6 +393,17 @@ def chat_pwa_of(data):
     if result['other_host_url'] and not result['other_host_name']:
         result['other_host_name'] = urlsplit(result['other_host_url']).hostname
     return result
+
+
+def app_pages_of(data):
+    """The frozenset of section names in `appPages`; empty when absent or null. Raises ConfigError for a non-list or
+    an unknown section name."""
+    value = data.get(APP_PAGES_KEY)
+    if value is None:
+        return frozenset()
+    if not isinstance(value, list) or not all(isinstance(item, str) and item in APP_PAGE_NAMES for item in value):
+        raise ConfigError(f'{APP_PAGES_RULE}; the value in {config_path()} is not')
+    return frozenset(value)
 
 
 KEY_STORE_KEY = 'keyStore'

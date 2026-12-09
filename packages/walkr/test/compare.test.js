@@ -1183,3 +1183,37 @@ test("a 4-option Compare session uses the 2x2 grid in Current, leaves it when an
   assert.equal(saved.status, "submitted");
   assert.equal(saved.result.pick, "d");
 });
+
+test("static files answer no-cache with an ETag and 304 to If-None-Match, while the page and API keep no-store", async (t) => {
+  const s = await serve(t, await setup(t));
+  const made = await created(s, htmlRequest("create-cache-check"));
+  const pagePath = made.path.split("#")[0];
+
+  for (const asset of ["/_walkr/compare/app.js", "/theme.css", "/_walkr/feedback/feedback.js"]) {
+    const first = await request(s.port, asset);
+    assert.equal(first.status, 200, asset);
+    assert.equal(first.headers["cache-control"], "no-cache", asset);
+    const etag = first.headers.etag;
+    assert.ok(etag, asset);
+
+    const hit = await request(s.port, asset, { headers: { "if-none-match": etag } });
+    assert.equal(hit.status, 304, asset);
+    assert.equal(hit.headers["cache-control"], "no-cache", asset);
+    assert.equal(hit.headers.etag, etag, asset);
+    assert.equal(hit.text, "", asset);
+
+    const miss = await request(s.port, asset, { headers: { "if-none-match": '"0000"' } });
+    assert.equal(miss.status, 200, asset);
+    assert.equal(miss.text, first.text, asset);
+  }
+
+  const page = await request(s.port, pagePath);
+  assert.equal(page.status, 200);
+  assert.equal(page.headers["cache-control"], "no-store");
+  assert.equal(page.headers.etag, undefined);
+
+  const api = await s.agent("history");
+  assert.equal(api.status, 200);
+  assert.equal(api.headers["cache-control"], "no-store");
+  assert.equal(api.headers.etag, undefined);
+});

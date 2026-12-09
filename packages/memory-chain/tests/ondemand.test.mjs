@@ -9,9 +9,10 @@ import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { runSearch } from "../src/ondemand.mjs";
+import { BUDGET_MS, runChain, testRanker } from "../src/core.mjs";
+import { ON_DEMAND_STORE_MS, runSearch } from "../src/ondemand.mjs";
 import { hermesDbStore, openvikingAllStore } from "../src/stores-ondemand.mjs";
-import { fakeDecider, fakeOpenViking, readyStore, sandbox } from "./helpers.mjs";
+import { fakeClock, fakeDecider, fakeOpenViking, readyStore, sandbox, stalledStore } from "./helpers.mjs";
 
 const CLI = fileURLToPath(new URL("../scripts/search.mjs", import.meta.url));
 const QUERY = "alpha build steps";
@@ -155,4 +156,21 @@ test("on-demand OpenViking refuses a redirect: the second server gets no request
 	const store = openvikingAllStore({ cfg: { baseUrl: `http://127.0.0.1:${first.address().port}` } });
 	assert.equal((await store.search({ query: QUERY })).status, "omitted");
 	assert.equal(second.requests.length, 0);
+});
+
+test("store limit: an on-demand store that never answers is late at ON_DEMAND_STORE_MS; runChain keeps BUDGET_MS by default", async () => {
+	const clock = fakeClock();
+	let done = null;
+	runSearch({ query: QUERY, stores: [stalledStore("hung")], clock, env: { HOME: "/nonexistent-home" } }).then((result) => { done = result; });
+	await clock.advance(ON_DEMAND_STORE_MS - 1);
+	assert.equal(done, null);
+	await clock.advance(1);
+	assert.deepEqual(done.unavailable, [{ store: "hung", reason: "late" }]);
+	assert.equal(done.stats.totalMs, ON_DEMAND_STORE_MS);
+	assert.ok(ON_DEMAND_STORE_MS > BUDGET_MS);
+
+	const autoClock = fakeClock();
+	const auto = runChain({ query: QUERY, stores: [stalledStore("hung")], rank: testRanker, clock: autoClock });
+	await autoClock.advance(BUDGET_MS);
+	assert.equal((await auto).storeDeadlineMs, BUDGET_MS);
 });

@@ -421,3 +421,19 @@ test("in A2UI, a 4-option session toggles is-grid-2x2 across unfolded, folded, S
   assert.equal(stage.classList.contains("is-grid-2x2"), false);
   assert.equal(doc.querySelectorAll('#aTabs [role="tab"]').length, 4);
 });
+
+test("the alert of a failed A2UI renderer load clears when the owner switches the renderer back", async (t) => {
+  const shell = readFileSync(new URL("../src/compare.html", import.meta.url), "utf8");
+  const dom = new JSDOM(shell, { url: `http://localhost/#${view.sessionId}` });
+  const win = dom.window, get = (id) => win.document.getElementById(id);
+  const row = { ...view, ref: view.sessionId, type: "compare", status: "open", updatedAt: "first" };
+  const session = { ...view, status: "open", brief: "b", clarifications: [], revision: 1, options: [{ optionId: "a", label: "a", format: "text", content: "a" }] };
+  const app = bootCompare(win, { previewModule: "/missing-walkr-preview.js", fetch: async (route) => ({ ok: true, json: async () => route.endsWith("history") ? { rows: [row] } : { view: session } }) });
+  t.after(() => { app.close(); win.close(); }); await app.ready;
+  const change = (value) => { get("renderer").value = value; get("renderer").dispatchEvent(new win.Event("change")); };
+  change("a2ui");
+  for (let i = 0; i < 50 && get("alert").hidden; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(get("alert").hidden, false);
+  change("current");
+  assert.equal(get("alert").hidden, true);
+});

@@ -4,6 +4,7 @@ The fake `hc` of test_core_layout.py keeps the terminals. A fake `subprocess` st
 No herdr-core is needed.
 Run: python3 -m unittest discover -s skills/herdr/tests
 """
+import contextlib
 import errno
 import fcntl
 import io
@@ -43,6 +44,7 @@ class FakeScripts:
         self.calls = []
         self.spawns = []  # the command of each spawn.py call
         self.helpers = []  # each helper that handoff.py started
+        self.sent = []  # (target, prompt) of each ask.py call
 
     def Popen(self, cmd, **kwargs):
         # The intermediate process that starts the helper and exits.
@@ -60,6 +62,7 @@ class FakeScripts:
             coordinator_record("t9", name="proj-coordinator-2", owner_pane_id="t1", self=False)
             out = json.dumps({"pane_id": "t9", "name": "proj-coordinator-2"})
             return types.SimpleNamespace(returncode=0, stdout=out + "\n", stderr="")
+        self.sent.append((cmd[2], cmd[cmd.index("--text") + 1]))
         code, reply = self.replies.pop(0)
         # Exit 4 prints its result line and no reply, as ask.py does.
         out = f"pane=t9\n{reply}\n" if code == 4 else f"pane=t9\n--- reply ---\n{reply}\n"
@@ -113,7 +116,7 @@ class CoreHandoff(CoreCase):
         with mock.patch.object(handoff, "subprocess", scripts):
             code, out = self.run_main(handoff, core, core.terminals["t1"],
                                       ["handoff.py", "--file", self.file, "--timeout", "5", *extra])
-        self.helpers, self.spawns, self.last_out = scripts.helpers, scripts.spawns, out
+        self.helpers, self.spawns, self.sent, self.last_out = scripts.helpers, scripts.spawns, scripts.sent, out
         return code, scripts.calls
 
     def removed(self, core, address, space="sp1", created_ms=None, pid=None):
@@ -141,6 +144,30 @@ class CoreHandoff(CoreCase):
                 self.assertEqual(scripts, [])
                 self.assertEqual((core.did("run"), core.did("kill")), ([], []))
 
+    def test_check_caller_refuses_a_worker_pane_and_starts_or_writes_nothing(self):
+        panes_dir = os.path.join(_common.STATE_DIR, "panes")
+        worker_tab = _common.core_role_tab({"herdr.space": "sp1", "herdr.tab": "tb1"}, "worker")
+        for case, role, tab, name, write, want_code, want_role in (
+                ("worker label only", "worker", "tb1", None, lambda: None, EXIT["task_role"], "role=worker"),
+                ("worker record", None, "tb1", None, lambda: coordinator_record("t1", role="worker", self=False),
+                 EXIT["task_role"], "role=worker"),
+                ("worker tab only", None, worker_tab, "bash", lambda: None, EXIT["task_role"], "role=worker"),
+                ("registered coordinator", "coordinator", "tb1", None, lambda: coordinator_record("t1"),
+                 EXIT["done"], "role=coordinator"),
+                ("first-tab unregistered", None, "tb1", None, lambda: None, EXIT["usage"], "role=none")):
+            with self.subTest(case=case):
+                _common.remove_record("t1")
+                write()
+                before = sorted(os.listdir(panes_dir)) if os.path.isdir(panes_dir) else []
+                core = FakeCore(terminal("t1", role=role, tab=tab, name=name))
+                scripts = FakeScripts((), core)
+                with mock.patch.object(handoff, "subprocess", scripts):
+                    code, out = self.run_main(handoff, core, core.terminals["t1"], ["handoff.py", "--check-caller"])
+                after = sorted(os.listdir(panes_dir)) if os.path.isdir(panes_dir) else []
+                self.assertEqual(code, want_code, out)
+                self.assertIn(want_role, out)
+                self.assertEqual((scripts.calls, core.calls, after), ([], [], before))
+
     def test_a_confirmed_handoff_kills_only_the_own_terminal_as_the_last_step(self):
         coordinator_record("t1")
         core = FakeCore(terminal("t1", role="coordinator"), terminal("t2"))
@@ -150,6 +177,103 @@ class CoreHandoff(CoreCase):
         self.assertEqual(core.calls[-1][:2], ("kill", "t1"))
         self.assertIsNone(_common.read_record("t1"))
         self.assertIn(("t1", "sp1"), [(h.address, h.space) for h in self.helpers if not h.after_kill])
+
+    def link_core(self, core_class=FakeCore):
+        """t1 hands off to t9. t5 is a second coordinator of the same space. Task panes link by label or by parent."""
+        def task(address, role, link=None, parent=None, space="sp1"):
+            t = terminal(address, role=role, space=space)
+            if link:
+                t["labels"]["skill.coordinator"] = link
+            return dict(t, parent=parent)
+        coordinator_record("t1")
+        return core_class(terminal("t1", role="coordinator"), terminal("t5", role="coordinator"),
+                          task("t2", "worker", link="t1"),
+                          task("t3", "scout", parent="t1"),
+                          task("t3a", "reviewer", parent="t1", space="sp2"),
+                          task("t4", "worker", link="t5", parent="t1"),
+                          task("t6", "worker", parent="t5"),
+                          task("t7", None, parent="t1"),
+                          task("otherhost/t2b", "worker", link="t1", parent="t1"))
+
+    @staticmethod
+    def link_writes(core):
+        return [c for c in core.did("label") if c[2].startswith("skill.coordinator=")]
+
+    def test_a_handoff_moves_only_the_task_panes_of_the_old_coordinator(self):
+        core = self.link_core()
+        code, _ = self.handoff(core)
+        self.assertEqual(code, EXIT["done"])
+        links = {a: t["labels"].get("skill.coordinator") for a, t in core.terminals.items()}
+        self.assertEqual(links, {"t1": None, "t5": None, "t2": "t9", "t3": "t9", "t3a": "t9", "t4": "t5", "t6": None,
+                                 "t7": None, "otherhost/t2b": "t1", "t9": None})
+        self.assertFalse([c for c in core.did("label") if "/" in c[1]])
+
+    def test_no_link_moves_before_the_commit_or_in_a_rollback(self):
+        journal = os.path.join(self.home, "handoffs.jsonl")
+
+        class Journaled(FakeCore):
+            """Keeps each link write, with the statuses in the journal file at that write."""
+            seen = None
+
+            def __call__(self, *args, timeout=None):
+                if args[0] == "label" and args[2].startswith("skill.coordinator="):
+                    self.seen.append(None)  # the write counts before the read, which raises in "failed commit"
+                    try:
+                        with open(journal, encoding="utf-8") as f:
+                            self.seen[-1] = [json.loads(line)["status"] for line in f]
+                    except FileNotFoundError:
+                        self.seen[-1] = []
+                return super().__call__(*args, timeout=timeout)
+
+        core = self.link_core(Journaled)
+        core.seen = []
+        code, _ = self.handoff(core)
+        self.assertEqual(code, EXIT["done"])
+        self.assertTrue(core.seen)
+        self.assertEqual(core.seen, [["recorded"]] * len(core.seen))
+        for case, replies, unwritable, want in (("not accepted", ((0, "I read the file."),), False, EXIT["not_accepted"]),
+                                                ("failed commit", None, True, EXIT["record_failed"])):
+            with self.subTest(case=case):
+                if os.path.isfile(journal):
+                    os.remove(journal)
+                if unwritable:
+                    os.mkdir(journal)  # the append of the acceptance fails
+                core = self.link_core(Journaled)
+                core.seen = []
+                code, _ = self.handoff(core, **({"replies": replies} if replies else {}))
+                self.assertEqual(code, want)
+                self.assertEqual([c[1] for c in core.did("kill")], ["t9"])
+                self.assertEqual(core.seen, [])
+                self.assertEqual(self.link_writes(core), [])
+
+    def test_a_failed_or_slow_link_write_keeps_the_handoff_result(self):
+        class Refusing(FakeCore):
+            answer, timeouts = None, []
+
+            def __call__(self, *args, timeout=None):
+                if args[0] == "label" and args[2].startswith("skill.coordinator="):
+                    self.calls.append(args)
+                    self.timeouts.append(timeout)
+                    if isinstance(self.answer, Exception):
+                        raise self.answer
+                    return self.answer
+                return super().__call__(*args, timeout=timeout)
+
+        for case, answer, seconds in (("refused", (1, None, "failed"), 10), ("timed out", (124, None, "timeout"), 10),
+                                      ("broken", RuntimeError("boom"), 10), ("no time left", None, 0)):
+            with self.subTest(case=case):
+                core = self.link_core(Refusing)
+                core.answer, core.timeouts = answer, []
+                with mock.patch.object(_common, "LINK_MOVE_SECONDS", seconds):
+                    code, _ = self.handoff(core)
+                self.assertEqual(code, EXIT["done"])
+                second = f"Continue the work of the handoff file {self.file}."
+                self.assertTrue(any(target == "t9" and second in prompt for target, prompt in self.sent), self.sent)
+                self.assertEqual([c[:2] for c in core.did("kill")], [("kill", "t1")])
+                self.assertIsNone(_common.read_record("t1"))
+                self.assertTrue(all(0 < t <= 10 for t in core.timeouts), core.timeouts)
+                if not seconds:
+                    self.assertEqual(self.link_writes(core), [])
 
     def test_a_second_prompt_that_was_sent_and_then_met_a_question_kills_the_own_terminal(self):
         coordinator_record("t1")

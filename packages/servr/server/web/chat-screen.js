@@ -1,5 +1,6 @@
 // Read-only screen snapshot loader for Chatr: fetches GET /chat/screen/<address> only.
 // Used standalone on /chat/s/<address> (no WebSocket, no stream) and imported by chat.js for the thread overlay.
+import { markSeek } from "/static/chat-oldest.js";
 
 const text = (value) => (typeof value === "string" ? value : "");
 
@@ -85,6 +86,12 @@ if (root && root.dataset.screenOnly === "true") {
   window.addEventListener("pagehide", () => loader.abort());
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) loader.abort();
+  });
+  // A push tap: the inbox opens and moves to the oldest open item (chat-oldest.js). This page holds no draft.
+  navigator.serviceWorker?.addEventListener("message", (event) => {
+    if (event.data?.type !== "chat.oldest") return;
+    markSeek();
+    location.assign("/chat");
   });
   loader.load();
 }

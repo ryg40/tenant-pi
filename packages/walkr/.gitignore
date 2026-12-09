@@ -17,3 +17,7 @@ output/
 workspace/
 compose.projects.yml
 __pycache__/
+
+# The build output of the app page (walkr build: app/build/) and the work folder of SvelteKit
+app/build/
+app/.svelte-kit/

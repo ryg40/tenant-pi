@@ -1,0 +1,5 @@
+{
+  "comment": "Copy to <XDG_CONFIG_HOME or ~/.config>/herdr-skill/free-review.json. model: the provider/model of the free reviewer, as `pi --list-models` lists it (the launcher of launch.pi_executable). thinking: off, minimal, low, medium, high, xhigh or max. free_review.py on refuses a model that the Pi list does not name.",
+  "model": "provider/model-id",
+  "thinking": "high"
+}

@@ -1,0 +1,6 @@
+# The context of mirror/Dockerfile: the image builds the app itself, so no installed or built file goes in.
+node_modules/
+app/node_modules/
+app/build/
+app/.svelte-kit/
+.git

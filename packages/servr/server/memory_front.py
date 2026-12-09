@@ -70,7 +70,8 @@ QUERY = re.compile(r'[A-Za-z0-9._~%*+&=-]{0,8192}')
 FORWARD = ('Host', 'Origin', 'Accept', 'Content-Type', 'Sec-Fetch-Site', 'X-Tenant-Memory-Action')
 # The parent sets nosniff on every answer; the child cannot override it.
 BACK = ('content-type', 'content-security-policy', 'cache-control', 'referrer-policy',
-        'allow', 'x-frame-options', 'cross-origin-opener-policy', 'cross-origin-resource-policy')
+        'allow', 'x-frame-options', 'cross-origin-opener-policy', 'cross-origin-resource-policy',
+        'content-encoding', 'vary')
 
 
 def listed(method, raw):

@@ -1,0 +1,174 @@
+/* The Configuratr page: the colors and the fonts are the tokens of theme.css; index.css gives the band, the base table
+   and the page frame. The page is usable down to 390 px: a wide table scrolls inside its own box. */
+main.cfg { max-width: 72rem; margin: 0 auto; padding-top: 16px; }
+
+.cfg-toc { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
+.cfg-toc a {
+  padding: 4px 12px;
+  border: 1px solid var(--card-border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--txt);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.cfg-toc a:hover { border-color: var(--brand); }
+
+.cfg-section { scroll-margin-top: 12px; margin: 22px 0 0; }
+.cfg-section > h2 {
+  margin: 0 0 10px;
+  padding-bottom: 4px;
+  border-bottom: 2px solid var(--brand);
+  color: var(--strong-txt);
+  font-size: 1.22rem;
+}
+.cfg-section h3 { margin: 16px 0 6px; color: var(--strong-txt); font-size: 0.95rem; }
+.cfg-section a { color: var(--accent); }
+.cfg-section code { font-family: var(--mono); font-size: 0.86em; overflow-wrap: anywhere; }
+
+.cfg-scroll { max-width: 100%; overflow-x: auto; border: 1px solid var(--card-border); border-radius: 9px;
+  background: var(--card); }
+.cfg-table { width: 100%; }
+.cfg-table th, .cfg-table td { vertical-align: top; }
+.cfg-table thead th { position: static; }
+.cfg-table tbody th { font-weight: 600; white-space: nowrap; }
+.cfg-table td { overflow-wrap: anywhere; }
+.cfg-desc { min-width: 14rem; color: var(--mute-2); font-size: 11.5px; }
+.cfg-sub { display: block; color: var(--mute); font-size: 11px; overflow-wrap: anywhere; }
+.cfg-mark { text-align: center; font-size: 11px; font-weight: 700; }
+.cfg-yes { color: var(--accent); }
+.cfg-no { color: var(--faint-2); }
+
+.cfg-state { display: inline-block; padding: 1px 9px; border-radius: 999px; background: var(--chip); font-size: 11px;
+  font-weight: 700; white-space: nowrap; }
+.cfg-on { background: var(--accent-soft); color: var(--accent); }
+.cfg-off, .cfg-absent, .cfg-unknown { color: var(--mute-2); }
+.cfg-partial { background: var(--danger-soft); color: var(--danger); }
+
+.cfg-value { margin: 0; max-height: 18rem; overflow: auto; font-family: var(--mono); font-size: 11px;
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+.cfg-none { color: var(--mute); font-style: italic; }
+.cfg-note { margin: 0 0 8px; color: var(--mute-2); font-size: 11.5px; }
+.cfg-alert { padding: 8px 12px; border-left: 3px solid var(--danger); background: var(--danger-soft); }
+.cfg-path { margin: 0 0 8px; }
+
+.cfg-cards { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr)); }
+.cfg-card { min-width: 0; padding: 4px 14px 14px; border: 1px solid var(--card-border); border-top: 4px solid var(--brand);
+  border-radius: 12px; background: var(--card); }
+
+.cfg-explain { scroll-margin-top: 12px; margin: 0 0 12px; padding: 4px 16px 12px; border: 1px solid var(--card-border);
+  border-radius: 12px; background: var(--card); }
+.cfg-explain:target { border-color: var(--brand); box-shadow: 0 0 0 2px var(--brand); }
+.cfg-explain dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0 0 8px; }
+.cfg-explain dt { color: var(--mute-2); font-weight: 700; }
+.cfg-explain dd { margin: 0; }
+.cfg-guide summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.cfg-guide pre.md-source { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
+
+/* The Markdown of the module guide (the same look as markdown.css, scoped to this page). */
+.cfg .markdown { margin-top: 8px; font-size: 12.5px; line-height: 1.55; }
+.cfg .markdown h2, .cfg .markdown h3, .cfg .markdown h4 { margin: 1.1em 0 0.4em; color: var(--strong-txt);
+  font-size: 0.9rem; }
+.cfg .markdown code { padding: 0.1em 0.35em; border-radius: 4px; background: var(--soft); }
+.cfg .markdown pre { padding: 0.7rem 0.9rem; overflow-x: auto; border: 1px solid var(--card-border); border-radius: 9px;
+  background: var(--soft); }
+.cfg .markdown pre code { padding: 0; background: none; }
+.cfg .markdown table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+.cfg .markdown th, .cfg .markdown td { padding: 0.35rem 0.6rem; border: 1px solid var(--card-border); }
+
+@media (max-width: 700px) {
+  .cfg-explain dl { grid-template-columns: 1fr; }
+  .cfg-explain dd { margin-bottom: 4px; }
+  .cfg-desc { min-width: 10rem; }
+}
+
+/* The skills table: the name of a skill stays whole and its folder path below it may wrap; the three harness columns
+   have a fixed width and do not wrap; the description takes the rest. Below 700 px the description goes below the
+   name, so the name and the three boxes share the first line of a row, and a long name may wrap. */
+.cfg-table .cfg-mark { white-space: nowrap; overflow-wrap: normal; }
+.cfg-skills-table .cfg-mark { width: 6.5rem; min-width: 6.5rem; vertical-align: middle; }
+.cfg-skills-table td.cfg-skill { min-width: 11rem; overflow-wrap: normal; }
+.cfg-skills-table td.cfg-skill > a { white-space: nowrap; }
+.cfg-skills-table th.cfg-mark > span { display: block; }
+.cfg-skills-table input[type="checkbox"] { width: 1.05rem; height: 1.05rem; margin: 0.2rem 0 0;
+  accent-color: var(--accent); cursor: pointer; }
+.cfg-skills-table input[type="checkbox"]:disabled { cursor: not-allowed; }
+.cfg-locked { cursor: help; }
+.cfg-lock { display: block; color: var(--mute); font-size: 10px; font-weight: 600; line-height: 1.3; }
+.cfg-skill-actions { display: flex; justify-content: flex-end; margin: 10px 0 0; }
+.cfg-snapshot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0 0; }
+.cfg-snapshot .cfg-note { margin: 0; }
+.cfg-snapshot button:disabled { opacity: 0.6; cursor: progress; }
+@media (max-width: 700px) {
+  .cfg-skills-table, .cfg-skills-table thead, .cfg-skills-table tbody { display: block; }
+  .cfg-skills-table tr { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, 3.3rem); align-items: start; }
+  .cfg-skills-table thead tr { align-items: end; }
+  .cfg-skills-table thead th.cfg-desc { display: none; }
+  .cfg-skills-table td.cfg-desc { grid-column: 1 / -1; grid-row: 2; min-width: 0; padding-top: 0; }
+  .cfg-skills-table td.cfg-skill { min-width: 0; }
+  /* A long name wraps at its hyphens and stays out of the box columns. */
+  .cfg-skills-table td.cfg-skill > a { white-space: normal; }
+  .cfg-skills-table .cfg-mark { width: auto; min-width: 0; padding-left: 2px; padding-right: 2px; }
+  /* A head may take two lines at its space ("Claude Code"); a cell does not wrap. */
+  .cfg-skills-table th.cfg-mark > span { white-space: normal; }
+}
+
+/* The module tables of the groups have the same columns. */
+#modules .cfg-table th:first-child { width: 55%; }
+#modules .cfg-table th:nth-child(2) { width: 15%; }
+
+/* The edit forms of the local address and the review dialog. */
+.cfg-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.cfg-edit { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; margin: 0; }
+.cfg-edit input, .cfg-edit select, .cfg-edit textarea {
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 6px;
+  border: 1px solid var(--card-border);
+  border-radius: 6px;
+  background: var(--soft);
+  color: var(--txt);
+  font: inherit;
+  font-size: 11.5px;
+}
+.cfg-edit input[type="text"], .cfg-edit textarea { flex: 1 1 12rem; font-family: var(--mono); }
+.cfg-edit input[type="number"] { width: 9rem; }
+.cfg-edit button, .cfg-review-actions button, .cfg-skill-actions button, .cfg-snapshot button {
+  padding: 4px 12px;
+  border: 1px solid var(--brand);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--strong-txt);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cfg-edit button:hover, .cfg-review-actions button:hover, .cfg-skill-actions button:hover, .cfg-snapshot button:hover { background: var(--brand);
+  color: var(--card); }
+.cfg-edit-note { padding: 8px 12px; border-left: 3px solid var(--brand); background: var(--card); }
+.cfg-edits { display: grid; gap: 14px; margin-top: 12px; grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr)); }
+.cfg-herdr { display: block; padding: 4px 14px 14px; border: 1px solid var(--card-border); border-radius: 12px;
+  background: var(--card); }
+.cfg-fields { display: grid; gap: 8px; margin: 0 0 10px; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); }
+.cfg-fields label { display: grid; gap: 2px; color: var(--mute-2); font-size: 11px; font-weight: 700; }
+.cfg-review { width: min(40rem, calc(100vw - 24px)); padding: 6px 18px 16px; border: 1px solid var(--card-border);
+  border-top: 4px solid var(--brand); border-radius: 12px; background: var(--card); color: var(--txt); }
+.cfg-review::backdrop { background: rgb(0 0 0 / 45%); }
+.cfg-review h2 { margin: 8px 0; color: var(--strong-txt); font-size: 0.99rem; }
+.cfg-diff { max-height: 50vh; margin: 0 0 8px; padding: 8px 10px; overflow: auto; border: 1px solid var(--card-border);
+  border-radius: 8px; background: var(--soft); font-family: var(--mono); font-size: 11px; white-space: pre-wrap;
+  overflow-wrap: anywhere; }
+.cfg-add { color: var(--accent); }
+.cfg-del { color: var(--danger); }
+.cfg-review-actions { display: flex; gap: 8px; justify-content: flex-end; }
+/* With the edit column, each settings file takes the full width. */
+.cfg-cards.cfg-editing { grid-template-columns: 1fr; }
+.cfg-editing .cfg-table tbody th { width: 12rem; }
+.cfg-editing .cfg-table td:nth-child(3) { width: 45%; min-width: 14rem; }
+@media (max-width: 700px) {
+  .cfg-editing .cfg-table thead { display: none; }
+  .cfg-editing .cfg-table tr { display: grid; grid-template-columns: 1fr; border-bottom: 1px solid var(--card-border); }
+  .cfg-editing .cfg-table tbody th, .cfg-editing .cfg-table td { display: block; width: auto; min-width: 0;
+    border: 0; }
+}

@@ -5,7 +5,10 @@ Each start of `stream` adds the process ID to the file `starts` beside the progr
 the file `lines`. The address chooses the behavior: `long` sends one line of the largest size and then one line that is
 one byte larger; `stuck` ignores the end of its input and SIGTERM; `fails` writes 200 KB and then a line with control
 characters to its stderr and exits with code 3; each other address reads its input to the end and exits with one more
-line in the file `ends`."""
+line in the file `ends`.
+
+The program never creates a log file; the test creates each one before Servr starts, so a late write cannot add an
+entry to a folder that is being removed."""
 import json
 import os
 from pathlib import Path
@@ -25,9 +28,18 @@ def line(size=None, **fields):
     sys.stdout.flush()
 
 
+def append(name, data):
+    # No O_CREAT: the test creates each log before Servr starts; a late write adds no entry to a folder in removal.
+    try:
+        fd = os.open(Path(sys.argv[0]).with_name(name), os.O_WRONLY | os.O_APPEND)
+    except FileNotFoundError:
+        return
+    with os.fdopen(fd, 'ab') as file:
+        file.write(data)
+
+
 def note(name):
-    with Path(sys.argv[0]).with_name(name).open('a') as file:
-        file.write(f'{os.getpid()}\n')
+    append(name, f'{os.getpid()}\n'.encode())
 
 
 def main():
@@ -48,8 +60,7 @@ def main():
         line(LINE_BYTES, type='message', seq=2)
         line(LINE_BYTES + 1, type='message', seq=3)
     for raw in sys.stdin.buffer:
-        with Path(sys.argv[0]).with_name('lines').open('ab') as file:
-            file.write(raw)
+        append('lines', raw)
     if address == 'stuck':
         time.sleep(30)
     note('ends')

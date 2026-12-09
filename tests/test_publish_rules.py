@@ -494,6 +494,14 @@ class CheckTests(unittest.TestCase):
         self.add("docs/architecture-local.html.extra", "unreviewed\n")
         self.assertIn("unreviewed_file", self.run_check().stderr)
 
+    def test_untracked_walkr_app_build_is_not_unreviewed(self):
+        git(self.root, "init", "-q", "-b", "main")
+        git(self.root, "add", ".")
+        self.add("packages/walkr/app/build/demo/200.html", "<p>build</p>\n")
+        self.add("packages/walkr/app/.svelte-kit/output/demo.js", "export {};\n")
+        result = self.run_check()
+        self.assertEqual(0, result.returncode, result.stderr)
+
     def test_untracked_node_modules_directory_is_ignored(self):
         self.add("packages/tenantext/node_modules/yaml/package.json", "{}\n")
         self.add("node_modules/.package-lock.json", "{}\n")

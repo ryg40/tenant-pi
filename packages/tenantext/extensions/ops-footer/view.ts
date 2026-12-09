@@ -21,8 +21,12 @@ export interface QuotaAccount {
   label: string; short: string; state: StatusState; windows: QuotaWindow[]; alert?: Alert; /** `false`: configured, no login. Dim text, no alert. */ login?: false;
   /** The saved period end of this account and its state at `now`. Cached evidence, never a billing date. Never raises an alert. */
   period?: { endsAt: number; state: PeriodState };
+  /** A short fact after the chips of a stacked row (the spend of a budget). Never an alert. */
+  note?: { full: string; short: string };
 }
 export interface QuotaView {
+  /** The IANA zone of every shown time (the setting `timeZone`); absent: the system zone. */
+  timeZone?: string;
   accounts: QuotaAccount[]; route?: { text: string; kind: PaintKind; alert?: Alert; selected?: string }; stale: boolean; alerts: Alert[];
   /** The count of accounts that the row budget dropped. The last quota row shows it as a dim `+N`. */
   more?: number;
@@ -53,18 +57,29 @@ export function formatRelative(ms: number): string {
   if (hours > 0) return mins ? `${hours}h ${mins}m` : `${hours}h`;
   return `${mins}m`;
 }
-/** Calendar date in the local zone: `2026-11-05`. */
-export function formatDay(epoch: number, timeZone?: string): string {
-  return new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", ...(timeZone ? { timeZone } : {}) }).format(new Date(epoch));
+/** The zone option of `Intl.DateTimeFormat`. An unknown zone name gives the system zone, so a bad setting never stops the footer. */
+const zones = new Map<string, boolean>();
+function zone(timeZone?: string): { timeZone?: string } {
+  if (!timeZone) return {};
+  let known = zones.get(timeZone);
+  if (known === undefined) {
+    try { new Intl.DateTimeFormat("en-US", { timeZone }); known = true; } catch { known = false; }
+    if (zones.size < 32) zones.set(timeZone, known);
+  }
+  return known ? { timeZone } : {};
 }
-/** Date and time with the zone name in the local zone: `2026-11-05 07:00 EST`. */
+/** Calendar date in the zone of `timeZone`, else the system zone: `2026-11-05`. */
+export function formatDay(epoch: number, timeZone?: string): string {
+  return new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", ...zone(timeZone) }).format(new Date(epoch));
+}
+/** Date and time with the zone name: `2026-11-05 07:00 EST`. */
 export function formatLocalTime(epoch: number, timeZone?: string): string {
-  const time = new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short", ...(timeZone ? { timeZone } : {}) }).format(new Date(epoch));
+  const time = new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short", ...zone(timeZone) }).format(new Date(epoch));
   return `${formatDay(epoch, timeZone)} ${time}`;
 }
-/** Friendly absolute time in the local zone: `Tue 9/22 · 09:46 UTC`. Never raw ISO. */
+/** Friendly absolute time: `Tue 9/22 · 09:46 UTC`. Never raw ISO. */
 export function formatWhen(epoch: number, timeZone?: string): string {
-  const parts = new Intl.DateTimeFormat("en-US", { weekday: "short", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short", ...(timeZone ? { timeZone } : {}) }).formatToParts(new Date(epoch));
+  const parts = new Intl.DateTimeFormat("en-US", { weekday: "short", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short", ...zone(timeZone) }).formatToParts(new Date(epoch));
   const get = (type: string) => parts.find(p => p.type === type)?.value ?? "";
   return `${get("weekday")} ${get("month")}/${get("day")} · ${get("hour")}:${get("minute")} ${get("timeZoneName")}`.trim();
 }
@@ -103,12 +118,12 @@ export function cwdLabel(cwd: string, startedIn: string, root?: string, home = p
   return `cwd ${cwd}`;
 }
 /**
- * Codex accounts, the Claude account, the Copilot account and the Antigravity account as one quota group in identity order.
+ * Codex accounts, the Claude account, the Copilot account, the Antigravity account and the OpenRouter account as one quota group in identity order.
  * The route belongs to Codex; staleness to whichever source is stale.
  */
 export function combinedLimits(data: DashboardSnapshot, now: number): LimitsSnapshot | undefined {
   const codex = data.limits;
-  const sources = [codex, data.anthropic, data.copilot, data.antigravity].filter((s): s is LimitsSnapshot => s !== undefined);
+  const sources = [codex, data.anthropic, data.copilot, data.antigravity, data.openrouter].filter((s): s is LimitsSnapshot => s !== undefined);
   if (sources.length < 2) return sources[0];
   const base = sources[0];
   // A later stale source wins, so a stale Copilot or Claude reading marks the group.
@@ -120,9 +135,9 @@ export function combinedLimits(data: DashboardSnapshot, now: number): LimitsSnap
 }
 /** A Codex account label is `Codex` or `Codex<N>`. The route and the Codex tail never go to another provider's row. */
 export const isCodexLabel = (label: string): boolean => /^Codex\d*\s*$/.test(label);
-const shortLabel = (label: string): string => label === "Copilot" ? "CP" : label === "Antigravity" ? "AG" : label.replace(/^Claude/, "CL").replace(/^Codex/, "C");
+const shortLabel = (label: string): string => label === "Copilot" ? "CP" : label === "Antigravity" ? "AG" : label === "OpenRouter" ? "OR" : label.replace(/^Claude/, "CL").replace(/^Codex/, "C");
 const windowName = (name: string): string => ({ weekly: "week", daily: "24h" })[name] ?? name;
-export function quotaView(limits: LimitsSnapshot, now: number): QuotaView {
+export function quotaView(limits: LimitsSnapshot, now: number, timeZone?: string): QuotaView {
   const alerts: Alert[] = [];
   const accounts: QuotaAccount[] = limits.accounts.map(account => {
     const short = shortLabel(account.label);
@@ -141,14 +156,15 @@ export function quotaView(limits: LimitsSnapshot, now: number): QuotaView {
     if (alert) alerts.unshift(alert);
     const endsAt = account.login === false ? undefined : account.period?.endsAt;
     const period = endsAt === undefined ? undefined : { endsAt, state: periodState(endsAt, account.period?.providerCheckedAt, now) };
-    return { label: account.label, short, state: account.state, windows, alert, ...(account.login === false ? { login: false as const } : {}), ...(period ? { period } : {}) };
+    return { label: account.label, short, state: account.state, windows, alert, ...(account.login === false ? { login: false as const } : {}), ...(period ? { period } : {}),
+      ...(account.note && account.login !== false ? { note: account.note } : {}) };
   });
   let route: QuotaView["route"];
   if (limits.route.state === "error") {
     const alert: Alert = { key: "route:error", kind: "error", glyph: "✗", text: "route ✗", compact: "route ✗" };
     alerts.push(alert); route = { text: alert.text, kind: "error", alert };
   } else if (limits.route.selected) route = { text: `→ ${limits.route.selected}`, kind: "dim", selected: limits.route.selected };
-  return { accounts, route, stale: freshness(limits, now) === "stale", alerts };
+  return { ...(timeZone ? { timeZone } : {}), accounts, route, stale: freshness(limits, now) === "stale", alerts };
 }
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 function serviceGroup(s: IntegrationSnapshot, settings: Settings, now: number): Group[] {
@@ -288,7 +304,7 @@ export function buildView(data: DashboardSnapshot, ctx: ContextState, settings: 
       duration: minutes >= 60000 ? formatRelative(minutes) : undefined,
       session: s.session && s.session !== "unnamed" ? s.session : undefined, host: s.remote ? s.hostname : undefined,
     },
-    quota: (() => { const limits = combinedLimits(data, now); return limits ? quotaView(limits, now) : undefined; })(),
+    quota: (() => { const limits = combinedLimits(data, now); return limits ? quotaView(limits, now, settings.timeZone) : undefined; })(),
     services: serviceGroups(data, settings, now),
     memory: memoryGroups(data, now),
     alerts: [],

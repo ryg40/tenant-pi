@@ -58,12 +58,12 @@ sys.path.insert(0, HERE)
 import _common  # noqa: E402
 from _common import (CLOCK_SLACK, CORE_APP_HARNESS, PI_AGENTS, ROLES, core_coordinator_record,  # noqa: E402
                      core_error_kind, core_info, core_local, core_project, core_record, core_role,
-                     core_role_tab, exit_codes, hc, is_retired, make_name, read_record, remove_record, skill_json,
-                     write_record)
+                     core_role_tab, exit_codes, hc, is_retired, make_name, move_coordinator_links, read_record,
+                     remove_record, skill_json, write_record)
 import ask  # noqa: E402
 import spawn  # noqa: E402
 from init import name_role  # noqa: E402
-from role_models_text import COPY_NOTICE_PREFIX, START_NOTICE_PREFIX  # noqa: E402
+from role_models_text import COPY_NOTICE_PREFIX, EXTRA_SLOTS, REVIEWER_SLOTS, START_NOTICE_PREFIX  # noqa: E402
 
 VERSION = 1
 EXIT = exit_codes("role_set")
@@ -72,6 +72,9 @@ HANDOFF_TOKEN_LIMIT = 200_000
 HANDOFF_HARNESSES = ("claude", *PI_AGENTS, "agy")
 PREVIEW_MAX = 120
 RUN_LIMIT_SECONDS = 600
+# The tab menu of the app waits 30 s for --coordinator (herdr-app mods-local/_lib/role-set-runner.js,
+# COORDINATOR_TIMEOUT_MS). The link move ends by this many seconds after the start, so the JSON line comes in time.
+COORDINATOR_REPLY_SECONDS = 25
 COORDINATOR_TOKENS_LIMIT_SECONDS = 20
 SEND_LIMIT_SECONDS = 90
 # Claude Code reports `working` with "<count text> still running" (for example "1 shell still running")
@@ -123,6 +126,11 @@ ROLE_MODELS = {
     "worker": ("claude/opus", "claude/fable", "codex/sol", "codex/astra", "agy/neon"),
     "reviewer": ("claude/sonnet", "claude/opus", "codex/sol", "codex/astra", "codex/terra", "codex/luna", "agy/neon"),
 }
+# The reviewer slots 2 to 4 (role_models_text.REVIEWER_SLOTS) take the labels of the reviewer. Start launches no pane
+# for them: they go only into the role models notice and the `roles=` value of the handoff.
+ROLE_MODELS.update({slot: ROLE_MODELS["reviewer"] for slot in EXTRA_SLOTS})
+# The account slots of claude (spawn.py --account) that a reviewer slot can name with a claude label.
+ACCOUNTS = spawn.ACCOUNTS
 
 # Fixed thinking levels per provider prefix.
 PROVIDER_THINKING = {
@@ -374,7 +382,7 @@ def validate_payload(raw_set):
             bad_input(f"unknown role: {role}")
         if not isinstance(spec, dict):
             bad_input(f"roles.{role} must be an object")
-        unknown_keys = set(spec) - {"model", "thinking"}
+        unknown_keys = set(spec) - {"model", "thinking"} - ({"account"} if role in REVIEWER_SLOTS else set())
         if unknown_keys:
             bad_input(f"roles.{role} has unknown keys: {', '.join(sorted(unknown_keys))}")
         model = spec.get("model")
@@ -389,6 +397,10 @@ def validate_payload(raw_set):
             if not isinstance(thinking, str) or thinking not in PROVIDER_THINKING[provider]:
                 bad_input(f"unknown thinking level for {model}: {thinking!r}")
             entry["thinking"] = thinking
+        if "account" in spec:
+            if spec["account"] not in ACCOUNTS or provider != "claude":
+                bad_input(f"roles.{role}.account applies only to a claude/ label and must be one of: {', '.join(ACCOUNTS)}")
+            entry["account"] = spec["account"]
         clean_roles[role] = entry
     if copilot_keys:
         # One listing for each run, only for a set with a copilot/ key. A failed listing raises
@@ -757,9 +769,18 @@ def set_coordinator(space, tab, dry_run, deadline):
     cleared = []
     # flagged: the chosen terminal has the coordinator label now; changed: this run changed something.
     state = {"flagged": bool(chosen) and (chosen.get("labels") or {}).get("skill.role") == "coordinator",
-             "changed": False}
+             "changed": False, "moved": False}
+
+    def move_links():
+        # The task panes of the cleared coordinators now belong to the chosen one (LAYOUT.md), also when a later
+        # clear failed: a second run does not clear these again. One move per run, before the JSON line, within
+        # COORDINATOR_REPLY_SECONDS of the start. A failure prints one warning on stderr and changes nothing else.
+        if cleared and not state["moved"]:
+            state["moved"] = True
+            move_coordinator_links(cleared, chosen["address"], min(deadline, _run_start + COORDINATOR_REPLY_SECONDS))
 
     def stop(message):
+        move_links()
         emit(dict(line, ok=False, flagged=state["flagged"], cleared=cleared,
                   changed=bool(state["changed"] or cleared), dry_run=False, error=message))
         sys.exit(EXIT["failed"])
@@ -787,6 +808,7 @@ def set_coordinator(space, tab, dry_run, deadline):
             if record:
                 remove_record(address)  # as handoff.py and close.py do: the old pane is no coordinator any more
             cleared.append(address)
+        move_links()
         emit(dict(line, cleared=cleared, changed=bool(state["changed"] or cleared), dry_run=False))
     except _DeadlineExceeded:
         stop("run time limit exceeded")
@@ -1398,6 +1420,8 @@ def plan_space(terminals, roles, deadline):
         item = {"terminal": addr, "role": role, "model": spec["model"]}
         if "thinking" in spec:
             item["thinking"] = spec["thinking"]
+        if "account" in spec:
+            item["account"] = spec["account"]
         launch.append(item)
         launch_sources[addr] = t
 
@@ -1547,6 +1571,7 @@ def build_shell_launch(terminal, item, cfg, seen_terminals, deadline):
             resolved = spawn.resolve({
                 "harness": harness,
                 "role": item["role"],
+                "account": item.get("account"),
                 "model": model,
                 "thinking": thinking,
                 "interactive": False,
@@ -1566,17 +1591,21 @@ def build_shell_launch(terminal, item, cfg, seen_terminals, deadline):
     return shlex.join(argv)
 
 
-HANDOFF_TASK_ROLES = ("researcher", "worker", "reviewer")
+HANDOFF_TASK_ROLES = ("researcher", "worker", *REVIEWER_SLOTS)
 
 
 def handoff_roles_value(roles):
-    """Return `<role>:<harness>:<model>[:<thinking>],...` for the task roles of the payload, or None."""
+    """Return `<role>:<harness>:<model>[:<thinking>],...` for the task roles and reviewer slots of the payload, or None.
+
+    A reviewer slot is its key (reviewer2 to reviewer4); a claude choice with an account has the harness field claude1
+    or claude2, as handoff.py --roles reads it."""
     parts = []
     for role in HANDOFF_TASK_ROLES:
         spec = (roles or {}).get(role)
         if spec is None:
             continue
-        fields = [role, *(f for f in map_label(spec["model"], spec.get("thinking")) if f)]
+        harness, model, thinking = map_label(spec["model"], spec.get("thinking"))
+        fields = [role, harness + spec.get("account", ""), *(f for f in (model, thinking) if f)]
         for field in fields:
             if not field or any(ch in field for ch in " ,:\t\n"):
                 raise _ValidationError(f"cannot pass the {role} choice to the handoff: bad value {field!r}")
@@ -1621,6 +1650,9 @@ NOTICE_RULES = ("Start each pane of these roles with these inputs. They come bef
                 "memory of earlier defaults. A later word of the owner for one task or one role comes before them. A role "
                 "that this line does not name uses the request or the local models file. No reply is needed; continue "
                 "your work.")
+# The sentence of a notice that names a reviewer slot 2 to 4.
+SLOT_RULE = ("The reviewer is slot 1, the main reviewer with the merge gate; reviewer2 to reviewer4 are the filled "
+             "reviewer slots 2 to 4, the members of a council.")
 
 
 def role_models_notice(roles, *, prefix=START_NOTICE_PREFIX):
@@ -1631,12 +1663,14 @@ def role_models_notice(roles, *, prefix=START_NOTICE_PREFIX):
         if spec is None:
             continue
         harness, model, thinking = map_label(spec["model"], spec.get("thinking"))
-        inputs = f"--harness {harness} --model {model}" + (f" --thinking {thinking}" if thinking else "")
+        inputs = (f"--harness {harness}" + (f" --account {spec['account']}" if spec.get("account") else "")
+                  + f" --model {model}" + (f" --thinking {thinking}" if thinking else ""))
         parts.append(f"{'researcher (also scout)' if role == 'researcher' else role}: {inputs}")
     if not parts:
         return None
+    slots = any(slot in (roles or {}) for slot in EXTRA_SLOTS)
     return (f'{prefix} The owner chose these role models in the window "Role models": '
-            + "; ".join(parts) + ". " + NOTICE_RULES)
+            + "; ".join(parts) + ". " + NOTICE_RULES + (" " + SLOT_RULE if slots else ""))
 
 
 def _notice_record_path():

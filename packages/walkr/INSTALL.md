@@ -12,6 +12,7 @@ Words used below:
 ## Prerequisites
 
 - Node.js 20.19.0 or newer. The `engines` field of `package.json` holds the minimum.
+- Node.js 24 and npm, only for `walkr build`: the build of the optional app page. The server does not need them. Without them the install goes on and the classic page stays.
 - Git, any current version.
 - A browser on the same computer.
 - Linux or macOS. Windows is not supported.
@@ -44,10 +45,11 @@ Keep the clone in its place. The command links point into it.
 
 The script does these steps, in this order:
 
-1. It checks Node.js. It stops when Node.js is too old. The package has no runtime dependency, so no npm step runs.
+1. It checks Node.js. It stops when Node.js is too old.
 2. It links three commands into `<bin>`: `walkr`, `walkr-compare` and `walkr-feedback`.
 3. It removes a link of this clone for a retired command (`walkr-core`, `walkr-double`, `walkr-coinflip`, `walkr-trainer`). A file or a link of another owner with such a name stays.
 4. It installs the Walkr agent skills with `walkr setup`.
+5. It builds the app page with `walkr build --if-needed`. This step is optional; see [The app page](#the-app-page-optional).
 
 The script asks where the skills go, then asks for approval. It never uses `sudo`. It writes only into your home directory, `<bin>` and the clone. It stops before the first write when a link name is occupied by another target.
 
@@ -59,6 +61,7 @@ The script asks where the skills go, then asks for approval. It never uses `sudo
 | `--project <dir>` | Install the skills into the project `<dir>`. The directory must be inside your home directory or inside the clone. |
 | `--global` | Install the skills for your user, in `~/.claude`, `~/.codex` and `~/.agents`. |
 | `--skip-setup` | Link the commands only. Install no skills. |
+| `--skip-build` | Do not build the app page. The classic page stays. |
 | `--dry-run` | Print each action. Change nothing. |
 | `--uninstall` | Remove the command links that the script made. See [Uninstall](#uninstall). |
 | `--yes` | Do not ask. Without `--project` or `--global`, the skills go into the current directory. |
@@ -84,6 +87,26 @@ Examples:
 - Global: `~/.claude/skills`, `~/.codex/skills` and `~/.agents/skills`. Global setup installs no Pi prompt aliases.
 
 Setup stops with a conflict message when a target file is a link or was changed by hand. It changes no file in that case. Setup also stops if a same-name skill folder holds other files. Only you decide whether to move that folder outside the skill roots before running setup again.
+
+### The app page (optional)
+
+`install.sh` runs `walkr build --if-needed` as its last step. The command finds Node.js 24 by its own list (`WALKR_NODE`, the `node` on `PATH`, nvm, fnm, volta, asdf and Homebrew `node@24`), so it reads no shell startup file. It runs `npm ci` in `app/` only when the installed dependencies do not match the lock, and writes the build to `app/build/`. `--if-needed` does nothing when the current build matches the source.
+
+The step never fails the install:
+
+| Result of `walkr build` | What the installer does |
+| --- | --- |
+| Exit 0 | Prints the build folder, or `up to date`. |
+| Exit 4: no Node.js 24 or no npm | Prints one line that ends with `keeping the classic page`. |
+| Another exit | Prints the output of the build and a warning. |
+
+In each case the server serves the classic page until the switch is on and a valid build exists. To build again later, run:
+
+```sh
+walkr build
+```
+
+The build alone does not change the page. The switch of the app page and the fallback to the classic page are in [The app page](docs/compare.md#the-app-page-optional).
 
 ## First comparison
 
@@ -117,6 +140,7 @@ ln -s "$PWD/src/cli.js" ~/.local/bin/walkr
 ln -s "$PWD/src/walkr-compare.js" ~/.local/bin/walkr-compare
 ln -s "$PWD/src/walkr-feedback.js" ~/.local/bin/walkr-feedback
 node src/cli.js setup --global
+node src/cli.js build --if-needed   # optional: the app page, needs Node.js 24
 ```
 
 ## Troubleshooting

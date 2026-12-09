@@ -223,9 +223,9 @@ def selection(root, changed, modules, packages):
     chosen, folders = set(), set()
     for path in changed:
         parts = path.split("/")
-        folder = "/".join(parts[:2])
-        if parts[0] == "packages" and folder in packages:
-            folders.add(folder)
+        matched = [folder for folder in packages if path == folder or path.startswith(folder + "/")]
+        if parts[0] == "packages" and matched:
+            folders.update(matched)
             named = [path, *("/".join(parts[:end]) for end in range(2, len(parts)))]
         elif len(parts) == 2 and parts[0] in ("scripts", "tests") and path.endswith(".py") and parts[1] != "__init__.py":
             chosen.update(module for module in modules if path in reached[module])
@@ -314,7 +314,10 @@ def checks(root, tier, jobs, shard_timeout=900, everything=False):
     before = clean_tree(root) if in_git else None
     started = time.monotonic()
     modules = sorted(path.stem for path in (root / "tests").glob("test*.py"))
-    packages = sorted(path.parent.relative_to(root).as_posix() for path in (root / "packages").glob("*/package.json"))
+    packages = sorted({path.parent.relative_to(root).as_posix()
+                       for pattern in ("*/package.json", "*/*/package.json")
+                       for path in (root / "packages").glob(pattern)
+                       if "node_modules" not in path.parts})
     base, changed = changed_files(root) if in_git and not everything else (None, None)
     if changed is not None:
         modules, packages = selection(root, changed, modules, packages)

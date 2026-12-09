@@ -143,6 +143,34 @@ class SayName(CoreCase):
         self.assertEqual(json.loads(self.spawn_out)["say"], "proj/worker1")
 
 
+class CoordinatorLink(CoreCase):
+    def test_the_new_pane_links_to_the_coordinator_of_the_caller_and_a_new_coordinator_gets_no_link(self):
+        def linked(address, role, link=None):
+            t = terminal(address, role=role)
+            if link is not None:
+                t["labels"]["skill.coordinator"] = link
+            return t
+
+        coordinator = linked("t2pw", "coordinator")
+        cases = [
+            ("coordinator caller", coordinator, "worker", ["t2pw"]),
+            ("coordinator caller, new coordinator", coordinator, "coordinator", []),
+            ("worker caller keeps its group", linked("t2q8", "worker", "t2pw"), "scout", ["t2pw"]),
+            ("worker caller with no link", linked("t2q8", "worker"), "scout", []),
+            ("worker caller with a link of another machine", linked("t2q8", "worker", "otherhost/t2a"), "scout", []),
+            ("worker caller with a junk link", linked("t2q8", "worker", "t0;rm"), "scout", []),
+            ("retired coordinator caller", linked("t2pw", _common.RETIRED_ROLE), "worker", []),
+        ]
+        for case, me, role, want in cases:
+            with self.subTest(case=case):
+                core = FakeCore(me)
+                code, run = self.spawn_run(me, role, core=core)
+                self.assertEqual(code, 0)
+                self.assertEqual(len(core.did("run")), 1)  # the link is in the one `hc run`, no second call
+                self.assertEqual([a.split("=", 1)[1] for a in run if a.startswith("skill.coordinator=")], want)
+                self.assertEqual(core.did("label"), [])
+
+
 class RoleTabs(CoreCase):
     def test_each_role_gets_its_own_tab_in_the_space_and_a_coordinator_the_tab_of_the_caller(self):
         me = terminal("t1")

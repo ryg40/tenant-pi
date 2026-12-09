@@ -1,0 +1,26 @@
+{
+  "v": 1,
+  "host": {"name": "Herdr", "theme_color": "#1a1446", "icon_tint": "#ffd000"},
+  "groups": [
+    {
+      "space": "demo", "label": "demo", "waiting": 1, "count": 3,
+      "rows": [
+        {"address": "t1", "name": "demo-coordinator-1", "machine": null, "space": "demo", "role": "coordinator", "coordinator": null, "linked": false, "agent": "claude-code", "agent_label": "Claude Code", "state": "idle", "state_pills": [{"tone": "idle", "label": "Idle"}], "kind": null, "chat": "record", "has_chat": true, "can_send": true, "can_screen": true, "detail": "Demo coordinator", "badge": null, "requests_state": "current", "requests": []},
+        {"address": "t2", "name": "demo-worker-1", "machine": null, "space": "demo", "role": "worker", "coordinator": "t1", "linked": true, "agent": "claude-code", "agent_label": "Claude Code", "state": "blocked", "state_pills": [{"tone": "waiting", "label": "Waiting"}], "kind": "question", "chat": "record", "has_chat": true, "can_send": true, "can_screen": true, "detail": "Demo worker", "badge": "Waiting for your answer", "requests_state": "current", "requests": [{"v": 1, "type": "request.open", "id": "req_q_0123456789abcdef0123456789abcdef", "session": "b1210fec-e2e4-49f1-9c5b-f4414b70f835", "kind": "question", "status": "pending", "method": "keys", "respond": {"decisions": ["accept"], "free_text": false}, "expires_at": null, "summary": "Which check should run?", "questions": [{"question": "Which check should run?", "header": "Check", "multi_select": false, "options": [{"label": "Unit", "description": "Run unit checks."}, {"label": "Lint", "description": "Run lint checks."}]}]}]},
+        {"address": "t3", "name": "t3", "machine": null, "space": "demo", "role": null, "coordinator": null, "linked": false, "agent": null, "agent_label": "", "state": null, "state_pills": [{"tone": "idle", "label": "No chat"}], "kind": null, "chat": "none", "has_chat": false, "can_send": false, "can_screen": true, "detail": "shell", "badge": null, "requests_state": "current", "requests": []}
+      ]
+    }
+  ],
+  "machines": [
+    {
+      "machine": "otherhost", "waiting": 1, "count": 1,
+      "rows": [
+        {"address": "otherhost/t2a", "name": "remote-demo-coordinator-1", "machine": "otherhost", "space": "remote-demo", "role": "coordinator", "coordinator": null, "linked": false, "agent": "claude-code", "agent_label": "Claude Code", "state": "blocked", "state_pills": [{"tone": "waiting", "label": "Waiting"}], "kind": "permission", "chat": "record", "has_chat": true, "can_send": true, "can_screen": false, "detail": "Remote demo coordinator", "badge": "Needs permission · Bash", "requests_state": "current", "requests": [{"v": 1, "type": "request.open", "id": "req_0123456789abcdef0123456789abcdef", "session": "b1210fec-e2e4-49f1-9c5b-f4414b70f835", "kind": "permission", "status": "pending", "method": "hook", "respond": {"decisions": ["accept", "decline"], "free_text": false}, "expires_at": null, "summary": "Permission requested for Bash", "tool": "Bash", "arg_truncated": false, "questions": []}]}
+      ]
+    }
+  ],
+  "fetched_at": "2026-01-01T00:00:00Z",
+  "age_seconds": 0,
+  "refreshing": false,
+  "refresh_failed": false
+}

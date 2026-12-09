@@ -90,7 +90,7 @@ def fixture(root):
     """A copy of the skill with fake spawn.py and ask.py, a fake herdr on PATH, and a coordinator record."""
     scripts = os.path.join(root, "skill", "scripts")
     os.makedirs(scripts)
-    for name in ("handoff.py", "_common.py", "role_models_text.py"):
+    for name in ("handoff.py", "_common.py", "role_models_text.py", "free_review.py"):
         shutil.copy(os.path.join(SKILL, "scripts", name), scripts)
     for name in ("contract.json", "roles.json"):
         shutil.copy(os.path.join(SKILL, name), os.path.join(root, "skill"))

@@ -1,0 +1,1012 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Servr API",
+    "version": "1",
+    "description": "The JSON routes of servr below /api/v1/. Each route has the address and sign-in rules of the page that it serves. The Travelr reads serve /travelr, the Artifactr reads serve /artifactr and /artifactr/archive, and the Configuratr reads serve /configuratr: they answer on the local address and on the public origin, and the serve host of tailscale serve answers its not-found page. The Chatr read serves /chat: it answers on the local address, on the public origin (with the flags of the public origin off) and on the serve host with the owner login of tailscale serve; /api/v1/session serves /chat too. While an app build is active, each 200 answer has the header X-Servr-App-Version with the version of the build: a shell of another build reads no answer and reloads. Each route needs a sign-in: the session cookie of /login, the local CLI token in the X-Tenant-Servr-Token header (the local address only), or on the public origin an allowed Authentik login of the proxy. With no sign-in the answer is 401, not a redirect. Each answer has Cache-Control: no-store. The Travelr reads are GET only and read ~/.local/state/tenant-servr/travelr/page.json at each request."
+  },
+  "tags": [
+    {"name": "session", "description": "The signed-in identity of the current browser session or local token."},
+    {"name": "travelr", "description": "The Travelr progress overview, one part at a time."},
+    {"name": "artifactr", "description": "The Artifactr lists of the app page: the main list and the archive."},
+    {"name": "chat", "description": "The Chatr inbox of the app page: the panes of the Herdr app and their state."},
+    {"name": "configuratr", "description": "The Configuratr page of the app: the kit of this host and one explanation at a time. The writes stay the POST routes below /api/configuratr/ of the local address."}
+  ],
+  "paths": {
+    "/api/v1/session": {
+      "get": {
+        "operationId": "getSession",
+        "tags": ["session"],
+        "summary": "The current signed-in user and role",
+        "responses": {
+          "200": {
+            "description": "The signed-in identity of the request.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Session"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/v1/travelr/summary": {
+      "get": {
+        "operationId": "getTravelrSummary",
+        "tags": ["travelr"],
+        "summary": "The counts, the initiative rows, the repository heads and the first sessions",
+        "responses": {
+          "200": {
+            "description": "The summary of the Travelr data.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TravelrSummary"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "503": {"$ref": "#/components/responses/BadData"}
+        }
+      }
+    },
+    "/api/v1/travelr/sessions": {
+      "get": {
+        "operationId": "listTravelrSessions",
+        "tags": ["travelr"],
+        "summary": "One page of sessions, newest first",
+        "description": "A page holds up to 50 sessions. The value `next` of an answer is the cursor of the next page; null means that no page follows. A new session at the top moves no row to the next page.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "The value `next` of an earlier answer, or `sessionsNext` of the summary. With no cursor, the first page.",
+            "schema": {"type": "string"}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of sessions.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TravelrSessionPage"}}}
+          },
+          "400": {
+            "description": "BAD_CURSOR: the cursor is not the next value of an answer, or the query has more than one cursor.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiError"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "503": {"$ref": "#/components/responses/BadData"}
+        }
+      }
+    },
+    "/api/v1/travelr/repos/{name}": {
+      "get": {
+        "operationId": "getTravelrRepo",
+        "tags": ["travelr"],
+        "summary": "One repository card",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "The name of the repository, percent-encoded.",
+            "schema": {"type": "string"}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The card of the repository.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TravelrRepoCard"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "503": {"$ref": "#/components/responses/BadData"}
+        }
+      }
+    },
+    "/api/v1/travelr/initiatives/{id}": {
+      "get": {
+        "operationId": "getTravelrInitiative",
+        "tags": ["travelr"],
+        "summary": "One initiative row and its path tree",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The id of the initiative, percent-encoded. The id `unsorted` names the block of the workstreams outside a named initiative.",
+            "schema": {"type": "string"}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The initiative and its workstreams with each issue.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TravelrInitiativeTree"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "503": {"$ref": "#/components/responses/BadData"}
+        }
+      }
+    },
+    "/api/v1/travelr/stale-issues": {
+      "get": {
+        "operationId": "listTravelrStaleIssues",
+        "tags": ["travelr"],
+        "summary": "Stale issues breakdown counts and items",
+        "responses": {
+          "200": {
+            "description": "The stale issues for the side column.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TravelrStaleIssues"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "503": {"$ref": "#/components/responses/BadData"}
+        }
+      }
+    },
+    "/api/v1/travelr/proposals": {
+      "get": {
+        "operationId": "listTravelrProposals",
+        "tags": ["travelr"],
+        "summary": "Read-only proposed tracker updates",
+        "responses": {
+          "200": {
+            "description": "The proposed tracker updates for the side column.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TravelrProposals"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "503": {"$ref": "#/components/responses/BadData"}
+        }
+      }
+    },
+    "/api/v1/artifactr/items": {
+      "get": {
+        "operationId": "listArtifactrItems",
+        "tags": ["artifactr"],
+        "summary": "One page of the main list or of the archive",
+        "description": "A page holds up to 200 artifacts. The main list (state=live) has the order of the Updated column: the last change first. The archive (state=archived) has the created time, newest first. The value `next` of an answer is the cursor of the next page; null means that no page follows. The value `state` is the state value of /api/state for the changes read.",
+        "parameters": [
+          {"name": "state", "in": "query", "required": false, "description": "live (the default) or archived.", "schema": {"type": "string", "enum": ["live", "archived"]}},
+          {"name": "cursor", "in": "query", "required": false, "description": "The value `next` of an earlier answer. With no cursor, the first page.", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of artifacts.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ArtifactrPage"}}}
+          },
+          "400": {
+            "description": "INVALID_REQUEST: a state other than live or archived, or a parameter twice. BAD_CURSOR: the cursor is not the next value of an answer.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiError"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/v1/artifactr/changes": {
+      "get": {
+        "operationId": "listArtifactrChanges",
+        "tags": ["artifactr"],
+        "summary": "The change of both lists since a state value",
+        "description": "Each artifact that is new or changed since the state `since`, also one that moved to or from the archive, and the slug of each artifact that left the store. The server keeps the last few state values in memory; an older or unknown value answers reset: true with no item, and the page reads its list again.",
+        "parameters": [
+          {"name": "since", "in": "query", "required": true, "description": "The value `state` of an earlier answer.", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The change since the state value.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ArtifactrChanges"}}}
+          },
+          "400": {
+            "description": "INVALID_REQUEST: no since value, or a parameter twice.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiError"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/v1/chat/terminals": {
+      "get": {
+        "operationId": "getChatTerminals",
+        "tags": ["chat"],
+        "summary": "The panes of the Chatr inbox",
+        "description": "The inbox of /chat as data: the panes of the last list of the Herdr chat bridge in the order of the page (the waiting groups first, a task row below its coordinator), the groups by space, the remote coordinators by machine, the age of the last list and the state of the bridge, and the flags of the address. The public origin gets the flags of the classic page: no screen, no answer, no push, no queue and no rail. The serve host answers with the owner login of tailscale serve and refuses each other login (403).",
+        "responses": {
+          "200": {
+            "description": "The inbox.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatTerminals"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/v1/configuratr/inventory": {
+      "get": {
+        "operationId": "getConfiguratrInventory",
+        "tags": ["configuratr"],
+        "summary": "The kit of this host with no explanation text",
+        "description": "The data of the Configuratr page: the modules of the catalog with the last inventory result, the allow-listed keys of the harness settings files, the kit skills with a mark for each harness, the model defaults and the Herdr roles, and the names and titles of the explanations. No key of the never-list and no value under such a key is in the answer. The inventory comes from the last result of the server; a first read can wait for the inventory run. edit is true on the local address only, and only then the answer holds the facts of the edit controls: controls, choices, modelsFile.current, the locks and hints of each skill, skillsVersion, skillsOff and snapshotButton.",
+        "responses": {
+          "200": {
+            "description": "The data of the page.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConfiguratrInventory"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/v1/configuratr/explanations/{id}": {
+      "get": {
+        "operationId": "getConfiguratrExplanation",
+        "tags": ["configuratr"],
+        "summary": "One explanation of the Configuratr page",
+        "description": "The catalog text of one module or tool and its part of the module guide as Markdown. It runs no inventory.",
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "description": "The anchor of the explanation (x-<name>), percent-encoded: a value id of the explanations of the inventory.", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The explanation.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConfiguratrExplanation"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    }
+  },
+  "components": {
+    "responses": {
+      "Unauthorized": {
+        "description": "UNAUTHORIZED: no sign-in, an unknown session, a wrong CLI token, or a CLI token on the public origin.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiError"}}}
+      },
+      "Forbidden": {
+        "description": "An address that servr does not admit: a Host that is not a loopback name or the public host, or the serve host with no owner login of tailscale serve. The answer is text/plain.",
+        "content": {"text/plain": {"schema": {"type": "string"}}}
+      },
+      "NotFound": {
+        "description": "NO_DATA: no Travelr data file yet. NOT_FOUND: no repository, initiative or Configuratr explanation of this name or id. An address where the route does not exist (the serve host) answers the not-found page as text/html.",
+        "content": {
+          "application/json": {"schema": {"$ref": "#/components/schemas/ApiError"}},
+          "text/html": {"schema": {"type": "string"}}
+        }
+      },
+      "BadData": {
+        "description": "BAD_DATA: the Travelr data file cannot be read, is not valid JSON, has no schemaVersion 3, or holds a value that the page cannot draw. The next Travelr job writes the file again.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiError"}}}
+      }
+    },
+    "schemas": {
+      "ApiError": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["error"],
+        "properties": {"error": {"$ref": "#/components/schemas/ApiErrorDetail"}}
+      },
+      "ApiErrorDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "message"],
+        "properties": {
+          "code": {"type": "string", "description": "A word for the client, for example UNAUTHORIZED, NO_DATA, NOT_FOUND, BAD_DATA or BAD_CURSOR."},
+          "message": {"type": "string", "description": "A sentence for a person."}
+        }
+      },
+      "TravelrStage": {
+        "type": "string",
+        "enum": ["idea", "planned", "in progress", "merged", "released", "parked", "dropped"]
+      },
+      "TravelrColor": {
+        "type": "string",
+        "description": "The accent color of an initiative; none for the Unsorted block.",
+        "enum": ["teal", "indigo", "ochre", "rose", "sage", "none"]
+      },
+      "TravelrInitiativeState": {
+        "type": "string",
+        "enum": ["moving", "still", "nearly done", "just started"]
+      },
+      "TravelrIssuesState": {
+        "type": "string",
+        "enum": ["ok", "error", "no-token", "no-tracker", "not-read"]
+      },
+      "TravelrSource": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "label", "href"],
+        "properties": {
+          "kind": {"type": "string"},
+          "label": {"type": "string"},
+          "href": {"type": "string", "description": "A link only when it starts with https://, http:// or one /; else plain text."}
+        }
+      },
+      "TravelrStale": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "reason", "days", "detail", "evidence"],
+        "properties": {
+          "kind": {"type": "string", "enum": ["merged", "inactive", "drift"]},
+          "reason": {"type": "string"},
+          "days": {"type": ["integer", "null"]},
+          "detail": {"type": "string"},
+          "evidence": {"anyOf": [{"$ref": "#/components/schemas/TravelrSource"}, {"type": "null"}]}
+        }
+      },
+      "TravelrIssue": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["number", "title", "state", "labels", "updatedAt", "comments", "href", "repo", "stale", "proposedLink"],
+        "properties": {
+          "number": {"type": "integer"},
+          "title": {"type": "string"},
+          "state": {"type": "string", "enum": ["open", "closed"]},
+          "labels": {"type": "array", "items": {"type": "string"}},
+          "updatedAt": {"type": "string"},
+          "comments": {"type": "integer"},
+          "href": {"type": "string"},
+          "repo": {"type": "string"},
+          "stale": {"anyOf": [{"$ref": "#/components/schemas/TravelrStale"}, {"type": "null"}]},
+          "proposedLink": {"type": "boolean"}
+        }
+      },
+      "TravelrSession": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionKey", "endedAt", "repo", "host", "outcome", "state", "source"],
+        "properties": {
+          "sessionKey": {"type": "string"},
+          "endedAt": {"type": "string"},
+          "repo": {"type": "string"},
+          "host": {"type": "string"},
+          "outcome": {"type": "string"},
+          "state": {"type": "string", "enum": ["ok", "update failed"]},
+          "source": {"anyOf": [{"$ref": "#/components/schemas/TravelrSource"}, {"type": "null"}]}
+        }
+      },
+      "TravelrStageCount": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["stage", "count"],
+        "properties": {
+          "stage": {"$ref": "#/components/schemas/TravelrStage"},
+          "count": {"type": "integer"}
+        }
+      },
+      "TravelrLatestWorkstream": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "primaryRepo", "milestone", "milestoneDate", "milestoneSource", "updatedAt"],
+        "properties": {
+          "id": {"type": "string"},
+          "title": {"type": "string"},
+          "primaryRepo": {"type": "string"},
+          "milestone": {"type": ["string", "null"]},
+          "milestoneDate": {"type": ["string", "null"]},
+          "milestoneSource": {"anyOf": [{"$ref": "#/components/schemas/TravelrSource"}, {"type": "null"}]},
+          "updatedAt": {"type": "string"}
+        }
+      },
+      "TravelrInitiative": {
+        "type": "object",
+        "description": "One initiative row: the counts of its workstreams and the workstream that moved last.",
+        "additionalProperties": false,
+        "required": ["id", "name", "goal", "color", "isUnsorted", "stateWord", "stages", "total", "activeTotal", "landed", "issueTotal", "staleTotal", "dimTotal", "repos", "latest"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "goal": {"type": "string"},
+          "color": {"$ref": "#/components/schemas/TravelrColor"},
+          "isUnsorted": {"type": "boolean"},
+          "stateWord": {"anyOf": [{"$ref": "#/components/schemas/TravelrInitiativeState"}, {"type": "null"}], "description": "null for the Unsorted block."},
+          "stages": {"type": "array", "description": "One count for each stage, in the order of the stage bar.", "items": {"$ref": "#/components/schemas/TravelrStageCount"}},
+          "total": {"type": "integer"},
+          "activeTotal": {"type": "integer"},
+          "landed": {"type": "integer"},
+          "issueTotal": {"type": "integer"},
+          "staleTotal": {"type": "integer"},
+          "dimTotal": {"type": "integer"},
+          "repos": {"type": "array", "items": {"type": "string"}},
+          "latest": {"anyOf": [{"$ref": "#/components/schemas/TravelrLatestWorkstream"}, {"type": "null"}]}
+        }
+      },
+      "TravelrCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessions", "failedSessions", "initiatives", "repos", "workstreams", "issues", "staleIssues", "proposals"],
+        "properties": {
+          "sessions": {"type": "integer"},
+          "failedSessions": {"type": "integer"},
+          "initiatives": {"type": "integer", "description": "The named initiatives, without the Unsorted block."},
+          "repos": {"type": "integer"},
+          "workstreams": {"type": "integer"},
+          "issues": {"type": "integer"},
+          "staleIssues": {"type": "integer"},
+          "proposals": {"type": "integer"}
+        }
+      },
+      "TravelrRepoHead": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "hosts", "lastSessionAt", "isFailed", "isQuiet", "workstreamCount", "issueCount", "staleCount", "unsortedIssueCount", "nextStep"],
+        "properties": {
+          "name": {"type": "string"},
+          "hosts": {"type": "array", "items": {"type": "string"}},
+          "lastSessionAt": {"type": "string"},
+          "isFailed": {"type": "boolean"},
+          "isQuiet": {"type": "boolean"},
+          "workstreamCount": {"type": "integer"},
+          "issueCount": {"type": "integer"},
+          "staleCount": {"type": "integer"},
+          "unsortedIssueCount": {"type": "integer"},
+          "nextStep": {"type": "string"}
+        }
+      },
+      "TravelrSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["generatedAt", "pageStale", "staleIssueDays", "counts", "initiatives", "repos", "sessions", "sessionsNext"],
+        "properties": {
+          "generatedAt": {"type": "string"},
+          "pageStale": {"type": "boolean", "description": "True when the data is 4 hours old or older."},
+          "staleIssueDays": {"type": "integer"},
+          "counts": {"$ref": "#/components/schemas/TravelrCounts"},
+          "initiatives": {"type": "array", "description": "The named initiatives, the last moved first, then the Unsorted block.", "items": {"$ref": "#/components/schemas/TravelrInitiative"}},
+          "repos": {"type": "array", "description": "The repositories, the last session first.", "items": {"$ref": "#/components/schemas/TravelrRepoHead"}},
+          "sessions": {"type": "array", "description": "The first 8 sessions, newest first.", "items": {"$ref": "#/components/schemas/TravelrSession"}},
+          "sessionsNext": {"type": ["string", "null"], "description": "The cursor of the sessions after the first ones, for listTravelrSessions; null when no session follows."}
+        }
+      },
+      "TravelrSessionPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["items", "next", "total"],
+        "properties": {
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/TravelrSession"}},
+          "next": {"type": ["string", "null"]},
+          "total": {"type": "integer", "description": "All sessions of the data."}
+        }
+      },
+      "TravelrWorkstream": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "purpose", "stage", "stageNote", "initiative", "initiativeName", "initiativeColor", "repos", "primaryRepo", "milestone", "milestoneDate", "milestoneSource", "nextStep", "updatedAt", "issues"],
+        "properties": {
+          "id": {"type": "string"},
+          "title": {"type": "string"},
+          "purpose": {"type": "string"},
+          "stage": {"$ref": "#/components/schemas/TravelrStage"},
+          "stageNote": {"type": ["string", "null"]},
+          "initiative": {"type": "string", "description": "The id of the initiative, or unsorted."},
+          "initiativeName": {"type": "string"},
+          "initiativeColor": {"$ref": "#/components/schemas/TravelrColor"},
+          "repos": {"type": "array", "items": {"type": "string"}},
+          "primaryRepo": {"type": "string"},
+          "milestone": {"type": ["string", "null"]},
+          "milestoneDate": {"type": ["string", "null"]},
+          "milestoneSource": {"anyOf": [{"$ref": "#/components/schemas/TravelrSource"}, {"type": "null"}]},
+          "nextStep": {"type": "string"},
+          "updatedAt": {"type": "string"},
+          "issues": {"type": "array", "items": {"$ref": "#/components/schemas/TravelrIssue"}}
+        }
+      },
+      "TravelrIssuesRead": {
+        "type": "object",
+        "description": "The last read of the tracker issues of one repository.",
+        "additionalProperties": false,
+        "required": ["state", "readAt", "error", "errorAt"],
+        "properties": {
+          "state": {"anyOf": [{"$ref": "#/components/schemas/TravelrIssuesState"}, {"type": "null"}]},
+          "readAt": {"type": ["string", "null"]},
+          "error": {"type": ["string", "null"]},
+          "errorAt": {"type": ["string", "null"]}
+        }
+      },
+      "TravelrRepoCard": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repo", "latestSession", "workstreams", "unsortedIssues", "issuesRead"],
+        "properties": {
+          "repo": {"$ref": "#/components/schemas/TravelrRepoHead"},
+          "latestSession": {"anyOf": [{"$ref": "#/components/schemas/TravelrSession"}, {"type": "null"}]},
+          "workstreams": {"type": "array", "description": "The workstreams of the repository, by stage; each with its issues of this repository only.", "items": {"$ref": "#/components/schemas/TravelrWorkstream"}},
+          "unsortedIssues": {"type": "array", "items": {"$ref": "#/components/schemas/TravelrIssue"}},
+          "issuesRead": {"$ref": "#/components/schemas/TravelrIssuesRead"}
+        }
+      },
+      "TravelrInitiativeTree": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["initiative", "workstreams"],
+        "properties": {
+          "initiative": {"$ref": "#/components/schemas/TravelrInitiative"},
+          "workstreams": {"type": "array", "description": "The branches of the path tree, by stage; each with each issue.", "items": {"$ref": "#/components/schemas/TravelrWorkstream"}}
+        }
+      },
+      "Session": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["user", "role", "appPages"],
+        "properties": {
+          "user": {"type": "string"},
+          "role": {"type": "string", "enum": ["admin", "viewer"]},
+          "appPages": {"type": "array", "items": {"type": "string"}, "description": "The sections that the app serves (the config key appPages). The shell makes a full-load link to each other section."}
+        }
+      },
+      "TravelrStaleCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["merged", "inactive", "drift"],
+        "properties": {
+          "merged": {"type": "integer"},
+          "inactive": {"type": "integer"},
+          "drift": {"type": "integer"}
+        }
+      },
+      "TravelrStaleIssues": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["staleIssueDays", "totalIssues", "counts", "items"],
+        "properties": {
+          "staleIssueDays": {"type": "integer"},
+          "totalIssues": {"type": "integer"},
+          "counts": {"$ref": "#/components/schemas/TravelrStaleCounts"},
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/TravelrIssue"}}
+        }
+      },
+      "TravelrProposal": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "repo", "issueNumber", "issueHref", "issueTitle", "staleReason", "evidence", "draftLines"],
+        "properties": {
+          "id": {"type": "string"},
+          "kind": {"type": "string"},
+          "repo": {"type": "string"},
+          "issueNumber": {"type": "integer"},
+          "issueHref": {"type": "string"},
+          "issueTitle": {"type": "string"},
+          "staleReason": {"type": "string"},
+          "evidence": {"anyOf": [{"$ref": "#/components/schemas/TravelrSource"}, {"type": "null"}]},
+          "draftLines": {"type": "string"}
+        }
+      },
+      "TravelrProposals": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["staleIssueCount", "items"],
+        "properties": {
+          "staleIssueCount": {"type": "integer"},
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/TravelrProposal"}}
+        }
+      },
+      "ArtifactrItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["slug", "title", "file", "repo", "type", "created", "updated", "version", "size", "archived"],
+        "properties": {
+          "slug": {"type": "string"},
+          "title": {"type": "string", "description": "The title, or the slug when the artifact has none."},
+          "file": {"type": "string", "description": "The file name of the upload, or an empty text."},
+          "repo": {"type": "string", "description": "The repository name, or an empty text."},
+          "type": {"type": "string", "enum": ["HTML", "Markdown", "Other"]},
+          "created": {"type": "string", "description": "An ISO 8601 time in UTC."},
+          "updated": {"type": ["string", "null"], "description": "The time of the last replace, or null."},
+          "version": {"type": "string", "description": "Changes with each replace (the value of /api/state/<slug>)."},
+          "size": {"type": "integer", "description": "The size of the file in bytes."},
+          "archived": {"type": "boolean"}
+        }
+      },
+      "ArtifactrCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["live", "archived"],
+        "properties": {
+          "live": {"type": "integer"},
+          "archived": {"type": "integer"}
+        }
+      },
+      "ArtifactrPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["state", "retention", "counts", "items", "next"],
+        "properties": {
+          "state": {"type": "string", "description": "The state value of the store at this read."},
+          "retention": {"type": "string", "description": "The retention line of the band."},
+          "counts": {"$ref": "#/components/schemas/ArtifactrCounts"},
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/ArtifactrItem"}},
+          "next": {"type": ["string", "null"]}
+        }
+      },
+      "ArtifactrChanges": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["state", "reset", "retention", "changed", "removed", "counts"],
+        "properties": {
+          "state": {"type": "string"},
+          "reset": {"type": "boolean", "description": "True: the server does not keep the state since; read the list again."},
+          "retention": {"type": "string"},
+          "changed": {"type": "array", "items": {"$ref": "#/components/schemas/ArtifactrItem"}},
+          "removed": {"type": "array", "items": {"type": "string"}},
+          "counts": {"$ref": "#/components/schemas/ArtifactrCounts"}
+        }
+      },
+      "ChatTerminals": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["host", "flags", "list", "groups", "machines"],
+        "properties": {
+          "host": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "otherHost"],
+            "properties": {
+              "name": {"type": "string", "description": "The name of this host (chatPwaName)."},
+              "otherHost": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "required": ["name", "url"],
+                "properties": {"name": {"type": "string"}, "url": {"type": "string"}},
+                "description": "The link to the Chatr page of the other host, or null."
+              }
+            }
+          },
+          "flags": {"$ref": "#/components/schemas/ChatFlags"},
+          "list": {"$ref": "#/components/schemas/ChatList"},
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["space", "rows"],
+              "properties": {
+                "space": {"type": ["string", "null"], "description": "The space of the group; null is the group Other."},
+                "rows": {"type": "array", "items": {"$ref": "#/components/schemas/ChatRow"}}
+              }
+            }
+          },
+          "machines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["machine", "rows"],
+              "properties": {
+                "machine": {"type": "string"},
+                "rows": {"type": "array", "items": {"$ref": "#/components/schemas/ChatRow"}}
+              }
+            }
+          }
+        }
+      },
+      "ChatFlags": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["railEnabled", "railHost", "allowScreen", "allowQuestionAnswer", "allowPush", "queueEnabled"],
+        "properties": {
+          "railEnabled": {"type": "boolean"},
+          "railHost": {"type": ["string", "null"]},
+          "allowScreen": {"type": "boolean"},
+          "allowQuestionAnswer": {"type": "boolean"},
+          "allowPush": {"type": "boolean"},
+          "queueEnabled": {"type": "boolean"}
+        }
+      },
+      "ChatList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["state", "code", "failure", "age", "refreshFailed"],
+        "properties": {
+          "state": {"type": "string", "enum": ["ok", "failed", "missing"], "description": "missing: the bridge is not installed; failed: the bridge gave no list."},
+          "code": {"type": ["string", "null"], "description": "The error code of the bridge for a failed list, or null."},
+          "failure": {"type": ["string", "null"], "description": "The line of the page for a failed list, or null."},
+          "age": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["seconds", "text", "at", "refreshing"],
+            "properties": {
+              "seconds": {"type": "integer"},
+              "text": {"type": "string"},
+              "at": {"type": "string"},
+              "refreshing": {"type": "boolean"}
+            },
+            "description": "The age of the last list, or null when the bridge is missing."
+          },
+          "refreshFailed": {"type": "boolean", "description": "True: the last refresh failed, and the list is the one before."}
+        }
+      },
+      "ChatRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["address", "name", "message", "state", "chat", "waiting", "linked", "machine", "nameHref", "screenHref", "pills", "slot"],
+        "properties": {
+          "address": {"type": "string"},
+          "name": {"type": "string"},
+          "message": {"type": "string", "description": "The line below the name: the agent and the title, the folder or the address."},
+          "state": {"type": "string", "description": "The state of the bridge, or none."},
+          "chat": {"type": "string", "description": "The chat of the bridge (record, guessed), or none."},
+          "waiting": {"type": "boolean"},
+          "linked": {"type": "boolean", "description": "A task row below its coordinator."},
+          "machine": {"type": ["string", "null"], "description": "The machine of a remote coordinator, or null."},
+          "nameHref": {"type": ["string", "null"], "description": "The thread page, else the screen page, else null."},
+          "screenHref": {"type": ["string", "null"], "description": "The Screen link of a pane with no chat, or null."},
+          "pills": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["tone", "label"],
+              "properties": {"tone": {"type": "string", "enum": ["waiting", "working", "idle", "error"]}, "label": {"type": "string"}}
+            }
+          },
+          "slot": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["peek", "badge", "link"],
+            "properties": {
+              "peek": {"type": "boolean", "description": "True: the page reads the open question over the socket of the pane."},
+              "badge": {"type": "string"},
+              "link": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "required": ["href", "words"],
+                "properties": {"href": {"type": "string"}, "words": {"type": "string"}}
+              }
+            },
+            "description": "The question slot of a waiting row, or null."
+          }
+        }
+      },
+      "ConfiguratrInventory": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["edit", "host", "time", "note", "catalog", "inventoryError", "hosts", "harnessLabels", "groups", "settings", "skills", "models", "modelsFile", "explanations"],
+        "properties": {
+          "edit": {"type": "boolean", "description": "True on the local address only: the page draws the edit controls."},
+          "host": {"type": "string", "description": "The host name of this server."},
+          "time": {"type": "string", "description": "The UTC time and the age of the inventory result."},
+          "note": {"type": "string", "description": "The notes of the config (a path or a value that is not used), or an empty text."},
+          "catalog": {"type": "string", "enum": ["ok", "missing", "not valid"], "description": "The state of config/catalog.json."},
+          "inventoryError": {"type": ["string", "null"], "description": "A fixed text of the last inventory failure, or null."},
+          "hosts": {"type": "array", "items": {"anyOf": [{"$ref": "#/components/schemas/ConfiguratrHostLink"}, {"$ref": "#/components/schemas/ConfiguratrHostSnapshot"}]}, "description": "The other hosts of the config key configuratr.hosts."},
+          "harnessLabels": {"$ref": "#/components/schemas/ConfiguratrHarnessLabels"},
+          "groups": {"type": "array", "items": {"$ref": "#/components/schemas/ConfiguratrGroup"}},
+          "settings": {"type": "array", "items": {"$ref": "#/components/schemas/ConfiguratrSettingsFile"}},
+          "skills": {"type": "array", "items": {"$ref": "#/components/schemas/ConfiguratrSkill"}},
+          "models": {"type": "array", "items": {"$ref": "#/components/schemas/ConfiguratrModelRow"}},
+          "modelsFile": {"$ref": "#/components/schemas/ConfiguratrModelsFile"},
+          "explanations": {"type": "array", "items": {"$ref": "#/components/schemas/ConfiguratrExplanationName"}},
+          "choices": {"$ref": "#/components/schemas/ConfiguratrChoices"},
+          "skillsVersion": {"type": "string", "description": "The version token of the skills table: the body of a skills preview and save sends it."},
+          "skillsOff": {"type": ["string", "null"], "description": "The note of the off record, or null."},
+          "snapshotButton": {"$ref": "#/components/schemas/ConfiguratrSnapshotButton"}
+        }
+      },
+      "ConfiguratrHostLink": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "url"],
+        "properties": {
+          "name": {"type": "string"},
+          "url": {"type": "string", "description": "The Configuratr page of the other host: an absolute http: or https: address with no user part."}
+        }
+      },
+      "ConfiguratrHostSnapshot": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "slug", "state", "time"],
+        "properties": {
+          "name": {"type": "string"},
+          "slug": {"type": "string", "description": "The snapshot artifact of the other host in the store of this server."},
+          "state": {"type": "string", "enum": ["ok", "missing", "archived"]},
+          "time": {"type": ["string", "null"], "description": "The UTC time of the snapshot (YYYY-MM-DDTHH:MM:SSZ), or null."}
+        }
+      },
+      "ConfiguratrHarnessLabels": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pi", "claude", "agy"],
+        "properties": {
+          "pi": {"type": "string"},
+          "claude": {"type": "string"},
+          "agy": {"type": "string"}
+        }
+      },
+      "ConfiguratrGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "items"],
+        "properties": {
+          "id": {"type": ["string", "null"]},
+          "title": {"type": ["string", "null"]},
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/ConfiguratrModule"}}
+        }
+      },
+      "ConfiguratrModule": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "title", "state", "kind", "installed", "pinned", "explain"],
+        "properties": {
+          "name": {"type": "string"},
+          "title": {"type": "string"},
+          "state": {"type": "string", "description": "on, off, partial, not installed, installed or unknown."},
+          "kind": {"type": "string", "description": "The class of the state chip: on, off, partial, absent or unknown."},
+          "installed": {"type": ["string", "null"]},
+          "pinned": {"type": ["string", "null"]},
+          "explain": {"type": "string", "description": "The id of its explanation."}
+        }
+      },
+      "ConfiguratrSettingsFile": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["harness", "label", "path", "state", "keys"],
+        "properties": {
+          "harness": {"type": "string", "enum": ["pi", "claude", "agy"]},
+          "label": {"type": "string"},
+          "path": {"type": "string", "description": "The path of the file, with the home folder as ~."},
+          "state": {"type": "string", "enum": ["ok", "missing", "not valid"]},
+          "keys": {"type": "array", "items": {"$ref": "#/components/schemas/ConfiguratrSettingsKey"}, "description": "The allow-listed keys that the file sets, in the order of the allow-list."},
+          "compactModels": {"type": "integer", "description": "Claude Code only: the count of models with their own autoCompactWindow."},
+          "controls": {"type": "array", "items": {"$ref": "#/components/schemas/ConfiguratrControl"}, "description": "The local address only: each allow-listed key in its order, with its edit control."}
+        }
+      },
+      "ConfiguratrSettingsKey": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "value", "explain"],
+        "properties": {
+          "key": {"type": "string"},
+          "value": {"description": "The value of the file, any JSON value, with each key of the never-list taken out at any depth and the login part of an address as ***@."},
+          "explain": {"type": "string"}
+        }
+      },
+      "ConfiguratrControl": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "explain", "kind"],
+        "properties": {
+          "key": {"type": "string"},
+          "explain": {"type": "string"},
+          "kind": {"type": "string", "enum": ["text", "bool", "int", "choice", "list", "levels", "read-only"]},
+          "choices": {"type": "array", "items": {"type": "string"}},
+          "low": {"type": "integer"},
+          "high": {"type": "integer"}
+        }
+      },
+      "ConfiguratrSkill": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "description", "path", "explain", "links"],
+        "properties": {
+          "name": {"type": "string"},
+          "description": {"type": "string"},
+          "path": {"type": "string", "description": "The skill folder below the kit: the skill value of a skills preview and save."},
+          "explain": {"type": "string"},
+          "links": {"$ref": "#/components/schemas/ConfiguratrMarks"},
+          "locks": {"$ref": "#/components/schemas/ConfiguratrLocks"},
+          "hints": {"$ref": "#/components/schemas/ConfiguratrHints"}
+        }
+      },
+      "ConfiguratrMarks": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["claude", "pi", "agy"],
+        "properties": {
+          "claude": {"type": "boolean"},
+          "pi": {"type": "boolean"},
+          "agy": {"type": "boolean"}
+        }
+      },
+      "ConfiguratrLocks": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Why Save cannot change a cell, or null. A missing harness is locked too.",
+        "properties": {
+          "claude": {"type": ["string", "null"]},
+          "pi": {"type": ["string", "null"]},
+          "agy": {"type": ["string", "null"]}
+        }
+      },
+      "ConfiguratrHints": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "claude": {"type": "string"},
+          "pi": {"type": "string"},
+          "agy": {"type": "string"}
+        }
+      },
+      "ConfiguratrModelRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "role", "harness", "model", "thinking", "explain"],
+        "properties": {
+          "source": {"type": "string"},
+          "role": {"type": "string"},
+          "harness": {"type": ["string", "null"]},
+          "model": {"type": ["string", "null"]},
+          "thinking": {"type": ["string", "null"]},
+          "explain": {"type": "string"}
+        }
+      },
+      "ConfiguratrModelsFile": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "state"],
+        "properties": {
+          "path": {"type": "string"},
+          "state": {"type": "string", "enum": ["ok", "missing", "not valid"]},
+          "current": {"type": "array", "items": {"$ref": "#/components/schemas/ConfiguratrHerdrEntry"}, "description": "The local address only: the entries of the role table, for the Herdr edit forms."}
+        }
+      },
+      "ConfiguratrHerdrEntry": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["entry", "harness", "model", "thinking"],
+        "properties": {
+          "entry": {"type": "string", "description": "<role>.<harness> or slot.<number>."},
+          "harness": {"type": ["string", "null"], "description": "The harness of a reviewer slot, else null."},
+          "model": {"type": ["string", "null"]},
+          "thinking": {"type": ["string", "null"]}
+        }
+      },
+      "ConfiguratrExplanationName": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "title"],
+        "properties": {
+          "id": {"type": "string", "description": "The anchor x-<name>: the id of the explanation read."},
+          "name": {"type": "string"},
+          "title": {"type": "string"}
+        }
+      },
+      "ConfiguratrChoices": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["levels", "herdrRoles", "herdrHarnesses", "herdrSlots"],
+        "properties": {
+          "levels": {"type": "array", "items": {"type": "string"}},
+          "herdrRoles": {"type": "array", "items": {"type": "string"}},
+          "herdrHarnesses": {"type": "array", "items": {"type": "string"}},
+          "herdrSlots": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "ConfiguratrSnapshotButton": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["slug", "last", "error"],
+        "properties": {
+          "slug": {"type": ["string", "null"], "description": "The slug that a new snapshot replaces, or null."},
+          "last": {"type": ["string", "null"], "description": "The UTC time of the last good snapshot of this host, or null."},
+          "error": {"type": ["string", "null"], "description": "The reason of the last upload when it failed, or null."}
+        }
+      },
+      "ConfiguratrExplanation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "title", "description", "when_on", "when_off", "needs", "docs", "guide"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "title": {"type": "string"},
+          "description": {"type": "string"},
+          "when_on": {"type": "string"},
+          "when_off": {"type": "string"},
+          "needs": {"type": "string"},
+          "docs": {"type": "string", "description": "The path of the document of the item, or an empty text."},
+          "guide": {"type": "string", "description": "The part of docs/guides/modules.md as Markdown, or an empty text."}
+        }
+      }
+    }
+  }
+}

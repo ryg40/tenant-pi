@@ -41,8 +41,12 @@ const MAX_TEXT_BLOCKS = 2000;
 const MAX_LIST_DEPTH = 16;
 
 const SAFE = new WeakMap();
-/** Prebuilt path maps (`byPath`, `byElement`) for each immutable inline tree drawn by `renderTextBlocks`. */
-const INLINE_INDEX = new WeakMap();
+/**
+ * Prebuilt path maps (`byPath`, `byElement`) for each immutable inline tree drawn by `renderTextBlocks`. One map for
+ * each window: the app page bundles one copy of this module and loads the Feedback code with another one
+ * (src/compare.js, feedbackModule), and the Pickr of the page reads the trees that the Feedback code drew.
+ */
+const INLINE_INDEX = (globalThis[Symbol.for("walkr.pickr.inlineIndex")] ??= new WeakMap());
 
 /**
  * Reads and calls on the nodes of an untrusted option, through the prototypes of the trusted window `win`.

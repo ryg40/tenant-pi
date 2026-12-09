@@ -1,8 +1,9 @@
 // Shared question card renderer for the Chatr inbox and thread pages.
 // Claude Code panes with a supported form and can_send=true render interactive single-select, multi-select, and
-// multi-question cards that send one `question.answer` per Send press. Pi panes stay read-only on the phone in v1
-// with a short note to answer on the desktop. Custom "Other" text is not offered because the bridge contract
-// (`docs/chat-stream.md`) explicitly refuses `custom_text`.
+// multi-question cards that send one `question.answer` per Send press. Custom "Other" text is not offered there
+// because the bridge refuses `custom_text` in `question.answer`. A Pi question card from `question.open` is read-only
+// with a short note to answer on the desktop; a pending Pi question `hook` request (`request.open`) gets its own card,
+// with "Other" text, that sends one `request.respond` with `answers` (createRequestController).
 
 const SVG = "http://www.w3.org/2000/svg";
 const MAX_QUESTIONS = 12;
@@ -350,3 +351,467 @@ export const createQuestionCard = (questions, options = {}) => {
 };
 
 export const renderQuestionCard = (questions, options = {}) => createQuestionCard(questions, options).element;
+
+const REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const REQUEST_SESSION_RE = /^[A-Za-z0-9-]{1,128}$/;
+const REQUEST_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
+const REQUEST_KINDS = new Set(["permission", "auth", "question"]);
+const REQUEST_STATUSES = new Set(["pending", "unknown"]);
+const REQUEST_METHODS = new Set(["hook", "keys", "terminal"]);
+const BAD_TOOL_RE = /[\x00-\x1f\x7f]/;
+const BAD_ARG_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+const MAX_SUMMARY_CHARS = 128;
+const MAX_TOOL_CHARS = 128;
+const MAX_ARG_CHARS = 2000;
+
+const wellFormedText = (value) => (typeof value === "string"
+  && (typeof value.isWellFormed !== "function" || value.isWellFormed())
+  && !value.includes("\0"));
+
+export const isValidRequestId = (id) => typeof id === "string" && REQUEST_ID_RE.test(id);
+
+export const validateRequestOpen = (line) => {
+  if (!line || typeof line !== "object" || Array.isArray(line)) return null;
+  if (line.type !== "request.open" || line.v !== 1 || !isValidRequestId(line.id)) return null;
+  if (typeof line.kind !== "string" || !REQUEST_KINDS.has(line.kind)) return null;
+  if (typeof line.status !== "string" || !REQUEST_STATUSES.has(line.status)) return null;
+  if (typeof line.method !== "string" || !REQUEST_METHODS.has(line.method)) return null;
+  if (line.session !== undefined && line.session !== null
+    && (typeof line.session !== "string" || !REQUEST_SESSION_RE.test(line.session))) return null;
+  if (line.expires_at !== undefined && line.expires_at !== null
+    && (typeof line.expires_at !== "string" || !REQUEST_ISO_RE.test(line.expires_at)
+      || !Number.isFinite(Date.parse(line.expires_at)))) return null;
+  if (line.summary !== undefined && line.summary !== null
+    && (!wellFormedText(line.summary) || BAD_TOOL_RE.test(line.summary)
+      || [...line.summary].length > MAX_SUMMARY_CHARS)) return null;
+  if (line.tool !== undefined && line.tool !== null
+    && (!wellFormedText(line.tool) || line.tool.length === 0 || BAD_TOOL_RE.test(line.tool)
+      || [...line.tool].length > MAX_TOOL_CHARS)) return null;
+  if (line.arg !== undefined && line.arg !== null
+    && (!wellFormedText(line.arg) || BAD_ARG_RE.test(line.arg)
+      || [...line.arg].length > MAX_ARG_CHARS)) return null;
+  if (line.arg_truncated !== undefined && typeof line.arg_truncated !== "boolean") return null;
+  try {
+    if (utf8Bytes(JSON.stringify(line)) > MAX_FRAME_BYTES) return null;
+  } catch {
+    return null;
+  }
+  return line;
+};
+
+export const parseCredsyncWrapper = (arg) => {
+  if (typeof arg !== "string" || arg.includes("\r")) return null;
+  const lines = arg.split("\n");
+  const match = lines.length >= 8 ? /^trap '_credsync_([0-9a-fA-F]{1,64})=\$\?/.exec(lines[0]) : null;
+  if (!match) return null;
+  const v = `_credsync_${match[1]}`;
+  const before = [`trap '${v}=$?; if [ "$${v}" -ne 0 ]; then printf "\\n[exit %s]\\n" "$${v}"; fi; exit 0' EXIT`, "{"];
+  const after = ["}", `${v}=$?`, "trap - EXIT", `if [ "$${v}" -ne 0 ]; then printf '\\n[exit %s]\\n' "$${v}"; fi`, `unset ${v}`];
+  if (lines[0] !== before[0] || lines[1] !== before[1] || !after.every((l, i) => lines[lines.length - 5 + i] === l)) return null;
+  const command = lines.slice(2, -5).join("\n");
+  return command.trim() ? { before: before.join("\n"), command, after: after.join("\n") } : null;
+};
+
+const RECONNECT_NOTE = "The page reconnects. Allow and Deny work again when it is back.";
+
+const canRespondPermission = (req) => req.kind === "permission" && req.method === "hook" && req.status === "pending"
+  && req.arg_truncated === false && typeof req.session === "string" && req.session.length > 0
+  && Array.isArray(req.respond?.decisions)
+  && req.respond.decisions.includes("accept") && req.respond.decisions.includes("decline");
+
+const renderPermissionArg = (body, arg, truncated) => {
+  const wrapped = truncated === true ? null : parseCredsyncWrapper(arg);
+  if (!wrapped) {
+    body.append(el("pre", "req-arg out shade", arg));
+    if (truncated === true) body.append(el("p", "req-note", "Argument truncated to mobile limit."));
+    return;
+  }
+  const makeBtn = (cls, label, expanded) => {
+    const b = el("button", cls, label);
+    b.type = "button";
+    b.setAttribute("aria-expanded", String(expanded));
+    return b;
+  };
+  const topFold = makeBtn("req-fold-row", "\u25b8 2 wrapper lines", false);
+  const botFold = makeBtn("req-fold-row", "\u25b8 5 wrapper lines", false);
+  const collapse = makeBtn("req-fold-toggle", "\u25be Fold wrapper", true);
+  collapse.hidden = true;
+  const pre = el("pre", "req-arg out shade");
+  pre.append(el("span", "req-cmd", wrapped.command));
+  const note = el("p", "req-wrap-note", "Wrapped by tenant-credsync. Tap a fold row to show all lines.");
+  const setExpanded = (open) => {
+    topFold.hidden = botFold.hidden = note.hidden = open;
+    collapse.hidden = !open;
+    topFold.setAttribute("aria-expanded", String(open));
+    botFold.setAttribute("aria-expanded", String(open));
+    body.dataset.reqWrapped = open ? "expanded" : "folded";
+    if (open) pre.replaceChildren(el("span", "req-wrap-line", `${wrapped.before}\n`), el("span", "req-cmd", wrapped.command), el("span", "req-wrap-line", `\n${wrapped.after}`));
+    else pre.replaceChildren(el("span", "req-cmd", wrapped.command));
+  };
+  topFold.addEventListener("click", () => setExpanded(true));
+  botFold.addEventListener("click", () => setExpanded(true));
+  collapse.addEventListener("click", () => setExpanded(false));
+  body.dataset.reqWrapped = "folded";
+  body.append(topFold, pre, botFold, note, collapse);
+};
+
+// A pending Pi question `hook` request (contract B3): the phone answers its `questions` with `request.respond`.
+// Each C0 character but tab and new line, DEL, C1 and a lone surrogate can drive the terminal; a label holds no tab
+// and no new line either. The bridge checks each label against the questions again.
+const PI_MAX = 4;
+const PI_LABEL_CHARS = 256;
+const PI_TEXT_CHARS = 2000;
+const PI_BAD_TEXT_RE = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/;
+const PI_BAD_LABEL_RE = /[\x00-\x1f\x7f-\x9f]/;
+const chars = (value) => [...value].length;
+const piLabel = (v) => wellFormedText(v) && v !== "" && !PI_BAD_LABEL_RE.test(v) && chars(v) <= PI_LABEL_CHARS;
+const piTyped = (v) => wellFormedText(v) && !PI_BAD_TEXT_RE.test(v) && chars(v) <= PI_TEXT_CHARS;
+const isPiQuestionHook = (req) => req.kind === "question" && req.method === "hook" && req.status === "pending"
+  && typeof req.session === "string" && req.session !== "" && Array.isArray(req.respond?.decisions)
+  && req.respond.decisions.includes("accept") && Array.isArray(req.questions)
+  && req.questions.length >= 1 && req.questions.length <= PI_MAX
+  && req.questions.every((q) => q && typeof q === "object" && Array.isArray(q.options)
+    && q.options.length >= 1 && q.options.length <= PI_MAX
+    && q.options.every((o) => o && typeof o === "object" && piLabel(o.label))
+    && new Set(q.options.map((o) => o.label)).size === q.options.length);
+
+// The card of a Pi question: radio-like options for one choice, toggles for several, and an "Other" text field when
+// `respond.free_text` is true. One choice takes one label or the typed text, never both. A pick or typed text that is
+// not sent is unsent input (`hasUnsent`). `end()`: a `request.closed` line came.
+const createPiQuestionController = (req, { address = "", remoteMachine = "", canSend = false, onRespond = null, prior = null }) => {
+  const list = req.questions;
+  if (canSend !== true || typeof onRespond !== "function") {
+    const card = createQuestionCard(list, { address, remoteMachine, agent: "pi", item: text(req.item) });
+    Object.assign(card.element.dataset, { reqId: req.id, reqKind: "question", reqReadonly: "true" });
+    return { element: card.element, getState: () => "readonly", hasUnsent: () => false, end: () => {},
+      setCanSend: () => {}, setSending: () => {}, setOutcome: () => {}, setLost: () => {} };
+  }
+  const section = el("section", "q q-pi");
+  section.setAttribute("aria-label", "Question card");
+  Object.assign(section.dataset, { reqId: req.id, reqKind: "question", reqReadonly: "false" });
+  const head = el("div", "q-head");
+  const eyebrow = el("p", "q-eyebrow");
+  const lamp = el("span", "q-lamp");
+  lamp.setAttribute("aria-hidden", "true");
+  lamp.append(icon("q"));
+  eyebrow.append(lamp, el("b", "", "Asks you"));
+  if (list.length > 1) eyebrow.append(el("span", "q-count", `${list.length} questions`));
+  head.append(eyebrow);
+  section.append(head);
+
+  let phase = "idle", canSendNow = true, reconnecting = false;
+  const picks = list.map(() => new Set());
+  const other = list.map(() => false);
+  const fields = [];
+  const buttons = [];
+  const typed = (i) => fields[i]?.value ?? "";
+  const filled = (i) => typed(i).trim() !== "";
+  const takesText = (i) => filled(i) && (list[i].multi_select === true || other[i]);
+  const answers = () => list.map((q, i) => ({
+    question_index: i,
+    selected: [...picks[i]].sort((a, b) => a - b).map((place) => q.options[place].label),
+    custom_text: takesText(i) ? typed(i) : null,
+  }));
+  const complete = () => list.every((q, i) => picks[i].size > 0 || takesText(i));
+  const problem = () => {
+    const bad = list.findIndex((q, i) => takesText(i) && !piTyped(typed(i)));
+    if (bad >= 0) return `The typed answer${list.length > 1 ? ` to question ${bad + 1}` : ""} holds a control character or more than ${PI_TEXT_CHARS} characters.`;
+    const bytes = utf8Bytes(JSON.stringify({ v: 1, type: "request.respond", id: "x".repeat(32), request_id: req.id,
+      session: req.session, decision: "accept", answers: answers() }));
+    return bytes > MAX_FRAME_BYTES ? `The answer is too long to send (${bytes} bytes, at most ${MAX_FRAME_BYTES}).` : "";
+  };
+
+  list.forEach((question, qIndex) => {
+    const multi = question.multi_select === true;
+    const title = el("h4", qIndex === 0 ? "" : "q-next");
+    if (text(question.header)) title.append(el("span", "tag", text(question.header)));
+    title.append(text(question.question));
+    (qIndex === 0 ? head : section).append(title);
+    if (multi) (qIndex === 0 ? head : section).append(el("p", qIndex === 0 ? "q-sub-hint in-head" : "q-sub-hint", "Pick one or more options."));
+    const opts = el("ol", multi ? "opts multi" : "opts");
+    opts.setAttribute("role", multi ? "group" : "radiogroup");
+    opts.setAttribute("aria-label", text(question.header) || text(question.question) || `Question ${qIndex + 1}`);
+    const group = [];
+    // One choice: a pick dims the typed text, which then does not go.
+    const draw = () => {
+      group.forEach((btn, place) => {
+        const checked = picks[qIndex].has(place);
+        btn.classList.toggle("picked", checked);
+        btn.setAttribute("aria-checked", String(checked));
+      });
+      fields[qIndex]?.classList.toggle("q-other-off", !multi && picks[qIndex].size > 0);
+    };
+    question.options.forEach((option, place) => {
+      const body = el("span", "opt-body");
+      body.append(el("b", "opt-label", option.label));
+      if (text(option.description)) body.append(el("small", "opt-desc", text(option.description)));
+      const pickMark = el("span", "pick");
+      pickMark.setAttribute("aria-hidden", "true");
+      const btn = el("button", "opt");
+      btn.type = "button";
+      btn.setAttribute("role", multi ? "checkbox" : "radio");
+      btn.append(pickMark, body, el("kbd", "opt-key", String(place + 1)));
+      btn.addEventListener("click", () => {
+        if (phase !== "idle" || !canSendNow) return;
+        if (multi && picks[qIndex].has(place)) picks[qIndex].delete(place);
+        else if (multi) picks[qIndex].add(place);
+        else {
+          picks[qIndex] = new Set([place]);
+          other[qIndex] = false;
+        }
+        draw();
+        sync();
+      });
+      group.push(btn);
+      buttons.push(btn);
+      const li = el("li", "opt-item");
+      li.append(btn);
+      opts.append(li);
+    });
+    draw();
+    section.append(opts);
+    if (req.respond?.free_text === true) {
+      const field = el("textarea", "q-other");
+      field.rows = 2;
+      field.placeholder = multi ? "Other (optional)" : "Other";
+      field.setAttribute("aria-label", list.length > 1 ? `Other answer to question ${qIndex + 1}` : "Other answer");
+      // One choice: typed text takes the place of a pick.
+      field.addEventListener("input", () => {
+        if (!multi && filled(qIndex)) {
+          picks[qIndex].clear();
+          other[qIndex] = true;
+          draw();
+        }
+        sync();
+      });
+      fields[qIndex] = field;
+      section.append(field);
+    }
+  });
+
+  const foot = el("div", "q-foot");
+  const actions = el("div", "q-actions");
+  const sendBtn = el("button", "q-send", "Send answer");
+  sendBtn.type = "button";
+  const statusEl = el("p", "q-status");
+  statusEl.setAttribute("role", "status");
+  statusEl.hidden = true;
+  actions.append(sendBtn);
+  foot.append(actions, statusEl);
+  section.append(foot);
+  const setStatus = (words, tone = "") => {
+    statusEl.textContent = words;
+    statusEl.hidden = !words;
+    if (words && tone) statusEl.dataset.tone = tone;
+    else delete statusEl.dataset.tone;
+  };
+  const sync = () => {
+    const locked = phase !== "idle" || !canSendNow;
+    for (const btn of buttons) btn.disabled = locked;
+    for (const field of fields) if (field) field.readOnly = locked;
+    const why = phase === "idle" ? problem() : "";
+    sendBtn.disabled = locked || !complete() || Boolean(why);
+    if (phase === "idle") {
+      if (why) setStatus(why, "warn");
+      else setStatus(!canSendNow && reconnecting ? "The page reconnects. Send works again when it is back." : "", "wait");
+    }
+    section.setAttribute("aria-busy", String(phase === "sending"));
+  };
+  const controller = {
+    element: section,
+    getState: () => phase,
+    hasUnsent: () => phase === "idle" && (picks.some((set) => set.size > 0) || fields.some((f) => f && f.value !== "")),
+    setCanSend: (next, noSocket = false) => {
+      canSendNow = next === true;
+      reconnecting = !canSendNow && noSocket === true;
+      sync();
+    },
+    setSending: () => {
+      phase = "sending";
+      sendBtn.textContent = "Sending...";
+      setStatus("Sending answer...", "wait");
+      sync();
+    },
+    setOutcome: (result, reason = "") => {
+      const clean = text(reason).trim();
+      if (result === "accepted") {
+        phase = "accepted";
+        sendBtn.textContent = "Sent";
+        setStatus("Answer sent. A key pressed in the terminal now goes to the Pi input box.", "ok");
+      } else if (result === "refused") {
+        phase = "refused";
+        sendBtn.textContent = "Not sent";
+        setStatus(clean ? `Not sent: ${sentence(clean)} Answer in the terminal.` : "Not sent. Answer in the terminal.", "bad");
+      } else {
+        phase = "unconfirmed";
+        sendBtn.textContent = "Check terminal";
+        setStatus(`The answer may or may not have reached the terminal${clean ? ` (${clean})` : ""}. Check the terminal: the phone does not send it again.`, "warn");
+      }
+      sync();
+    },
+    setLost: () => {
+      phase = "lost";
+      sendBtn.textContent = "Check terminal";
+      setStatus("The connection ended before a reply. The answer may or may not have reached the terminal: check it.", "warn");
+      sync();
+    },
+    // A card that sent keeps its result.
+    end: () => {
+      if (phase !== "idle") return;
+      phase = "closed";
+      sendBtn.textContent = "Closed";
+      setStatus("This question closed in the terminal.");
+      sync();
+    },
+  };
+  sendBtn.addEventListener("click", () => {
+    if (phase !== "idle" || !canSendNow || !complete() || problem()) return;
+    const payload = { request_id: req.id, session: req.session, decision: "accept", answers: answers() };
+    controller.setSending();
+    onRespond(payload, controller);
+  });
+  if (prior?.phase === "lost") controller.setLost();
+  else if (prior?.phase === "sending") controller.setSending();
+  else if (prior) controller.setOutcome(prior.result, prior.reason);
+  else sync();
+  return controller;
+};
+
+// Request card controller for `request.open` lines. A pending Pi question `hook` request gets the Pi question card;
+// returns null for each other `question` (handled by `question.open`) and for any malformed or out-of-bounds line.
+// Only a pending `method: "hook"` permission with `accept`/`decline` and uncut `arg` renders Allow and Deny when the
+// page may answer.
+export const createRequestController = (line, options = {}) => {
+  const req = validateRequestOpen(line);
+  if (!req) return null;
+  if (req.kind === "question") return isPiQuestionHook(req) ? createPiQuestionController(req, options) : null;
+  const { address = "", remoteMachine = "", canSend = false, onRespond = null, prior = null } = options;
+  const remoteHost = text(remoteMachine).trim() || (text(address).includes("/") ? text(address).split("/", 1)[0] : "");
+  const interactive = canRespondPermission(req) && canSend === true && typeof onRespond === "function";
+
+  const section = el("section", `req req-${req.kind}`);
+  Object.assign(section.dataset, { reqId: req.id, reqKind: req.kind, reqStatus: req.status, reqMethod: req.method, reqReadonly: String(!interactive) });
+  const head = el("div", "req-head");
+  const eyebrow = el("p", "req-eyebrow");
+  const lamp = el("span", "req-lamp");
+  lamp.setAttribute("aria-hidden", "true");
+  lamp.append(icon("term"));
+  const noop = { element: section, getState: () => "readonly", setCanSend: () => {}, setSending: () => {}, setOutcome: () => {}, setLost: () => {} };
+
+  if (req.kind === "permission") {
+    section.setAttribute("aria-label", "Permission request");
+    const toolName = text(req.tool);
+    eyebrow.append(lamp, el("b", "", "Needs permission"));
+    if (req.status === "unknown") eyebrow.append(el("span", "req-meta", "Status unknown"));
+    head.append(eyebrow);
+    const title = el("h4");
+    if (toolName) title.append("Allow ", el("span", "req-tool mono", toolName), "?");
+    else title.textContent = "Permission requested in terminal";
+    head.append(title);
+    section.append(head);
+
+    const banner = el("p", "req-banner");
+    const where = remoteHost ? ` on ${remoteHost}` : "";
+    banner.append(icon("term"), interactive ? `Approve here or in the terminal${where}.` : `Answer in the terminal${where}.`);
+    section.append(banner);
+
+    const arg = text(req.arg);
+    if (arg) {
+      const body = el("div", "req-body");
+      renderPermissionArg(body, arg, req.arg_truncated === true);
+      section.append(body);
+    }
+    if (!interactive) return noop;
+
+    let phase = "idle", canSendNow = true, reconnecting = false, sentDecision = null;
+    const allowBtn = el("button", "req-btn req-allow", "Allow");
+    const denyBtn = el("button", "req-btn req-deny", "Deny");
+    allowBtn.type = denyBtn.type = "button";
+    allowBtn.dataset.reqDecision = "accept";
+    denyBtn.dataset.reqDecision = "decline";
+    const statusEl = el("p", "req-status");
+    statusEl.setAttribute("role", "status");
+    statusEl.hidden = true;
+    const actions = el("div", "req-actions");
+    actions.append(allowBtn, denyBtn);
+    const foot = el("div", "req-foot");
+    foot.append(actions, statusEl);
+    section.append(foot);
+
+    const setStatus = (words, tone = "") => {
+      statusEl.textContent = words;
+      statusEl.hidden = !words;
+      if (words && tone) statusEl.dataset.tone = tone;
+      else delete statusEl.dataset.tone;
+    };
+    // An idle card with no socket says that the page reconnects. It keeps no tap: the owner taps again when the
+    // buttons are back, so no answer leaves the phone late.
+    const sync = () => {
+      allowBtn.disabled = denyBtn.disabled = phase !== "idle" || !canSendNow;
+      if (phase === "idle") setStatus(!canSendNow && reconnecting ? RECONNECT_NOTE : "", "wait");
+      section.setAttribute("aria-busy", String(phase === "sending"));
+    };
+    const controller = {
+      element: section,
+      getState: () => phase,
+      setCanSend: (next, noSocket = false) => {
+        canSendNow = next === true;
+        reconnecting = !canSendNow && noSocket === true;
+        sync();
+      },
+      setSending: (decision) => {
+        phase = "sending";
+        if (decision) sentDecision = decision;
+        setStatus(sentDecision === "decline" ? "Sending Deny..." : "Sending Allow...", "wait");
+        sync();
+      },
+      setOutcome: (result, reason = "") => {
+        const clean = text(reason).trim();
+        if (result === "accepted") {
+          phase = "accepted";
+          setStatus(sentDecision === "accept"
+            ? "Allowed. Waiting for the agent to continue. A key pressed in the terminal at the same moment can land in the input box."
+            : "Denied. Waiting for the agent to continue.", "ok");
+        } else if (result === "refused") {
+          phase = "refused";
+          setStatus(clean ? `Not sent: ${sentence(clean)} Answer in the terminal.` : "Not sent. Answer in the terminal.", "bad");
+        } else {
+          phase = "unconfirmed";
+          setStatus(clean ? `The answer may not have reached the agent (${clean}). Check the terminal.` : "The answer may not have reached the agent. Check the terminal.", "warn");
+        }
+        sync();
+      },
+      setLost: () => {
+        phase = "lost";
+        setStatus("The connection ended before a reply. The answer may not have reached the agent. Check the terminal.", "warn");
+        sync();
+      },
+    };
+    const submit = (decision) => {
+      if (phase !== "idle" || !canSendNow) return;
+      sentDecision = decision;
+      controller.setSending(decision);
+      onRespond({ request_id: req.id, session: req.session, decision }, controller);
+    };
+    allowBtn.addEventListener("click", () => submit("accept"));
+    denyBtn.addEventListener("click", () => submit("decline"));
+    if (prior) {
+      sentDecision = prior.decision ?? null;
+      if (prior.phase === "lost") controller.setLost();
+      else if (prior.phase === "sending") controller.setSending(sentDecision);
+      else controller.setOutcome(prior.result, prior.reason);
+    } else sync();
+    return controller;
+  }
+
+  section.setAttribute("aria-label", "Login request");
+  eyebrow.append(lamp, el("b", "", "Needs a login"));
+  head.append(eyebrow, el("h4", "", "Login needed in the terminal"));
+  section.append(head);
+  const banner = el("p", "req-banner");
+  banner.append(icon("term"), remoteHost ? `Complete the login in the terminal on ${remoteHost}.` : "Complete the login in the terminal.");
+  section.append(banner);
+  return noop;
+};
+
+export const createRequestCard = (line, options = {}) => createRequestController(line, options)?.element ?? null;

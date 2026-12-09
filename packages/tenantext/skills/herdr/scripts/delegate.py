@@ -14,7 +14,8 @@ The steps run as child processes, with their own checks and exit codes:
          still works) both continue to the wait. On exit 4, the line NOT SENT: or BLOCKED: of ask.py tells whether
          the task was sent before the pane stopped on a question.
   wait   watch.py --pane <pane> --file <result-file> --timeout <timeout> --blocked. The result file, not the end of a
-         turn, ends the task. A pane that stops on a question or an approval ends the wait with exit 4.
+         turn, ends the task. A pane that stops on a question or an approval ends the wait with exit 4. In a space
+         with auto-approval on, the watcher answers agy permission cards (auto_approve.py) and waits on.
 
 --timeout   the wait for the result file in seconds (default 3600)
 --notes     an existing session NOTES.md: after the send, one launch line is appended (UTC time, the say name and the
@@ -389,8 +390,9 @@ def flow():
                        "user; do not answer it yourself. After the decision, send the task one time with "
                        f"`{command('ask.py', address, '--file', opts['task'])}`, or close the pane.")
             elif state == "blocked":
-                nxt = ("show the screen text to the user; do not answer it yourself. After the decision, wait for "
-                       f"the result file with `{watch}`.")
+                nxt = ("the task was sent. In a space with auto-approval on, the watcher answers agy permission "
+                       f"cards: wait for the result file with `{watch}` now. Else show the screen text to the user; do "
+                       f"not answer it yourself. After the decision, wait for the result file with `{watch}`.")
             else:
                 nxt = unknown
         else:
@@ -411,8 +413,9 @@ def flow():
     if code != 0:
         nxt = {
             EXIT["timeout"]: f"the result file is not ready yet. Run watch.py again with the same file: `{watch}`.",
-            EXIT["blocked"]: "show the screen text to the user; do not answer it yourself. After the decision, wait "
-                             f"again with `{watch}`.",
+            EXIT["blocked"]: "show the screen text to the user; do not answer it yourself (in a space with "
+                             "auto-approval on, the watcher answers agy permission cards, so this screen is not one "
+                             f"that it answers). After the decision, wait again with `{watch}`.",
         }.get(code, f"read the error of watch.py, then wait with `{watch}`.")
         fail("wait", "watch.py", code, out, [pane], nxt)
 

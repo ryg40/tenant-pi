@@ -29,6 +29,13 @@ test("offline package installs and preflights with complete rendered references 
   const pkg = JSON.parse(fs.readFileSync(path.join(unpacked, "package.json"), "utf8"));
   assert.equal(pkg.pi, undefined);
   assert.equal(fs.existsSync(path.join(unpacked, "extensions")), false);
+  // The package holds the source of the app page, so walkr build can run from it, and no installed or built file.
+  for (const file of ["app/package.json", "app/package-lock.json", "app/vite.config.ts", "app/src/app.html"]) {
+    assert.equal(fs.existsSync(path.join(unpacked, file)), true, file);
+  }
+  for (const folder of ["app/node_modules", "app/build", "app/.svelte-kit"]) {
+    assert.equal(fs.existsSync(path.join(unpacked, folder)), false, folder);
+  }
   const { installSkills, SKILL_NAMES } = await import(pathToFileURL(path.join(unpacked, "src/setup.js")));
   const home = path.join(root, "home");
   const options = { global: true, home, piAgentDir: path.join(root, "profile") };

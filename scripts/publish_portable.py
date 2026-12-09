@@ -291,7 +291,8 @@ def release_tags(root):
     return records
 
 
-PACKAGE_LOCKS = ":(glob)packages/*/package-lock.json"
+PACKAGE_LOCKS = (":(glob)packages/*/package-lock.json", ":(glob)packages/*/*/package-lock.json")
+SERVR_APP_PATH = "packages/servr/app/"
 RANGES = (("piAcceptedRange", "Accepted range"), ("nodeRange", "Node range"), ("pythonRange", "Python range"))
 # The templates of install.sh. A profile keeps the copy that it got at its install, so a change
 # of a template does not reach it.
@@ -325,9 +326,11 @@ def update_block(root, previous, source):
     lines += [f"- {label} (runtime.{key}): {old.get(key, 'none')} -> {new.get(key, 'none')}"
               for key, label in RANGES if old.get(key) != new.get(key)]
     # A deleted lock file, also one of a removed package, needs no `npm ci`.
-    packages = [path.rpartition("/")[0] for path in changed(PACKAGE_LOCKS, only="d")]
+    packages = [path.rpartition("/")[0] for path in changed(*PACKAGE_LOCKS, only="d")]
     package_lines = [f"- npm ci --ignore-scripts needed in: {', '.join(packages)}"] if packages else []
     lines += package_lines or ["- No package line needed."]
+    if changed(SERVR_APP_PATH, only="d"):
+        lines.append("- Run `servr build` when you use the servr app pages.")
     return lines + [f"- Install templates changed: {', '.join(templates)}; a profile keeps its own copy."
                     if templates else "- Install templates: unchanged.",
                     f"- Run: `{UPDATE_COMMAND}`, then `/reload` in Pi.",

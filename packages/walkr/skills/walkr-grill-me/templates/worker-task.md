@@ -14,7 +14,12 @@ Use the branch for the input file. Build JSON objects from the templates and ser
 - `chart.json`: use `T/request.json`. Render each node as a settled item. Render `choice` as one open item with all its options. Set the output folder to `F/chart`. Use `chart-<slug>` as the action ID.
 - `round-<n>.json`: use `T/request.json`. Render each settled entry and each open question. Include `previous` only with a previous session ID. Set the output folder to `F/round-<n>`. Use `wgm-<slug>-r<n>` as the action ID.
 
-For a grilling question, fill `T/explanation.txt` and `T/overview.html` for option 1. Use the default frame height. Escape input text for HTML. Keep only the named sketch pattern. Repeat its part element for each part. Apply class `hi` only to the part numbered by `sketch.highlight`, counting from one. The sample highlight sets no default. Keep the recommendation badge only for option 1. Remove template comments. Change the look only in the templates, never in a round or task. Options 2 and 3 start with their summaries and `expandable: true`, as in `T/request.json`.
+A chart choice keeps the form of its own `T/request.json`.
+
+Each grilling question is a half-width `decision` tile, as in `T/request.json`. Every option of a grilling question carries its overview from the start; no option is `expandable`.
+
+- Fill `T/overview.html` for each option. Escape input text for HTML. Keep only the named sketch pattern. Repeat its part element for each part. Apply class `hi` only to the part numbered by `sketch.highlight`, counting from one. The sample highlight sets no default. Remove template comments. Change the look only in the templates, never in a round or task.
+- Frame height of each overview: `130 + 18 × L`, plus `34 × (parts − 1)` for a `stack` sketch, as a whole number clamped to 160 to 1200. `L` is `ceil(chars / 80)` for `what` and `why` plus `ceil(chars / 65)` for `cost`, `risk` and `undo`. The page fits each frame to its document after load, so this is the start height of a half tile.
 
 ## Create and wait
 
@@ -29,7 +34,7 @@ For a grilling question, fill `T/explanation.txt` and `T/overview.html` for opti
      --answers answers.json </dev/null >"$out/wait.log" 2>&1 &
    ```
 
-5. Reply immediately with the session.json path, URL and waiter status/PID. The waiter handles Expand, partial responses and timeouts until submission. It saves the full result in `answers.json`. On failure it writes `error.txt`.
+5. Reply immediately with the session.json path, URL and waiter status/PID. The waiter handles partial responses and timeouts until submission. It saves the full result in `answers.json`. On failure it writes `error.txt`.
 
 ## Revise a grilling question
 

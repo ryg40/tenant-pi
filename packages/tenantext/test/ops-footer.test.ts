@@ -7,7 +7,8 @@ import { execFileSync } from "node:child_process";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createCodexStatus } from "../extensions/codex-accounts/status.ts";
-import { antigravityStatus, anthropicStatus, codexStatus, copilotStatus, freshness, HealthAdapter, integrationStatus, publicStatuses, safeText, unknown } from "../extensions/ops-footer/adapters.ts";
+import { antigravityStatus, anthropicStatus, codexStatus, copilotStatus, freshness, HealthAdapter, integrationStatus, openrouterStatus, publicStatuses, safeText, unknown } from "../extensions/ops-footer/adapters.ts";
+import { checkOpenRouter, openrouterReadingPath } from "../extensions/ops-footer/openrouter.ts";
 import { antigravityReadingPath, antigravitySignInPath, checkAntigravity, parseAntigravityUsage, type AntigravityResult } from "../extensions/ops-footer/antigravity.ts";
 import { collectSession } from "../extensions/ops-footer/collector.ts";
 import { GitAdapter, parseStatus, parseWorktrees } from "../extensions/ops-footer/git.ts";
@@ -1070,7 +1071,8 @@ test("antigravity runtime: off starts no agy; no agy on PATH or exit code 2 give
       let calls = 0, settle!: (result: AntigravityResult) => void;
       const checked = new Promise<AntigravityResult>(resolve => { settle = resolve; });
       const h = harness(undefined, () => new HealthAdapter((async () => new Response(null)) as typeof fetch, async () => undefined, async () => undefined,
-        async (track, options) => { calls++; const result = await checkAntigravity(track, { ...options, env }); settle(result); return result; }));
+        async (track, options) => { calls++; const result = await checkAntigravity(track, { ...options, env }); settle(result); return result; },
+        async () => ({ kind: "none", reason: "no-key" })));
       h.install(true, { antigravityUsage: usage, maximumRows: 12 }); await h.emit("session_start");
       if (usage !== "off") await checked;
       // The runtime takes the result in a later step of the same turn; one macrotask lets it finish.
@@ -1141,4 +1143,46 @@ test("antigravity privacy: no description, unknown field or other group name of 
     assert.ok(!shared.includes(marker), "the shared file holds no other text of the payload");
     assert.ok(!report.includes(marker), "the report holds no other text of the payload");
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("openrouter: a key reading of effective_budget gives the spent, limit, percent and reset of the row; the key is in no saved field", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openrouter-"));
+  try {
+    const marker = "MARKER4OR";
+    const resetsAt = "2027-01-01T00:00:00Z";
+    const bodies: Record<string, unknown> = {
+      key: { data: { label: marker, effective_budget: { scope: "key_limit", limit_usd: 40, spend_usd: 10, remaining_usd: 30, reset_interval: "monthly", resets_at: resetsAt } } },
+      credits: { data: { total_credits: 45, total_usage: 5 } },
+    };
+    const seen: boolean[] = [];
+    const fake = (async (url: string | URL | Request, init?: RequestInit) => {
+      seen.push(String((init?.headers as Record<string, string>)?.Authorization) === `Bearer ${marker}`);
+      return new Response(JSON.stringify(bodies[new URL(String(url)).pathname.split("/").pop()!]), { status: 200 });
+    }) as typeof fetch;
+    const env = { OPENROUTER_API_KEY: marker, XDG_CACHE_HOME: join(dir, "cache"), HOME: dir };
+    const result = await checkOpenRouter(undefined, { env, fetch: fake, now: () => NOW });
+    assert.ok(seen.length > 0 && seen.every(Boolean), "control: each request carries the key");
+    assert.equal(result.kind, "reading");
+    const status = openrouterStatus(result)!;
+    assert.equal(status.spent, 10); assert.equal(status.limit, 40); assert.equal(status.balance, 40);
+    assert.equal(status.accounts[0].windows[0].percent, 75);
+    assert.equal(status.accounts[0].windows[0].resetsAt, Date.parse(resetsAt));
+    const rows = plain(render({ ...healthy(), openrouter: status }, contextStub(), 200, plainPaint, { maximumRows: 12 }));
+    assert.ok(rows.some(r => r.startsWith("OpenRouter")), "the footer has the row");
+    const low = result.kind === "reading" ? openrouterStatus({ ...result, reading: { ...result.reading, balance: 4 } }) : undefined;
+    assert.equal(low?.accounts[0].windows[0].percent, 10,
+      "a balance smaller than the limit left sets the chip");
+    const shared = await readFile(openrouterReadingPath(env), "utf8");
+    assert.ok(!shared.includes(marker), "the shared reading holds no key and no other text of the payload");
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+test("timeZone: an unknown zone falls back to the system zone and the footer renders; a valid zone changes the shown reset time", () => {
+  assert.equal(parseSettings({ timeZone: "Nowhere/Zone" }).timeZone, undefined);
+  const reading = { limit: 40, spent: 10, interval: "monthly", resetsAt: NOW + 10 * 24 * HOUR + 3 * HOUR };
+  const data = { ...healthy(), openrouter: openrouterStatus({ kind: "reading", at: NOW - 30_000, reading })! };
+  const rows = (timeZone?: string) => plain(render(data, contextStub(), 200, plainPaint, { maximumRows: 12, timeZone })).join("\n");
+  const system = rows();
+  assert.equal(rows("Nowhere/Zone"), system, "an unknown zone renders as the system zone");
+  assert.notEqual(rows("Pacific/Kiritimati"), rows("Pacific/Pago_Pago"), "two zones a day apart show different reset times");
+  assert.match(detailedReport(data, contextStub(), NOW, undefined, "Nowhere/Zone"), /OPENROUTER/, "the report also renders");
 });

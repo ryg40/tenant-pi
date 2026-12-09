@@ -7,7 +7,7 @@
 import { formatBlock, formatJson, runSearch } from "../src/ondemand.mjs";
 import { resolveAgentDir } from "../src/stores-ondemand.mjs";
 
-const USAGE = "usage: search.mjs [--json] [--no-personal-wiki] [--pi-agent-dir <dir> | --pi-agent-dir=<dir>] -- '<query>'";
+const USAGE = "usage: search.mjs [--json] [--no-personal-wiki] [--pi-agent-dir <dir> | --pi-agent-dir=<dir>] -- '<query>'\nexample: search.mjs -- 'what did the owner decide about log retention'\nPut the question after -- in single quotes, with no single quote inside it.";
 
 export function parseArgs(argv) {
 	const options = { json: false, personalWiki: true, piAgentDir: "", query: "" };

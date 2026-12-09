@@ -1,6 +1,6 @@
 // The artifactr page of servr, the index of the artifacts: local times, the table or gallery view, the sort, the filter, the
 // view state in the URL fragment, the live previews and the live refresh. Without this script the page shows the
-// table, newest first, with the UTC times and no live preview.
+// table, the last change first, with the UTC times and no live preview.
 import { bindAction } from "/static/archive.js";
 import { localTimes, watch } from "/static/live.js";
 
@@ -16,18 +16,18 @@ const nomatch = document.getElementById("nomatch");
 const body = table.tBodies[0];
 const heads = Array.from(table.tHead.rows[0].cells);
 const columns = heads.map((head) => head.dataset.column ?? "");
-const CREATED = columns.indexOf("created");
+const UPDATED = columns.indexOf("updated");
 const REPO = columns.indexOf("repo");
 const SIZE = columns.indexOf("size");
 
 // The view state lives in the fragment: #view=gallery&sort=<column>&dir=asc|desc&filter=<text>&repo=<name>. No fragment: the
-// table, newest first and no filter.
+// table, the last change first and no filter.
 const fromFragment = () => {
   const params = new URLSearchParams(location.hash.slice(1));
   const column = columns.indexOf(params.get("sort") ?? "");
   return {
     gallery: params.get("view") === "gallery",
-    column: column > 0 ? column : CREATED,
+    column: column > 0 ? column : UPDATED, // Also an old sort=created.
     direction: params.get("dir") === "asc" ? "ascending" : "descending",
     words: params.get("filter") ?? "",
     repo: params.get("repo"), // No key: all repos. An empty name: no repo.
@@ -38,7 +38,7 @@ let view = fromFragment();
 const save = () => {
   const params = new URLSearchParams();
   if (view.gallery) params.set("view", "gallery");
-  if (view.column !== CREATED || view.direction !== "descending") {
+  if (view.column !== UPDATED || view.direction !== "descending") {
     params.set("sort", columns[view.column]);
     params.set("dir", view.direction === "ascending" ? "asc" : "desc");
   }

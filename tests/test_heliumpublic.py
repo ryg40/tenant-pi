@@ -11,6 +11,24 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "packages/heliumpublic/skills/heliumpublic/scripts/heliumpublic"
 PNG_BYTES = b"\x89PNG\r\n\x1a\nFAKE-SCREENSHOT-BYTES"
+# Every seat call: attach to the seat browser and let the session daemon exit after 2 h with no command.
+SEAT_FLAGS = {"--cdp": "9222", "--idle-timeout": "2h"}
+
+
+def split_seat_call(seat_argv: list[str], caller_len: int) -> tuple[dict[str, str], list[str]]:
+    """Split a seat argv into its CLI flags (any order, `--flag value` or `--flag=value`) and the caller part."""
+    prefix, caller_part = seat_argv[: len(seat_argv) - caller_len], seat_argv[len(seat_argv) - caller_len :]
+    flags: dict[str, str] = {}
+    i = 0
+    while i < len(prefix):
+        if "=" in prefix[i]:
+            key, value = prefix[i].split("=", 1)
+            i += 1
+        else:
+            key, value = prefix[i], (prefix[i + 1] if i + 1 < len(prefix) else "")
+            i += 2
+        flags[key] = value
+    return flags, caller_part
 
 
 class HeliumpublicTests(unittest.TestCase):
@@ -141,7 +159,8 @@ class HeliumpublicTests(unittest.TestCase):
             self.assertIn("GlobalKnownHostsFile=/dev/null", argv)
 
         remote_calls = [json.loads(line) for line in remote_log.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual({"prog": "agent-browser", "argv": ["--cdp", "9222", "eval", arg1, arg2]}, remote_calls[0])
+        self.assertEqual("agent-browser", remote_calls[0]["prog"])
+        self.assertEqual((SEAT_FLAGS, ["eval", arg1, arg2]), split_seat_call(remote_calls[0]["argv"], 3))
         self.assertEqual({"prog": "main", "argv": ["-p", prompt]}, remote_calls[1])
         self.assertIn(selector, remote_calls[2]["argv"])
         self.assertEqual(PNG_BYTES, shot_out.read_bytes())
@@ -217,6 +236,58 @@ class HeliumpublicTests(unittest.TestCase):
         remote_argvs = [json.loads(line) for line in remote_log.read_text(encoding="utf-8").splitlines()]
         self.assertIn("#main", remote_argvs[-1])
         self.assertNotEqual("#main", remote_argvs[-1][-1])
+
+    def test_each_seat_call_has_the_2h_idle_exit_and_the_caller_args_unchanged(self):
+        seat_bin = self.base / "seat-bin"
+        seat_bin.mkdir()
+        remote_log = self.base / "remote-argv.jsonl"
+        pi_launcher = self.write_executable(seat_bin / "main", "#!/bin/sh\nexit 0\n")
+        self.write_config(pi_launcher)
+        self.write_executable(
+            seat_bin / "agent-browser",
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            f"with open({str(remote_log)!r}, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "if 'screenshot' in sys.argv[1:]:\n"
+            "    with open(sys.argv[-1], 'wb') as out:\n"
+            f"        out.write({PNG_BYTES!r})\n",
+        )
+        self.write_executable(
+            self.bin / "ssh",
+            f"#!{sys.executable}\n"
+            "import os, subprocess, sys\n"
+            "env = dict(os.environ)\n"
+            f"env['PATH'] = {str(seat_bin)!r} + ':/usr/bin:/bin'\n"
+            f"env['TMPDIR'] = {str(self.seat_tmp)!r}\n"
+            "sys.exit(subprocess.run(['/bin/sh', '-c', sys.argv[-1]], env=env).returncode)\n",
+        )
+
+        caller_calls = [
+            ["tab", "list"],
+            ["--session", "q8pop", "get", "url"],
+            ["screenshot", str(self.work / "s.png")],
+            # A caller --idle-timeout in two tokens keeps the selector and the local path of a screenshot.
+            ["screenshot", "--idle-timeout", "10s", "#main", str(self.work / "t.png")],
+        ]
+        for args in caller_calls:
+            result = self.cli(*args)
+            self.assertEqual(0, result.returncode, result.stderr)
+
+        seat_calls = [json.loads(line) for line in remote_log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(caller_calls), len(seat_calls))
+        for caller, seat in zip(caller_calls, seat_calls):
+            flags, caller_part = split_seat_call(seat, len(caller))
+            # The idle exit is exactly 2 h, so a session with a command in the last 2 h keeps its daemon.
+            self.assertEqual(SEAT_FLAGS, flags)
+            # The CLI adds no command of its own, such as a browser close.
+            self.assertNotIn("close", seat)
+            if caller[0] == "screenshot":
+                # The local path becomes a seat temporary file; the other arguments pass unchanged.
+                self.assertEqual(caller[:-1], caller_part[:-1])
+                self.assertEqual(PNG_BYTES, Path(caller[-1]).read_bytes())
+            else:
+                self.assertEqual(caller, caller_part)
 
 
 if __name__ == "__main__":

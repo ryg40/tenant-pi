@@ -44,6 +44,9 @@ LOCAL_FILES = ("docs/architecture-local.html", "docs/architecture/local-values.j
 # Exact local paths that Claude Code writes when it loads the plugin from a checkout (`claude --plugin-dir`). The same
 # rules as for LOCAL_FILES; a path that ends in "/" stands for each file of that folder.
 PLUGIN_LOCAL = ("packages/tenantext/claude-code/tsconfig.json", "packages/tenantext/claude-code/.claude-plugin/types/")
+# Local SvelteKit build output directories of the Servr and Walkr app pages; never tracked or published.
+APP_BUILD_LOCAL = ("packages/servr/app/build/", "packages/servr/app/.svelte-kit/",
+                   "packages/walkr/app/build/", "packages/walkr/app/.svelte-kit/")
 
 # Directory rules: (directory, technical excludes relative to that directory).
 # Private-copy exclusions belong in the optional list, not in published source text.
@@ -61,14 +64,14 @@ PUBLISH_DIRS = (
     # The memory chain in shadow: a Pi extension file and a Claude Code plugin.
     ("packages/memory-chain", ("node_modules/",)),
     ("packages/okknow", ()),
-    ("packages/servr", ()),
+    ("packages/servr", ("app/node_modules/", "app/build/", "app/.svelte-kit/")),
     ("packages/heliumpublic", ()),
     # The files of the agy component that scripts/kit_agy.py links into the agy user folder.
     ("packages/agy", ()),
     # The codemode MCP server of agy that scripts/kit_agy.py registers with the module mcp-codemode.
     ("packages/agy-codemode", ("node_modules/",)),
     # The Walkr package. Its hosted deployment and upstream design files are in the private-copy list.
-    ("packages/walkr", ("node_modules/",)),
+    ("packages/walkr", ("node_modules/", "app/node_modules/", "app/build/", "app/.svelte-kit/")),
     # The memory viewer of the local server.
     ("packages/memory", ("node_modules/",)),
 )
@@ -299,9 +302,9 @@ def node_modules_guard(tracked):
 
 
 def is_local(name):
-    """A repository-relative path of LOCAL_FILES or PLUGIN_LOCAL."""
+    """A repository-relative path of LOCAL_FILES, PLUGIN_LOCAL, or APP_BUILD_LOCAL."""
     return name in LOCAL_FILES or any(name == path or (path.endswith("/") and name.startswith(path))
-                                      for path in PLUGIN_LOCAL)
+                                      for path in (*PLUGIN_LOCAL, *APP_BUILD_LOCAL))
 
 
 def build_output_guard(tracked):

@@ -4,7 +4,7 @@
 // holds a decider ranker that never throws: on a fallback it keeps the first 3 hits of the merged list.
 // The block of the automatic run is not used; this module builds its own, smaller block.
 import { parseExtraHeaders } from "../../openviking-pi/shared/mcp-proxy-config.mjs";
-import { BUDGET_MS, realClock, runChain } from "./core.mjs";
+import { realClock, runChain } from "./core.mjs";
 import { RANK_LIMITS, deciderLimits, rankWithDecider, stripPrivacyTokens } from "./decider-rank.mjs";
 import { loadOvConfig } from "./shadow.mjs";
 import { hermesDbStore, hermesFactsStore, openvikingAllStore, personalWikiStore, resolveAgentDir } from "./stores-ondemand.mjs";
@@ -53,6 +53,11 @@ function deciderText(candidate) {
 	return candidate.title && !candidate.store.startsWith("hermes") ? `${candidate.title}: ${candidate.text}` : candidate.text;
 }
 
+// The stores of one on-demand search get up to 6 seconds, not the 2 seconds of the automatic run: a model waits
+// for the answer, and on a loaded host the wiki reader and the Hermes files need more than 2 seconds. The run
+// ends as soon as each store has answered, so a fast search stays fast.
+export const ON_DEMAND_STORE_MS = 6000;
+
 /**
  * Run the on-demand search once. Returns `{ excerpts, pointers, unavailable, fallback, reason, stats }`.
  * It never throws for a store or a decider failure.
@@ -79,7 +84,7 @@ export async function runSearch(input) {
 		return seen.answer.ranked.map((item) => item.id);
 	};
 	rank.reserveMs = reserveMs;
-	const result = await runChain({ query: input.query, stores, scope: "on-demand", rank, clock, startedAt, budgetMs: BUDGET_MS + rank.reserveMs });
+	const result = await runChain({ query: input.query, stores, scope: "on-demand", rank, clock, startedAt, budgetMs: (input.storeMs ?? ON_DEMAND_STORE_MS) + rank.reserveMs });
 
 	const unavailable = Object.entries(result.steps.stores).filter(([, step]) => step.status !== "ready")
 		.map(([store, step]) => ({ store, reason: result.omitted.find((item) => item.store === store)?.reason ?? step.status }));

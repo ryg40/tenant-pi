@@ -13,12 +13,17 @@ public request reaches only GET /walkr and the pass list of the Walkr page, as b
 and the pass list of the Walkr page, and the CLI token is not valid for it. With the config keys tailnetServeHost
 and tailnetOwnerLogin, a request on the Unix socket serve.sock with the serve host of `tailscale serve` in
 X-Forwarded-Host and the owner login in Tailscale-User-Login reaches the Chatr pages with no cookie (tailnet_admission);
-each other request of that host is refused. It runs until `servr off`. Python 3 standard library only.
+each other request of that host is refused. With publicOrigin and the config key publicAuthentikUsers, one
+X-Authentik-Username header with an allowed name counts as the login of a public request on the TCP port whose client
+socket is of the user of this server (proxy_login); the serve socket never reads that header. It runs until
+`servr off`. Python 3 standard library only.
 
 To add a screen, add one entry to ROUTES. To add a content type, add one entry to VIEWS (and to the upload types of
 the CLI).
 """
 import argparse
+import base64
+import collections
 import faulthandler
 import hashlib
 import hmac
@@ -28,6 +33,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import signal
 import socket
@@ -37,10 +43,16 @@ import sys
 import threading
 import time
 import unicodedata
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+import zlib
 
+import app_build
 import artifactr_store as store_lib
 import chat_front
+import configuratr_page
+import configuratr_snapshot
+import configuratr_skills
+import configuratr_write
 import walkr_front
 import events
 import local_sockets
@@ -48,6 +60,7 @@ import login as login_lib
 import memory_front
 import push_front
 import push_watcher
+import queue_front
 import rail_front
 import travelr_page
 
@@ -86,20 +99,179 @@ STATIC = {
     'chat-theme.js': 'text/javascript; charset=utf-8',
     'chat-cards.js': 'text/javascript; charset=utf-8',
     'chat-inbox.js': 'text/javascript; charset=utf-8',
+    'chat-oldest.js': 'text/javascript; charset=utf-8',
     'chat-push.js': 'text/javascript; charset=utf-8',
     'chat-rail.js': 'text/javascript; charset=utf-8',
     'chat-rail-state.js': 'text/javascript; charset=utf-8',
     'a2ui.js': 'text/javascript; charset=utf-8',
     'chat-screen.js': 'text/javascript; charset=utf-8',
     'chat-markdown.js': 'text/javascript; charset=utf-8',
+    'configuratr.css': 'text/css; charset=utf-8',
+    'configuratr-look.css': 'text/css; charset=utf-8',
+    'configuratr.js': 'text/javascript; charset=utf-8',
     'vendor/marked.umd.js': 'text/javascript; charset=utf-8',
     'vendor/highlight.min.js': 'text/javascript; charset=utf-8',
 }
 
 
+# Minimum raw body size for gzip compression, zlib levels (6 for dynamic answers, 9 once for cached static files),
+# and non-text/* media types that are still text on the wire.
+GZIP_MIN_BYTES = 1024
+GZIP_LEVEL = 6
+STATIC_GZIP_LEVEL = 9
+COMPRESSIBLE_TYPES = frozenset(('application/json', 'application/javascript', 'application/manifest+json',
+                                'image/svg+xml'))
+# Static ES module imports (import ... from "...", export ... from "...", bare import "..."), never dynamic import().
+STATIC_IMPORT = re.compile(
+    r'(?m)^[ \t]*(?:import|export)[ \t]+'
+    r'(?:(?:[\w$*]+(?:\s+as\s+[\w$]+)?|\{[^}]*\})'
+    r'(?:\s*,\s*(?:[\w$*]+(?:\s+as\s+[\w$]+)?|\{[^}]*\}))*\s+from\s+)?'
+    r'["\']([^"\']+)["\']'
+)
+MODULE_SCRIPT = re.compile(r'<script\s+type="module"\s+src="/static/([^"]+)"\s*></script>')
+
+
 class Answer:
-    def __init__(self, status, body=b'', content_type='text/plain; charset=utf-8', headers=None):
+    def __init__(self, status, body=b'', content_type='text/plain; charset=utf-8', headers=None, gzip_body=None):
         self.status, self.body, self.content_type, self.headers = status, body, content_type, headers or {}
+        self.gzip_body = gzip_body
+
+
+def compressible_type(content_type):
+    """True for text media types that gzip compresses well (excludes event streams and binary images)."""
+    media = (content_type or '').partition(';')[0].strip().lower()
+    if media == 'text/event-stream':
+        return False
+    return media.startswith('text/') or media in COMPRESSIBLE_TYPES or media.endswith(('+json', '+xml'))
+
+
+def gzip_bytes(data, level=GZIP_LEVEL):
+    """Compress `data` as an RFC 1952 gzip stream with zlib."""
+    compressor = zlib.compressobj(level, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+    return compressor.compress(data) + compressor.flush()
+
+
+def accepts_gzip(headers):
+    """True when the request's Accept-Encoding headers accept gzip (RFC 9110)."""
+    gzip_q = None
+    star_q = None
+    for field in headers.get_all('Accept-Encoding') or ():
+        for item in field.split(','):
+            parts = [part.strip() for part in item.split(';')]
+            coding = parts[0].lower()
+            if not coding:
+                continue
+            q = 1.0
+            for param in parts[1:]:
+                name, sep, value = param.partition('=')
+                if sep and name.strip().lower() == 'q':
+                    try:
+                        q = float(value.strip())
+                    except ValueError:
+                        q = 0.0
+                    if not (0.0 <= q <= 1.0):
+                        q = 0.0
+            if coding in ('gzip', 'x-gzip'):
+                gzip_q = q if gzip_q is None else max(gzip_q, q)
+            elif coding == '*':
+                star_q = q if star_q is None else max(star_q, q)
+    if gzip_q is not None:
+        return gzip_q > 0.0
+    return star_q is not None and star_q > 0.0
+
+
+def add_vary(headers, token):
+    """Add `token` to the Vary header in `headers` without duplicating an existing entry."""
+    key = next((name for name in headers if name.lower() == 'vary'), 'Vary')
+    existing = [part.strip() for part in headers.get(key, '').split(',') if part.strip()]
+    if token.lower() not in {part.lower() for part in existing}:
+        existing.append(token)
+    headers[key] = ', '.join(existing)
+
+
+def encode_answer(answer, headers, request_headers):
+    """Apply gzip compression and `Vary: Accept-Encoding` to any compressible answer of GZIP_MIN_BYTES or more.
+    Returns the wire body bytes (compressed when the request accepts gzip and gzip shrinks the body, else raw)."""
+    body = answer.body
+    if (answer.status == 304 or len(body) < GZIP_MIN_BYTES or not compressible_type(answer.content_type)
+            or any(name.lower() == 'content-encoding' for name in headers)):
+        return body
+    add_vary(headers, 'Accept-Encoding')
+    if not accepts_gzip(request_headers):
+        return body
+    compressed = answer.gzip_body if answer.gzip_body is not None else gzip_bytes(body)
+    if len(compressed) < len(body):
+        headers['Content-Encoding'] = 'gzip'
+        return compressed
+    return body
+
+
+def _direct_imports(web_dir, name):
+    """Direct static `/static/` imports of JS file `name`, in source order."""
+    try:
+        source = (web_dir / name).read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return ()
+    base_dir = posixpath.dirname('/static/' + name)
+    out = []
+    for spec in STATIC_IMPORT.findall(source):
+        if spec.startswith('/static/'):
+            target = posixpath.normpath(spec)
+        elif spec.startswith(('./', '../')):
+            target = posixpath.normpath(posixpath.join(base_dir, spec))
+        else:
+            continue
+        if not target.startswith('/static/'):
+            continue
+        rel = target.removeprefix('/static/')
+        if rel in STATIC and rel != name and rel not in out:
+            out.append(rel)
+    return tuple(out)
+
+
+def build_module_graph(web_dir=WEB):
+    """Map each JS file of STATIC to its transitive static imports in breadth-first order (excluding itself)."""
+    direct = {name: _direct_imports(web_dir, name) for name in STATIC if name.endswith('.js')}
+    graph = {}
+    for entry in direct:
+        seen = {entry}
+        order = []
+        queue = list(direct[entry])
+        while queue:
+            dep = queue.pop(0)
+            if dep in seen:
+                continue
+            seen.add(dep)
+            order.append(dep)
+            queue.extend(direct.get(dep, ()))
+        if order:
+            graph[entry] = tuple(order)
+    return graph
+
+
+def with_modulepreloads(scripts, graph):
+    """Insert `<link rel="modulepreload">` tags for each module script's static import graph in `scripts`."""
+    if not scripts or not graph:
+        return scripts
+    seen = set()
+    preloads = []
+    for entry in MODULE_SCRIPT.findall(scripts):
+        for dep in graph.get(entry, ()):
+            if dep not in seen:
+                seen.add(dep)
+                preloads.append(f'<link rel="modulepreload" href="/static/{dep}">\n')
+    if not preloads:
+        return scripts
+    tag = MODULE_SCRIPT.search(scripts)
+    return scripts[:tag.start()] + ''.join(preloads) + scripts[tag.start():]
+
+
+def page_scripts(handler, scripts):
+    """Add `modulepreload` lines for the server's precomputed static import graph to `scripts`."""
+    graph = getattr(handler.server, 'module_graph', None)
+    if graph is None:
+        graph = build_module_graph(WEB)
+    return with_modulepreloads(scripts, graph)
 
 
 def text(status, message):
@@ -196,6 +368,13 @@ def byte_size(meta):
     return meta.get('byteSize') if type(meta.get('byteSize')) is int else 0
 
 
+def index_order(meta):
+    """The sort key of the Updated column of the index: the time of the last change (`updatedAt` when it is valid,
+    else `createdAt`), then the slug."""
+    f = facts(meta)
+    return store_lib.parse_time(f['updated'] or f['created']), f['slug']
+
+
 def index_row(meta):
     f = facts(meta)
     size = byte_size(meta)
@@ -204,7 +383,9 @@ def index_row(meta):
     e = html.escape
     repo_cell = (f'<button type="button" class="repo" title="Filter by this repo">{e(f["repo"])}</button>'
                  if f['repo'] else '<span class="none">none</span>')
-    updated = f'<span class="updated">updated {time_tag(f["updated"])}</span>' if f['updated'] else ''
+    # The Updated column: the time of the last change first. An edited artifact shows its created time below it.
+    changed = f['updated'] or f['created']
+    created = f'<span class="created">created {time_tag(f["created"])}</span>' if f['updated'] else ''
     # The row holds no frame: a frame is a whole page, and one frame for each row made the index slow. The preview
     # cell shows a static tile with the type. index.js puts a live frame of /a/<slug>?thumb over the tile only on
     # demand, for the slug of data-slug. data-key changes with each new version, so the live refresh keeps the row
@@ -218,7 +399,7 @@ def index_row(meta):
             '<button type="button" class="row-action">Archive</button></td>'
             f'<td data-sort="{e(f["label"])}"><span class="type">{e(f["label"])}</span></td>'
             f'<td data-sort="{e(f["repo"].lower())}">{repo_cell}</td>'
-            f'<td data-sort="{e(f["created"])}">{time_tag(f["created"])}{updated}</td>'
+            f'<td data-sort="{e(changed)}">{time_tag(changed)}{created}</td>'
             f'<td class="size" data-sort="{size}" data-sort-type="number">{human_size(size)}</td>'
             '</tr>')
 
@@ -252,22 +433,28 @@ LOGOUT = '<a class="logout" href="/logout">Log out</a>'
 
 
 def section_links(current=None):
-    """The links to the sections of the web app, for the band of a page: Artifactr, Walkr, Memory, Travelr and Chatr.
-    The Walkr page (packages/walkr/src/compare-server.js) and the memory viewer (packages/memory/ui/index.html) draw
-    the same small markup themselves. The links are paths only. `current` marks the section of the page."""
-    links = (('artifactr', '/artifactr', 'Artifactr'), ('walkr', '/walkr', 'Walkr'),
-             ('memory', memory_front.PREFIX + '/', 'Memory'), ('travelr', '/travelr', 'Travelr'),
-             ('chat', chat_front.LIST_PATH, 'Chatr'))
+    """The links to the sections of the web app, for the band of a page, in two groups: Live (Artifactr, Walkr and
+    Chatr) and Preview (Configuratr, Travelr and Memory).
+    The Walkr page (packages/walkr/src/compare-server.js), the memory viewer (packages/memory/ui/index.html) and the
+    Svelte app (packages/servr/app/src/lib/client/shell.ts) draw the same small markup themselves. The links are paths
+    only. `current` marks the section of the page."""
+    groups = (('Live', (('artifactr', '/artifactr', 'Artifactr'), ('walkr', '/walkr', 'Walkr'),
+                        ('chat', chat_front.LIST_PATH, 'Chatr'))),
+              ('Preview', (('configuratr', '/configuratr', 'Configuratr'), ('travelr', '/travelr', 'Travelr'),
+                           ('memory', memory_front.PREFIX + '/', 'Memory'))))
     return ('<nav class="app-nav" aria-label="Sections">'
-            + ''.join(f'<a href="{path}"' + (' aria-current="page"' if name == current else '') + f'>{label}</a>'
-                      for name, path, label in links) + '</nav>')
+            + ''.join(f'<span class="nav-group" role="group" aria-label="{group}">'
+                      f'<span class="nav-label" aria-hidden="true">{group}</span>'
+                      + ''.join(f'<a href="{path}"' + (' aria-current="page"' if name == current else '')
+                                + f'>{label}</a>' for name, path, label in links) + '</span>'
+                      for group, links in groups) + '</nav>')
 
 
 LIST_BAND = """\
 <body data-state="{state}">
 <header class="band">
 <a class="mark" href="/">""" + MARK_NAME + """</a>
-""" + section_links('artifactr') + """
+{sections}
 <h1 class="page-name">{title}</h1>
 <p class="facts">{facts}</p>
 <span class="band-end">""" + THEME_LIST + LOGOUT + """</span>
@@ -294,7 +481,7 @@ INDEX_TABLE = """<div id="tools" class="tools" hidden>
 <th scope="col" data-column="name" aria-sort="none"><button type="button">Name<span class="dir" aria-hidden="true"></span></button></th>
 <th scope="col" data-column="type" aria-sort="none"><button type="button">Type<span class="dir" aria-hidden="true"></span></button></th>
 <th scope="col" data-column="repo" aria-sort="none"><button type="button">Repo<span class="dir" aria-hidden="true"></span></button></th>
-<th scope="col" data-column="created" aria-sort="descending"><button type="button">Created<span class="dir" aria-hidden="true"></span></button></th>
+<th scope="col" data-column="updated" aria-sort="descending"><button type="button">Updated<span class="dir" aria-hidden="true"></span></button></th>
 <th scope="col" data-column="size" aria-sort="none"><button type="button">Size<span class="dir" aria-hidden="true"></span></button></th>
 </tr></thead>
 <tbody>
@@ -319,29 +506,72 @@ def page(body, status=200, policy=PAGE_POLICY):
 def listing(server, fresh):
     """(the artifacts of the store, the retention text, the state value). With `fresh` (the index and the viewer)
     the server reads the store again. Else (/api/state) it takes the last read while it is younger than
-    STATE_SECONDS. One read runs at a time, so the last read is never older than a page that the server sent."""
+    STATE_SECONDS. One read runs at a time, so the last read is never older than a page that the server sent. Each
+    read also goes into server.listing_states under its state value, the last LISTING_STATES of them, for the
+    changes read of the app page (artifactr_changes)."""
     with server.listing_lock:
         began = time.monotonic()
         if fresh or server.listed is None or began - server.listed[0] >= STATE_SECONDS:
             items = store_lib.artifacts(server.store)
             retention = retention_text()
             server.listed = (began, items, retention, store_lib.state(items, retention))
+            states = server.listing_states
+            states[server.listed[3]] = items
+            states.move_to_end(server.listed[3])
+            while len(states) > LISTING_STATES:
+                states.popitem(last=False)
         return server.listed[1:]
 
 
-def list_head(title, script, state, band_facts):
-    return (PAGE_HEAD.format(title=title, scripts=f'<script type="module" src="/static/{script}"></script>\n')
-            + LIST_BAND.format(title=title, state=state, facts=band_facts))
+def active_app(handler, name):
+    """The active app build when `appPages` names the section `name` and a build of the current app source exists;
+    else None."""
+    manager = getattr(handler.server, 'app_manager', None)
+    return manager.current() if manager is not None and name in manager.pages else None
+
+
+def app_version(handler, answer):
+    """The version rule of the app: a 200 answer of a read below /api/v1/ carries the version of the active build
+    (app_build.VERSION_HEADER), so a shell of another build reads no answer of this server and reloads. A refusal
+    carries no version."""
+    if answer.status != 200 or not handler.path.startswith('/api/v1/'):
+        return
+    manager = getattr(handler.server, 'app_manager', None)
+    app = manager.current() if manager is not None else None
+    if app is not None:
+        answer.headers[app_build.VERSION_HEADER] = app.version
+
+
+def app_page(handler, name, policy=None, head_transform=None):
+    """The built SvelteKit fallback page for the section `name` when `appPages` names it and a build of the current
+    app source exists; else None, and the caller draws its classic page. `policy` and `head_transform`: the policy
+    and the head of the section (AppBuild.page_response); the other sections keep PAGE_POLICY and the head of the
+    build."""
+    app = active_app(handler, name)
+    if app is None:
+        return None
+    body, headers = app.page_response(handler.headers, handler.path, policy=policy, head_transform=head_transform)
+    return Answer(200, body, 'text/html; charset=utf-8', headers)
+
+
+def list_head(handler, title, script, state, band_facts):
+    scripts = page_scripts(handler, f'<script type="module" src="/static/{script}"></script>\n')
+    return (PAGE_HEAD.format(title=title, scripts=scripts)
+            + LIST_BAND.format(title=title, state=state, facts=band_facts, sections=section_links('artifactr')))
 
 
 def index(handler, match):
+    answer = app_page(handler, 'artifactr')
+    if answer is not None:
+        return answer
     stored, retention, state = listing(handler.server, fresh=True)
-    items = [meta for meta in stored if not store_lib.archived(meta)]
+    # The rows come in the order of the Updated column: the last change first (index.js sorts the same way).
+    items = sorted((meta for meta in stored if not store_lib.archived(meta)), key=index_order, reverse=True)
     archived = len(stored) - len(items)
     count = f'{len(items)} artifact' + ('' if len(items) == 1 else 's')
     band_facts = (f'<span id="shown">{count}</span><a id="archived" data-count="{archived}" href="/artifactr/archive"'
                   + ('' if archived else ' hidden') + f'>{archived} archived</a><span>{html.escape(retention)}</span>')
-    body = list_head('Artifactr', 'index.js', state, band_facts)
+    body = list_head(handler, 'Artifactr', 'index.js', state, band_facts)
     body += INDEX_TABLE.format(rows='\n'.join(index_row(meta) for meta in items),
                                empty_hidden=' hidden' if items else '', table_hidden='' if items else ' hidden')
     body += '</main>\n</body>\n</html>\n'
@@ -359,9 +589,12 @@ def archive_row(meta):
 
 
 def archive_page(handler, match):
+    answer = app_page(handler, 'artifactr')
+    if answer is not None:
+        return answer
     stored, _, state = listing(handler.server, fresh=True)
     items = [meta for meta in stored if store_lib.archived(meta)]
-    body = list_head('Archive', 'archive.js', state, f'<span id="archive-count">{len(items)} archived</span>')
+    body = list_head(handler, 'Archive', 'archive.js', state, f'<span id="archive-count">{len(items)} archived</span>')
     body += '<p><a href="/artifactr">Back to artifactr</a></p>'
     body += '<p id="empty"' + (' hidden' if items else '') + '>No artifact is archived.</p>'
     if items:
@@ -427,7 +660,7 @@ def viewer(handler, match):
     nav.append(f'<a class="alone" href="/a/{e(slug)}" target="_blank" rel="noopener">Open alone</a>')
     frame = THEMED_FRAME if view[1] is markdown_view else FRAME
     head = PAGE_HEAD.format(title=e(f['title']) + ' - Artifactr',
-                            scripts='<script type="module" src="/static/viewer.js"></script>\n')
+                            scripts=page_scripts(handler, '<script type="module" src="/static/viewer.js"></script>\n'))
     return page(head + VIEWER_BODY.format(
         title=e(f['title']), slug=e(slug), version=e(f['version']), label=e(f['label']),
         facts=''.join(f'<span>{part}</span>' for part in shown), nav=''.join(nav),
@@ -494,15 +727,310 @@ def root(handler, match):
             '<li><a href="/memory/">Memory</a> <span>The memory viewer: the memories of your agent memory systems.</span></li>\n'
             '<li><a href="/travelr">Travelr</a> <span>The progress overview: recent sessions, initiatives, workstreams and stale issues.</span></li>\n'
             f'<li><a href="{chat_front.LIST_PATH}">Chatr</a> <span>The agent terminals of the Herdr app, and the live chat of each one.</span></li>\n'
+            '<li><a href="/configuratr">Configuratr</a> <span>The kit of this host: modules, harness settings, skills and model defaults. Edits on the local address only.</span></li>\n'
             '</ul>')
     return simple_page(SERVER_NAME, body)
 
 
+def local_request(handler):
+    """True for a request of the local address: not the public origin and not the serve host."""
+    return public_of(handler) is None and handler.tailnet is None
+
+
+def configuratr_data(handler):
+    """(data, links, edit) of the Configuratr page and of its inventory read: the data of configuratr_page.gather, the
+    other hosts of the config (configuratr_snapshot.settings), and `edit`, true on the local address only. With `edit`
+    the data also holds the lock notes and the version token of the skills table, and the snapshot button."""
+    config = read_config_object()
+    data = configuratr_page.gather(config, handler.server.configuratr)
+    links = configuratr_snapshot.settings(config)
+    data['note'] = ' '.join(part for part in (data['note'], links['note']) if part)
+    edit = local_request(handler)
+    if edit:
+        # The boxes of the skills table: the lock note of each cell and the version token of the places.
+        configuratr_skills.annotate(data, config)
+        data['snapshotButton'] = configuratr_snapshot.button_facts(links['snapshot'])
+    return data, links, edit
+
+
+def configuratr(handler, match):
+    """The Configuratr page: the kit of this host (configuratr_page.py). On the local address it has the edit controls
+    of the allow-listed keys (configuratr_write.py); on the public address it is read-only. After the first inventory
+    read, requests answer from the last result and refresh it in the background after configuratr_page.INVENTORY_SECONDS.
+    The band names the other hosts of the config (configuratr_snapshot.py): it reads files of this host only, and runs
+    no command. When `appPages` names `configuratr` and a build matches, the answer is the app page, with no read of
+    the kit: the app reads configuratr_inventory and configuratr_explanation."""
+    answer = app_page(handler, 'configuratr')
+    if answer is not None:
+        return answer
+    data, links, edit = configuratr_data(handler)
+    e = html.escape
+    band_facts = (f'<span>Host <strong>{e(data["host"])}</strong></span>'
+                  f'<span>Inventory read {e(data["time"])}</span>'
+                  + configuratr_snapshot.hosts_html(links['hosts'], store_lib.store_dir()))
+    head = PAGE_HEAD.format(title='Configuratr', scripts=page_scripts(handler, (
+        '<link rel="stylesheet" href="/static/configuratr.css">\n'
+        '<link rel="stylesheet" href="/static/configuratr-look.css">\n'
+        '<script src="/static/vendor/marked.umd.js"></script>\n'
+        '<script type="module" src="/static/configuratr.js"></script>\n')))
+    band = LIST_BAND.format(title='Configuratr', state='', facts=band_facts, sections=section_links('configuratr'))
+    # LIST_BAND opens the main element; the page draws its own.
+    band = band.removesuffix('<main>\n')
+    return page(head + band + configuratr_page.render(data, edit=edit) + '\n</body>\n</html>\n')
+
+
+def configuratr_inventory(handler, match):
+    """GET /api/v1/configuratr/inventory: the data of the Configuratr page with no explanation text
+    (configuratr_page.inventory), from the same scrubbed data as the classic page. `edit` is true on the local address
+    only; only then the answer holds the facts of the edit controls (the lock notes, the version token of the skills
+    table, the snapshot button)."""
+    data, links, edit = configuratr_data(handler)
+    hosts = configuratr_snapshot.hosts_data(links['hosts'], store_lib.store_dir())
+    body = json.dumps(configuratr_page.inventory(data, edit, hosts), ensure_ascii=False)
+    return Answer(200, body.encode('utf-8'), 'application/json')
+
+
+def configuratr_explanation(handler, match):
+    """GET /api/v1/configuratr/explanations/<id>: one explanation of the Configuratr page, with the part of the module
+    guide as Markdown. `id` is the anchor of the explanation (x-<name>), percent-encoded. It runs no inventory."""
+    ident = unquote(match.group('id'))
+    found = next((item for item in configuratr_page.explanation_list(read_config_object()) if item['id'] == ident),
+                 None)
+    if found is None:
+        return json_error(404, 'NOT_FOUND', 'No explanation of the Configuratr page has this id.')
+    body = json.dumps(configuratr_page.explanation(found), ensure_ascii=False)
+    return Answer(200, body.encode('utf-8'), 'application/json')
+
+
+# The writes of the Configuratr page: path -> action. They are not in ROUTES, so a public request and a request of the
+# serve host answer 404 before the login (public_route, tailnet_admission). The skills actions turn kit skills on or
+# off (configuratr_skills.py); snapshot uploads the read-only page to the artifactr store (configuratr_snapshot.py).
+CONFIGURATR_WRITES = {'/api/configuratr/preview': 'preview', '/api/configuratr/save': 'save',
+                      '/api/configuratr/skills/preview': 'skills_preview',
+                      '/api/configuratr/skills/save': 'skills_save', '/api/configuratr/snapshot': 'snapshot'}
+
+
+def configuratr_snapshot_answer(handler, config, wait=True):
+    """The answer of a snapshot upload, or of a failure before it: an upload never fails the request that asks for
+    it."""
+    try:
+        return configuratr_snapshot.take(config, handler.server.configuratr, log, wait=wait)
+    except Exception as error:  # noqa: BLE001 - a save stays saved; the answer names the failure.
+        log(f'configuratr snapshot: failed before the upload ({type(error).__name__})')
+        return {'ok': False, 'slug': None, 'time': None, 'configLine': None,
+                'reason': f'The snapshot failed before the upload ({type(error).__name__}).'}
+
+
+def configuratr_write_route(handler, action):
+    """POST /api/configuratr/preview and /api/configuratr/save: one allow-listed entry of a harness settings file or
+    of the Herdr role table; POST /api/configuratr/skills/preview and /api/configuratr/skills/save: kit skills on or
+    off for each harness; POST /api/configuratr/snapshot: a new snapshot of the read-only page (body {}). The local
+    address only, a live login session (the CLI token is not enough), the own Origin, a JSON body up to the BODY_LIMIT
+    of the module and a client socket of the user of this server. After a save, with the key configuratr.snapshot
+    set, the answer also holds `snapshot`: the result of a new snapshot."""
+    if not local_request(handler):
+        return not_found()
+    skills = action.startswith('skills_')
+    obj, refusal = _read_push_json(handler, configuratr_skills.BODY_LIMIT if skills else configuratr_write.BODY_LIMIT)
+    if refusal is not None:
+        return refusal
+    status, reason = check_peer(handler)
+    if reason:
+        return json_error(status, 'FORBIDDEN' if status == 403 else 'BUSY', reason)
+    config = read_config_object()
+    if action == 'snapshot':
+        if obj:
+            return json_error(400, 'INVALID_REQUEST', 'The body of a snapshot is {}.')
+        result = configuratr_snapshot_answer(handler, config)
+        return Answer(200 if result['ok'] else 502, json.dumps(result, ensure_ascii=False).encode('utf-8'),
+                      'application/json')
+    try:
+        if skills:
+            result = getattr(configuratr_skills, action.removeprefix('skills_'))(config, obj)
+        else:
+            files, home = configuratr_write.paths(config, xdg=os.environ.get('XDG_CONFIG_HOME'))
+            result = getattr(configuratr_write, action)(files, home, obj)
+    except configuratr_write.Refusal as refused:
+        return json_error(refused.status, refused.code, refused.message)
+    log(f'configuratr {action}: {result["file"]} changed={result["changed"]}')
+    if action in ('save', 'skills_save') and configuratr_snapshot.settings(config)['snapshot']:
+        result['snapshot'] = configuratr_snapshot_answer(handler, config, wait=False)
+    return Answer(200, json.dumps(result, ensure_ascii=False).encode('utf-8'), 'application/json')
+
+
 def travelr(handler, match):
-    """The Travelr progress overview page: drawn from `<state_dir>/travelr/page.json`."""
+    """The Travelr progress overview page: the built SvelteKit fallback page when `appPages` names `travelr` and a
+    matching build exists, else the classic page drawn from `<state_dir>/travelr/page.json`."""
+    answer = app_page(handler, 'travelr')
+    if answer is not None:
+        return answer
+    if match.group('rest'):
+        return not_found()
     body = travelr_page.render_file(travelr_page.page_path(store_lib.state_dir()),
                                     SERVER_NAME, section_links('travelr'), THEME_LIST, LOGOUT)
     return page(body)
+
+
+def app_file(handler, match):
+    """A built asset file below `/_app/` from the active app build (or previous kept build for immutable chunks)."""
+    manager = getattr(handler.server, 'app_manager', None)
+    found = manager.file_response('/_app/' + match.group('name'), handler.headers) if manager is not None else None
+    if found is None:
+        return not_found()
+    body, content_type, headers = found
+    return Answer(200, body, content_type, headers)
+
+
+def api_session(handler, match):
+    """GET /api/v1/session: the signed-in identity of this request, for the app shell band, and the sections that
+    the app serves (`appPages`). The shell makes a full-load link to each other section, so a section that leaves
+    `appPages` gets its classic page again (the rollback)."""
+    user = handler.tailnet[1] if handler.tailnet else (handler.proxy_user or login_lib.USER)
+    manager = getattr(handler.server, 'app_manager', None)
+    pages = sorted(manager.pages) if manager is not None else []
+    return Answer(200, json.dumps({'user': user, 'role': 'admin', 'appPages': pages}).encode('utf-8'),
+                  'application/json')
+
+
+# The app page of Artifactr reads its lists in pages of ARTIFACTR_PAGE items. listing() keeps the last
+# LISTING_STATES reads for the changes read; an older state answers `reset`.
+ARTIFACTR_PAGE = 200
+LISTING_STATES = 8
+ARTIFACTR_LISTS = ('live', 'archived')
+ARTIFACTR_CURSOR = re.compile(r'[A-Za-z0-9_-]{1,400}')
+
+
+def artifactr_item(meta):
+    """ArtifactrItem of packages/servr/api/openapi.json: the facts of one artifact for the app page."""
+    f = facts(meta)
+    return {'slug': f['slug'], 'title': f['title'], 'file': f['file'], 'repo': f['repo'], 'type': f['label'],
+            'created': f['created'], 'updated': f['updated'] or None, 'version': f['version'],
+            'size': byte_size(meta), 'archived': store_lib.archived(meta)}
+
+
+def archive_order(meta):
+    """The order key of the archive list: the created time, then the slug (the order of store_lib.artifacts)."""
+    return store_lib.parse_time(meta['createdAt']), meta['slug']
+
+
+def artifactr_counts(stored):
+    archived = sum(1 for meta in stored if store_lib.archived(meta))
+    return {'live': len(stored) - archived, 'archived': archived}
+
+
+def one_query(handler, name):
+    """The value of the query parameter `name`, None when it is absent, or the JSON 400 when it is there twice."""
+    values = parse_qs(urlsplit(handler.path).query, keep_blank_values=True).get(name, [])
+    if len(values) > 1:
+        return None, json_error(400, 'INVALID_REQUEST', f'Send one {name}.')
+    return (values[0] if values else None), None
+
+
+def artifactr_items(handler, match):
+    """GET /api/v1/artifactr/items?state=live|archived[&cursor=<next of an answer>]: one page of up to
+    ARTIFACTR_PAGE artifacts of the main list (live, the order of the Updated column: the last change first) or of
+    the archive (the created time, newest first), with the state value, the retention and the counts."""
+    kind, refused = one_query(handler, 'state')
+    if refused is None:
+        cursor, refused = one_query(handler, 'cursor')
+    if refused is not None:
+        return refused
+    kind = kind or 'live'
+    if kind not in ARTIFACTR_LISTS:
+        return json_error(400, 'INVALID_REQUEST', 'The state is live or archived.')
+    stored, retention, state = listing(handler.server, fresh=True)
+    order = index_order if kind == 'live' else archive_order
+    chosen = sorted((meta for meta in stored if store_lib.archived(meta) == (kind == 'archived')), key=order,
+                    reverse=True)
+    if cursor is not None:
+        try:
+            if not ARTIFACTR_CURSOR.fullmatch(cursor):
+                raise ValueError(cursor)
+            mark = json.loads(base64.urlsafe_b64decode(cursor + '=' * (-len(cursor) % 4)))
+            if not (isinstance(mark, list) and len(mark) == 2 and all(isinstance(part, str) for part in mark)):
+                raise TypeError(mark)
+            mark = store_lib.parse_time(mark[0]), mark[1]
+            if mark[0] is None:
+                raise ValueError(cursor)
+        except (ValueError, TypeError, RecursionError):
+            return json_error(400, 'BAD_CURSOR', 'The cursor is not the next value of an answer.')
+        chosen = [meta for meta in chosen if order(meta) < mark]
+    page_items = chosen[:ARTIFACTR_PAGE]
+    after = None
+    if len(chosen) > len(page_items):
+        last = page_items[-1]
+        when = facts(last)['updated'] or last['createdAt'] if kind == 'live' else last['createdAt']
+        after = base64.urlsafe_b64encode(json.dumps([when, last['slug']]).encode()).decode().rstrip('=')
+    data = {'state': state, 'retention': retention, 'counts': artifactr_counts(stored),
+            'items': [artifactr_item(meta) for meta in page_items], 'next': after}
+    return Answer(200, json.dumps(data).encode('utf-8'), 'application/json')
+
+
+def artifactr_changes(handler, match):
+    """GET /api/v1/artifactr/changes?since=<state>: the change of both lists since the state value of an earlier
+    answer: each artifact that is new or changed (also one that moved to or from the archive), and the slug of each
+    artifact that left the store. A state that the server no longer keeps answers `reset`, with no item: the page
+    then reads its list again."""
+    since, refused = one_query(handler, 'since')
+    if refused is not None:
+        return refused
+    if not since:
+        return json_error(400, 'INVALID_REQUEST', 'Send the state value of an earlier answer in since.')
+    stored, retention, state = listing(handler.server, fresh=False)
+    with handler.server.listing_lock:
+        before = handler.server.listing_states.get(since)
+    data = {'state': state, 'reset': before is None, 'retention': retention, 'changed': [], 'removed': [],
+            'counts': artifactr_counts(stored)}
+    if before is not None and since != state:
+        old = {meta['slug']: artifactr_item(meta) for meta in before}
+        new = [artifactr_item(meta) for meta in stored]
+        data['changed'] = [item for item in new if old.get(item['slug']) != item]
+        present = {item['slug'] for item in new}
+        data['removed'] = [slug for slug in old if slug not in present]
+    return Answer(200, json.dumps(data).encode('utf-8'), 'application/json')
+
+
+def travelr_json(read, *args):
+    """The answer of one JSON read of the Travelr data (travelr_page.json_read): the data, or the JSON error that
+    packages/servr/api/openapi.json names."""
+    try:
+        data = travelr_page.json_read(travelr_page.page_path(store_lib.state_dir()), read, *args)
+    except travelr_page.ReadError as error:
+        return json_error(error.status, error.code, error.message)
+    return Answer(200, json.dumps(data).encode('utf-8'), 'application/json')
+
+
+def travelr_summary(handler, match):
+    """GET /api/v1/travelr/summary: the counts, the initiative rows, the repository heads and the first sessions."""
+    return travelr_json(travelr_page.summary)
+
+
+def travelr_sessions(handler, match):
+    """GET /api/v1/travelr/sessions[?cursor=<next of an answer>]: one page of sessions, newest first."""
+    cursors = parse_qs(urlsplit(handler.path).query, keep_blank_values=True).get('cursor', [])
+    if len(cursors) > 1:
+        return json_error(400, 'BAD_CURSOR', 'Send one cursor.')
+    return travelr_json(travelr_page.session_page, *cursors)
+
+
+def travelr_repo(handler, match):
+    """GET /api/v1/travelr/repos/<name>: one repository card; the name is percent-encoded."""
+    return travelr_json(travelr_page.repo_card, unquote(match.group('name')))
+
+
+def travelr_initiative(handler, match):
+    """GET /api/v1/travelr/initiatives/<id>: one initiative row and its path tree; `unsorted` is the Unsorted block."""
+    return travelr_json(travelr_page.initiative_tree, unquote(match.group('id')))
+
+
+def travelr_stale_issues(handler, match):
+    """GET /api/v1/travelr/stale-issues: stale issue counts by reason and the list of stale issues."""
+    return travelr_json(travelr_page.stale_issues)
+
+
+def travelr_proposals(handler, match):
+    """GET /api/v1/travelr/proposals: read-only proposed tracker updates for stale issues."""
+    return travelr_json(travelr_page.proposals)
 
 
 # The head of Chatr phone PWA pages: interactive-widget=resizes-content (no viewport-fit=cover so Android 3-button nav
@@ -558,26 +1086,89 @@ def chat_pwa_page(handler, title, body, pwa, scripts='', main='chat'):
         theme_color=e(pwa['theme_color']),
         pwa_links=CHAT_PWA_LINKS if with_pwa else '',
         host_css=CHAT_HOST_CSS_LINK if with_pwa else '',
-        scripts=scripts,
+        scripts=page_scripts(handler, scripts),
     ) + f'<body>\n{band}<main class="{main}">\n{body}\n</main>\n</body>\n</html>\n')
     return page(doc, 200, CHAT_POLICY)
 
 
-def chat_list(handler, match):
-    """The inbox page of the section Chatr (chat_front.py): local terminals grouped by space."""
-    pwa = chat_pwa_config()
+# The head of the Chatr app pages: the head of 200.html with the parts of CHAT_PAGE_HEAD for each host. The viewport
+# with interactive-widget=resizes-content, the theme color, the title of the host, the Chatr theme controller
+# chat-theme.js in place of theme.js (Chatr keeps its own themes and text sizes), and off the public origin the
+# manifest, the icon and the host tint sheet. On the serve host the page draws no servr band (CHAT_BAND_META).
+APP_VIEWPORT = re.compile(r'<meta name="viewport"[^>]*>')
+APP_TITLE = re.compile(r'<title>[^<]*</title>')
+APP_THEME_SCRIPT = '<script src="/static/theme.js"></script>'
+CHAT_THEME_SCRIPT = '<script src="/static/chat-theme.js"></script>'
+CHAT_BAND_META = '<meta name="servr-band" content="none">\n'
+
+
+def chat_app_head(page_bytes, pwa, with_pwa, band):
+    """The page of a Chatr app section: 200.html with the head of each host (see APP_VIEWPORT). The body and its inline
+    script stay as they are, so the hash of the policy holds. Raises ValueError when the page has no single head, no
+    viewport, no title or no theme.js script: the caller then draws the classic page."""
+    doc = page_bytes.decode('utf-8')
+    e = html.escape
+    if (doc.count('<head>') != 1 or doc.count('</head>') != 1 or len(APP_VIEWPORT.findall(doc)) != 1
+            or len(APP_TITLE.findall(doc)) != 1 or doc.count(APP_THEME_SCRIPT) != 1):
+        raise ValueError('the head of 200.html has no single viewport, title or theme.js script')
+    viewport = ('<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">'
+                f'\n<meta name="theme-color" content="{e(pwa["theme_color"])}">\n'
+                + ('' if band else CHAT_BAND_META))
+    doc = APP_VIEWPORT.sub(lambda _: viewport, doc, count=1)
+    doc = APP_TITLE.sub(lambda _: f'<title>{e(pwa["name"])}</title>', doc, count=1)
+    doc = doc.replace(APP_THEME_SCRIPT, (CHAT_PWA_LINKS if with_pwa else '') + CHAT_THEME_SCRIPT, 1)
+    if with_pwa:
+        doc = doc.replace('</head>', CHAT_HOST_CSS_LINK + '</head>', 1)
+    return doc.encode('utf-8')
+
+
+def chat_app_page(handler, name, pwa):
+    """The Chatr app page of the section `name` (appPages), under CHAT_POLICY with the head of the host, or None: the
+    caller draws its classic page. A build page with another head is no app page (one log line)."""
+    with_pwa = not public_of(handler)
+    band = not handler.tailnet
+    try:
+        return app_page(handler, name, policy=CHAT_POLICY,
+                        head_transform=lambda raw: chat_app_head(raw, pwa, with_pwa, band))
+    except ValueError as error:
+        log(f'chat app page {name} off: {error}')
+        return None
+
+
+def chat_flags(handler):
+    """The flags of the inbox for the address of this request: the public origin gets no rail, no screen, no answer,
+    no push and no queue. The classic page and the JSON read of the inbox use the same flags."""
     is_public = bool(public_of(handler))
-    rail_enabled = handler.server.rail is not None and not is_public
-    body = handler.server.terminals.body(
-        pwa=pwa,
-        rail_enabled=rail_enabled,
-        rail_host=handler.server.rail_host_name,
-        allow_screen=not is_public,
-        allow_question_answer=not is_public,
-        allow_push=not is_public,
-    )
-    scripts = chat_front.INBOX_HEAD if (chat_front.installed() or rail_enabled or not is_public) else ''
+    return {
+        'rail_enabled': handler.server.rail is not None and not is_public,
+        'rail_host': handler.server.rail_host_name,
+        'allow_screen': not is_public,
+        'allow_question_answer': not is_public,
+        'allow_push': not is_public,
+        'queue_enabled': not is_public,
+    }
+
+
+def chat_list(handler, match):
+    """The inbox page of the section Chatr (chat_front.py): local terminals grouped by space. The app page when
+    `appPages` names `chat` (it reads chat_terminals)."""
+    pwa = chat_pwa_config()
+    answer = chat_app_page(handler, 'chat', pwa)
+    if answer is not None:
+        return answer
+    is_public = bool(public_of(handler))
+    flags = chat_flags(handler)
+    body = handler.server.terminals.body(pwa=pwa, **flags)
+    scripts = chat_front.INBOX_HEAD if (chat_front.installed() or flags['rail_enabled'] or not is_public) else ''
     return chat_pwa_page(handler, pwa['name'], body, pwa, scripts=scripts, main='chat')
+
+
+def chat_terminals(handler, match):
+    """GET /api/v1/chat/terminals: the inbox of chat_list as data (chat_front.inbox_data): the rows in the order of
+    the page, the groups by space, the remote coordinators by machine, the age of the last list, the state of the
+    bridge and the flags of the address (chat_flags)."""
+    data = handler.server.terminals.data(pwa=chat_pwa_config(), **chat_flags(handler))
+    return Answer(200, json.dumps(data).encode('utf-8'), 'application/json')
 
 
 def chat_page(handler, match):
@@ -600,6 +1191,7 @@ def chat_page(handler, match):
         allow_question_answer=not is_public,
         remote_machine=remote_machine,
         tailnet=bool(handler.tailnet),
+        queue_enabled=not is_public,
     )
     return chat_pwa_page(handler, f'{address} - {pwa["name"]}', body, pwa, scripts=head,
                          main='chat' if head else 'plain')
@@ -620,6 +1212,24 @@ def chat_screen(handler, match):
     """Read-only terminal screen snapshot (`herdr-chat-bridge screen <address>` only)."""
     status, payload = handler.server.screens.snapshot(match.group('address'))
     return Answer(status, json.dumps(payload).encode('utf-8'), 'application/json')
+
+
+def chat_api_list(handler, match):
+    """GET /chat/api/list (SV1): derived inbox list and open requests as JSON (loopback and tailnet only)."""
+    foreign = same_origin_refusal(handler, origin_needed=False)
+    if foreign:
+        return json_error(403, 'FORBIDDEN', foreign)
+    status, payload = handler.server.terminals.list_json(pwa=chat_pwa_config())
+    return Answer(status, json.dumps(payload, ensure_ascii=False).encode('utf-8'), 'application/json')
+
+
+def chat_api_hello(handler, match):
+    """GET /chat/api/hello (SV2): contract version, host info, limits and active features (loopback and tailnet only)."""
+    foreign = same_origin_refusal(handler, origin_needed=False)
+    if foreign:
+        return json_error(403, 'FORBIDDEN', foreign)
+    payload = chat_front.hello_payload(pwa=chat_pwa_config(), rail_enabled=handler.server.rail is not None)
+    return Answer(200, json.dumps(payload, ensure_ascii=False).encode('utf-8'), 'application/json')
 
 
 def chat_manifest(handler, match):
@@ -648,13 +1258,22 @@ def chat_icon_png(handler, match):
 
 
 def chat_sw(handler, match):
-    """Minimal no-cache service worker for Chatr PWA installation and push notifications (scope `/chat`)."""
+    """The service worker of the Chatr PWA (scope `/chat`, no-cache). When `appPages` names `chat` and the active
+    build has a worker: the worker of the build (the push handlers of SW_JS, the cache of the shell of the app, the
+    version rule). Else the minimal worker SW_JS for installation and push notifications. A rollback (no `chat` in
+    `appPages`) serves SW_JS again, and the browser takes it at its next update check."""
+    app = active_app(handler, 'chat')
+    found = app.service_worker_response(handler.headers, chat_front.LIST_PATH) if app is not None else None
+    if found is not None:
+        body, content_type, headers = found
+        return Answer(200, body, content_type, headers)
     return Answer(200, chat_front.SW_JS, 'text/javascript; charset=utf-8',
                   {'Cache-Control': 'no-cache', 'Service-Worker-Allowed': chat_front.LIST_PATH})
 
 
-def _read_push_json(handler):
-    """Validate method, session, Origin, Sec-Fetch-Site and JSON body for POST /chat/push/subscribe|unsubscribe|held."""
+def _read_push_json(handler, limit=push_front.BODY_LIMIT):
+    """Validate method, session, Origin, Sec-Fetch-Site and JSON body for POST /chat/push/subscribe|unsubscribe|held
+    and the Configuratr writes."""
     if handler.command != 'POST':
         return None, Answer(405, b'method not allowed\n', headers={'Allow': 'POST'})
     if not handler.has_session and not live_session(handler):
@@ -669,8 +1288,8 @@ def _read_push_json(handler):
     if 'Transfer-Encoding' in headers or len(lengths) != 1 or not re.fullmatch(r'[0-9]+', lengths[0]):
         return None, json_error(411, 'INVALID_REQUEST', 'The body needs one whole Content-Length.')
     length = lengths[0].lstrip('0') or '0'
-    if len(length) > 5 or int(length) > push_front.BODY_LIMIT:
-        return None, json_error(413, 'INVALID_REQUEST', f'The body is larger than {push_front.BODY_LIMIT} bytes.')
+    if len(length) > 6 or int(length) > limit:
+        return None, json_error(413, 'INVALID_REQUEST', f'The body is larger than {limit} bytes.')
     raw = handler.rfile.read(int(length))
     try:
         obj = json.loads(raw, parse_constant=invalid_constant)
@@ -737,11 +1356,14 @@ def chat_push_unsubscribe(handler, match):
 
 
 def _socket_alive(handler):
-    """The live-session callback for a WebSocket: re-checks the tailnet config on the serve host, else the login
-    session."""
+    """The live-session callback for a WebSocket: re-checks the tailnet config on the serve host, the allowed user
+    names for an Authentik login of the public origin (proxy_login), else the login session."""
     if handler.tailnet:
         server, admission = handler.server, handler.tailnet
         return lambda: tailnet_config(server) == admission
+    if handler.proxy_user:
+        user = handler.proxy_user
+        return lambda: user in (public_users() or ())
     sid, logins = session_id(handler), handler.server.logins
     return lambda: logins.alive(sid)
 
@@ -778,6 +1400,23 @@ def chat_socket(handler, match):
     answer = json_error(status, code, message)
     answer.headers.update(headers)
     return answer
+
+
+def chat_queue(handler, match):
+    """The event stream of the open queue (/chat/queue, queue_front.py): the waiting panes and the open owner rows,
+    oldest first. The same session as chat_socket; an absent Origin passes (an EventSource of the same origin sends
+    none), another one does not. The stream lives only as long as the login session: it checks the session before each
+    message and each heartbeat."""
+    if not handler.has_session and not live_session(handler):
+        return json_error(401, 'UNAUTHORIZED', 'Log in on /login first.')
+    if handler.command != 'GET':
+        return Answer(405, b'method not allowed\n', headers={'Allow': 'GET'})
+    foreign = same_origin_refusal(handler, origin_needed=False)
+    if foreign:
+        return json_error(403, 'FORBIDDEN', foreign)
+    if not handler.server.queue.stream(handler, _socket_alive(handler)):
+        return json_error(503, 'BUSY', f'{queue_front.LISTENERS} pages listen to the open queue.')
+    return None
 
 
 def rail_socket(handler, match):
@@ -1323,23 +1962,53 @@ def download(handler, match):
                   {'Content-Disposition': disposition(meta, view[2]), 'Content-Security-Policy': DOWNLOAD_POLICY})
 
 
+def static_entry(server, name):
+    """(raw body, gzip body or None, ETag) of `name` from the in-memory cache of `server`, keyed by path."""
+    if name not in STATIC:
+        return None
+    path = WEB / name
+    cache = getattr(server, 'static_cache', None)
+    lock = getattr(server, 'static_lock', None)
+    if cache is not None and lock is not None:
+        with lock:
+            entry = cache.get(path)
+        if entry is not None:
+            return entry
+    try:
+        body = path.read_bytes()
+    except OSError:
+        return None
+    tag = '"' + hashlib.sha256(body).hexdigest() + '"'
+    gzip_body = None
+    if len(body) >= GZIP_MIN_BYTES and compressible_type(STATIC[name]):
+        compressed = gzip_bytes(body, STATIC_GZIP_LEVEL)
+        if len(compressed) < len(body):
+            gzip_body = compressed
+    entry = (body, gzip_body, tag)
+    if cache is not None and lock is not None:
+        with lock:
+            return cache.setdefault(path, entry)
+    return entry
+
+
 def static(handler, match):
-    """A file of STATIC with an ETag of its content. `no-cache` makes the browser ask each time, so a new kit
-    version shows at once; a matching If-None-Match gets 304 with no body."""
+    """A file of STATIC with an ETag of its content, held in memory with its gzip form. `no-cache` makes the browser
+    ask each time, so a new kit version shows at once; a matching If-None-Match gets 304 with no body."""
     name = match.group('name')
     if name not in STATIC:
         return text(404, 'not found')
-    try:
-        body = (WEB / name).read_bytes()
-    except OSError:
+    entry = static_entry(handler.server, name)
+    if entry is None:
         return text(404, 'not found')
-    tag = '"' + hashlib.sha256(body).hexdigest() + '"'
+    body, gzip_body, tag = entry
     headers = {'Cache-Control': 'no-cache', 'ETag': tag}
+    if gzip_body is not None:
+        add_vary(headers, 'Accept-Encoding')
     # The weak comparison of If-None-Match: a W/ prefix does not count.
     asked = [part.strip().removeprefix('W/') for part in (handler.headers.get('If-None-Match') or '').split(',')]
     if tag in asked or '*' in asked:
         return Answer(304, b'', STATIC[name], headers)
-    return Answer(200, body, STATIC[name], headers)
+    return Answer(200, body, STATIC[name], headers, gzip_body=gzip_body)
 
 
 # ---------------------------------------------------------------------------
@@ -1381,6 +2050,9 @@ LOGOUT_BODY = """\
 </body>
 </html>
 """
+PROXY_LOGOUT_NOTE = ('<p class="note-text">Your Authentik login also signs you in to this server. This logout ends '
+                     'only the session of this server: while the Authentik session lasts, each page opens with no '
+                     'key. Sign out of Authentik to end both.</p>\n')
 # The largest body of POST /login.
 LOGIN_BYTES = 4096
 
@@ -1448,7 +2120,7 @@ def login_route(handler):
     if handler.command in ('GET', 'HEAD'):
         targets = parse_qs(urlsplit(handler.path).query).get('next', [])
         target = safe_next(targets[0] if len(targets) == 1 else None)
-        if logins.session(session_id(handler))[0]:
+        if handler.proxy_user or logins.session(session_id(handler))[0]:
             return Answer(303, b'', headers={'Location': target})
         if logins.current() is None:
             return login_page(handler, 503, 'This server has no login key. Run servr start or servr login '
@@ -1502,6 +2174,9 @@ def logout_route(handler):
         return Answer(405, b'method not allowed\n', headers={'Allow': 'GET, HEAD, POST' if public else 'GET, HEAD'})
     elif public:
         body = PAGE_HEAD.format(title='Log out - ' + SERVER_NAME, scripts='') + LOGOUT_BODY
+        if handler.proxy_user:
+            # The logout ends only the session cookie of this server: the Authentik login of the proxy still counts.
+            body = body.replace('<main class="plain">\n', '<main class="plain">\n' + PROXY_LOGOUT_NOTE, 1)
         # Referrer-Policy same-origin: with no-referrer, a browser sends `Origin: null` with the POST of the form.
         return Answer(200, body.encode('utf-8'), 'text/html; charset=utf-8',
                       {'Content-Security-Policy': LOGIN_POLICY, 'Referrer-Policy': 'same-origin'})
@@ -1522,8 +2197,8 @@ def logout_route(handler):
 
 def open_path(path):
     """The paths outside the login: /healthz (the CLI asks it before it knows the program on the port) and the kit
-    files of /static/ (no user data; a sandboxed frame has an opaque origin and sends no cookie)."""
-    return path == '/healthz' or path.startswith('/static/')
+    files of /static/ and /_app/ (no user data; a sandboxed frame has an opaque origin and sends no cookie)."""
+    return path == '/healthz' or path.startswith(('/static/', '/_app/'))
 
 
 CHAT_ASSET_PATHS = frozenset((
@@ -1544,8 +2219,9 @@ def page_request(handler, path, raw):
     """True for a request of a page, which gets a redirect to /login; False for a JSON, download, write, WebSocket or
     pass request, which gets 401."""
     if (handler.command not in ('GET', 'HEAD')
-            or path.startswith(('/api/', '/a/', '/d/', chat_front.SOCKET_PREFIX, chat_front.SCREEN_PREFIX))
-            or path == rail_front.SOCKET_PATH
+            or path.startswith(('/api/', '/a/', '/d/', chat_front.SOCKET_PREFIX, chat_front.SCREEN_PREFIX,
+                                chat_front.API_PREFIX))
+            or path in (rail_front.SOCKET_PATH, queue_front.PATH)
             or path in CHAT_ASSET_PATHS):
         return False
     if walkr_front.listed(handler.command, handler.path):
@@ -1556,7 +2232,11 @@ def page_request(handler, path, raw):
 
 
 def live_session(handler):
-    """True when the request carries a live admin session; sets handler.has_session and, on renewal, handler.cookie."""
+    """True when the request carries a live admin session or an allowed Authentik login of the public origin
+    (proxy_login); sets handler.has_session and, on renewal, handler.cookie."""
+    if handler.proxy_user:
+        handler.has_session = True
+        return True
     live, renewed = handler.server.logins.session(session_id(handler))
     if live:
         handler.has_session = True
@@ -1598,12 +2278,16 @@ ROUTES = (
     (re.compile(r'/browse/?'), browse),
     (re.compile(r'/walkr'), walkr_page),
     (re.compile(r'/memory'), memory_root),
-    (re.compile(r'/travelr'), travelr),
+    (re.compile(r'/travelr(?P<rest>/[A-Za-z0-9_.~/%-]*)?'), travelr),
+    (re.compile(r'/_app/(?P<name>[A-Za-z0-9_./-]+)'), app_file),
+    (re.compile(r'/configuratr'), configuratr),
     (re.compile(re.escape(chat_front.LIST_PATH)), chat_list),
     (chat_front.PAGE_PATH, chat_page),
     (chat_front.SCREEN_PAGE_PATH, chat_screen_page),
     (chat_front.SOCKET_PATH, chat_socket),
     (chat_front.SCREEN_PATH, chat_screen),
+    (re.compile(re.escape(chat_front.API_LIST_PATH)), chat_api_list),
+    (re.compile(re.escape(chat_front.API_HELLO_PATH)), chat_api_hello),
     (re.compile(re.escape(chat_front.MANIFEST_PATH)), chat_manifest),
     (re.compile(re.escape(chat_front.HOST_CSS_PATH)), chat_host_css),
     (re.compile(re.escape(chat_front.ICON_SVG_PATH)), chat_icon_svg),
@@ -1615,6 +2299,7 @@ ROUTES = (
     (re.compile(re.escape(push_front.UNSUBSCRIBE_PATH)), chat_push_unsubscribe),
     (re.compile(re.escape(push_front.HELD_PATH)), chat_push_held),
     (re.compile(re.escape(rail_front.SOCKET_PATH)), rail_socket),
+    (re.compile(re.escape(queue_front.PATH)), chat_queue),
     (re.compile(r'/healthz'), healthz),
     (re.compile(r'/a/(?P<slug>[^/]*)'), artifact),
     (re.compile(r'/v/(?P<slug>[^/]*)'), viewer),
@@ -1622,12 +2307,43 @@ ROUTES = (
     (re.compile(r'/api/state(?:/(?P<slug>[^/]*))?'), api_state),
     (re.compile(r'/api/login'), api_login),
     (re.compile(r'/static/(?P<name>[A-Za-z0-9_./-]+)'), static),
+    (re.compile(r'/api/v1/session'), api_session),
+    (re.compile(r'/api/v1/travelr/summary'), travelr_summary),
+    (re.compile(r'/api/v1/travelr/sessions'), travelr_sessions),
+    (re.compile(r'/api/v1/travelr/repos/(?P<name>[^/]+)'), travelr_repo),
+    (re.compile(r'/api/v1/travelr/initiatives/(?P<id>[^/]+)'), travelr_initiative),
+    (re.compile(r'/api/v1/travelr/stale-issues'), travelr_stale_issues),
+    (re.compile(r'/api/v1/travelr/proposals'), travelr_proposals),
+    (re.compile(r'/api/v1/artifactr/items'), artifactr_items),
+    (re.compile(r'/api/v1/artifactr/changes'), artifactr_changes),
+    (re.compile(r'/api/v1/chat/terminals'), chat_terminals),
+    (re.compile(r'/api/v1/configuratr/inventory'), configuratr_inventory),
+    (re.compile(r'/api/v1/configuratr/explanations/(?P<id>[^/]+)'), configuratr_explanation),
 )
+# The JSON reads below /api/v1/ (packages/servr/api/openapi.json) and the pages that each one serves. A read has the
+# address and sign-in rules of its pages: it joins PUBLIC_ROUTES and TAILNET_ROUTES when one of its pages is in them.
+# As each path below /api/, a read with no sign-in answers 401, not the redirect to /login. A new page adds itself to
+# the tuple of a read that it uses.
+API_PAGES = {
+    api_session: (travelr, index, archive_page, configuratr, chat_list),
+    travelr_summary: (travelr,),
+    travelr_sessions: (travelr,),
+    travelr_repo: (travelr,),
+    travelr_initiative: (travelr,),
+    travelr_stale_issues: (travelr,),
+    travelr_proposals: (travelr,),
+    artifactr_items: (index, archive_page),
+    artifactr_changes: (index, archive_page),
+    chat_terminals: (chat_list,),
+    configuratr_inventory: (configuratr,),
+    configuratr_explanation: (configuratr,),
+}
 # The routes of ROUTES that a public request reaches (public_route). Each other route, also a new one, answers 404 to
 # it: /healthz holds the facts of the process for the CLI, /api/login the verifier generation for the CLI, and the
-# screen/PWA routes and /chat/rail/ws stay on loopback and tailnetServeHost only.
-PUBLIC_ROUTES = frozenset((root, index, archive_page, browse, walkr_page, memory_root, travelr, chat_list, chat_page,
-                           chat_socket, artifact, viewer, download, api_state, static))
+# screen/PWA routes, /chat/rail/ws and /chat/queue stay on loopback and tailnetServeHost only.
+PUBLIC_ROUTES = frozenset((root, index, archive_page, browse, walkr_page, memory_root, travelr, configuratr, chat_list,
+                           chat_page, chat_socket, artifact, viewer, download, api_state, static, app_file))
+PUBLIC_ROUTES |= {read for read, served in API_PAGES.items() if any(page in PUBLIC_ROUTES for page in served)}
 
 
 # ---------------------------------------------------------------------------
@@ -1688,10 +2404,14 @@ LOCAL, PUBLIC, TAILNET = 'local', 'public', 'tailnet'
 # that the client sends. Only the Unix socket (mode 0600, in the state folder) admits it, so a process of another user
 # cannot send it; a process of the owner can: the accepted risk R1 of the README.
 TAILNET_LOGIN_HEADER = 'Tailscale-User-Login'
-# The routes that the serve host reaches: the Chatr pages, their sockets, screen snapshots, PWA assets, push routes and kit files.
-TAILNET_ROUTES = frozenset((chat_list, chat_page, chat_screen_page, chat_socket, chat_screen, chat_manifest,
-                            chat_host_css, chat_icon_svg, chat_icon_png, chat_sw, chat_push_key,
-                            chat_push_subscribe, chat_push_unsubscribe, chat_push_held, rail_socket, static))
+# The routes that the serve host reaches: the Chatr pages, their sockets, screen snapshots, PWA assets, push routes,
+# the open queue and kit files: /static/ and the build files of the app (/_app/, no user data), the JSON list and hello
+# reads of the native app (/chat/api/), and the reads of API_PAGES of the Chatr pages.
+TAILNET_ROUTES = frozenset((chat_list, chat_page, chat_screen_page, chat_socket, chat_screen, chat_api_list,
+                            chat_api_hello, chat_manifest, chat_host_css, chat_icon_svg, chat_icon_png, chat_sw,
+                            chat_push_key, chat_push_subscribe, chat_push_unsubscribe, chat_push_held, rail_socket,
+                            chat_queue, static, app_file))
+TAILNET_ROUTES |= {read for read, served in API_PAGES.items() if any(page in TAILNET_ROUTES for page in served)}
 # The push routes that take a POST (a JSON body). chat_push_held only reads.
 PUSH_POST_ROUTES = frozenset((chat_push_subscribe, chat_push_unsubscribe, chat_push_held))
 
@@ -1706,21 +2426,13 @@ def read_config_object():
     return data if isinstance(data, dict) else None
 
 
-def tailnet_conflict(data, public):
-    """True when tailnetServeHost in `data` names the host of `public` (from publicOrigin or walkrPublicOrigin)."""
-    if not public:
-        return False
-    raw = data.get(store_lib.TAILNET_HOST_KEY)
-    return isinstance(raw, str) and raw.strip().lower() == public.removeprefix('https://')
-
-
 def _tailnet_read(server):
     public = getattr(server, 'public', None)
     public_host = public.removeprefix('https://') if public else None
     data = read_config_object()
     if data is None:
         return None, bool(public_host and getattr(server, 'tailnet_conflict_host', None) == public_host)
-    if tailnet_conflict(data, public):
+    if store_lib.tailnet_conflict(data, public):
         if server is not None:
             server.tailnet_conflict_host = public_host
         return None, True
@@ -1763,6 +2475,56 @@ def tailnet_admission(handler, path):
     return None if route in TAILNET_ROUTES else not_found()
 
 
+# The header in which the reverse proxy sends the user name of its Authentik login (forward_auth with copy_headers).
+# Only a public request on the TCP port reads it (proxy_login); the proxy removes such a header that the client sends.
+AUTHENTIK_HEADER = 'X-Authentik-Username'
+
+
+def public_users():
+    """The allowed user names of the key publicAuthentikUsers, read from the config at each call, or None: no key, a
+    file or a value that is not valid."""
+    data = read_config_object()
+    try:
+        return store_lib.public_users_of(data) if data is not None else None
+    except store_lib.ConfigError:
+        return None
+
+
+def proxy_login(handler):
+    """The user name when the Authentik login of the reverse proxy counts as the login of this server, else None, and
+    the request needs the session cookie as before. Call it only for a public request (admitted): a loopback TCP peer
+    and one Host header equal to the public host. It also needs all of these: the key publicOrigin (the whole server),
+    exactly one X-Authentik-Username header, its value in the key publicAuthentikUsers, and a client socket of the user
+    of this server (tunnel_peer). The SSH forward of the proxy logs in as that user, so its sshd opens that socket. The
+    socket of the serve host never reads the header."""
+    if isinstance(handler, UnixHandler) or not handler.server.public_site:
+        return None
+    names = handler.headers.get_all(AUTHENTIK_HEADER) or []
+    if len(names) != 1:
+        return None
+    users = public_users()
+    if not (users and names[0] in users):
+        return None
+    return names[0] if tunnel_peer(handler) else None
+
+
+def tunnel_peer(handler):
+    """True when the TCP tables of Linux name the user of this server for the client socket of this connection, in the
+    state ESTABLISHED. The answer holds for the whole connection, because a socket keeps its user: one table read for
+    each connection. Not Linux, no line, a table that cannot be read or a closed client: False. There is no slot of
+    CHECK_SLOTS here: a page of many parts would get the login form for a part with no free slot."""
+    if handler.peer_uid is None:
+        uid = None
+        if local_sockets.LINUX:
+            try:
+                uid = local_sockets.peer_uid(handler.connection.getpeername(), handler.connection.getsockname(),
+                                             established=True)
+            except OSError:  # the client is gone
+                uid = None
+        handler.peer_uid = -1 if uid is None else uid
+    return handler.peer_uid == os.getuid()
+
+
 def walkr_open(handler, path):
     """True for the public requests outside the servr login: GET /walkr and the pass list of the Walkr page. The login
     of the proxy guards them, the pass paths hold the page secret, and /walkr only redirects to the page."""
@@ -1797,6 +2559,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     has_session = False
     # (serve host, owner login) for a request of the serve host (admitted), else None.
     tailnet = None
+    # The allowed Authentik user name of a public request (proxy_login), else None.
+    proxy_user = None
+    # The user ID of the client socket of this connection (tunnel_peer): None before the first read, -1 for no answer.
+    peer_uid = None
 
     def version_string(self):
         return store_lib.SERVICE
@@ -1808,26 +2574,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def send(self, answer, body=True):
         self.send_response(answer.status)
         headers = {**COMMON_HEADERS, 'Content-Type': answer.content_type, **answer.headers}
+        wire_body = encode_answer(answer, headers, self.headers)
         if self.cookie and 'Set-Cookie' not in headers:
             headers['Set-Cookie'] = self.cookie
         # A 304 has no body, and its Content-Length would have to be the length of the full answer: send none.
         if answer.status != 304:
-            headers['Content-Length'] = str(len(answer.body))
+            headers['Content-Length'] = str(len(wire_body))
         for name, value in headers.items():
             self.send_header(name, value)
         self.end_headers()
         if body:
-            self.wfile.write(answer.body)
+            self.wfile.write(wire_body)
 
     def route(self):
         self.cookie = None
         self.has_session = False
         self.tailnet = None
+        self.proxy_user = None
         kind = admitted(self)
         if kind is None:
             return text(403, 'forbidden: only a loopback peer with Host 127.0.0.1, localhost or [::1]')
         # Set for each request, so that a later request on the same connection never keeps the value of one before.
         self.public = self.server.public if kind == PUBLIC else None
+        self.proxy_user = proxy_login(self) if kind == PUBLIC else None
         # BaseHTTPRequestHandler folds leading slashes in self.path. Match and pass the original target.
         raw_target = self.requestline.split()[1]
         path = self.path.split('?', 1)[0].split('#', 1)[0]
@@ -1876,6 +2645,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return chat_push_unsubscribe(self, None)
         if path == push_front.HELD_PATH:
             return chat_push_held(self, None)
+        if path in CONFIGURATR_WRITES:
+            return configuratr_write_route(self, CONFIGURATR_WRITES[path])
         if self.command not in ('GET', 'HEAD'):
             return Answer(405, b'method not allowed\n', headers={'Allow': 'GET, HEAD'})
         for pattern, handler in ROUTES:
@@ -1907,6 +2678,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             log(walkr_front.mask(f'error: {type(error).__name__}: {error}'))
             result = text(500, 'server error')
         if result is not None:
+            app_version(self, result)
             self.send(result, body=self.command != 'HEAD')
 
     def __getattr__(self, name):
@@ -1933,7 +2705,7 @@ class Server(QuietDrops, http.server.ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, port, store, hub=None, memory=None, public=None, logins=None, cli_token='', public_site=True,
-                 tailnet_conflict=None, rail=None, rail_host_name=None):
+                 tailnet_conflict=None, rail=None, rail_host_name=None, app_pages=()):
         self.store = str(store)
         # The admin login (login.Logins) and the local CLI token of this run.
         self.logins = logins
@@ -1958,12 +2730,30 @@ class Server(QuietDrops, http.server.ThreadingHTTPServer):
         self.rail_host_name = rail_host_name
         self.push = push_front.PushService(state_dir=store_lib.state_dir(), log=log, pwa_reader=chat_pwa_config,
                                            tailnet_reader=lambda: tailnet_config(self))
-        self.push_watcher = push_watcher.PushWatcher(self.push, rail_hub=self.rail, log=log)
-        self.push.set_on_change(self.push_watcher.sync)
+        # The open queue (queue_front.py): the waiting panes and the open owner rows, oldest first. It gets each
+        # bridge list of the push watcher, and it runs while a page listens or while push is on.
+        self.queue = queue_front.OpenQueue(self.terminals, push=self.push, rail_hub=self.rail, log=log)
+        self.push_watcher = push_watcher.PushWatcher(self.push, rail_hub=self.rail, log=log,
+                                                     on_list=self.queue.observe_list)
+        self.push.set_on_change(self.push_changed)
         # The last read of the store (see listing).
         self.listing_lock = threading.Lock()
         self.listed = None
+        self.listing_states = collections.OrderedDict()
+        # The last inventory of the kit for the Configuratr page (configuratr_page.Inventory).
+        self.configuratr = configuratr_page.Inventory()
+        # In-memory cache of static files (path -> (raw, gzip or None, etag)) and static ES module import graph.
+        self.static_lock = threading.Lock()
+        self.static_cache = {}
+        self.module_graph = build_module_graph(WEB)
+        # The built SvelteKit app shell (optional, enabled per section by config key `appPages`).
+        self.app_manager = app_build.AppManager(app_pages, PAGE_POLICY, log=log)
         super().__init__(('127.0.0.1', port), Handler)
+
+    def push_changed(self, count=None):
+        """A change of the push subscriptions: the push watcher and the open queue follow it."""
+        self.push_watcher.sync(count)
+        self.queue.sync()
 
     def server_bind(self):
         # HTTPServer.server_bind names the server with socket.getfqdn, a reverse lookup that can wait on the network
@@ -1979,18 +2769,18 @@ class UnixHandler(Handler):
         return 'unix'
 
 
-# The socket file of the serve host in the state folder: `tailscale serve unix:<path>` sends the requests there.
-SERVE_SOCKET = 'serve.sock'
-
-
 class UnixServer(QuietDrops, socketserver.ThreadingUnixStreamServer):
     """The listener of the serve host on a Unix stream socket. Each request goes to a UnixHandler whose `server` is the
-    TCP server: the same state, port, cookie name, config reads and open sockets."""
+    TCP server: the same state, port, cookie name, config reads and open sockets. `address` is the path of the socket
+    or its name through a descriptor of its folder (serve_socket)."""
     daemon_threads = True
+    # A connect of tailscaled to a full backlog fails at once (EAGAIN), and tailscaled then dials the path by name,
+    # which a path over the limit cannot take; 5, the default, was full on the live host.
+    request_queue_size = 128
 
-    def __init__(self, path, main):
+    def __init__(self, address, main):
         self.main = main
-        super().__init__(str(path), UnixHandler)
+        super().__init__(address, UnixHandler)
 
     def finish_request(self, request, client_address):
         UnixHandler(request, client_address, self.main)
@@ -1998,8 +2788,21 @@ class UnixServer(QuietDrops, socketserver.ThreadingUnixStreamServer):
 
 def serve_socket(main, path):
     """The UnixServer at `path` with mode 0600, or None with one log line. A socket file that no server answers on is
-    removed first; any other file at `path` stays and turns the Unix listener off (TCP keeps running)."""
+    removed first; any other file at `path` stays and turns the Unix listener off (TCP keeps running). A path over the
+    limit of a Unix socket address (store_lib.serve_socket_fit) gets one log line: on Linux the bind and the check of
+    an old socket go through /proc/self/fd/<n> of the folder, which has no such limit; elsewhere no listener opens."""
+    by_folder, warning = store_lib.serve_socket_fit(path)
+    if warning and not by_folder:
+        log(f'serve socket off: {path}: {warning}')
+        return None
+    if warning:
+        log(f'serve socket {path}: {warning}')
+    folder = None
     try:
+        address = str(path)
+        if by_folder:
+            folder = os.open(path.parent, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+            address = f'/proc/self/fd/{folder}/{path.name}'
         try:
             mode = os.lstat(path).st_mode
         except FileNotFoundError:
@@ -2011,7 +2814,7 @@ def serve_socket(main, path):
             with socket.socket(socket.AF_UNIX) as probe:
                 probe.settimeout(1)
                 try:
-                    probe.connect(str(path))
+                    probe.connect(address)
                 except ConnectionRefusedError:
                     os.unlink(path)
                 else:
@@ -2019,7 +2822,7 @@ def serve_socket(main, path):
                     return None
         mask = os.umask(0o177)
         try:
-            unix = UnixServer(path, main)
+            unix = UnixServer(address, main)
         finally:
             os.umask(mask)
         os.chmod(path, 0o600)
@@ -2027,6 +2830,9 @@ def serve_socket(main, path):
     except OSError as error:
         log(f'serve socket off: {error}')
         return None
+    finally:
+        if folder is not None:
+            os.close(folder)
     log(f'tailnet serve socket {path}: the only listener of the serve host')
     return unix
 
@@ -2125,7 +2931,7 @@ def tailnet_log(public, data=None, error=None):
     if error is not None:
         log(f'tailnet serve host off: {error}')
         return public.removeprefix('https://') if public else None
-    if tailnet_conflict(data, public):
+    if store_lib.tailnet_conflict(data, public):
         log('tailnet serve host conflict: it is the host of the public origin; requests for that host are refused')
         return public.removeprefix('https://')
     try:
@@ -2136,6 +2942,25 @@ def tailnet_log(public, data=None, error=None):
     if tailnet:
         log(f'tailnet serve host {tailnet[0]}: the Chatr pages for the owner login of tailscale serve')
     return None
+
+
+def authentik_log(public, site, data=None, error=None):
+    """One log line at the start about the key publicAuthentikUsers when it is set; none when it is absent or null.
+    proxy_login reads the key again at each request, so the line tells only the state of the start."""
+    if error is not None or data is None:
+        return
+    try:
+        users = store_lib.public_users_of(data)
+    except store_lib.ConfigError as config_error:
+        log(f'Authentik login off: {config_error}')
+        return
+    if users is None:
+        return
+    if not (public and site):
+        log(f'Authentik login off: {store_lib.PUBLIC_USERS_KEY} needs the key {store_lib.PUBLIC_KEY}')
+        return
+    log(f'Authentik login: {len(users)} allowed user name' + ('' if len(users) == 1 else 's')
+        + ' on the public origin, for a client socket of this user')
 
 
 def owner_rail_upstream(data=None, error=None):
@@ -2170,6 +2995,21 @@ def owner_rail_host_name(data=None, error=None):
         return None
 
 
+def app_pages_setting(data=None, error=None):
+    """The frozenset of the servr section names from config key `appPages`, derived from the startup config snapshot,
+    or empty when absent or invalid (fail closed: serve classic pages). A name that another server reads (`walkr`)
+    is valid in the key but is not a servr section."""
+    if data is None and error is None:
+        data, error = startup_config()
+    if error is not None:
+        return frozenset()
+    try:
+        return store_lib.app_pages_of(data) - store_lib.OTHER_SERVER_APP_PAGES
+    except store_lib.ConfigError as config_error:
+        log(f'app pages off: {config_error}')
+        return frozenset()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='servr, the local tenant-servr server')
     parser.add_argument('--port', type=int, required=True)
@@ -2182,7 +3022,8 @@ def main(argv=None):
     # The memory viewer: a child process with the settings file of the user. It starts beside the first answers of
     # this server, and again at a request when it is gone.
     memory = memory_front.Child(store_lib.config_path().parent / memory_front.SETTINGS, walkr_front.child_env(), log)
-    logins = login_lib.Logins(store_lib.config_path().parent / login_lib.VERIFIER)
+    logins = login_lib.Logins(store_lib.config_path().parent / login_lib.VERIFIER,
+                              sessions_path=store_lib.state_dir() / login_lib.SESSIONS_FILE, log=log)
     if logins.current() is None:
         log('login: no valid verifier file; each protected route is refused until servr login rotate')
     # The bind comes first: a server that cannot bind writes no token file, so the tokens of a running server stay.
@@ -2200,17 +3041,20 @@ def main(argv=None):
     rail = rail_front.RailHub(*rail_upstream, log=log) if rail_upstream else None
     server = Server(args.port, store, memory=memory, public=public, logins=logins, public_site=public_site,
                     tailnet_conflict=conflict_host, rail=rail,
-                    rail_host_name=owner_rail_host_name(config_data, config_error))
+                    rail_host_name=owner_rail_host_name(config_data, config_error),
+                    app_pages=app_pages_setting(config_data, config_error))
+    server.app_manager.current()
     server.push.startup_log()
     server.cli_token = events.write_token(store_lib.state_dir(), login_lib.CLI_TOKEN_FILE)
     hub = server.hub = events.Hub(events.write_token(store_lib.state_dir()), lambda: artifact_facts(str(store)),
                                   lambda: module_states(memory))
     # The serve host has its own listener only when the tailnet keys are valid at the start (before other threads,
     # because serve_socket sets the umask).
-    socket_path = store_lib.state_dir() / SERVE_SOCKET
+    socket_path = store_lib.serve_socket_path()
     unix = serve_socket(server, socket_path) if tailnet_config(server) else None
     if unix is not None:
         threading.Thread(target=unix.serve_forever, daemon=True).start()
+    authentik_log(public, public_site, config_data, config_error)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     # The first sweep runs before the first answer, so a /healthz answer means that it is done.
     sweep_once(str(store))
@@ -2219,13 +3063,17 @@ def main(argv=None):
     threading.Thread(target=events.watcher, args=(hub, stop), daemon=True).start()
     threading.Thread(target=memory.target, daemon=True).start()
     server.push_watcher.sync()
+    server.queue.sync()
     log(f'listening on 127.0.0.1:{args.port}, pid {os.getpid()}, store {store}')
     try:
         server.serve_forever()
     finally:
         stop.set()
         server.push_watcher.stop()
+        # The list child first: the queue thread can wait in a bridge list, and that ends only at the stop of Terminals.
         server.terminals.stop()
+        server.configuratr.stop()
+        server.queue.stop()
         server.screens.stop()
         # Each client of the event channel gets the stop event; its thread has a moment to send it.
         watched = hub.watched()

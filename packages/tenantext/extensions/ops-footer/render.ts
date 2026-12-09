@@ -44,15 +44,17 @@ export function quotaCandidates(quota: QuotaView, paint: Paint, aged: Aged, now:
     if (at === undefined) return pad ? " ".repeat(RESET_WIDTH + 1) : "";
     const relative = `↺ ${formatRelative(at - now)}`;
     // The absolute form helps only for a far reset (7d, premium); a 5h reset stays relative.
-    const text = level === "absolute" && (!stacked || at - now >= DAY_MS) ? `${relative} · ${formatWhen(at)}` : pad ? relative.padEnd(RESET_WIDTH) : relative;
+    const text = level === "absolute" && (!stacked || at - now >= DAY_MS) ? `${relative} · ${formatWhen(at, quota.timeZone)}` : pad ? relative.padEnd(RESET_WIDTH) : relative;
     return " " + paint.fg("dim", text);
   };
   // The qualifier always stays with the date: a cached period end is never a billing date, and a past one is never upcoming.
   const period = (a: QuotaView["accounts"][number], form: PeriodForm) => {
     if (!a.period || form === "none") return undefined;
     const qualifier = a.period.state === "cached" ? "cached" : `cached, ${a.period.state}`;
-    return paint.fg("muted", `${form === "full" ? "period end" : "end"} ${formatDay(a.period.endsAt)} (${qualifier})`);
+    return paint.fg("muted", `${form === "full" ? "period end" : "end"} ${formatDay(a.period.endsAt, quota.timeZone)} (${qualifier})`);
   };
+  // The note of an account (the spend of a budget) goes with the period end: optional, never an alert, dropped before a relative reset.
+  const note = (a: QuotaView["accounts"][number], form: PeriodForm) => a.note && form !== "none" ? paint.fg("muted", form === "full" ? a.note.full : a.note.short) : undefined;
   const account = (a: QuotaView["accounts"][number], short: boolean, chip: number, low: ResetForm, normal: ResetForm, onlyLow: boolean) => {
     const name = paint.fg("muted", short ? a.short : a.label);
     if (a.alert) return `${name} ${paintAlert(paint, a.alert, aged, "✗ error")}`;
@@ -66,7 +68,7 @@ export function quotaCandidates(quota: QuotaView, paint: Paint, aged: Aged, now:
   const tail = (route: boolean) => [route && quota.route ? (quota.route.alert ? paintAlert(paint, quota.route.alert, aged) : paint.fg(quota.route.kind, quota.route.text)) : undefined, quota.stale ? paint.fg("dim", "stale") : undefined,
     quota.more ? paint.fg("dim", `+${quota.more}`) : undefined];
   const level = (short: boolean, chip: number, low: ResetForm, normal: ResetForm, onlyLow: boolean, route: boolean, minWidth = 0, form: PeriodForm = "none"): Candidate | undefined => {
-    const groups = quota.accounts.map(a => { const text = account(a, short, chip, low, normal, onlyLow); return text && joinParts([text, period(a, form)], "  "); }).filter(Boolean);
+    const groups = quota.accounts.map(a => { const text = account(a, short, chip, low, normal, onlyLow); return text && joinParts([text, period(a, form), note(a, form)], "  "); }).filter(Boolean);
     if (!groups.length) return undefined;
     // A stacked row holds one account, so reset times fit without the wide-terminal minimum.
     return { text: joinParts([...groups, ...tail(route)], "  "), minWidth: stacked ? 0 : minWidth };
@@ -121,6 +123,7 @@ export function quotaRows(quota: QuotaView, width: number, paint: Paint, aged: A
     const tail = index === (home >= 0 ? home : accounts.length - 1);
     const route = tail && quota.route ? (index === routed ? { ...quota.route, text: "◂ routed" } : quota.route) : undefined;
     const single: QuotaView = {
+      ...(quota.timeZone ? { timeZone: quota.timeZone } : {}),
       accounts: [{ ...account, label: account.label.padEnd(labelWidth), short: account.short.padEnd(shortWidth) }],
       route, stale: tail && quota.stale,
       alerts: quota.alerts.filter(a => own(a) || (tail && a.key === quota.route?.alert?.key)),
@@ -352,16 +355,27 @@ function serviceText(s: IntegrationSnapshot, now: number): string {
 }
 /** Every value the footer hides stays here: tokens, cache, cost, host, session, paths, worktrees, all windows with absolute resets, counts, routing, freshness. */
 /** The report line for a missing `Antigravity` row. It holds the reason only, never text of the `agy` payload. */
-function antigravityAbsentLine(absent: DashboardSnapshot["antigravityAbsent"]): string {
+function antigravityAbsentLine(absent: DashboardSnapshot["antigravityAbsent"], timeZone?: string): string {
   if (!absent) return "";
   const reason = absent.reason === "no-agy" ? "agy is not on the PATH"
     : absent.reason === "no-sign-in" ? `no agy sign-in file; on a computer that keeps the sign-in in a keyring, set antigravityUsage to "on"`
-    : absent.reason === "back-off" ? `agy asked for a sign-in or did not answer in time; no run until ${new Date(absent.until).toISOString()} (local ${formatLocalTime(absent.until)})`
+    : absent.reason === "back-off" ? `agy asked for a sign-in or did not answer in time; no run until ${new Date(absent.until).toISOString()} (local ${formatLocalTime(absent.until, timeZone)})`
     : absent.reason === "api-key" ? "agy has an API-key sign-in, which has no account quota"
     : `antigravityUsage is "off"`;
   return `ANTIGRAVITY not shown: ${reason}`;
 }
-export function detailedReport(data: DashboardSnapshot, context: ContextService, now = Date.now(), rows?: { settings: Settings; width: number }): string {
+/** The report line for a missing `OpenRouter` row. It holds the reason only, never the key or text of the payload. */
+function openrouterAbsentLine(absent: DashboardSnapshot["openrouterAbsent"]): string {
+  if (!absent) return "";
+  const reason = absent.reason === "no-key" ? "no key in OPENROUTER_API_KEY or the openrouter provider of Pi"
+    : absent.reason === "no-limit" ? "the key has no budget limit; set a limit on the key at OpenRouter for a row"
+    : absent.reason === "zero-limit" ? "the budget limit of the key is $0, so it has nothing to meter"
+    : absent.reason === "rejected" ? "the key endpoint refused the key"
+    : `openrouterUsage is "off"`;
+  return `OPENROUTER not shown: ${reason}`;
+}
+/** `timeZone`: the setting of the same name; every local time of the report uses it. */
+export function detailedReport(data: DashboardSnapshot, context: ContextService, now = Date.now(), rows?: { settings: Settings; width: number }, timeZone = rows?.settings.timeZone): string {
   const dropped = rows ? droppedQuotaAccounts(data, context, rows.settings, rows.width, now) : [];
   const s = data.session;
   let contextReport: string;
@@ -377,9 +391,9 @@ export function detailedReport(data: DashboardSnapshot, context: ContextService,
     if (p?.endsAt === undefined) return `${a.label} period end: unavailable; source:${source}; billing date not verified`;
     const state = periodState(p.endsAt, p.providerCheckedAt, now);
     const checked = p.providerCheckedAt !== undefined ? `${iso(p.providerCheckedAt)} (${formatRelative(now - p.providerCheckedAt)} ago)` : "age unknown";
-    return `${a.label} period end: ${iso(p.endsAt)} (local ${formatLocalTime(p.endsAt)}); state:${state}${state === "past" ? " (not an upcoming charge)" : ""}; provider checked:${checked}; source:${source}; billing date not verified`;
+    return `${a.label} period end: ${iso(p.endsAt)} (local ${formatLocalTime(p.endsAt, timeZone)}); state:${state}${state === "past" ? " (not an upcoming charge)" : ""}; provider checked:${checked}; source:${source}; billing date not verified`;
   };
-  const windows = (a: { windows: NonNullable<typeof limits>["accounts"][number]["windows"] }) => a.windows.map(w => w.unavailable ? `${w.name} n/a` : `${w.name} ${Math.round(w.percent ?? 0)}%${w.resetsAt ? ` resets ${new Date(w.resetsAt).toISOString()} (${formatWhen(w.resetsAt)}, in ${formatRelative(w.resetsAt - now)})` : ""}`).join("; ");
+  const windows = (a: { windows: NonNullable<typeof limits>["accounts"][number]["windows"] }) => a.windows.map(w => w.unavailable ? `${w.name} n/a` : `${w.name} ${Math.round(w.percent ?? 0)}%${w.resetsAt ? ` resets ${new Date(w.resetsAt).toISOString()} (${formatWhen(w.resetsAt, timeZone)}, in ${formatRelative(w.resetsAt - now)})` : ""}`).join("; ");
   return [
     `MODEL ${s.state} ${s.provider}/${s.model} think:${s.thinking}`,
     `Session:${s.session}; host:${s.hostname}; remote:${s.remote ? "yes" : "no"}; duration:${Math.max(0, Math.floor((now - s.startedAt) / 1000))}s`,
@@ -400,7 +414,9 @@ export function detailedReport(data: DashboardSnapshot, context: ContextService,
     data.copilot ? [freshnessLine("COPILOT", data.copilot), `source:${data.copilot.source ?? "n/a"}; plan:${data.copilot.plan ?? "n/a"}`,
       ...data.copilot.accounts.map(a => `${a.label}: ${a.state}; ${a.windows.map(w => w.unavailable ? `${w.name} n/a` : `${w.name} ${Math.round(w.percent ?? 0)}%${w.entitlement !== undefined && w.remaining !== undefined ? ` (${Math.round(w.entitlement - w.remaining)}/${Math.round(w.entitlement)} used)` : ""}${w.resetsAt ? ` resets ${new Date(w.resetsAt).toISOString()} (in ${formatRelative(w.resetsAt - now)})` : ""}`).join("; ") || "no windows"}`)].join("\n") : "COPILOT not detected (see /copilot-usage)",
     data.antigravity ? [freshnessLine("ANTIGRAVITY", data.antigravity), ...data.antigravity.accounts.map(a => `${a.label} (Gemini group): ${a.state}; ${windows(a) || "no windows"}`),
-      ...data.antigravity.other.map(g => `Antigravity group ${safeText(g.name)}: ${windows(g) || "no windows"}`)].join("\n") : antigravityAbsentLine(data.antigravityAbsent),
+      ...data.antigravity.other.map(g => `Antigravity group ${safeText(g.name)}: ${windows(g) || "no windows"}`)].join("\n") : antigravityAbsentLine(data.antigravityAbsent, timeZone),
+    data.openrouter ? [freshnessLine("OPENROUTER", data.openrouter), ...data.openrouter.accounts.map(a => `${a.label}: ${a.state}; ${windows(a) || "no windows"}${a.note ? `; ${a.note.full}` : ""}`)].join("\n")
+      : openrouterAbsentLine(data.openrouterAbsent),
     dropped.length ? `Quota rows not shown: ${dropped.join(", ")}. The row budget is maximumRows:${rows!.settings.maximumRows} in the ops-footer settings; a larger value shows them.` : "",
     ...data.integrations.map(i => freshnessLine(i.source, i) + "; " + serviceText(i, now)),
     ...memoryGroups(data, now).map(g => g.text),

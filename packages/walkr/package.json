@@ -15,6 +15,11 @@
     "prompts",
     "docs",
     "mirror",
+    "app/package.json",
+    "app/package-lock.json",
+    "app/src",
+    "app/tsconfig.json",
+    "app/vite.config.ts",
     "install.sh",
     "INSTALL.md",
     "CHANGELOG.md",
@@ -25,8 +30,9 @@
   "engines": {
     "node": ">=20.19.0"
   },
+  "//": "npm test names test/*.test.js: with no file argument, node --test would also run the vitest files of app/tests/, which fail under node:test (app/ runs them with its own npm test).",
   "scripts": {
-    "test": "node --import ./test/no-sheprd-link.js --test --test-force-exit --test-timeout=60000",
+    "test": "node --import ./test/no-sheprd-link.js --test --test-force-exit --test-timeout=60000 test/*.test.js",
     "start": "node src/cli.js"
   },
   "keywords": [

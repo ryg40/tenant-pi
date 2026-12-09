@@ -7,7 +7,7 @@
  * the Pi footer's own render code in tenant-pi (packages/tenantext/extensions/ops-footer).
  *
  * Rows: model and usage, directory and agent state, context bar, the quota rows of the Pi footer of one Pi profile
- * (Codex accounts, Claude, Copilot, Antigravity) with OpenViking status, then services with a problem. Rows that Pi
+ * (Codex accounts, Claude, Copilot, Antigravity, OpenRouter) with OpenViking status, then services with a problem. Rows that Pi
  * fills from Pi-only sources (LLM Wiki, MCP, work queue) have no source here and stay absent. The waits of `ask.py` and
  * `watch.py` of the herdr skill are a row of the kit panel above the prompt (claude-code/hooks/panel.tsx), not of this script.
  *
@@ -27,11 +27,16 @@
  *               copilot-usage.json, one probe per `pollSeconds` of that file.
  *   Antigravity <profile>/ops-footer/settings.json `antigravityUsage` not `off`, `agy` on the PATH and, in `auto`, its
  *               sign-in file. Shared reading: antigravity-usage.json, the file of the Pi footer, with its claim rules.
+ *   OpenRouter  <profile>/ops-footer/settings.json `openrouterUsage` not `off`, and OPENROUTER_API_KEY in the environment
+ *               (the Pi footer can also take the key of the Pi `openrouter` provider; this script reads no login file for it).
+ *               Shared reading: openrouter-usage.json, the file of the Pi footer, with its claim rules.
  *   Claude      the logic below; <profile>/anthropic-usage/settings.json `mode` `off` removes the row.
  * The foreground run never asks an endpoint: an old reading starts one background run of this script
  * (`--refresh-quota <meter>`). That run takes the lock <meter>.lock (an exclusive create) and claims the reading with
  * `attemptAt`, so one process of the host asks an endpoint in one poll period. An old reading shows `stale`, as in Pi.
- * The row budget `maximumRows` comes from the profile's footer settings too, so the same rows fit.
+ * The row budget `maximumRows` comes from the profile's footer settings too, so the same rows fit. The time zone of the
+ * shown times is `timeZone` of the profile's footer settings, else of ~/.pi/agent/ops-footer/settings.json, else the system zone
+ * (an unknown name in the file that sets it gives the system zone, as in Pi).
  *
  * Claude quota chips: `5h` and `7d` come from the status line JSON. A model-scoped weekly limit
  * (for example `fable`) is not in that JSON. It comes from the usage reading that Claude Code keeps
@@ -477,6 +482,11 @@ function profileExtension(name) {
   });
 }
 const quotaPath = name => join(CACHE, `${name}.json`);
+/** The zone name when the runtime knows it, as `validTimeZone` of ops-footer/settings.ts; else `undefined` (the system zone). */
+function validTimeZone(value) {
+  if (typeof value !== "string" || !value.trim() || value.length > 64) return undefined;
+  try { return new Intl.DateTimeFormat("en-US", { timeZone: value.trim() }).resolvedOptions().timeZone; } catch { return undefined; }
+}
 /** A reading is due when no process claimed it in the poll period. A claim from a clock that went back does not hold. */
 const quotaDue = (now, stored, pollMs) => { const since = now - (num(stored?.attemptAt) ?? -Infinity); return !(since >= 0 && since < pollMs); };
 /** Codex poll period of the status line in seconds (default 300; PI_FOOTER_CODEX_POLL sets another value, at least 60). */
@@ -617,12 +627,34 @@ async function refreshAntigravity() {
   // checkAntigravity keeps every rule of the Pi footer: the gate, the back-off and the claim `attemptAt` of the shared file.
   await withLock("antigravity-usage", () => ag.checkAntigravity(undefined, { usage: setting === "on" ? "on" : "auto" }));
 }
+/**
+ * The OpenRouter row from the shared reading of the Pi footer, for the key of OPENROUTER_API_KEY only: a reading of another
+ * key (another hash) is not shown. A due reading starts a background run of `checkOpenRouter` itself.
+ */
+async function openrouterRows(now, adapters, footer) {
+  if (!profileExtension("ops-footer") || profileSettings("ops-footer")?.openrouterUsage === "off") return undefined;
+  const or = await load("extensions/ops-footer/openrouter.ts");
+  const key = or.openrouterEnvKey(process.env);
+  if (!key) return undefined;
+  const stored = or.readStored(or.openrouterReadingPath(process.env));
+  const hash = or.keyHash(key);
+  if (stored.key !== hash || quotaDue(now, stored, or.OPENROUTER_POLL_MS + 2000) || or.resetPassed(stored, now)) spawnScript(["--refresh-quota", "openrouter"]);
+  if (stored.key !== hash || !stored.reading || stored.at === undefined || stored.at > now) return undefined;
+  return adapters.openrouterStatus({ kind: "reading", at: stored.at, reading: stored.reading }, quotaFloor(footer.healthPollSeconds));
+}
+async function refreshOpenRouter() {
+  if (!profileExtension("ops-footer") || profileSettings("ops-footer")?.openrouterUsage === "off") return;
+  const or = await load("extensions/ops-footer/openrouter.ts");
+  // checkOpenRouter keeps every rule of the Pi footer: the key gate and the claim `attemptAt` of the shared file.
+  await withLock("openrouter-usage", () => or.checkOpenRouter(undefined, {}));
+}
 async function refreshQuota(meter) {
   mkdirSync(CACHE, { recursive: true, mode: 0o700 });
   removeOldTemporaries(Date.now());
   if (meter === "codex") await refreshCodex();
   else if (meter === "copilot") await refreshCopilot();
   else if (meter === "antigravity") await refreshAntigravity();
+  else if (meter === "openrouter") await refreshOpenRouter();
 }
 
 // --- Paint --------------------------------------------------------------------------------------------------------
@@ -682,6 +714,9 @@ async function main(raw) {
     gitCacheMs: 1000, gitIdlePollSeconds: 15, showHealthyServices: footer.showHealthyServices === true,
     showUnavailableOptionalSources: footer.showUnavailableOptionalSources === true, healthUrls: footer.healthUrls ?? {},
   };
+  // The profile value comes first. An unknown zone name of the file that sets it gives the system zone, as in Pi.
+  const timeZone = validTimeZone(profileFooter.timeZone !== undefined ? profileFooter.timeZone : footer.timeZone);
+  if (timeZone) settings.timeZone = timeZone;
   const meterFile = readJson(join(PI_AGENT, "context-meter", "settings.json")) ?? {};
   const meter = {
     enabled: true, preparePercent: num(meterFile.preparePercent) ?? 60, transitionPercent: num(meterFile.transitionPercent) ?? 75,
@@ -702,8 +737,9 @@ async function main(raw) {
   const startedIn = input.workspace?.project_dir || cwd;
   // A failed meter of the profile gives no row; it never takes the status line down.
   const quiet = promise => promise.catch(error => { if (process.env.PI_FOOTER_DEBUG) console.error(error); return undefined; });
-  const [git, integrations, limits, copilot, antigravity] = await Promise.all([new GitAdapter(1500, 1000).refresh(cwd, true), healthChecks(settings, now),
-    quiet(codexRows(now, adapters, quotaFooter)), quiet(copilotRows(now, adapters, quotaFooter)), quiet(antigravityRows(now, adapters, quotaFooter))]);
+  const [git, integrations, limits, copilot, antigravity, openrouter] = await Promise.all([new GitAdapter(1500, 1000).refresh(cwd, true), healthChecks(settings, now),
+    quiet(codexRows(now, adapters, quotaFooter)), quiet(copilotRows(now, adapters, quotaFooter)), quiet(antigravityRows(now, adapters, quotaFooter)),
+    quiet(openrouterRows(now, adapters, quotaFooter))]);
   const claudeOff = loadMode(profileSettings("anthropic-usage")) === "off";
 
   const window = input.context_window ?? {};
@@ -730,7 +766,7 @@ async function main(raw) {
       input: scan.totals.input, output: scan.totals.output, cacheRead: scan.totals.cacheRead, cacheWrite: scan.totals.cacheWrite,
       cost: num(input.cost?.total_cost_usd) ?? 0, tools: scan.tools, pending: false,
     },
-    git, limits, copilot, antigravity, anthropic: claudeOff ? undefined : await anthropicRows(input, now, usagePollMs), integrations, extensionStatuses: 0, conflict: false,
+    git, limits, copilot, antigravity, openrouter, anthropic: claudeOff ? undefined : await anthropicRows(input, now, usagePollMs), integrations, extensionStatuses: 0, conflict: false,
     ...(integrations.some(s => s.source === "OV") || pluginEnabled("openviking-memory") ? { memory: { ov: openVikingMemory(input.session_id, now) } } : {}),
   };
 

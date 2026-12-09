@@ -1,5 +1,5 @@
 {
-  "comment": "The contract of the scripts of this skill: the exit codes of ask.py, spawn.py, watch.py, delegate.py, handoff.py and role_set.py with a short meaning, the marker lines of ask.py (on exit 3 or 4, a line that starts with not_sent_line_prefix: the prompt was not sent; on exit 4, a line that starts with blocked_line_prefix: the prompt was sent, then the target stopped on a question or an approval), and the backend refusal codes of each script. ask.py, spawn.py, watch.py, delegate.py, handoff.py, role_set.py and the herdr-watch extension read this file. The roles are in roles.json. The tables in SKILL.md and SPAWN.md tell an agent what to do for each code.",
+  "comment": "The contract of the scripts of this skill: the exit codes of ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, role_set.py and auto_approve.py with a short meaning, the marker lines of ask.py (on exit 3 or 4, a line that starts with not_sent_line_prefix: the prompt was not sent; on exit 4, a line that starts with blocked_line_prefix: the prompt was sent, then the target stopped on a question or an approval), and the backend refusal codes of each script. ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, role_set.py, auto_approve.py and the herdr-watch extension read this file. The roles are in roles.json. The tables in SKILL.md and SPAWN.md tell an agent what to do for each code.",
   "ask": {
     "exit": {
       "reply": { "code": 0, "meaning": "reply" },
@@ -32,7 +32,7 @@
     "exit": {
       "ready": { "code": 0, "meaning": "the result file is a regular file and not empty" },
       "usage": { "code": 2, "meaning": "usage error, or (--blocked) the backend refusal" },
-      "blocked": { "code": 4, "meaning": "--blocked: the pane waits on a question or an approval, read the screen" },
+      "blocked": { "code": 4, "meaning": "--blocked: the pane waits on a question or an approval that the auto-approval does not answer, read the screen" },
       "timeout": { "code": 124, "meaning": "timeout, the file is not ready; run watch.py again" }
     }
   },
@@ -58,10 +58,19 @@
       "record_failed": { "code": 6, "meaning": "could not complete exclusion or record acceptance; inspect rollback and restoration before proceeding" },
       "send_failed": { "code": 7, "meaning": "work delivery unconfirmed; the successor owns the work. The old pane may stay open. Inspect successor and journal; never repeat the prompt" },
       "close_failed": { "code": 8, "meaning": "work delivered to the sole successor; old pane kept for job or question recovery, or closure unconfirmed. Inspect successor and journal; do not retry" },
-      "jobs_running": { "code": 9, "meaning": "job scan unknown or unsupported, or jobs remain after --job-wait; nothing started" }
+      "jobs_running": { "code": 9, "meaning": "job scan unknown or unsupported, or jobs remain after --job-wait; nothing started" },
+      "task_role": { "code": 10, "meaning": "--check-caller: the calling pane has a task role (worker, reviewer, researcher or scout); stop without running any handoff step" }
     },
     "accepted_marker": "HANDOFF-ACCEPTED",
     "retired_role": "retired-coordinator"
+  },
+  "free_review": {
+    "comment": "free_review.py: the advisory free reviewer beside the main reviewer, and its ledger. Each exit of run, task and record except a usage error is 0: the free review is no part of the merge gate.",
+    "exit": {
+      "ok": { "code": 0, "meaning": "done; also: the state is off and nothing was started, or a run was skipped and the ledger has a skip line" },
+      "refused": { "code": 1, "meaning": "on refused: no coordinator record, no valid config file, or a model that the Pi list does not name; the state stays off" },
+      "usage": { "code": 2, "meaning": "usage error or the backend refusal; nothing was started" }
+    }
   },
   "role_set": {
     "command": "herdr-role-set",
@@ -75,9 +84,25 @@
       "invalid": { "code": 2, "meaning": "bad input: unknown label, unknown version, or missing or invalid space (empty, whitespace, control character, or invalid UTF-8)" }
     }
   },
+  "auto_approve": {
+    "comment": "auto_approve.py: the switch of the auto-approval of agy permission cards for one Herdr space (on needs the words of the owner), and the answer step that watch.py --blocked makes and the herdr-watch extension runs after an exit 4 of ask.py. A card counts only when the screen ends with it: the header and the question of a kind in cards, answer 1 with the cursor and the text option_1, then the hint line. The step presses only key, at most max_presses times for one card, and writes one log line for each press. Each line that it prints starts with line_prefix.",
+    "key": "1",
+    "max_presses": 2,
+    "line_prefix": "auto-approve:",
+    "hint_line_prefix": "\u2191/\u2193 Navigate \u00b7 tab Amend",
+    "cards": {
+      "mcp": { "header": "MCP", "question": "Allow calling this tool?", "option_1": "Yes, allow tool call", "options": 6 },
+      "command": { "header": "Command", "question": "Run this command?", "option_1": "Yes, run command", "options": 4 }
+    },
+    "exit": {
+      "done": { "code": 0, "meaning": "done; answer: the card is gone, or the pane waits no more, so the wait goes on" },
+      "usage": { "code": 2, "meaning": "usage error, a missing owner word, or the backend refusal; nothing was changed" },
+      "blocked": { "code": 4, "meaning": "answer: the pane waits on a question or an approval that the auto-approval does not answer, read the screen" }
+    }
+  },
   "backend": {
-    "comment": "Each script selects its backend before any terminal action. herdr1: Herdr 1 (`herdr`). core: herdr-core (`herdr-core` or `hc`) with the Herdr app; spawn.py (hc run), init.py, panes.py, ask.py, last-reply.py, close.py, handoff.py, delegate.py and watch.py --blocked are ported to it, in a terminal with the labels herdr.space and herdr.tab. With no HC_TERMINAL_ID the backend is herdr1. Else each candidate must be live and an ancestor of the calling process; when both are valid, the candidate with the nearer root (the inner one) wins; equal roots or neither: refuse. On a refusal, each script does nothing and exits with its code below. A ported script on a core terminal without these labels also refuses with its code.",
+    "comment": "Each script selects its backend before any terminal action. herdr1: Herdr 1 (`herdr`). core: herdr-core (`herdr-core` or `hc`) with the Herdr app; spawn.py (hc run), init.py, panes.py, ask.py, last-reply.py, close.py, handoff.py, delegate.py, auto_approve.py and watch.py --blocked are ported to it, in a terminal with the labels herdr.space and herdr.tab. With no HC_TERMINAL_ID the backend is herdr1. Else each candidate must be live and an ancestor of the calling process; when both are valid, the candidate with the nearer root (the inner one) wins; equal roots or neither: refuse. On a refusal, each script does nothing and exits with its code below. A ported script on a core terminal without these labels also refuses with its code.",
     "names": ["herdr1", "core"],
-    "refusal_exit": { "ask": 2, "spawn": 2, "handoff": 2, "init": 1, "panes": 1, "close": 1, "last-reply": 1, "delegate": 2, "watch": 2 }
+    "refusal_exit": { "ask": 2, "spawn": 2, "handoff": 2, "init": 1, "panes": 1, "close": 1, "last-reply": 1, "delegate": 2, "watch": 2, "free_review": 2, "auto_approve": 2 }
   }
 }

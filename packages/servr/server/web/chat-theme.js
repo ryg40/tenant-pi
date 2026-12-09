@@ -2,7 +2,7 @@
 //
 // Themes: the four Chatr themes (torch-light, statue-light, statue-dark, day "Fleet / Soft Day"). With no saved
 // override, the default follows the phone's light/dark setting: Torch Light in light mode, Statue Dark in dark mode.
-// Text size: A-/A+ steps from -1 to 4, defaulting to 1 (+1 step above desktop base, 17px body) and saved in
+// Text size: A-/A+ steps from -1 to 4, defaulting to 1 (+1 step above desktop base, 15.5px body) and saved in
 // localStorage. Also registers the minimal no-cache service worker (/chat/sw.js, scope /chat) for Android Chrome PWA
 // installability.
 "use strict";

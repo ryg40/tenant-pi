@@ -16,13 +16,17 @@ Actions:
   plan    print one line for each action of apply, with the same words; change nothing
   apply   1. stop with one line and exit 0 when <gemini>/config is not a folder (agy never ran); create nothing
           2. link the rules style.md and tenant-kit.md of packages/agy/rules into <gemini>/config/rules/, and
-             tenant-kit-artifactr.md only with --artifactr (else remove that link while it points into the kit)
+             tenant-kit-artifactr.md only with --artifactr (else remove that link while it points into the kit);
+             with the skill memory-search (not off, and its place the kit's link), also its rule memory-search.md of
+             packages/memory-chain/agy-rules (else remove that link while it points into the kit)
           3. link each --skill folder as <gemini>/config/skills/<name>; always link the command skills of
-             CORE_COMMAND_SKILLS (/ste and /ops-footer) from packages/agy/skills/; when herdr is in the list, also
+             CORE_COMMAND_SKILLS (/ste, /ops-footer, /bash-mode) from packages/agy/skills/; when herdr is in the list, also
              link the command skills of HERDR_COMMAND_SKILLS from there; remove each link there that points into the
              kit and is not in the list. With --walkr, link the Walkr skills (see Walkr links); without it,
-             remove the Walkr links of the kit
-          4. set the hooks.json key tenant-kit: the kit command rules for run_command
+             remove the Walkr links of the kit. A skill that the off record names for agy gets no link (see Off
+             record)
+          4. set the hooks.json key tenant-kit: the kit command rules for run_command, and the bash-mode hook for
+             the tools of BASH_MODE_MATCHER
           5. with the OpenViking Claude Code plugin only: the hooks.json key openviking, mcpServers.openviking in
              mcp_config.json and three read-only allow rules in antigravity-cli/settings.json. Without the plugin,
              remove the kit's own older ones and say so. With --mcp-codemode: the list file, mcpServers.codemode in
@@ -79,6 +83,7 @@ rules into permissions.allow, one group per line of the plan:
   --skill heliumpublic  command(heliumpublic tab), get, snapshot, screenshot and open: the five allowed command
                    prefixes (tab also opens and closes a tab, open navigates, and screenshot writes a local file); no
                    rule for a click, a fill, eval or screen-task, so agy asks before them
+  --skill memory-search  command(node <dir>/search.mjs) in the two kinds of path: the search command of the skill
 <config home> is XDG_CONFIG_HOME when it is absolute, else ~/.config; <state home> is XDG_STATE_HOME when it is
 absolute, else ~/.local/state. The herdr-core runtime folder is <XDG_RUNTIME_DIR>/herdr-core when XDG_RUNTIME_DIR is
 absolute; else the kit writes no such rule and says so.
@@ -115,6 +120,13 @@ written after settings.json, the same way as the allow-rules record and with the
 link, invalid JSON or of another shape gives one `skipped:` line, and the kit then sets and deletes no statusLine.
 The edits of permissions.allow and statusLine are one write of settings.json, so a run makes at most one backup of
 it.
+
+Off record: ~/.local/share/tenant-pi/skills-off.json (scripts/kit_skills_off.py) names the skills that the owner
+turned off for agy on the Configuratr page of Servr. For each such skill of the list (a --skill folder or a command
+skill), plan and apply print one line `off: ...`; apply adds no link and keeps the place as it is, also a link there.
+An off herdr brings no herdr command skill, and an off skill gets no sandbox rule. An off memory-search also loses
+its rule link memory-search.md. A missing record turns nothing off;
+a bad record gives one `skipped:` line and turns nothing off.
 
 Links: a free place gets a link; a broken link or a link into the kit is replaced; each other file, folder or link
 stays byte-equal, with one line `skipped: ...`. A link is the kit's when its own target path (the first hop, not
@@ -161,6 +173,10 @@ import subprocess  # noqa: E402
 import tempfile  # noqa: E402
 
 KIT = Path(__file__).resolve().parents[1]
+if str(KIT) not in sys.path:
+    sys.path.insert(0, str(KIT))
+from scripts import kit_skills_off  # noqa: E402
+
 PACKAGE = KIT / "packages" / "agy"
 RULES = ("style.md", "tenant-kit.md")
 ARTIFACTR_RULE = "tenant-kit-artifactr.md"
@@ -170,25 +186,32 @@ DUMMIES_SKILL = KIT / "packages" / "tenantext" / "skills" / "coordinator-skills"
 # The command-line scripts of the herdr skill that an agent pane runs. A rule command(<prefix>) of agy matches the
 # words of the command literally, so each script needs its own rule; a folder rule would not match.
 HERDR_SCRIPTS = ("init.py", "panes.py", "spawn.py", "ask.py", "last-reply.py", "close.py", "handoff.py",
-                 "resources.py", "watch.py", "delegate.py")
+                 "resources.py", "watch.py", "delegate.py", "free_review.py")
 # The commands of the dummies skill that an agent pane runs outside the sandbox. The state check gets the word status
 # in its rule, so the words on, off, log and format of state.py, which change the state file, keep the normal approval.
 DUMMIES_COMMANDS = ("page.py", "state.py status")
-# The command-line scripts of the herdr skill that no agent pane runs: role_set.py is the Start helper of the Herdr
-# app (herdr-role-set) and runs with no pane terminal. They get no rule.
-HERDR_NOT_PANE = ("role_set.py",)
+# The command-line scripts of the herdr skill that get no rule. role_set.py is the Start helper of the Herdr app
+# (herdr-role-set) and runs with no pane terminal. auto_approve.py turns the auto-approval of agy permission cards on
+# with the words of the owner: in an agy pane it keeps the normal approval of agy (watch.py imports it, no command).
+HERDR_NOT_PANE = ("role_set.py", "auto_approve.py")
 # The agy command skills of packages/agy/skills/ that belong to the herdr skill.
-HERDR_COMMAND_SKILLS = ("handoff_coordinator", "spawn_agent")
-# The agy command skills of packages/agy/skills/ of the core of the component: /ste and /ops-footer. apply links them
+HERDR_COMMAND_SKILLS = ("handoff_coordinator", "spawn_agent", "free-review")
+# The agy command skills of packages/agy/skills/ of the core of the component: /ste, /ops-footer and /bash-mode. apply links them
 # always, also with no --skill.
-CORE_COMMAND_SKILLS = ("ste", "ops-footer")
+CORE_COMMAND_SKILLS = ("ste", "ops-footer", "bash-mode")
+# The agy tools that the bash-mode hook checks: read_file and the tools of HARNESS_TOOLS.agy.removed in
+# packages/tenantext/claude-code/scripts/bash-mode-rules.mjs. The hook denies a call only while /bash-mode is on.
+BASH_MODE_MATCHER = "read_file|write_file|edit_file|search_web|grep_search|list_dir|read_url_content"
 # The skills of the module walkr (SKILL_NAMES of packages/walkr/src/setup.js). Their kit folders are templates, so agy
 # gets a link to the copy that the Walkr setup renders into ~/.agents/skills/<name>.
 PLANNING_SKILLS = ("walkr-wayfinder", "walkr-grill-me")
 WALKR_SKILLS = ("walkr", "walkr-compare", "walkr-feedback") + PLANNING_SKILLS
 OKKNOW_RULES = ("command(okknow read)", "command(okknow ls)", "command(okknow search)")
 HELIUMPUBLIC_RULES = tuple("command(heliumpublic " + name + ")" for name in ("tab", "get", "snapshot", "screenshot", "open"))
-SANDBOX_SKILLS = ("herdr", "dummies", "okknow", "heliumpublic")
+# The agy skill and rule of the module memory-search; the rule links only with the skill.
+MEMORY_SEARCH_SKILL = KIT / "packages" / "memory-chain" / "agy-skills" / "memory-search"
+MEMORY_SEARCH_RULE = KIT / "packages" / "memory-chain" / "agy-rules" / "memory-search.md"
+SANDBOX_SKILLS = ("herdr", "dummies", "okknow", "heliumpublic", "memory-search")
 PLUGIN_CACHE = Path(".claude", "plugins", "cache", "openviking", "openviking-memory")
 PROXY = Path("servers", "mcp-proxy.mjs")
 # The OpenViking hooks: (event, file, timeout in seconds).
@@ -300,7 +323,9 @@ def hook_entry(path, timeout):
 def kit_hooks_key():
     return {
         "PreToolUse": [{"matcher": "run_command",
-                        "hooks": hook_entry(PACKAGE / "hooks" / "pre-tool-use.mjs", 10)}],
+                        "hooks": hook_entry(PACKAGE / "hooks" / "pre-tool-use.mjs", 10)},
+                       {"matcher": BASH_MODE_MATCHER,
+                        "hooks": hook_entry(PACKAGE / "hooks" / "bash-mode.mjs", 10)}],
         "SessionStart": hook_entry(PACKAGE / "hooks" / "travelr-job.mjs", 10),
     }
 
@@ -459,7 +484,11 @@ def sandbox_groups(home, gemini, env):
                 commands((link / "dummies" / "scripts", DUMMIES_SKILL / "scripts"), DUMMIES_COMMANDS))]
     okknow = [("okknow read ls search (command, outside the sandbox)", [(rule, None) for rule in OKKNOW_RULES])]
     heliumpublic = [("heliumpublic tab get snapshot screenshot open (command, outside the sandbox)", [(rule, None) for rule in HELIUMPUBLIC_RULES])]
-    return {"herdr": herdr, "dummies": dummies, "okknow": okknow, "heliumpublic": heliumpublic}, notes
+    memory = [("memory-search search.mjs (command, outside the sandbox)",
+               [("command(node " + str(folder / "search.mjs") + ")", folder)
+                for folder in (link / "memory-search" / "scripts", MEMORY_SEARCH_SKILL / "scripts")])]
+    return {"herdr": herdr, "dummies": dummies, "okknow": okknow, "heliumpublic": heliumpublic,
+            "memory-search": memory}, notes
 
 
 RECORD = "tenant-kit-allow-rules.json"
@@ -468,7 +497,7 @@ STATUSLINE_RECORD = "tenant-kit-statusline.json"
 
 def kit_rule_texts(groups):
     """Each allow rule text that the kit can write for the current paths: the three OpenViking rules and each
-    sandbox rule of the four skills. The kit uses it only to count the entries of the user with such a text."""
+    sandbox rule of the five skills. The kit uses it only to count the entries of the user with such a text."""
     return set(ALLOW) | {CODEMODE_RULE} | {rule for skill in groups.values() for _, rules in skill
                                            for rule, path in rules if path is None or not unsafe(path)}
 
@@ -572,7 +601,7 @@ class Run:
         """A link at a Walkr place that the kit may replace or delete: a link into the kit or a Walkr link."""
         return is_kit_link(dest) or is_walkr_link(dest, self.home)
 
-    def rules(self, artifactr):
+    def rules(self, artifactr, memory_search=False):
         folder = self.config / "rules"
         if not self.safe_dir(folder, create=True):
             return
@@ -580,22 +609,31 @@ class Run:
             self.link(PACKAGE / "rules" / name, folder / name)
         if not artifactr:
             self.unlink_kit(folder / ARTIFACTR_RULE)
+        if memory_search:
+            self.link(MEMORY_SEARCH_RULE, folder / MEMORY_SEARCH_RULE.name)
+        else:
+            self.unlink_kit(folder / MEMORY_SEARCH_RULE.name)
 
-    def skills(self, skills, walkr):
+    def skills(self, skills, walkr, off=frozenset()):
         folder = self.config / "skills"
         if not self.safe_dir(folder, create=True):
             return
         wanted = list(skills) + [PACKAGE / "skills" / name for name in CORE_COMMAND_SKILLS]
         herdr = skill_src(skills, "herdr")
-        if herdr is not None:
+        if herdr is not None and herdr.name not in off:
             # The command skills read files of the herdr link, so they come only when that place is the kit's.
             if kit_place(self.gemini, folder / "herdr", herdr):
                 wanted += [PACKAGE / "skills" / name for name in HERDR_COMMAND_SKILLS]
             else:
                 self.say("skipped: the command skills " + ", ".join(HERDR_COMMAND_SKILLS) + ": the place "
                          + str(folder / "herdr") + " is not the kit's link")
+        # An off skill stays in names, so its place stays as it is.
         names = {skill.name for skill in wanted}
         for skill in wanted:
+            if skill.name in off:
+                self.say("off: " + str(folder / skill.name) + " (turned off for agy in "
+                         + str(kit_skills_off.path(self.home)) + "); no link")
+                continue
             self.link(skill, folder / skill.name)
         for entry in sorted(folder.iterdir()) if folder.is_dir() else ():
             if entry.name not in names:
@@ -832,7 +870,7 @@ class Run:
                      "writes no sandbox rule")
             return [], set(ALLOW)
         names = {skill.name for skill in skills}
-        expected = {"herdr": HERDR_SKILL, "dummies": DUMMIES_SKILL}
+        expected = {"herdr": HERDR_SKILL, "dummies": DUMMIES_SKILL, "memory-search": MEMORY_SEARCH_SKILL}
         wanted = []
         for skill in SANDBOX_SKILLS:
             if skill not in names:
@@ -865,12 +903,12 @@ class Run:
                     self.say(note)
         if any(rule.startswith("command(") for rule in wanted):
             self.say("warning: the command(...) rules let the named Herdr scripts, page.py, state.py status, three "
-                     "read-only okknow commands and the five allowed command prefixes of heliumpublic (tab, get, "
+                     "read-only okknow commands, the five allowed command prefixes of heliumpublic (tab, get, "
                      "snapshot, screenshot, open; tab also opens and closes a tab, open navigates, and screenshot "
-                     "writes a local file) leave the agy terminal sandbox with no question; they apply to a new agy "
-                     "session")
+                     "writes a local file) and the memory-search command leave the agy terminal sandbox with no "
+                     "question; they apply to a new agy session")
         if not wanted:
-            self.say("sandbox: no herdr, dummies, okknow or heliumpublic skill; no sandbox rules")
+            self.say("sandbox: no herdr, dummies, okknow, heliumpublic or memory-search skill; no sandbox rules")
         return wanted, kit_rule_texts(groups)
 
     def read_record(self):
@@ -1072,8 +1110,22 @@ class Run:
         if not self.config.is_dir():
             self.say("agy: " + str(self.config) + " is absent. Run agy one time and sign in, then run the installer again.")
             return
-        self.rules(artifactr)
-        self.skills(skills, walkr)
+        off, note = kit_skills_off.read(self.home)
+        if note:
+            self.say(note)
+        off = off["agy"]
+        # The rule of memory-search names the skill, so it comes only when the skill place is the kit's (as sandbox()).
+        memory_search = skill_src(skills, "memory-search")
+        memory_rule = memory_search is not None and "memory-search" not in off
+        place = link_place(self.gemini, "memory-search")
+        if memory_rule and not (memory_search == MEMORY_SEARCH_SKILL
+                                and kit_place(self.gemini, place, MEMORY_SEARCH_SKILL)):
+            self.say("skipped: the rule " + MEMORY_SEARCH_RULE.name + ": the place " + str(place)
+                     + " is not the kit's link")
+            memory_rule = False
+        self.rules(artifactr, memory_rule)
+        self.skills(skills, walkr, off)
+        skills = [skill for skill in skills if skill.name not in off]
         plugin = plugin_root(self.home)
         if not plugin:
             self.say("openviking: no OpenViking Claude Code plugin in " + str(self.home / PLUGIN_CACHE)

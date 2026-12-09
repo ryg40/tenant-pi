@@ -4,6 +4,7 @@
 // Plain ESM with no import of Pi. `call(name, args, signal)` runs one store tool; only the three literal names
 // of STORE_CALLS reach it, never a name from data. `wiki_recall` runs only as the fallback of the reader.
 import { stripPrivacyTokens } from "./decider-rank.mjs";
+import { nextStep } from "./next.mjs";
 
 // The store tools, as literals, in store order. The wiki entry is the fallback of `readWiki`.
 const STORE_CALLS = [
@@ -244,6 +245,16 @@ export function readRanking(reply, hits) {
 }
 
 /**
+ * Add the field `next`: one short line that says what to do with this result, so a model needs no skill read
+ * to use it. `nextStep` builds it, the same as the MCP server of Claude Code. `fitResult` runs after it and can
+ * drop the last excerpt of a long result; at least one excerpt stays, so the line still fits.
+ */
+export function withNext(result) {
+	const counts = { excerpts: result.excerpts.length, pointers: result.pointers.length, failed: result.unavailable.length > 0 || result.partial.length > 0 };
+	return { ...result, next: nextStep(counts, "an openviking id with openviking_read, a ~/ path with read") };
+}
+
+/**
  * The result object under MAX_RESULT characters as JSON: the pointers go first, then the excerpts get shorter,
  * then the last excerpt goes. It changes `result` in place and returns it.
  */
@@ -262,7 +273,7 @@ export function fitResult(result) {
  * personal wiki (see `wikiStore`); with no `readWiki`, the wiki store is the tool `wiki_recall`.
  * `rank(query, candidates, { signal })` is `rankWithDecider` or a fake; it gets the local keys `c1` ... and
  * at most 200 characters of cleaned text of each hit.
- * Returns `{ excerpts, pointers, unavailable, partial, fallback }`. It throws for no error of a store or of the ranker.
+ * Returns `{ excerpts, pointers, unavailable, partial, fallback, next }`. It throws for no error of a store or of the ranker.
  */
 export async function findMemories({ query, call, rank, signal, readWiki, storeTimeoutMs = STORE_TIMEOUT_MS, wikiReadMs = WIKI_READ_MS }) {
 	const settled = await Promise.allSettled(STORE_CALLS.map((item) => (item.store === "wiki" && readWiki
@@ -294,7 +305,7 @@ export async function findMemories({ query, call, rank, signal, readWiki, storeT
 	// A ranked answer orders the pointers too (the next hits by the decider); a fallback keeps the merged order.
 	const place = new Map((ranking.order ?? []).map((key, index) => [key, index]));
 	const byPlace = (a, b) => (place.get(a.key) ?? place.size) - (place.get(b.key) ?? place.size);
-	return fitResult({
+	return fitResult(withNext({
 		excerpts: kept.map((r) => {
 			const h = byKey.get(r.key);
 			return { store: h.src, id: h.id, title: h.title, p: r.p, text: h.text.slice(0, 300) };
@@ -303,5 +314,5 @@ export async function findMemories({ query, call, rank, signal, readWiki, storeT
 		unavailable,
 		partial,
 		fallback: ranking.fallback,
-	});
+	}));
 }

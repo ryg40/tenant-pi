@@ -182,7 +182,7 @@ for (const messageType of ["custom", "user"] as const) {
     t.mock.method(modelRuntime, "streamSimple", () => assert.fail("no real model request is allowed"));
     const { session } = await createAgentSession({
       cwd: f.dir, agentDir: f.dir, modelRuntime, resourceLoader, settingsManager,
-      model: getModel("anthropic", "claude-sonnet-4-5"), thinkingLevel: "off",
+      model: getModel("anthropic", "claude-sonnet-4-6"), thinkingLevel: "off",
       tools: [], sessionManager: SessionManager.inMemory(f.dir),
     });
     t.after(() => session.dispose());

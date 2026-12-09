@@ -27,9 +27,9 @@
   background: var(--accent-soft);
   box-shadow: none;
 }
-#app[data-mode="feedback"] .cmp-row-title { font-size: 13.5px; font-weight: 550; }
+#app[data-mode="feedback"] .cmp-row-title { font-size: 12px; font-weight: 550; }
 #app[data-mode="feedback"] .cmp-row-origin { color: var(--mute-2, var(--mute)); }
-#app[data-mode="feedback"] .cmp-row-meta { color: var(--faint); font-size: 11.5px; }
+#app[data-mode="feedback"] .cmp-row-meta { color: var(--faint); font-size: 10.5px; }
 
 /* ---- Main area: fixed strips, then the work area (board and dock). ---- */
 #app[data-mode="feedback"] .cmp-main {
@@ -49,7 +49,7 @@
 }
 #app[data-mode="feedback"] .cmp-session-head { flex-wrap: wrap; gap: 4px 10px; min-height: 36px; }
 #app[data-mode="feedback"] .cmp-session-head h1 {
-  flex: 1 1 220px; min-width: 0; overflow: hidden; font-size: 17px; font-weight: 700; line-height: 1.3;
+  flex: 1 1 220px; min-width: 0; overflow: hidden; font-size: 15.5px; font-weight: 700; line-height: 1.3;
   letter-spacing: -0.01em; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal;
 }
 #app[data-mode="feedback"] .cmp-rounds { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -90,9 +90,11 @@
 }
 
 /* ---- The board: the one scroll container. A size container, so an open tile caps itself to the board height. ---- */
+/* The stable gutter keeps the width of the board when a classic scrollbar comes or goes, so the column count of the
+   wall (720 px) cannot flip with it. */
 .fb-work [data-a2ui-id="board"] {
   display: block; flex: 1 1 0; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
-  padding: 2px 2px 16px; container: fb-board / size;
+  scrollbar-gutter: stable; padding: 2px 2px 16px; container: fb-board / size;
 }
 .fb-work [data-a2ui-id="board"] > [data-a2ui-id="outcome"] { margin-bottom: 12px; }
 .fb-work [data-a2ui-id="board"] > [data-a2ui-id="outcome"]:empty { display: none; }
@@ -167,7 +169,7 @@
   background: var(--keep-soft, var(--accent-soft)); color: var(--strong-txt);
 }
 .fb-work [data-a2ui-id="pos"] {
-  flex: none; margin-left: auto; color: var(--mute-2, var(--mute)); font-size: 12px;
+  flex: none; margin-left: auto; color: var(--mute-2, var(--mute)); font-size: 11px;
   font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 /* The chevron: a CSS shape that turns when the tile or row opens. */
@@ -180,12 +182,12 @@
 .fb-work [data-open="true"] [data-a2ui-id="pills"]::after,
 .fb-work [data-open="true"] [data-a2ui-id="row"]::after { transform: rotate(45deg); }
 
-.fb-work [data-a2ui-id="trail"] { gap: 6px; color: var(--mute-2, var(--mute)); font-size: 12px; }
-.fb-work [data-a2ui-id="trail"] .a2-caption { font-size: 12px; }
+.fb-work [data-a2ui-id="trail"] { gap: 6px; color: var(--mute-2, var(--mute)); font-size: 11px; }
+.fb-work [data-a2ui-id="trail"] .a2-caption { font-size: 11px; }
 
 .fb-work .a2-tile-heading { min-width: 0; color: var(--strong-txt); line-height: 1.3; letter-spacing: -0.005em; }
-.fb-work .a2-tile-heading.a2-h3 { font-size: 16px; font-weight: 700; }
-.fb-work .a2-tile-heading.a2-h2 { flex: 1 1 16ch; font-size: 17px; font-weight: 700; }
+.fb-work .a2-tile-heading.a2-h3 { font-size: 14.5px; font-weight: 700; }
+.fb-work .a2-tile-heading.a2-h2 { flex: 1 1 16ch; font-size: 15.5px; font-weight: 700; }
 .fb-work .a2-tile-heading > .a2-button { cursor: pointer; overflow-wrap: anywhere; }
 .fb-work .a2-tile-heading > .a2-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .fb-work [data-open="false"] .a2-tile-heading > .a2-button .a2-text {
@@ -206,7 +208,7 @@
 /* The winner line: lead word, bold label, rest; two lines at most on a folded tile. */
 .fb-work [data-a2ui-id="winner"],
 .fb-work [data-a2ui-id="asked"] {
-  display: block; color: var(--txt); font-size: 13px; line-height: 1.45;
+  display: block; color: var(--txt); font-size: 11.5px; line-height: 1.45;
 }
 .fb-work [data-open="false"] :is([data-a2ui-id="winner"], [data-a2ui-id="asked"]) {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
@@ -228,7 +230,7 @@
    scroll box of six lines at most, so the head never pushes the body and the buttons out of the tile. A lean surface
    (over the byte limit) has no toggle and shows the summary in the same box. */
 .fb-work [data-a2ui-id="head"] :is([data-a2ui-id="summary"], [data-a2ui-id="summary-box"]) {
-  color: var(--txt); font-size: 13px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
+  color: var(--txt); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .fb-work [data-a2ui-id="head"] [data-a2ui-id="summary"]:not([data-open="true"]) {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
@@ -239,7 +241,7 @@
 .fb-work [data-a2ui-id="head"] [data-a2ui-id="summary-toggle"] {
   align-self: flex-start; min-height: 0; padding: 1px 4px; margin-left: -4px; border-radius: 6px;
 }
-.fb-work [data-a2ui-id="head"] [data-a2ui-id="summary-toggle"] .a2-text { font-size: 12.5px; font-weight: 600; color: inherit; }
+.fb-work [data-a2ui-id="head"] [data-a2ui-id="summary-toggle"] .a2-text { font-size: 11.5px; font-weight: 600; color: inherit; }
 
 /* ---- Body: the inner scroll container ---- */
 .fb-work [data-a2ui-id="body"] {
@@ -254,15 +256,15 @@
 .fb-work [data-a2ui-id^="opt-exp-"],
 .fb-work [data-a2ui-id$="-prompt"],
 .fb-work [data-a2ui-id$="-exp"] {
-  max-width: 80ch; font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
+  max-width: 80ch; font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.fb-work [data-a2ui-id="settled-answer"] { font-size: 13.5px; color: var(--txt); }
+.fb-work [data-a2ui-id="settled-answer"] { font-size: 12px; color: var(--txt); }
 
 /* Earlier rounds: a fold at the top of the body, closed at start. */
 .fb-work details[data-a2ui-id="earlier"] {
   border: 1px solid var(--hair); border-radius: 10px; background: var(--rail); overflow: hidden;
 }
-.fb-work details[data-a2ui-id="earlier"] > summary { padding: 6px 12px; font-size: 12.5px; font-weight: 600; }
+.fb-work details[data-a2ui-id="earlier"] > summary { padding: 6px 12px; font-size: 11.5px; font-weight: 600; }
 .fb-work details[data-a2ui-id="earlier"] > .a2-column { gap: 12px; padding: 10px 12px 12px; border-top: 1px solid var(--hair); }
 .fb-work [data-a2ui-id="past-rounds"] { gap: 12px; }
 .fb-work [data-a2ui-surface^="fb-r-"] [data-a2ui-id="root"] { gap: 12px; }
@@ -271,12 +273,12 @@
 .fb-work .a2-chat-owner [data-a2ui-id$="-ohead"] { gap: 6px 8px; }
 .fb-work .a2-chat-owner [data-a2ui-id$="-otime"] { margin-left: auto; font-variant-numeric: tabular-nums; }
 .fb-work .a2-chat-owner [data-a2ui-id$="-comment"] {
-  font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .fb-work .a2-chat-owner [data-a2ui-id$="-pickr-head"] { font-weight: 650; }
 .fb-work .a2-chat-owner [data-a2ui-id$="-pickr-list"],
 .fb-work .a2-chat-owner [data-a2ui-id$="-pickr-chunks"] {
-  font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+  font: 11px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .fb-work .a2-chat-owner .a2-pill {
   background: color-mix(in srgb, var(--card) 72%, transparent);
@@ -287,7 +289,7 @@
   border: 1px solid var(--hair); border-radius: 10px; background: var(--rail); overflow: hidden;
 }
 .fb-work .a2-chat-agent details.a2-fold > summary {
-  padding: 7px 12px; font-size: 12.5px; font-weight: 600; color: var(--mute-2, var(--mute));
+  padding: 7px 12px; font-size: 11.5px; font-weight: 600; color: var(--mute-2, var(--mute));
 }
 .fb-work .a2-chat-agent details.a2-fold > summary:hover { background: var(--soft); color: var(--strong-txt); }
 .fb-work .a2-chat-agent details.a2-fold > .a2-column {
@@ -316,16 +318,16 @@
   flex: 0 1 auto; min-height: 120px; margin: 0; padding: 12px 16px;
   overflow-x: hidden; overflow-y: auto;
   border: 1px solid var(--hair); border-radius: 10px;
-  background: var(--rail); color: var(--txt); font: 13px/1.55 var(--mono);
+  background: var(--rail); color: var(--txt); font: 11.5px/1.55 var(--mono);
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .fb-work [data-a2ui-id="body"] > [data-a2ui-id="preview-stage"] { flex: 0 1 auto; min-height: 120px; }
 .fb-work [data-a2ui-id="preview-stage"] > .fb-preview-blocks { max-height: 100%; }
-.fb-work .fb-preview-blocks.format-markdown { font: 14.5px/1.6 var(--sans); }
+.fb-work .fb-preview-blocks.format-markdown { font: 13px/1.6 var(--sans); }
 .fb-work .fb-preview-blocks.format-markdown > * { max-width: 80ch; }
 .fb-work .fb-preview-blocks.format-markdown table,
 .fb-work .fb-preview-blocks.format-markdown pre,
-.fb-work .fb-preview-blocks.format-markdown code { font: 13px/1.6 var(--mono); }
+.fb-work .fb-preview-blocks.format-markdown code { font: 11.5px/1.6 var(--mono); }
 
 /* Archived round frames and option overviews: own zoom and resize; archived rounds and answered or Done overviews stay opaque. */
 .fb-work [data-a2ui-id$="-fwrap"] {
@@ -362,7 +364,7 @@
 .fb-work [data-a2ui-id$="-zoom"] .a2-button {
   min-width: 26px; padding: 2px 8px; border-radius: 999px;
   border-color: var(--card-border); background: var(--card); color: var(--mute-2, var(--mute));
-  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+  font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums;
 }
 .fb-work [data-a2ui-id$="-zoom"] .a2-button:disabled { opacity: 0.45; cursor: default; }
 .fb-work [data-a2ui-id$="-zoom"] .a2-button[aria-pressed="true"] {
@@ -379,7 +381,7 @@
 }
 .fb-work [data-a2ui-id^="ov-lbl-"],
 .fb-work [data-a2ui-id$="-ovlbl"] {
-  color: var(--mute-2, var(--mute)); font: 600 12px/1.3 var(--sans);
+  color: var(--mute-2, var(--mute)); font: 600 11px/1.3 var(--sans);
 }
 .fb-work [data-a2ui-id$="-ovlbl"] { padding: 5px 10px; border-bottom: 1px solid var(--hair); }
 .fb-work [data-a2ui-id^="ov-text-"],
@@ -406,10 +408,10 @@
 .fb-work [data-a2ui-id="expand-all"],
 .fb-work [data-a2ui-id^="expand-opt-"] {
   border-radius: 999px; border-color: var(--accent); color: var(--accent);
-  padding: 4px 12px; font-size: 12.5px;
+  padding: 4px 12px; font-size: 11.5px;
 }
 .fb-work [data-a2ui-id^="expand-opt-"] { align-self: flex-start; }
-.fb-work [data-a2ui-id="expand-hint"] { flex: 1 1 220px; font-size: 12.5px; line-height: 1.4; }
+.fb-work [data-a2ui-id="expand-hint"] { flex: 1 1 220px; font-size: 11.5px; line-height: 1.4; }
 
 /* ---- Foot (the item composer): comment box and buttons in one row; hint and include below ---- */
 .fb-work [data-a2ui-surface^="fb-item-"] .a2-composer[data-a2ui-id="composer"] {
@@ -423,16 +425,16 @@
 .fb-work .a2-composer[data-a2ui-id="composer"] > [data-a2ui-id="action-bar"] { display: contents; }
 .fb-work .a2-composer[data-a2ui-id="composer"] [data-a2ui-id="actions"] { grid-area: actions; flex-wrap: nowrap; gap: 6px; }
 .fb-work .a2-composer[data-a2ui-id="composer"] [data-a2ui-id="hint"] {
-  grid-area: hint; align-self: center; color: var(--mute-2, var(--mute)); font-size: 12px; line-height: 1.4;
+  grid-area: hint; align-self: center; color: var(--mute-2, var(--mute)); font-size: 11px; line-height: 1.4;
 }
 .fb-work .a2-composer[data-a2ui-id="composer"] [data-a2ui-id="hint"]:empty { display: none; }
 .fb-work .a2-composer[data-a2ui-id="composer"] > [data-a2ui-id="include"] {
-  grid-area: include; justify-self: end; padding: 0; color: var(--mute-2, var(--mute)); font-size: 12.5px;
+  grid-area: include; justify-self: end; padding: 0; color: var(--mute-2, var(--mute)); font-size: 11.5px;
 }
 .fb-work .a2-composer[data-a2ui-id="composer"] textarea.a2-input {
   display: block; width: 100%; box-sizing: border-box; height: 38px; min-height: 38px; max-height: 120px;
   padding: 8px 12px; border: 1px solid var(--strong-border); border-radius: 10px;
-  background: var(--input-bg); font-size: 14px; line-height: 1.45; resize: vertical;
+  background: var(--input-bg); font-size: 12.5px; line-height: 1.45; resize: vertical;
 }
 @supports (field-sizing: content) {
   .fb-work .a2-composer[data-a2ui-id="composer"] textarea.a2-input { height: auto; field-sizing: content; resize: none; }
@@ -441,7 +443,7 @@
   border: 1px solid var(--strong-border); outline: 2px solid var(--focus); outline-offset: 1px;
 }
 .fb-work .a2-composer[data-a2ui-id="composer"] .a2-button {
-  min-height: 38px; padding: 6px 16px; border-radius: 8px; font-size: 13.5px; font-weight: 650; white-space: nowrap;
+  min-height: 38px; padding: 6px 16px; border-radius: 8px; font-size: 12px; font-weight: 650; white-space: nowrap;
 }
 .fb-work .a2-composer[data-a2ui-id="composer"] .a2-button:active:not(:disabled) { transform: translateY(1px); }
 @container tile (width <= 520px) {
@@ -455,7 +457,7 @@
 /* ---- The Done stack: one-line rows at the foot of the board, the newest last ---- */
 .fb-work [data-a2ui-id="done-head"] {
   display: flex; align-items: center; gap: 10px; margin: 12px 2px 8px;
-  color: var(--mute-2, var(--mute)); font-size: 13px; font-weight: 650;
+  color: var(--mute-2, var(--mute)); font-size: 11.5px; font-weight: 650;
 }
 .fb-work [data-a2ui-id="done-head"]::after { content: ""; flex: 1; height: 1px; background: var(--hair); }
 .fb-work [data-a2ui-id="done"] { gap: 6px; }
@@ -478,7 +480,7 @@
   border-radius: 10px;
 }
 .fb-work [data-a2ui-id="row"] > [data-a2ui-id="state"] { justify-self: start; }
-.fb-work [data-a2ui-id="row"] > .a2-tile-heading { min-width: 0; font-size: 13.5px; font-weight: 650; }
+.fb-work [data-a2ui-id="row"] > .a2-tile-heading { min-width: 0; font-size: 12px; font-weight: 650; }
 /* The title keeps one line with an ellipsis: the button does not grow past its heading, and this rule wins over the
    two-line clamp of a folded title. */
 .fb-work [data-a2ui-id="row"] > .a2-tile-heading > .a2-button { max-width: 100%; }
@@ -490,11 +492,11 @@
   overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere;
 }
 .fb-work [data-a2ui-id="row"] > [data-a2ui-id="answer"] {
-  min-width: 0; overflow: hidden; color: var(--txt); font-size: 13px;
+  min-width: 0; overflow: hidden; color: var(--txt); font-size: 11.5px;
   text-overflow: ellipsis; white-space: nowrap;
 }
 .fb-work [data-a2ui-id="row"] > [data-a2ui-id="time"] {
-  grid-column: 5; color: var(--mute-2, var(--mute)); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap;
+  grid-column: 5; color: var(--mute-2, var(--mute)); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .fb-work [data-a2ui-id="row"]::after { grid-column: 6; }
 /* A narrow board: two lines. The pill and the title on the first line, the answer and the time on the second line,
@@ -514,20 +516,20 @@
 .fb-work [data-a2ui-id="thread"] {
   gap: 10px; max-height: max(320px, calc(100cqh - 64px)); overflow: auto; overscroll-behavior: contain;
   margin: 0 6px 6px; padding: 10px 14px; border: 1px solid var(--hair); border-radius: 10px; background: var(--card);
-  font-size: 13px;
+  font-size: 11.5px;
 }
 .fb-work [data-a2ui-id="thread"] > [data-a2ui-id="preview-wrap"] {
   position: relative; width: 100%; height: clamp(220px, 50cqh, 640px);
   overflow: hidden; border: 1px solid var(--card-border); border-radius: 10px; background: #fff;
 }
-.fb-work [data-a2ui-id="empty"] { margin: 4px 2px 12px; color: var(--mute-2, var(--mute)); font-size: 13.5px; }
+.fb-work [data-a2ui-id="empty"] { margin: 4px 2px 12px; color: var(--mute-2, var(--mute)); font-size: 12px; }
 
 /* ---- Dock: one row below the board, outside its scroll: the receipt and, with two or more open items, the batch ---- */
 .fb-work [data-a2ui-id="dock"] { flex: none; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .fb-work [data-a2ui-id="dock"] > [data-a2ui-id="receipt"] { flex: 0 1 auto; min-width: 0; max-width: 46ch; }
 .fb-work [data-a2ui-id="dock"] > [data-a2ui-id="batch"] { flex: 1 1 520px; min-width: 0; }
 .fb-work [data-a2ui-surface="fb-receipt"] [data-a2ui-id="root"] {
-  flex-direction: row; align-items: center; gap: 6px; overflow: hidden; color: var(--mute-2, var(--mute)); font-size: 12px;
+  flex-direction: row; align-items: center; gap: 6px; overflow: hidden; color: var(--mute-2, var(--mute)); font-size: 11px;
   white-space: nowrap;
 }
 .fb-work [data-a2ui-surface="fb-receipt"] [data-a2ui-id="root"]::before {
@@ -538,7 +540,7 @@
 .fb-work .a2-composer [data-a2ui-id="batch-bar"] { padding: 6px 10px 8px 14px; gap: 8px; }
 .fb-work .a2-composer [data-a2ui-id="batch-actions"] { margin-left: auto; gap: 6px; }
 .fb-work .a2-composer [data-a2ui-id="batch-count"] {
-  font-size: 13px; font-weight: 600; color: var(--strong-txt); font-variant-numeric: tabular-nums;
+  font-size: 11.5px; font-weight: 600; color: var(--strong-txt); font-variant-numeric: tabular-nums;
 }
 .fb-work [data-a2ui-surface="fb-batch"] .a2-composer { border-radius: 12px; }
 .fb-work [data-a2ui-surface="fb-batch"] textarea.a2-input {
@@ -550,9 +552,9 @@
   max-height: max(320px, calc(100cqh - 24px)); overflow: auto;
   padding: 14px 18px; border: 1px solid var(--card-border); border-radius: 14px; background: var(--card);
 }
-.fb-work [data-a2ui-id="outcome-head"] { color: var(--mute-2, var(--mute)); font-size: 12.5px; font-weight: 650; }
+.fb-work [data-a2ui-id="outcome-head"] { color: var(--mute-2, var(--mute)); font-size: 11.5px; font-weight: 650; }
 .fb-work [data-a2ui-id="outcome-text"] {
-  font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 
 /* ---- 900 px or less: the page stays one screen; the list is a drawer over the main area; the bar is one row ---- */
@@ -581,7 +583,7 @@
 
 @media (max-width: 600px) {
   #app[data-mode="feedback"] .cmp-type { display: none; }
-  #app[data-mode="feedback"] .cmp-session-head h1 { flex-basis: 160px; font-size: 15.5px; }
+  #app[data-mode="feedback"] .cmp-session-head h1 { flex-basis: 160px; font-size: 14px; }
   #app[data-mode="feedback"] .cmp-main { gap: 6px; padding: 8px 10px; }
   /* The batch is one row: the note field and the buttons stand side by side; the count text hides. The batch keeps
      its room first: when the receipt and the batch do not fit side by side, the receipt goes to its own line above. */

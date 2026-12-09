@@ -4,6 +4,7 @@
 Usage: handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2] [--model NAME] [--thinking LEVEL]
                   [--timeout SECONDS] [--roles ROLE:HARNESS:MODEL[:THINKING],...] [--job-wait SECONDS]
                   [--job-limit SECONDS]
+       handoff.py --check-caller
 
 1. Checks: inside Herdr, this pane is a coordinator (a record of init.py or spawn.py), and the
    handoff file exists and is not empty. A bad --roles or --account value fails first. A failed check starts
@@ -11,7 +12,11 @@ Usage: handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2] 
 2. Appends the open task panes of the workspace to the handoff file. A rerun replaces that section.
    With --roles (the Role models choices of the owner, from role_set.py) it also writes the section
    "## Role models of the owner": the spawn.py inputs of each role. The harness field claude1 or claude2 gives
-   `--harness claude --account 1` or `2` there. Without --roles it removes that section.
+   `--harness claude --account 1` or `2` there. The roles reviewer2 to reviewer4 are the reviewer slots 2 to 4
+   (the reviewer is slot 1); the section carries them, and the new coordinator gets them in force. Without --roles
+   it removes that section. While the free review of this coordinator is on (free_review.py), it writes the section
+   "## Free review" with `State: on.`; spawn.py puts that state into the record of the new coordinator. Else it
+   removes that section, so a copied handoff file cannot turn the free review on.
 3. Starts the new coordinator with spawn.py --role coordinator (model and thinking: the request,
    else models.json, as spawn.py resolves them). The harness defaults to the harness of this pane.
    --account 1 or 2 goes to spawn.py, which starts the program claude1 or claude2 in place of claude.
@@ -34,6 +39,7 @@ import json
 import os
 import re
 import select
+import shutil
 import signal
 import stat
 import subprocess
@@ -44,10 +50,11 @@ import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from _common import (CONTRACT, RETIRED_ROLE, ROLES, agent_info, ask_reply, clip, core_error_kind,  # noqa: E402
-                     core_get, core_harness, core_record, core_role, core_screen, core_terminals, error_code,
-                     exit_codes, hc, herdr, herdr_app_pane, is_retired, live_agents, parent_pid, read_record,
-                     record_path, remove_record, require_backend, tabs, write_record)
+from _common import (CONTRACT, RETIRED_ROLE, ROLES, TASK_ROLES as PANE_TASK_ROLES, agent_info, ask_reply, clip, core_error_kind,  # noqa: E402
+                     core_get, core_harness, core_record, core_role, core_role_tab, core_screen, core_terminals, error_code,
+                     exit_codes, hc, herdr, herdr_app_pane, is_retired, live_agents, move_coordinator_links,
+                     parent_pid, read_record, record_path, remove_record, require_backend, tabs, write_record)
+import free_review  # noqa: E402
 
 EXIT = exit_codes("handoff")
 SPAWN_EXIT = exit_codes("spawn")
@@ -68,11 +75,13 @@ ASK_GRACE = 300
 SECTION = "## Open panes at the handoff"
 FENCE = re.compile(r"( {0,3})(`{3,}|~{3,})(.*)")  # a Markdown code fence line (CommonMark)
 LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")  # a Markdown line: only LF, CR and CRLF end it
-from role_models_text import ROLES_SECTION  # noqa: E402  (shared with spawn.py)
+from role_models_text import EXTRA_SLOTS, ROLES_SECTION  # noqa: E402  (shared with spawn.py)
 ROLES_HARNESSES = ("pi", "claude", "agy")
 # The harness field of --roles for an account slot of claude: claude1 or claude2 (as the owner says it).
 ROLES_ACCOUNTS = {f"claude{n}": n for n in ACCOUNTS}
-TASK_ROLES = ("researcher", "scout", "worker", "reviewer")
+# The task roles of --roles, and the reviewer slots 2 to 4 (reviewer2 to reviewer4; slot 1 is the reviewer).
+TASK_ROLES = ("researcher", "scout", "worker", "reviewer", *EXTRA_SLOTS)
+TASK_NAME = re.compile(r"-(%s)-[0-9]+\Z" % "|".join(PANE_TASK_ROLES))
 # After `hc kill` of the own terminal the helper waits this long for the state "finished", then gives up.
 REMOVE_SECONDS = 60
 ROLLBACK_SECONDS, ROLLBACK_POLL = 10, 0.2
@@ -191,6 +200,73 @@ def check_core_caller(found):
     return address, space, harness
 
 
+def _refuse_task_role(pane, role):
+    print(f"role={role} pane={pane} status=refused: this pane is a {role} pane", flush=True)
+    sys.exit(EXIT["task_role"])
+
+
+def check_caller_only():
+    """Read-only check of the calling pane's role on either backend. Starts and writes nothing."""
+    found = require_backend("handoff", core=True)
+    if found["backend"] == "core":
+        me = herdr_app_pane(found)
+        if not me:
+            fail(f"terminal {found.get('terminal')} is not a pane of the Herdr app "
+                 "(no herdr.space or herdr.tab label)", EXIT["usage"])
+        address = me.get("address") or found.get("terminal")
+        labels = me.get("labels") or {}
+        space = labels.get("herdr.space")
+        record = core_record(dict(me, address=address))
+        record_role = record.get("role") if record else None
+        label_role = labels.get("skill.role")
+        for role in (record_role, label_role):
+            if role in PANE_TASK_ROLES:
+                _refuse_task_role(address, role)
+        if is_retired(me):
+            print(f"role={RETIRED_ROLE} pane={address} status=refused: retired coordinator", flush=True)
+            sys.exit(EXIT["usage"])
+        if record and record_role == "coordinator" and record.get("workspace_id") == space:
+            if label_role != "coordinator":
+                print(f"role=coordinator pane={address} status=missing-label: "
+                      "needs the explicit label skill.role=coordinator before handoff", flush=True)
+                sys.exit(EXIT["usage"])
+            print(f"role=coordinator pane={address} status=ok", flush=True)
+            return
+        if label_role != "coordinator":
+            match = TASK_NAME.search(me.get("name")) if isinstance(me.get("name"), str) else None
+            if match:
+                _refuse_task_role(address, match.group(1))
+            if space:
+                for role in PANE_TASK_ROLES:
+                    if labels.get("herdr.tab") == core_role_tab(labels, role):
+                        _refuse_task_role(address, role)
+        print(f"role=none pane={address} status=needs-init: no coordinator record yet; run init.py first", flush=True)
+        sys.exit(EXIT["usage"])
+
+    if os.environ.get("HERDR_ENV") != "1":
+        fail("not inside a Herdr pane (HERDR_ENV is not 1)", EXIT["usage"])
+    me = os.environ.get("HERDR_PANE_ID")
+    if not me:
+        fail("not inside a Herdr pane (HERDR_PANE_ID is not set)", EXIT["usage"])
+    record = read_record(me)
+    valid = record if (record and record.get("pane_id") == me) else None
+    role = valid.get("role") if valid else None
+    if role in PANE_TASK_ROLES:
+        _refuse_task_role(me, role)
+    if role == "coordinator":
+        print(f"role=coordinator pane={me} status=ok", flush=True)
+        return
+    if shutil.which("herdr"):
+        code, data, _ = herdr("pane", "get", me, timeout=15)
+        pane = ((data or {}).get("result") or {}).get("pane") or {}
+        if code == 0 and pane.get("tab_id") and pane.get("workspace_id"):
+            my_tab = next((t for t in tabs(pane["workspace_id"]) if t.get("tab_id") == pane["tab_id"]), {})
+            if my_tab.get("label") in PANE_TASK_ROLES:
+                _refuse_task_role(me, my_tab["label"])
+    print(f"role=none pane={me} status=needs-init: no coordinator record yet; run init.py first", flush=True)
+    sys.exit(EXIT["usage"])
+
+
 def check_file(path):
     path = os.path.realpath(path)
     try:
@@ -292,6 +368,9 @@ def roles_section(role_models):
     roles = {r[0] for r in role_models}
     if "researcher" in roles and "scout" not in roles:
         lines.append("- scout: the researcher choice also applies to the scout.")
+    if roles & set(EXTRA_SLOTS):
+        lines.append("- reviewer slots: the reviewer is slot 1, the main reviewer with the merge gate; reviewer2 to "
+                     "reviewer4 are the filled reviewer slots 2 to 4, the members of a council.")
     body = "\n".join(lines)
     return (f"\n{ROLES_SECTION}\n\nThe owner chose these in the window \"Role models\" at this handoff.\n\n"
             f"{body}\n\nStart each pane of these roles with these inputs. They come before the local models file "
@@ -299,19 +378,20 @@ def roles_section(role_models):
             "before them. A role with no line here uses the request or the local models file.\n")
 
 
-def append_panes(path, text, lines, role_models=None, jobs=""):
-    """Write the sections of the open panes, the role models and the long commands (`jobs`, the text of
-    jobs_section) at the end of the handoff file. Earlier copies of these sections go first."""
+def append_panes(path, text, lines, role_models=None, jobs="", free=False):
+    """Write the sections of the role models, the free review (`free`: its state is on), the open panes and the long
+    commands (`jobs`, the text of jobs_section) at the end of the handoff file. Earlier copies of these sections go
+    first, so a copied free review section cannot turn it on."""
     body = "\n".join(lines) if lines else "- none"
     section = (f"\n{SECTION}\n\n{body}\n\nCollect their replies with `ask.py <pane-id> --wait-only` or "
                "`last-reply.py <pane-id>`; do not send them a second task.\n")
     # An older roles section goes in each case (a handoff file can be a copy of an earlier one).
     kept = text
-    for heading in (SECTION, ROLES_SECTION, JOBS_SECTION, QUESTION_SECTION):
+    for heading in (SECTION, ROLES_SECTION, free_review.SECTION, JOBS_SECTION, QUESTION_SECTION):
         kept = cut_section(kept, heading)
     kept = kept.rstrip("\n") + "\n"
     try:
-        write_file(path, kept + roles_section(role_models) + section + jobs)
+        write_file(path, kept + roles_section(role_models) + free_review.section(free) + section + jobs)
     except OSError as exc:
         fail(f"cannot append the open panes to {path}: {exc.strerror}", EXIT["usage"])
 
@@ -1292,6 +1372,9 @@ def close_previous(found, me, workspace, pane, agent=None, can_stop=False, retir
 
 
 def main():
+    if sys.argv[1:] == ["--check-caller"]:
+        check_caller_only()
+        return
     if sys.argv[1:2] == [WATCHDOG_FLAG] and len(sys.argv) == 3:
         try:
             spec = json.loads(sys.argv[2])
@@ -1363,7 +1446,8 @@ def transfer(opts, found, me, workspace, own_harness):
     pane, name, code = None, None, None
     try:
         append_panes(path, text, core_open_panes(workspace, me) if on_core else open_panes(workspace, me),
-                     opts.get("role_models"), jobs_section(path, me, jobs, opts["job_limit"]))
+                     opts.get("role_models"), jobs_section(path, me, jobs, opts["job_limit"]),
+                     free_review.state_on(saved, bind=False))
         pane, name, code = spawn(opts, harness, start_folder(found, me), path)
         if code:
             reason = "startup question" if code == SPAWN_EXIT["startup_question"] else "start failed"
@@ -1406,6 +1490,11 @@ def transfer(opts, found, me, workspace, own_harness):
                 else:
                     print(f"Rolled back candidate {pane}. Check {me} before continuing.", flush=True)
         raise
+
+    if on_core:
+        # After the commit: the task panes of the caller now belong to the new coordinator (LAYOUT.md). A failure
+        # prints one warning and changes nothing else.
+        move_coordinator_links([me], pane)
 
     # The journal now assigns the work to the new pane. No outcome of the second send returns it to the caller.
     outcome = None

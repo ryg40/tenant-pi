@@ -170,9 +170,10 @@ async function owner(s, pagePath) {
   };
 }
 
-async function bootPage(t, s, pagePath, { seedStorage = null, intercept = null } = {}) {
+async function bootPage(t, s, pagePath, { seedStorage = null, intercept = null, prepare = null } = {}) {
   const browser = await owner(s, pagePath);
   const dom = new JSDOM(browser.page.text, { url: `http://127.0.0.1:${s.port}${pagePath}` });
+  prepare?.(dom.window);
   if (seedStorage) {
     for (const [k, v] of Object.entries(seedStorage)) dom.window.localStorage.setItem(k, v);
   }
@@ -1880,6 +1881,86 @@ test("the width check of a request", async (t) => {
   const after = await store.read(rsid);
   assert.equal(after.items.every((item) => item.options.every((opt) => opt.expandable === false && !opt.overview)), true);
   assert.deepEqual(after.items.map(tileWidthOf), before);
+});
+
+test("a grilling round from the walkr-grill-me templates gives half-width decision tiles", async (t) => {
+  const f = await setup(t);
+  const store = new FeedbackStore({ root: f.feedbackRoot });
+  const templates = new URL("../skills/walkr-grill-me/templates/", import.meta.url);
+  const request = JSON.parse(await fs.readFile(new URL("request.json", templates), "utf8"));
+  const overview = (await fs.readFile(new URL("overview.html", templates), "utf8")).replace(/<!--[\s\S]*?-->/g, "").replace(/{{[\w.]+}}/g, "x");
+  const settledForm = request.items.find((item) => item.status === "settled");
+  const questionForm = request.items.find((item) => item.status === undefined);
+  // The template itself, before the store normalizes it: a half-width decision with a recommended pick.
+  assert.deepEqual([questionForm.kind, questionForm.tileWidth, questionForm.actions, questionForm.recommended], ["decision", "half", "submit-revise", "opt-1"]);
+  // Each option fills only the overview fields of its own template entry.
+  const fill = (form) => form && Object.fromEntries(Object.entries(form).map(([key, value]) => [key, key === "content" ? overview : key === "height" ? 240 : value]));
+  const question = (itemId) => ({
+    ...questionForm, itemId, parentId: "s-root", branchLabel: "Given the root", title: itemId, prompt: "Choose one",
+    options: ["opt-1", "opt-2", "opt-3"].map((optionId, i) => {
+      const form = questionForm.options[Math.min(i, questionForm.options.length - 1)];
+      return { ...form, optionId, label: `Option ${i + 1}`, summary: "One line", overview: fill(form.overview) };
+    }),
+  });
+  const { previous, ...head } = request;
+  const round = {
+    ...head, actionId: "wgm-check-r1", title: "Round 1", brief: "Settle three questions.",
+    items: [{ ...settledForm, itemId: "s-root", title: "Root", settledAnswer: "Yes", parentId: undefined, branchLabel: undefined },
+      ...["q-a", "q-b", "q-c"].map(question)],
+  };
+  assert.equal(/{{/.test(JSON.stringify(round)), false, "every slot of the templates is filled");
+  const saved = await store.create(JSON.parse(JSON.stringify(round)));
+  const questions = saved.view.items.filter((item) => item.status === "open");
+  assert.deepEqual(questions.map((item) => item.itemId), ["q-a", "q-b", "q-c"]);
+  for (const item of questions) {
+    assert.equal(tileWidthOf(item), "half", item.itemId);
+    assert.equal(item.kind, "decision", item.itemId);
+    assert.ok(item.options.every((opt) => opt.overview?.format === "html" && !opt.expandable), `${item.itemId}: each option has its overview`);
+  }
+});
+
+test("with two columns, the top tile of the second column starts open and a fold by the owner keeps it folded", async (t) => {
+  const f = await setup(t);
+  const s = await serve(t, f);
+  const item = (itemId) => ({ itemId, kind: "decision", title: itemId, actions: "submit-revise", recommended: `${itemId}-1`, tileWidth: "half",
+    options: [choice(`${itemId}-1`), choice(`${itemId}-2`)] });
+  const made = await created(s, { actionId: "two-columns", workflow: "grill-me", title: "Two columns", brief: "Three open items.", layout: "list",
+    items: [item("a"), item("b"), item("c"), item("d")] });
+  // JSDOM has no layout: the stub gives each wall slot the grid span of a board with two columns, as feedback.css does.
+  const prepare = (win) => {
+    const base = win.getComputedStyle.bind(win);
+    const tracks = { full: 6, half: 3, third: 2 };
+    win.getComputedStyle = (node, pseudo) => {
+      const style = base(node, pseudo);
+      const span = tracks[node?.dataset?.a2uiTileWidth];
+      if (!span) return style;
+      return new Proxy(style, { get: (target, key) => (key === "gridColumnStart" ? `span ${span}` : (typeof target[key] === "function" ? target[key].bind(target) : target[key])) });
+    };
+  };
+  const page = await bootPage(t, s, made.path, { prepare });
+  const { doc } = page;
+  const open = (itemId) => doc.querySelector(`[data-item="${itemId}"] button[data-a2ui-id="title"]`)?.getAttribute("aria-expanded") === "true";
+  const title = (itemId) => doc.querySelector(`[data-item="${itemId}"] button[data-a2ui-id="title"]`);
+  assert.deepEqual(["a", "b", "c", "d"].map(open), [true, true, false, false], "the active tile and the top tile of the second column start open");
+
+  title("b").click();
+  assert.equal(open("b"), false, "the owner folds the top tile of the second column");
+
+  doc.querySelector('[data-item="a"] input[type="radio"][value="a-1"]').click();
+  await page.clickAndSettle(doc.querySelector('[data-item="a"] button[data-a2ui-id="act-submit"]'));
+  assert.equal(open("b"), false, "the folded tile stays folded when it becomes the active tile");
+  assert.equal(open("c"), true, "after the answer the next top tile of the second column opens");
+
+  // A fold of a tile that is not a lead holds too: the owner opens d and folds it, then answers b.
+  title("d").click();
+  assert.equal(open("d"), true, "the owner unfolds a waiting tile");
+  title("d").click();
+  assert.equal(open("d"), false, "the owner folds it again");
+  title("b").click();
+  doc.querySelector('[data-item="b"] input[type="radio"][value="b-1"]').click();
+  await page.clickAndSettle(doc.querySelector('[data-item="b"] button[data-a2ui-id="act-submit"]'));
+  assert.equal(open("c"), true, "c is the active tile");
+  assert.equal(open("d"), false, "the folded tile stays folded when it becomes the top tile of the second column");
 });
 
 test("Feedback server grants same-origin CSP without scripts to current-round option overviews and keeps archived round overviews opaque", async (t) => {

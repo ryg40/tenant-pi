@@ -43,6 +43,9 @@ NO_BLOCK_NOTE = CONTRACT["ask"]["no_block_note"]
 # only), the prompt was sent, then the target stopped on a question or an approval. handoff.py reads it.
 NOT_SENT = CONTRACT["ask"]["not_sent_line_prefix"]
 BLOCKED = CONTRACT["ask"]["blocked_line_prefix"]
+# The next step after BLOCKED where the auto-approval applies. ask.py itself answers no card.
+AUTO_NOTE = ("In a space with auto-approval on, the watcher answers agy permission cards: wait with watch.py --blocked "
+             "(or herdr-watch in Pi); ask.py answers none.")
 # After agent_prompt_stalled, a turn can still start late, for example on the first turn of a new pane.
 STALL_SECONDS = 60
 PI_FILE_SECONDS = 20  # herdr-core: how long ask.py searches for the Pi session file after the turn
@@ -309,6 +312,7 @@ def core_blocked(info, elapsed, sent):
     report(dict(info, agent_status="blocked"), elapsed, "")
     if sent:
         print(f"{BLOCKED} the target stopped on a question or an approval. Show this to the user; do not answer it yourself.")
+        print(AUTO_NOTE)
     else:
         print(f"{NOT_SENT} the target waits on a question or an approval. Show this to the user; do not answer it yourself.")
     print("--- screen tail ---")
@@ -492,6 +496,7 @@ def observe_agy(info, prompt, start, deadline, current, screen, max_chars, *, co
         if status == "blocked" and (hit or confirmed):
             report(now, elapsed, "")
             print(f"{BLOCKED} the target stopped on a question or an approval.")
+            print(AUTO_NOTE)
             print("--- screen tail ---\n" + clip(screen(), 3000))
             sys.exit(EXIT["blocked"])
         if replies and status != "working":
@@ -712,6 +717,7 @@ def main():
     if status == "blocked":
         report(now, elapsed, "")
         print(f"{BLOCKED} the target stopped on a question or an approval. Show this to the user; do not answer it yourself.")
+        print(AUTO_NOTE)
         print("--- screen tail ---")
         print(clip(screen_tail(target, 40), 3000))
         sys.exit(EXIT["blocked"])

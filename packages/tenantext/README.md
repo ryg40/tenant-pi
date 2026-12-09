@@ -7,15 +7,16 @@ The Pi extensions that `pi.extensions` of `package.json` lists form the installa
 - **tenantext**: Simplified English output rules, a startup guard, and a context report.
 - **codex-accounts**: Isolated Codex OAuth accounts, subscription limits, and optional LiteLLM automatic routing.
 - **context-meter**: Full-width context-source visualization, transition guidance, and system-prompt warnings.
-- **ops-footer**: A multi-row session dashboard with context, quotas, Git worktrees, and integration health. It runs `agy -p "/usage"` for an `Antigravity` quota row when `agy` is on the `PATH` (setting `antigravityUsage`).
+- **ops-footer**: A multi-row session dashboard with context, quotas, Git worktrees, and integration health. It runs `agy -p "/usage"` for an `Antigravity` quota row when `agy` is on the `PATH` (setting `antigravityUsage`). It asks the OpenRouter key endpoint for an `OpenRouter` budget row when `OPENROUTER_API_KEY` or the Pi `openrouter` provider has a key (setting `openrouterUsage`). The setting `timeZone` sets the zone of every shown time.
 - **copilot-usage**: A GitHub Copilot quota meter that finds a local credential by itself and feeds the footer.
 - **anthropic-usage**: An Anthropic subscription quota meter that reads an active Claude Code or Pi login and feeds the footer.
 - **doctor**: `/tenantext-doctor` checks what this machine has and writes the matching settings.
 - **resources**: `/resources` lists extensions, skills, prompts and MCP servers, with enable controls and saved profiles.
 - **herdr-watch**: `herdr_spawn` starts a task session in a new Herdr pane and sends its task; `herdr_watch_start` prompts a pane that exists. Both wait on the pane in the background and deliver its reply as a task notification. See [docs/herdr-watch.md](docs/herdr-watch.md).
 - **next-prompt**: One faint next-action suggestion in the empty editor, read from the final dummies report; Tab takes it as a draft. See [docs/next-prompt.md](docs/next-prompt.md).
-- **command-rules**: Blocks a shell command that matches a deny rule of `claude-code/scripts/command-rules.mjs`. The first rule sends `find / ...` to `rg`. Two rules deny a bare `env` or `printenv`, alone or before a pipe, because they print every secret; `printenv NAME`, `env NAME=value command` and `env -i ...` pass. One rule denies the AWS CLI read of a Secrets Manager secret value, also with global options of the AWS CLI. The Claude Code plugin applies the same rules.
+- **command-rules**: Blocks a shell command that matches a deny rule of `claude-code/scripts/command-rules.mjs`. The first rule sends `find / ...` to `rg`. Two rules deny a bare `env` or `printenv`, alone or before a pipe, because they print every secret; `printenv NAME`, `env NAME=value command` and `env -i ...` pass. One rule denies the AWS CLI read of a Secrets Manager secret value, also with global options of the AWS CLI. The Claude Code plugin applies the same rules. The extension also adds `/bash-mode`; see [bash-mode](#bash-mode).
 - **settled-compact**: Compacts the session one time when a run is finished and the context is at 200,000 tokens or more. It arms after a turn and waits for `agent_settled`, because `ctx.compact()` aborts a running agent. After any compaction it waits for a new turn, so a token count of before the compaction does not arm it again. It does not compact in print or JSON mode. `TENANTEXT_COMPACT_AT_TOKENS` sets another threshold; `0` or `off` turns it off.
+- **bench-meter**: Speed bars below the editor for Pi benchmark runs: decode, prefill and draft acceptance of the last request, the session maximum and token-weighted average of decode and prefill, and the run time. It is off unless Pi's command line loads it with `-e` or `TENANTEXT_BENCH_METER` is `on`. It only reads events and writes one `bench-meter` session entry for each model request. See [the bench-meter guide](docs/bench-meter.md).
 - **cross-session-recall**: Every interactive input in one SQLite store of the user; the newest distinct inputs seed Up/Down, `/recall [query]` searches all of them. See [docs/cross-session-recall.md](docs/cross-session-recall.md).
 
 The suite also ships the **tracker-site** skill: restart briefs that tell you where a repository stands after a long session or days away. It is a Python package in `tracker/`, not a Pi extension.
@@ -77,6 +78,7 @@ The suite loads these stable resources:
 | cross-session-recall | `extensions/cross-session-recall/index.ts` |
 | command-rules | `extensions/command-rules/index.ts` |
 | settled-compact | `extensions/settled-compact/index.ts` |
+| bench-meter | `extensions/bench-meter/index.ts` |
 | herdr skill | `skills/herdr/SKILL.md` |
 | side-browser skill (the `side-browser` command of the Herdr app) | `skills/side-browser/SKILL.md` |
 | coordinator skills (the table in [skills/coordinator-skills/README.md](skills/coordinator-skills/README.md)) | `skills/coordinator-skills/<skill>/SKILL.md` |
@@ -466,7 +468,7 @@ Not verified: writing through the OpenKnowledge project API. The adapter only de
 
 ## Claude Code plugin
 
-`claude-code/` holds a Claude Code plugin. It applies the same rule block and ships `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator` and [the panel above the prompt](#claude-code-panel). After a build, it also carries the skills that `config/manifest.json` of the kit declares for this package. Claude Code has no per-turn system prompt hook, so the delivery of the rules differs:
+`claude-code/` holds a Claude Code plugin. It applies the same rule block and ships `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator`, `/tenantext:free-review` and [the panel above the prompt](#claude-code-panel). After a build, it also carries the skills that `config/manifest.json` of the kit declares for this package. Claude Code has no per-turn system prompt hook, so the delivery of the rules differs:
 
 | Pi extension | Claude Code plugin |
 | --- | --- |
@@ -480,7 +482,7 @@ The marketplace manifest is `packages/tenantext/.claude-plugin/marketplace.json`
 Its plugin source is the sibling `claude-code/` directory inside this package.
 
 The skill links that the kit `install.sh` writes into `~/.claude/skills` are the default form of these skills in Claude Code.
-The plugin is for the `SessionStart` hook, `/ste`, `/claude-mode`, `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator` and the panel.
+The plugin is for the `SessionStart` hook, `/ste`, `/bash-mode`, `/claude-mode`, `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator`, `/tenantext:free-review` and the panel.
 When you have the links, skip the skill build: with both forms, Claude Code lists each skill twice, as `<name>` and as `tenantext:<name>`.
 The plugin skills are for a host that does not keep the kit clone, because the links point into the clone.
 
@@ -538,6 +540,19 @@ Commands:
 | `/ste rules` | Print the rule block |
 | `/ste help` | Command table |
 | `/claude-mode [status\|default\|auto\|yolo\|reset\|help]` | User-only selection for future `tenant-claude` launches; no change to the active conversation |
+| `/bash-mode [status\|on\|off\|help]` | User-only switch of this session; see [bash-mode](#bash-mode). Claude Code may list it as `/tenantext:bash-mode` |
+
+### bash-mode
+
+`/bash-mode on` leaves the agent its shell tool and image reads for the rest of the session. `/bash-mode off` brings all tools back. `/bash-mode` shows the state. A new session starts with bash-mode off.
+
+| Harness | Off while on | Read tool while on | Where the switch lives |
+| --- | --- | --- | --- |
+| Claude Code | `Edit`, `MultiEdit`, `Write`, `NotebookEdit`, `Glob`, `Grep`, `LS`, `WebFetch`, `WebSearch`: the hook denies each call | `Read` of a `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` file only | `~/.claude/tenantext/bash-mode/<session id>.json`; the hook reads `session_id` of its input. `/clear` starts a new session id, so bash-mode is off after it |
+| Pi | `edit`, `write`, `grep`, `find`, `ls` leave the active tool set; `off` restores the set of before `on` | `read` of an image file only | A custom entry `bash-mode` in the session; a reload or a resume keeps the switch |
+| agy | See [the agy README](../agy/README.md#bash-mode) | | |
+
+The shell tool, skills, subagents and MCP tools stay. Claude Code still declares the denied tools to the model; Pi removes them from the declared set. The refusal text tells the agent to use the shell tool. The image rule checks the file name, not the content. bash-mode is a working mode, not a security boundary: the shell can still write each file.
 
 ### Tenant Claude permission profile
 
@@ -711,6 +726,8 @@ Observed with Claude Code 2.1.335. Not verified: copy with the mouse and the cli
 
 By default, the script locates `packages/tenantext` relative to its own real path (`import.meta.url`). Setting `PI_FOOTER_TENANTEXT` overrides that path.
 
+The quota rows are the rows of the Pi footer of that profile. The `OpenRouter` row needs `OPENROUTER_API_KEY` in the environment of Claude Code; the script reads no login file for it. The shown times use `timeZone` of the profile's footer settings, else of `~/.pi/agent/ops-footer/settings.json`, else the system zone. An unknown name in the file that sets it gives the system zone, as in Pi.
+
 The script keeps one cache file per session at `<XDG_CACHE_HOME or ~/.cache>/claude-pi-footer/session-<id>.json` with `version` (`1`), `scan` and `alerts`. When finite positive numbers are available, it also writes `input.context_window` (`context_window_size` and the computed `used_tokens`) with `inputAt` (epoch milliseconds), matching the `agy` status line shape so external readers can draw a context meter. Older version-1 cache files without `input` or `inputAt` continue to load.
 
 Environment variables:
@@ -749,7 +766,7 @@ Files:
 | --- | --- |
 | `.claude-plugin/marketplace.json` | Marketplace manifest at the package root (`packages/tenantext`) |
 | `claude-code/.claude-plugin/plugin.json` | Plugin manifest |
-| `claude-code/hooks/hooks.json` | `modules`: the panel module `panel.tsx`. `SessionStart` hooks, matcher `startup\|resume\|clear\|compact` (Simplified English injection and detached Travelr session job launcher); `PreToolUse` hook for `Bash`; opt-in `Stop` (`async: true`) and `UserPromptSubmit` hooks for the owner-task rail |
+| `claude-code/hooks/hooks.json` | `modules`: the panel module `panel.tsx`. `SessionStart` hooks, matcher `startup\|resume\|clear\|compact` (Simplified English injection and detached Travelr session job launcher); `PreToolUse` hooks for `Bash` (command rules) and for the tools of bash-mode; opt-in `Stop` (`async: true`) and `UserPromptSubmit` hooks for the owner-task rail |
 | `claude-code/scripts/owner-popup-hook.mjs` | Opt-in launcher for the owner-task rail (`owner-popup/`); silent exit 0 unless `~/.config/owner-popup/settings.json` enables it |
 | `claude-code/scripts/session-start.mjs` | Emits the rule block as `additionalContext`, records the run, exits 0 on every path |
 | `claude-code/scripts/travelr-job.mjs` | `SessionStart` launcher for Travelr (`startup` and `clear` only): starts `servr travelr job` detached when `servr` is on `PATH`, prints nothing, exits 0 on every path |
@@ -767,10 +784,13 @@ Files:
 | `claude-code/bin/claude-account.mjs` | The `claude-account` command: log in two Claude accounts and switch the live login. See [Claude accounts](docs/claude-accounts.md) |
 | `claude-code/scripts/claude-accounts.mjs` | The account store of `claude-account`. The Anthropic meter and the status line read it |
 | `claude-code/scripts/pre-tool-use.mjs` | `PreToolUse` hook for `Bash`. Denies a command that matches a rule, and allows the call on every failure |
+| `claude-code/scripts/bash-mode.mjs` | Backs `/bash-mode` and its `PreToolUse` hook (`bash-mode.mjs hook`). Prints `{}` on every failure |
+| `claude-code/scripts/bash-mode-rules.mjs` | The tools of bash-mode for Claude Code, Pi and agy, the image rule and the state files. The Pi extension `command-rules` and the agy hook import this file |
 | `claude-code/scripts/command-rules.mjs` | The command rules and their matcher. The Pi extension `command-rules` imports this file |
 | `claude-code/scripts/rules.mjs` | Copy of `src/rules.ts`. A test asserts the two blocks are identical |
 | `claude-code/commands/spawn_agent.md` | Backs `/tenantext:spawn_agent` in Claude Code and in a Pi profile of the kit `install.sh`. Copy of `skills/herdr/commands/spawn_agent.md`; a test asserts the two are identical |
 | `claude-code/commands/handoff_coordinator.md` | Backs `/tenantext:handoff_coordinator` in Claude Code and in a Pi profile of the kit `install.sh`. Copy of `skills/herdr/commands/handoff_coordinator.md`; a test asserts the two are identical |
+| `claude-code/commands/free-review.md` | Backs `/tenantext:free-review` in Claude Code and in a Pi profile of the kit `install.sh`. Copy of `skills/herdr/commands/free-review.md`; a test asserts the two are identical |
 | `claude-code/build-skills.py` | Builds the generated `claude-code/skills/` from the skills that the kit manifest declares, with the licence texts |
 
 ## Develop
@@ -840,14 +860,14 @@ The skill ships no model choice. Optional `~/.config/herdr-skill/models.json` su
 `XDG_CONFIG_HOME` replaces `~/.config` when set. A named model skips the file; a requested thinking level wins.
 With no local choice, the harness uses its own default.
 
-The Claude Code plugin ships the skill, `/tenantext:spawn_agent` and `/tenantext:handoff_coordinator`; plugin users do not need the installer. A Pi profile of the kit `install.sh` gets the commands under both names; see [the commands of the herdr skill](../../docs/herdr-setup.md#the-commands-of-the-herdr-skill).
+The Claude Code plugin ships the skill, `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator` and `/tenantext:free-review`; plugin users do not need the installer. A Pi profile of the kit `install.sh` gets the commands under both names; see [the commands of the herdr skill](../../docs/herdr-setup.md#the-commands-of-the-herdr-skill).
 Install at user level for Pi or Claude Code without the plugin:
 
 ```bash
 skills/herdr/install.sh
 ```
 
-The installer makes `~/.agents/skills/herdr` a link to `skills/herdr` of the checkout, links it into `~/.claude/skills/` and `~/.pi/agent/skills/`, and links the commands `/spawn_agent` and `/handoff_coordinator` to `commands/` of the skill: into `~/.pi/agent/prompts/`, and into `~/.claude/commands/` unless an installed `tenantext` plugin ships the command and `enabledPlugins` of `~/.claude/settings.json` does not turn it off. A real directory at `~/.agents/skills/herdr`, or a real file at the path of a command link, moves to a backup name beside it first. Another link or entry at the path of a command link stays, with one `skipped:` line. A pull of the checkout updates the installed skill at once. Pi can find the skill in more than one place; its user directory has priority, so Pi loads the linked folder. The tools and skills of the roles are a catalog in `skills/herdr/resources.json`. Each entry has an ordered list of locations; the launch uses the first one that is present and leaves out an entry that is absent. A machine file at `~/.config/herdr-skill/resources.json` adds or replaces entries for one machine; `resources.local.example.json` shows the format. No entry is required: an entry that is absent does not stop a launch.
+The installer makes `~/.agents/skills/herdr` a link to `skills/herdr` of the checkout, links it into `~/.claude/skills/` and `~/.pi/agent/skills/`, and links the commands `/spawn_agent`, `/handoff_coordinator` and `/free-review` to `commands/` of the skill: into `~/.pi/agent/prompts/`, and into `~/.claude/commands/` unless an installed `tenantext` plugin ships the command and `enabledPlugins` of `~/.claude/settings.json` does not turn it off. A real directory at `~/.agents/skills/herdr`, or a real file at the path of a command link, moves to a backup name beside it first. Another link or entry at the path of a command link stays, with one `skipped:` line. A pull of the checkout updates the installed skill at once. Pi can find the skill in more than one place; its user directory has priority, so Pi loads the linked folder. The tools and skills of the roles are a catalog in `skills/herdr/resources.json`. Each entry has an ordered list of locations; the launch uses the first one that is present and leaves out an entry that is absent. A machine file at `~/.config/herdr-skill/resources.json` adds or replaces entries for one machine; `resources.local.example.json` shows the format. No entry is required: an entry that is absent does not stop a launch.
 
 Tests need no Herdr server:
 

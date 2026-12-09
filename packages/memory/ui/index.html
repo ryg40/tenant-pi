@@ -27,11 +27,18 @@
          login of servr. As a standalone server the app has no other section and no login, and app.js
          hides the links. -->
     <nav class="app-nav" id="app-nav" aria-label="Sections">
-      <a href="/artifactr">Artifactr</a>
-      <a href="/walkr">Walkr</a>
-      <a href="/memory/" aria-current="page">Memory</a>
-      <a href="/travelr">Travelr</a>
-      <a href="/chat">Chatr</a>
+      <span class="nav-group" role="group" aria-label="Live">
+        <span class="nav-label" aria-hidden="true">Live</span>
+        <a href="/artifactr">Artifactr</a>
+        <a href="/walkr">Walkr</a>
+        <a href="/chat">Chatr</a>
+      </span>
+      <span class="nav-group" role="group" aria-label="Preview">
+        <span class="nav-label" aria-hidden="true">Preview</span>
+        <a href="/configuratr">Configuratr</a>
+        <a href="/travelr">Travelr</a>
+        <a href="/memory/" aria-current="page">Memory</a>
+      </span>
       <a class="logout" href="/logout">Log out</a>
     </nav>
     <form class="search" id="search-form" role="search">

@@ -1,0 +1,18 @@
+/* The fallback page holds the app in one element (src/app.html); the rules of compare.css lay out the body. */
+.walkr-root {
+	display: contents;
+}
+
+/* A copy of the rule of the Servr app (packages/servr/app/src/lib/app.css); tests/copied.test.ts compares the two.
+   Visually hidden SvelteKit route announcer; the Vite plugin removes its static style attribute. */
+#svelte-announcer {
+	position: absolute;
+	left: 0;
+	top: 0;
+	clip: rect(0 0 0 0);
+	clip-path: inset(50%);
+	overflow: hidden;
+	white-space: nowrap;
+	width: 1px;
+	height: 1px;
+}

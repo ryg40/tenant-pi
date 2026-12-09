@@ -57,6 +57,19 @@ The private URL belongs to one server run. A page that is open shows a new sessi
 - Newer and Older step through the list.
 - Brief, answers and original shows the request, your answers before the start, the original text and the outcome of the agent.
 
+### The app page (optional)
+
+The same page can also come from a build of the SvelteKit app in `app/` of this package. Svelte components draw the page chrome (the top bar with its band links, filters and theme picker, the session list, the session header and state line, the alert banner, and the single-option tabs); a thin Svelte wrapper holds the fixed DOM IDs for the plain-JavaScript option stage, frames, Pickr overlay, A2UI decision panel and Feedback board (`src/compare.js`). The classic page (`src/compare.html` + `src/compare.js`) stays available when the switch is off. The build files are minified, have a hash of their content in their names, and have stored Brotli and gzip copies. The browser keeps them for a year, so a later visit loads no build file again.
+
+- The switch is off by default. It is on when the key `appPages` of the servr config file names `walkr`, for example `"appPages": ["walkr"]`. The variable `HUMAN_REVIEW_APP` overrides the key: `1` is on and `0` is off. Use it on a computer with no servr. The server reads the switch once at its start, so a change takes a restart of the server. When no Walkr server runs, `walkr-compare` starts a new one.
+- The build: run `walkr build`. It needs Node.js 24; the server runs on Node.js 20.19.0 or newer. `WALKR_NODE` names a Node.js 24 executable; else `walkr build` uses this Node.js when it is version 24, then `node` on `PATH`, then the folders of nvm, fnm, Volta and asdf and the Homebrew `node@24`. It runs `npm ci --ignore-scripts --include=dev` in `app/` only when `app/node_modules` does not match `app/package-lock.json`. `walkr build --if-needed` does nothing when the current build is a build of the source. `walkr build --no-install` never runs npm.
+- The build folder is `app/build/`. Each build goes in a folder with the hash of its source as its name: the files of `app/` and the page code of `src/` that the app loads. The link `current` names the build that the server sends, and `previous` the build before it, so an open page still loads its files after a new build. A build removes only the older build folders that no link names. One build runs at a time; a second `walkr build` stops at once and changes nothing.
+- The load chain: the app is one JS file and one CSS file, and the fallback page names both, so the browser asks for the whole first view at once. `walkr build` adds a preload link for each entry and page node of the Vite client manifest, its static imports and its CSS, that the fallback page does not name yet. A script at the top of the fallback page, before the stylesheets, restores the saved theme and starts the first read of the sessions while the page loads, and the page code takes that answer once. The build stops with exit 3 when the manifest is missing, names no entry, or names an entry with no file.
+- The first view: the server draws the markup of `src/compare.html` with the rows of the session list into the fallback page, at the marker `<!--walkr-page-->`. The browser paints it when the stylesheets are in, before the JS. After the bundle evaluates, the route reads the drawn rows, removes the static copy and mounts the Svelte components with those rows in one frame so there is no flash and no second largest paint. With no session, or a read that fails or exceeds its time limit, the server draws nothing and the app draws the page. The time of a row is in the local time of the server until the JS draws it in the local time of the browser.
+- The Feedback view and the A2UI preview renderer are not in the bundle: when a Feedback session opens or the user switches Renderer to A2UI, the page code loads `/_walkr/compare/feedback.js` or `/_walkr/compare/compare-a2ui.js`, the same files as the classic page.
+- Exit codes of `walkr build`: 0 done, 2 a wrong argument, 3 a failed build (the current build stays), 4 no Node.js 24 or no npm.
+- The fallback: with the switch off, with no build, or with a build that the server cannot read or that is not a build of the source, the server sends the classic page at that request. The server checks the source hash of the current build again at most each 2 seconds, so after a `git pull` that changes the source and no new build, the classic page comes back within that time. `install.sh` of the kit and of this package run `walkr build --if-needed`. To go back to the classic page, set `HUMAN_REVIEW_APP=0` (or remove `walkr` from `appPages`) and restart the server.
+
 ### The A2UI renderer (preview)
 
 Choose **Renderer → A2UI** to preview the whole session. Choose **Current** to go back. Both show the same live session and use the same draft. Switching sends nothing. Current remains the default until the owner approves the replacement.
@@ -518,6 +531,7 @@ The policy also has `frame-ancestors 'self'` and the origin of the request, so o
 | `HUMAN_REVIEW_ALLOWED_HOSTS` | Extra `Host` header values that the server accepts, as a comma-separated list of exact `name:port` values. The default is none. Such a host reaches the Compare and Feedback routes and the theme files, not `/health`. |
 | `HUMAN_REVIEW_IDLE_MS` | The idle time before the server stops. The default is 45 minutes. A `/health` check does not count as use. An open page keeps the server running: it reads every two seconds. |
 | `HUMAN_REVIEW_SWEEP_MS` | How often the server checks the idle time and its files. The default is 60 seconds. Tests use a short value. |
+| `HUMAN_REVIEW_APP` | `1` sends the [app page](#the-app-page-optional) when a valid build exists, `0` always sends the classic page. When it is not set, the key `appPages` of the servr config file decides; the default is the classic page. The server reads it at its start. |
 
 A server error answers with `Request failed. Reference: WR-<code>`. The code identifies an entry in `errors.log` in the state directory.
 
@@ -528,6 +542,7 @@ A server error answers with `Request failed. Reference: WR-<code>`. The code ide
 `test/compare-mirror.test.js` covers the GET-only mirror and the copy script.
 `test/retired-routes.test.js` proves that the write routes of the retired modes answer 404 and create no file.
 `test/server-lifetime.test.js` covers the idle stop and the replacement of a server of an older protocol.
+`test/app-page.test.js` covers the app page with a fixture build: the filled fallback page and its policy, the cache and encoding rules of the build files, and the classic page with the switch off or no build. `app/tests/` holds the tests of the app itself (`npm test` in `app/`).
 `test/compare.test.js` covers the exact option bytes, one final result, a restart, a changed record, legacy record compatibility, the New mark,
 refused create requests, the frame policy, hosted refusal, and the page with its list, selectors, pick, the two buttons, the Next round cards and steps.
 

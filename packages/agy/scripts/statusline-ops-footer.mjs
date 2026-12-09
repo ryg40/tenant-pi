@@ -794,11 +794,22 @@ export function mergeHealthUrls(globalFooter, profileFooter) {
 const clamp = (value, low, high, fallback) =>
   num(value) === undefined ? fallback : Math.max(low, Math.min(high, Math.floor(value)));
 
-/** The footer settings of the render and of the health refresh: ~/.pi/agent, then the profile. */
+/** The zone name when the runtime knows it, as `validTimeZone` of ops-footer/settings.ts; else `undefined` (the system zone). */
+function validTimeZone(value) {
+  if (typeof value !== "string" || !value.trim() || value.length > 64) return undefined;
+  try { return new Intl.DateTimeFormat("en-US", { timeZone: value.trim() }).resolvedOptions().timeZone; } catch { return undefined; }
+}
+
+/**
+ * The footer settings of the render and of the health refresh: ~/.pi/agent, then the profile. `timeZone` is the value of the
+ * profile, else of ~/.pi/agent; an unknown name of the file that sets it gives the system zone, as in Pi.
+ */
 export function footerSettings(profile = PROFILE, home = HOME) {
   const footer = readJson(join(home, ".pi", "agent", "ops-footer", "settings.json")) ?? {};
   const profileFooter = readJson(join(profile, "ops-footer", "settings.json")) ?? {};
+  const timeZone = validTimeZone(profileFooter.timeZone !== undefined ? profileFooter.timeZone : footer.timeZone);
   return {
+    ...(timeZone ? { timeZone } : {}),
     enabled: true, placement: "belowEditor",
     maximumRows: clamp(profileFooter.maximumRows ?? footer.maximumRows, 3, 12, 8), minimumRows: 1,
     healthPollSeconds: clamp(footer.healthPollSeconds, 10, 3600, 60),
@@ -1083,7 +1094,7 @@ export async function report(now = Date.now(), cwd = process.cwd()) {
     const head = last
       ? `agy session lines: from the last status line of session ${id} in this folder, ${Math.max(0, Math.round((now - last.at) / 1000))}s ago.`
       : "agy session lines: no status line of agy ran in this folder. The model, token, cost, context and OpenViking session lines need a live agy session with the kit status line.";
-    const body = detailedReport(data, context, now, last ? { settings, width: rowWidth(input) } : undefined)
+    const body = detailedReport(data, context, now, last ? { settings, width: rowWidth(input) } : undefined, settings.timeZone)
       .split("\n").map(line => PI_ONLY_LINES.has(line) ? PI_ONLY_LINES.get(line) : line).filter(Boolean).join("\n");
     return `${head}\n${body}\n`;
   } finally {

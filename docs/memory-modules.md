@@ -1,6 +1,6 @@
 # Memory modules
 
-The optional memory modules are `hermes`, `wiki`, `openviking` and `agentcore`. Each one is one `pi install` line of [the optional modules](../INSTALL.md#optional-modules).
+The optional memory modules are `hermes`, `wiki`, `openviking` and `agentcore`. Each one is one `pi install` line of [the optional modules](../INSTALL.md#optional-modules). The optional module `memory-search` stores nothing: it searches the stores of these modules; see [memory search](#memory-search).
 The npm packages are `pi-hermes-memory` and `@zosmaai/pi-llm-wiki`. Their `pi install` lines have the exact version that the kit reviewed, the `source.spec` of `config/manifest.json`. `pi update --extensions` does not move an exact version; see [the module versions](../UPDATE.md#the-module-versions).
 The in-tree memory packages are `packages/openviking-pi` and `packages/agentcore-pi`. Pi loads each one from its `index.ts` file in the clone.
 
@@ -12,6 +12,7 @@ A memory module stores or sends text of your sessions. Install one only after yo
 | `wiki` | Pages and metadata in the personal vault `~/.llm-wiki/`, or `$WIKI_HOME/.llm-wiki/` | Recall text in each prompt to the model provider; with embeddings, page text to the embedding endpoint | Only for an ingest task, with the session model or `taskModel` |
 | `openviking` | A pending queue and a recall ledger under `~/.openviking/` | Each turn to the OpenViking server; tool results only with `captureToolResults` | No |
 | `agentcore` | Nothing | Each typed prompt to AWS for recall, and each proposal that the person confirms | No |
+| `memory-search` | Nothing | The query of a `memory_find` call to the OpenViking server through `openviking_find`, and to the decision model when one is set up | No |
 
 ### The Hermes config file
 
@@ -381,6 +382,10 @@ and [Memory API reference](https://docs.aws.amazon.com/bedrock-agentcore/latest/
 Warning: recall sends prompts to AWS, and propose sends the confirmed text. Keep sensitive material out unless the owner approves its transfer.
 
 Not verified: live recall or propose, IAM enforcement, a Pi session with this package, and a clean-client installation of the core.
+
+## Memory search
+
+The module `memory-search` is the package `packages/memory-chain`. `install.sh --with memory-search` adds the package to the profile, so Pi loads the tool `memory_find` and the skill `memory-search`. One call searches the stores of the other memory modules in parallel: OpenViking through `openviking_find`, Hermes through `memory_search`, and the personal wiki `~/.llm-wiki/wiki/` with its own reader (`wiki_recall` of the `wiki` module is the fallback). A store whose tool is not active is `unavailable` in the result. The optional ranking asks a decision model on a loopback address with `DECISION_API_KEY`; the kit installs no decision model. The tool changes no memory text. See [memory-search](guides/modules.md#memory-search) and [the package README](../packages/memory-chain/README.md#the-on-demand-search).
 
 ## Distill, review and submit
 

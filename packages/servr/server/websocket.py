@@ -99,9 +99,9 @@ def frame_size(payload_len, client=False):
 
 
 def connect(host, port, path, limit, timeout=5, cancel_fd=None):
-    """Open a client WebSocket to `ws://<host>:<port><path>` with no Origin header and Host `<host>:<port>`. Uses one
-    total handshake deadline of `timeout` seconds and aborts promptly when `cancel_fd` becomes readable. Raises OSError
-    on transport errors or Refused on a bad handshake response."""
+    """Open a client WebSocket to `ws://<host>:<port><path>` with no Origin header and Host `<host>:<port>`, an IPv6
+    host in brackets. Uses one total handshake deadline of `timeout` seconds and aborts promptly when `cancel_fd`
+    becomes readable. Raises OSError on transport errors or Refused on a bad handshake response."""
     deadline = time.monotonic() + timeout
 
     def remaining():
@@ -147,8 +147,9 @@ def connect(host, port, path, limit, timeout=5, cancel_fd=None):
     try:
         key = base64.b64encode(secrets.token_bytes(16)).decode('ascii')
         expected = base64.b64encode(hashlib.sha1((key + GUID).encode('ascii')).digest()).decode('ascii')
+        authority = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
         request = (f'GET {path} HTTP/1.1\r\n'
-                   f'Host: {host}:{port}\r\n'
+                   f'Host: {authority}\r\n'
                    'Upgrade: websocket\r\n'
                    'Connection: Upgrade\r\n'
                    'Sec-WebSocket-Version: 13\r\n'

@@ -244,7 +244,7 @@
      "label": "Runtime module sources",
      "sub": "Clone paths + installed npm modules",
      "kind": "file",
-     "summary": "Optional in-tree code stays at {{clone}}/packages/. The profile settings refer to its absolute paths; keep the clone in place. The AgentCore extension imports the shared memory core in packages/agentcore-memory-core. The Claude Code plugin packages/agentcore-claude and the owner tool packages/agentcore-memory-admin use the same core; no profile loads them. The memory chain packages/memory-chain imports the OpenViking helpers of packages/openviking-pi/shared; no profile loads it. The opt-in owner-task rail producer in packages/tenantext/owner-popup runs from the clone via the Claude Code plugin hooks and imports A2UI helpers from packages/walkr/src; no profile loads it. Other selected modules load from the profile npm directory. The clone is a code source, not a running service.",
+     "summary": "Optional in-tree code stays at {{clone}}/packages/. The profile settings refer to its absolute paths; keep the clone in place. The AgentCore extension imports the shared memory core in packages/agentcore-memory-core. The Claude Code plugin packages/agentcore-claude and the owner tool packages/agentcore-memory-admin use the same core; no profile loads them. The memory chain packages/memory-chain imports the OpenViking helpers of packages/openviking-pi/shared; a profile of install.sh --with memory-search loads it. The opt-in owner-task rail producer in packages/tenantext/owner-popup runs from the clone via the Claude Code plugin hooks and imports A2UI helpers from packages/walkr/src; no profile loads it. Other selected modules load from the profile npm directory. The clone is a code source, not a running service.",
      "doc": "docs/packages.md",
      "files": [
       "packages/tenantext/package.json",
@@ -1417,7 +1417,7 @@
      "label": "Herdr and questions",
      "sub": "coordination",
      "x": 40,
-     "y": 700,
+     "y": 774,
      "cols": 1,
      "tone": "private",
      "nodeW": 320
@@ -1427,7 +1427,7 @@
      "label": "MCP",
      "sub": "npm pi-mcp-adapter",
      "x": 430,
-     "y": 1032,
+     "y": 1106,
      "cols": 1,
      "tone": "service",
      "nodeW": 320
@@ -1447,7 +1447,7 @@
      "label": "Agent Toolkit for AWS",
      "sub": "git agent-toolkit-for-aws at one commit",
      "x": 430,
-     "y": 1194,
+     "y": 1268,
      "cols": 1,
      "tone": "service",
      "nodeW": 320
@@ -1548,7 +1548,7 @@
      "group": "g-c-tenantext",
      "label": "command-rules",
      "kind": "comp-tenantext",
-     "summary": "Blocks a shell command that matches a deny rule and gives the reason to the agent. The Claude Code plugin applies the same rules. It makes no model call and no request.",
+     "summary": "Blocks a shell command that matches a deny rule and gives the reason to the agent, and adds /bash-mode: while on, the built-in file and search tools leave the session and read reads only images. The Claude Code plugin applies the same rules. It makes no model call and no request.",
      "inputs": "the rule table in the package",
      "consent": "none",
      "doc": "docs/guides/modules.md",
@@ -1566,6 +1566,20 @@
      "inputs": "the context usage of Pi, TENANTEXT_COMPACT_AT_TOKENS",
      "consent": "none",
      "doc": "docs/guides/modules.md",
+     "tags": [
+      "not a detected installation"
+     ]
+    },
+    {
+     "id": "bench-meter",
+     "component": "bench-meter",
+     "group": "g-c-tenantext",
+     "label": "bench-meter",
+     "kind": "comp-tenantext",
+     "summary": "Speed bars below the editor for benchmark runs: decode, prefill, draft acceptance, session max and average, run time. Off unless Pi's -e loads it or TENANTEXT_BENCH_METER is on. Writes one bench-meter session entry per model request.",
+     "inputs": "Pi message events, llama.cpp stream timings, TENANTEXT_BENCH_METER",
+     "consent": "none",
+     "doc": "packages/tenantext/docs/bench-meter.md",
      "tags": [
       "not a detected installation"
      ]
@@ -1719,6 +1733,24 @@
      ]
     },
     {
+     "id": "memory-search",
+     "component": "memory-search",
+     "group": "g-c-memory",
+     "label": "memory-search",
+     "kind": "comp-memory",
+     "summary": "Optional: the Pi tool memory_find and its skill from packages/memory-chain. One call searches the memory stores of the profile (OpenViking, Hermes, the personal LLM Wiki) and can rank the hits with a decision model on loopback. install.sh --with memory-search adds the package to the profile; with agy too, agy gets the skill, its rule and the allow rule of its command.",
+     "inputs": "the store tools of the openviking, hermes and wiki modules; optional DECISION_API_KEY and a decision model on loopback",
+     "consent": "your agreement to the query going to your memory stores and to the decision model",
+     "files": [
+      "packages/memory-chain/README.md",
+      "packages/memory-chain/package.json"
+     ],
+     "doc": "docs/guides/modules.md#memory-search",
+     "tags": [
+      "not a detected installation"
+     ]
+    },
+    {
      "id": "coordinator-skills",
      "component": "coordinator-skills",
      "group": "g-c-skills",
@@ -1786,8 +1818,8 @@
      "group": "g-c-skills",
      "label": "servr",
      "kind": "comp-skills",
-     "summary": "Optional: the servr skill and CLI: the one local web app on 127.0.0.1, with a root page and the sections Artifactr (/artifactr), Walkr (/walkr), Travelr (/travelr), Chatr (/chat, with the chat bridge of the Herdr app) and, with the memory module, Memory (/memory/). It passes the Walkr Compare page to the live Walkr server and the Memory section to the memory viewer, its child process. It has one event channel for a desktop app (/events/v2, with a token file). servr off stops this server, the memory viewer and the live Walkr server; servr migrate copies the folders of an earlier kit version one time. install.sh --with servr links the CLIs servr and artifactr and, when ~/.claude exists, the two skills; it asks nothing and writes no configuration.",
-     "inputs": "Python 3; no token and no configuration",
+     "summary": "Optional: the servr skill and CLI: the one local web app on 127.0.0.1, with a root page and the sections Artifactr (/artifactr), Walkr (/walkr), Travelr (/travelr), Chatr (/chat, with the chat bridge of the Herdr app), Configuratr (/configuratr) and, with the memory module, Memory (/memory/). It passes the Walkr Compare page to the live Walkr server and the Memory section to the memory viewer, its child process. It has one event channel for a desktop app (/events/v2, with a token file), JSON reads under /api/v1/, and an optional static SvelteKit front-end app (packages/servr/app/) built outside the checkout by servr build and enabled per section through the config key appPages. servr off stops this server, the memory viewer and the live Walkr server; servr migrate copies the folders of an earlier kit version one time. install.sh --with servr links the CLIs servr and artifactr, links the two skills when ~/.claude exists, and runs servr build --if-needed when Node 24 and npm are available; it asks nothing and writes no configuration.",
+     "inputs": "Python 3 for the server and CLIs; Node 24 and npm for the optional servr app build; no token and no configuration",
      "consent": "your agreement to a local web server of your account; its pages need a login with an admin key in your password system",
      "doc": "docs/guides/modules.md#servr",
      "tags": [
@@ -1870,7 +1902,7 @@
      "group": "g-c-herdr",
      "label": "herdr",
      "kind": "comp-herdr",
-     "summary": "The Herdr skill. Agent fan-out goes through it. It does not install the Herdr application.",
+     "summary": "The Herdr skill. Agent fan-out goes through it, with the commands spawn_agent, handoff_coordinator and free-review (an advisory free reviewer beside the main reviewer, with a ledger file per host). It does not install the Herdr application.",
      "inputs": "the herdr tool on PATH",
      "consent": "none",
      "doc": "docs/herdr-setup.md",
@@ -1926,7 +1958,7 @@
      "group": "g-c-herdr",
      "label": "agy",
      "kind": "comp-herdr",
-     "summary": "Optional: the kit parts for the agy command of Antigravity CLI. install.sh --with agy runs scripts/kit_agy.py: it links the Simplified English style rule, the kit rule, the kit skills, the command skills ste and ops-footer and (with herdr) the command skills handoff_coordinator and spawn_agent into ~/.gemini/config, sets the hooks.json key tenant-kit for the kit command rules, writes the terminal sandbox rules of the skills herdr, dummies, okknow and heliumpublic and the statusLine key of the ops-footer status line (with its record tenant-kit-statusline.json) and, with the OpenViking Claude Code plugin, the OpenViking hooks, MCP entry and allow rules. With mcp-codemode too, it writes the codemode MCP server of packages/agy-codemode (two tools: codemode_read with the allow rule mcp(codemode/codemode_read), and codemode, which agy asks for each time), its list file ~/.gemini/config/tenant-kit-codemode.json when absent and the record tenant-kit-codemode-entry.json of the entry, after npm ci in that package when node cannot load its two dependencies (when both load, no npm ci and no version check against the lock file). At run time the status line sends the usage requests of the active Pi profile (Codex, Claude, Copilot, agy /usage) and the health GET requests of its healthUrls in a detached background run; see docs/guides/privacy.md. --with all leaves it out.",
+     "summary": "Optional: the kit parts for the agy command of Antigravity CLI. install.sh --with agy runs scripts/kit_agy.py: it links the Simplified English style rule, the kit rule, the kit skills, the command skills ste, ops-footer and bash-mode and (with herdr) the command skills handoff_coordinator, spawn_agent and free-review into ~/.gemini/config, sets the hooks.json key tenant-kit for the kit command rules and the bash-mode hook, writes the terminal sandbox rules of the skills herdr, dummies, okknow, heliumpublic and memory-search (with memory-search, also its rule memory-search.md) and the statusLine key of the ops-footer status line (with its record tenant-kit-statusline.json) and, with the OpenViking Claude Code plugin, the OpenViking hooks, MCP entry and allow rules. With mcp-codemode too, it writes the codemode MCP server of packages/agy-codemode (two tools: codemode_read with the allow rule mcp(codemode/codemode_read), and codemode, which agy asks for each time), its list file ~/.gemini/config/tenant-kit-codemode.json when absent and the record tenant-kit-codemode-entry.json of the entry, after npm ci in that package when node cannot load its two dependencies (when both load, no npm ci and no version check against the lock file). At run time the status line sends the usage requests of the active Pi profile (Codex, Claude, Copilot, agy /usage) and the health GET requests of its healthUrls in a detached background run; see docs/guides/privacy.md. --with all leaves it out.",
      "inputs": "a folder ~/.gemini/config (agy ran one time and the user signed in); node; the OpenViking Claude Code plugin for the memory part; with mcp-codemode, the mcp.json of the Pi profile and the npm registry when npm ci runs",
      "consent": "your agreement to the kit files in the agy user folder and, with the plugin, to the conversation of agy going to your OpenViking server",
      "doc": "docs/guides/modules.md#agy",

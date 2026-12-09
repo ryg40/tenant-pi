@@ -637,8 +637,9 @@ export function checkA2uiMessages(messages, known = new Map()) {
 
 // ---- The renderer
 
-// The serial number of the element IDs of all hosts of a page: two hosts never make the same ID.
-let serial = 0;
+// The serial number of the element IDs of all hosts of a page: two hosts never make the same ID, also from two copies
+// of this module (the app page bundles one and loads the Feedback code with another one, src/compare.js).
+const serial = (globalThis[Symbol.for("walkr.a2ui.serial")] ??= { value: 0 });
 
 const getData = (data, pointer) => {
   let value = data;
@@ -883,7 +884,7 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
     const rules = Array.isArray(c["@checks"]) ? c["@checks"] : [];
     if (!rules.length) return null;
     const line = make("small", "a2-check");
-    line.id = `a2-check-${++serial}`;
+    line.id = `a2-check-${++serial.value}`;
     line.setAttribute("aria-live", "polite");
     main.setAttribute("aria-describedby", line.id);
     const failing = (budget) => rules.find((rule) => passes(surface, rule.condition, scope, budget) !== true || budget.out);
@@ -1302,7 +1303,7 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
    */
   function picker(surface, c, scope, depth, ctx, text, on) {
     const single = c.variant !== "multipleSelection", chips = c.displayStyle === "chips";
-    const path = boundPath(c.value, scope), name = `a2-choice-${++serial}`;
+    const path = boundPath(c.value, scope), name = `a2-choice-${++serial.value}`;
     const wrap = make("div", "a2-field a2-picker");
     const group = make("div", `a2-choices${chips ? " a2-chips" : ""}`);
     group.id = `${name}-group`;

@@ -147,14 +147,19 @@ class RoleModels(unittest.TestCase):
     LINE = ('[Herdr app Start] The owner chose these role models in the window "Role models": worker: --harness claude '
             "--model model-a --thinking high. Start each pane of these roles with these inputs.")
 
-    def run_spawn(self, entries, *args, terminal=None):
-        """Run spawn.py --dry-run for a worker from a coordinator whose transcript holds `entries`: (exit code, JSON line)."""
+    def run_spawn(self, entries, *args, terminal=None, role="worker", models=None):
+        """Run spawn.py --dry-run for a `role` pane from a coordinator whose transcript holds `entries`, with `models` as
+        the local models.json when given: (exit code, JSON line)."""
         with tempfile.TemporaryDirectory(prefix="herdr-spawn-test-") as home:
+            if models is not None:
+                os.makedirs(os.path.join(home, "config", "herdr-skill"))
+                with open(os.path.join(home, "config", "herdr-skill", "models.json"), "w", encoding="utf-8") as f:
+                    json.dump(models, f)
             transcript = os.path.join(home, "session.jsonl")
             with open(transcript, "w", encoding="utf-8") as f:
                 f.writelines(json.dumps(e) + "\n" for e in entries)
             caller = ({"pane_id": "p1", "role": "coordinator"}, {"agent": "claude", "agent_session": {"kind": "path", "value": transcript}}, "p1", terminal)
-            argv = ["spawn.py", "--harness", "claude", "--role", "worker", "--cwd", home, "--dry-run", *args]
+            argv = ["spawn.py", "--harness", "claude", "--role", role, "--cwd", home, "--dry-run", *args]
             out, err = io.StringIO(), io.StringIO()
             code = 0
             with mock.patch.dict(os.environ, {"HOME": home, "XDG_CONFIG_HOME": os.path.join(home, "config")}), \
@@ -234,6 +239,52 @@ class RoleModels(unittest.TestCase):
             code, line = self.run_spawn(entries, terminal={"pid": pid})
         self.assertEqual(code, 0)
         self.assertEqual(line["model"], spawn.value_roles(value)["worker"]["model"])
+
+
+class ReviewerSlots(unittest.TestCase):
+    """A reviewer pane passes with the inputs of a filled reviewer slot; other inputs still start nothing."""
+    ME, run_spawn, owner = RoleModels.ME, RoleModels.run_spawn, RoleModels.owner
+    LINE = ('[Herdr app Role models] The owner chose these role models in the window "Role models": worker: --harness '
+            "claude --model model-a --thinking high; reviewer: --harness claude --model model-a --thinking high; "
+            "reviewer2: --harness claude --model model-c --thinking medium. Start each pane of these roles with these inputs.")
+    PREFIX = '[Herdr app Role models] The owner chose these role models in the window "Role models": '
+
+    def test_a_reviewer_outside_the_role_models_and_the_slots_starts_nothing(self):
+        code, line = self.run_spawn([self.owner(self.LINE)], "--model", "model-b", role="reviewer")
+        self.assertEqual(code, spawn.EXIT["role_models"])
+        self.assertIsNone(line)
+
+    def test_a_reviewer_with_the_model_of_slot_2_starts(self):
+        code, line = self.run_spawn([self.owner(self.LINE)], "--model", "model-c", "--thinking", "medium", role="reviewer")
+        self.assertEqual(code, 0)
+        self.assertEqual((line["model"], line["thinking"]), ("model-c", "medium"))
+        # A worker never passes through a reviewer slot.
+        code, line = self.run_spawn([self.owner(self.LINE)], "--model", "model-c", "--thinking", "medium")
+        self.assertEqual((code, line), (spawn.EXIT["role_models"], None))
+
+    def test_a_line_with_slot_2_only_refuses_a_native_model_argument(self):
+        line = self.PREFIX + "reviewer2: --harness claude --model model-c --thinking medium."
+        code, out = self.run_spawn([self.owner(line)], "--model", "model-c", "--thinking", "medium", "--", "--model",
+                                   "model-b", role="reviewer")
+        self.assertEqual((code, out), (spawn.EXIT["role_models"], None))
+
+    def test_a_slot_whose_model_is_not_listed_does_not_stop_the_match_of_a_later_slot(self):
+        line = (self.PREFIX + "reviewer: --harness pi --model retired --thinking high; "
+                "reviewer2: --harness pi --model prov/current --thinking medium.")
+        listed = lambda asked, timeout=60: asked if asked == "prov/current" else spawn.fail(f"pi lists no model '{asked}'")
+        with mock.patch.object(spawn, "resolve_pi_model", listed):
+            code, out = self.run_spawn([self.owner(line)], "--harness", "pi", "--model", "prov/current",
+                                       "--thinking", "medium", role="reviewer")
+        self.assertEqual(code, 0)
+        self.assertEqual((out["model"], out["role_models"]["slot"]), ("prov/current", 2))
+
+    def test_a_slot_of_models_json_does_not_widen_a_line_that_names_the_reviewer(self):
+        line = self.PREFIX + "reviewer: --harness claude --model model-a --thinking high."
+        models = {"roles": {"reviewer": {"slots": {"2": {"harness": "claude", "model": "model-c", "thinking": "medium"}}}}}
+        code, out = self.run_spawn([self.owner(line)], "--model", "model-c", "--thinking", "medium", role="reviewer",
+                                   models=models)
+        self.assertEqual((code, out), (spawn.EXIT["role_models"], None))
+
 
 if __name__ == "__main__":
     unittest.main()

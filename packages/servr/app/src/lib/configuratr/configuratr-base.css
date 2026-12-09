@@ -1,0 +1,55 @@
+/* The rules of the classic page frame (packages/servr/server/web/index.css) that the Configuratr page needs and the
+   app shell does not give: the tables, the lists and the code chips. Each one is below :where(main.cfg), so it keeps
+   the specificity of index.css: configuratr.css and configuratr-look.css (copies of the server files, loaded after
+   this file) win over it as on the classic page. */
+:where(main.cfg) code {
+	padding: 1px 5px;
+	border-radius: 5px;
+	background: var(--accent-soft);
+	color: var(--txt);
+	font: 0.92em var(--mono);
+	overflow-wrap: anywhere;
+}
+
+:where(main.cfg) select {
+	padding: 5px 9px;
+	border: 1px solid var(--strong-border);
+	border-radius: 7px;
+	background: var(--input-bg);
+	color: var(--txt);
+	font: inherit;
+}
+
+:where(main.cfg) table {
+	width: 100%;
+	border-collapse: collapse;
+}
+
+:where(main.cfg) :is(th, td) {
+	padding: 7px 12px;
+	border-bottom: 1px solid var(--hair);
+	text-align: left;
+	vertical-align: middle;
+}
+
+:where(main.cfg) thead th {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	border-bottom-color: var(--card-border);
+	background: var(--rail);
+	color: var(--mute);
+	font-size: 11px;
+	font-weight: 700;
+	white-space: nowrap;
+}
+
+:where(main.cfg) tbody tr:hover {
+	background: var(--accent-soft);
+}
+
+@media (max-width: 700px) {
+	:where(main.cfg) :is(th, td) {
+		padding: 6px 8px;
+	}
+}

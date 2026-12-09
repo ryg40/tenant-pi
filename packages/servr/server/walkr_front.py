@@ -164,6 +164,11 @@ PASSED = (
     (READ, re.compile(r'/theme\.css|/theme\.js')),
     (READ, re.compile(r'/_walkr/compare/(?:app\.js|a2ui\.js|compare-a2ui\.js|feedback\.js|frame-zoom\.js|pickr\.js|a2ui\.css|compare\.css|feedback\.css)')),
     (READ, re.compile(r'/_walkr/compare/g/[a-f0-9]{64}')),
+    # The build files of the optional app page (packages/walkr/src/app-files.js): each segment starts with a letter, a
+    # digit, `_` or `-`, so no dot segment passes; the file types are those that walkr build makes. The live server
+    # answers only the names of its current build and gives 404 for each other name.
+    (READ, re.compile(r'/_walkr/compare/_app/(?:[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}/){0,4}'
+                      r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}\.(?:js|mjs|css|json|svg|png|ico|woff2|webmanifest)')),
     # An HTML option, or with next/ the HTML preview of a Next round card: an optionId and a roundId have one rule.
     (READ, re.compile(r'/_walkr/compare/o/[a-f0-9]{64}/' + SESSION + r'/(?:next/)?[A-Za-z0-9][A-Za-z0-9._-]{0,63}')),
     (READ, re.compile(r'/_walkr/compare/api/history')),
@@ -183,10 +188,12 @@ BODY_BYTES = 8 * 1024 * 1024
 # The largest answer of the live server that the pass gives back.
 ANSWER_BYTES = 64 * 1024 * 1024
 # The request headers that go to the live server; each other header stays here (no cookie, no credential).
-FORWARD = ('Host', 'Origin', 'Content-Type', 'X-Human-Review-Token')
-# The answer headers that come back: the content type and the policy headers.
+# Accept-Encoding lets the live server send the stored Brotli copy of a build file of the app page (measured: 10 %
+# fewer bytes than the gzip of this server); an answer with Content-Encoding is not compressed here again.
+FORWARD = ('Host', 'Origin', 'Content-Type', 'X-Human-Review-Token', 'If-None-Match', 'Accept-Encoding')
+# The answer headers that come back: the content type, the encoding, the etag and the policy headers.
 BACK = ('content-type', 'content-security-policy', 'cache-control', 'x-content-type-options', 'referrer-policy',
-        'allow')
+        'allow', 'content-encoding', 'vary', 'etag')
 CLOSED_REASON = 'No live Walkr server answers. Run servr walkr-url for a new page address.'
 
 

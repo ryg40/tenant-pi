@@ -27,6 +27,7 @@ description: Rules of the tenant-pi kit for Antigravity CLI - the terms line, th
 
 - A long command (a build, a download, a deploy, a benchmark, a long `ssh` job) goes to a worker pane. When `run_command` moves a command to a background task (except the wait and handoff scripts of the herdr skill), that task belongs to your pane, and it ends when your pane closes at a handoff. Before a handoff, check that no other background task of your pane still runs.
 - For a lookup that needs more than about five file reads, start a scout pane with `delegate.py`, not an agy subagent.
+- While the free review is on (`/free-review`), each review run except a council also starts the free reviewer: after the `delegate.py` call of the main reviewer, start one more background call of `free_review.py run` (rule 16 of the coordinator role). Run it as one plain command with `BypassSandbox` set to true.
 - A coordinator puts its scratch scripts into its session folder in `.local/`, where a later coordinator of another harness finds them.
 - A test that fails with no change of the code is not run again unchanged. Run `uptime` first: at a load above the count of the processors, wait or report the load.
 - Give `page.py add` the session data: `--harness agy --model <slug of agy models> --session <id>`. Without a model, the entry says "Model: unknown". Without a session identifier from `--session`, `ANTIGRAVITY_CONVERSATION_ID` or the pane record, `add` stops with exit 2.

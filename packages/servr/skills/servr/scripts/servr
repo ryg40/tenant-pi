@@ -33,6 +33,7 @@ import time
 # The package root from the real path of this file, so the ~/.local/bin and ~/.claude/skills links work.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(os.path.realpath(__file__)).parents[3] / 'server'))
+import app_build  # noqa: E402
 import artifactr_store as store_lib  # noqa: E402
 import chat_front  # noqa: E402
 import walkr_front  # noqa: E402
@@ -445,6 +446,27 @@ def page_lines(known):
     return lines
 
 
+def serve_socket_line(data):
+    """The line with the path of the serve socket for `tailscale serve unix:<path>`, and the warning of a path over
+    the limit of a Unix socket address or the note of a conflict with the public origin; None unless both tailnet keys
+    are valid."""
+    try:
+        if store_lib.tailnet_of(data) is None:
+            return None
+    except store_lib.ConfigError:
+        return None
+    path = store_lib.serve_socket_path()
+    try:
+        public = store_lib.public_origin_of(data)[0]
+    except store_lib.ConfigError:
+        public = None  # the server start reads a public origin that is not valid as none
+    if store_lib.tailnet_conflict(data, public):
+        return (f'serve socket: {path} (this configuration keeps the socket off at startup: '
+                f'{store_lib.TAILNET_HOST_KEY} names the host of the public origin)')
+    warning = store_lib.serve_socket_fit(path)[1]
+    return f'serve socket: {path}' + (f' ({warning})' if warning else '')
+
+
 def cmd_start(args):
     data = config()
     port = port_of(data)
@@ -456,6 +478,9 @@ def cmd_start(args):
             print('\n'.join(page_lines(known)))
             if not known['old'] and 'login' not in answer:
                 print(LOGIN_NOTE)
+            socket_line = serve_socket_line(data)
+            if socket_line:
+                print(socket_line)
             print(known['url'])
             return 0
         if not port_free(port):
@@ -469,6 +494,10 @@ def cmd_start(args):
         log = store_lib.state_dir() / 'server.log'
         fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         if args.foreground:
+            # The systemd route: the line goes out before exec_server, which flushes stdout before it moves it.
+            socket_line = serve_socket_line(data)
+            if socket_line:
+                print(socket_line)
             exec_server(fd, port, log, made)
         with os.fdopen(fd, 'w') as out:
             process = subprocess.Popen([sys.executable, '-B', str(SERVER), '--port', str(port)],
@@ -505,6 +534,9 @@ def cmd_start(args):
         print('\n'.join(page_lines(known)))
         if made:
             print('login: user admin, new key in ' + key_store.describe(made))
+        socket_line = serve_socket_line(data)
+        if socket_line:
+            print(socket_line)
         print(known['url'])
         return 0
 
@@ -700,6 +732,9 @@ def cmd_status(args):
         print('chat: ' + known['pages']['chat'])
     if known['events']:
         print(f'events: {known["events"]["url"]} (token file: {known["events"]["token_file"]})')
+    socket_line = serve_socket_line(data)
+    if socket_line:
+        print(socket_line)
     if known['old']:
         print(OLD_SERVER_NOTE)
     elif answer and 'login' not in answer:
@@ -746,6 +781,27 @@ def cmd_push_keygen(args):
     """Write a new P-256 VAPID private key (base64url raw 32 bytes) to stdout only, for piping into credsync."""
     sys.stdout.write(push_front.generate_vapid_private_key() + '\n')
     sys.stdout.flush()
+    return 0
+
+
+def cmd_build(args):
+    """Build the SvelteKit app front end outside the checkout and atomically switch `current`."""
+    install = 'never' if args.no_install else ('always' if args.ci else 'auto')
+    try:
+        info = app_build.build_app(install=install, if_needed=args.if_needed)
+    except app_build.BuildError as error:
+        raise Stop(error.code, str(error)) from None
+    if args.json:
+        print(json.dumps(info))
+        return 0
+    if info.get('reused'):
+        print('up to date: ' + info['sourceHash'] + ' (' + info['dir'] + ')')
+        return 0
+    print('source: ' + info['sourceHash'])
+    print('dir: ' + info['dir'])
+    print('current: ' + info['current'])
+    print(f'files: {info["files"]}')
+    print('hashes: ' + (' '.join(info['hashes']) or 'none'))
     return 0
 
 
@@ -889,10 +945,18 @@ def main(argv=None):
     travelr_sub.add_parser('drafts', help='print shown read-only proposed tracker drafts as one JSON document')
     sub.add_parser('push-keygen', help='generate a new VAPID P-256 private key and write only the key to stdout '
                                        '(for piping into credsync / SERVR_VAPID_PRIVATE_KEY)')
+    build = sub.add_parser('build', help='build the SvelteKit app front end outside the checkout and switch current')
+    build.add_argument('--if-needed', action='store_true',
+                       help='skip the build when current already matches the current app source')
+    install_group = build.add_mutually_exclusive_group()
+    install_group.add_argument('--no-install', action='store_true',
+                               help='skip npm ci --ignore-scripts --include=dev and use the existing node_modules')
+    install_group.add_argument('--ci', action='store_true',
+                               help='always run npm ci --ignore-scripts --include=dev before building')
     args = parser.parse_args(argv)
     commands = {'setup': cmd_setup, 'start': cmd_start, 'off': cmd_off, 'stop': cmd_off, 'status': cmd_status,
                 'walkr-url': cmd_walkr_url, 'events': cmd_events, 'login': cmd_login, 'migrate': cmd_migrate,
-                'travelr': cmd_travelr, 'push-keygen': cmd_push_keygen}
+                'travelr': cmd_travelr, 'push-keygen': cmd_push_keygen, 'build': cmd_build}
     return run('servr', lambda: commands[args.command](args))
 
 

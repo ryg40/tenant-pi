@@ -19,6 +19,7 @@ import re
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -29,7 +30,7 @@ import unittest
 from unittest import mock
 
 from packages.servr.server.artifactr_store import CHAT_PWA_DEFAULTS
-from tests.test_servr import Scratch, request, serve_headers, signed
+from tests.test_servr import Scratch, free_port, health_pid, request, serve_headers, signed
 from tests.test_servr_login import cookie_of, log_in, stored_key
 
 FAKE = Path(__file__).with_name('fake_chat_bridge.py')
@@ -61,9 +62,11 @@ def masked_text(payload):
 
 
 class Client:
-    """One raw WebSocket client: `status` of the handshake answer, then the frames of the server."""
+    """One raw WebSocket client: `status` and `headers` (lower-case names) of the handshake answer, then the frames
+    of the server. `key` is the Sec-WebSocket-Key of the handshake. A field of `headers` replaces the default field
+    of the same name (the Host fields and the fields of the handshake): the request has each name once."""
 
-    def __init__(self, port, address, headers, host=None, path=None, unix=None):
+    def __init__(self, port, address, headers, host=None, path=None, unix=None, method='GET'):
         if unix:
             self.sock = socket.socket(socket.AF_UNIX)
             self.sock.settimeout(10)
@@ -71,17 +74,23 @@ class Client:
         else:
             self.sock = socket.create_connection(('127.0.0.1', port), timeout=10)
         target = path or f'/chat/ws/{address}'
+        self.key = next((value for name, value in headers if name.lower() == 'sec-websocket-key'),
+                        base64.b64encode(secrets.token_bytes(16)).decode())
         # On the Unix socket, the headers of `tailscale serve` for a Unix backend (serve_headers).
-        fields = serve_headers(host) if unix else {'Host': host or f'127.0.0.1:{port}'}
-        lines = [f'GET {target} HTTP/1.1', *(f'{name}: {value}' for name, value in fields.items()),
-                 'Upgrade: websocket', 'Connection: Upgrade', 'Sec-WebSocket-Version: 13',
-                 'Sec-WebSocket-Key: ' + base64.b64encode(secrets.token_bytes(16)).decode()]
+        fields = {**(serve_headers(host) if unix else {'Host': host or f'127.0.0.1:{port}'}),
+                  'Upgrade': 'websocket', 'Connection': 'Upgrade', 'Sec-WebSocket-Version': '13',
+                  'Sec-WebSocket-Key': self.key}
+        own = {name.lower() for name, _ in headers}
+        lines = [f'{method} {target} HTTP/1.1',
+                 *(f'{name}: {value}' for name, value in fields.items() if name.lower() not in own)]
         lines += [f'{name}: {value}' for name, value in headers]
         self.sock.sendall(('\r\n'.join(lines) + '\r\n\r\n').encode())
         self.file = self.sock.makefile('rb')
         self.status = int(self.file.readline().split()[1])
-        while self.file.readline().strip():
-            pass
+        self.headers = {}
+        while line := self.file.readline().strip():
+            name, _, value = line.decode('latin-1').partition(':')
+            self.headers[name.strip().lower()] = value.strip()
 
     def send(self, payload):
         """One masked text frame."""
@@ -127,6 +136,8 @@ class ChatSocketTests(unittest.TestCase):
         self.port = self.scratch.port
         tools = self.scratch.base / 'tools'
         tools.mkdir()
+        for name in ('starts', 'lines', 'ends', 'lists'):
+            (tools / name).touch()
         program = tools / 'herdr-chat-bridge'
         program.write_text(f'#!{sys.executable}\n' + FAKE.read_text())
         program.chmod(0o755)
@@ -323,6 +334,70 @@ class ChatSocketTests(unittest.TestCase):
         self.assertEqual(('servr.error', 'not_a_command'), (pub_err['type'], pub_err.get('reason')))
         self.assertEqual([good_multi], self.lines())
 
+    def test_request_respond_allowed_on_tailnet_and_local_refused_on_public_and_invalid(self):
+        host, login = self.serve_host()
+        owner, origin = ('Tailscale-User-Login', login), ('Origin', 'https://' + host)
+        tail = self.client('t1', owner, origin, host=host, unix=self.scratch.socket)
+        self.assertEqual(101, tail.status)
+        self.wait(self.starts)
+        base = {'v': 1, 'type': 'request.respond', 'id': 'r1', 'request_id': 'req_abc123',
+                'session': '535505c2-34f5-4d10-bafa-b995890d72c7', 'decision': 'accept'}
+        oversized = (json.dumps(base, separators=(',', ':'))[:-1] + ' ' * 16400 + '}').encode('utf-8')
+        bad_frames = (
+            json.dumps({**base, 'extra': 1}, separators=(',', ':')).encode('utf-8'),
+            json.dumps({**base, 'decision': 'allow'}, separators=(',', ':')).encode('utf-8'),
+            json.dumps({**base, 'v': True}, separators=(',', ':')).encode('utf-8'),
+            oversized,
+        )
+        for bad in bad_frames:
+            tail.send(bad)
+            err = self.read_error(tail)
+            self.assertEqual(('servr.error', 'not_a_command'), (err['type'], err.get('reason')))
+        self.assertEqual([], self.lines())
+        good_tail = json.dumps(base, separators=(',', ':')).encode('utf-8')
+        tail.send(good_tail)
+        self.wait(lambda: len(self.lines()) == 1)
+        self.assertEqual([good_tail], self.lines())
+        local = self.open('t1')
+        good_local = json.dumps({**base, 'id': 'r2', 'decision': 'decline'}, separators=(',', ':')).encode('utf-8')
+        local.send(good_local)
+        self.wait(lambda: len(self.lines()) == 2)
+        self.assertEqual([good_tail, good_local], self.lines())
+        pub = self.client('t1', self.session, ('Origin', 'https://' + self.public_name), host=self.public_name)
+        self.assertEqual(101, pub.status)
+        pub.send(good_tail)
+        pub_err = self.read_error(pub)
+        self.assertEqual(('servr.error', 'not_a_command'), (pub_err['type'], pub_err.get('reason')))
+        self.assertEqual([good_tail, good_local], self.lines())
+
+    def test_request_respond_with_answers_checks_bounds_and_control_characters_and_stays_off_public(self):
+        host, login = self.serve_host()
+        tail = self.client('t1', ('Tailscale-User-Login', login), ('Origin', 'https://' + host), host=host,
+                           unix=self.scratch.socket)
+        self.assertEqual(101, tail.status)
+        self.wait(self.starts)
+        fixture = Path(__file__).with_name('fixtures') / 'chat-requests' / 'request-respond-question.json'
+        good = fixture.read_bytes().rstrip(b'\n')
+        base = json.loads(good)
+
+        def typed(value, selected=()):
+            return {**base, 'answers': [{'question_index': 0, 'selected': list(selected), 'custom_text': value}]}
+        for bad in (typed('x' * 2001), typed('red \x1b[31m text'), typed(None, ['B\x9b'])):
+            with self.subTest(answers=bad['answers']):
+                tail.send(json.dumps(bad, separators=(',', ':')).encode('utf-8'))
+                err = self.read_error(tail)
+                self.assertEqual(('servr.error', 'not_a_command'), (err['type'], err.get('reason')))
+        self.assertEqual([], self.lines())
+        tail.send(good)
+        self.wait(self.lines)
+        self.assertEqual([good], self.lines())
+        pub = self.client('t1', self.session, ('Origin', 'https://' + self.public_name), host=self.public_name)
+        self.assertEqual(101, pub.status)
+        pub.send(good)
+        pub_err = self.read_error(pub)
+        self.assertEqual(('servr.error', 'not_a_command'), (pub_err['type'], pub_err.get('reason')))
+        self.assertEqual([good], self.lines())
+
     def test_a_file_that_is_not_a_socket_at_the_socket_path_stays_and_tcp_serves(self):
         self.scratch.socket.write_text('keep')
         host, login = self.serve_host()
@@ -482,7 +557,7 @@ class SessionTurnTests(unittest.TestCase):
             pass
         self.assertEqual(filled - freed, left)
 
-    def test_each_question_answer_in_the_pipe_of_the_bridge_logs_its_pane_a_safe_item_and_the_route(self):
+    def _open_turn_session(self):
         server_dir = str(Path(__file__).resolve().parents[1] / 'packages/servr/server')
         with mock.patch.object(sys, 'dont_write_bytecode', True), mock.patch.object(sys, 'path', [server_dir] + sys.path):
             import chat_front
@@ -505,6 +580,10 @@ class SessionTurnTests(unittest.TestCase):
         session.ws, session.child = websocket.WebSocket(sock, b'', chat_front.FRAME_BYTES), child
         session.every, session.pong_at = chat_front.PING_SECONDS, time.monotonic()
         session.ping_at = session.pong_at + session.every
+        return page, read_end, session, logs
+
+    def test_each_question_answer_in_the_pipe_of_the_bridge_logs_its_pane_a_safe_item_and_the_route(self):
+        page, read_end, session, logs = self._open_turn_session()
         stray = 'tool:x\nchat: t9: forged line'
         for item, label in (('tool:toolu_017st3', 'Ship the secret plan'), (stray, 'Deny the other plan')):
             payload = json.dumps({'type': 'question.answer', 'id': 'q-' + label, 'item': item,
@@ -522,6 +601,23 @@ class SessionTurnTests(unittest.TestCase):
         for line in logs:
             for part in ('plan', 'forged', '\n', '\r'):
                 self.assertNotIn(part, line)
+
+    def test_forwarded_request_respond_logs_pane_safe_request_id_and_route_without_decision(self):
+        page, read_end, session, logs = self._open_turn_session()
+        for idx, decision in enumerate(('accept', 'decline'), 1):
+            payload = json.dumps({
+                'v': 1, 'type': 'request.respond', 'id': f'cmd-{idx}', 'request_id': f'req_7bf5731c_{idx}',
+                'session': '535505c2-34f5-4d10-bafa-b995890d72c7', 'decision': decision,
+            }).encode()
+            page.sendall(masked_text(payload))
+            session.turn()
+        self.assertEqual(2, os.read(read_end, 65536).count(b'\n'))
+        self.assertEqual(2, len(logs))
+        for idx, line in enumerate(logs, 1):
+            for part in ('t2hn', f'req_7bf5731c_{idx}', 'tailnet'):
+                self.assertIn(part, line)
+            for forbidden in ('accept', 'decline', '\n', '\r'):
+                self.assertNotIn(forbidden, line)
 
 
 class Elements(HTMLParser):
@@ -1237,7 +1333,8 @@ class OwnerRailHostLabelTests(unittest.TestCase):
 
 
 class InboxKindTests(unittest.TestCase):
-    """The bridge `kind` of a blocked row: `permission` and `auth` rows get no question slot, so the inbox opens no peek."""
+    """The bridge `kind` of a blocked row: `permission` and `auth` rows get no question slot, so the inbox opens no peek.
+    The bridge `coordinator` of a local task row: the row shows below its coordinator, and no row is lost or misplaced."""
 
     def setUp(self):
         server_dir = str(Path(__file__).resolve().parents[1] / 'packages/servr/server')
@@ -1260,6 +1357,86 @@ class InboxKindTests(unittest.TestCase):
         Slots().feed(page)
         self.assertEqual(['t1', 't2', 't5'], sorted(slots))
 
+    @staticmethod
+    def row(address, role=None, coordinator=None, space='demo', state='idle', machine=None):
+        return {'address': address, 'name': address, 'machine': machine, 'space': space, 'role': role,
+                'coordinator': coordinator, 'agent': 'claude-code', 'state': state, 'kind': None, 'chat': 'record',
+                'can_send': True}
+
+    def blocks(self, result):
+        """The rows of each block of the rendered inbox, in page order: [[(address, indented)]]."""
+        blocks = []
+
+        class Rows(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                classes = (attrs.get('class') or '').split()
+                if 'space-block' in classes:
+                    blocks.append([])
+                elif 'pane-row' in classes:
+                    blocks[-1].append((attrs.get('data-address'), 'is-linked' in classes))
+        Rows().feed(self.chat_front.render_inbox(result))
+        return blocks
+
+    def addresses(self, result):
+        """The addresses of each block of the rendered inbox, in page order."""
+        return [[address for address, _ in block] for block in self.blocks(result)]
+
+    def test_each_local_row_shows_one_time_for_each_coordinator_value(self):
+        # A remote coordinator shows; a remote worker that names a local coordinator stays hidden.
+        remote = [self.row('otherhost/t9a', 'coordinator', machine='otherhost'),
+                  self.row('otherhost/t9b', 'worker', 't1', machine='otherhost')]
+        base = [self.row('t1', 'coordinator'), self.row('t2', 'worker')]
+        # Wrong type, junk, a worker target, a remote coordinator, the row itself, a missing address.
+        values = (None, 7, ['t1'], {'address': 't1'}, '', 'junk', 't2', 'otherhost/t9a', 't3', 't99')
+        missing = {key: value for key, value in self.row('t3', 'worker').items() if key != 'coordinator'}
+        cases = [(f'value {value!r}', base + [self.row('t3', 'worker', value)], set()) for value in values] + [
+            ('no field', base + [missing], set()),
+            ('two task rows name each other', base + [self.row('t3', 'worker', 't4'), self.row('t4', 'scout', 't3')],
+             set()),
+            ('two coordinators name each other',
+             [self.row('t1', 'coordinator', 't3'), self.row('t2', 'worker'), self.row('t3', 'coordinator', 't1')], set()),
+            ('a coordinator and its task row name each other',
+             [self.row('t1', 'coordinator', 't3'), self.row('t2', 'worker'), self.row('t3', 'worker', 't1')], {'t3'}),
+            ('a link, and remote rows', base + [self.row('t3', 'reviewer', 't1')] + remote, {'t3'}),
+        ]
+        for label, terminals, linked in cases:
+            with self.subTest(label):
+                rows = [entry for block in self.blocks(('ok', terminals)) for entry in block]
+                self.assertEqual(sorted(t['address'] for t in terminals if t['address'] != 'otherhost/t9b'),
+                                 sorted(address for address, _ in rows))
+                self.assertEqual(linked, {address for address, indented in rows if indented})
+        # A coordinator row with a malformed address is no target: the task row that names it keeps its own block.
+        for value in ('', 'junk', 't111111111111111'):
+            with self.subTest(f'malformed coordinator address {value!r}'):
+                terminals = [self.row(value, 'coordinator'), self.row('t3', 'worker', value, space='other')]
+                self.assertCountEqual([[(value, False)], [('t3', False)]], self.blocks(('ok', terminals)))
+
+    def test_a_blocked_task_row_puts_its_group_first_in_its_block(self):
+        terminals = [self.row('t1', 'worker'), self.row('t2', 'worker', state='working'), self.row('t3', 'coordinator'),
+                     self.row('t4', 'worker', 't3', state='done'), self.row('t5', 'reviewer', 't3', state='blocked')]
+        self.assertEqual([['t3', 't5', 't4', 't2', 't1']], self.addresses(('ok', terminals)))
+
+    def test_a_task_row_shows_below_its_coordinator_also_from_another_or_no_space(self):
+        terminals = [self.row('t1', 'worker', space='other', state='blocked'), self.row('t2', 'coordinator'),
+                     self.row('t3', 'worker', 't2', space='other', state='working'),
+                     self.row('t4', 'scout', 't2', space=None), self.row('t5', 'worker', space=None)]
+        # t1 and t5 stay in their own blocks; t3 and t4 share the block of their coordinator t2.
+        self.assertCountEqual([['t1'], ['t2', 't3', 't4'], ['t5']],
+                              [sorted(block) for block in self.addresses(('ok', terminals))])
+
+    def test_shared_coordinator_link_fixture(self):
+        raw = (Path(__file__).with_name('fixtures') / 'coordinator-link' / 'list.json').read_bytes()
+        result = self.chat_front.parse_terminal_list(raw, 0)
+        # t2 and t3 (no space) below t1; t4 (coordinator closed) and t5 (no role) plain; the remote worker hidden.
+        blocks = self.blocks(result)
+        self.assertEqual([('t1', False), ('t2', True), ('t3', True), ('t4', False), ('t5', False)], blocks[0])
+        self.assertEqual([['otherhost/t2a']], [[address for address, _ in block] for block in blocks[1:]])
+        # Display only: the link admits no thread of the remote worker.
+        terminals = self.chat_front.Terminals(lambda _line: None)
+        with mock.patch.object(terminals, 'fetch', return_value=result):
+            self.assertIsNone(terminals.remote_coordinator('otherhost/t2b'))
+
 
 class ChatPwaTests(unittest.TestCase):
     """Focused checks for the phone PWA front: read-only screen fallback, other-host hiding, host manifest and public origin."""
@@ -1268,8 +1445,14 @@ class ChatPwaTests(unittest.TestCase):
         'import json, os, sys\n'
         'from pathlib import Path\n'
         'root = Path(sys.argv[0]).parent\n'
-        'with (root / "calls.jsonl").open("a", encoding="utf-8") as handle:\n'
-        '    handle.write(json.dumps({"argv": sys.argv[1:]}) + "\\n")\n'
+        # No O_CREAT: the test creates each log before Servr starts; a late write adds no entry to a folder in removal.
+        'try:\n'
+        '    fd = os.open(root / "calls.jsonl", os.O_WRONLY | os.O_APPEND)\n'
+        'except FileNotFoundError:\n'
+        '    fd = None\n'
+        'if fd is not None:\n'
+        '    with os.fdopen(fd, "ab") as handle:\n'
+        '        handle.write((json.dumps({"argv": sys.argv[1:]}) + "\\n").encode("utf-8"))\n'
         'mode = sys.argv[1]\n'
         'if mode == "list":\n'
         '    print(json.dumps({"v": 1, "terminals": [\n'
@@ -1294,6 +1477,7 @@ class ChatPwaTests(unittest.TestCase):
         self.port = self.scratch.port
         self.tools = self.scratch.base / 'tools'
         self.tools.mkdir()
+        (self.tools / 'calls.jsonl').touch()
         program = self.tools / 'herdr-chat-bridge'
         program.write_text(f'#!{sys.executable}\n' + self.BRIDGE, encoding='utf-8')
         program.chmod(0o755)
@@ -1399,6 +1583,99 @@ class ChatPwaTests(unittest.TestCase):
                                  token=False, unix=self.scratch.socket)
         self.assertEqual(200, status)
         self.assertEqual(CHAT_PWA_DEFAULTS['theme_color'], json.loads(raw.decode('utf-8'))['theme_color'])
+
+
+class ChatInboxReadTests(unittest.TestCase):
+    """The JSON read of the inbox (GET /api/v1/chat/terminals) for the app page: the same rows, order, groups, slots and
+    links as the classic page, and the flags of the address: the public origin gets no screen, no answer, no push and no
+    queue; the serve host answers the owner login only."""
+
+    PERMISSION = {'v': 1, 'type': 'request.open', 'id': 'r1', 'kind': 'permission', 'status': 'pending',
+                  'method': 'hook', 'tool': 'Bash', 'arg': 'ls', 'arg_truncated': False,
+                  'respond': {'decisions': ['accept', 'decline']}}
+    TERMINALS = [
+        {'address': 't1', 'name': 'coord', 'machine': None, 'space': 'alpha', 'agent': 'claude-code', 'state': 'idle',
+         'chat': 'record', 'role': 'coordinator', 'title': 'Lead'},
+        {'address': 't2', 'name': 'task <b>', 'machine': None, 'space': 'beta', 'agent': 'pi', 'state': 'working',
+         'chat': 'record', 'coordinator': 't1', 'cwd': '/work/demo/app'},
+        {'address': 't3', 'name': 'asks', 'machine': None, 'space': 'beta', 'agent': 'claude-code', 'state': 'blocked',
+         'kind': 'question', 'chat': 'record'},
+        {'address': 't4', 'name': 'perm', 'machine': None, 'space': 'beta', 'agent': 'claude-code', 'state': 'blocked',
+         'kind': 'permission', 'chat': 'record', 'requests_state': 'current', 'requests': [PERMISSION]},
+        {'address': 't5', 'name': 'shell', 'machine': None, 'space': None, 'agent': 'claude-code', 'state': 'blocked',
+         'chat': 'none'},
+        {'address': 'fedora/t9', 'name': 'far', 'machine': 'fedora', 'space': 'alpha', 'agent': 'claude-code',
+         'state': 'blocked', 'chat': 'record', 'role': 'coordinator'},
+    ]
+    BRIDGE = (
+        'import json, sys\n'
+        f'TERMINALS = {json.dumps(TERMINALS)!r}\n'
+        'if sys.argv[1] == "list":\n'
+        '    print(json.dumps({"v": 1, "terminals": json.loads(TERMINALS)}))\n'
+        'else:\n'
+        '    sys.exit(2)\n'
+    )
+    setUp = ChatPwaTests.setUp
+    update_config = ChatPwaTests.update_config
+
+    def read(self, host=None, unix=None, headers=None):
+        status, answer_headers, raw = request(self.port, '/api/v1/chat/terminals', host=host, unix=unix,
+                                              headers=self.session if headers is None else headers, token=False)
+        return status, answer_headers, (json.loads(raw) if status == 200 else None)
+
+    def test_the_read_has_the_rows_of_the_page_and_the_flags_of_the_address(self):
+        status, headers, data = self.read()
+        self.assertEqual((200, 'application/json', 'no-store'),
+                         (status, headers.get('content-type'), headers.get('cache-control')))
+        self.assertEqual({'railEnabled': False, 'railHost': None, 'allowScreen': True, 'allowQuestionAnswer': True,
+                          'allowPush': True, 'queueEnabled': True}, data['flags'])
+        self.assertEqual(('ok', None, 'Herdr', None),
+                         (data['list']['state'], data['list']['code'], data['host']['name'], data['host']['otherHost']))
+        self.assertEqual(['beta', None, 'alpha'], [group['space'] for group in data['groups']])
+        rows = [row for group in data['groups'] + data['machines'] for row in group['rows']]
+        # The order, the waiting rows and the slots of the classic page of the same list.
+        status, _, raw = request(self.port, '/chat', headers=self.session, token=False)
+        page = raw.decode('utf-8')
+        self.assertEqual(re.findall(r'<article class="pane-row[^"]*" data-address="([^"]*)"', page),
+                         [row['address'] for row in rows])
+        self.assertEqual(re.findall(r'data-q-slot="([^"]*)"', page),
+                         [row['address'] for row in rows if row['slot'] and row['slot']['peek']])
+        self.assertEqual(['t3', 't4', 't5', 't1', 't2', 'fedora/t9'], [row['address'] for row in rows])
+        by = {row['address']: row for row in rows}
+        self.assertEqual((True, 'task <b>', 'Pi · demo/app', '/chat/t/t2'),
+                         (by['t2']['linked'], by['t2']['name'], by['t2']['message'], by['t2']['nameHref']))
+        self.assertEqual({'peek': False, 'badge': 'Needs permission · Bash',
+                          'link': {'href': '/chat/t/t4', 'words': 'Open thread'}}, by['t4']['slot'])
+        self.assertEqual(('/chat/s/t5', '/chat/s/t5', 'Waiting in terminal'),
+                         (by['t5']['nameHref'], by['t5']['screenHref'], by['t5']['slot']['badge']))
+        self.assertEqual(('fedora', [{'tone': 'waiting', 'label': 'Waiting'}]),
+                         (by['fedora/t9']['machine'], by['fedora/t9']['pills']))
+        self.assertEqual(r'<span class="state-pill waiting">Waiting</span>', re.search(
+            r'data-address="fedora/t9".*?(<span class="state-pill [^>]*>[^<]*</span>)', page).group(1))
+        self.assertEqual(True, data['list']['age'] is not None and data['list']['age']['seconds'] >= 0)
+
+    def test_the_public_origin_gets_its_flags_off_and_the_serve_host_the_owner_only(self):
+        status, _, data = self.read(host=self.public_name)
+        self.assertEqual(200, status)
+        self.assertEqual({'railEnabled': False, 'railHost': None, 'allowScreen': False, 'allowQuestionAnswer': False,
+                          'allowPush': False, 'queueEnabled': False}, data['flags'])
+        rows = {row['address']: row for group in data['groups'] + data['machines'] for row in group['rows']}
+        self.assertEqual([], [row for row in rows.values() if row['screenHref']
+                              or '/chat/s/' in (row['nameHref'] or '')
+                              or (row['slot'] and row['slot']['link'] and '/chat/s/' in row['slot']['link']['href'])])
+        self.assertEqual('Needs permission in terminal · Bash', rows['t4']['slot']['badge'])
+        self.assertEqual((None, None), (rows['t5']['nameHref'], rows['t5']['slot']))
+        status, _, data = self.read(unix=self.scratch.socket, host=self.host, headers=self.owner)
+        self.assertEqual((200, True), (status, data['flags']['allowQuestionAnswer']))
+        self.assertEqual(403, self.read(unix=self.scratch.socket, host=self.host, headers={})[0])
+        self.assertEqual(403, self.read(unix=self.scratch.socket, host=self.host,
+                                        headers={'Tailscale-User-Login': 'someone-else'})[0])
+        self.assertEqual(401, self.read(headers={})[0])
+        self.assertEqual(401, self.read(host=self.public_name, headers={})[0])
+        server_dir = str(Path(__file__).resolve().parents[1] / 'packages/servr/server')
+        with mock.patch.object(sys, 'dont_write_bytecode', True), mock.patch.object(sys, 'path', [server_dir] + sys.path):
+            import chat_front
+        self.assertIsNone(chat_front.inbox_data(('ok', []), rail_enabled=False, rail_host='bench')['flags']['railHost'])
 
 
 class OwnerRailDraftKeyTests(unittest.TestCase):
@@ -2245,6 +2522,98 @@ assert.equal(body.toString("hex"), expectedHex);
         self.assertEqual([first['endpoint'], second['endpoint']], [item['endpoint'] for item in before])
         self.assertEqual(before, store.list_subscriptions())
 
+    PUSH_CAP_SCRIPT = """
+import assert from "node:assert/strict";
+
+const [swSource, rawMaxOpen] = process.argv.slice(1);
+const maxOpen = Number(rawMaxOpen);
+assert.ok(Number.isInteger(maxOpen) && maxOpen > 0);
+
+const runPush = async (initial, payload, { getNotifications } = {}) => {
+  const handlers = {};
+  const closed = [];
+  const shown = [];
+  const open = initial.map((item) => ({
+    tag: item.tag,
+    timestamp: item.timestamp,
+    close: () => { closed.push(item.tag); },
+  }));
+  const fakeSelf = {
+    location: { origin: "http://servr.test" },
+    addEventListener: (type, handler) => { handlers[type] = handler; },
+    skipWaiting: () => {},
+    clients: { claim: async () => {}, matchAll: async () => [], openWindow: async () => {} },
+    registration: {
+      getNotifications: getNotifications || (async () => open),
+      showNotification: async (title, options) => { shown.push({ title, options }); },
+    },
+  };
+  new Function("self", swSource)(fakeSelf);
+  let done = null;
+  handlers.push({
+    data: { json: () => payload },
+    waitUntil: (promise) => { done = promise; },
+  });
+  await done;
+  return { closed, shown };
+};
+
+const tagFor = (i) => `pane:${String(i).padStart(2, "0")}`;
+const oldest = (count) => Array.from({ length: count }, (_, i) => tagFor(i));
+
+const makeOpen = (count) => {
+  // Unordered timestamps so closing by timestamp (not array index) is verified.
+  const items = [];
+  for (let i = 0; i < count; i += 1) {
+    items.push({ tag: tagFor(i), timestamp: 1000 + i * 100 });
+  }
+  return items.reverse();
+};
+
+// At MAX_OPEN notifications of other tags, a new push closes the oldest one and shows the new one.
+const atCap = await runPush(makeOpen(maxOpen), { title: "Herdr", body: "worker-1: permission", tag: "pane:new" });
+assert.deepEqual(atCap.closed, oldest(1));
+assert.deepEqual(atCap.shown, [{ title: "Herdr", options: { body: "worker-1: permission", tag: "pane:new", renotify: true } }]);
+
+// Above MAX_OPEN (MAX_OPEN + 2) notifications of other tags, a new push closes the 3 oldest so MAX_OPEN remain with the new one.
+const overCap = await runPush(makeOpen(maxOpen + 2), { title: "Herdr", body: "worker-2: question", tag: "pane:new" });
+assert.deepEqual(overCap.closed, oldest(3));
+assert.equal(overCap.shown.length, 1);
+
+// At MAX_OPEN with the same tag already open, nothing else is closed because the new one replaces it.
+const existingTag = tagFor(Math.floor(maxOpen / 2));
+const sameTag = await runPush(makeOpen(maxOpen), { title: "Herdr", body: "worker-1: auth", tag: existingTag });
+assert.deepEqual(sameTag.closed, []);
+assert.deepEqual(sameTag.shown, [{ title: "Herdr", options: { body: "worker-1: auth", tag: existingTag, renotify: true } }]);
+
+// When getNotifications() rejects, cleanup fails without suppressing the new notification.
+const failedCleanup = await runPush(
+  [],
+  { title: "Herdr", body: "worker-3: blocked", tag: "pane:err" },
+  { getNotifications: async () => { throw new Error("getNotifications failed"); } },
+);
+assert.deepEqual(failedCleanup.closed, []);
+assert.deepEqual(failedCleanup.shown, [{ title: "Herdr", options: { body: "worker-3: blocked", tag: "pane:err", renotify: true } }]);
+"""
+
+    def test_push_worker_closes_oldest_notifications_at_cap_and_keeps_same_tag_replacement(self):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('node is absent')
+        server_dir = str(Path(__file__).resolve().parents[1] / 'packages/servr/server')
+        with mock.patch.object(sys, 'dont_write_bytecode', True), mock.patch.object(sys, 'path', [server_dir] + sys.path):
+            import chat_front
+        sw_source = chat_front.SW_JS.decode('utf-8')
+        match = re.search(r'const MAX_OPEN = (\d+);', sw_source)
+        self.assertIsNotNone(match, 'MAX_OPEN declaration missing from chat_front.SW_JS')
+        max_open = int(match.group(1))
+        self.assertGreater(max_open, 0)
+        result = subprocess.run(
+            [node, '--no-warnings', '--input-type=module', '-e', self.PUSH_CAP_SCRIPT, sw_source, str(max_open)],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+
 
 class PushWatcherTests(unittest.TestCase):
     """Focused checks for PushWatcher: zero-sub idle, initial seed/snapshot silence, blocked episodes, new rail rows, and pending restart."""
@@ -2742,18 +3111,24 @@ class RemoteCoordinatorTests(unittest.TestCase):
         'import json, os, sys\n'
         'from pathlib import Path\n'
         'root = Path(sys.argv[0]).parent\n'
+        # No O_CREAT: the test creates each log before Servr starts; a late write adds no entry to a folder in removal.
+        'def append(name, data):\n'
+        '    try:\n'
+        '        fd = os.open(root / name, os.O_WRONLY | os.O_APPEND)\n'
+        '    except FileNotFoundError:\n'
+        '        return\n'
+        '    with os.fdopen(fd, "ab") as fh:\n'
+        '        fh.write(data)\n'
         'mode = sys.argv[1]\n'
         'if mode == "list":\n'
         '    sys.stdout.write((root / "list.json").read_text(encoding="utf-8"))\n'
         '    sys.stdout.flush()\n'
         'elif mode == "stream":\n'
-        '    with (root / "starts").open("a", encoding="utf-8") as fh:\n'
-        '        fh.write(f"{os.getpid()}\\n")\n'
+        '    append("starts", f"{os.getpid()}\\n".encode("utf-8"))\n'
         '    sys.stdout.write((root / "stream.jsonl").read_text(encoding="utf-8"))\n'
         '    sys.stdout.flush()\n'
         '    for raw in sys.stdin.buffer:\n'
-        '        with (root / "lines").open("ab") as fh:\n'
-        '            fh.write(raw)\n'
+        '        append("lines", raw)\n'
         'else:\n'
         '    sys.exit(2)\n'
     )
@@ -2773,6 +3148,8 @@ class RemoteCoordinatorTests(unittest.TestCase):
         port = scratch.port
         tools = scratch.base / 'tools'
         tools.mkdir()
+        for name in ('starts', 'lines'):
+            (tools / name).touch()
         (tools / 'list.json').write_text(json.dumps(list_doc), encoding='utf-8')
         (tools / 'stream.jsonl').write_bytes(stream_bytes)
         prog = tools / 'herdr-chat-bridge'
@@ -2808,7 +3185,7 @@ class RemoteCoordinatorTests(unittest.TestCase):
                 bad_ws = Client(port, bad_address, (session, origin))
                 self.addCleanup(bad_ws.close)
                 self.assertEqual(404, bad_ws.status)
-        self.assertFalse((tools / 'starts').exists())
+        self.assertEqual('', (tools / 'starts').read_text(encoding='utf-8'))
 
         # Thread page of the listed remote coordinator opens.
         status, _, _ = request(port, '/chat/t/otherhost/t2a', headers={'Cookie': cookie}, token=False)
@@ -2947,6 +3324,697 @@ class RemoteCoordinatorTests(unittest.TestCase):
             sent,
         )
         self.assertTrue(any('otherhost/t2a' in line for line in logs), logs)
+
+
+class RequestCardTests(unittest.TestCase):
+    """Security tests for read-only request cards in the thread page and inbox."""
+
+    FIXTURE_DIR = Path(__file__).with_name('fixtures') / 'chat-requests'
+    CARD_CHECK = r"""
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+const [web, dir, mode] = process.argv.slice(1);
+let htmlWrites = 0, listeners = 0;
+class NodeStub {
+  constructor(tag) { this.tag = tag.toLowerCase(); this.children = []; this.attrs = {}; this.dataset = {}; this._text = ""; this._ev = {}; }
+  get textContent() { return this._text; }
+  set textContent(v) { this._text = String(v); this.children = []; }
+  get innerHTML() { return ""; }
+  set innerHTML(_v) { htmlWrites += 1; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  addEventListener(type, fn) { listeners += 1; (this._ev[type] ||= []).push(fn); }
+  click() { for (const fn of this._ev.click || []) fn(); }
+  append(...items) { this.children.push(...items); }
+  replaceChildren(...items) { this.children = [...items]; this._text = ""; }
+}
+globalThis.document = { createElement: (t) => new NodeStub(t), createElementNS: (_n, t) => new NodeStub(t) };
+const walk = (n, out = { tags: [], texts: [], nodes: [] }) => {
+  if (typeof n === "string") { out.texts.push(n); return out; }
+  out.tags.push(n.tag); out.nodes.push(n); if (n._text) out.texts.push(n._text);
+  for (const c of n.children) walk(c, out);
+  return out;
+};
+// What the owner sees: the text of the nodes that are not hidden.
+const shownText = (n) => (typeof n === "string" ? n
+  : n.hidden === true ? "" : n._text + n.children.map(shownText).join(""));
+const buttons = (card) => walk(card).nodes.filter((n) => n.tag === "button");
+const tapEach = (card) => { for (const b of buttons(card)) b.click(); };
+// The one button that the owner reads as `name`, and the one status row of a card.
+const only = (found) => { assert.equal(found.length, 1); return found[0]; };
+const button = (card, name) => only(buttons(card).filter((b) => shownText(b) === name));
+const statusRow = (card) => only(walk(card).nodes.filter((n) => n.attrs.role === "status"));
+const answer = (call) => ({ request_id: call.request_id, session: call.session, decision: call.decision });
+const load = (name) => JSON.parse(readFileSync(`${dir}/${name}`, "utf8"));
+const hookLine = () => readFileSync(`${dir}/hook-stream-lines.jsonl`, "utf8").trim().split("\n")
+  .map((l) => JSON.parse(l)).find((l) => l.type === "request.open" && l.method === "hook");
+const { createRequestCard, createRequestController, parseCredsyncWrapper } = await import(pathToFileURL(`${web}/chat-cards.js`).href);
+
+if (mode === "markup") {
+  const tool = "<script>window.pwn=1</script>";
+  const arg = "<img src=x onerror=alert(1)><mark>cmd</mark>";
+  const card = createRequestCard({ ...load("request-open-permission.json"), tool, arg });
+  assert.ok(card);
+  const { tags, texts } = walk(card);
+  assert.equal(htmlWrites, 0);
+  for (const bad of ["script", "img", "mark"]) assert.ok(!tags.includes(bad));
+  assert.ok(texts.includes(tool) && texts.includes(arg));
+} else if (mode === "no-controls") {
+  const perm = load("request-open-permission.json"), auth = load("request-open-auth.json");
+  for (const line of [perm, auth]) {
+    const card = createRequestCard(line);
+    assert.ok(card);
+    const { tags } = walk(card);
+    for (const ctrl of ["button", "input", "select", "textarea", "form", "a"]) assert.ok(!tags.includes(ctrl));
+  }
+  assert.equal(listeners, 0);
+} else if (mode === "non-sendable") {
+  const base = hookLine();
+  let sent = 0;
+  const onRespond = () => { sent += 1; };
+  for (const variant of [
+    { ...base, method: "terminal" },
+    { ...base, status: "unknown" },
+    { ...base, arg_truncated: true },
+  ]) {
+    const card = createRequestCard(variant, { canSend: true, onRespond });
+    assert.ok(card);
+    tapEach(card);
+  }
+  assert.equal(sent, 0);
+  // The plain hook card sends Allow on its tap, for its own request, and nothing on a later Deny.
+  const calls = [];
+  const good = createRequestCard(base, { canSend: true, onRespond: (payload) => calls.push(payload) });
+  button(good, "Allow").click();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(answer(calls[0]), { request_id: base.id, session: base.session, decision: "accept" });
+  button(good, "Deny").click();
+  assert.equal(calls.length, 1);
+} else if (mode === "reconnect") {
+  const base = hookLine();
+  const calls = [];
+  const onRespond = (payload) => calls.push(payload);
+  // No socket: the status row shows a line and a tap sends nothing, now or after the socket is back.
+  const card = createRequestController(base, { canSend: true, onRespond });
+  const status = statusRow(card.element);
+  assert.equal(shownText(status), "");
+  card.setCanSend(false, true);
+  assert.notEqual(shownText(status), "");
+  button(card.element, "Allow").click();
+  button(card.element, "Deny").click();
+  assert.equal(calls.length, 0);
+  card.setCanSend(true, false);
+  assert.equal(shownText(status), "");
+  assert.equal(calls.length, 0);
+  // A fresh tap after the reconnect sends its own decision one time.
+  button(card.element, "Deny").click();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(answer(calls[0]), { request_id: base.id, session: base.session, decision: "decline" });
+  button(card.element, "Allow").click();
+  assert.equal(calls.length, 1);
+  card.setCanSend(false, true);
+  card.setCanSend(true, false);
+  button(card.element, "Allow").click();
+  assert.equal(calls.length, 1);
+  // A new card after a reconnect, for a request whose answer was sent and lost, offers no second send.
+  const later = createRequestController(base, { canSend: true, onRespond, prior: { decision: "accept", phase: "lost" } });
+  const lostStatus = statusRow(later.element);
+  const lostText = shownText(lostStatus);
+  assert.notEqual(lostText, "");
+  later.setCanSend(false, true);
+  assert.equal(shownText(lostStatus), lostText);
+  later.setCanSend(true, false);
+  button(later.element, "Allow").click();
+  button(later.element, "Deny").click();
+  assert.equal(calls.length, 1);
+} else if (mode === "fold") {
+  const hex = "2af6dbbca0f74b318fb78430";
+  const wrap = (cmd, h1 = hex, h2 = hex) => [
+    `trap '_credsync_${h1}=$?; if [ "$_credsync_${h1}" -ne 0 ]; then printf "\\n[exit %s]\\n" "$_credsync_${h1}"; fi; exit 0' EXIT`,
+    "{", cmd, "}", `_credsync_${h2}=$?`, "trap - EXIT",
+    `if [ "$_credsync_${h2}" -ne 0 ]; then printf '\\n[exit %s]\\n' "$_credsync_${h2}"; fi`,
+    `unset _credsync_${h2}`,
+  ].join("\n");
+  const payload = "<img src=x onerror=alert(1)><script>pwn()</script>";
+  const wrappedArg = wrap(payload);
+  assert.equal(parseCredsyncWrapper(wrappedArg)?.command, payload);
+  for (const bad of [wrap(payload, hex, "deadbeef"), `${wrappedArg}\necho extra`, wrappedArg.replace("trap - EXIT\n", ""), "echo plain"]) {
+    assert.equal(parseCredsyncWrapper(bad), null);
+  }
+  const base = hookLine();
+  const card = createRequestCard({ ...base, arg: wrappedArg, arg_truncated: false });
+  const folded = walk(card);
+  for (const bad of ["script", "img"]) assert.ok(!folded.tags.includes(bad));
+  const unset = `unset _credsync_${hex}`;
+  assert.ok(shownText(card).includes(payload));
+  assert.ok(!shownText(card).includes(unset));
+  folded.nodes.find((n) => n.tag === "button" && n.hidden !== true).click();
+  assert.ok(shownText(card).includes(unset));
+  assert.ok(shownText(card).includes(payload));
+  const cutCard = createRequestCard({ ...base, arg: wrappedArg, arg_truncated: true });
+  assert.ok(shownText(cutCard).includes(unset));
+  assert.equal(htmlWrites, 0);
+}
+"""
+
+    def _run_card_check(self, mode):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('node is absent')
+        result = subprocess.run(
+            [node, '--no-warnings', '--input-type=module', '-e', self.CARD_CHECK, str(WEB), str(self.FIXTURE_DIR), mode],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(0, result.returncode, result.stderr + result.stdout)
+
+    def test_html_or_script_in_tool_or_arg_reaches_thread_and_inbox_as_text(self):
+        self._run_card_check('markup')
+        server_dir = str(Path(__file__).resolve().parents[1] / 'packages/servr/server')
+        with mock.patch.object(sys, 'dont_write_bytecode', True), mock.patch.object(sys, 'path', [server_dir] + sys.path):
+            import chat_front
+        tool = '<script>window.pwn=1</script>'
+        arg = '<img src=x onerror=alert(1)><mark>secret-arg-marker</mark>'
+        perm = json.loads((self.FIXTURE_DIR / 'request-open-permission.json').read_text(encoding='utf-8'))
+        perm.update(tool=tool, arg=arg)
+        page = chat_front.render_inbox(('ok', [{
+            'address': 't1', 'name': 'worker-1', 'machine': None, 'space': 'demo', 'agent': 'claude-code',
+            'state': 'blocked', 'kind': 'permission', 'chat': 'record', 'can_send': True,
+            'requests_state': 'current', 'requests': [perm],
+        }]))
+        tags, badge_text = [], []
+
+        class BadgeParser(HTMLParser):
+            in_badge = False
+
+            def handle_starttag(self, tag, attrs):
+                if self.in_badge:
+                    tags.append(tag)
+                if tag == 'span' and 'inbox-q-badge' in dict(attrs).get('class', '').split():
+                    self.in_badge = True
+
+            def handle_endtag(self, tag):
+                if tag == 'span' and self.in_badge:
+                    self.in_badge = False
+
+            def handle_data(self, data):
+                if self.in_badge:
+                    badge_text.append(data)
+
+        BadgeParser().feed(page)
+        self.assertEqual([], tags)
+        self.assertIn(tool, ''.join(badge_text))
+        self.assertNotIn(tool, page)
+        self.assertNotIn('secret-arg-marker', page)
+
+    def test_request_cards_hold_no_control_that_sends_a_frame(self):
+        self._run_card_check('no-controls')
+
+    def test_terminal_non_pending_or_cut_permission_card_has_no_sending_control(self):
+        self._run_card_check('non-sendable')
+
+    def test_credsync_fold_matches_only_exact_shape_and_keeps_html_as_text(self):
+        self._run_card_check('fold')
+
+    def test_tap_with_no_socket_sends_nothing_and_a_lost_answer_is_not_sent_again(self):
+        self._run_card_check('reconnect')
+
+
+
+# ---------------------------------------------------------------------------
+# The serve socket at a path over the limit of a Unix socket address
+# ---------------------------------------------------------------------------
+SERVER_PROGRAM = Path(__file__).resolve().parents[1] / 'packages/servr/server/servr_server.py'
+# The server program with the platform set to macOS after its imports: argv is the server folder, then the arguments
+# of the server.
+NOT_LINUX = ("import sys; sys.path.insert(0, sys.argv[1]); import servr_server; sys.platform = 'darwin'; "
+             "servr_server.main(sys.argv[2:])")
+
+
+class LongServeSocketTests(unittest.TestCase):
+    """A state folder whose serve socket path is over the limit of a Unix socket address (108 bytes on Linux, 104 on
+    macOS), with both tailnet keys valid."""
+
+    def setUp(self):
+        self.scratch = Scratch(self)
+        self.host, self.login = '.'.join(('servr-pwa', 'tail0', 'ts', 'net')), 'owner-login'
+        config = self.scratch.home / '.config/tenant-servr/config.json'
+        config.write_text(json.dumps({**json.loads(config.read_text()), 'tailnetServeHost': self.host,
+                                      'tailnetOwnerLogin': self.login}))
+        # An absolute XDG_STATE_HOME that makes the socket path 160 bytes long.
+        base = str(self.scratch.base / 'state-')
+        state_home = base + 'x' * max(0, 160 - len(os.fsencode(base + '/tenant-servr/serve.sock')))
+        self.scratch.env['XDG_STATE_HOME'] = state_home
+        self.socket = Path(state_home) / 'tenant-servr/serve.sock'
+        self.assertGreater(len(os.fsencode(str(self.socket))), 107)
+
+    def pinned(self, login):
+        """The status of one request of the serve host on the socket, connected as tailscaled 1.104.7 connects on
+        Linux: the socket file opened with O_PATH beneath its folder, then a connect to /proc/self/fd/<n>."""
+        folder = os.open(self.socket.parent, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            pin = os.open(self.socket.name, os.O_PATH | os.O_CLOEXEC, dir_fd=folder)
+        finally:
+            os.close(folder)
+        try:
+            return request(self.scratch.port, '/chat/manifest.webmanifest', host=self.host, token=False,
+                           headers={'Tailscale-User-Login': login}, unix=f'/proc/self/fd/{pin}')[0]
+        finally:
+            os.close(pin)
+
+    def server(self, *wrapper):
+        """A second server process of this home on a free port, through `wrapper` (python -c code and its first
+        argument) or directly; stopped at the end of the test. Returns once its /healthz answers."""
+        port = free_port()
+        program = list(wrapper) or [str(SERVER_PROGRAM)]
+        process = subprocess.Popen([sys.executable, '-B', *program, '--port', str(port)], env=self.scratch.env,
+                                   cwd=self.scratch.base, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+
+        def stop():
+            if process.poll() is None:
+                process.terminate()
+                process.wait(10)
+        self.addCleanup(stop)
+        end = time.monotonic() + 30
+        while health_pid(port) != process.pid:
+            self.assertIsNone(process.poll(), 'the server ended')
+            self.assertLess(time.monotonic(), end, 'the server gave no /healthz answer')
+            time.sleep(0.05)
+        return port
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux binds a long socket path through its folder')
+    def test_on_linux_the_owner_passes_on_a_long_socket_path_and_tcp_still_refuses_the_serve_host(self):
+        self.scratch.servr_ok('start')
+        self.assertEqual(0o600, stat.S_IMODE(os.lstat(self.socket).st_mode))
+        self.assertEqual(200, self.pinned(self.login))
+        self.assertEqual(403, self.pinned(self.login + 'x'))
+        self.assertEqual(403, request(self.scratch.port, '/chat/manifest.webmanifest', host=self.host, token=False,
+                                      headers={'Tailscale-User-Login': self.login})[0])
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux binds a long socket path through its folder')
+    def test_on_linux_a_second_server_keeps_the_answering_socket_of_the_first(self):
+        self.scratch.servr_ok('start')
+        inode = os.lstat(self.socket).st_ino
+        self.server()
+        self.assertEqual(inode, os.lstat(self.socket).st_ino)
+        self.assertEqual(200, self.pinned(self.login))
+
+    def test_off_linux_a_long_socket_path_opens_no_listener_and_tcp_answers(self):
+        self.socket.parent.mkdir(mode=0o700, parents=True)
+        self.server('-c', NOT_LINUX, str(SERVER_PROGRAM.parent))
+        self.assertFalse(os.path.lexists(self.socket))
+
+
+class OpenQueueTests(unittest.TestCase):
+    """The open queue (packages/servr/server/queue_front.py and web/chat-oldest.js): one order of the open items, no
+    move while a draft or a send could be lost, and the tap on a notification."""
+
+    NODE_HEAD = """
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+
+const [web, swSource] = process.argv.slice(1);
+const { createOldestMover, dropKept, followWorker, keepDraft, readKept } = await import(
+  pathToFileURL(`${web}/chat-oldest.js`).href);
+const storage = () => {
+  const map = new Map();
+  return {
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => map.set(key, String(value)),
+    removeItem: (key) => map.delete(key),
+  };
+};
+// The storage of an app window whose first page loaded before: its next page is no cold start.
+const started = () => {
+  const store = storage();
+  createOldestMover({ storage: store, go: () => {} });
+  return store;
+};
+const pane = (address, since) => ({
+  key: `pane:${address}:${since}`, type: "pane", since, address, kind: "question", href: `/chat/t/${address}`,
+});
+const answer = (...items) => ({ v: 1, items });
+"""
+
+    HOLD_SCRIPT = NODE_HEAD + """
+// The thread page of t2. t1 waits longer than t2.
+const state = { draft: true, sending: false };
+const moves = [];
+const lines = [];
+let kept = 0;
+const mover = createOldestMover({
+  address: "t2", storage: started(), busy: () => state.sending, held: () => state.draft || state.sending,
+  keep: () => { kept += 1; }, go: (href) => moves.push(href), show: (item) => lines.push(item ? item.address : null),
+});
+const t1 = pane("t1", 1000);
+const t2 = pane("t2", 1500);
+mover.update(answer(t1, t2));
+assert.deepEqual(moves, []);
+// A new item comes in while the composer holds a draft: no move, and the line names the oldest item.
+mover.update(answer(t1, t2, pane("t3", 2000)));
+assert.deepEqual(moves, []);
+assert.equal(lines.at(-1), "t1");
+// The draft is cleared: the move follows, to the oldest item.
+state.draft = false;
+mover.check();
+assert.deepEqual(moves, ["/chat/t/t1"]);
+assert.equal(kept, 0);
+
+// A send in flight holds the move, also after a tap on the line. The move follows the end of the send, and the tap
+// keeps the draft first.
+const state2 = { draft: true, sending: true };
+const moves2 = [];
+let kept2 = 0;
+const mover2 = createOldestMover({
+  address: "t2", storage: started(), busy: () => state2.sending, held: () => state2.draft || state2.sending,
+  keep: () => { kept2 += 1; }, go: (href) => moves2.push(href),
+});
+mover2.update(answer(t1, t2));
+mover2.update(answer(t1, t2, pane("t3", 2000)));
+mover2.tap();
+assert.deepEqual(moves2, []);
+state2.sending = false;
+mover2.check();
+assert.deepEqual(moves2, ["/chat/t/t1"]);
+assert.equal(kept2, 1);
+
+// A draft that this thread kept at an earlier tap, and that the page did not restore yet, holds the move as well.
+const store3 = started();
+keepDraft("t2", { text: "kept" }, store3);
+const moves3 = [];
+const mover3 = createOldestMover({ address: "t2", storage: store3, go: (href) => moves3.push(href) });
+mover3.update(answer(t2));
+mover3.update(answer(t1, t2));
+assert.deepEqual(moves3, []);
+// The page restored it.
+dropKept("t2", store3);
+mover3.check();
+assert.deepEqual(moves3, ["/chat/t/t1"]);
+
+// A kept draft that the page can no longer restore on this load (the thread ended) holds nothing, and it stays kept.
+const store4 = started();
+keepDraft("t2", { text: "kept" }, store4);
+const page4 = { returns: true };
+const moves4 = [];
+const mover4 = createOldestMover({
+  address: "t2", storage: store4, keptReturns: () => page4.returns, go: (href) => moves4.push(href),
+});
+mover4.update(answer(t2));
+mover4.update(answer(t1, t2));
+assert.deepEqual(moves4, []);
+page4.returns = false;
+mover4.check();
+assert.deepEqual(moves4, ["/chat/t/t1"]);
+assert.deepEqual(readKept("t2", store4), { text: "kept" });
+"""
+
+    TAP_SCRIPT = NODE_HEAD + """
+// The service worker: a tap focuses an open Chatr page and asks it for the oldest item; it names no item.
+const origin = "http://servr.test";
+const run = async (clients) => {
+  const handlers = {};
+  const opened = [];
+  const fakeSelf = {
+    location: { origin },
+    addEventListener: (type, handler) => { handlers[type] = handler; },
+    skipWaiting: () => {},
+    registration: { showNotification: async () => {} },
+    clients: { claim: async () => {}, matchAll: async () => clients, openWindow: async (url) => { opened.push(url); } },
+  };
+  new Function("self", swSource)(fakeSelf);
+  let done = null;
+  // The notification of the newer pane t3.
+  handlers.notificationclick({ notification: { tag: "pane:t3", close: () => {} }, waitUntil: (p) => { done = p; } });
+  await done;
+  return opened;
+};
+// An open page that follows the service worker: it moves to the oldest open item (t1), not to t3, whose notification
+// the owner tapped.
+const worker = new EventTarget();
+const moves = [];
+const mover = createOldestMover({ inbox: true, storage: started(), go: (href) => moves.push(href) });
+followWorker(mover, worker);
+mover.update(answer(pane("t1", 1000), pane("t3", 2000)));
+assert.deepEqual(moves, []);
+let focused = 0;
+const thread = {
+  url: `${origin}/chat/t/t3`,
+  focus: async () => { focused += 1; },
+  postMessage: (data) => worker.dispatchEvent(new MessageEvent("message", { data })),
+};
+assert.deepEqual(await run([thread]), []);
+assert.equal(focused, 1);
+assert.deepEqual(moves, ["/chat/t/t1"]);
+assert.deepEqual(await run([]), [`${origin}/chat`]);
+// A new window (openWindow of /chat) is a cold start: its first answer moves to t1 as well.
+const moves2 = [];
+const cold = createOldestMover({ inbox: true, storage: storage(), go: (href) => moves2.push(href) });
+cold.update(answer(pane("t1", 1000), pane("t3", 2000)));
+assert.deepEqual(moves2, ["/chat/t/t1"]);
+"""
+
+    def setUp(self):
+        server_dir = str(Path(__file__).resolve().parents[1] / 'packages/servr/server')
+        with mock.patch.object(sys, 'dont_write_bytecode', True), mock.patch.object(sys, 'path', [server_dir] + sys.path):
+            import chat_front
+            import queue_front
+        self.chat_front, self.queue_front = chat_front, queue_front
+
+    def node(self, script, *args):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('node is absent')
+        result = subprocess.run([node, '--no-warnings', '--input-type=module', '-e', script, str(WEB), *args],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    @staticmethod
+    def surface(*labels):
+        components = {'root': {'id': 'root', 'component': 'Column', 'children': ['left']},
+                      'left': {'id': 'left', 'component': 'Column', 'children': [f'open_text_{x}' for x in labels]}}
+        for label in labels:
+            components[f'open_text_{label}'] = {'id': f'open_text_{label}', 'component': 'Text', 'text': label}
+        return [('owner-tasks:t1', components)]
+
+    @staticmethod
+    def panes(*addresses):
+        return [{'address': a, 'state': 'blocked', 'kind': 'question', 'chat': 'record', 'space': 'work',
+                 'role': 'worker'} for a in addresses]
+
+    def test_the_oldest_item_comes_first_and_the_same_time_keeps_the_page_order(self):
+        now = [1000.0]
+
+        class Push:
+            def enabled(self):
+                return True
+
+            def has_subscriptions(self):
+                return True
+
+        queue = self.queue_front.OpenQueue(None, push=Push(), clock=lambda: now[0])
+        queue.sync()
+        self.addCleanup(queue.stop)
+
+        def order():
+            return [item.get('label') or item.get('address') for item in queue.items()]
+
+        # The first look at each source: one time for all, so the order of the page: the rail rows (row A before row
+        # D), then the panes.
+        queue.observe_list(self.panes('t5'))
+        queue.observe_rail(self.surface('A', 'D'), connected=True, synced=True)
+        self.assertEqual(['A', 'D', 't5'], order())
+        # An older pane comes before a newer rail row.
+        now[0] = 1010.0
+        queue.observe_list(self.panes('t5', 't6'))
+        now[0] = 1020.0
+        queue.observe_rail(self.surface('A', 'D', 'E'), connected=True, synced=True)
+        self.assertEqual(['A', 'D', 't5', 't6', 'E'], order())
+        # And the reverse: an older rail row comes before a newer pane.
+        now[0] = 1030.0
+        queue.observe_rail(self.surface('A', 'D', 'E', 'F'), connected=True, synced=True)
+        now[0] = 1040.0
+        queue.observe_list(self.panes('t7', 't5', 't6'))
+        self.assertEqual(['A', 'D', 't5', 't6', 'E', 'F', 't7'], order())
+
+    def test_no_move_while_a_draft_or_a_send_could_be_lost_and_the_move_after_it_ends(self):
+        self.node(self.HOLD_SCRIPT)
+
+    def test_a_notification_tap_opens_the_oldest_item_also_when_a_newer_item_caused_it(self):
+        self.node(self.TAP_SCRIPT, self.chat_front.SW_JS.decode('utf-8'))
+
+
+class ChatApiTests(unittest.TestCase):
+    """SV1 GET /chat/api/list and SV2 GET /chat/api/hello: admission, fixture parity, requests and no-leak rules."""
+
+    FIXTURE_DIR = Path(__file__).with_name('fixtures') / 'chat-api'
+    REQ_FIXTURES = Path(__file__).with_name('fixtures') / 'chat-requests'
+    BRIDGE = (
+        'import json, os, sys\n'
+        'from pathlib import Path\n'
+        'root = Path(sys.argv[0]).parent\n'
+        # No O_CREAT: the test creates each log before Servr starts; a late write adds no entry to a folder in removal.
+        'try:\n'
+        '    fd = os.open(root / "calls.jsonl", os.O_WRONLY | os.O_APPEND)\n'
+        'except FileNotFoundError:\n'
+        '    fd = None\n'
+        'if fd is not None:\n'
+        '    with os.fdopen(fd, "ab") as handle:\n'
+        '        handle.write((json.dumps({"argv": sys.argv[1:]}) + "\\n").encode("utf-8"))\n'
+        'mode = (root / "mode").read_text(encoding="utf-8").strip() if (root / "mode").exists() else "ok"\n'
+        'if mode == "no_core":\n'
+        '    print(json.dumps({"type": "error", "code": "no_core", "text": "down", "fatal": True}))\n'
+        '    sys.exit(1)\n'
+        'print((root / "list-out.json").read_text(encoding="utf-8"))\n'
+    )
+
+    def setUp(self):
+        self.scratch = Scratch(self)
+        self.port = self.scratch.port
+        self.tools = self.scratch.base / 'tools'
+        self.tools.mkdir()
+        (self.tools / 'calls.jsonl').touch()
+        self.bridge = self.tools / 'herdr-chat-bridge'
+        self.bridge.write_text(f'#!{sys.executable}\n' + self.BRIDGE, encoding='utf-8')
+        self.bridge.chmod(0o755)
+        self.list_doc = {'v': 1, 'terminals': [
+            {'address': 't1', 'name': 'demo-coordinator-1', 'machine': None, 'space': 'demo', 'role': 'coordinator',
+             'coordinator': None, 'agent': 'claude-code', 'state': 'idle', 'kind': None, 'chat': 'record',
+             'can_send': True, 'title': 'Demo coordinator', 'cwd': '/private-root/work/demo',
+             'msg': 'secret-msg-marker', 'transcript': 'secret-transcript-marker',
+             'requests_state': 'current', 'requests': [
+                 {'v': 1, 'type': 'request.open', 'id': 'req_stale', 'session': None, 'kind': 'question',
+                  'status': 'pending', 'method': 'terminal', 'summary': 'secret-stale-marker', 'questions': []}]},
+            {'address': 't2', 'name': 'demo-worker-1', 'machine': None, 'space': 'demo', 'role': 'worker',
+             'coordinator': 't1', 'agent': 'claude-code', 'state': 'blocked', 'kind': 'question', 'chat': 'record',
+             'can_send': True, 'title': 'Demo worker', 'cwd': '/private-root/work/demo',
+             'requests_state': 'current', 'requests': [
+                 {**json.loads((self.REQ_FIXTURES / 'request-open-question.json').read_text(encoding='utf-8')),
+                  'extra_leak': 'secret-extra-marker'}]},
+            {'address': 't3', 'name': None, 'machine': None, 'space': 'demo', 'role': None, 'coordinator': None,
+             'agent': None, 'state': None, 'kind': None, 'chat': 'none', 'can_send': False, 'title': 'shell',
+             'cwd': '/private-root/work/demo', 'requests': [], 'requests_state': 'current'},
+            {'address': 'otherhost/t2a', 'name': 'remote-demo-coordinator-1', 'machine': 'otherhost',
+             'space': 'remote-demo', 'role': 'coordinator', 'coordinator': None, 'agent': 'claude-code',
+             'state': 'blocked', 'kind': 'permission', 'chat': 'record', 'can_send': True,
+             'title': 'Remote demo coordinator', 'cwd': '/private-root/work/remote-demo',
+             'requests_state': 'current', 'requests': [
+                 {**json.loads((self.REQ_FIXTURES / 'request-open-permission.json').read_text(encoding='utf-8')),
+                  'method': 'hook', 'arg': 'secret-arg-marker',
+                  'respond': {'decisions': ['accept', 'decline'], 'free_text': False}}]},
+            {'address': 'otherhost/t2b', 'name': 'hidden-worker-marker', 'machine': 'otherhost',
+             'space': 'remote-demo', 'role': 'worker', 'coordinator': 'otherhost/t2a', 'agent': 'claude-code',
+             'state': 'idle', 'kind': None, 'chat': 'record', 'can_send': False, 'title': 'Hidden worker',
+             'cwd': '/private-root/work/remote-demo', 'requests': [], 'requests_state': 'current'},
+        ]}
+        (self.tools / 'list-out.json').write_text(json.dumps(self.list_doc), encoding='utf-8')
+        self.scratch.env['PATH'] = f'{self.tools}:' + self.scratch.env['PATH']
+        self.host = '.'.join(('servr-api', 'tail0', 'ts', 'net'))
+        self.login = 'owner-login'
+        cfg = self.scratch.home / '.config/tenant-servr/config.json'
+        cfg.write_text(json.dumps({**json.loads(cfg.read_text(encoding='utf-8')),
+                                   'tailnetServeHost': self.host, 'tailnetOwnerLogin': self.login}), encoding='utf-8')
+        self.scratch.servr_ok('start')
+        self.session = {'Cookie': cookie_of(log_in(self.port, stored_key(self.scratch, None, 'file'))[1])}
+        self.owner = {'Tailscale-User-Login': self.login}
+
+    def calls(self):
+        path = self.tools / 'calls.jsonl'
+        return [json.loads(line)['argv'] for line in path.read_text(encoding='utf-8').splitlines() if line] if path.exists() else []
+
+    def test_chat_api_admission_extra_cases_and_no_bridge_on_refusal(self):
+        foreign_host = 'example' + '.invalid'
+        foreign_origin = 'http://' + foreign_host
+        for path in ('/chat/api/list', '/chat/api/hello'):
+            for expected, kwargs in (
+                (403, {'host': foreign_host, 'token': False}),
+                (403, {'headers': {**self.session, 'Sec-Fetch-Site': 'cross-site'}, 'token': False}),
+                (403, {'host': self.host, 'headers': self.owner, 'token': False}),
+                (403, {'host': self.host, 'headers': {'Tailscale-User-Login': 'other'}, 'token': False, 'unix': self.scratch.socket}),
+                (403, {'host': self.host, 'headers': {**self.owner, 'Origin': foreign_origin}, 'token': False, 'unix': self.scratch.socket}),
+            ):
+                with self.subTest(path=path, expected=expected, kwargs=kwargs):
+                    self.assertEqual(expected, request(self.port, path, **kwargs)[0])
+        self.assertEqual(405, request(self.port, '/chat/api/hello', method='POST', headers=self.session, token=False)[0])
+        self.assertEqual([], self.calls())
+        local_origin = f'http://127.0.0.1:{self.port}'
+        tailnet_origin = 'https://' + self.host
+        self.assertEqual(200, request(self.port, '/chat/api/list', headers=self.session, token=False)[0])
+        for path in ('/chat/api/list', '/chat/api/hello'):
+            self.assertEqual(200, request(self.port, path, headers={**self.session, 'Origin': local_origin}, token=False)[0])
+            self.assertEqual(200, request(self.port, path, token=True)[0])
+            self.assertEqual(200, request(self.port, path, host=self.host, headers={**self.owner, 'Origin': tailnet_origin},
+                                          token=False, unix=self.scratch.socket)[0])
+
+    def test_chat_api_list_and_hello_match_fixtures_and_omit_unshown_agent_text(self):
+        status, headers, raw_list = request(self.port, '/chat/api/list', host=self.host, headers=self.owner,
+                                            token=False, unix=self.scratch.socket)
+        self.assertEqual(200, status)
+        self.assertEqual('application/json', headers.get('content-type'))
+        self.assertEqual('no-store', headers.get('cache-control'))
+        expected_list = json.loads((self.FIXTURE_DIR / 'list.json').read_text(encoding='utf-8'))
+        actual_list = json.loads(raw_list.decode('utf-8'))
+        self.assertIsInstance(actual_list.get('fetched_at'), str)
+        self.assertRegex(actual_list['fetched_at'], r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$')
+        self.assertIs(int, type(actual_list.get('age_seconds')))
+        self.assertGreaterEqual(actual_list['age_seconds'], 0)
+        self.assertIs(False, actual_list.get('refreshing'))
+        self.assertIs(False, actual_list.get('refresh_failed'))
+        actual_list['fetched_at'] = expected_list['fetched_at']
+        actual_list['age_seconds'] = expected_list['age_seconds']
+        self.assertEqual(expected_list, actual_list)
+        list_text = raw_list.decode('utf-8')
+        for forbidden in ('secret-arg-marker', 'secret-msg-marker', 'secret-transcript-marker',
+                          'secret-stale-marker', 'secret-extra-marker', 'hidden-worker-marker', 'private-root', '"arg"'):
+            self.assertNotIn(forbidden, list_text)
+        status, headers, raw_hello = request(self.port, '/chat/api/hello', host=self.host, headers=self.owner,
+                                             token=False, unix=self.scratch.socket)
+        self.assertEqual(200, status)
+        self.assertEqual('application/json', headers.get('content-type'))
+        expected_hello = json.loads((self.FIXTURE_DIR / 'hello.json').read_text(encoding='utf-8'))
+        self.assertEqual(expected_hello, json.loads(raw_hello.decode('utf-8')))
+
+    def test_chat_api_requests_sanitization_and_bridge_error_paths(self):
+        server_dir = str(Path(__file__).resolve().parents[1] / 'packages/servr/server')
+        with mock.patch.object(sys, 'dont_write_bytecode', True), mock.patch.object(sys, 'path', [server_dir] + sys.path):
+            import chat_front
+        pi_req = json.loads((self.REQ_FIXTURES / 'request-open-question-pi.json').read_text(encoding='utf-8'))
+        auth_req = json.loads((self.REQ_FIXTURES / 'request-open-auth.json').read_text(encoding='utf-8'))
+        bad_req = {**pi_req, 'id': 'bad id with spaces'}
+        hidden_req = {**pi_req, 'id': 'req_hidden_1', 'ui_visible': False}
+        model = chat_front.inbox_model([
+            {'address': 't1', 'name': 'pi-1', 'machine': None, 'space': 'demo', 'agent': 'pi', 'state': 'blocked',
+             'kind': 'question', 'chat': 'record', 'can_send': True, 'title': '', 'cwd': '/secret-prefix/work/demo',
+             'requests_state': 'current', 'requests': [pi_req, bad_req, hidden_req]},
+            {'address': 't2', 'name': 'auth-1', 'machine': None, 'space': 'demo', 'agent': 'claude-code', 'state': 'blocked',
+             'kind': 'auth', 'chat': 'record', 'can_send': True, 'title': None, 'cwd': None,
+             'requests_state': 'current', 'requests': [{**auth_req, 'summary': 'secret-auth-marker'}]},
+            {'address': 't3', 'name': 'stale-1', 'machine': None, 'space': 'demo', 'agent': 'claude-code', 'state': 'blocked',
+             'kind': 'question', 'chat': 'record', 'can_send': True, 'requests_state': 'unknown', 'requests': [pi_req]},
+        ])
+        rows = {row['address']: row for row in model['groups'][0]['rows']}
+        self.assertNotIn('secret-prefix', json.dumps(model))
+        self.assertEqual([pi_req['id']], [req['id'] for req in rows['t1']['requests']])
+        self.assertEqual(pi_req['item'], rows['t1']['requests'][0]['item'])
+        self.assertTrue(rows['t1']['requests'][0]['respond']['free_text'])
+        self.assertEqual([auth_req['id']], [req['id'] for req in rows['t2']['requests']])
+        self.assertNotIn('secret-auth-marker', json.dumps(model))
+        self.assertEqual([], rows['t3']['requests'])
+        self.assertIn('owner_rail', chat_front.hello_payload(rail_enabled=True)['features'])
+        self.assertNotIn('owner_rail', chat_front.hello_payload(rail_enabled=False)['features'])
+        # Bridge error -> 502 with bridge error code (cache is cold in this test).
+        (self.tools / 'mode').write_text('no_core', encoding='utf-8')
+        status, _, body = request(self.port, '/chat/api/list', headers=self.session, token=False)
+        self.assertEqual(502, status)
+        self.assertEqual('no_core', json.loads(body)['error']['code'])
+        # Missing bridge -> list gives 503 bridge_missing, hello stays 200 with bridge_installed=False.
+        self.bridge.unlink()
+        status, _, body = request(self.port, '/chat/api/list', headers=self.session, token=False)
+        self.assertEqual(503, status)
+        self.assertEqual('bridge_missing', json.loads(body)['error']['code'])
+        status, _, body = request(self.port, '/chat/api/hello', headers=self.session, token=False)
+        self.assertEqual(200, status)
+        self.assertIs(False, json.loads(body)['bridge_installed'])
 
 
 if __name__ == '__main__':

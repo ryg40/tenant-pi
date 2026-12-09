@@ -5,10 +5,13 @@
 // questions as read-only cards, and sends one `question.answer` on Send without retry loops. The list reloads by itself
 // when the page comes back after at least 30 seconds hidden, and on a push tap (a message from the service worker),
 // but never while an inline card holds an unsent choice or a send, an owner row holds typed text that is not sent, or an
-// input has focus: then it reloads when that ends.
+// input has focus: then it reloads when that ends. A pull-down at the top of the list reloads the page too (chat.css);
+// under the same rule the page sets data-chat-hold on the root, and then a pull does not reload. With the open queue
+// (data-queue, chat-oldest.js), the page moves to the oldest open item under the same rule, and a reload by itself
+// (the foreground, a push tap) asks the next page to move there too.
 import { createQuestionCard } from "/static/chat-cards.js";
+import { markSeek, mountOldest, revealItem } from "/static/chat-oldest.js";
 import { mountPushControl } from "/static/chat-push.js";
-import { mountOwnerRail } from "/static/chat-rail.js";
 
 const PEEK_TIMEOUT_MS = 3000;
 const PEEK_CLOSE_WAIT_MS = 2500;
@@ -50,11 +53,45 @@ if (refreshBtn) {
 let activeSocket = null;
 let stopped = false;
 const allowQuestionAnswer = document.getElementById("chat")?.dataset.allowQuestionAnswer !== "false";
-const ownerRail = mountOwnerRail(document.getElementById("owner-rail-slot"), {
-  onDraftChange: (hasDraft) => {
-    if (!hasDraft) retryPendingReload();
-  },
-});
+let ownerRail = null;
+let ownerRailLoading = false;
+let ownerRailRetry = false;
+let ownerRailAttempt = 0;
+
+// Load the owner-rail chain (chat-rail.js, a2ui.js, chat-rail-state.js) after the list is drawn so the inbox stays
+// usable before the rail arrives and if the import fails.
+const loadOwnerRail = async () => {
+  const slot = document.getElementById("owner-rail-slot");
+  if (!slot || slot.dataset.railEnabled !== "true" || ownerRail || stopped) return;
+  if (ownerRailLoading) {
+    ownerRailRetry = true;
+    return;
+  }
+  ownerRailLoading = true;
+  ownerRailRetry = false;
+  let failed = false;
+  try {
+    const mod = ownerRailAttempt === 0
+      ? await import("/static/chat-rail.js")
+      : await import(`/static/chat-rail.js?retry=${ownerRailAttempt}`);
+    if (stopped || ownerRail) return;
+    ownerRail = mod.mountOwnerRail(slot, {
+      onDraftChange: (hasDraft) => {
+        syncPullHold();
+        if (!hasDraft) retryPendingReload();
+      },
+    });
+  } catch (err) {
+    failed = true;
+    ownerRailAttempt += 1;
+    console.error("owner-rail: failed to load:", err);
+  } finally {
+    const retry = ownerRailRetry;
+    ownerRailLoading = false;
+    ownerRailRetry = false;
+    if (retry && failed && !ownerRail && !stopped) loadOwnerRail();
+  }
+};
 const pushLine = document.getElementById("push-line");
 const PUSH_LINES = {
   "host-off": "Notifications: off on this host",
@@ -72,7 +109,10 @@ mountPushControl(document.getElementById("push-control"), {
 const inlineCards = new Set();
 let sendsInFlight = 0;
 let reloadPending = false;
+let reloadSeek = false;
 let reloadStarted = false;
+// The open queue (chat-oldest.js), or null.
+let oldest = null;
 let hiddenSince = document.visibilityState === "hidden" ? Date.now() : null;
 
 const hasUnsentChoice = () => {
@@ -91,8 +131,23 @@ const hasUnsentChoice = () => {
   return false;
 };
 
-// The same plain GET of /chat as the reload button, held back while the owner has an unsent choice.
-const reloadList = () => {
+// While the owner has an unsent choice, the page holds the pull (chat.css), so a pull-down does not reload.
+// The hold follows each input of hasUnsentChoice when it changes: a pick (click), typed text (input), focus, an owner
+// rail draft (onDraftChange), the start and the end of a send, and a new card. Focus moves after focusout, so that
+// update waits one task.
+const syncPullHold = () => {
+  document.documentElement.toggleAttribute("data-chat-hold", hasUnsentChoice());
+  oldest?.check();
+};
+document.addEventListener("click", syncPullHold);
+document.addEventListener("input", syncPullHold);
+document.addEventListener("focusin", syncPullHold);
+document.addEventListener("focusout", () => setTimeout(syncPullHold, 0));
+
+// The same plain GET of /chat as the reload button, held back while the owner has an unsent choice. With `seek`,
+// the next page moves to the oldest open item (the mark is set only when the reload starts).
+const reloadList = (seek = false) => {
+  reloadSeek ||= seek;
   if (reloadStarted) return;
   if (hasUnsentChoice()) {
     reloadPending = true;
@@ -100,6 +155,7 @@ const reloadList = () => {
   }
   reloadPending = false;
   reloadStarted = true;
+  if (reloadSeek) markSeek();
   location.reload();
 };
 
@@ -120,12 +176,13 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") {
     hiddenSince ??= Date.now();
   } else if (backAfterLongHide()) {
-    reloadList();
+    reloadList(true);
   }
 });
 
+// A push tap (the service worker): a fresh list, then the oldest open item.
 navigator.serviceWorker?.addEventListener("message", (event) => {
-  if (event.data?.type === "chat.inbox.reload") reloadList();
+  if (event.data?.type === "chat.oldest") reloadList(true);
 });
 
 window.addEventListener("pagehide", () => {
@@ -144,9 +201,10 @@ window.addEventListener("pagehide", () => {
 
 window.addEventListener("pageshow", (event) => {
   stopped = false;
-  if (event.persisted && backAfterLongHide()) reloadList();
+  if (event.persisted && backAfterLongHide()) reloadList(true);
   if (reloadStarted) return;
-  ownerRail?.start();
+  if (ownerRail) ownerRail.start();
+  else if (event.persisted) loadOwnerRail();
   if (highQueue.length > 0 || normalQueue.length > 0) pumpQueue();
   if (event.persisted) hydrateWaiting(true);
 });
@@ -652,8 +710,10 @@ const mountInboxCard = (slot, address, threadHref, found) => {
     onSend: canReply
       ? (payload, controller) => {
         sendsInFlight += 1;
+        syncPullHold();
         sendInboxAnswer(slot, address, threadHref, payload, controller).finally(() => {
           sendsInFlight -= 1;
+          syncPullHold();
           retryPendingReload();
         });
       }
@@ -662,6 +722,39 @@ const mountInboxCard = (slot, address, threadHref, found) => {
   inlineCards.add(card);
   slot.replaceChildren(card.element);
   slot.closest(".pane-row")?.classList.add("expanded");
+  syncPullHold();
+};
+
+// Peek one waiting slot and draw what it holds. False when the page stops.
+const hydrateSlot = async (slot) => {
+  const address = slot.dataset.qSlot;
+  const threadHref = slot.dataset.threadHref || "";
+  if (!address || address.includes("/")) return true;
+  const found = await peekQuestion(address);
+  if (stopped) return false;
+  if (!found || !found.ok) {
+    showPlainThreadLink(slot, threadHref);
+    return true;
+  }
+  if (found.state !== null && found.state !== "blocked") {
+    applyNotBlocked(slot, found.state);
+    return true;
+  }
+  if (found.kind === "permission" || found.kind === "auth") {
+    const badge = slot.querySelector(".inbox-q-badge");
+    if (badge) badge.textContent = NEEDS[found.kind];
+    return true;
+  }
+  if ((found.kind === null || found.kind === "question")
+      && found.question && Array.isArray(found.question.questions) && found.question.questions.length > 0) {
+    mountInboxCard(slot, address, threadHref, found);
+  } else if (found.kind === "question") {
+    const badge = slot.querySelector(".inbox-q-badge");
+    if (badge) badge.textContent = NEEDS.question;
+  } else {
+    showPlainThreadLink(slot, threadHref);
+  }
+  return true;
 };
 
 const hydrateWaiting = async (onlyPending = false) => {
@@ -669,34 +762,56 @@ const hydrateWaiting = async (onlyPending = false) => {
   for (const slot of slots) {
     if (stopped) break;
     if (onlyPending && !slot.querySelector(".inbox-q-fallback")) continue;
-    const address = slot.dataset.qSlot;
-    const threadHref = slot.dataset.threadHref || "";
-    if (!address || address.includes("/")) continue;
-    const found = await peekQuestion(address);
-    if (stopped) break;
-    if (!found || !found.ok) {
-      showPlainThreadLink(slot, threadHref);
-      continue;
-    }
-    if (found.state !== null && found.state !== "blocked") {
-      applyNotBlocked(slot, found.state);
-      continue;
-    }
-    if (found.kind === "permission" || found.kind === "auth") {
-      const badge = slot.querySelector(".inbox-q-badge");
-      if (badge) badge.textContent = NEEDS[found.kind];
-      continue;
-    }
-    if ((found.kind === null || found.kind === "question")
-        && found.question && Array.isArray(found.question.questions) && found.question.questions.length > 0) {
-      mountInboxCard(slot, address, threadHref, found);
-    } else if (found.kind === "question") {
-      const badge = slot.querySelector(".inbox-q-badge");
-      if (badge) badge.textContent = NEEDS.question;
-    } else {
-      showPlainThreadLink(slot, threadHref);
-    }
+    if (!(await hydrateSlot(slot))) break;
   }
 };
 
+// The row of one pane from a fresh GET of /chat, put in place of its old row (or at the top of the list), with its
+// question peeked. The rest of the page stays, with each pick and owner-row draft. Null when the list has no such row.
+const freshRow = async (address, old) => {
+  try {
+    const response = await fetch("/chat", { credentials: "same-origin", cache: "no-store" });
+    if (!response.ok) return null;
+    const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+    const found = doc.querySelector(`.pane-row[data-address="${CSS.escape(address)}"]`);
+    if (!found) return null;
+    const row = document.importNode(found, true);
+    if (old?.isConnected) {
+      old.replaceWith(row);
+    } else {
+      const list = document.querySelector(".pane-list");
+      if (list) list.prepend(row);
+      else document.querySelector(".inbox-pad")?.append(row);
+    }
+    const slot = row.querySelector(".inbox-q-slot[data-q-slot]");
+    if (slot) hydrateSlot(slot);
+    return row;
+  } catch {
+    return null;
+  }
+};
+
+// A tap on the line of the open queue while the owner has an unsent choice: show the oldest item here, with no
+// move. An owner row is in the rail slot; a pane row that the page drew before it waited comes fresh from the list.
+const revealInPlace = async (item) => {
+  if (item.type !== "pane") {
+    revealItem(item);
+    return;
+  }
+  let row = document.querySelector(`.pane-row[data-address="${CSS.escape(item.address)}"]`);
+  if (!row?.classList.contains("is-waiting")) row = (await freshRow(item.address, row)) || row;
+  row?.scrollIntoView({ block: "center" });
+};
+
 hydrateWaiting();
+oldest = mountOldest({
+  inbox: true,
+  busy: () => sendsInFlight > 0,
+  held: hasUnsentChoice,
+  revealInPlace,
+});
+if (typeof requestAnimationFrame === "function") {
+  requestAnimationFrame(() => setTimeout(loadOwnerRail, 0));
+} else {
+  setTimeout(loadOwnerRail, 0);
+}

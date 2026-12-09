@@ -62,7 +62,7 @@ An alert appears only for actionable or threshold-crossed state. Steady healthy 
 
 Each account has its own row. Labels pad to one width, and a relative reset before a later chip pads to one width, so the chips line up in columns across rows. An account without windows and without an error takes no row, except a configured Codex account that has no login.
 
-Accounts appear in identity order: Codex accounts (`Codex1`, then `Codex2`, then later Codex accounts), then Claude accounts, then `Copilot` (short form `CP`), then `Antigravity` (short form `AG`). Without an account store of `claude-account`, the Claude account is `Claude` (short form `CL`). With that store, the Claude accounts are `Claude1` and `Claude2` (short forms `CL1`, `CL2`), and `*` marks the active account; see [Claude accounts](claude-accounts.md#meters). An account appears only when this machine has it: a Codex account needs a `tokenFile` or a stored login, a Claude account needs an Anthropic login that gives a reading, Copilot needs a credential the usage endpoint accepts, and Antigravity needs `agy` on the `PATH` with an account sign-in (see [Antigravity limits](#antigravity-limits)). The `Antigravity` row shows the first group of `agy` whose name starts with `Gemini` ("Gemini Models"): a `5h` chip and a `7d` chip. The other group of `agy`, "Claude and GPT models", shows only in `/ops-footer report`. Severity, remaining quota, reset time, route, and refresh order never reorder accounts. Every window of an account sits under its name.
+Accounts appear in identity order: Codex accounts (`Codex1`, then `Codex2`, then later Codex accounts), then Claude accounts, then `Copilot` (short form `CP`), then `Antigravity` (short form `AG`), then `OpenRouter` (short form `OR`). Without an account store of `claude-account`, the Claude account is `Claude` (short form `CL`). With that store, the Claude accounts are `Claude1` and `Claude2` (short forms `CL1`, `CL2`), and `*` marks the active account; see [Claude accounts](claude-accounts.md#meters). An account appears only when this machine has it: a Codex account needs a `tokenFile` or a stored login, a Claude account needs an Anthropic login that gives a reading, Copilot needs a credential the usage endpoint accepts, Antigravity needs `agy` on the `PATH` with an account sign-in (see [Antigravity limits](#antigravity-limits)), and OpenRouter needs an API key with a budget limit (see [OpenRouter budget](#openrouter-budget)). The `Antigravity` row shows the first group of `agy` whose name starts with `Gemini` ("Gemini Models"): a `5h` chip and a `7d` chip. The other group of `agy`, "Claude and GPT models", shows only in `/ops-footer report`. Severity, remaining quota, reset time, route, and refresh order never reorder accounts. Every window of an account sits under its name.
 
 | Chip | Fill | Text |
 | --- | --- | --- |
@@ -85,7 +85,7 @@ A Codex account with a `tokenFile` can show its saved subscription period end af
 | `(cached, stale)` | The provider check is more than 24 hours old, or its time is unknown |
 | `(cached, past)` | The period end is at or before the current time. It is not an upcoming charge. The footer does not infer a cancellation, a failed payment, or a new period |
 
-The date is the calendar day in the local time zone. A row that is too narrow first shortens the label to `end`, then drops the date before any relative reset. The qualifier always stays with the date. The date never raises an alert, never changes the quota state, and takes no row of its own. A `no login` row shows no date. An account with a Pi login and no `tokenFile` has no supported source, so its row shows no date. Without color, the date shows the same words.
+The date is the calendar day in the zone of the setting `timeZone`, else in the system zone. A row that is too narrow first shortens the label to `end`, then drops the date before any relative reset. The qualifier always stays with the date. The date never raises an alert, never changes the quota state, and takes no row of its own. A `no login` row shows no date. An account with a Pi login and no `tokenFile` has no supported source, so its row shows no date. Without color, the date shows the same words.
 
 The report keeps every date that a row drops, see [Detailed report](#detailed-report).
 
@@ -315,6 +315,7 @@ The default file is `~/.pi/agent/ops-footer/settings.json`. `PI_CODING_AGENT_DIR
   "showUnavailableOptionalSources": false,
   "showServr": true,
   "antigravityUsage": "auto",
+  "openrouterUsage": "auto",
   "healthUrls": {}
 }
 ```
@@ -326,6 +327,10 @@ The default file is `~/.pi/agent/ops-footer/settings.json`. `PI_CODING_AGENT_DIR
 - `"auto"`: the footer runs `agy` only when the sign-in file `~/.gemini/antigravity-cli/antigravity-oauth-token` exists. A computer that keeps the `agy` sign-in in a keyring (a desktop, the Mac) can have no such file: it shows no row until you set `"on"`.
 - `"on"`: the footer runs `agy` without the file check. The back-off of [Antigravity limits](#antigravity-limits) still applies.
 - `"off"`: the footer shows no row and starts no `agy` process.
+
+`openrouterUsage` is `"auto"` (the default) or `"off"`. `"auto"` shows the `OpenRouter` row when a key exists (see [OpenRouter budget](#openrouter-budget)). `"off"` shows no row and sends no request. There is no `"on"`: without a key the footer has nothing to ask.
+
+`timeZone` is an IANA time zone name, for example `"America/New_York"`. Every time that the footer and its report show uses it: the reset times, the period ends and the local times of the report lines. The ISO times of the report stay in UTC. With no value, or an empty one, the times stay in the system zone. A name that the runtime does not know also gives the system zone; it never hides the footer. The [Claude Code status line](../README.md#claude-code-status-line) and the `agy` status line take `timeZone` from the footer settings of their Pi profile, else from `~/.pi/agent/ops-footer/settings.json`. An unknown name in the file that sets it gives the system zone.
 
 `minimumRows` pads with blank rows only when the content has fewer rows. The default of 1 never pads.
 
@@ -484,6 +489,21 @@ During the back-off no session of the computer runs `agy`, also with `"on"`: no 
 The Pi sessions of one computer share one reading in `$XDG_CACHE_HOME/claude-pi-footer/antigravity-usage.json` (default `~/.cache/claude-pi-footer/antigravity-usage.json`), with the rules of the [shared reading of the Claude meter](anthropic-usage.md#shared-reading). Before a run, the session writes its claim time to `attemptAt`. A run happens only when the last claim of any session is 5 minutes old or older; until then the session takes the last reading from the file. A session that finds a claim younger than 20 seconds and no reading asks the file again after 20 seconds; that is one file read, not a run. Each session asks one poll period and 2 seconds after the start of its last ask, with one run at a time. The file has mode `600` and holds only the times, the back-off, the group names, the percents and the reset times. It holds no account name or address. When the cache folder cannot be written, no claim is shared, and each session runs `agy` one time in 5 minutes.
 
 When the row is missing, `/ops-footer report` gives one `ANTIGRAVITY not shown` line with the reason: `agy` not on the `PATH`, no sign-in file (with the hint to set `antigravityUsage` to `"on"` on a computer with a keyring), the back-off with its end time, the API-key sign-in, or the setting `off`. The line holds no text of the payload.
+
+### OpenRouter budget
+
+The footer asks the key endpoint of OpenRouter, `GET /api/v1/key`, with the key in the `Authorization` header only. It reads `data.effective_budget`: `limit_usd`, `spend_usd`, `remaining_usd`, `reset_interval` and `resets_at`. A payload with no `effective_budget` falls back to `data.limit` and `data.limit_remaining`. The chip is the part of the limit that is left. When the credits endpoint gives the balance, the chip is the smaller of the limit left and the balance, as a part of the limit: `min(limit - spent, balance) / limit`. So the low alert fires before the credit runs out, also when the limit is above the credit. With no balance, the chip is `(limit - spent) / limit`. Its name is the reset interval (`month`, `week`, `24h`), or `total` for a limit that never resets. The reset time is `resets_at`. After the chip, a stacked row shows the spend of the limit and, when the credits endpoint answers, the account balance (`total_credits` less `total_usage` of `GET /api/v1/credits`). A row too narrow drops the balance, then the spend, before the reset time. The row never carries the Codex route. A remaining part of 25 percent or less raises the low alert of the other quota rows.
+
+The key comes from the environment variable `OPENROUTER_API_KEY`, then from the key of the `openrouter` provider of Pi through the model registry of the session. The footer takes the provider key only when each model of that provider has the OpenRouter API host as its base URL; a provider that points at a gateway holds a gateway key, and the footer does not send it. The footer opens no login file. The key never goes to the shared reading, the report or an error text.
+
+- No key: no row, no alert and no request.
+- A key with no limit (`limit_usd` null): no row and no alert. The spend of a key with no limit has no remaining part, so a bar has nothing to show; the report names the reason.
+- A key with a limit of $0: no row and no alert; the report names the reason.
+- A refused key (401 or 403): no row and no alert until the next poll.
+- A failed request or an unknown shape: the last reading stays until its lifetime of 15 minutes ends, then the row shows `stale`.
+- No answer from the credits endpoint: the row has no balance.
+
+The Pi sessions of one computer share one reading in `$XDG_CACHE_HOME/claude-pi-footer/openrouter-usage.json` (default `~/.cache/claude-pi-footer/openrouter-usage.json`), with the claim rules of the [Antigravity reading](#antigravity-limits): one request pair in 5 minutes for every session. A claim of another session that has no reading yet and is younger than 20 seconds may still run; the session asks again after 20 seconds. A reading whose reset time has passed since the last claim is due at once. The file has mode `600` and holds the times, a 16-digit SHA-256 prefix of the key, the limit, the spend, the reset interval and time, and the balance. A session whose key has another hash does not use the reading and asks for its own. When the row is missing, `/ops-footer report` gives one `OPENROUTER not shown` line with the reason.
 
 ### Context ownership
 

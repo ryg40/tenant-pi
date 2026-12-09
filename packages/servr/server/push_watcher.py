@@ -26,6 +26,9 @@ a small bounded queue (`MAX_SEND_QUEUE`, at most one pending entry per pane):
    keys are capped at `MAX_SEEN_ROW_KEYS` (10,000), evicting least-recently-seen keys first; once more than 10,000
    distinct keys are seen in one server run, an evicted key can alert again if redrawn later.
 
+Each bridge list that a poll reads also goes to the `on_list` callback (the open queue, queue_front.py), so that the
+queue keeps its first-seen times while no page is open, with no child of its own.
+
 Every push goes through the server's `PushService.send_push(kind, pane_name)` instance (reusing startup VAPID
 derivation) and is rate-limited when each event's delivery starts (once per event, not per phone) to at most 1 push per
 pane per 60 seconds and 20 pushes per hour in total; excess events are dropped and logged with a count. Python 3 standard
@@ -144,8 +147,13 @@ def parse_bridge_list(raw, code):
     status, payload = chat_front.parse_terminal_list(raw, code)
     if status != 'ok':
         return 'err', []
+    return 'ok', bridge_panes(payload)
+
+
+def bridge_panes(terminals):
+    """The watched panes of a parsed bridge list (see parse_bridge_list)."""
     panes = []
-    for terminal in payload:
+    for terminal in terminals:
         if chat_front.is_local_terminal(terminal):
             address = terminal.get('address')
             if not isinstance(address, str) or not address:
@@ -169,7 +177,7 @@ def parse_bridge_list(raw, code):
             'state': state,
             'kind': blocked_kind_of(terminal),
         })
-    return 'ok', panes
+    return panes
 
 
 def _apply_components(comp_map, components, *, replace):
@@ -294,8 +302,11 @@ class PushWatcher:
                  pane_cooldown=PER_PANE_COOLDOWN_SECONDS,
                  hourly_limit=HOURLY_LIMIT,
                  hourly_window=HOURLY_WINDOW_SECONDS,
-                 clock=time.monotonic):
+                 clock=time.monotonic,
+                 on_list=None):
         self._push = push_service
+        # Called with each parsed bridge list that a poll reads (the open queue, queue_front.py); it must not block.
+        self._on_list = on_list
         self._rail = rail_hub
         self._log = log or (lambda _msg: None)
         self._poll_interval = poll_interval
@@ -735,9 +746,17 @@ class PushWatcher:
                 child.wait(chat_front.KILL_SECONDS)
             with contextlib.suppress(OSError):
                 output.close()
-        if parse_result and child.returncode is not None:
-            return parse_bridge_list(data, child.returncode)
-        return 'err', []
+        if not parse_result or child.returncode is None:
+            return 'err', []
+        status, terminals = chat_front.parse_terminal_list(bytes(data), child.returncode)
+        if status != 'ok':
+            return 'err', []
+        if self._on_list is not None:
+            try:
+                self._on_list(terminals)
+            except Exception as error:  # the queue must not stop the push watcher
+                self._log(f'push: list observer error: {type(error).__name__}')
+        return 'ok', bridge_panes(terminals)
 
     def _poll_bridge(self, pane_states, pane_names, pane_seeded):
         path = chat_front.program()

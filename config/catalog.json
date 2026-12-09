@@ -128,7 +128,7 @@
       "group": "tenantext",
       "title": "Command guard",
       "description": "Blocks a shell command that matches a deny rule and tells the agent why.",
-      "when_on": "For example, find / -name x is refused with a pointer to rg. A bare env or printenv is refused, only the owner can approve a credsync project, and the AWS CLI read of a Secrets Manager secret value is refused. It is not a security boundary.",
+      "when_on": "For example, find / -name x is refused with a pointer to rg. A bare env or printenv is refused, only the owner can approve a credsync project, and the AWS CLI read of a Secrets Manager secret value is refused. /bash-mode on leaves bash and image reads for the session. It is not a security boundary.",
       "when_off": "The agent can run each command that your other settings allow.",
       "default": "on",
       "needs": [],
@@ -144,6 +144,17 @@
       "default": "on",
       "needs": [],
       "docs": "docs/guides/modules.md"
+    },
+    {
+      "name": "bench-meter",
+      "group": "tenantext",
+      "title": "Benchmark speed bars",
+      "description": "Speed bars below the editor for benchmark runs: decode, prefill, draft acceptance, the session maximum and average, and the run time.",
+      "when_on": "It works only when Pi's command line loads it with -e, or when TENANTEXT_BENCH_METER is on. It reads the model events and the llama.cpp timings of the stream and sends no request. It writes one bench-meter entry to the session file for each model request.",
+      "when_off": "No speed bars and no bench-meter session entries.",
+      "default": "off",
+      "needs": [],
+      "docs": "packages/tenantext/docs/bench-meter.md"
     },
     {
       "name": "next-prompt",
@@ -210,6 +221,17 @@
       "default": "off",
       "needs": ["consent", "credentials"],
       "docs": "docs/memory-modules.md"
+    },
+    {
+      "name": "memory-search",
+      "group": "memory",
+      "title": "Memory search",
+      "description": "The Pi tool memory_find and its skill: one search of OpenViking, Hermes and the personal LLM Wiki for a question about earlier work, with at most 4 excerpts in the reply. --with all leaves it out.",
+      "when_on": "The installer adds packages/memory-chain to the profile. The tool sends the query to the memory stores that the profile has (the OpenViking server through openviking_find, Hermes and the wiki read locally) and, when one is set up, to the decision model on a loopback address with DECISION_API_KEY. Its guidelines go into each system prompt of the profile. With agy too, agy gets the skill, its rule and one allow rule for its search command.",
+      "when_off": "No memory_find tool. The memory tools of the other modules keep working, one at a time.",
+      "default": "off",
+      "needs": ["consent", "node24"],
+      "docs": "docs/guides/modules.md#memory-search"
     },
     {
       "name": "coordinator-skills",
@@ -392,7 +414,7 @@
       "group": "herdr",
       "title": "Antigravity CLI (agy)",
       "description": "The kit parts for the agy command of Antigravity CLI: the Simplified English reply style, the kit rules, the kit skills, the kit command rules and, with the OpenViking Claude Code plugin, the OpenViking memory hooks. --with all leaves it out.",
-      "when_on": "The installer links two rule files (three with the servr module) and the kit skills into ~/.gemini/config and writes the hooks.json key tenant-kit. With the skills herdr, dummies, okknow and heliumpublic, it writes sandbox rules into ~/.gemini/antigravity-cli/settings.json: these let the Herdr pane scripts, page.py, state.py status, three read-only okknow commands and the five allowed command prefixes of heliumpublic (tab, get, snapshot, screenshot and open) leave the agy terminal sandbox with no question. tab also opens and closes a tab, open navigates, and screenshot writes a local file. With the OpenViking plugin, it also writes the hooks.json key openviking, an MCP entry and three read-only allow rules; the hooks send the conversation of agy to your OpenViking server. Each other file and key stays, and a changed JSON file gets one backup. It also sets the statusLine key of that file to the ops-footer status line of the kit when the key is absent or equal to its record ~/.gemini/config/tenant-kit-statusline.json. At run time the status line sends the usage requests of the active Pi profile (Codex, Claude, Copilot, agy /usage) and the health GET requests of its healthUrls in a detached background run; see docs/guides/privacy.md. With mcp-codemode too, it runs npm ci in packages/agy-codemode when node cannot load the two dependencies of the server (when both load, it runs no npm ci and does not compare their versions with the lock file), and writes the codemode MCP server of the kit into mcp_config.json with its record ~/.gemini/config/tenant-kit-codemode-entry.json, its list file ~/.gemini/config/tenant-kit-codemode.json when absent, and the allow rule mcp(codemode/codemode_read): a script that calls only the read-only tools of the list runs with no question, and agy asks before each other script. It needs a folder ~/.gemini/config: run agy one time and sign in first. It never installs agy and never reads the login.",
+      "when_on": "The installer links two rule files (one more with the servr module and one more with the memory-search module) and the kit skills into ~/.gemini/config and writes the hooks.json key tenant-kit. A run without memory-search also removes a link of its skill or rule that you made by hand into the clone. With the skills herdr, dummies, okknow, heliumpublic and memory-search, it writes sandbox rules into ~/.gemini/antigravity-cli/settings.json: these let the Herdr pane scripts, page.py, state.py status, three read-only okknow commands, the five allowed command prefixes of heliumpublic (tab, get, snapshot, screenshot and open) and the memory-search command leave the agy terminal sandbox with no question. tab also opens and closes a tab, open navigates, and screenshot writes a local file. With the OpenViking plugin, it also writes the hooks.json key openviking, an MCP entry and three read-only allow rules; the hooks send the conversation of agy to your OpenViking server. Each other file and key stays, and a changed JSON file gets one backup. It also sets the statusLine key of that file to the ops-footer status line of the kit when the key is absent or equal to its record ~/.gemini/config/tenant-kit-statusline.json. At run time the status line sends the usage requests of the active Pi profile (Codex, Claude, Copilot, agy /usage) and the health GET requests of its healthUrls in a detached background run; see docs/guides/privacy.md. With mcp-codemode too, it runs npm ci in packages/agy-codemode when node cannot load the two dependencies of the server (when both load, it runs no npm ci and does not compare their versions with the lock file), and writes the codemode MCP server of the kit into mcp_config.json with its record ~/.gemini/config/tenant-kit-codemode-entry.json, its list file ~/.gemini/config/tenant-kit-codemode.json when absent, and the allow rule mcp(codemode/codemode_read): a script that calls only the read-only tools of the list runs with no question, and agy asks before each other script. It needs a folder ~/.gemini/config: run agy one time and sign in first. It never installs agy and never reads the login.",
       "when_off": "agy has none of the kit parts. A later run without it removes nothing: python3 scripts/kit_agy.py remove in the clone removes them. A run with agy and without mcp-codemode removes the codemode server entry and its rule, and keeps the list file.",
       "default": "off",
       "needs": [

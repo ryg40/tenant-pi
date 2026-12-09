@@ -25,10 +25,11 @@ test("the Claude Code plugin ships the Herdr runtime and command without drift",
 	const copy = join(built, "herdr");
 	const expected = [
 		"SKILL.md", "SPAWN.md", "LAYOUT.md", "contract.json", "roles.json", "resources.json",
-		"resources.local.example.json", "models.example.json", "commands/handoff_coordinator.md", "commands/spawn_agent.md",
+		"resources.local.example.json", "models.example.json", "free-review.example.json", "commands/handoff_coordinator.md",
+		"commands/spawn_agent.md", "commands/free-review.md",
 		"roles/contract.md", "roles/coordinator.md", "roles/researcher.md", "roles/reviewer.md",
-		"roles/scout.md", "roles/worker.md", "scripts/_common.py", "scripts/ask.py", "scripts/close.py",
-		"scripts/credsync-launch.sh", "scripts/delegate.py", "scripts/handoff.py", "scripts/init.py", "scripts/last-reply.py", "scripts/mcp-bearer-helper.sh",
+		"roles/scout.md", "roles/worker.md", "scripts/_common.py", "scripts/ask.py", "scripts/auto_approve.py", "scripts/close.py",
+		"scripts/credsync-launch.sh", "scripts/delegate.py", "scripts/free_review.py", "scripts/handoff.py", "scripts/init.py", "scripts/last-reply.py", "scripts/mcp-bearer-helper.sh",
 		"scripts/panes.py", "scripts/resources.py", "scripts/role_models_text.py", "scripts/role_set.py", "scripts/spawn.py",
 		"scripts/watch.py",
 	];
@@ -44,14 +45,18 @@ test("the Claude Code plugin ships the Herdr runtime and command without drift",
 	for (const path of expected) {
 		assert.deepEqual(readFileSync(join(copy, path)), readFileSync(join(source, path)), path);
 	}
-	for (const command of ["spawn_agent.md", "handoff_coordinator.md"]) {
+	for (const command of ["spawn_agent.md", "handoff_coordinator.md", "free-review.md"]) {
 		assert.deepEqual(readFileSync(join(root, "..", "commands", command)),
 			readFileSync(join(source, "commands", command)), command);
 	}
 });
 
-function run(script: string, args: string[], stdin: string, dir: string): string {
-	return execFileSync("node", [join(root, script), ...args], { input: stdin, env: { ...process.env, TENANTEXT_CLAUDE_DIR: dir }, encoding: "utf8" });
+function run(script: string, args: string[], stdin: string, dir: string, extraEnv: Record<string, string> = {}): string {
+	return execFileSync("node", [join(root, script), ...args], {
+		input: stdin,
+		env: { ...process.env, TENANTEXT_CLAUDE_DIR: dir, ...extraEnv },
+		encoding: "utf8",
+	});
 }
 
 test("session-start hook injects the rules by default and records the run", () => {
@@ -81,4 +86,22 @@ test("ste status reports the toggle and the last run", () => {
 	assert.ok(out.includes("source compact, injected"));
 	assert.ok(run("ste.mjs", ["rules"], "", dir).includes("No greetings"));
 	assert.ok(run("ste.mjs", ["help"], "", dir).includes("/ste on"));
+});
+
+test("bash-mode hook: on refuses the removed tools and a text Read for its session only, off allows all", () => {
+	const dir = mkdtempSync(join(tmpdir(), "tenantext-cc-"));
+	const decide = (session: string, tool: string, input: object = {}) =>
+		JSON.parse(run("bash-mode.mjs", ["hook"], JSON.stringify({ session_id: session, tool_name: tool, tool_input: input }), dir))
+			.hookSpecificOutput?.permissionDecision ?? "allow";
+	run("bash-mode.mjs", ["on"], "", dir, { CLAUDE_CODE_SESSION_ID: "s1" });
+	for (const tool of ["Edit", "Write", "NotebookEdit", "Glob", "Grep", "WebFetch", "WebSearch"]) assert.equal(decide("s1", tool), "deny", tool);
+	assert.equal(decide("s1", "Read", { file_path: "/repo/notes.md" }), "deny");
+	for (const [tool, input] of [["Bash", { command: "cat notes.md" }], ["Read", { file_path: "/tmp/shot.png" }], ["Skill", { skill: "herdr" }], ["mcp__okknow__search", {}]] as const) {
+		assert.equal(decide("s1", tool, input), "allow", tool);
+	}
+	assert.equal(decide("s2", "Edit"), "allow");
+	assert.equal(decide("s2", "Read", { file_path: "/repo/notes.md" }), "allow");
+	run("bash-mode.mjs", ["off"], "", dir, { CLAUDE_CODE_SESSION_ID: "s1" });
+	assert.equal(decide("s1", "Edit"), "allow");
+	assert.equal(decide("s1", "Read", { file_path: "/repo/notes.md" }), "allow");
 });

@@ -13,15 +13,23 @@ get the new key as its active hash, no `pending` entry and a new generation. Whe
 steps, the `pending` entry stays, and the key that the store holds works.
 
 The server checks the stat of the file on each request that needs the login, so a new key (a new generation) ends
-each session of a running server with no restart. With no valid file, the server signs in nobody.
+each session of a running server with no restart. With no valid verifier file, the server signs in nobody.
+
+The browser sessions survive a restart in the session file SESSIONS_FILE of the state folder, mode 0600: the SHA-256
+of each session id (never the id), its generation and two times. The server writes it at a login, a logout and a
+cookie renewal, not at each request, and reads it at its start. A missing file, a file that is not valid, a link,
+or a file of another user or another mode gives no session; the next login writes a new file.
 """
 import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 from pathlib import Path
+import re
 import secrets
+import stat
 import tempfile
 import threading
 import time
@@ -43,6 +51,10 @@ COOKIE_SECONDS = 24 * 3600
 # After FAILURES failed logins, each login is refused for LOCK_SECONDS.
 FAILURES = 5
 LOCK_SECONDS = 30
+# The session file of the state folder (the folder of CLI_TOKEN_FILE), and the most bytes that the server reads of it.
+SESSIONS_FILE = 'sessions.json'
+SESSIONS_BYTES = 1024 * 1024
+SESSION_FIELDS = {'sha256', 'generation', 'lastUse', 'lastCookie'}
 
 
 def new_key():
@@ -122,9 +134,15 @@ def valid_hash(entry):
 def write_verifier(path, data):
     """Replace the verifier file in one step: a synced scratch file of mode 0600 in the same folder, then
     os.replace and a sync of the folder."""
+    write_private(path, data, '.admin-login-')
+
+
+def write_private(path, data, prefix):
+    """Replace the JSON file `path` in one step: a synced scratch file of mode 0600 in the same folder, then
+    os.replace and a sync of the folder. A link at `path` is replaced, not followed."""
     path = Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, scratch = tempfile.mkstemp(dir=path.parent, prefix='.admin-login-')
+    fd, scratch = tempfile.mkstemp(dir=path.parent, prefix=prefix)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
             os.fchmod(handle.fileno(), 0o600)
@@ -158,6 +176,49 @@ def read_verifier(path):
     return data
 
 
+def session_key(sid):
+    """The key of a session id in the session table and the session file: its SHA-256 in hex."""
+    return hashlib.sha256(sid.encode('utf-8', 'replace')).hexdigest()
+
+
+def a_time(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def read_sessions(path):
+    """The rows (key, generation, last use, last cookie) of the session file, times in seconds of the wall clock:
+    [] when the file is missing, None when it is not valid. Not valid: a link, not a regular file, not of the user of
+    this process, a mode other than 0600, more than SESSIONS_BYTES, or content that is not the form of save()."""
+    try:
+        # O_NONBLOCK: a FIFO at the path must not stop the start; fstat then refuses it.
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0)
+                     | getattr(os, 'O_NONBLOCK', 0))
+    except FileNotFoundError:
+        return []
+    except OSError:  # a link (ELOOP) or a file that cannot be read
+        return None
+    with os.fdopen(fd, 'rb') as handle:
+        info = os.fstat(handle.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600
+                or info.st_size > SESSIONS_BYTES):
+            return None
+        raw = handle.read(SESSIONS_BYTES + 1)
+    try:
+        data = json.loads(raw.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    # type() is int: the JSON true is a bool, and True == 1 in Python.
+    rows = (data.get('sessions') if isinstance(data, dict) and type(data.get('version')) is int
+            and data['version'] == 1 else None)
+    if not isinstance(rows, list) or len(raw) > SESSIONS_BYTES:
+        return None
+    if not all(isinstance(row, dict) and set(row) == SESSION_FIELDS and isinstance(row['sha256'], str)
+               and re.fullmatch(r'[0-9a-f]{64}', row['sha256']) and isinstance(row['generation'], str)
+               and a_time(row['lastUse']) and a_time(row['lastCookie']) for row in rows):
+        return None
+    return [(row['sha256'], row['generation'], row['lastUse'], row['lastCookie']) for row in rows]
+
+
 def key_fits(entry, key):
     try:
         given = digest(key, base64.b64decode(entry['salt']), entry['params'])
@@ -177,20 +238,64 @@ def matches(data, user, key):
 
 
 class Logins:
-    """The login state of one server: the verifier of the file, the sessions in memory and the throttle."""
+    """The login state of one server: the verifier of the file, the sessions and the throttle. With `sessions_path`,
+    the sessions survive a restart in that file (read_sessions, save)."""
 
-    def __init__(self, path, clock=time.monotonic):
+    def __init__(self, path, clock=time.monotonic, sessions_path=None, wall=time.time, log=None):
         self.path = Path(path)
+        # `clock` measures the session times and the throttle; `wall` gives the times of the session file, which must
+        # mean the same moment after a restart.
         self.clock = clock
+        self.wall = wall
+        self.log = log or (lambda message: None)
         self.lock = threading.Lock()
         # One login try at a time: the check of the lock time, the key check and the count of the failures.
         self.gate = threading.Lock()
+        # One write of the session file at a time; each write takes the table after it holds this lock.
+        self.saving = threading.Lock()
         self.stamp = None
         self.data = None
-        # session id -> [generation, last use, last time the cookie went out, server-minted session id]
+        # session_key(session id) -> [generation, last use, last time the cookie went out, server-minted session id].
+        # A session of the session file has None as its id until its first request after the start.
         self.sessions = {}
+        self.sessions_path = Path(sessions_path) if sessions_path else None
         self.failures = 0
         self.locked_until = 0.0
+        if self.sessions_path:
+            self.sessions = self.load()
+            # The first read of the verifier drops each session of another generation and writes the file again.
+            self.current()
+
+    def load(self):
+        """The sessions of the session file that are younger than SESSION_SECONDS. A time in the future counts as
+        now."""
+        rows = read_sessions(self.sessions_path)
+        if rows is None:
+            self.log(f'login: the session file {self.sessions_path} is not valid (a link, not mode 0600, not of this '
+                     'user, or not its form); no session kept from it')
+            return {}
+        now, wall = self.clock(), self.wall()
+        sessions = {}
+        for key, generation, used, cookie in rows:
+            used, cookie = now - max(0.0, wall - used), now - max(0.0, wall - cookie)
+            if now - used <= SESSION_SECONDS:
+                sessions[key] = [generation, used, cookie, None]
+        return sessions
+
+    def save(self):
+        """Write the session file: the SHA-256 of each session id, never the id, with its generation and times. A
+        failed write keeps the sessions of this run and gives one log line."""
+        if self.sessions_path is None:
+            return
+        with self.saving:
+            with self.lock:
+                offset = self.wall() - self.clock()
+                rows = [{'sha256': key, 'generation': entry[0], 'lastUse': round(entry[1] + offset, 3),
+                         'lastCookie': round(entry[2] + offset, 3)} for key, entry in self.sessions.items()]
+            try:
+                write_private(self.sessions_path, {'version': 1, 'sessions': rows}, '.sessions-')
+            except OSError as error:
+                self.log(f'login: cannot write the session file {self.sessions_path}: {type(error).__name__}')
 
     def current(self):
         """The verifier of the file now, or None. A new generation ends each session."""
@@ -200,12 +305,18 @@ class Logins:
         except OSError:
             stamp = None
         with self.lock:
+            dropped = False
             if stamp != self.stamp:
                 self.stamp = stamp
                 self.data = read_verifier(self.path) if stamp else None
                 generation = self.data['generation'] if self.data else None
-                self.sessions = {sid: entry for sid, entry in self.sessions.items() if entry[0] == generation}
-            return self.data
+                kept = {key: entry for key, entry in self.sessions.items() if entry[0] == generation}
+                dropped = len(kept) != len(self.sessions)
+                self.sessions = kept
+            data = self.data
+        if dropped:
+            self.save()
+        return data
 
     def generation(self):
         data = self.current()
@@ -213,21 +324,29 @@ class Logins:
 
     def session(self, sid):
         """(True, stored session id to send again or None) for a live session id, else (False, None). A hit renews the
-        session, and a renewed cookie uses the server-minted id from the table rather than the request header."""
+        session, and a renewed cookie uses the server-minted id from the table rather than the request header. A
+        session of the session file has no id in the table: its first request stores the id, whose SHA-256 fits, and
+        the cookie goes out again at a later request."""
         generation = self.generation()
         if not sid or generation is None:
             return False, None
+        key = session_key(sid)
         now = self.clock()
         with self.lock:
-            entry = self.sessions.get(sid)
+            entry = self.sessions.get(key)
             if entry is None or entry[0] != generation or now - entry[1] > SESSION_SECONDS:
-                self.sessions.pop(sid, None)
+                self.sessions.pop(key, None)
                 return False, None
+            minted = entry[3]
+            if minted is None:
+                entry[3] = sid
             entry[1] = now
-            again = now - entry[2] >= COOKIE_SECONDS
+            again = minted is not None and now - entry[2] >= COOKIE_SECONDS
             if again:
                 entry[2] = now
-            return True, (entry[3] if again else None)
+        if again:
+            self.save()
+        return True, (minted if again else None)
 
     def alive(self, sid):
         """True while session() would take the session id, but with no renewal: an open chat socket asks at each ping,
@@ -236,7 +355,7 @@ class Logins:
         if not sid or generation is None:
             return False
         with self.lock:
-            entry = self.sessions.get(sid)
+            entry = self.sessions.get(session_key(sid))
             return entry is not None and entry[0] == generation and self.clock() - entry[1] <= SESSION_SECONDS
 
     def retry_after(self):
@@ -262,7 +381,8 @@ class Logins:
                 with self.lock:
                     self.failures = 0
                     self.sessions = {s: e for s, e in self.sessions.items() if now - e[1] <= SESSION_SECONDS}
-                    self.sessions[sid] = [data['generation'], now, now, sid]
+                    self.sessions[session_key(sid)] = [data['generation'], now, now, sid]
+                self.save()
                 return sid, 0
             with self.lock:
                 self.failures += 1
@@ -273,4 +393,6 @@ class Logins:
 
     def logout(self, sid):
         with self.lock:
-            self.sessions.pop(sid, None)
+            gone = self.sessions.pop(session_key(sid), None)
+        if gone is not None:
+            self.save()

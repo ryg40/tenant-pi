@@ -2,11 +2,15 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { StoreError, hash } from "./store-files.js";
 import { CompareStore, SCHEMA, VERSION, sessionName } from "./compare-store.js";
 import { POSIX_ONLY_CODE, posixOnlyRefusal } from "./posix-only.js";
 import { withFoot } from "./brand.js";
 import { createCompareSocketHub, rejectUpgrade } from "./compare-socket.js";
+import { sendStaticFile } from "./static-file.js";
+import { APP_ROUTE, IMMUTABLE_ROUTE, PAGE_MARKER, preferredEncoding } from "./app-files.js";
+import { sessionRowsHtml } from "./compare.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PREFIX = "/_walkr/compare/";
@@ -49,10 +53,87 @@ const secret = () => randomBytes(32).toString("hex");
 // comes on the public origin of the whole servr (the key publicOrigin): the same links as in the band of each section there. On the own port of the
 // Walkr server these paths do not exist, so the page has the links only through a front. The last link ends the login
 // session of servr.
-const SECTIONS = '<nav class="app-nav" aria-label="Sections"><a href="/artifactr">Artifactr</a>' +
-  '<a href="/walkr" aria-current="page">Walkr</a><a href="/memory/">Memory</a><a href="/travelr">Travelr</a>' +
-  '<a href="/chat">Chatr</a><a class="logout" href="/logout">Log out</a></nav>';
+const SECTIONS = '<nav class="app-nav" aria-label="Sections">' +
+  '<span class="nav-group" role="group" aria-label="Live"><span class="nav-label" aria-hidden="true">Live</span>' +
+  '<a href="/artifactr">Artifactr</a><a href="/walkr" aria-current="page">Walkr</a><a href="/chat">Chatr</a></span>' +
+  '<span class="nav-group" role="group" aria-label="Preview"><span class="nav-label" aria-hidden="true">Preview</span>' +
+  '<a href="/configuratr">Configuratr</a><a href="/travelr">Travelr</a><a href="/memory/">Memory</a></span>' +
+  '<a class="logout" href="/logout">Log out</a></nav>';
 const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+/** The logo, the start guidance and the section links in their markers of a page template. */
+const fillMarkers = (html, guide, sections) => withFoot(html).replace("<!--walkr-guides-->", guide).replace("<!--walkr-sections-->", sections ? SECTIONS : "");
+/** A page template with the values of this server run: the classic compare.html, or the fallback page of the app. */
+const fillPage = (html, values, guide, sections) => fillMarkers(html.replace(/__TOKEN__|__FRAMES__|__FEEDBACK_FRAMES__/g, (name) => escapeHtml(values[name])), guide, sections);
+// The empty session list of compare.html, and each script element of it.
+const SESSION_LIST = '<ol id="sessions"></ol>';
+const SCRIPT_ELEMENT = /<script\b[^>]*>[\s\S]*?<\/script\s*>/gi;
+
+/**
+ * The first view of the app page: the body of compare.html, with no script element, each marker filled and the rows
+ * of the session list. The Svelte components of the app take over these nodes, so the largest paint
+ * of the page needs only the page and its stylesheets, not the JS. Empty, so that the app draws the page, when there
+ * is no row or when compare.html has no empty session list.
+ */
+function firstView(html, list, guide, sections) {
+  const body = /<body\b[^>]*>([\s\S]*)<\/body>/i.exec(html)?.[1] ?? "";
+  if (!list.length || body.split(SESSION_LIST).length !== 2) return "";
+  return fillMarkers(body.replace(SCRIPT_ELEMENT, ""), guide, sections).replace(SESSION_LIST, () => `<ol id="sessions">${sessionRowsHtml(list)}</ol>`);
+}
+
+// Max wait (ms) for the session-list read before sending the app page with nothing drawn.
+const FIRST_VIEW_LIMIT_MS = 150;
+
+/**
+ * Wait for `promise` at most `limitMs` milliseconds; return null on timeout or rejection.
+ * Attaches a rejection handler so a late failure never becomes an unhandled rejection,
+ * and clears the timer when `promise` settles first.
+ */
+function withinLimit(promise, limitMs) {
+  let timer;
+  const settled = Promise.resolve(promise).catch(() => null);
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), limitMs);
+  });
+  return Promise.race([settled, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * The fallback page of the app build, filled like the classic page. Its policy adds the CSP hash of each inline script
+ * of the build to script-src. The page keeps no-store; it is small and its values change at each server run, so it
+ * goes as identity or as gzip made now, never as the stored compressed copy of the build.
+ */
+function sendAppPage(req, res, build, body) {
+  const policy = SHELL_CSP.replace("script-src 'self'", `script-src 'self' ${build.hashes.join(" ")}`.trimEnd());
+  const headers = { ...HEADERS, "content-type": "text/html; charset=utf-8", "content-security-policy": policy, vary: "Accept-Encoding" };
+  const bytes = Buffer.from(body, "utf8");
+  if (preferredEncoding(req.headers["accept-encoding"], ["gzip"]) === "gzip") {
+    res.writeHead(200, { ...headers, "content-encoding": "gzip" });
+    res.end(gzipSync(bytes));
+    return;
+  }
+  res.writeHead(200, headers);
+  res.end(bytes);
+}
+
+/**
+ * One file of the app build. A content-hashed name under _app/immutable/ is cached for a year; each other file is
+ * checked again (no-cache). The stored .br or .gz copy goes when the request accepts it.
+ */
+async function sendAppFile(req, res, raw, entry) {
+  const headers = {
+    "content-type": entry.type, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
+    "cache-control": raw.startsWith(IMMUTABLE_ROUTE) ? "public, max-age=31536000, immutable" : "no-cache",
+  };
+  const available = [...(entry.br ? ["br"] : []), ...(entry.gz ? ["gzip"] : [])];
+  if (available.length) headers.vary = "Accept-Encoding";
+  const chosen = preferredEncoding(req.headers["accept-encoding"], available);
+  if (chosen) headers["content-encoding"] = chosen;
+  let body;
+  try { body = await fs.readFile(chosen === "br" ? entry.br : chosen === "gzip" ? entry.gz : entry.path); }
+  catch { fail("NOT_FOUND", "Unknown Compare route."); }
+  res.writeHead(200, headers);
+  res.end(body);
+}
 
 /** How to start a Compare session, as static HTML: the page shows it while no session exists. */
 function guidance(mirror) {
@@ -102,10 +183,33 @@ function sameOrigin(origin, host) {
 /**
  * The page lists the Compare sessions of the root, newest first. `mirror` marks the read-only mirror: the start
  * guidance then says that this page cannot take a pick.
+ * `app`: the reader of the app build (src/app-files.js, createAppReader) when the switch of the app page is on, or
+ * null. With a valid build the page route sends the fallback page of the app, and /_walkr/compare/_app/ serves its
+ * files; with none, or with a build that cannot be read, the page is the classic one at that request.
  */
-export function createCompareHandler({ token, root, hosted, platform = process.platform, mirror = false, onSocketActivity = null, socketPoll = null, page: sharedPage = null, extraHistoryRows = null }) {
+export function createCompareHandler({ token, root, hosted, platform = process.platform, mirror = false, onSocketActivity = null, socketPoll = null, page: sharedPage = null, extraHistoryRows = null, app = null }) {
   let store;
   const opened = () => store ??= new CompareStore({ root, platform });
+  const classicHtmlPath = path.join(here, "compare.html");
+  let classicHtml = null;
+  const readClassicHtml = async () => {
+    let info;
+    try {
+      info = await fs.stat(classicHtmlPath, { bigint: true });
+    } catch (error) {
+      classicHtml = null;
+      throw error;
+    }
+    const key = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+    if (classicHtml && classicHtml.key === key) return classicHtml.promise;
+    const entry = { key, promise: null };
+    entry.promise = fs.readFile(classicHtmlPath, "utf8").catch((error) => {
+      if (classicHtml === entry) classicHtml = null;
+      throw error;
+    });
+    classicHtml = entry;
+    return entry.promise;
+  };
   // One shared submit function for the private page HTTP route and the local A2UI WebSocket route.
   const submitSession = (sessionId, body) => opened().submit(sessionName(sessionId), body);
   const sockets = createCompareSocketHub({ getStore: opened, submitSession, onActivity: onSocketActivity, errorHeaders: HEADERS, poll: socketPoll });
@@ -144,17 +248,33 @@ export function createCompareHandler({ token, root, hosted, platform = process.p
       const method = (expected) => { if (req.method !== expected) fail("METHOD_NOT_ALLOWED", `Use ${expected} for this operation.`); };
       if (STATIC[raw]) {
         method("GET");
-        send(res, 200, await fs.readFile(path.join(here, STATIC[raw][0])), STATIC[raw][1]);
+        await sendStaticFile(req, res, path.join(here, STATIC[raw][0]), STATIC[raw][1]);
+        return true;
+      }
+      // A file of the app build: only a name of its file map, so a `..` or an encoded segment finds nothing.
+      const appFile = app && raw.startsWith(APP_ROUTE) ? app.file(raw) : null;
+      if (appFile) {
+        method("GET");
+        await sendAppFile(req, res, raw, appFile);
         return true;
       }
       if (raw.startsWith(`${PREFIX}g/`)) {
         if (!matches(raw.slice(`${PREFIX}g/`.length), page.shell)) fail("NOT_FOUND", "This private Compare URL is unavailable. Use walkr-compare open for a new one.");
         method("GET");
-        const shell = withFoot(await fs.readFile(path.join(here, "compare.html"), "utf8"));
         const values = { __TOKEN__: page.token, __FRAMES__: `${PREFIX}o/${page.shell}`, __FEEDBACK_FRAMES__: `/_walkr/feedback/o/${page.shell}` };
-        send(res, 200, shell.replace(/__TOKEN__|__FRAMES__|__FEEDBACK_FRAMES__/g, (name) => escapeHtml(values[name])).replace("<!--walkr-guides-->", guide)
-          .replace("<!--walkr-sections-->", sections ? SECTIONS : ""),
-          "text/html; charset=utf-8", { "content-security-policy": SHELL_CSP });
+        const build = app?.current();
+        const classic = await readClassicHtml();
+        if (build) {
+          // The rows of the first read, drawn by this server. A read that fails or exceeds FIRST_VIEW_LIMIT_MS draws nothing: the app draws the page.
+          let drawn = "";
+          try {
+            const list = await withinLimit(rows(), FIRST_VIEW_LIMIT_MS);
+            if (list) drawn = firstView(classic, list, guide, sections);
+          } catch {}
+          sendAppPage(req, res, build, fillPage(build.page, values, guide, sections).replace(PAGE_MARKER, () => drawn));
+          return true;
+        }
+        send(res, 200, fillPage(classic, values, guide, sections), "text/html; charset=utf-8", { "content-security-policy": SHELL_CSP });
         return true;
       }
       // o/<capability>/<session>/<optionId>: an HTML option. o/<capability>/<session>/next/<roundId>: the HTML preview of

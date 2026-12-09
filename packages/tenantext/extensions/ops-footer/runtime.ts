@@ -1,11 +1,12 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { antigravityStatus, anthropicStatus, codexStatus, copilotStatus, HealthAdapter, integrationStatus, languageStatus, publicStatuses, unknown } from "./adapters.ts";
+import { antigravityStatus, anthropicStatus, codexStatus, copilotStatus, HealthAdapter, openrouterStatus, integrationStatus, languageStatus, publicStatuses, unknown } from "./adapters.ts";
 import { collectSession } from "./collector.ts";
 import { GitAdapter } from "./git.ts";
 import { MemoryTracker, vikingCounters } from "./memory.ts";
 import { SERVR_CACHE_MS } from "./servr.ts";
 import { OKKNOW_CACHE_MS } from "./okknow.ts";
 import { ANTIGRAVITY_POLL_MS } from "./antigravity.ts";
+import { OPENROUTER_POLL_MS, registryOpenRouterKey } from "./openrouter.ts";
 /** The next Antigravity ask comes this long after the claim of the last run ended, so the shared claim does not skip it. */
 const ANTIGRAVITY_POLL_MARGIN_MS = 2_000;
 import { themePaint } from "./paint.ts";
@@ -68,6 +69,8 @@ export function installOpsFooter(pi: ExtensionAPI, dependencies: RuntimeDependen
   let servr: ServrServer | undefined, servrAt = 0, servrFlight = false;
   // The Antigravity reading: one background run at a time, at most one in ANTIGRAVITY_POLL_MS. The shared file serves the other sessions.
   let antigravityNext = 0, antigravityFlight = false;
+  // The OpenRouter reading: one background request pair at a time, at most one in OPENROUTER_POLL_MS for every session.
+  let openrouterNext = 0, openrouterFlight = false;
   const memory = new MemoryTracker();
   const integrations = new Map<IntegrationSource, IntegrationSnapshot>();
   const published = new Map<IntegrationSource, IntegrationSnapshot>();
@@ -87,7 +90,7 @@ export function installOpsFooter(pi: ExtensionAPI, dependencies: RuntimeDependen
     if (!ctx || closed) return;
     const session = collectSession(pi, ctx, currentState(), startedIn ?? ctx.cwd);
     data = { session, git: git?.snapshot ?? data?.git ?? unknown("not checked"), limits: data?.limits, copilot: data?.copilot, anthropic: data?.anthropic, antigravity: data?.antigravity,
-      antigravityAbsent: data?.antigravityAbsent,
+      antigravityAbsent: data?.antigravityAbsent, openrouter: data?.openrouter, openrouterAbsent: data?.openrouterAbsent,
       integrations: [], extensionStatuses: data?.extensionStatuses ?? 0, conflict: data?.conflict ?? false };
     refreshStatuses();
     bump();
@@ -154,7 +157,7 @@ export function installOpsFooter(pi: ExtensionAPI, dependencies: RuntimeDependen
         if (!closed && generation === currentGeneration) { servr = state; refreshStatuses(); bump(); }
       }).catch(() => {}).finally(() => { if (generation === currentGeneration) servrFlight = false; });
     }
-    refreshAntigravity();
+    refreshAntigravity(); refreshOpenRouter();
     if (healthFlight) return;
     healthFlight = Promise.all((["OK", "OV"] as const).map(async source => {
       const url = settings.healthUrls[source];
@@ -185,6 +188,31 @@ export function installOpsFooter(pi: ExtensionAPI, dependencies: RuntimeDependen
       bump();
     }).catch(() => {}).finally(() => { if (generation === currentGeneration) antigravityFlight = false; });
   }
+  /** The OpenRouter reading: one request pair at a time, the next ask one poll period and a margin after the last one. */
+  function refreshOpenRouter() {
+    if (!started || closed || !health || !data) return;
+    if (settings.openrouterUsage === "off") {
+      if (data.openrouter || data.openrouterAbsent?.reason !== "off") { data.openrouter = undefined; data.openrouterAbsent = { reason: "off" }; bump(); }
+      return;
+    }
+    const adapter = health, currentGeneration = generation, registry = ctx?.modelRegistry;
+    if (!adapter.openrouter || openrouterFlight || Date.now() < openrouterNext) return;
+    openrouterFlight = true; openrouterNext = Date.now() + OPENROUTER_POLL_MS + ANTIGRAVITY_POLL_MARGIN_MS;
+    // The second key source: the key of the `openrouter` provider of Pi, through the model registry, only when that provider goes
+    // to the OpenRouter API host. The footer reads no login file.
+    void adapter.openrouter(registry ? () => registryOpenRouterKey(registry) : undefined).then(result => {
+      if (closed || generation !== currentGeneration || !data) return;
+      // A failed request keeps the last reading; it shows `stale` at its lifetime. Another session's running claim asks again soon.
+      if (result.kind === "failed") { if (result.retryMs !== undefined) openrouterNext = Date.now() + result.retryMs; return; }
+      // A reset inside the poll period is due at once.
+      const resetsAt = result.kind === "reading" ? result.reading.resetsAt : undefined;
+      if (resetsAt !== undefined && resetsAt > Date.now()) openrouterNext = Math.min(openrouterNext, resetsAt + ANTIGRAVITY_POLL_MARGIN_MS);
+      data.openrouter = openrouterStatus(result, quotaLifetimeFloor(settings));
+      // A key with a limit of $0 gives no row; the report names the reason.
+      data.openrouterAbsent = result.kind === "none" ? { reason: result.reason } : data.openrouter ? undefined : { reason: "zero-limit" };
+      bump();
+    }).catch(() => {}).finally(() => { if (generation === currentGeneration) openrouterFlight = false; });
+  }
   function startCollectors() {
     git = (dependencies.git ?? (s => new GitAdapter(s.healthTimeoutMs, s.gitCacheMs, s.gitIdlePollSeconds * 1000)))(settings);
     health = (dependencies.health ?? (() => new HealthAdapter()))();
@@ -195,14 +223,14 @@ export function installOpsFooter(pi: ExtensionAPI, dependencies: RuntimeDependen
       refreshStatuses(); bump();
       // An agent turn polls at the Git cache time. An idle session polls slowly; agent_settled and tool events refresh at once.
       if (!gitFlight && (working || compacting || Date.now() - lastGit >= settings.gitIdlePollSeconds * 1000)) refreshGit();
-      if (Date.now() - lastExternal >= settings.healthPollSeconds * 1000) refreshExternal(); else refreshAntigravity();
+      if (Date.now() - lastExternal >= settings.healthPollSeconds * 1000) refreshExternal(); else { refreshAntigravity(); refreshOpenRouter(); }
     }, 1000);
     timer.unref?.();
   }
   function stopCollectors() {
     clearInterval(timer); timer = undefined; generation++;
     git?.dispose(); health?.dispose(); git = undefined; health = undefined; healthFlight = undefined;
-    gitFlight = false; gitQueued = false; lastGit = 0; okknowFlight = false; servrFlight = false; antigravityFlight = false;
+    gitFlight = false; gitQueued = false; lastGit = 0; okknowFlight = false; servrFlight = false; antigravityFlight = false; openrouterFlight = false;
   }
   function enable() {
     if (!ctx || !started || closed || active || ctx.mode !== "tui") { announce(); return; }
@@ -282,6 +310,7 @@ export function installOpsFooter(pi: ExtensionAPI, dependencies: RuntimeDependen
       if (closed || epoch !== settingsEpoch) return;
       disable(); integrations.clear(); settings = nextSettings;
       if (settings.antigravityUsage === "off" && data) { data.antigravity = undefined; data.antigravityAbsent = { reason: "off" }; }
+      if (settings.openrouterUsage === "off" && data) { data.openrouter = undefined; data.openrouterAbsent = { reason: "off" }; }
       refreshLocal();
       if (settings.enabled) enable(); else announce();
     })().catch(() => ctx?.ui.notify("Cannot reload ops-footer settings.", "error"));
@@ -359,7 +388,7 @@ export function installOpsFooter(pi: ExtensionAPI, dependencies: RuntimeDependen
       } else if (command === "report") {
         refreshLocal();
         // The dropped-row line needs the painted width. Both layouts stack one row per account.
-        if (data) ctx.ui.notify(detailedReport(data, context, Date.now(), shown ? { settings, width: shown.width } : undefined), "info");
+        if (data) ctx.ui.notify(detailedReport(data, context, Date.now(), shown ? { settings, width: shown.width } : undefined, settings.timeZone), "info");
       } else ctx.ui.notify(HELP, "info");
     },
   });

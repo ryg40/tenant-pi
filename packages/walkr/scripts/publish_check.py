@@ -38,6 +38,7 @@ PUBLISH = (
 # Directory rules: each tracked file below these directories is published.
 PUBLISH_DIRS = (
     ".github/workflows/",
+    "app/",
     "assets/",
     "docs/",
     "prompts/",

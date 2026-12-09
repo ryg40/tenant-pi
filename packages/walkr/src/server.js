@@ -13,6 +13,8 @@ import { createFeedbackHandler } from "./feedback-server.js";
 import { rejectUpgrade, WS_LIMITS } from "./compare-socket.js";
 import { compareRoot } from "./compare-store.js";
 import { feedbackRoot } from "./feedback-store.js";
+import { sendStaticFile } from "./static-file.js";
+import { appPagesOn, createAppReader } from "./app-files.js";
 
 // The background server of Walkr: the Compare routes, the two theme files and the health check. Every other path
 // answers 404 and reads no request body. Core, Double, Coinflip, Trainer and the shared GUI are retired
@@ -48,7 +50,19 @@ function startPublicOrigin() {
   });
 }
 
-export function createServer({ ownFiles = [], publicSite = startPublicOrigin(), root = compareRoot(), feedbackRoot: fbRoot = feedbackRoot(), socketPoll = null } = {}) {
+/**
+ * The switch of the app page (HUMAN_REVIEW_APP, else the servr config key appPages), read once at the start: a change
+ * takes a restart of the server. A bad value logs one line and keeps the classic page.
+ */
+function startAppPages() {
+  return appPagesOn(configPath(), process.env, (line) => {
+    console.error(line);
+    recordError("WR-app-pages", "config", line);
+  });
+}
+
+/** `appPages`: the switch of the app page. `appReader`: the reader of its build (tests give a fixture build). */
+export function createServer({ ownFiles = [], publicSite = startPublicOrigin(), root = compareRoot(), feedbackRoot: fbRoot = feedbackRoot(), socketPoll = null, appPages = startAppPages(), appReader = null } = {}) {
   /**
    * Random per-run secret of the agent. The Compare and Feedback APIs require it or the token of the private page, so a
    * web page that sends blind cross-origin requests to 127.0.0.1 cannot read or write a session. The CLI reads it from
@@ -62,9 +76,10 @@ export function createServer({ ownFiles = [], publicSite = startPublicOrigin(), 
   const sharedPage = { shell: crypto.randomBytes(32).toString("hex"), token: crypto.randomBytes(32).toString("hex") };
   const pagePath = (sessionId) => `/_walkr/compare/g/${sharedPage.shell}${sessionId ? `#${sessionId}` : ""}`;
   const feedback = createFeedbackHandler({ token, root: fbRoot, hosted, page: sharedPage, pagePath });
+  const app = appPages ? appReader ?? createAppReader({ log: (line) => console.error(line) }) : null;
   const compare = createCompareHandler({
     token, root, hosted, page: sharedPage, extraHistoryRows: feedback.historyRows,
-    onSocketActivity: () => { lastActivity = Date.now(); }, socketPoll,
+    onSocketActivity: () => { lastActivity = Date.now(); }, socketPoll, app,
   });
 
   const json = (res, code, payload) => {
@@ -159,9 +174,8 @@ export function createServer({ ownFiles = [], publicSite = startPublicOrigin(), 
 
       if (Object.hasOwn(THEME, pathname) && req.method === "GET") {
         const [file, type] = THEME[pathname];
-        const body = await fs.promises.readFile(path.join(here, file));
-        res.writeHead(200, { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff" });
-        return res.end(body);
+        await sendStaticFile(req, res, path.join(here, file), type);
+        return;
       }
 
       res.writeHead(404, { "content-type": "text/plain" });

@@ -24,8 +24,9 @@ Completion: each member can reach the exact commit, and you have the result line
 
 | Case | Members |
 | --- | --- |
-| The user names members | Use exactly those: harness, model, thinking level, and the account for `claude1` or `claude2`. One council per subject can have its own members. |
-| The user names no members | One strong model of each of three providers, at high thinking: Claude Opus (`claude`), a GPT flagship (`pi`) and Gemini (`agy`). Take the reviewer model of a provider from the role models of the owner or from `~/.config/herdr-skill/models.json` when they name one. When neither names a `claude` or `pi` model, ask the user for it, as section B of the herdr skill says. |
+| The user names members | Use exactly those, also when reviewer slots are filled: harness, model, thinking level, and the account for `claude1` or `claude2`. One council per subject can have its own members. |
+| The user names no members | The filled reviewer slots in force: slot 1 (`reviewer`) and slots 2 to 4 (`reviewer2` to `reviewer4`). When the role models in force name a reviewer slot (`reviewer`, `reviewer2`, `reviewer3` or `reviewer4`), only the slots that they name pass the check of `spawn.py`, and the slots of `models.json` add no slot. When no role models are in force, or they name no reviewer slot, `spawn.py` does not check the reviewer, and the slots of `models.json` give defaults only. A council takes its default members from the reviewer slots in force: the slots of the role models in force, else the slots of `models.json`. Slot 1 and slots 2 to 4 come from the same source. The slots of `models.json` are in `roles.reviewer.slots` of `~/.config/herdr-skill/models.json` (section "Reviewer slots" of `SPAWN.md` of the herdr skill). Each slot gives the harness, model, thinking level and account of one member. |
+| Fewer than 3 filled slots | Ask the user for the members. Name the filled slots, and propose for each missing member one strong model of a provider that the slots do not cover: Claude Opus (`claude`), a GPT flagship (`pi`) or Gemini (`agy`). |
 
 An `agy` slug with an effort part, for example `gemini-4-neon-xhigh`, carries the thinking level. Give no thinking level for it, or the same level: a different level makes `spawn.py` exit with 2. When the user names a level that conflicts with the slug, ask the user.
 

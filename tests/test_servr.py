@@ -4,6 +4,7 @@ the store and gives out no field of the Walkr record (port, PID, agent token); t
 store over ssh."""
 import datetime
 import email.message
+import gzip
 from html.parser import HTMLParser
 import http.client
 import http.server
@@ -490,6 +491,19 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(5, done.returncode)
         self.assertEqual(stored, self.scratch.files(self.html))
 
+    def test_the_index_sorts_an_edited_artifact_by_its_updated_time(self):
+        # The edited artifact is the oldest by its created time and the newest by its last change.
+        times = {self.html: {'createdAt': '2026-01-01T00:00:00Z', 'updatedAt': '2026-03-01T00:00:00Z'},
+                 self.markdown: {'createdAt': '2026-02-01T00:00:00Z'}}
+        for slug, stamps in times.items():
+            meta_file = self.scratch.store / slug / 'meta.json'
+            meta = {key: value for key, value in json.loads(meta_file.read_text()).items() if key != 'updatedAt'}
+            meta_file.write_text(json.dumps(meta | stamps))
+        body = request(self.port, '/artifactr')[2].decode()
+        rows = dict(re.findall(r'<tr data-key="[^"]*" data-slug="([^"]+)".*?<td data-sort="([^"]*)"><time', body))
+        self.assertEqual({self.html: '2026-03-01T00:00:00Z', self.markdown: '2026-02-01T00:00:00Z'}, rows)
+        self.assertEqual([self.html, self.markdown], list(rows))
+
     def test_the_index_and_the_viewer_escape_the_facts(self):
         # Built from parts: the markup is never one literal of this file. One mark each for the title, the file
         # name and the repo.
@@ -630,6 +644,21 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(200, status, path)
             for module in re.findall(r'from "(/static/[^"]+)"', body.decode()):
                 self.assertEqual(200, request(self.port, module)[0], module)
+
+    def test_static_gzip_matches_plain_and_revalidates_with_304(self):
+        status_plain, _, plain = request(self.port, '/static/theme.css', headers={'Accept-Encoding': 'identity'})
+        status_gz, headers_gz, compressed = request(self.port, '/static/theme.css', headers={'Accept-Encoding': 'gzip'})
+        self.assertEqual((200, 200), (status_plain, status_gz))
+        self.assertTrue(headers_gz.get('etag'))
+        self.assertEqual(plain, gzip.decompress(compressed))
+        status_304, headers_304, body_304 = request(self.port, '/static/theme.css',
+                                                    headers={'If-None-Match': headers_gz['etag'],
+                                                             'Accept-Encoding': 'gzip'})
+        self.assertEqual(304, status_304)
+        self.assertEqual(b'', body_304)
+        self.assertEqual('no-cache', headers_304.get('cache-control'))
+        self.assertEqual(headers_gz['etag'], headers_304.get('etag'))
+        self.assertEqual('Accept-Encoding', headers_304.get('vary'))
 
     def test_a_post_to_a_page_gets_405(self):
         for path in ('/', '/artifactr', '/walkr'):

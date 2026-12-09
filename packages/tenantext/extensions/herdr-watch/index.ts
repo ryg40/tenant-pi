@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,7 +41,7 @@ const KIT_SKILL = resolve(dirname(fileURLToPath(import.meta.url)), "../../skills
 
 /** The contract of the herdr skill (contract.json): the exit codes of ask.py and spawn.py and the marker lines of ask.py. */
 interface ExitCodes { [name: string]: { code: number; meaning: string } }
-interface Contract { ask: { exit: ExitCodes; no_new_reply_line: string; no_transcript_line: string }; spawn: { exit: ExitCodes; started_line_prefix: string } }
+interface Contract { ask: { exit: ExitCodes; no_new_reply_line: string; no_transcript_line: string; blocked_line_prefix: string }; spawn: { exit: ExitCodes; started_line_prefix: string } }
 const skillJson = (name: string): unknown => JSON.parse(readFileSync(join(KIT_SKILL, name), "utf8"));
 const CONTRACT = skillJson("contract.json") as Contract;
 const meanings = (codes: ExitCodes): Readonly<Record<number, string>> => Object.fromEntries(Object.values(codes).map(({ code, meaning }) => [code, meaning]));
@@ -56,6 +56,10 @@ export const SPAWN_STARTED_PREFIX = CONTRACT.spawn.started_line_prefix;
 export const NO_NEW_REPLY_LINE = CONTRACT.ask.no_new_reply_line;
 /** ask.py exits with 0 and prints this line in place of the NO NEW REPLY line when Herdr gave no transcript path. */
 export const NO_TRANSCRIPT_LINE = CONTRACT.ask.no_transcript_line;
+/** On exit 4, ask.py prints this line when the prompt was sent (or none was due) and the pane then stopped. */
+export const BLOCKED_LINE = CONTRACT.ask.blocked_line_prefix;
+/** The answer step of the auto-approval of agy permission cards, beside ask.py (SKILL.md of the herdr skill). */
+export const AUTO_APPROVE_SCRIPT = "auto_approve.py";
 
 export const HARNESSES = ["pi", "claude", "agy"] as const;
 /** The roles of roles.json of the herdr skill, in its order. */
@@ -80,6 +84,8 @@ interface Watch {
 	exitCode?: number | null;
 	signal?: string | null;
 	child?: ChildProcess;
+	/** After an exit 4 of ask.py: the answer step of the auto-approval, and the wait that goes on after an answered card. */
+	resume?: { script: string; ask: string; cwd: string; deadline: number };
 }
 
 export interface WatchNotificationDetails {
@@ -403,6 +409,71 @@ export default function herdrWatch(pi: ExtensionAPI) {
 		return timeout;
 	}
 
+	/** Run python3 with `argv` for a watch in a process group of its own; its stdout goes to the output file (`out` "w" starts it new). */
+	function startAsk(watch: Watch, argv: string[], cwd: string, out: "w" | "a", err: "w" | "a"): ChildProcess {
+		const stdout = openSync(watch.files.stdout, out), stderr = openSync(watch.files.stderr, err);
+		try {
+			// A process group of its own, so a stop also ends the herdr client that ask.py waits on.
+			return spawn("python3", argv, { cwd, detached: true, stdio: ["ignore", stdout, stderr] });
+		} finally {
+			closeSync(stdout);
+			closeSync(stderr);
+		}
+	}
+
+	/** Follow a running child of a watch: a signal to it ends its group, and its end goes to `done`. */
+	function follow(watch: Watch, child: ChildProcess, done: (code: number | null, signal: string | null) => void): void {
+		watch.pid = child.pid as number;
+		watch.child = child;
+		// The child runs, so "close" follows its exit. An "error" now is a failed kill; the watch goes on.
+		child.on("error", () => {});
+		// A signal from another process can end ask.py alone; SIGTERM to its group then ends the herdr client too.
+		// After a stop or a shutdown the group got SIGTERM already, and a second one does no harm.
+		child.once("exit", (_code, signal) => { if (signal) signalGroup(child.pid as number, "SIGTERM"); });
+		child.once("close", (code, signal) => done(code, signal));
+	}
+
+	/**
+	 * The end of ask.py. Exit 4 after a BLOCKED line: auto_approve.py answer makes the check of watch.py --blocked. When it
+	 * answered an agy permission card (exit 0), ask.py --wait-only goes on with the time that is left; else the
+	 * notification has exit 4 as before, with the line of the answer step in the stderr text.
+	 */
+	function askEnded(watch: Watch, code: number | null, signal: string | null): void {
+		const resume = watch.resume;
+		if (code !== 4 || signal || !resume || watch.state !== "running" || closed || !hasMarker(readText(watch.files.stdout), BLOCKED_LINE)) {
+			finish(watch, code, signal);
+			return;
+		}
+		let output = "";
+		const child = spawn("python3", [resume.script, "answer", "--pane", watch.pane], { cwd: resume.cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+		if (child.pid === undefined) {
+			child.once("error", () => finish(watch, code, signal));
+			return;
+		}
+		child.stdout?.setEncoding("utf8").on("data", (chunk: string) => { output = (output + chunk).slice(-CAPTURE_LIMIT); });
+		child.stderr?.setEncoding("utf8").on("data", (chunk: string) => { output = (output + chunk).slice(-CAPTURE_LIMIT); });
+		follow(watch, child, (answerCode, answerSignal) => {
+			try { if (output.trim()) appendFileSync(watch.files.stderr, `${output.trimEnd()}\n`); } catch { /* the folder is gone */ }
+			if (answerCode !== 0 || answerSignal || watch.state !== "running" || closed) {
+				finish(watch, code, signal);
+				return;
+			}
+			const left = Math.max(1, Math.ceil((resume.deadline - Date.now()) / 1000));
+			let next: ChildProcess;
+			try {
+				next = startAsk(watch, [resume.ask, watch.pane, "--wait-only", "--timeout", String(left), "--max-chars", String(ASK_MAX_CHARS)], resume.cwd, "w", "a");
+			} catch {
+				finish(watch, code, signal);
+				return;
+			}
+			if (next.pid === undefined) {
+				next.once("error", () => finish(watch, code, signal));
+				return;
+			}
+			follow(watch, next, (c, s) => askEnded(watch, c, s));
+		});
+	}
+
 	/**
 	 * Start ask.py on a pane as a child process and register the watch. herdr_watch_start and herdr_spawn share it.
 	 * Without a prompt, ask.py runs with --wait-only: it sends nothing and prints the last reply when the pane settles.
@@ -418,31 +489,19 @@ export default function herdrWatch(pi: ExtensionAPI) {
 			writeFileSync(files.prompt, input.prompt);
 		}
 		const send = files.prompt === undefined ? ["--wait-only"] : ["--file", files.prompt];
-		const out = openSync(files.stdout, "w"), err = openSync(files.stderr, "w");
-		let child: ChildProcess;
-		try {
-			// A process group of its own, so a stop also ends the herdr client that ask.py waits on.
-			child = spawn("python3", [input.ask, input.pane, ...send, "--timeout", String(input.timeout), "--max-chars", String(ASK_MAX_CHARS)],
-				{ cwd: ctx.cwd, detached: true, stdio: ["ignore", out, err] });
-		} finally {
-			closeSync(out);
-			closeSync(err);
-		}
+		const watch: Watch = {
+			id, pane: input.pane, name: input.name, scripts: input.scripts, label: oneLine(input.label ?? "", LABEL_LIMIT) || undefined,
+			pid: 0, startedAt: Date.now(), files, state: "running",
+		};
+		const answer = join(dirname(input.ask), AUTO_APPROVE_SCRIPT);
+		if (existsSync(answer)) watch.resume = { script: answer, ask: input.ask, cwd: ctx.cwd, deadline: watch.startedAt + input.timeout * 1000 };
+		const child = startAsk(watch, [input.ask, input.pane, ...send, "--timeout", String(input.timeout), "--max-chars", String(ASK_MAX_CHARS)], ctx.cwd, "w", "w");
 		if (child.pid === undefined) {
 			const message = await new Promise<string>(done => child.once("error", e => done(e.message)));
 			throw new Error(`Could not start python3: ${message}`);
 		}
-		const watch: Watch = {
-			id, pane: input.pane, name: input.name, scripts: input.scripts, label: oneLine(input.label ?? "", LABEL_LIMIT) || undefined,
-			pid: child.pid, startedAt: Date.now(), files, state: "running", child,
-		};
 		watches.set(id, watch);
-		// The child runs, so "close" follows its exit. An "error" now is a failed kill; the watch goes on.
-		child.on("error", () => {});
-		// A signal from another process can end ask.py alone; SIGTERM to its group then ends the herdr client too.
-		// After a stop or a shutdown the group got SIGTERM already, and a second one does no harm.
-		child.once("exit", (_code, signal) => { if (signal) signalGroup(watch.pid, "SIGTERM"); });
-		child.once("close", (code, signal) => finish(watch, code, signal));
+		follow(watch, child, (code, signal) => askEnded(watch, code, signal));
 		if (!exitHook) { process.on("exit", onExit); exitHook = true; }
 		ui = ctx;
 		return watch;

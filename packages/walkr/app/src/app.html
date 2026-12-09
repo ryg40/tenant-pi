@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en" data-theme="torch-light" data-token="__TOKEN__">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Walkr sessions</title>
+		<script>
+			try {
+				const t = localStorage.getItem('human-review:theme');
+				if (/^(?:torch-(?:light|dark)|lavender-(?:light|dark)|plum|night|day|statue-(?:light|dark)|light|dark)$/.test(t || '')) document.documentElement.dataset.theme = t;
+			} catch {}
+			window.walkrFirstRead = fetch('/_walkr/compare/api/history', { headers: { 'x-human-review-token': document.documentElement.dataset.token } });
+			window.walkrFirstRead.catch(() => {});
+		</script>
+		<link rel="stylesheet" href="/theme.css" />
+		%sveltekit.head%
+	</head>
+	<body data-frames="__FRAMES__" data-feedback-frames="__FEEDBACK_FRAMES__">
+		<template id="walkr-foot"><!--walkr-foot--></template>
+		<template id="walkr-sections"><!--walkr-sections--></template>
+		<template id="walkr-guides"><!--walkr-guides--></template>
+		<div class="walkr-root"><!--walkr-page-->%sveltekit.body%</div>
+	</body>
+</html>

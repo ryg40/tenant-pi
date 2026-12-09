@@ -488,6 +488,8 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         # The AWS rows of each run: the plan, the skills entries and the aws-mcp step.
         (kit / 'scripts').mkdir()
         shutil.copy(ROOT / 'scripts/kit_aws.py', kit / 'scripts/kit_aws.py')
+        # The off record of the Configuratr page, which the Claude link step reads.
+        shutil.copy(ROOT / 'scripts/kit_skills_off.py', kit / 'scripts/kit_skills_off.py')
         for skill in skills:
             (kit / 'packages/tenantext' / skill).mkdir(parents=True)
             (kit / 'packages/tenantext' / skill / 'SKILL.md').write_text('skill')
@@ -538,6 +540,42 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.assertTrue((self.home / '.claude/skills' / Path(DECLARED_SKILL).name).is_symlink())
         self.assertFalse(os.path.lexists(self.home / '.claude/skills/draft-skill'))
 
+    def test_a_skill_that_the_configuratr_page_turned_off_stays_off_after_a_reinstall(self):
+        # Defect: install.sh or scripts/kit_agy.py links again a skill that a Save of the Configuratr page turned off,
+        # or a Save that turns it on again leaves it out of the next run.
+        sys.dont_write_bytecode = True
+        if str(ROOT / 'packages/servr/server') not in sys.path:
+            sys.path.insert(0, str(ROOT / 'packages/servr/server'))
+        import configuratr_skills
+        skill = ROOT / 'packages/tenantext' / DECLARED_SKILL
+        links = [self.home / '.claude/skills' / skill.name, self.home / '.gemini/config/skills' / skill.name]
+        (self.home / '.claude').mkdir()
+        (self.home / '.gemini/config').mkdir(parents=True)
+
+        def save(on):
+            body = {'changes': [{'skill': str(skill.relative_to(ROOT)), 'harness': harness, 'on': on}
+                                for harness in ('claude', 'agy')],
+                    'version': configuratr_skills.read(None, self.home)['version']}
+            self.assertEqual([], configuratr_skills.save(None, body, self.home)['failed'])
+
+        def reinstall():
+            self.success(self.install(mode='upgrade', shell='none', modules='agy'))
+            self.success(subprocess.run([sys.executable, str(ROOT / 'scripts/kit_agy.py'), 'apply', '--skill',
+                                         str(skill)], env=self.env, capture_output=True, text=True, timeout=60))
+
+        self.success(self.install(shell='none', modules='agy'))
+        self.assertEqual([skill, skill], [link.resolve() for link in links])
+        save(False)
+        self.assertEqual([False, False], [os.path.lexists(link) for link in links])
+        reinstall()
+        self.assertEqual([False, False], [os.path.lexists(link) for link in links])
+        save(True)
+        # Save itself adds the links; without them, the next run must add them again.
+        for link in links:
+            link.unlink()
+        reinstall()
+        self.assertEqual([skill, skill], [link.resolve() for link in links])
+
     def command(self, name, body):
         path = self.bin / name
         path.write_text('#!/bin/sh\n' + body)
@@ -571,6 +609,9 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
                 for name in ('wiki', 'hermes', 'mcp', desktop):
                     self.assertIn('npm:' + MANIFEST['components'][name]['source']['spec'], requested)
                 self.assertNotIn('npm:' + MANIFEST['components'][other]['source']['spec'], requested)
+                # all leaves out memory-search: no package entry of the memory chain.
+                packages = json.loads((self.profile / 'settings.json').read_text())['packages']
+                self.assertNotIn(str(ROOT / 'packages/memory-chain'), packages)
                 self.assertIn('packages/walkr/src/setup.js', (self.home / 'walkr-calls').read_text())
                 self.assertEqual([], os.listdir(self.home / '.gemini/config'))
                 if platform == 'Linux':
@@ -605,6 +646,33 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.assertFalse(os.path.lexists(self.home / '.gemini'))
         self.assertTrue((self.home / '.local/bin/servr').is_symlink())
         self.assertTrue((self.profile / 'settings.json').is_file())
+
+    def test_memory_search_adds_the_package_of_the_memory_chain_only_when_chosen(self):
+        def sources():
+            packages = json.loads((self.profile / 'settings.json').read_text())['packages']
+            return [entry.get('source') if isinstance(entry, dict) else entry for entry in packages]
+
+        package = str(ROOT / 'packages/memory-chain')
+        self.success(self.install(shell='none'))
+        self.assertNotIn(package, sources())
+        self.success(self.install(mode='upgrade', shell='none', modules='memory-search'))
+        self.assertEqual(1, sources().count(package))
+
+    def test_agy_with_memory_search_keeps_its_agy_skill_and_rule(self):
+        # Defect: each install with agy removed a link to the agy skill of the memory search.
+        config = self.home / '.gemini/config'
+        config.mkdir(parents=True)
+        package = ROOT / 'packages/memory-chain'
+        links = {config / 'skills/memory-search': package / 'agy-skills/memory-search',
+                 config / 'rules/memory-search.md': package / 'agy-rules/memory-search.md'}
+        for mode in ('new', 'upgrade'):
+            self.success(self.install(mode=mode, shell='none', modules='agy,memory-search'))
+            self.assertEqual(list(links.values()), [link.resolve() for link in links])
+        allow = json.loads((self.home / '.gemini/antigravity-cli/settings.json').read_text())['permissions']['allow']
+        self.assertIn('command(node ' + str(package / 'agy-skills/memory-search/scripts/search.mjs') + ')', allow)
+        # Without the module, the run removes the links of the kit.
+        self.success(self.install(mode='upgrade', shell='none', modules='agy'))
+        self.assertEqual([False, False], [os.path.lexists(link) for link in links])
 
     def test_memory_needs_servr_and_node_24(self):
         # The memory viewer is a section of servr, the local server: alone it is refused before the first write.
@@ -725,6 +793,28 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.assertFalse(os.path.lexists(self.home / '.local/bin/walkr'))
         self.assertFalse((self.profile / 'prompts/walkr.md').exists())
 
+    def test_walkr_app_build_never_fails_the_install(self):
+        # A fake node: the setup succeeds, and walkr build answers BUILD_RC. The real build never runs here.
+        self.command('node', 'case "$*" in *"cli.js build --if-needed"*)\n'
+                     '  echo "$*" >>"$HOME/build-calls"\n'
+                     '  echo "walkr: Node 24 is required to build the app page; install Node 24" >&2; exit "$BUILD_RC";;\n'
+                     'esac\nexit 0\n')
+        for rc, stream in (('4', 'stdout'), ('3', 'stderr')):
+            with self.subTest(rc=rc):
+                result = self.install(mode='new' if rc == '4' else 'upgrade', shell='none', modules='walkr',
+                                      env={'BUILD_RC': rc})
+                self.success(result)
+                lines = [line for line in getattr(result, stream).splitlines() if 'keeping the classic page' in line]
+                self.assertEqual(1, len(lines), result.stdout + result.stderr)
+                if rc != '4':
+                    self.assertIn('app build failed (exit 3)', lines[0])
+                self.assertTrue((self.home / '.local/bin/walkr').is_symlink())
+        self.assertEqual(2, len((self.home / 'build-calls').read_text().splitlines()))
+        # INSTALL_SKIP_PACKAGES skips the step.
+        self.success(self.install(mode='upgrade', shell='none', modules='walkr',
+                                  env={'BUILD_RC': '3', 'INSTALL_SKIP_PACKAGES': '1'}))
+        self.assertEqual(2, len((self.home / 'build-calls').read_text().splitlines()))
+
     def test_walkr_without_node_reports_the_step_and_keeps_the_profile(self):
         result = self.install(shell='none', modules='walkr', env={'PATH': str(self.bin) + ':/usr/bin:/bin'})
         if shutil.which('node', path='/usr/bin:/bin'):
@@ -831,7 +921,7 @@ print('dummies: on for pi | autostart: AGENTS.md')
     def test_the_profile_gets_the_herdr_commands_under_both_names(self):
         # Pi names a prompt after its file and loads one prompt for each real file, so the two names need two files.
         self.success(self.install(shell='none'))
-        for command in ('handoff_coordinator', 'spawn_agent'):
+        for command in ('handoff_coordinator', 'spawn_agent', 'free-review'):
             text = (ROOT / 'packages/tenantext/skills/herdr/commands' / (command + '.md')).read_text()
             links = [self.profile / 'prompts' / (name + '.md') for name in (command, 'tenantext:' + command)]
             for link in links:

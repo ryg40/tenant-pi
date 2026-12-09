@@ -12,6 +12,7 @@ The earlier modes are retired since 2026-11-23: Core (the page editor), Double, 
 ## Install
 
 You need Node.js 20.19.0 or newer and Git. The package has no runtime dependency.
+The optional app page needs one build with Node.js 24: `walkr build`. Its page chrome (top bar, filters, theme picker, session list, session header, alert and option tabs) is Svelte components; the option stage, Pickr, A2UI decision panel and Feedback board stay plain JavaScript. See [The app page](docs/compare.md#the-app-page-optional).
 
 Walkr is the package `packages/walkr` of the tenant-pi kit. `install.sh --with walkr` of the kit installs it for Claude Code and for a Pi profile. To install Walkr by itself, with its command links:
 

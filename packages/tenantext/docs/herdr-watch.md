@@ -23,6 +23,7 @@ The tools give this rule to the model as prompt guidelines. The herdr skill (`SK
 3. The extension writes the prompt to a file and starts `ask.py` of the herdr skill as a child process. The tool returns with a task id. It does not wait for the reply.
 4. The session goes on. The owner can send other prompts.
 5. `ask.py` sends the prompt to the pane, waits for the reply and exits.
+   On exit 4 after a `BLOCKED:` line, the extension runs `auto_approve.py answer --pane <pane>` of the herdr skill: the same check as `watch.py --blocked`. When it answers an agy permission card in a space with auto-approval on (exit 0), the extension runs `ask.py --wait-only` with the time that is left, and the line of `auto_approve.py` goes to `stderr.txt`. Else the watch ends with exit 4. For an agy pane, the wait-only run gives the screen tail and the status `no transcript path, read the screen`: read the result file of the task.
 6. The extension sends one custom message of the type `herdr-watch` into the session. When Pi is idle, the message starts a turn. When a turn runs, the message waits as a follow-up until that turn ends.
 
 The extension starts no process when it loads. A pane or a watch starts only from a tool.
@@ -192,7 +193,7 @@ The `status` line gives the meaning of the exit code of `ask.py`. The extension 
 | 1 | `error, read the stderr file` | Read `stderr.txt`. For example, the session does not run inside a Herdr pane. |
 | 2 | `usage error or bad target, nothing sent` | Check the pane id with `panes.py` of the herdr skill. |
 | 3 | `busy, the pane works on another turn, nothing sent` | Start the watch again later. |
-| 4 | `blocked on a question, read the screen` | Show the screen text to the user. Do not answer it yourself. |
+| 4 | `blocked on a question, read the screen` | Show the screen text to the user. Do not answer it yourself. In a space with auto-approval on, an agy permission card does not end the watch (step 5 of "How it works"); a line `auto-approve:` in the stderr text says why a card was not answered. |
 | 5 | `no turn started, read the screen` | Read the screen. Do not send the prompt again before you know why. |
 | 6 | `API error, the transcript holds no other reply` | Read the commit of the agent. Send the task again only in a new pane. |
 | 124 | `timeout, the pane still works` | The prompt was delivered. Wait, then read the reply with `last-reply.py` of the herdr skill. |

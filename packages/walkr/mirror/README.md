@@ -42,6 +42,8 @@ docker run --read-only -v /srv/walkr-mirror:/mirror:ro -p 127.0.0.1:4810:3000 \
   -e HUMAN_REVIEW_ALLOWED_HOSTS=127.0.0.1:4810,localhost:4810 walkr-mirror
 ```
 
+The image builds the app page in a first stage (`walkr build`: `npm ci` in `app/` and a SvelteKit build, so the build needs the npm registry) and sets `HUMAN_REVIEW_APP=1`, so the mirror sends the app page. When that stage cannot build, the image has no build and the mirror sends the classic page. Outside the image the mirror reads the same switch as the live server: `HUMAN_REVIEW_APP`, else the key `appPages` of the servr config; see [The app page](../docs/compare.md#the-app-page-optional).
+
 Open `http://127.0.0.1:4810/`. The server accepts a Host header that is a loopback name with the port inside the container (`3000`), or a value in `HUMAN_REVIEW_ALLOWED_HOSTS`, so the published port `4810` must be in that list.
 
 Warning: do not publish the port without `127.0.0.1:`, because the page has no login.

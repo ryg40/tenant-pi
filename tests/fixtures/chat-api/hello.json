@@ -1,0 +1,7 @@
+{
+  "v": 1,
+  "host": {"name": "Herdr", "theme_color": "#1a1446", "icon_tint": "#ffd000"},
+  "bridge_installed": true,
+  "limits": {"chat_sockets": 4, "command_bytes": 65536, "line_bytes": 262144, "request_bytes": 16384},
+  "features": ["list", "queue", "respond_answers", "screen", "thread_ws"]
+}

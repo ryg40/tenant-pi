@@ -10,6 +10,11 @@ const REASON = COMMAND_RULES["find / *"].reason;
 const SECRET = COMMAND_RULES.env.reason;
 const HOOK = fileURLToPath(new URL("../claude-code/scripts/pre-tool-use.mjs", import.meta.url));
 
+/** A Pi mock that hands over the first tool_call handler: the command guard. /bash-mode registers after it. */
+function guardMock(take: (fn: unknown) => void): ExtensionAPI {
+	return { on: (name: string, fn: unknown) => { if (name === "tool_call") take(fn); }, registerCommand: () => {} } as unknown as ExtensionAPI;
+}
+
 test("denies a whole-disk find and a bare env or printenv, also inside a command list", () => {
 	for (const [line, reason] of [
 		["find  /  -type f", REASON],
@@ -30,14 +35,14 @@ test("allows a scoped find and a quoted mention", () => {
 
 test("the Pi extension blocks a matching bash call only", async () => {
 	let handler: ((event: unknown) => Promise<unknown>) | undefined;
-	commandRules({ on: (_name: string, fn: typeof handler) => { handler = fn; } } as unknown as ExtensionAPI);
+	commandRules(guardMock((fn) => { handler ??= fn as typeof handler; }));
 	assert.deepEqual(await handler!({ toolName: "bash", input: { command: "find / -name x" } }), { block: true, reason: REASON });
 	assert.equal(await handler!({ toolName: "read", input: { command: "find / -name x" } }), undefined);
 });
 
 test("both harnesses deny credsync approval with usual command prefixes", async () => {
 	let handler: ((event: unknown) => Promise<unknown>) | undefined;
-	commandRules({ on: (_name: string, fn: typeof handler) => { handler = fn; } } as unknown as ExtensionAPI);
+	commandRules(guardMock((fn) => { handler ??= fn as typeof handler; }));
 	for (const command of [
 		"credsync allow",
 		"credsync allow ./project",
@@ -59,7 +64,7 @@ test("both harnesses deny credsync approval with usual command prefixes", async 
 
 test("both harnesses allow credsync run, credsync-status and command mentions", async () => {
 	let handler: ((event: unknown) => Promise<unknown>) | undefined;
-	commandRules({ on: (_name: string, fn: typeof handler) => { handler = fn; } } as unknown as ExtensionAPI);
+	commandRules(guardMock((fn) => { handler ??= fn as typeof handler; }));
 	for (const command of [
 		"credsync run -- command",
 		"VAR=x sudo /path/bin/credsync run -- command",
@@ -80,7 +85,7 @@ test("both harnesses allow credsync run, credsync-status and command mentions", 
 
 test("both harnesses deny an AWS CLI read of a Secrets Manager secret value", async () => {
 	let handler: ((event: unknown) => Promise<unknown>) | undefined;
-	commandRules({ on: (_name: string, fn: typeof handler) => { handler = fn; } } as unknown as ExtensionAPI);
+	commandRules(guardMock((fn) => { handler ??= fn as typeof handler; }));
 	for (const command of [
 		"aws secretsmanager get-secret-value --secret-id demo",
 		"aws secretsmanager batch-get-secret-value --secret-id-list demo",
@@ -99,7 +104,7 @@ test("both harnesses deny an AWS CLI read of a Secrets Manager secret value", as
 
 test("both harnesses allow other Secrets Manager calls and mentions of the read", async () => {
 	let handler: ((event: unknown) => Promise<unknown>) | undefined;
-	commandRules({ on: (_name: string, fn: typeof handler) => { handler = fn; } } as unknown as ExtensionAPI);
+	commandRules(guardMock((fn) => { handler ??= fn as typeof handler; }));
 	for (const command of [
 		"aws secretsmanager create-secret --name demo --secret-string dummy",
 		"aws secretsmanager describe-secret --secret-id demo",
@@ -116,7 +121,7 @@ test("both harnesses allow other Secrets Manager calls and mentions of the read"
 
 test("both harnesses read shell words: quoted option operands and shell -c scripts", async () => {
 	let handler: ((event: unknown) => Promise<unknown>) | undefined;
-	commandRules({ on: (_name: string, fn: typeof handler) => { handler = fn; } } as unknown as ExtensionAPI);
+	commandRules(guardMock((fn) => { handler ??= fn as typeof handler; }));
 	const denied = [
 		'aws --profile "review profile" secretsmanager get-secret-value --secret-id demo',
 		"aws --profile 'review profile' --region us-east-1 secretsmanager get-secret-value --secret-id demo",

@@ -43,7 +43,7 @@ body {
   margin: 0;
   background: var(--canvas);
   color: var(--txt);
-  font: 16px/1.6 var(--sans);
+  font: 14.5px/1.6 var(--sans);
 }
 
 .page {
@@ -74,10 +74,10 @@ pre.source {
   font-weight: 700;
 }
 
-.markdown h1 { font-size: 1.9rem; }
-.markdown h2 { font-size: 1.45rem; padding-bottom: 0.25em; border-bottom: 1px solid var(--hair); }
-.markdown h3 { font-size: 1.2rem; }
-.markdown h4 { font-size: 1rem; }
+.markdown h1 { font-size: 1.71rem; }
+.markdown h2 { font-size: 1.31rem; padding-bottom: 0.25em; border-bottom: 1px solid var(--hair); }
+.markdown h3 { font-size: 1.08rem; }
+.markdown h4 { font-size: 0.9rem; }
 
 .markdown p, .markdown ul, .markdown ol, .markdown table, .markdown pre, .markdown blockquote {
   margin: 0 0 1em;
@@ -103,7 +103,7 @@ pre.source {
 .markdown pre code {
   padding: 0;
   background: none;
-  font-size: 0.88rem;
+  font-size: 0.79rem;
 }
 
 /* The classes of highlight.js. A class that is not here keeps the text color. */

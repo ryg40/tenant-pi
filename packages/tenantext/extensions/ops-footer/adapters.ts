@@ -3,6 +3,7 @@ import type { CodexStatusSnapshot } from "../codex-accounts/status.ts";
 import type { CopilotStatusSnapshot } from "../copilot-usage/status.ts";
 import { CLOCK_SKEW_MS, parseZonedTimestamp } from "../../src/period-end.ts";
 import { ANTIGRAVITY_POLL_MS, checkAntigravity, type AntigravityOptions, type AntigravityResult } from "./antigravity.ts";
+import { checkOpenRouter, dollars, OPENROUTER_POLL_MS, type OpenRouterOptions, type OpenRouterResult } from "./openrouter.ts";
 import { checkServr } from "./servr.ts";
 import { checkOkknow } from "./okknow.ts";
 import type { ServrServer, DashboardSnapshot, IntegrationSnapshot, IntegrationSource, LimitsAccount, LimitsPeriod, LimitsSnapshot, LimitsWindow, OkknowState, StatusSnapshot, StatusState } from "./types.ts";
@@ -247,10 +248,31 @@ export function antigravityStatus(result: AntigravityResult, lifetimeFloor = 0):
     route: { state: "unknown" }, other: result.reading.other, checkedAt: result.at, staleAfter: Math.max(3 * ANTIGRAVITY_POLL_MS, lifetimeFloor) };
 }
 
+/** The window name of a budget by its reset interval; `total` for a limit that never resets. */
+const BUDGET_WINDOWS: Readonly<Record<string, string>> = { daily: "daily", weekly: "weekly", monthly: "month" };
+/**
+ * The OpenRouter budget as one `OpenRouter` account after Antigravity. The chip is the part of the limit that is left; with a
+ * known balance, the smaller of the limit left and the balance, so the low alert fires before the credit runs out. The note
+ * gives the spend of the limit and, when the credits endpoint answered, the account balance. The lifetime is three poll periods.
+ */
+export function openrouterStatus(result: OpenRouterResult, lifetimeFloor = 0): DashboardSnapshot["openrouter"] {
+  if (result.kind !== "reading" || !(result.reading.limit > 0)) return;
+  const { limit, spent, interval, resetsAt, balance } = result.reading;
+  const left = balance !== undefined ? Math.min(limit - spent, balance) : limit - spent;
+  const percent = Math.max(0, Math.min(100, left / limit * 100));
+  const severity: StatusState = percent <= 10 ? "warning" : "ok";
+  const short = `${dollars(spent)}/${dollars(limit)}`;
+  const full = `${dollars(spent)} of ${dollars(limit)} spent${balance !== undefined ? ` · balance ${dollars(balance)}` : ""}`;
+  return { state: severity, summary: severity, spent, limit, ...(interval ? { interval } : {}), ...(balance !== undefined ? { balance } : {}),
+    accounts: [{ label: "OpenRouter", order: 1200, state: "ok", windows: [{ name: BUDGET_WINDOWS[interval ?? ""] ?? "total", percent, unavailable: false, resetsAt }], note: { full, short } }],
+    route: { state: "unknown" }, checkedAt: result.at, staleAfter: Math.max(3 * OPENROUTER_POLL_MS, lifetimeFloor) };
+}
+
 export type HealthFetch = typeof fetch;
 export type OkknowCheck = typeof checkOkknow;
 export type ServrCheck = typeof checkServr;
 export type AntigravityCheck = (track: (stop: () => void) => () => void, options: Pick<AntigravityOptions, "usage">) => Promise<AntigravityResult>;
+export type OpenRouterCheck = (track: (stop: () => void) => () => void, options: Pick<OpenRouterOptions, "key">) => Promise<OpenRouterResult>;
 export class HealthAdapter {
   private controllers = new Set<AbortController>();
   private disposed = false;
@@ -258,9 +280,16 @@ export class HealthAdapter {
   private okknowCheck: OkknowCheck;
   private servrCheck: ServrCheck;
   private antigravityCheck: AntigravityCheck;
+  private openrouterCheck: OpenRouterCheck;
   private stops = new Set<() => void>();
-  constructor(fetcher: HealthFetch = fetch, okknowCheck: OkknowCheck = checkOkknow, servrCheck: ServrCheck = checkServr, antigravityCheck: AntigravityCheck = checkAntigravity) {
-    this.fetcher = fetcher; this.okknowCheck = okknowCheck; this.servrCheck = servrCheck; this.antigravityCheck = antigravityCheck;
+  constructor(fetcher: HealthFetch = fetch, okknowCheck: OkknowCheck = checkOkknow, servrCheck: ServrCheck = checkServr, antigravityCheck: AntigravityCheck = checkAntigravity,
+    openrouterCheck: OpenRouterCheck = checkOpenRouter) {
+    this.fetcher = fetcher; this.okknowCheck = okknowCheck; this.servrCheck = servrCheck; this.antigravityCheck = antigravityCheck; this.openrouterCheck = openrouterCheck;
+  }
+  /** The OpenRouter budget from the key endpoint, in the background, through the shared reading of the computer. */
+  async openrouter(key?: OpenRouterOptions["key"]): Promise<OpenRouterResult> {
+    if (this.disposed) return { kind: "failed" };
+    return this.openrouterCheck(stop => { this.stops.add(stop); return () => this.stops.delete(stop); }, { key });
   }
   /** The Antigravity reading from `agy -p "/usage"`, in the background, through the shared reading of the computer. */
   async antigravity(usage: "auto" | "on" = "auto"): Promise<AntigravityResult> {

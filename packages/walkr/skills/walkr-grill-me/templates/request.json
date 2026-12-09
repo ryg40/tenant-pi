@@ -17,26 +17,26 @@
     },
     {
       "itemId": "{{question.itemId}}",
-      "kind": "grill",
+      "kind": "decision",
       "parentId": "{{question.parentId}}",
       "branchLabel": "{{question.branchLabel}}",
       "title": "{{question.title}}",
       "prompt": "{{question.prompt}}",
       "actions": "submit-revise",
       "recommended": "opt-1",
+      "tileWidth": "half",
       "options": [
         {
           "optionId": "opt-1",
           "label": "{{option.label}}",
           "summary": "{{option.summary}}",
-          "explanation": "{{explanation.txt, filled}}",
-          "overview": { "format": "html", "content": "{{overview.html, filled}}" }
+          "overview": { "format": "html", "content": "{{overview.html, filled}}", "height": "{{frame height}}" }
         },
         {
           "optionId": "opt-2",
           "label": "{{option.label}}",
           "summary": "{{option.summary}}",
-          "expandable": true
+          "overview": { "format": "html", "content": "{{overview.html, filled}}", "height": "{{frame height}}" }
         }
       ]
     }

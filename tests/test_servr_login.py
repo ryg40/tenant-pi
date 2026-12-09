@@ -3,19 +3,25 @@ protected route, while /events/v2, /healthz and /login stay reachable; the right
 does not; a rotate ends the old session and the old key; a first start with no usable store starts no server and
 writes no verifier, a store whose read-back differs writes none, and a failed rotate keeps the old one; the key is in
 no argument of a store program, no output and no server log; each store program gets no credential of another
-store; a `bw` Node script with an old Node never runs; the local CLI token passes and a wrong one does not.
+store; a `bw` Node script with an old Node never runs; the local CLI token passes and a wrong one does not. A session
+survives a restart, its file holds no session id, and a rotate ends it also after a restart. The Authentik user name
+of the reverse proxy passes the login only on the TCP port with the public Host, from a client of the user of the
+server, and only for an allowed name.
 
 The password systems are fake programs on a scratch PATH: they record their arguments and the names of their
 environment variables, and keep their data in the scratch folder. No real Bitwarden, Vault or Keychain is asked."""
+import http.client
 import json
+import os
 from pathlib import Path
 import secrets
+import subprocess
 import sys
 import tempfile
 import unittest
 from urllib.parse import urlencode
 
-from tests.test_servr import TOKEN_HEADER, Scratch, request
+from tests.test_servr import TOKEN_HEADER, Scratch, UnixConnection, request
 
 # Each fake records its arguments as one JSON line in <folder>/args and the names (not the values) of its environment
 # variables in <folder>/env, and keeps its data in <folder>. The folder is in the script: the store programs get only
@@ -244,6 +250,40 @@ class LoginTests(unittest.TestCase):
         self.assertEqual(303, status_of('/logout', **{'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Dest': 'document'}))
         self.assertEqual(303, status_of('/artifactr'))
 
+    def test_a_session_survives_a_restart_and_a_rotate_ends_it_also_after_a_restart(self):
+        scratch = Scratch(self)
+        scratch.servr_ok('start')
+        port = scratch.port
+
+        def restart():
+            scratch.servr_ok('off')
+            scratch.servr_ok('start')
+
+        def status_of(session):
+            return request(port, '/artifactr', headers=session, token=False)[0]
+        first = {'Cookie': cookie_of(log_in(port, stored_key(scratch, None, 'file'))[1])}
+        restart()
+        self.assertEqual(200, status_of(first))
+        # A rotate of the running server, then a restart.
+        scratch.servr_ok('login', 'rotate')
+        self.assertEqual(303, status_of(first))
+        restart()
+        self.assertEqual(303, status_of(first))
+        # A rotate while the server is off.
+        second = {'Cookie': cookie_of(log_in(port, stored_key(scratch, None, 'file'))[1])}
+        scratch.servr_ok('off')
+        scratch.servr_ok('login', 'rotate')
+        scratch.servr_ok('start')
+        self.assertEqual(303, status_of(second))
+
+    def test_the_session_file_holds_no_session_id(self):
+        scratch = Scratch(self)
+        scratch.servr_ok('start')
+        sid = cookie_of(log_in(scratch.port, stored_key(scratch, None, 'file'))[1]).split('=', 1)[1]
+        text = scratch.state.with_name('sessions.json').read_text()
+        self.assertTrue(text)
+        self.assertNotIn(sid, text)
+
     def test_cookie_renewal_returns_the_stored_session_id_after_the_renewal_interval(self):
         server_dir = str(Path(__file__).resolve().parents[1] / 'packages/servr/server')
         if server_dir not in sys.path:
@@ -265,6 +305,62 @@ class LoginTests(unittest.TestCase):
             self.assertTrue(live)
             self.assertIs(sid, renewed)
             self.assertEqual((True, None), logins.session(incoming))
+
+
+# A GET /artifactr on the TCP port of the server (argument 1) with the Host (argument 2) and the Authentik user name
+# (argument 3); it prints the status. A process of another user runs it.
+OTHER_USER_GET = """\
+import http.client, sys
+connection = http.client.HTTPConnection('127.0.0.1', int(sys.argv[1]), timeout=10)
+connection.request('GET', '/artifactr', headers={'Host': sys.argv[2], 'X-Authentik-Username': sys.argv[3]})
+print(connection.getresponse().status)
+"""
+
+
+class ProxyLoginTests(unittest.TestCase):
+    def test_the_authentik_header_passes_only_for_the_public_host_a_client_of_this_user_and_an_allowed_name(self):
+        scratch = Scratch(self)
+        public = '.'.join(('servr', 'example', 'org'))
+        serve = '.'.join(('servr-pwa', 'tail0', 'ts', 'net'))
+        scratch.servr_ok('setup', '--public-origin', 'https://' + public)
+        config = scratch.home / '.config/tenant-servr/config.json'
+        config.write_text(json.dumps({**json.loads(config.read_text()), 'publicAuthentikUsers': ['owner'],
+                                      'tailnetServeHost': serve, 'tailnetOwnerLogin': 'owner-login'}))
+        scratch.servr_ok('start')
+
+        def get(connection, host, *headers):
+            """The status of GET /artifactr on `connection` with one Host header `host` and `headers`, each one
+            field."""
+            try:
+                connection.putrequest('GET', '/artifactr', skip_host=True)
+                for name, value in (('Host', host),) + headers:
+                    connection.putheader(name, value)
+                connection.endheaders()
+                return connection.getresponse().status
+            finally:
+                connection.close()
+
+        def tcp():
+            return http.client.HTTPConnection('127.0.0.1', scratch.port, timeout=10)
+        owner = ('X-Authentik-Username', 'owner')
+        # The user of a client socket comes only from the TCP table of Linux; with none, the header gives nothing.
+        self.assertEqual(200 if Path('/proc/net/tcp').is_file() else 303, get(tcp(), public, owner))
+        # No header, an unknown name, two headers, and a loopback Host: the key login (a redirect to /login).
+        for headers in ((), (('X-Authentik-Username', 'other'),), (owner, owner)):
+            self.assertEqual(303, get(tcp(), public, *headers), headers)
+        self.assertEqual(303, get(tcp(), f'127.0.0.1:{scratch.port}', owner))
+        # The socket of the serve host never reads the header.
+        self.assertEqual(403, get(UnixConnection(scratch.socket), public, owner))
+        with self.subTest('a client of another user'):
+            if os.geteuid() != 0:
+                self.skipTest('only root can start a client of another user')
+            try:
+                done = subprocess.run([sys.executable, '-I', '-c', OTHER_USER_GET, str(scratch.port), public, 'owner'],
+                                      user=65534, group=65534, extra_groups=[], cwd='/', env={}, capture_output=True,
+                                      text=True, timeout=30)
+            except PermissionError as error:
+                self.skipTest(f'cannot switch to another user: {error.strerror}')
+            self.assertEqual('303', done.stdout.strip(), done.stderr)
 
 
 class StoreTests(unittest.TestCase):

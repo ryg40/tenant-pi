@@ -18,7 +18,7 @@ The package is separate from `packages/tenantext`, because Pi loads every skill 
    heliumpublic -- <agent-browser arguments>
    ```
 
-   Runs `agent-browser --cdp <cdpPort> <arguments>` in the seat over one SSH call, prints its output and returns its exit code. Every caller argument is shell-quoted with `shlex.quote` so the remote shell never interprets caller input as shell syntax.
+   Runs `agent-browser --cdp <cdpPort> --idle-timeout 2h <arguments>` in the seat over one SSH call, prints its output and returns its exit code. The session daemon exits after 2 h with no command and only detaches from the seat browser: Helium and its tabs stay, and the next command starts a new daemon. agent-browser 0.37.0 has no default idle exit for a `--cdp` browser. A caller `--idle-timeout` comes later on the line and wins. Every caller argument is shell-quoted with `shlex.quote` so the remote shell never interprets caller input as shell syntax.
 
    For `heliumpublic screenshot [options] [selector] [local-path]`, the CLI captures into a temporary file inside a temporary seat directory created with `mktemp -d`, streams the image back in the same SSH call, removes only that temporary file and directory in the seat, writes the file only to `<local-path>` (or to a generated filename in the current directory when omitted), and prints the local path on stdout (or on stderr with `--json`, leaving seat JSON unchanged on stdout). With one positional argument, it is treated as `<local-path>` only when it contains `/` or ends with `.png`, `.jpg`, `.jpeg` or `.webp`; otherwise it is passed as `<selector>`. The destination never comes from seat output.
 

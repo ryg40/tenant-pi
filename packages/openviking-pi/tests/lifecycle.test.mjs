@@ -126,7 +126,7 @@ async function fixture(t) {
   t.mock.method(modelRuntime, "streamSimple", () => assert.fail("no real model request is allowed"));
   ({ session } = await createAgentSession({
     cwd: home, agentDir: home, modelRuntime, resourceLoader, settingsManager,
-    model: getModel("anthropic", "claude-sonnet-4-5"), thinkingLevel: "off",
+    model: getModel("anthropic", "claude-sonnet-4-6"), thinkingLevel: "off",
     noTools: "builtin", sessionManager: SessionManager.inMemory(home),
   }));
   // Use Pi's real run/context/queue machinery, but never call a model endpoint.

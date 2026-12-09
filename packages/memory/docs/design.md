@@ -36,7 +36,7 @@ It changes these:
 
 The viewer is one section of the local web app of the kit, beside Artifactr and Walkr. It has their eleven themes, with Torch Light by default. One stored choice (the key `human-review:theme`) serves each section.
 `ui/theme.css` holds a copy of the palettes; their source is `packages/walkr/src/theme.css` of the kit. `ui/app.css` gives its own names their theme values in one block at its top.
-The top bar is the band of each section, navy in the Torch themes: the name of the section, the links Artifactr, Walkr and Memory, the search, and the Theme list.
+The top bar is the band of each section, navy in the Torch themes: the name of the section, the section links in two groups (Live: Artifactr, Walkr and Chatr; Preview: Configuratr, Travelr and Memory), the search, and the Theme list.
 
 The five source hues and the logos are the identity of a source, not theme colors. A logo sits on a white plate in each theme.
 A source hue marks a source only, as a 4 px rule and the color of its name.
@@ -58,10 +58,10 @@ The first version had its own palette and translucent glass panes. Both left wit
 
 | Role | Face | Size |
 | --- | --- | --- |
-| Interface | The sans stack of Sad News (Avenir Next, Nunito Sans and system fallbacks; no web font) | 14 px, 1.45 line height |
-| Headings | The same stack, weight 700 | 20 px page title, 15 px section |
-| Memory text | `ui-serif` stack (Charter, Georgia) | 16 px, 1.6 line height, at most 72 characters a line |
-| Identifiers, URIs, dates | `ui-monospace` stack | 12.5 px |
+| Interface | The sans stack of Sad News (Avenir Next, Nunito Sans and system fallbacks; no web font) | 12.5 px, 1.45 line height |
+| Headings | The same stack, weight 700 | 18 px page title, 13.5 px section |
+| Memory text | `ui-serif` stack (Charter, Georgia) | 12.5 px, 1.5 line height in the reader; 11.5 px in a list snippet, at most 72 characters a line |
+| Identifiers, URIs, dates | `ui-monospace` stack | 11.5 px |
 
 Labels use sentence case. No all-caps labels.
 

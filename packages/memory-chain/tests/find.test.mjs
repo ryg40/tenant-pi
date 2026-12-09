@@ -112,6 +112,21 @@ test("wiki reader: a normal page is found; a link out, an oversized page and an 
 	const none = await run(findTool(rankFirst), inactive);
 	assert.equal(inactive.calls.some(([name]) => name === "wiki_recall"), false);
 	assert.deepEqual(none.result.unavailable, ["wiki"]);
+	// The field `next` says what to do: a failed store with no hit is not "the memory holds no answer"; a plain empty result is.
+	assert.ok(fallback.result.next.length > 0);
+	assert.doesNotMatch(none.result.next, /holds no answer/);
+	const empty = await run(findTool(rankFirst), fakeCtx({ ...replies, wiki_recall: () => ok("No wiki pages found.") }));
+	assert.deepEqual([empty.result.excerpts.length, empty.result.unavailable], [0, []]);
+	assert.match(empty.result.next, /holds no answer/);
+});
+
+test("entry point: the tool names itself in each prompt guideline, and an empty query says how to call it", async () => {
+	const tool = findTool(rankFirst);
+	assert.ok(tool.promptGuidelines.length > 0);
+	for (const line of tool.promptGuidelines) assert.match(line, /memory_find/);
+	const empty = await tool.execute("id", { query: "  " }, undefined, undefined, fakeCtx({}));
+	assert.match(empty.content[0].text, /memory_find/);
+	assert.match(empty.content[0].text, /query/);
 });
 
 test("wiki reader of a bad form: the store falls back to wiki_recall, and the hits of the other stores stay", async () => {
@@ -146,6 +161,11 @@ test("unavailable: a failed store, an unreadable store, a cut store and an inact
 	}));
 	assert.deepEqual(cut.result.partial, ["openviking"]);
 	assert.deepEqual(cut.result.unavailable, ["openviking"]);
+	// A wiki read with unread pages and no hit: the store is partial, and `next` does not say that the memory holds no answer.
+	const empty = async (name) => name === "openviking_find" ? "No matching context found" : name === "memory_search" ? "No memories found" : "No wiki pages found.";
+	const unread = await findMemories({ query: "q", call: empty, rank: async () => null, readWiki: async () => ({ status: "ready", hits: [], unread: 12 }), storeTimeoutMs: 200 });
+	assert.deepEqual(unread.partial, ["wiki"]);
+	assert.doesNotMatch(unread.next, /holds no answer/);
 
 	const ctx = fakeCtx({ wiki_recall: () => ok(wiki(["page-a", "Alpha page"])), memory_search: () => ok("No memories found.") },
 		["wiki_recall", "memory_search"]);

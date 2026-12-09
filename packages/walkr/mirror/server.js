@@ -8,6 +8,8 @@ import { createCompareHandler } from "../src/compare-server.js";
 import { rejectUpgrade } from "../src/compare-socket.js";
 import { compareRoot } from "../src/compare-store.js";
 import { allowedHosts } from "../src/allowed-hosts.js";
+import { appPagesOn, createAppReader } from "../src/app-files.js";
+import { configPath } from "../src/compare-remote.js";
 
 const src = fileURLToPath(new URL("../src/", import.meta.url));
 const PREFIX = "/_walkr/compare/";
@@ -28,10 +30,11 @@ function json(res, status, body) {
  * starts it. It writes nothing and accepts GET only, so the root can be a read-only copy of the records of other
  * computers. The address `/` always leads to the page, also after a restart. The server has no login of its own:
  * each client that reaches the port reads each session. Keep it on loopback or behind a proxy that asks for a login.
+ * `app`: the reader of the app page build (src/app-files.js), or null for the classic page.
  */
-export async function startMirror({ root = compareRoot(), port = 0, bind = "127.0.0.1", hosts = allowedHosts() } = {}) {
+export async function startMirror({ root = compareRoot(), port = 0, bind = "127.0.0.1", hosts = allowedHosts(), app = null } = {}) {
   const agent = randomBytes(32).toString("hex");
-  const compare = createCompareHandler({ token: agent, root, hosted: false, mirror: true });
+  const compare = createCompareHandler({ token: agent, root, hosted: false, mirror: true, app });
   let page;
 
   const server = http.createServer(async (req, res) => {
@@ -89,7 +92,11 @@ export async function startMirror({ root = compareRoot(), port = 0, bind = "127.
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const { port } = await startMirror({ port: Number(process.env.HUMAN_REVIEW_PORT || 0), bind: process.env.HUMAN_REVIEW_BIND || "127.0.0.1" });
+    // The switch of the app page, as on the live server: HUMAN_REVIEW_APP, else the key appPages of the servr config.
+    // With the switch on and no valid build in app/build/, the mirror sends the classic page.
+    const log = (line) => console.error(line);
+    const app = appPagesOn(configPath(), process.env, log) ? createAppReader({ log }) : null;
+    const { port } = await startMirror({ port: Number(process.env.HUMAN_REVIEW_PORT || 0), bind: process.env.HUMAN_REVIEW_BIND || "127.0.0.1", app });
     console.log(`Walkr history mirror (read-only): port ${port}, root ${compareRoot()}`);
   } catch (error) {
     console.error(`walkr mirror: ${error.message}`);

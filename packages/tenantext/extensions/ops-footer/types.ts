@@ -42,6 +42,8 @@ export interface LimitsAccount {
   login?: false;
   /** Codex accounts with a token file only. Kept apart from the windows and their reset times. */
   period?: LimitsPeriod;
+  /** A short fact after the chips of a stacked row, in a long and a short form; for example the spend of the OpenRouter budget. Never an alert. */
+  note?: { full: string; short: string };
 }
 export interface LimitsSnapshot extends StatusSnapshot {
   /** Stable identity order: Codex1, Codex2, ... Never sorted by severity, percent, route, or refresh order. */
@@ -80,6 +82,11 @@ export interface MemorySnapshot {
  * request or a stopped run, until `until`), `api-key` (exit code 2) or `off` (the setting).
  */
 export type AntigravityAbsence = { reason: "no-agy" | "no-sign-in" | "api-key" | "off" } | { reason: "back-off"; until: number };
+/**
+ * Why there is no `OpenRouter` row: `no-key` (no key in `OPENROUTER_API_KEY` or the `openrouter` provider of Pi), `no-limit`
+ * (the key has no budget limit), `rejected` (the key endpoint refused the key) or `off` (the setting).
+ */
+export type OpenRouterAbsence = { reason: "no-key" | "no-limit" | "zero-limit" | "rejected" | "off" };
 export interface DashboardSnapshot {
   session: SessionSnapshot; git: GitSnapshot; limits?: LimitsSnapshot;
   /** GitHub Copilot quota, one account ordered after every Codex account. Absent when no local credential reached the endpoint. */
@@ -90,6 +97,10 @@ export interface DashboardSnapshot {
   antigravity?: LimitsSnapshot & { other: { name: string; windows: LimitsWindow[] }[] };
   /** Why the footer shows no `Antigravity` row; only `/ops-footer report` shows it. Absent with a row, or with no known reason. */
   antigravityAbsent?: AntigravityAbsence;
+  /** The budget of the OpenRouter API key, one `OpenRouter` account after Antigravity. Absent with no reading. */
+  openrouter?: LimitsSnapshot & { spent: number; limit: number; interval?: string; balance?: number };
+  /** Why the footer shows no `OpenRouter` row; only `/ops-footer report` shows it. */
+  openrouterAbsent?: OpenRouterAbsence;
   integrations: IntegrationSnapshot[]; extensionStatuses: number; conflict: boolean;
   languageStatus?: string;
   memory?: MemorySnapshot;

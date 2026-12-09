@@ -254,8 +254,8 @@ def core_project(terminal):
 def core_record(terminal):
     """The record of the skill for a herdr-core terminal, or None when there is no valid one.
 
-    The core can give an address to a new terminal later, so a record counts only when spawn.py or init.py
-    wrote it on herdr-core for this terminal: `backend` is herdr-core and `created_at_epoch` is not earlier
+    A wiped or copied core state gives old addresses to new terminals, so a record counts only when spawn.py or
+    init.py wrote it on herdr-core for this terminal: `backend` is herdr-core and `created_at_epoch` is not earlier
     than the start of the terminal (`created_ms`, CLOCK_SLACK seconds of slack). Another record is ignored.
     """
     address = terminal.get("address")
@@ -281,6 +281,127 @@ def core_role(terminal):
         return None
     role = (core_record(terminal) or {}).get("role") or (terminal.get("labels") or {}).get("skill.role")
     return role if role in ROLES else None
+
+
+# The link from a task pane to its coordinator, for display only (LAYOUT.md, "On herdr-core"). It gives no
+# permission. The value is the bare address of a coordinator terminal of this machine.
+COORDINATOR_LABEL = "skill.coordinator"
+COORDINATOR_VALUE = re.compile(r"t[1-9][0-9a-z]{0,13}")
+TASK_ROLES = ("researcher", "scout", "worker", "reviewer")
+LINK_MOVE_SECONDS = 10
+
+
+def coordinator_link(value):
+    """`value` when it is a valid value of the label skill.coordinator, else None."""
+    return value if isinstance(value, str) and COORDINATOR_VALUE.fullmatch(value) else None
+
+
+def warn(message):
+    """Print `message` as one line on stderr. It never raises: a closed or broken stderr loses the line only.
+
+    After a failed write the file descriptor of stderr points at /dev/null, so the flush at exit cannot fail
+    again and change the exit code (Python exits 120 when it cannot flush a standard stream). With no stderr
+    (Python started with file descriptor 2 closed) it prints nothing: print() would write to stdout.
+    """
+    if sys.stderr is None:
+        return
+    try:
+        print(message, file=sys.stderr, flush=True)
+    except Exception:  # for example BrokenPipeError, or ValueError for a closed file
+        try:
+            target = sys.stderr.fileno()
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(devnull, target)
+            finally:
+                if devnull != target:  # os.open can return the closed descriptor itself: it stays open
+                    os.close(devnull)
+        except Exception:  # no file descriptor (a closed or in-memory stream): nothing more to do
+            pass
+
+
+def move_coordinator_links(old, new, deadline=None):
+    """Point the task panes of the coordinators `old` (addresses) at the coordinator `new`. Best effort.
+
+    A live terminal of this machine (all spaces) moves when its skill.coordinator is in `old`, or when it has
+    no skill.coordinator, its `parent` is in `old` and its label skill.role is a task role. Each one gets
+    `hc label <address> skill.coordinator=<new>`. The run ends at the earlier of LINK_MOVE_SECONDS from now and
+    `deadline` (a time.monotonic() value, optional); with no time left it reads nothing. Each problem goes into
+    one warning line (warn) and changes nothing else: no exception, no exit. Return True when each link that
+    the scan found moved, else False.
+    """
+    end = time.monotonic() + LINK_MOVE_SECONDS
+    if deadline is not None:
+        end = min(end, deadline)
+    new = coordinator_link(new)
+    old = sorted({a for a in old if coordinator_link(a) and a != new})
+    if not new or not old:
+        return True
+    unread, failed = [], []
+    try:
+        stopped = _move_coordinator_links(set(old), new, end, unread, failed)
+    except Exception as exc:  # the move never changes the outcome of its caller
+        stopped = f"the move stopped ({type(exc).__name__})"
+    if not (stopped or unread or failed):
+        return True
+    notes = [stopped] if stopped else []
+    if failed:
+        notes.append(f"the write failed for {', '.join(failed)}")
+    if unread:
+        notes.append(f"not read: {', '.join(unread)}")
+    warn(f"warning: the coordinator links of {', '.join(old)} were not all moved to {new}: {'; '.join(notes)}. "
+         "The phone inbox can show these panes in the wrong group.")
+    return False
+
+
+def _move_coordinator_links(old, new, deadline, unread, failed):
+    """The scan of move_coordinator_links. Add to `unread` and `failed`; return why it stopped before the list."""
+    def left():
+        return max(0.0, deadline - time.monotonic())
+
+    def call(*args):
+        # One hc call with the time left. A call that raises counts as failed for its address; the scan goes on.
+        try:
+            return hc(*args, timeout=left())
+        except Exception as exc:
+            return None, None, type(exc).__name__
+
+    if not left():
+        return "no time left"
+    code, data, _ = call("ls", "--json")
+    if code != 0 or not isinstance(data, dict) or not isinstance(data.get("terminals"), list):
+        return "no terminal list"
+    listed = {}
+    for entry in data["terminals"]:
+        if isinstance(entry, dict) and core_local(entry.get("address")):
+            listed.setdefault(entry["address"], entry)
+    # A terminal that the list shows as not live holds no live link: no `hc get` for it.
+    addresses = [a for a, entry in listed.items() if a != new and a not in old
+                 and not (isinstance(entry.get("state"), str) and entry["state"] != "live")]
+    for i, address in enumerate(addresses):
+        if not left():
+            unread += addresses[i:]  # not read before the time limit: each one can hold a link of `old`
+            break
+        code, t, _ = call("get", address, "--json")
+        if code == 3 and core_error_kind(t) == "not_found":
+            continue
+        if code != 0 or not isinstance(t, dict) or core_error_kind(t):
+            unread.append(address)
+            continue
+        if t.get("state") != "live":
+            continue
+        labels = t.get("labels") if isinstance(t.get("labels"), dict) else {}
+        link, parent = labels.get(COORDINATOR_LABEL), t.get("parent")
+        if COORDINATOR_LABEL in labels:
+            moves = isinstance(link, str) and link in old
+        else:
+            moves = isinstance(parent, str) and parent in old and labels.get("skill.role") in TASK_ROLES
+        if not moves:
+            continue
+        code, _, _ = call("label", address, f"{COORDINATOR_LABEL}={new}") if left() else (124, None, "")
+        if code != 0:
+            failed.append(address)
+    return None
 
 
 # The agent name that herdr-core reports in status.app, for each harness name of the skill that differs.

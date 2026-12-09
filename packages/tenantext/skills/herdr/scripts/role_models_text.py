@@ -11,6 +11,17 @@ COPY_NOTICE_PREFIX = "[Herdr app Role models]"
 NOTICE_PREFIXES = (START_NOTICE_PREFIX, COPY_NOTICE_PREFIX)
 # The section of the handoff file that handoff.py writes for the role models of the owner.
 ROLES_SECTION = "## Role models of the owner"
+# The reviewer slots 1 to 4. Slot 1 is the role `reviewer`: the main reviewer with the merge gate. The keys reviewer2 to
+# reviewer4 are the optional slots 2 to 4 (the members of a council). The role models line, the `roles=` value and the
+# handoff section name a slot with its key, for example `reviewer2: --harness agy --model gemini-4-neon-medium`. A text
+# with no slot key is the text of slot 1 only, as before the slots.
+REVIEWER_SLOTS = ("reviewer", "reviewer2", "reviewer3", "reviewer4")
+EXTRA_SLOTS = REVIEWER_SLOTS[1:]
+
+
+def slot_number(key):
+    """The slot number (1 to 4) of a reviewer slot key."""
+    return REVIEWER_SLOTS.index(key) + 1
 
 
 def quote_notice_lines(text):

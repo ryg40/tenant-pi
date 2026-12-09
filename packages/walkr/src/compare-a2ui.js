@@ -332,7 +332,7 @@ export function createSessionPreview(doc, actions) {
       for (const id of ["head", "body", "foot"]) part(host.node, id).hidden = Boolean(direction);
       for (const id of ["left", "right", "rail"]) part(host.node, id).setAttribute("aria-expanded", String(!direction));
     }
-    $("showAll").hidden = !columns || !folds.size;
+    if (!actions.managedChrome) $("showAll").hidden = !columns || !folds.size;
   }
   return { render, empty, rounds, clear, close, showAll(folds) {
     const pane = panes.find(({ item }) => folds.has(item));

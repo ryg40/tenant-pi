@@ -43,6 +43,9 @@ class FakeWalkr(http.server.BaseHTTPRequestHandler):
     server (the current protocol when it has none; no protocol key for None). Each other request goes into the list `got` of the server,
     and the answer is a fixed JSON value with a policy header."""
 
+    # The Content-Type of each answer.
+    TYPE = 'application/json; charset=utf-8'
+
     def answer(self):
         if self.path == '/health':
             protocol = getattr(self.server, 'protocol', PROTOCOL)
@@ -52,10 +55,22 @@ class FakeWalkr(http.server.BaseHTTPRequestHandler):
             length = int(self.headers.get('Content-Length') or 0)
             self.server.got.append({'method': self.command, 'path': self.path, 'headers': dict(self.headers.items()),
                                     'body': self.rfile.read(length).decode('latin-1')})
-            body = b'{"ok": true}'
+            body = getattr(self.server, 'body', b'{"ok": true}')
+            etag = getattr(self.server, 'etag', None)
+            if etag and self.command == 'GET':
+                asked = [part.strip().removeprefix('W/') for part in (self.headers.get('If-None-Match') or '').split(',')]
+                if etag in asked or '*' in asked:
+                    self.send_response(304)
+                    self.send_header('Content-Type', self.TYPE)
+                    self.send_header('Cache-Control', 'no-cache')
+                    self.send_header('ETag', etag)
+                    self.end_headers()
+                    return
         self.send_response(200)
-        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Type', self.TYPE)
         self.send_header('Content-Security-Policy', "default-src 'none'")
+        if self.path != '/health' and getattr(self.server, 'etag', None):
+            self.send_header('ETag', self.server.etag)
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -66,9 +81,9 @@ class FakeWalkr(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def fake_walkr(test, scratch):
+def fake_walkr(test, scratch, start=True):
     """Walkr installed (a program walkr-compare on the PATH), a live fake Walkr server with its record and agent
-    token in the scratch home, and a running servr. Returns (the live server, the agent token)."""
+    token in the scratch home, and with `start` a running servr. Returns (the live server, the agent token)."""
     tools = scratch.base / 'bin'
     tools.mkdir()
     (tools / 'walkr-compare').write_text('#!/bin/sh\nexit 0\n')
@@ -85,7 +100,8 @@ def fake_walkr(test, scratch):
     record.parent.mkdir()
     record.write_text(json.dumps({'port': live.server_address[1], 'pid': os.getpid(), 'protocol': PROTOCOL,
                                   'token': token}))
-    scratch.servr_ok('start')
+    if start:
+        scratch.servr_ok('start')
     return live, token
 
 
@@ -184,6 +200,21 @@ class PassTests(unittest.TestCase):
             self.assertEqual(405, send(port, 'POST', path, headers, '{}')[0], path)
         self.assertEqual([], self.live.got)
 
+    def test_the_build_files_of_the_app_page_pass_and_a_wider_path_does_not(self):
+        # _app/<path> of a walkr build (packages/walkr/src/app-files.js): the live server answers its own names.
+        port, app = self.scratch.port, '/_walkr/compare/_app/'
+        passed = [('GET', app + 'immutable/chunks/x.js'), ('GET', app + 'immutable/assets/2.a-b_c.css'),
+                  ('GET', app + 'version.json')]
+        for method, path in passed:
+            self.assertEqual(200, send(port, method, path)[0], path)
+        for path in (app + '../api/capabilities', app + 'immutable/../../api/history', app + 'immutable/chunks/x.js?v=1',
+                     app + 'immutable/%2e%2e/x.js', app + 'immutable/chunks/x%2Ejs', app + '.hidden.js',
+                     app + 'immutable/chunks/x.html', app + 'immutable/chunks/x.js.br', app, '/_walkr/compare/200.html',
+                     '/_walkr/compare/build-meta.json'):
+            self.assertEqual(404, send(port, 'GET', path)[0], path)
+        self.assertEqual(405, send(port, 'POST', app + 'immutable/chunks/x.js', body='{}')[0])
+        self.assertEqual(passed, [(got['method'], got['path']) for got in self.live.got])
+
     def test_the_preview_of_a_next_round_passes_and_a_wider_path_does_not(self):
         # o/<secret>/<session>/next/<roundId> (packages/walkr/src/compare-server.js); a roundId has the rule of an
         # optionId (packages/walkr/src/compare-store.js).
@@ -266,8 +297,8 @@ def compare_page_requests():
     """(method, path) of each request of the Compare page: the files that compare.html names (any HTML attribute
     form), the module imports of each served script (read from the files that compare-server.js and server.js serve
     for them), the page, a frame and the API calls of compare.js with sample IDs. The script readers check the
-    current forms of compare.js and its modules (`from "./x.js"`, `import("./x.js")`, `call("/...")`), not each form
-    of JavaScript."""
+    current forms of compare.js and its modules (`from "./x.js"`, `import("./x.js")`, a specifier in a constant
+    `"./x.js"` for a runtime import, `call("/...")`), not each form of JavaScript."""
     secret, session = page_values()
     static = dict(re.findall(r'"(/_walkr/compare/[^"]+)": \["([^"]+)"', (WALKR_SRC / 'compare-server.js').read_text()))
     static.update(re.findall(r'"(/theme\.(?:css|js))": \["([^"]+)"', (WALKR_SRC / 'server.js').read_text()))
@@ -278,8 +309,16 @@ def compare_page_requests():
             continue
         found.append(path)
         if path.endswith('.js') and path in static:
-            imports = re.findall(r'(?:\bfrom|\bimport\()\s*["\']\./([^"\']+)["\']', (WALKR_SRC / static[path]).read_text())
+            text = (WALKR_SRC / static[path]).read_text()
+            imports = re.findall(r'["\']\./([^"\'\s]+\.js)["\']', text)
             todo += [path.rsplit('/', 1)[0] + '/' + name for name in imports]
+            todo += re.findall(r'["\'](/_walkr/compare/[^"\']+\.css)["\']', text)
+    # The app page: the build files that a fallback page of a build names (a fixture, so no Node and no build), as
+    # links and as the imports of its start script, and the version file that the kit client reads.
+    app = (ROOT / 'tests/fixtures/walkr-app/200.html').read_text()
+    found += [path for path in page_files(f'/_walkr/compare/g/{secret}', app) if path not in found]
+    found += [path for path in re.findall(r'import\(\s*"(/_walkr/compare/_app/[^"]+)"', app) if path not in found]
+    found += ['/_walkr/compare/_app/version.json', '/_walkr/compare/_app/immutable/assets/2.Bja5kiGH.css']
     requests = [('GET', path) for path in found]
     requests += [
         ('GET', f'/_walkr/compare/g/{secret}'),
@@ -319,6 +358,8 @@ class CompareRequestsTests(unittest.TestCase):
              '/_walkr/compare/feedback.js', '/_walkr/compare/feedback.css'},
             set(files),
         )
+        app_files = [path for path in files if path.startswith('/_walkr/compare/_app/immutable/entry/')]
+        self.assertGreaterEqual(len(app_files), 2, 'the reader finds the start and app entries of the build')
         self.assertEqual(set(COMPARE_CALLS), calls, 'a new Compare API call of compare.js: add it to COMPARE_CALLS')
         self.assertEqual(set(FEEDBACK_CALLS), feedback_calls,
                          'a new Feedback API call of compare.js: add it to FEEDBACK_CALLS')
@@ -569,11 +610,9 @@ class WalkrLinkTests(unittest.TestCase):
             self.assertNotIn(str(os.getpid()), numbers)
 
 
-class PublicOriginTests(unittest.TestCase):
-    """The key publicOrigin: a loopback peer with the host of that origin in the Host header is a public request. It
-    reaches each page but the local routes and the Memory review write, each page but GET /walkr and the Walkr pass
-    list needs the login, the CLI token is not valid for it, and a page write needs the public Origin. The old key
-    walkrPublicOrigin opens only the Walkr page, as before."""
+class PublicOrigin:
+    """The helpers of a test of the public origin: a scratch servr with the key publicOrigin, a public request and
+    the login on that origin. Mix it in before unittest.TestCase."""
 
     def setUp(self):
         self.scratch = Scratch(self)
@@ -605,6 +644,13 @@ class PublicOriginTests(unittest.TestCase):
         status, headers = self.log_in()
         self.assertEqual((303, '/'), (status, headers['location']))
         return headers['set-cookie'].split(';', 1)[0]
+
+
+class PublicOriginTests(PublicOrigin, unittest.TestCase):
+    """The key publicOrigin: a loopback peer with the host of that origin in the Host header is a public request. It
+    reaches each page but the local routes and the Memory review write, each page but GET /walkr and the Walkr pass
+    list needs the login, the CLI token is not valid for it, and a page write needs the public Origin. The old key
+    walkrPublicOrigin opens only the Walkr page, as before."""
 
     def test_setup_writes_public_origin_and_the_old_key_opens_only_the_walkr_page(self):
         config = self.scratch.home / '.config/tenant-servr/config.json'
@@ -647,8 +693,9 @@ class PublicOriginTests(unittest.TestCase):
             self.assertEqual((404, missing[2]), self.public(path, cookie=cookie)[::2], path)
         status, _, body = self.public('/', cookie=cookie)
         self.assertEqual(200, status)
-        nav = re.search(r'<nav class="app-nav".*?</nav>', body.decode()).group(0)
-        self.assertEqual(['Artifactr', 'Walkr', 'Memory', 'Travelr', 'Chatr'], re.findall(r'>([A-Za-z]+)</a>', nav))
+        nav = re.search(r'<nav class="app-nav".*?</nav>', body.decode(), re.DOTALL).group(0)
+        self.assertEqual({'/artifactr', '/walkr', '/memory/', '/travelr', '/chat', '/configuratr'},
+                         set(re.findall(r'href="([^"]*)"', nav)))
         self.assertIn('href="/logout"', body.decode())
         status, headers, _ = self.public(f'/a/{slug}', cookie=cookie)
         self.assertEqual((200, f'frame-ancestors {self.origin}'),
@@ -751,6 +798,47 @@ def server_modules():
     import servr_server
     import walkr_front
     return servr_server, walkr_front
+
+
+class AppPagesNameTests(unittest.TestCase):
+    def test_walkr_is_a_valid_app_page_name_that_servr_itself_does_not_serve(self):
+        servr_server, _ = server_modules()
+        store = servr_server.store_lib
+        self.assertEqual(frozenset({'walkr', 'travelr'}), store.app_pages_of({'appPages': ['walkr', 'travelr']}))
+        # The Walkr server reads the name; servr keeps /walkr as the redirect and its band link as a full load.
+        self.assertEqual(frozenset({'travelr'}), servr_server.app_pages_setting({'appPages': ['walkr', 'travelr']}))
+        for value in (['walkr', 'nope'], ['Walkr'], 'walkr'):
+            with self.assertRaises(store.ConfigError, msg=repr(value)):
+                store.app_pages_of({'appPages': value})
+
+
+class SectionNavTests(unittest.TestCase):
+    def test_each_band_draws_the_same_groups_and_paths_in_the_same_order(self):
+        # Defect: one place that draws the band (the server, the Svelte app, the Walkr page through a front or the
+        # memory viewer) loses a group, a link or the order of the others.
+        def groups(markup):
+            parts = re.findall(r'role="group" aria-label="([^"]*)"|<a href="([^"]*)"', markup)
+            return [(group or None, path or None) for group, path in parts]
+
+        servr_server, _ = server_modules()
+        expected = groups(servr_server.section_links())
+        self.assertEqual(['Live', 'Preview'], [group for group, _ in expected if group])
+        walkr = (ROOT / 'packages/walkr/src/compare-server.js').read_text()
+        walkr = walkr[walkr.index('const SECTIONS ='):walkr.index('const escapeHtml')]
+        memory = (ROOT / 'packages/memory/ui/index.html').read_text()
+        memory = memory[memory.index('<nav class="app-nav"'):memory.index('</nav>', memory.index('<nav class="app-nav"'))]
+        for name, markup in (('walkr', walkr), ('memory', memory)):
+            self.assertEqual(expected, groups(markup), name)
+        shell = (ROOT / 'packages/servr/app/src/lib/client/shell.ts').read_text()
+        shell = shell[shell.index('export const SECTIONS'):]
+        shell = shell[:shell.index('];')]
+        app = re.findall(r"href: '([^']*)'.*?group: '([^']*)'", shell, re.DOTALL)
+        current, drawn = None, []
+        for group, path in expected:
+            current = group or current
+            if path:
+                drawn.append((path, current))
+        self.assertEqual(drawn, app)
 
 
 @unittest.skipUnless(Path('/proc/net/tcp').is_file(), 'the TCP table of Linux')

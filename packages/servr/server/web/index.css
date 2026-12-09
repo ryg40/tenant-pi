@@ -17,7 +17,7 @@ body {
   margin: 0;
   background: var(--canvas);
   color: var(--txt);
-  font: 14px/1.45 var(--sans);
+  font: 12.5px/1.45 var(--sans);
 }
 
 [hidden] { display: none !important; }
@@ -54,7 +54,7 @@ code {
 .band .mark {
   margin: 0;
   color: var(--band-txt);
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 700;
   letter-spacing: 0.01em;
   text-decoration: none;
@@ -68,10 +68,16 @@ code {
 :root[data-theme="statue-light"] .band .mark-r { color: var(--amber); }
 /* The links to the sections of the web app (section_links in servr_server.py). The same small block is in the
    style of the Walkr Compare page and of the memory viewer of the kit, with the same token names. */
-.app-nav { display: flex; gap: 2px; align-items: center; }
-.app-nav a { padding: 4px 10px; border-radius: 6px; color: var(--band-mute); font-size: 13px; font-weight: 600; text-decoration: none; }
+.app-nav { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; max-width: 100%; }
+.app-nav a { padding: 4px 10px; border-radius: 6px; color: var(--band-mute); font-size: 11.5px; font-weight: 600; text-decoration: none; }
 .app-nav a:hover { background: var(--band-soft); color: var(--band-txt); }
 .app-nav a[aria-current="page"] { color: var(--band-txt); box-shadow: inset 0 -2px 0 var(--brand); }
+/* The two groups of the links, Live and Preview: a muted label (not a link) before the links of each group, and a space
+   after each group but the last. A group wraps as one piece, so its label stays with its first link, and a wrapped group
+   starts its row with no indent. */
+.app-nav .nav-group { display: inline-flex; flex-wrap: nowrap; gap: 2px; align-items: center; }
+.app-nav .nav-group:not(:last-of-type) { margin-right: 16px; }
+.app-nav .nav-label { padding: 0 4px 0 2px; color: var(--band-mute); font-size: 10px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; }
 
 /* The yellow mark of the page: its name, or the type of the artifact in the viewer. */
 .band .page-name {
@@ -80,7 +86,7 @@ code {
   border-radius: 999px;
   background: var(--brand);
   color: var(--brand-ink);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.06em;
   line-height: 1.5;
@@ -93,7 +99,7 @@ code {
   min-width: 0;
   margin: 0;
   color: var(--band-txt);
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -104,7 +110,7 @@ code {
   gap: 2px 14px;
   margin: 0;
   color: var(--band-mute);
-  font-size: 12.5px;
+  font-size: 11.5px;
 }
 
 .facts a { color: var(--band-txt); }
@@ -121,7 +127,7 @@ code {
   align-items: center;
   gap: 6px;
   color: var(--band-mute);
-  font-size: 12px;
+  font-size: 11px;
 }
 
 /* A field: the filter, the sort list and the Theme list. The border has a contrast of 3 to 1 or more. */
@@ -135,9 +141,9 @@ code {
 }
 
 .filter::placeholder { color: var(--faint); opacity: 1; }
-.theme-control select { padding: 3px 6px; font-size: 12px; }
+.theme-control select { padding: 3px 6px; font-size: 11px; }
 /* The logout link of the band, and the form of the login page. */
-.band .logout { color: var(--band-mute); font-size: 12px; font-weight: 600; text-decoration: none; }
+.band .logout { color: var(--band-mute); font-size: 11px; font-weight: 600; text-decoration: none; }
 .band .logout:hover { color: var(--band-txt); text-decoration: underline; }
 .login label { display: inline-flex; flex-direction: column; gap: 4px; font-weight: 600; }
 .login input { padding: 6px 9px; border: 1px solid var(--strong-border); border-radius: 7px; background: var(--input-bg);
@@ -172,7 +178,7 @@ main.plain p { margin: 0 0 10px; }
   color: var(--mute);
 }
 
-.modules a { font-size: 17px; font-weight: 700; }
+.modules a { font-size: 15.5px; font-weight: 700; }
 
 /* The tools row: the filter, the view switch and, in the gallery, the sort list. */
 .tools {
@@ -205,7 +211,7 @@ main.plain p { margin: 0 0 10px; }
 .views button:hover { background: var(--accent-soft); }
 .views button[aria-pressed="true"] { background: var(--btn-bg); color: var(--btn-fg); font-weight: 700; }
 
-.sorter { display: inline-flex; align-items: center; gap: 6px; color: var(--mute); font-size: 12.5px; }
+.sorter { display: inline-flex; align-items: center; gap: 6px; color: var(--mute); font-size: 11.5px; }
 main:not([data-view="gallery"]) .sorter { display: none; }
 
 .empty { color: var(--mute); }
@@ -229,7 +235,7 @@ thead th {
   border-bottom-color: var(--card-border);
   background: var(--rail);
   color: var(--mute);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -287,7 +293,7 @@ td.thumb a {
   justify-content: center;
   overflow: hidden;
   color: var(--mute);
-  font: 700 10.5px/1.3 var(--mono);
+  font: 700 9.5px/1.3 var(--mono);
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
@@ -347,7 +353,7 @@ a.title:hover { text-decoration: underline; }
 .file {
   margin-right: 10px;
   color: var(--mute);
-  font-size: 12.5px;
+  font-size: 11.5px;
   overflow-wrap: anywhere;
 }
 
@@ -360,7 +366,7 @@ table:not(.actions-ready) .row-action { display: none; }
   border-radius: 6px;
   background: var(--card);
   color: var(--txt);
-  font: 12px/1.45 var(--sans);
+  font: 11px/1.45 var(--sans);
   cursor: pointer;
 }
 .row-action:hover, a.download:hover { background: var(--accent-soft); }
@@ -377,7 +383,7 @@ a.download { display: inline-block; text-decoration: none; white-space: nowrap; 
   padding: 1px 8px;
   border: 1px solid var(--strong-border);
   border-radius: 999px;
-  font: 11.5px/1.5 var(--mono);
+  font: 10.5px/1.5 var(--mono);
   white-space: nowrap;
 }
 
@@ -390,17 +396,17 @@ button.repo {
   border-radius: 999px;
   background: var(--chip);
   color: var(--txt);
-  font: 11.5px/1.5 var(--mono);
+  font: 10.5px/1.5 var(--mono);
   white-space: nowrap;
 }
 
 button.repo:hover { box-shadow: inset 0 0 0 1px var(--strong-border); color: var(--strong-txt); }
 button.repo:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-.updated {
+.created {
   display: block;
   color: var(--mute);
-  font-size: 12px;
+  font-size: 11px;
   white-space: nowrap;
 }
 
@@ -437,7 +443,7 @@ time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 [data-view="gallery"] td { padding: 0; border: 0; }
 [data-view="gallery"] td.thumb, [data-view="gallery"] td.name { flex-basis: 100%; width: auto; padding-right: 0; }
 [data-view="gallery"] td.thumb { margin-bottom: 6px; }
-[data-view="gallery"] td.name ~ td { color: var(--mute); font-size: 12.5px; }
+[data-view="gallery"] td.name ~ td { color: var(--mute); font-size: 11.5px; }
 
 /* A 16:10 box from the top padding (62.5% of the width), because the web view of Sheprd ignores aspect-ratio. */
 [data-view="gallery"] td.thumb a {
@@ -448,12 +454,12 @@ time { white-space: nowrap; font-variant-numeric: tabular-nums; }
   border-radius: 6px;
 }
 
-[data-view="gallery"] .tile { flex-direction: column; gap: 6px; padding: 0 16px; font-size: 13px; text-align: center; }
+[data-view="gallery"] .tile { flex-direction: column; gap: 6px; padding: 0 16px; font-size: 11.5px; text-align: center; }
 
 /* A large page gets its live preview only on demand (index.js): the tile of its card says how. */
 [data-view="gallery"] tr.large .tile::after {
   content: "Large page, " attr(data-size) ". Point at the card to load the preview.";
-  font: 400 12px/1.4 var(--sans);
+  font: 400 11px/1.4 var(--sans);
   letter-spacing: 0;
   text-transform: none;
 }
@@ -490,7 +496,7 @@ body.viewer {
   border-radius: 10px;
   background: transparent;
   color: var(--band-txt);
-  font: 600 12px/1.5 var(--sans);
+  font: 600 11px/1.5 var(--sans);
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
@@ -506,7 +512,7 @@ body.viewer {
   gap: 10px;
   margin: 0;
   color: var(--band-txt);
-  font-size: 12.5px;
+  font-size: 11.5px;
 }
 
 .note::before {

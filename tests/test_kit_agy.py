@@ -131,7 +131,7 @@ class KitAgy(unittest.TestCase):
             self.assertEqual(path.read_bytes(), content, path)
         self.assertEqual(os.readlink(config / "skills/elsewhere"), str(outside))
         for link in ("rules/style.md", "rules/tenant-kit.md", "rules/tenant-kit-artifactr.md", "skills/artifactr",
-                     "skills/handoff_coordinator", "skills/spawn_agent"):
+                     "skills/handoff_coordinator", "skills/spawn_agent", "skills/free-review"):
             self.assertFalse((config / link).is_symlink(), link)
         # The record is the kit's: remove leaves it with no rule.
         self.assertEqual(self.read_json(config / "tenant-kit-allow-rules.json")["rules"], [])
@@ -725,6 +725,17 @@ class KitAgy(unittest.TestCase):
             self.assertFalse(mine.is_symlink(), action)
             self.assertEqual((mine / "SKILL.md").read_text(), "my own ste\n", action)
             self.assertEqual(os.path.lexists(skills / "ops-footer"), action == "apply", action)
+
+    def test_apply_sets_the_bash_mode_hook_beside_the_command_rules(self):
+        kit = load_kit()
+        (self.gemini / "config").mkdir(parents=True)
+        done = self.run_kit("apply")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        entries = self.read_json(self.gemini / "config/hooks.json")["tenant-kit"]["PreToolUse"]
+        commands = {entry["matcher"]: shlex.split(entry["hooks"][0]["command"]) for entry in entries}
+        self.assertEqual(commands[kit.BASH_MODE_MATCHER], ["node", str(ROOT / "packages/agy/hooks/bash-mode.mjs")])
+        self.assertIn("run_command", commands)
+        self.assertEqual(os.readlink(self.gemini / "config/skills/bash-mode"), str(ROOT / "packages/agy/skills/bash-mode"))
 
     def test_herdr_command_skills_have_matching_frontmatter_names(self):
         kit = load_kit()

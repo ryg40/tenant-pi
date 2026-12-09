@@ -1,10 +1,10 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { timingSafeEqual } from "node:crypto";
 import { StoreError, hash } from "./store-files.js";
 import { FeedbackStore, SCHEMA, VERSION, sessionName } from "./feedback-store.js";
 import { POSIX_ONLY_CODE, posixOnlyRefusal } from "./posix-only.js";
+import { sendStaticFile } from "./static-file.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PREFIX = "/_walkr/feedback/";
@@ -97,7 +97,7 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
       const method = (expected) => { if (req.method !== expected) fail("METHOD_NOT_ALLOWED", `Use ${expected} for this operation.`); };
       if (STATIC[raw]) {
         method("GET");
-        send(res, 200, await fs.readFile(path.join(here, STATIC[raw][0])), STATIC[raw][1]);
+        await sendStaticFile(req, res, path.join(here, STATIC[raw][0]), STATIC[raw][1]);
         return true;
       }
       // o/<capability>/<sessionId>/<itemId>/preview or /<optionId>, and .../rounds/<round>/<preview|optionId>

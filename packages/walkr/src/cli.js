@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import { runBuild } from "./app-build.js";
 import { runCompare } from "./compare-cli.js";
 import { runFeedback } from "./feedback-cli.js";
 import { retiredLine } from "./retired.js";
@@ -17,6 +18,7 @@ Walkr has two modes: Compare and Feedback. Core, Double, Coinflip, Trainer and t
   walkr feedback ...        The same as walkr-feedback ... (walkr-feedback --help)
   walkr setup               Install the Walkr skills and the project Pi prompts
   walkr setup --global      Install the skills for your user; Pi prompts need the explicit API
+  walkr build               Build the app page into app/build/ (Node 24; walkr build --help)
   walkr --version           Print the version
 
 Setup removes the skills and the prompts of the retired modes that an earlier setup wrote and that are unchanged.
@@ -36,6 +38,8 @@ try {
     await runCompare(argv.slice(1));
   } else if (argv[0] === "feedback") {
     await runFeedback(argv.slice(1));
+  } else if (argv[0] === "build") {
+    process.exitCode = await runBuild(argv.slice(1));
   } else if (argv[0] === "setup") {
     const isGlobal = argv.includes("--global") || argv.includes("-g");
     installSkills(process.cwd(), { global: isGlobal }).forEach((line) => console.log(line));

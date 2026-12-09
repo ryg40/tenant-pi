@@ -46,6 +46,9 @@ The JSON form, the contract of the installer TUI (scripts/kit_tui.py):
 - `state_source` holds the files that the state comes from, when they exist, also a file that Pi loads from
   outside the package entry, for example a link in ~/.agents/skills. The record of another installer,
   for example ~/.config/tenant-pi/overlay.json, is outside this contract and is not read: Pi reads settings.json.
+- A Claude Code skill link that the off record names (~/.local/share/tenant-pi/skills-off.json of the Configuratr
+  page, scripts/kit_skills_off.py) is no missing part: the run does not link it, and the record is in
+  `state_source`. `--plain` names each skill of the record in the plan box, for Claude Code and for agy.
 - `plan` is the result of an install.sh run with the selection. The run repairs and updates parts and leaves
   each own switch as it is. install: the item is absent and the run adds it. upgrade: the run changes an
   installed item (a new pin, a moved or missing package entry, a missing part, a stale generated file). An
@@ -77,18 +80,19 @@ import shlex  # noqa: E402
 import shutil  # noqa: E402
 import stat  # noqa: E402
 import subprocess  # noqa: E402
+import textwrap  # noqa: E402
 from urllib.parse import unquote  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts import check_runtime, kit_agy, kit_aws, mcp_to_native  # noqa: E402
+from scripts import check_runtime, kit_agy, kit_aws, kit_skills_off, mcp_to_native  # noqa: E402
 from scripts.validate import Invalid, load, manifest as checked_manifest, npm_parts  # noqa: E402
 
 PLANS = ("install", "upgrade", "keep", "remove", "skip")
 # The --with names of install.sh. questions is in the core install; its old --with name stays valid.
 MODULES = ("wiki", "hermes", "mcp", "mcp-codemode", "computer-use", "computer-use-macos", "okknow", "servr",
-           "heliumpublic", "walkr", "memory", "questions", "agy", "aws-core", "aws-agents", "aws-data-analytics",
-           "aws-agents-for-devsecops", "aws-startup-advisor", "aws-emulator")
+           "heliumpublic", "walkr", "memory", "memory-search", "questions", "agy", "aws-core", "aws-agents",
+           "aws-data-analytics", "aws-agents-for-devsecops", "aws-startup-advisor", "aws-emulator")
 # Catalog items that one --with name selects.
 MODULE_ITEMS = {"servr": ("servr", "artifactr", "servr-prompt"), "walkr": ("walkr", "walkr-prompts")}
 # Catalog items that are not manifest components.
@@ -738,6 +742,8 @@ class Inventory:
             raise Refusal(f"{self.settings_path}: packages must be a list")
         self.shared = packages
         self.claude = home / ".claude"
+        # The skills that the Configuratr page turned off (scripts/kit_skills_off.py); a bad record turns nothing off.
+        self.off, self.off_note = kit_skills_off.read(home)
 
     def resolve(self, pi_bolt):
         """Read the resources for the selected runtime. With Pi-Bolt, piBolt.packages changes the package list."""
@@ -784,8 +790,9 @@ class Inventory:
         return Path(base) if os.path.isabs(base) else self.home / ".config"
 
     def claude_links(self, skills):
-        """{state: [link paths]} of the Claude Code skill links of install.sh: linked, missing (the run links it), other."""
-        found = {"linked": [], "missing": [], "other": []}
+        """{state: [link paths]} of the Claude Code skill links of install.sh: linked, missing (the run links it), off
+        (the off record names it, so the run leaves its place), other."""
+        found = {"linked": [], "missing": [], "off": [], "other": []}
         if not self.claude.is_dir():
             return found
         for skill in skills:
@@ -794,6 +801,8 @@ class Inventory:
             dest = self.claude / "skills" / skill.name
             if resolves_to(dest, skill):
                 found["linked"].append(dest)
+            elif skill.name in self.off["claude"]:
+                found["off"].append(dest)
             elif not dest.exists() and not dest.is_symlink():
                 found["missing"].append(dest)
             elif dest.is_symlink() and (not dest.is_dir() or dest.resolve().is_relative_to(self.kit.resolve())):
@@ -801,6 +810,10 @@ class Inventory:
             else:
                 found["other"].append(dest)
         return found
+
+    def off_source(self, links):
+        """[the off record] when it names a skill of `links` (claude_links), else []."""
+        return [kit_skills_off.path(self.home)] if links["off"] else []
 
     def launcher(self):
         """(path, marked, runtime path or None, text) of the launcher ~/.local/bin/<name>."""
@@ -896,7 +909,7 @@ def tenantext_state(inv, cid, component):
     entry = part["entry"]
     pinned = version_of(inv.kit / "packages/tenantext")
     links = inv.claude_links([inv.kit / "packages/tenantext" / item for item in component["resources"]["skills"]])
-    sources = list(part["sources"]) + links["linked"]
+    sources = list(part["sources"]) + links["linked"] + inv.off_source(links)
     cli_ok = cli_missing = False
     if cid == "herdr":
         cmd_name, cmd_rel = HERDR_LINK
@@ -958,14 +971,15 @@ def npm_state(inv, cid, component):
 
 
 def kit_package_state(inv, cid, component):
-    """okknow, servr, artifactr, servr-prompt and heliumpublic: a package entry of the profile, a command link and
-    Claude links. The command link of a component is ~/.local/bin/<id> to skills/<id>/scripts/<id> of its package."""
+    """okknow, servr, artifactr, servr-prompt, heliumpublic and memory-search: a package entry of the profile, a command
+    link and Claude links. The command link of a component is ~/.local/bin/<id> to skills/<id>/scripts/<id> of its
+    package. servr-prompt and memory-search have only the package entry."""
     rel = component["source"]["path"]
     part = tree_part(inv, component)
     pinned = version_of(inv.kit / rel)
     sources = list(part["sources"])
     moved = part["entry"] is None or not part["here"]
-    if cid == "servr-prompt":
+    if cid in ("servr-prompt", "memory-search"):
         installed = part["installed"]
         return state(installed, part["active"], part["version"], pinned, sources,
                      change=installed == "partial" or (installed is not False and moved))
@@ -976,7 +990,7 @@ def kit_package_state(inv, cid, component):
     kept = (link.exists() and not link_ok
             and not (link.is_symlink() and link.resolve().is_relative_to(inv.kit.resolve())))
     links = inv.claude_links([inv.kit / rel / item for item in component["resources"]["skills"]])
-    sources += ([link] if link.exists() or link.is_symlink() else []) + links["linked"]
+    sources += ([link] if link.exists() or link.is_symlink() else []) + links["linked"] + inv.off_source(links)
     # The okknow origin and heliumpublic seat settings live in their user config files. The servr and artifactr rows
     # need no config file: the install writes none.
     if cid in ("okknow", "heliumpublic"):
@@ -1681,7 +1695,7 @@ def inventory(kit, profile, home, name, env, modules=None, shell=None, dummies=F
             states[cid] = aws_state(inv, cid, component)
         elif cid == "claude-aws-plugins":
             states[cid] = None
-        elif cid in ("okknow", "servr", "artifactr", "servr-prompt", "heliumpublic"):
+        elif cid in ("okknow", "servr", "artifactr", "servr-prompt", "heliumpublic", "memory-search"):
             states[cid] = kit_package_state(inv, cid, component)
         elif cid in MANUAL:
             states[cid] = manual_state(inv, cid, component)
@@ -1855,8 +1869,9 @@ def wrap(words, width):
     return lines + ([line] if line else [])
 
 
-def render(data, catalog, components, home, width, color, glyphs):
-    """The boxed table: a runtime box, one box for each catalog group, the plan box and a legend."""
+def render(data, catalog, components, home, width, color, glyphs, off=None):
+    """The boxed table: a runtime box, one box for each catalog group, the plan box and a legend. `off` is the
+    result of kit_skills_off.read: the plan box names each skill of the off record, which the run does not link."""
     table, g = Table(width, color, glyphs), glyphs
     out = [table.top("tenant-pi inventory")]
     new = "" if Path(data["profile"]).is_dir() else "  (new profile)"
@@ -1900,6 +1915,13 @@ def render(data, catalog, components, home, width, color, glyphs):
         label = f"{g['plan'][plan]} {plan}".ljust(10) + f"{len(found):>3}  "
         for index, text in enumerate(wrap(names, table.inner - len(label)) or [""]):
             out.append(table.line([(label if index == 0 else " " * len(label), TONE[plan]), (text, None)]))
+    names, note = off or ({}, None)
+    for harness, title in (("claude", "Claude Code"), ("agy", "agy")):
+        label = f"off {title}: "
+        for index, text in enumerate(wrap(sorted(names.get(harness, ())), table.inner - len(label))):
+            out.append(table.line([(label if index == 0 else " " * len(label), "dim"), (text, None)]))
+    for text in textwrap.wrap(note or "", table.inner):
+        out.append(table.line([(text, "yellow")]))
     if data["runtime"]["pi"]["status"] == "missing":
         out.append(table.line([("Pi is not found. Install it at the pin first; see INSTALL.md.", "red")]))
     out.append(table.bottom())
@@ -1954,7 +1976,8 @@ def main(argv=None):
     width = shutil.get_terminal_size((100, 24)).columns if tty else int(columns) if columns.isdigit() else 100
     unicode = (sys.stdout.encoding or "").lower().replace("-", "").startswith("utf")
     color = tty and not os.environ.get("NO_COLOR")
-    print(render(data, catalog, components, Path(home), max(72, min(width, 120)), color, UNICODE if unicode else ASCII))
+    print(render(data, catalog, components, Path(home), max(72, min(width, 120)), color, UNICODE if unicode else ASCII,
+                 kit_skills_off.read(home)))
     return 0
 
 

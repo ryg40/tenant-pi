@@ -560,14 +560,33 @@ function draftStateOf(item, draft) {
   return batchIncluded(item, draft) ? "Ready" : "Draft";
 }
 
-/** The state of the tile of one item: `{ tile, expanded }`. `tile` is active, waiting, open, agent or done. */
-function tileStateOf(item, order, { foldedActive = null, unfolded = null, doneOpen = null } = {}) {
+/**
+ * The top tile of the second wall column, or null. `spans` gives the grid tracks (of six) of each wall tile as the page
+ * lays it out. The grid fills the top row first, so the first wall tile after the active unit that fits in the tracks
+ * beside it stands there. A wall of one column (six tracks each) or a full active unit has none; so has a tile with the
+ * agent there.
+ */
+function besideActive(view, order, spans) {
+  if (!order.active) return null;
+  const room = 6 - (spans.get(order.active) ?? 6);
+  const id = room > 0 ? order.wall.slice(1).find((wallId) => (spans.get(wallId) ?? 6) <= room) : undefined;
+  const item = id ? view.items.find((entry) => entry.itemId === id) : null;
+  return item && tileClassOf(item) === "open" ? id : null;
+}
+
+/**
+ * The state of the tile of one item: `{ tile, expanded }`. `tile` is active, waiting, open, agent or done. The active
+ * unit and the top tile of the second column (`beside`) start unfolded. `folded` holds the open tiles that the owner
+ * folded, at any position: such a tile stays folded when it becomes the active unit or `beside`.
+ */
+function tileStateOf(item, order, { folded = null, unfolded = null, doneOpen = null, beside = null } = {}) {
   const id = item.itemId;
   const cls = tileClassOf(item);
   if (cls === "done") return { tile: "done", expanded: Boolean(doneOpen?.has(id)) };
   if (cls === "agent") return { tile: "agent", expanded: Boolean(unfolded?.has(id)) };
-  if (id === order.active) return { tile: "active", expanded: !foldedActive?.has(id) };
-  return unfolded?.has(id) ? { tile: "open", expanded: true } : { tile: "waiting", expanded: false };
+  if (id === order.active) return { tile: "active", expanded: !folded?.has(id) };
+  if (folded?.has(id)) return { tile: "waiting", expanded: false };
+  return id === beside || unfolded?.has(id) ? { tile: "open", expanded: true } : { tile: "waiting", expanded: false };
 }
 
 /** The 1-based place of each item in request order, by item ID. */
@@ -1405,7 +1424,8 @@ export function createFeedbackView(win, container, actions) {
   // Tile state of this page load (memory only).
   let order = { active: null, wall: [], done: [] };
   let lastRender = null;
-  const foldedActive = new Set(); // the active unit, folded by the owner
+  const folded = new Set(); // open items that the owner folded, at any position, until an unfold or a new round
+  let beside = null; // the top tile of the second column (besideActive)
   const unfolded = new Set(); // waiting or agent items that the owner unfolded
   const doneOpen = new Set(); // Done rows that the owner opened
   const summaryOpen = new Set(); // unfolded tiles whose head summary the owner opened
@@ -1572,7 +1592,8 @@ export function createFeedbackView(win, container, actions) {
 
   function resetTiles() {
     order = { active: null, wall: [], done: [] };
-    foldedActive.clear();
+    folded.clear();
+    beside = null;
     unfolded.clear();
     doneOpen.clear();
     fresh.clear();
@@ -2108,10 +2129,22 @@ export function createFeedbackView(win, container, actions) {
     const item = view?.items.find((it) => it.itemId === itemId);
     if (!item || !lastRender) return;
     const cls = tileClassOf(item);
-    const set = cls === "done" ? doneOpen : cls === "open" && itemId === order.active ? foldedActive : unfolded;
-    if (set.has(itemId)) set.delete(itemId);
-    else set.add(itemId);
-    const expanded = set === foldedActive ? !set.has(itemId) : set.has(itemId);
+    let expanded;
+    if (cls === "open") {
+      // One record of each explicit fold by the owner, at any position; an explicit unfold clears it. A lead (the active
+      // unit or the beside tile) unfolds without a record in `unfolded`.
+      expanded = !tileStateOf(item, order, { folded, unfolded, doneOpen, beside }).expanded;
+      const lead = itemId === order.active || itemId === beside;
+      if (expanded) folded.delete(itemId);
+      else folded.add(itemId);
+      if (expanded && !lead) unfolded.add(itemId);
+      else unfolded.delete(itemId);
+    } else {
+      const set = cls === "done" ? doneOpen : unfolded;
+      if (set.has(itemId)) set.delete(itemId);
+      else set.add(itemId);
+      expanded = set.has(itemId);
+    }
     fresh.delete(itemId);
     // A fold and unfold by the owner starts the tile again: Fit, the top of the body, closed folds.
     for (const key of [...kept.keys()]) if (key.startsWith(`${itemId}#`)) kept.delete(key);
@@ -2150,6 +2183,21 @@ export function createFeedbackView(win, container, actions) {
     if (toggle.hidden !== hide) toggle.hidden = hide;
   }
 
+  // The grid tracks of each wall tile by item ID, as the CSS lays them out (the widths and breakpoints of feedback.css).
+  function wallSpans(v) {
+    const spans = new Map();
+    const wall = layoutHost && part(layoutHost.node, "wall");
+    if (!wall || typeof win.getComputedStyle !== "function") return spans;
+    for (const slot of wall.children) {
+      const idx = /^slot-(\d+)$/.exec(slot.dataset?.a2uiId ?? "")?.[1];
+      const item = idx === undefined ? null : v.items[Number(idx)];
+      const style = win.getComputedStyle(slot);
+      const span = /\bspan (\d+)/.exec(`${style.gridColumnStart} ${style.gridColumnEnd}`)?.[1];
+      if (item && span) spans.set(item.itemId, Number(span));
+    }
+    return spans;
+  }
+
   // The masonry: each wall slot spans 4 px rows by its height, so the vertical gap is 12 to 15 px.
   function layoutSpans() {
     for (const entry of itemHosts) if (entry) syncSummary(entry);
@@ -2163,10 +2211,18 @@ export function createFeedbackView(win, container, actions) {
     }
   }
 
+  // A width change can give the wall a second column or take it away: the states of the tiles follow it.
+  function syncColumns() {
+    if (!lastRender || !view || besideActive(view, order, wallSpans(view)) === beside) return;
+    render(lastRender);
+    // As after a fold: the board renders alone, so it asks for the Pickr mark lists.
+    actions.pickrRefresh?.();
+  }
+
   function scheduleSpans() {
     if (closed || spanFrame) return;
-    if (typeof win.requestAnimationFrame !== "function") { layoutSpans(); return; }
-    spanFrame = win.requestAnimationFrame(() => { spanFrame = 0; if (!closed) layoutSpans(); });
+    if (typeof win.requestAnimationFrame !== "function") { layoutSpans(); syncColumns(); return; }
+    spanFrame = win.requestAnimationFrame(() => { spanFrame = 0; if (!closed) { layoutSpans(); syncColumns(); } });
   }
 
   function slotRects(v) {
@@ -2240,13 +2296,16 @@ export function createFeedbackView(win, container, actions) {
       const rounds = item.rounds?.length ?? 0;
       if (roundsSeen.has(id) && rounds > roundsSeen.get(id)) {
         fresh.add(id);
+        // A new round starts the tile again, also when this page saw no class change (another client asked for it).
+        unfolded.delete(id);
+        folded.delete(id);
         if (known) moved.push({ kind: "round", item });
       }
       roundsSeen.set(id, rounds);
       const before = classes.get(id);
       if (before && before !== cls) {
         unfolded.delete(id);
-        foldedActive.delete(id);
+        folded.delete(id);
         doneOpen.delete(id);
         if (cls !== "open") moved.push({ kind: cls, item });
       }
@@ -2279,13 +2338,14 @@ export function createFeedbackView(win, container, actions) {
       if (board && spanWatch) spanWatch.observe(board);
     }
 
+    beside = besideActive(nextView, order, wallSpans(nextView));
     const openCount = nextView.items.filter((item) => item.status === "open" && !item.response).length;
     const positions = positionsOf(nextView);
     const hasFrames = FEEDBACK_FRAME_BASE.test(frames);
     for (const [idx, item] of nextView.items.entries()) {
       const slot = part(layoutHost.node, `slot-${idx}`);
       if (!slot) continue;
-      const state = tileStateOf(item, order, { foldedActive, unfolded, doneOpen });
+      const state = tileStateOf(item, order, { folded, unfolded, doneOpen, beside });
       const position = positions.get(item.itemId);
       const sig = itemSignature(nextView, item, frames, state, position, fresh.has(item.itemId));
       const existing = itemHosts[idx];
@@ -2396,6 +2456,12 @@ export function createFeedbackView(win, container, actions) {
   return {
     render,
     clear,
+    remeasure,
+    hasOpenPreview: (fb) => Boolean(fb?.items?.some((item) => item.status === "open" && !item.response && item.kind === "component" && item.preview)),
+    hasSavedMarks: (fb) => Boolean(fb?.items?.some((item) =>
+      (Array.isArray(item.response?.pickr) && item.response.pickr.length > 0)
+      || (Array.isArray(item.rounds) && item.rounds.some((r) => Array.isArray(r.response?.pickr) && r.response.pickr.length > 0)),
+    )),
     getPickrMarks,
     setPickrMark,
     removePickrMark,
@@ -2433,5 +2499,53 @@ export function createFeedbackView(win, container, actions) {
       if (spanFrame && typeof win.cancelAnimationFrame === "function") win.cancelAnimationFrame(spanFrame);
       live.remove();
     },
+  };
+}
+
+const REQUEST_BYTES_MAX = 8 * 1024 * 1024; // readBody limit of src/feedback-server.js.
+const DRAFT_STORAGE_ERROR = "Browser storage did not save your draft. Keep this tab open until you submit.";
+const isFeedbackAlert = (text) => text === DRAFT_STORAGE_ERROR || text.startsWith("This batch exceeds ") || text.startsWith("This response exceeds ");
+
+/** Mount the Feedback workspace for Compare's shell, owning Feedback-only request checks and status labels. */
+export function mountFeedback(win, host, bridge) {
+  const view = createFeedbackView(win, host, {
+    expand(sessionId, itemId, optionIds) {
+      if (!bridge.canSend(sessionId)) return false;
+      bridge.expand(sessionId, { actionId: bridge.newId(), itemId, optionIds });
+      return true;
+    },
+    respond(sessionId, responses, note) {
+      if (!bridge.canSend(sessionId)) return false;
+      const reqBody = { actionId: bridge.newId(), responses, ...(note ? { note } : {}) };
+      if (new TextEncoder().encode(JSON.stringify(reqBody)).length > REQUEST_BYTES_MAX) {
+        bridge.setError(responses.length > 1
+          ? "This batch exceeds the 8 MiB request limit. Submit fewer items at one time."
+          : "This response exceeds the 8 MiB request limit. Submit fewer items at one time or shorten comments and Pickr marks.");
+        return false;
+      }
+      bridge.respond(sessionId, reqBody);
+      return true;
+    },
+    draftStorage(ok) {
+      const cur = bridge.getError();
+      if (!ok) {
+        if (!cur || cur.startsWith("At most ")) bridge.setError(DRAFT_STORAGE_ERROR);
+      } else if (cur === DRAFT_STORAGE_ERROR) {
+        bridge.setError("");
+      }
+    },
+    pickrAttach: bridge.pickrAttach,
+    pickrDetach: bridge.pickrDetach,
+    pickrClear: bridge.pickrClear,
+    pickrLayout: bridge.pickrLayout,
+    pickrRefresh: bridge.pickrRefresh,
+  });
+  return {
+    ...view,
+    isFeedbackAlert,
+    statusText: (fb) => fb.status === "submitted" ? "Submitted"
+      : fb.pendingExpands?.length ? "Expanding options..."
+        : fb.answeredCount > 0 ? `${fb.answeredCount}/${fb.actionableCount} answered`
+          : fb.actionableCount > 1 ? `Waiting (${fb.actionableCount} items)` : "Waiting for feedback",
   };
 }

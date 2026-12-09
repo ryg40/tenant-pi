@@ -1,9 +1,9 @@
 {
   "schemaVersion": 2,
   "runtime": {
-    "piVersion": "1.7.0",
+    "piVersion": "1.8.0",
     "piBoltVersion": "1.4.0",
-    "piAcceptedRange": ">=1.7.0 <1.8",
+    "piAcceptedRange": ">=1.7.0 <1.9",
     "nodeRange": ">=24.0.0 <25",
     "pythonRange": ">=3.11"
   },
@@ -11,7 +11,7 @@
     "core": {
       "source": {
         "kind": "npm",
-        "spec": "@earendil-works/pi-coding-agent@1.7.0"
+        "spec": "@earendil-works/pi-coding-agent@1.8.0"
       },
       "status": "tested",
       "requires": [],
@@ -483,6 +483,35 @@
         }
       ]
     },
+    "bench-meter": {
+      "source": {
+        "kind": "tree",
+        "path": "packages/tenantext"
+      },
+      "status": "unverified",
+      "requires": [
+        "core"
+      ],
+      "owner": "tenantext",
+      "license": "MIT",
+      "resources": {
+        "extensions": [
+          "extensions/bench-meter/index.ts"
+        ],
+        "skills": [],
+        "prompts": [],
+        "themes": []
+      },
+      "env": [
+        "TENANTEXT_BENCH_METER"
+      ],
+      "gaps": [
+        {
+          "code": "pi_line_unqualified",
+          "fact": "No test in this repository loads the component with the kit pin."
+        }
+      ]
+    },
     "next-prompt": {
       "source": {
         "kind": "tree",
@@ -879,6 +908,55 @@
         }
       ]
     },
+    "memory-search": {
+      "source": {
+        "kind": "tree",
+        "path": "packages/memory-chain"
+      },
+      "status": "unverified",
+      "requires": [
+        "core"
+      ],
+      "owner": "memory-search",
+      "license": "MIT",
+      "resources": {
+        "extensions": [
+          "index.ts"
+        ],
+        "skills": [],
+        "prompts": [],
+        "themes": []
+      },
+      "env": [
+        "DECISION_API_KEY"
+      ],
+      "gaps": [
+        {
+          "code": "stores_are_other_modules",
+          "fact": "The tool memory_find searches the stores of other modules: openviking_find of the openviking module (a manual module with its own server), memory_search of the hermes module, and the personal wiki ~/.llm-wiki/wiki/ of the wiki module, with wiki_recall as its fallback. The module installs none of them. A store whose tool is not active is unavailable in the result; with no store, the tool returns no hit."
+        },
+        {
+          "code": "decider_not_in_kit",
+          "fact": "The ranking asks a decision model on a loopback address (default 127.0.0.1:9301) with the key DECISION_API_KEY. It is optional, and the kit ships no decision model. Without one, the result holds the first three hits of the merged list and fallback true."
+        },
+        {
+          "code": "live_session_unverified",
+          "fact": "The package tests run the tool with fake stores and a fake decider on loopback. Not verified: a live Pi session with the switch file in shadow mode, memory_find in Pi-Bolt, and a profile of install.sh --with memory-search in a live Pi session with the stores."
+        },
+        {
+          "code": "sibling_package_import",
+          "fact": "The package imports the OpenViking helpers of packages/openviking-pi/shared/ by a relative path, so it works only in place in a clone that holds packages/openviking-pi. Without that folder, the wiki reader of the tool does not load and the tool uses wiki_recall for the wiki store; the shadow run, the command and the MCP server fail at the import."
+        },
+        {
+          "code": "platform_unverified",
+          "fact": "No macOS run of install.sh --with memory-search or of the tool memory_find. The Linux checks of the kit run the installer offline with a scratch home."
+        },
+        {
+          "code": "pi_line_unqualified",
+          "fact": "No test in this repository loads the extension or the Pi skill with the kit pin. The profile-load step of scripts/pi_update.py qualify installs no optional module."
+        }
+      ]
+    },
     "computer-use": {
       "source": {
         "kind": "npm",
@@ -931,7 +1009,7 @@
     "computer-use-macos": {
       "source": {
         "kind": "npm",
-        "spec": "@amaster.ai/pi-computer-use@0.1.44"
+        "spec": "@amaster.ai/pi-computer-use@0.1.46"
       },
       "status": "unverified",
       "requires": [
@@ -953,11 +1031,11 @@
       "gaps": [
         {
           "code": "platform_macos_only",
-          "fact": "The kit offers this component on macOS only. Version 0.1.44 declares no os field, but its desktop runtime for macOS is the optional dependency @amaster.ai/pi-computer-use-cua-driver-darwin-universal 0.1.5, which limits os to darwin. Its CuaDriver.app is a universal Mach-O binary for x86_64 and arm64 with the bundle ID com.trycua.driver and LSMinimumSystemVersion 13.0 (read from the registry tarball, not run). Linux keeps the computer-use component."
+          "fact": "The kit offers this component on macOS only. Version 0.1.46 declares no os field, but its desktop runtime for macOS is the optional dependency @amaster.ai/pi-computer-use-cua-driver-darwin-universal 0.1.5, which limits os to darwin. Its CuaDriver.app is a universal Mach-O binary for x86_64 and arm64 with the bundle ID com.trycua.driver and LSMinimumSystemVersion 13.0 (read from the registry tarball, not run). Linux keeps the computer-use component."
         },
         {
           "code": "package_source_partly_reviewed",
-          "fact": "The registry tarball of 0.1.32 matches its registry SHA-512 integrity. Its package.json, README, config, launch code and approval code were read; the package and the runtime 0.1.4 have no install script. The registry tarball of 0.1.34 matches its registry SHA-512 integrity. A file comparison with 0.1.32 found a change only in package.json: the version and the exact dependency @amaster.ai/pi-shared 0.1.34. The registry tarball of 0.1.35 matches its registry SHA-512 integrity. A file comparison with 0.1.34 found the new optional toolProfile value lazy, which the kit does not set, a reorder of the optional dependencies, and the version and the exact dependency @amaster.ai/pi-shared 0.1.35; the core profile selects the same tools. The runtime stays 0.1.4 with Cua Driver 0.37.0 (read from its Info.plist). The change of @amaster.ai/pi-shared from 0.1.32 to 0.1.34 was read; it adds async settings and policy readers and abort signals, and no telemetry or download. The change of @amaster.ai/pi-shared from 0.1.34 to 0.1.35 touches no JavaScript file of dist. The registry tarball of 0.1.36 matches its registry SHA-512 integrity. A file comparison with 0.1.35 found the new skill skills/computer-use/SKILL.md, declared in package.json, changed error texts for a failed driver request, more structured result fields, a reorder of the optional dependencies, the dev dependencies on Pi 1.5.0, and the version and the exact dependency @amaster.ai/pi-shared 0.1.36. The runtime stays 0.1.4. The change of @amaster.ai/pi-shared from 0.1.35 to 0.1.36 touches only package.json. The registry tarballs of 0.1.38 and @amaster.ai/pi-shared 0.1.38 match their registry SHA-512 integrity. Their changes from 0.1.36 were read. The extension adds sanitized error categories, refusal recovery hints and vision failure checks. Its config, approval code, skill and runtime pins are unchanged. The shared settings reader now rejects malformed or unreadable settings and null sections instead of using defaults. The shared package adds error classification and preserves DNS failures separately from destination-policy refusals. Runtime 0.1.4 also matches its registry SHA-512 integrity; its Info.plist still names Cua Driver 0.37.0. The integrity-checked 0.1.40 extension now routes vision requests through the model registry when available. The change uses @amaster.ai/pi-shared 0.1.40. The consent code and the exact macOS runtime pin stay unchanged. The verified 0.1.42 extension distinguishes failed preflight checks from requests with unknown outcomes and returns recovery guidance for driver refusals. The shared package moves to 0.1.42; the skill, approval settings and macOS runtime stay unchanged. The registry tarballs of 0.1.43, 0.1.44, @amaster.ai/pi-shared 0.1.43 and 0.1.44, and the runtime 0.1.5 match their registry SHA-512 integrity. The JavaScript changes from 0.1.42 to 0.1.44 were read; they add no install script, telemetry or download. Version 0.1.43 moves the macOS runtime from 0.1.4 to 0.1.5, whose Info.plist names Cua Driver 0.65.0 in place of 0.37.0. It reads the tool list from bin/tools.json of the runtime package, runs a second MCP proxy for named sessions on the same driver daemon, puts the cleanup process of the daemon in its own process group, and adds the optional setting sessionIdleTimeoutSeconds, which the kit does not set. The confirmation code, its list of high-risk tools, the core tool list and the skill are unchanged. The macOS tool list adds agent_display, browser_motion_policy and set_agent_cursor_badge, removes escalate_session and get_session_state, and removes the javascript and cdp_port parameters, with five more, from page. The three new tools are in no tool group and not in the list of high-risk tools, so they have no confirmation. Version 0.1.44 imports the MCP SDK client at the first driver connection. The changes of @amaster.ai/pi-shared from 0.1.42 to 0.1.44 touch only package.json. Not reviewed: the bundled driver implementation (of its source, only telemetry.rs and updater.rs were compared between the tags of 0.37.0 and 0.65.0), the Linux and Windows runtimes, unchanged shared-package code outside the prior review, and @modelcontextprotocol/sdk, which the package now takes as the range ^1.32.2, so the top-level pin does not freeze every dependency."
+          "fact": "The registry tarball of 0.1.32 matches its registry SHA-512 integrity. Its package.json, README, config, launch code and approval code were read; the package and the runtime 0.1.4 have no install script. The registry tarball of 0.1.34 matches its registry SHA-512 integrity. A file comparison with 0.1.32 found a change only in package.json: the version and the exact dependency @amaster.ai/pi-shared 0.1.34. The registry tarball of 0.1.35 matches its registry SHA-512 integrity. A file comparison with 0.1.34 found the new optional toolProfile value lazy, which the kit does not set, a reorder of the optional dependencies, and the version and the exact dependency @amaster.ai/pi-shared 0.1.35; the core profile selects the same tools. The runtime stays 0.1.4 with Cua Driver 0.37.0 (read from its Info.plist). The change of @amaster.ai/pi-shared from 0.1.32 to 0.1.34 was read; it adds async settings and policy readers and abort signals, and no telemetry or download. The change of @amaster.ai/pi-shared from 0.1.34 to 0.1.35 touches no JavaScript file of dist. The registry tarball of 0.1.36 matches its registry SHA-512 integrity. A file comparison with 0.1.35 found the new skill skills/computer-use/SKILL.md, declared in package.json, changed error texts for a failed driver request, more structured result fields, a reorder of the optional dependencies, the dev dependencies on Pi 1.5.0, and the version and the exact dependency @amaster.ai/pi-shared 0.1.36. The runtime stays 0.1.4. The change of @amaster.ai/pi-shared from 0.1.35 to 0.1.36 touches only package.json. The registry tarballs of 0.1.38 and @amaster.ai/pi-shared 0.1.38 match their registry SHA-512 integrity. Their changes from 0.1.36 were read. The extension adds sanitized error categories, refusal recovery hints and vision failure checks. Its config, approval code, skill and runtime pins are unchanged. The shared settings reader now rejects malformed or unreadable settings and null sections instead of using defaults. The shared package adds error classification and preserves DNS failures separately from destination-policy refusals. Runtime 0.1.4 also matches its registry SHA-512 integrity; its Info.plist still names Cua Driver 0.37.0. The integrity-checked 0.1.40 extension now routes vision requests through the model registry when available. The change uses @amaster.ai/pi-shared 0.1.40. The consent code and the exact macOS runtime pin stay unchanged. The verified 0.1.42 extension distinguishes failed preflight checks from requests with unknown outcomes and returns recovery guidance for driver refusals. The shared package moves to 0.1.42; the skill, approval settings and macOS runtime stay unchanged. The registry tarballs of 0.1.43, 0.1.44, @amaster.ai/pi-shared 0.1.43 and 0.1.44, and the runtime 0.1.5 match their registry SHA-512 integrity. The JavaScript changes from 0.1.42 to 0.1.44 were read; they add no install script, telemetry or download. Version 0.1.43 moves the macOS runtime from 0.1.4 to 0.1.5, whose Info.plist names Cua Driver 0.65.0 in place of 0.37.0. It reads the tool list from bin/tools.json of the runtime package, runs a second MCP proxy for named sessions on the same driver daemon, puts the cleanup process of the daemon in its own process group, and adds the optional setting sessionIdleTimeoutSeconds, which the kit does not set. The confirmation code, its list of high-risk tools, the core tool list and the skill are unchanged. The macOS tool list adds agent_display, browser_motion_policy and set_agent_cursor_badge, removes escalate_session and get_session_state, and removes the javascript and cdp_port parameters, with five more, from page. The three new tools are in no tool group and not in the list of high-risk tools, so they have no confirmation. Version 0.1.44 imports the MCP SDK client at the first driver connection. The changes of @amaster.ai/pi-shared from 0.1.42 to 0.1.44 touch only package.json. The registry tarballs of 0.1.45, 0.1.46 and @amaster.ai/pi-shared 0.1.45 and 0.1.46 match their registry SHA-512 integrity. The JavaScript changes from 0.1.44 to 0.1.46 were read; they add no install script, telemetry or download, and the runtime stays 0.1.5. Version 0.1.45 limits list_sessions to 1 to 100 records for Cua Driver 0.65.0, reports the session expiry with the configured sessionIdleTimeoutSeconds, and passes the driver the same three environment variables as 0.1.44. Version 0.1.46 returns the error text of the driver in a failed tool result, up to 4096 bytes, in place of a fixed message. For a failed preflight, the result holds the error message with the standard error output of the driver process. @amaster.ai/pi-shared 0.1.46 keeps this upstream text, where 0.1.45 kept only the error category, and replaces only two local credential errors (a bad header value and a URL with a user name or password) with fixed text. The confirmation code, its list of high-risk tools, the tool groups, the config, the skill and the tool list of the runtime are unchanged. Not reviewed: the bundled driver implementation (of its source, only telemetry.rs and updater.rs were compared between the tags of 0.37.0 and 0.65.0), the Linux and Windows runtimes, unchanged shared-package code outside the prior review, and @modelcontextprotocol/sdk, which the package now takes as the range ^1.32.2, so the top-level pin does not freeze every dependency."
         },
         {
           "code": "privacy_grant_required",

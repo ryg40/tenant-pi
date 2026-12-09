@@ -179,6 +179,17 @@ class CheckTests(Fixture):
         self.assertEqual(self.invoke("--stamp-status"),
                          (1, ["stamp: not available (not a Git work tree)"], ""))
 
+    def test_nested_package_is_discovered_and_selected(self):
+        app = self.root / "packages/servr/app"
+        app.mkdir(parents=True)
+        (app / "package.json").write_text('{"name": "servr-app", "scripts": {"test": "true"}}\n')
+        self.commit()
+        self.git("checkout", "-qb", "topic/app")
+        (app / "index.ts").write_text("export const ok = true;\n")
+        code, lines, err = self.invoke()
+        self.assertEqual(code, 0, err)
+        self.assertIn("packages/servr/app npm test: passed", lines)
+
     def test_no_git_fast_tier_reports_no_stamp(self):
         (self.root / ".git").rename(self.root / "git-metadata")
         code, lines, err = self.invoke("--all", "--tier", "fast")

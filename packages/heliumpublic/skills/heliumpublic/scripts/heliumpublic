@@ -31,8 +31,12 @@ USER_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*\Z")
 PORT_RE = re.compile(r"^[0-9]{1,5}\Z")
 ALLOWED_SHOT_EXTS = ("png", "jpg", "jpeg", "webp")
 SHOT_PATH_SUFFIXES = tuple(f".{ext}" for ext in ALLOWED_SHOT_EXTS)
-VALUE_FLAGS = frozenset({"--session", "--screenshot-format", "--screenshot-quality"})
+VALUE_FLAGS = frozenset({"--session", "--screenshot-format", "--screenshot-quality", "--idle-timeout"})
 MAX_SHOT_BYTES = 64 * 1024 * 1024
+# agent-browser 0.37.0 skips its default 1 h idle exit for a --cdp browser, so each session daemon
+# lived for days. An explicit timeout makes the daemon exit after 2 h with no command; it only
+# detaches from the seat browser (tabs and Helium stay). A later caller --idle-timeout wins.
+IDLE_TIMEOUT = "2h"
 MAX_SHOT_B64_BYTES = ((MAX_SHOT_BYTES + 2) // 3) * 4 + 4096
 
 USAGE = (
@@ -278,8 +282,12 @@ def resolve_local_screenshot_path(plan: ScreenshotPlan) -> Path:
     return target
 
 
+def agent_browser_prefix(cdp_port: int) -> list[str]:
+    return ["agent-browser", "--cdp", str(cdp_port), "--idle-timeout", IDLE_TIMEOUT]
+
+
 def build_screenshot_remote_cmd(cdp_port: int, browser_args: list[str], plan: ScreenshotPlan, token: str) -> str:
-    quoted = ["agent-browser", "--cdp", shlex.quote(str(cdp_port))]
+    quoted = [shlex.quote(arg) for arg in agent_browser_prefix(cdp_port)]
     for idx, arg in enumerate(browser_args):
         quoted.append('"$f"' if idx == plan.path_index else shlex.quote(arg))
     if plan.path_index is None:
@@ -400,7 +408,7 @@ def run_browser(browser_args: list[str], env: dict[str, str] | None = None) -> i
     assert cfg.cdp_port is not None
     if plan is not None:
         return run_screenshot(cfg, browser_args, plan)
-    remote_cmd = shlex.join(["agent-browser", "--cdp", str(cfg.cdp_port), *browser_args])
+    remote_cmd = shlex.join([*agent_browser_prefix(cfg.cdp_port), *browser_args])
     return _run_ssh(build_ssh_argv(cfg, remote_cmd), inherit_stdin="--stdin" in browser_args).returncode
 
 

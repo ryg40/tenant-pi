@@ -33,7 +33,8 @@ Inputs
   --owner-word   a later word of the owner for this task or this role (rule 10 of roles/coordinator.md): a task-role
                  pane whose inputs differ from the role models in force starts, and the output records the text
   --handoff-file coordinator only (handoff.py gives it): the handoff file of the new coordinator. Its record keeps the
-                 path, and the section "Role models of the owner" of the file counts for the panes that it starts
+                 path, and the section "Role models of the owner" of the file counts for the panes that it starts.
+                 The section "Free review" with `State: on.` puts the free review on in the record
   --dry-run      print the resolved values and the command; create nothing
 
 Role models: for a researcher, scout, worker or reviewer that a coordinator pane starts, the newest of these sources
@@ -41,8 +42,12 @@ gives the harness, account, model and thinking level (SPAWN.md, "Role set launch
 of herdr-role-set in the transcript of the coordinator (not in a fenced block or a block quote), the section "Role
 models of the owner" of the handoff file in the record of the coordinator, and the Start notice record of its terminal.
 Without --model they give the model. The check compares the exact model ID (no alias mapping; a Pi short name that
-`pi --list-models` resolves to the same ID is the same). Inputs that differ, and a native model, provider, thinking or
-effort argument after -- (for Claude also --settings), start nothing (exit 5) unless --owner-word is given. Limits: an agy coordinator has no
+`pi --list-models` resolves to the same ID is the same). A reviewer passes with the inputs of a reviewer slot that
+the role models in force name (`reviewer` or `reviewer2` to `reviewer4`); the slots of models.json give defaults only.
+A slot whose model is not available is no match. While the free review of the calling coordinator is on
+(free_review.py), a strict Pi reviewer with exactly the model and thinking level of its config passes too. Inputs
+that differ, and a native model, provider, thinking or effort argument after -- (for Claude also --settings), start
+nothing (exit 5) unless --owner-word is given. Limits: an agy coordinator has no
 transcript that spawn.py can read, so a line pasted from Copy Subagents does not count for it (the owner uses Start or
 Copy All). On Herdr 1 a line that another pane sends by a path other than ask.py counts like a line of the owner.
 
@@ -54,6 +59,8 @@ Prints one JSON line. Exit codes: 0 ready | 2 bad input
   4 the agent stopped at a startup question | 1 start failed (the new pane is closed again)
   5 the inputs differ from the role models in force, nothing was started
 """
+import contextlib
+import io
 import json
 import os
 import re
@@ -68,10 +75,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import _common  # noqa: E402
-from _common import (STATE_DIR, agent_info, api, catalog_lines, clip, core_local, core_screen, core_project, core_role, core_role_tab, ensure_layout, error_code, exit_codes, hc, herdr,  # noqa: E402
+import free_review  # noqa: E402
+from _common import (COORDINATOR_LABEL, STATE_DIR, agent_info, api, catalog_lines, clip, coordinator_link, core_local, core_screen, core_project, core_role, core_role_tab, ensure_layout, error_code, exit_codes, hc, herdr,  # noqa: E402
                      herdr_app_pane, live_agents, load_catalog, load_launch, make_name, mcp_servers, pane_label, panes, place_role_tab,
                      read_record, remove_record, require_backend, require_herdr_env, say_name, screen_tail, tabs, write_record)
-from role_models_text import NOTICE_PREFIXES, ROLES_SECTION  # noqa: E402
+from role_models_text import EXTRA_SLOTS, NOTICE_PREFIXES, REVIEWER_SLOTS, ROLES_SECTION, slot_number  # noqa: E402
 
 EXIT = exit_codes("spawn")
 # herdr_spawn (herdr-watch) shows the last 2000 characters of stderr: the screen text at exit 4 and its header fit in them.
@@ -173,20 +181,44 @@ def local_models(cfg):
         if unknown:
             fail(f"{path}: {location} has unknown keys: {', '.join(sorted(unknown))}")
 
+    def check_entry(entry, allowed, location):
+        check_object(entry, allowed, location)
+        for key, value in entry.items():
+            if not isinstance(value, str) or not value.strip() or any(c in value for c in "\r\n"):
+                fail(f"{path}: {location}.{key} must be a nonempty string without line breaks")
+        if "thinking" in entry and entry["thinking"] not in THINKING:
+            fail(f"{path}: {location}.thinking must be one of: {', '.join(THINKING)}")
+
     check_object(data, {"roles"}, "root")
     roles = data.get("roles", {})
     check_object(roles, set(cfg["roles"]), "roles")
     for role, harnesses in roles.items():
-        check_object(harnesses, set(HARNESSES), f"roles.{role}")
+        # Only the reviewer has slots (SPAWN.md, "Reviewer slots").
+        check_object(harnesses, set(HARNESSES) | ({"slots"} if role == "reviewer" else set()), f"roles.{role}")
         for harness, entry in harnesses.items():
-            location = f"roles.{role}.{harness}"
-            check_object(entry, {"model", "thinking"}, location)
-            for key, value in entry.items():
-                if not isinstance(value, str) or not value.strip() or any(c in value for c in "\r\n"):
-                    fail(f"{path}: {location}.{key} must be a nonempty string without line breaks")
-            if "thinking" in entry and entry["thinking"] not in THINKING:
-                fail(f"{path}: {location}.thinking must be one of: {', '.join(THINKING)}")
+            if harness != "slots":
+                check_entry(entry, {"model", "thinking"}, f"roles.{role}.{harness}")
+                continue
+            check_object(entry, {str(n) for n in range(1, len(EXTRA_SLOTS) + 2)}, "roles.reviewer.slots")
+            for n, slot in entry.items():
+                location = f"roles.reviewer.slots.{n}"
+                check_entry(slot, {"harness", "account", "model", "thinking"}, location)
+                if slot.get("harness") not in HARNESSES or "model" not in slot:
+                    fail(f"{path}: {location} needs a harness ({', '.join(HARNESSES)}) and a model")
+                if "account" in slot and (slot["harness"] != "claude" or slot["account"] not in ACCOUNTS):
+                    fail(f"{path}: {location}.account applies only to the harness claude and must be one of: "
+                         f"{', '.join(ACCOUNTS)}")
     return roles
+
+
+def local_default(cfg, role, harness, account):
+    """The model and thinking level of models.json for `role`, `harness` and `account`: for the reviewer, slot 1 of
+    `slots` when it names the same harness and account, else the entry of the harness."""
+    entry = local_models(cfg).get(role, {})
+    slot = entry.get("slots", {}).get("1")
+    if slot and slot["harness"] == harness and slot.get("account") == account:
+        return slot
+    return entry.get(harness, {})
 
 
 def model_message(r):
@@ -216,7 +248,7 @@ def resolve(opts, cfg, *, lookup_timeout=None, in_force=None):
     same = in_force is not None and in_force["harness"] == harness and in_force.get("account") == account
     taken = same and opts["model"] is None
     defaults = ({} if opts["model"] is not None else in_force if taken
-                else local_models(cfg).get(opts["role"], {}).get(harness, {}))
+                else local_default(cfg, opts["role"], harness, account))
     model = opts["model"] if opts["model"] is not None else defaults.get("model")
     source = ("request" if opts["model"] is not None else f"role models, {in_force['kind']}" if taken
               else "models.json" if model else "harness default")
@@ -264,9 +296,10 @@ QUOTE = re.compile(r" {0,3}>")
 # CLAUDE_CODE_EFFORT_LEVEL, which wins over --effort, and its model routing.
 NATIVE_MODEL_FLAGS = ("model", "models", "provider", "thinking", "effort", "fallback-model")
 NATIVE_MODEL_FLAGS_OF = {"claude": NATIVE_MODEL_FLAGS + ("settings",)}
-NOTICE_PART = re.compile(r"(researcher \(also scout\)|researcher|scout|worker|reviewer): (--harness .*?)"
-                         r"(?=; (?:researcher|scout|worker|reviewer)\b|\.(?: |$))")
-SECTION_LINE = re.compile(r"- (researcher|scout|worker|reviewer): `(--harness [^`]*)`$")
+# A role models part names a role or a reviewer slot (reviewer2 to reviewer4; role_models_text.REVIEWER_SLOTS).
+NOTICE_PART = re.compile(r"(researcher \(also scout\)|researcher|scout|worker|reviewer[2-4]?): (--harness .*?)"
+                         r"(?=; (?:researcher|scout|worker|reviewer[2-4]?)\b|\.(?: |$))")
+SECTION_LINE = re.compile(r"- (researcher|scout|worker|reviewer[2-4]?): `(--harness [^`]*)`$")
 # The notice record of role_set.py (RESULT_FOLDER/NOTICE_RECORD): the Start notice of each coordinator address.
 NOTICE_RECORD = os.path.join("role-set", "notice-last.json")
 # Claude Code: the prompt sources of a message that a person typed or queued (no tool result, hook or SDK prompt).
@@ -463,14 +496,18 @@ def notice_record_source(address, terminal):
 
 
 def value_roles(value):
-    """The role inputs of a notice record value `<role>:<harness>:<model>[:<thinking>],...`, or None."""
+    """The role inputs of a notice record value `<role>:<harness>:<model>[:<thinking>],...`, or None.
+
+    The role can be a reviewer slot (reviewer2 to reviewer4), and the harness claude1 or claude2 (claude with that
+    account), as in the `roles=` value of handoff.py."""
     roles = {}
     for part in value.split(","):
         fields = part.split(":")
-        if len(fields) not in (3, 4) or fields[0] not in TASK_ROLES:
+        if len(fields) not in (3, 4) or fields[0] not in TASK_ROLES + EXTRA_SLOTS:
             return None
-        inputs = parse_inputs(f"--harness {fields[1]} --model {fields[2]}"
-                              + (f" --thinking {fields[3]}" if len(fields) == 4 else ""))
+        account = fields[1][len("claude"):] if fields[1] in [f"claude{n}" for n in ACCOUNTS] else None
+        inputs = parse_inputs(f"--harness {'claude' if account else fields[1]}" + (f" --account {account}" if account else "")
+                              + f" --model {fields[2]}" + (f" --thinking {fields[3]}" if len(fields) == 4 else ""))
         if inputs is None:
             return None
         roles[fields[0]] = inputs
@@ -551,47 +588,107 @@ def native_model_args(extra, harness=None):
     return [x for x in extra if x.startswith("-") and x.lstrip("-").split("=", 1)[0] in flags]
 
 
-def refuse_role_models(source, inputs, opts, native=()):
+def refuse_role_models(source, choices, opts, native=()):
+    """Refuse the request (exit role_models). `choices` holds the (slot number or None, inputs) in force for the role."""
     asked = {"harness": opts["harness"], "account": opts.get("account"), "model": opts["model"], "thinking": opts["thinking"]}
     given = (f"the native arguments after -- set {' '.join(native)}" if native
              else f"this request gives `{shown_inputs(asked)}`")
-    print(f"error: the role models in force give the {opts['role']} `{shown_inputs(inputs)}` (source: {source['kind']}, "
-          f"{source['where']}); {given}. Start the pane with these exact inputs (the same model ID, no alias), or "
-          "leave --model and --thinking out, or pass --owner-word \"<the later word of the owner>\" when the owner chose "
-          "other inputs for this task or role. No pane was started.", file=sys.stderr)
+    named = " or ".join((f"reviewer slot {n} " if n else f"{opts['role']} ") + f"`{shown_inputs(i)}`" for n, i in choices)
+    print(f"error: the role models in force give the {named} (source: {source['kind']}, {source['where']}); {given}. "
+          "Start the pane with these exact inputs (the same model ID, no alias), or leave --model and --thinking out, "
+          "or pass --owner-word \"<the later word of the owner>\" when the owner chose other inputs for this task or "
+          "role. No pane was started.", file=sys.stderr)
     sys.exit(EXIT["role_models"])
+
+
+def role_choices(source, role):
+    """The choices in force for `role` in a role models source, as [(slot number or None, inputs with kind)].
+
+    For the reviewer: each reviewer slot 1 to 4 that the source names, slot 1 first. Only the source decides: the
+    slots of models.json give defaults only (SPAWN.md, "Reviewer slots"). For another role: its inputs, if named."""
+    if role != "reviewer":
+        inputs = role_inputs(source, role)
+        return [(None, inputs)] if inputs else []
+    return [(slot_number(k), dict(source["roles"][k], kind=source["kind"])) for k in REVIEWER_SLOTS if k in source["roles"]]
+
+
+def same_launch(opts, cfg, inputs):
+    """The resolved launch of the request when it gives the same harness, account, model and thinking level as
+    `inputs` (missing values come from `inputs`), else None."""
+    if inputs["harness"] != opts["harness"] or inputs.get("account") != opts.get("account"):
+        return None
+    # agy takes only an exact slug of `agy models`: another slug is no match, and needs no lookup.
+    if opts["harness"] == "agy" and opts["model"] is not None and opts["model"] != inputs["model"]:
+        return None
+    r = resolve(opts, cfg, in_force=inputs)
+    # The same text needs no second lookup (`pi --list-models`, `agy models`); other text is compared after resolution.
+    if (opts["model"] or inputs["model"], opts["thinking"] or inputs.get("thinking")) != (inputs["model"], inputs.get("thinking")):
+        theirs = slot_launch(opts, cfg, inputs)
+        if theirs is None or effective(r) != effective(theirs):
+            return None
+    return r
+
+
+def slot_launch(opts, cfg, inputs):
+    """The resolved launch of the role models `inputs`, or None when the lookup refuses them (exit 2, for example a
+    model that the list no longer has): such a slot is no match, and the check goes on to the next slot."""
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            return resolve(dict(opts, model=inputs["model"], thinking=inputs.get("thinking")), cfg)
+    except SystemExit as exc:
+        if exc.code == EXIT["invalid"]:
+            return None
+        sys.stderr.write(err.getvalue())
+        raise
+
+
+def free_review_launch(opts, cfg, app):
+    """The resolved launch of the free reviewer, or None: a strict Pi reviewer with exactly the model and thinking level
+    of the free review config (free_review.py), while the free review is on for the calling coordinator."""
+    if opts["role"] != "reviewer" or opts["harness"] != "pi" or opts.get("account") or not opts.get("strict"):
+        return None
+    config, _ = free_review.read_config()
+    if config is None or (opts["model"], opts["thinking"]) != (config["model"], config["thinking"]):
+        return None
+    caller = caller_coordinator(app)
+    if caller is None or not free_review.state_on(caller[0], caller[2], caller[3], bind=not opts.get("dry_run")):
+        return None
+    return resolve(opts, cfg)
 
 
 def check_role_models(opts, cfg, app, extra=()):
     """Resolve the launch with the role models in force and refuse inputs that differ (exit role_models).
 
     A native argument after -- that sets the model, the provider or the thinking level is refused too (for Claude
-    also --settings).
+    also --settings). A reviewer passes when its inputs match a reviewer slot 1 to 4 that the source in force names
+    (role_choices); without --model the first slot with the same harness and account gives the model. A source that
+    names no choice for the role gives no check.
 
     Returns (resolved launch, the role_models field of the output or None)."""
     owner_word = opts.get("owner_word")
     if owner_word is not None and not owner_word.strip():
         fail("--owner-word needs the text of the later word of the owner")
     source = role_models_in_force(app) if opts["role"] in TASK_ROLES and opts["harness"] in HARNESSES else None
-    inputs = role_inputs(source, opts["role"]) if source else None
-    if inputs is None:
+    choices = role_choices(source, opts["role"]) if source else []
+    if not choices:
         return resolve(opts, cfg), None
-    field = {"source": source["kind"], "where": source["where"], "inputs": shown_inputs(inputs)}
+    first = choices[0][1]
+    field = {"source": source["kind"], "where": source["where"], "inputs": shown_inputs(first)}
     native = native_model_args(extra, opts["harness"])
     if owner_word:
         field = dict(field, native_args=native) if native else field
-        return resolve(opts, cfg, in_force=inputs), dict(field, check="owner word", owner_word=owner_word.strip())
+        return resolve(opts, cfg, in_force=first), dict(field, check="owner word", owner_word=owner_word.strip())
     if native:
-        refuse_role_models(source, inputs, opts, native)
-    if inputs["harness"] != opts["harness"] or inputs.get("account") != opts.get("account"):
-        refuse_role_models(source, inputs, opts)
-    r = resolve(opts, cfg, in_force=inputs)
-    # The same text needs no second lookup (`pi --list-models`, `agy models`); other text is compared after resolution.
-    if (opts["model"] or inputs["model"], opts["thinking"] or inputs.get("thinking")) != (inputs["model"], inputs.get("thinking")):
-        theirs = resolve(dict(opts, model=inputs["model"], thinking=inputs.get("thinking")), cfg)
-        if effective(r) != effective(theirs):
-            refuse_role_models(source, inputs, opts)
-    return r, dict(field, check="same")
+        refuse_role_models(source, choices, opts, native)
+    for n, inputs in choices:
+        r = same_launch(opts, cfg, inputs)
+        if r is not None:
+            return r, dict(field, inputs=shown_inputs(inputs), check="same", **({"slot": n} if n else {}))
+    r = free_review_launch(opts, cfg, app)
+    if r is not None:
+        return r, dict(field, inputs=shown_inputs(opts), check="free review")
+    refuse_role_models(source, choices, opts)
 
 
 def program(r):
@@ -1048,6 +1145,9 @@ def main():
         r["role_models"] = role_models  # the launch output and the pane record name the role models in force
     if opts["handoff_file"] is not None:
         r["handoff_file"] = os.path.realpath(opts["handoff_file"])  # the record of the new coordinator keeps it
+        with open(opts["handoff_file"], encoding="utf-8", errors="replace") as f:
+            if free_review.section_on(f.read()):
+                r["free_review"] = free_review.carried()  # the successor gets the free review on (both backends)
     if app:
         return spawn_in_app(app, r, cfg, opts, extra, cwd)
     require_herdr_env()
@@ -1244,6 +1344,14 @@ def spawn_in_app(me, r, cfg, opts, extra, cwd):
     elif r["role"] != "coordinator":
         # The Herdr app splits the largest pane of the role tab, the same rule as `place` on Herdr 1 (LAYOUT.md).
         labels["herdr.split"] = "auto"
+    if r["role"] != "coordinator":
+        # The coordinator of the new pane, for display only (LAYOUT.md): a coordinator caller gives its own
+        # address, another caller its own link, so a pane that a worker starts stays in the same group.
+        caller_labels = me.get("labels") or {}
+        link = coordinator_link(me.get("address")) if core_role(me) == "coordinator" \
+            else coordinator_link(caller_labels.get(COORDINATOR_LABEL))
+        if link:
+            labels[COORDINATOR_LABEL] = link
     run = ["run", "--json", "--bg", "--keep", "--outlive-parent", "--name", name, "--cwd", cwd]
     for key, value in labels.items():
         run += ["--label", f"{key}={value}"]

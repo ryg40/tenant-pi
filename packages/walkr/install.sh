@@ -14,12 +14,15 @@ Options:
   --project <dir>    Install the skills into the project <dir>.
   --global           Install the skills for your user (~/.claude, ~/.codex, ~/.agents).
   --skip-setup       Link the commands only. Do not install skills.
+  --skip-build       Do not build the app page. The classic page stays.
   --dry-run          Print each action. Change nothing.
   --uninstall        Remove the command links that this script made.
   --yes              Do not ask. Without --project or --global, use the current directory.
   --help             Show this text.
 
 Commands: walkr, walkr-compare, walkr-feedback.
+Walkr runs on the Node version of package.json. The optional app page build
+(walkr build) needs Node 24 and npm; without them the classic page stays.
 A link of this clone for a retired command (walkr-core, walkr-double, walkr-coinflip, walkr-trainer) is removed.
 EOF
 }
@@ -69,7 +72,7 @@ physdir() {
   printf '%s\n' "$p"
 }
 
-bin_dir='' project='' scope='' dry=no uninstall=no yes=no
+bin_dir='' project='' scope='' dry=no uninstall=no yes=no build=yes
 while [ "$#" -gt 0 ]; do
   case $1 in
     --bin-dir) [ "$#" -ge 2 ] || fail "--bin-dir needs a directory"; bin_dir=$2; shift 2 ;;
@@ -79,6 +82,7 @@ while [ "$#" -gt 0 ]; do
     --global|--skip-setup)
       [ -z "$scope" ] || fail "choose only one of --project, --global and --skip-setup"
       scope=${1#--}; shift ;;
+    --skip-build) build=no; shift ;;
     --dry-run) dry=yes; shift ;;
     --uninstall) uninstall=yes; shift ;;
     --yes) yes=yes; shift ;;
@@ -224,12 +228,17 @@ case $scope in
   global) say "skills: global, in $home" ;;
   *) say "skills: skipped" ;;
 esac
+if [ "$build" = yes ] && [ -f "$clone/app/package.json" ]; then
+  say "app page: walkr build --if-needed (Node 24 and npm; else the classic page stays)"
+else
+  say "app page: skipped (the classic page stays)"
+fi
 if [ "$yes" = no ] && [ "$dry" = no ]; then
   ask "Continue? [y/N]:"
   case $answer in y|Y|yes) ;; *) fail "cancelled; nothing changed" ;; esac
 fi
 
-# 1. Command links. The package has no runtime dependency, so no npm step runs.
+# 1. Command links. The commands need no npm step; only the optional build of step 3 runs npm.
 [ -d "$bin_dir" ] || run mkdir -p "$bin_dir"
 for pair in $links; do
   link=$bin_dir/${pair%%:*}
@@ -273,6 +282,28 @@ case $scope in
       (cd "$project" && node "$clone/src/cli.js" setup)
     fi ;;
 esac
+
+# 3. The app page (optional). walkr build finds Node 24 itself and runs npm ci in app/ when its dependencies do not
+# match the lock. Exit 4 (no Node 24 or no npm) prints one line; another failure is a warning. The install goes on
+# in both cases and the server keeps the classic page.
+if [ "$build" = yes ] && [ -f "$clone/app/package.json" ]; then
+  if [ "$dry" = yes ]; then
+    printf 'would run: node %s/src/cli.js build --if-needed\n' "$clone"
+  else
+    printf 'run: node %s/src/cli.js build --if-needed\n' "$clone"
+    build_rc=0
+    build_out=$(node "$clone/src/cli.js" build --if-needed 2>&1) || build_rc=$?
+    if [ "$build_rc" -eq 0 ]; then
+      [ -z "$build_out" ] || printf '%s\n' "$build_out"
+    elif [ "$build_rc" -eq 4 ]; then
+      missing=$(printf '%s\n' "$build_out" | sed -n '1{s/^walkr: *//;s/;.*//;p;}')
+      say "${missing:-Node 24 or npm is not available}; keeping the classic page (run walkr build for the app page)"
+    else
+      [ -z "$build_out" ] || printf '%s\n' "$build_out" >&2
+      say "warning: app build failed (exit $build_rc); keeping the classic page (retry with: walkr build)" >&2
+    fi
+  fi
+fi
 
 if [ "$dry" = yes ]; then
   say "dry run: nothing changed"

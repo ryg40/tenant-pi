@@ -3,8 +3,10 @@
 Reads `<state dir of servr>/travelr/page.json` (schemaVersion 3), derives counts, initiative state words,
 and per-initiative path trees, and returns one static HTML page using the theme tokens of web/theme.css.
 No control posts anything; repository cards open folded to workstream rows using HTML <details>.
+The same model also gives the JSON reads of /api/v1/travelr/ (json_read; packages/servr/api/openapi.json).
 Python 3 standard library only.
 """
+import base64
 import datetime
 import hashlib
 import html
@@ -1500,3 +1502,176 @@ def render_file(path, server_name, nav_html, theme_list_html, logout_html, now=N
         # of range, a lone surrogate) gives the error line, not a failed request.
         body = f'<p class="error-state" role="alert">{esc(f"The Travelr data file {path} holds a value that the page cannot draw.")}</p>'
         return _page_frame(server_name, nav_html, theme_list_html, logout_html, '', '', body)
+
+
+# ---------------------------------------------------------------------------
+# The JSON reads of /api/v1/travelr/: the parts of the page, each on demand. packages/servr/api/openapi.json names
+# each answer. They read the file and the model of the page, so the app and the page show the same data.
+# ---------------------------------------------------------------------------
+# The fixed size of a page of sessions. The summary holds the first RECENT_SESSION_LIMIT sessions, as the page does.
+SESSION_PAGE_SIZE = 50
+# A cursor is base64url with no padding: _cursor makes no other character.
+CURSOR_CHARS = re.compile(r'[A-Za-z0-9_-]+')
+LATEST_KEYS = ('id', 'title', 'primaryRepo', 'milestone', 'milestoneDate', 'milestoneSource', 'updatedAt')
+
+
+class ReadError(Exception):
+    """A JSON read that answers an error: the HTTP status, the code and the message. openapi.json names each status."""
+
+    def __init__(self, status, code, message):
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+
+def json_read(path, read, *args, now=None):
+    """The answer data of one JSON read: `read(model, now, *args)` with the model of `path`. Raises ReadError: 404
+    NO_DATA with no file; 503 BAD_DATA for a file that the page shows as an error line or for a value that the
+    model cannot take; else the error of `read`."""
+    status, payload = load_page_data(path)
+    if status == 'missing':
+        raise ReadError(404, 'NO_DATA', 'No session is processed yet.')
+    if status == 'error':
+        raise ReadError(503, 'BAD_DATA', payload)
+    ref_now = now if now is not None else store_lib.now_utc()
+    try:
+        return read(_prepare_model(payload, ref_now), ref_now, *args)
+    except ReadError:
+        raise
+    except Exception as error:  # noqa: BLE001 - the same guard as render_file
+        raise ReadError(503, 'BAD_DATA', f'The Travelr data file {path} holds a value that the page cannot draw.') from error
+
+
+def _session_order(session):
+    return _sort_ts(session['endedAt']), session['sessionKey']
+
+
+def _cursor(session):
+    """The cursor after `session`: its sort key, so a new session at the top moves no row to the next page."""
+    raw = json.dumps([session['endedAt'], session['sessionKey']]).encode('utf-8')
+    return base64.urlsafe_b64encode(raw).decode('ascii').rstrip('=')
+
+
+def _sessions_after(sessions, cursor):
+    """The sessions after `cursor` in the order of the page (newest first). ReadError 400 for a cursor that no
+    answer gave: a character outside CURSOR_CHARS, or a value other than a JSON list of two strings. A deep JSON
+    value is a RecursionError of the decoder, also a 400: the error of the cursor, not of the data file."""
+    try:
+        if not CURSOR_CHARS.fullmatch(cursor):
+            raise ValueError(cursor)
+        mark = json.loads(base64.urlsafe_b64decode(cursor + '=' * (-len(cursor) % 4)))
+        if not (isinstance(mark, list) and len(mark) == 2 and all(isinstance(part, str) for part in mark)):
+            raise TypeError(mark)
+        ended, key = mark
+        mark = _sort_ts(ended), key
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        raise ReadError(400, 'BAD_CURSOR', 'The cursor is not the next value of an answer.') from None
+    return [session for session in sessions if _session_order(session) < mark]
+
+
+def _page_of(sessions, size):
+    items = sessions[:size]
+    return items, (_cursor(items[-1]) if len(sessions) > len(items) else None)
+
+
+def _initiative_head(block):
+    latest = block['latestWs']
+    return {
+        'id': block['id'], 'name': block['name'], 'goal': block['goal'], 'color': block['color'],
+        'isUnsorted': block['isUnsorted'], 'stateWord': block['stateWord'],
+        'stages': [{'stage': stage, 'count': block['counts'][stage]} for stage in BAR_ORDER],
+        'total': block['total'], 'activeTotal': block['activeTotal'], 'landed': block['landed'],
+        'issueTotal': block['issueTotal'], 'staleTotal': block['staleTotal'], 'dimTotal': block['dimTotal'],
+        'repos': block['repos'],
+        'latest': None if latest is None else {key: latest[key] for key in LATEST_KEYS},
+    }
+
+
+def _repo_head(repo):
+    return {
+        'name': repo['name'], 'hosts': repo['hosts'], 'lastSessionAt': repo['lastSessionAt'],
+        'isFailed': repo['isFailed'], 'isQuiet': repo['isQuiet'], 'workstreamCount': len(repo['workstreams']),
+        'issueCount': repo['issueCount'], 'staleCount': repo['staleCount'],
+        'unsortedIssueCount': len(repo['unsortedIssues']), 'nextStep': repo['nextStep'],
+    }
+
+
+def summary(model, now):
+    """TravelrSummary: the counts, the initiative rows (the Unsorted block last), the repository heads and the first
+    sessions."""
+    sessions = model['sessions']
+    first, after = _page_of(sessions, RECENT_SESSION_LIMIT)
+    gen_hours = hours_since(model['generatedAt'], now)
+    return {
+        'generatedAt': model['generatedAt'],
+        'pageStale': gen_hours is not None and gen_hours >= PAGE_STALE_HOURS,
+        'staleIssueDays': model['staleIssueDays'],
+        'counts': {
+            'sessions': len(sessions),
+            'failedSessions': sum(1 for s in sessions if s['state'] == 'update failed'),
+            'initiatives': len(model['initiatives']), 'repos': len(model['repos']),
+            'workstreams': len(model['workstreams']), 'issues': len(model['allIssues']),
+            'staleIssues': len(model['staleIssues']), 'proposals': len(model['proposals']),
+        },
+        'initiatives': [_initiative_head(block) for block in [*model['initiatives'], model['unsorted']]],
+        'repos': [_repo_head(repo) for repo in model['repos']],
+        'sessions': first,
+        'sessionsNext': after,
+    }
+
+
+def session_page(model, now, cursor=None):
+    """TravelrSessionPage: SESSION_PAGE_SIZE sessions from the start or after `cursor`, and the cursor of the next
+    page or None."""
+    sessions = model['sessions'] if cursor is None else _sessions_after(model['sessions'], cursor)
+    items, after = _page_of(sessions, SESSION_PAGE_SIZE)
+    return {'items': items, 'next': after, 'total': len(model['sessions'])}
+
+
+def repo_card(model, now, name):
+    """TravelrRepoCard: one repository card, with the issues of each workstream in this repository, as the card of
+    the page shows them."""
+    repo = next((repo for repo in model['repos'] if repo['name'] == name), None)
+    if repo is None:
+        raise ReadError(404, 'NOT_FOUND', 'The Travelr data has no repository of this name.')
+    return {
+        'repo': _repo_head(repo),
+        'latestSession': repo['latestSession'],
+        'workstreams': [{**w, 'issues': [iss for iss in w['issues'] if not iss['repo'] or iss['repo'] == name]}
+                        for w in repo['workstreams']],
+        'unsortedIssues': repo['unsortedIssues'],
+        'issuesRead': {'state': repo['issuesState'], 'readAt': repo['issuesReadAt'],
+                       'error': repo['issuesError'], 'errorAt': repo['issuesErrorAt']},
+    }
+
+
+def initiative_tree(model, now, initiative_id):
+    """TravelrInitiativeTree: the row of one initiative and its path tree (workstreams with each issue). The id
+    `unsorted` names the Unsorted block."""
+    blocks = [*model['initiatives'], model['unsorted']]
+    block = next((block for block in blocks if block['id'] == initiative_id), None)
+    if block is None:
+        raise ReadError(404, 'NOT_FOUND', 'The Travelr data has no initiative of this id.')
+    return {'initiative': _initiative_head(block), 'workstreams': block['workstreams']}
+
+
+def stale_issues(model, now):
+    """TravelrStaleIssues: the stale issue breakdown counts and the list of stale issues for the side column."""
+    items = model['staleIssues']
+    return {
+        'staleIssueDays': model['staleIssueDays'],
+        'totalIssues': len(model['allIssues']),
+        'counts': {
+            'merged': sum(1 for item in items if item['stale']['kind'] == 'merged'),
+            'inactive': sum(1 for item in items if item['stale']['kind'] == 'inactive'),
+            'drift': sum(1 for item in items if item['stale']['kind'] == 'drift'),
+        },
+        'items': items,
+    }
+
+
+def proposals(model, now):
+    """TravelrProposals: the read-only proposed tracker updates for the side column."""
+    return {
+        'staleIssueCount': len(model['staleIssues']),
+        'items': model['proposals'],
+    }

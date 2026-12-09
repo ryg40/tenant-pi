@@ -1,0 +1,64 @@
+/* The parts of the Configuratr app page that the classic page does not have: the facts line of the page header (the
+   band line "Host" and "Inventory read" of the classic page) and the open buttons of the sections and explanations.
+   configuratr.css and configuratr-look.css are copies of the server files; this file changes no rule of them. */
+.shell-main > main.cfg {
+	padding-top: 0;
+	padding-bottom: 32px;
+}
+
+main.cfg .cfg-facts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px 14px;
+	margin: 0 0 8px;
+	color: var(--td-muted, var(--mute));
+	font-size: 0.79rem;
+	line-height: 1.6;
+}
+
+main.cfg .cfg-facts strong {
+	color: var(--td-text, var(--strong-txt));
+}
+
+main.cfg .cfg-facts a {
+	color: var(--td-link, var(--accent));
+}
+
+/* A section head and an explanation head open and close their body. The button takes the look of the heading. */
+main.cfg .cfg-open {
+	display: inline-flex;
+	align-items: baseline;
+	gap: 0.45em;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+main.cfg .cfg-open::before {
+	content: '\25B8';
+	color: var(--td-muted, var(--mute));
+	font-size: 0.8em;
+}
+
+main.cfg .cfg-open[aria-expanded='true']::before {
+	content: '\25BE';
+}
+
+main.cfg .cfg-open:focus-visible {
+	outline: 2px solid var(--td-focus, var(--focus));
+	outline-offset: 2px;
+}
+
+main.cfg .cfg-explain > h3 .cfg-open code {
+	font-size: 0.8em;
+}
+
+main.cfg .cfg-loading {
+	color: var(--td-muted, var(--mute));
+	font-style: italic;
+}

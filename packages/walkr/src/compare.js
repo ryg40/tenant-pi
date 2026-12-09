@@ -1,6 +1,5 @@
 import { A2UI_BASIC_CATALOG, A2UI_LIMITS, A2UI_MAX_LENGTH, A2UI_OPTION_DETAILS, A2UI_READ_ONLY, A2UI_VERSION, createA2uiHost } from "./a2ui.js";
 import { createSessionPreview } from "./compare-a2ui.js";
-import { createFeedbackView } from "./feedback.js";
 import { mountFrameZoom } from "./frame-zoom.js";
 import {
   PICKR_LIMITS, PICKR_OVERLAY_ATTR, applyPickrKey, chainAtPoint, chainFromElement,
@@ -35,8 +34,6 @@ export const FEEDBACK_ROUND = "@feedback";
 // LIMITS.text of src/compare-store.js: the most characters of the note and of each column comment.
 const TEXT_MAX = 8000;
 const LAST_ROUND = 20; // LIMITS.rounds of src/compare-store.js: a session of this round takes no nextRound.
-const REQUEST_BYTES_MAX = 8 * 1024 * 1024; // readBody limit of src/feedback-server.js.
-const DRAFT_STORAGE_ERROR = "Browser storage did not save your draft. Keep this tab open until you submit.";
 // The cut of a text or markdown preview in a card of the decision panel: at most this many characters and lines.
 // Seven cards hold at most 4200 characters of preview text. An HTML preview goes by the path of its frame.
 const PREVIEW_CHARS = 600, PREVIEW_LINES = 8;
@@ -189,11 +186,96 @@ const hasFeedback = (draft) => hasComments(draft) || hasMarks(draft);
 const overLong = (draft) => Object.values(draft.comments ?? {}).some((text) => typeof text === "string" && text.length > TEXT_MAX)
   || (Array.isArray(draft.pickr) && draft.pickr.some((item) => typeof item?.comment === "string" && item.comment.length > TEXT_MAX));
 
+function chipText(item) {
+  if (item.type === "feedback") return item.workflow ? `Feedback · ${item.workflow}` : "Feedback";
+  return item.workflow ? `Compare · ${item.workflow}` : "Compare";
+}
+
+function rowOriginText(item) {
+  const parts = [];
+  if (item?.herdr?.workspace) parts.push(`Herdr: ${item.herdr.workspace}`);
+  if (item?.repo?.name) parts.push(`Repo: ${item.repo.name}`);
+  return parts.join(" · ");
+}
+
+function rowState(item) {
+  if (isFeedback(item)) {
+    if (item.status === "submitted") return "Submitted";
+    if (item.pendingExpands > 0) return "Expanding options...";
+    if (item.answeredCount > 0) return `${item.answeredCount}/${item.actionableCount} answered`;
+    return item.actionableCount > 1 ? `Waiting (${item.actionableCount} items)` : "Waiting for feedback";
+  }
+  if (!isCompare(item)) return item.state;
+  return item.status === "open" ? "Waiting for your pick" : item.pick === null ? "No option fitted" : `Picked: ${item.pickLabel}`;
+}
+
+// The phase of a row for the rail: "waiting" (the owner must answer), "agent" (the agent works on it) or "closed".
+function rowPhase(item) {
+  if (isFeedback(item)) {
+    if (item.awaitsAgent) return "agent";
+    if (item.status === "submitted") return "closed";
+    return item.pendingExpands > 0 ? "agent" : "waiting";
+  }
+  if (isCompare(item)) return item.status === "open" ? "waiting" : "closed";
+  return "closed";
+}
+const PHASE_LABELS = { waiting: "Waiting for you", agent: "Waiting for the agent", closed: "Closed" };
+
+/**
+ * One row of the session list as data: the data attributes of its button, and its parts, each a span with a class, a
+ * text and optional data attributes and title. bootCompare draws it as DOM nodes, and sessionRowsHtml as markup for the
+ * first view that the Walkr server draws into the fallback page of the app, so both draw the same nodes.
+ */
+export function sessionRow(item, selected = null) {
+  const phase = rowPhase(item), chip = chipText(item), state = rowState(item);
+  const readable = isCompare(item) || isFeedback(item);
+  // A later round of a comparison or feedback session.
+  const round = readable && item.round > 1 ? `Round ${item.round}` : "";
+  const origin = readable ? rowOriginText(item) : "";
+  const meta = `${localTime(item.time, "time unknown")} · ${state}`;
+  const row = {
+    data: { session: item.ref, type: item.type, phase }, current: item.ref === selected,
+    phaseLabel: PHASE_LABELS[phase], isNew: Boolean(item.isNew), chip, workflow: item.workflow ?? null,
+    round, title: item.title ?? "", origin, meta,
+    label: `${PHASE_LABELS[phase]}. ${item.isNew ? "New. " : ""}${chip}: ${item.title}. ${origin ? `${origin}. ` : ""}${round ? `${round}. ` : ""}${state}.`,
+  };
+  if (!globalThis.__WALKR_APP_ONLY__) {
+    row.top = [{ className: "cmp-phase", text: PHASE_LABELS[phase] }];
+    if (item.isNew) row.top.push({ className: "cmp-badge", text: "New" });
+    row.top.push({ className: "cmp-type", text: chip, data: item.workflow ? { type: item.type, workflow: item.workflow } : { type: item.type } });
+    if (round) row.top.push({ className: "cmp-round", text: round });
+    row.parts = [{ className: "cmp-row-title", text: item.title }];
+    if (origin) row.parts.push({ className: "cmp-row-origin", text: origin, title: origin });
+    row.parts.push({ className: "cmp-row-meta", text: meta });
+  }
+  return row;
+}
+
+const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+const dataHtml = (data) => Object.entries(data).map(([key, value]) => ` data-${key}="${escapeHtml(value)}"`).join("");
+const partHtml = (part) => `<span class="${part.className}"${part.data ? dataHtml(part.data) : ""}${part.title === undefined ? "" : ` title="${escapeHtml(part.title)}"`}>${part.text == null ? "" : escapeHtml(part.text)}</span>`;
+
+/**
+ * The rows of the session list (newest first, as GET api/history gives them) as the markup of the <li> elements of
+ * #sessions, with each value escaped: a title is user content. No style attribute and no script.
+ */
+export function sessionRowsHtml(rows, selected = null) {
+  return rows.map((item) => {
+    const row = sessionRow(item, selected);
+    return `<li><button type="button"${dataHtml(row.data)}${row.current ? ' aria-current="true"' : ""} aria-label="${escapeHtml(row.label)}">`
+      + `<span class="cmp-row-top">${row.top.map(partHtml).join("")}</span>${row.parts.map(partHtml).join("")}</button></li>`;
+  }).join("");
+}
+
+/** The Feedback module of the page: a path relative to this file. The app page names the path that the server sends. */
+const FEEDBACK_MODULE = "./feedback.js";
+
 /**
  * The Walkr page: the list of the Compare sessions, newest first, and the selected session with pick, comment and
  * submit.
  */
-export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refreshMs = 2000 } = {}) {
+export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refreshMs = 2000, feedbackModule = FEEDBACK_MODULE, previewModule = null, onChrome = null } = {}) {
+  const managedChrome = typeof onChrome === "function";
   const doc = win.document, $ = (id) => doc.getElementById(id), body = doc.body.dataset;
   const api = "/_walkr/compare/api";
   const feedbackApi = "/_walkr/feedback/api";
@@ -221,6 +303,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   };
 
   let sessions = [], selected = hashId(), view = null, feedbackView = null, record = null, loaded = "", stageKey = "", contextKey = "", recordKey = "", roundsKey = "", originKey = null, single = 0;
+  let filterValue = "", historyLoaded = false, inRender = false;
   const readStoredPending = () => { try { return JSON.parse(stored("pending", "null")); } catch { return null; } };
   // A request that is not confirmed yet, also from an earlier load of the page: a retry sends it unchanged.
   let pending = readStoredPending();
@@ -255,25 +338,30 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   const pickrFrames = new Map();
   // Each read of an option document goes through the prototypes of this window: see safeDom in src/pickr.js.
   const dom = safeDom(win);
-  // The decision panel. It is drawn again only for another session or status; a redraw of the page keeps the note.
+  // The decision panel. Lazily mounted when a Compare session opens so the initial session-list view does no A2UI work.
   // `decisionText` shows a submitted result as plain text when the surface refuses it (the result is over the A2UI limits).
-  let decisionKey = "", decisionLocked = false, decisionRefused = false;
-  const decision = createA2uiHost(doc, { onAction: decide, onChange: changed });
-  const decisionText = make("section", "cmp-result");
-  decisionText.hidden = true;
-  // The receipt line below the result text. It stands outside the surface: an A2UI Text takes no role, and the line
-  // changes with no new draw of the panel.
-  const receipt = make("p", "cmp-receipt");
-  receipt.setAttribute("role", "status");
-  receipt.hidden = true;
-  $("decision").replaceChildren(decision.element, decisionText, receipt);
+  let decisionKey = "", decisionLocked = false, decisionRefused = false, decision = null, decisionText = null, receipt = null;
+  function ensureDecision() {
+    if (decision) return decision;
+    decision = createA2uiHost(doc, { onAction: decide, onChange: changed });
+    decisionText = make("section", "cmp-result");
+    decisionText.hidden = true;
+    // The receipt line below the result text. It stands outside the surface: an A2UI Text takes no role, and the line
+    // changes with no new draw of the panel.
+    receipt = make("p", "cmp-receipt");
+    receipt.setAttribute("role", "status");
+    receipt.hidden = true;
+    $("decision").replaceChildren(decision.element, decisionText, receipt);
+    return decision;
+  }
   let listOpen = stored("list") ? stored("list") === "open" : !selected;
   // At 900 px or less the list of a Feedback session is a drawer over the board: it starts closed for each session.
   const narrow = () => { try { return Boolean(win.matchMedia?.("(max-width: 900px)").matches); } catch { return false; } };
   let drawerSession = "";
   const folds = new Map(); // Layout only, reset when the selected session changes.
 
-  const preview = createSessionPreview(doc, { select, render, pick: pickOption, comment: commentOption,
+  const previewActions = {
+    select, render, pick: pickOption, comment: commentOption, managedChrome,
     tab(at) {
       single = at;
       pickrActive.optionId = null;
@@ -285,55 +373,79 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     pickrAttach: registerPickrOption,
     pickrClear: clearPickrFrames,
     pickrLayout() { win.setTimeout(drawPickrOverlays, 0); },
-  });
-  const feedbackUi = $("feedbackWork") ? createFeedbackView(win, $("feedbackWork"), {
-    // `expand` and `respond` answer true when the send started, so the view knows that the lock ends the action.
-    expand(sessionId, itemId, optionIds) {
-      if (!feedbackView || feedbackView.sessionId !== sessionId || busy || pending) return false;
-      void send({ mode: "feedback", op: "expand", sessionId, body: { actionId: newId(), itemId, optionIds } });
-      return true;
-    },
-    respond(sessionId, responses, note) {
-      if (!feedbackView || feedbackView.sessionId !== sessionId || busy || pending) return false;
-      const reqBody = { actionId: newId(), responses, ...(note ? { note } : {}) };
-      if (new TextEncoder().encode(JSON.stringify(reqBody)).length > REQUEST_BYTES_MAX) {
-        error = responses.length > 1
-          ? "This batch exceeds the 8 MiB request limit. Submit fewer items at one time."
-          : "This response exceeds the 8 MiB request limit. Submit fewer items at one time or shorten comments and Pickr marks.";
-        drawAlert();
-        return false;
-      }
-      void send({ mode: "feedback", op: "respond", sessionId, body: reqBody });
-      return true;
-    },
-    draftStorage(ok) {
-      if (!ok) {
-        if (!error || error.startsWith("At most ")) {
-          error = DRAFT_STORAGE_ERROR;
-          drawAlert();
-        }
-      } else if (error === DRAFT_STORAGE_ERROR) {
-        error = "";
-        drawAlert();
-      }
-    },
-    pickrAttach: registerPickrOption,
-    pickrDetach: detachPickrOption,
-    pickrClear: clearPickrFrames,
-    pickrLayout() { win.setTimeout(drawPickrOverlays, 0); },
-    pickrRefresh() {
-      drawPickrLists();
-      drawPickrOverlays();
-    },
-  }) : null;
+  };
+  let preview = !previewModule && typeof createSessionPreview === "function" ? createSessionPreview(doc, previewActions) : null;
+  let previewLoad = null;
+  const PREVIEW_LOAD_ERROR = "Could not load the A2UI renderer. Reload the page to retry.";
+  function ensurePreview() {
+    if (closed || preview || !previewModule || previewLoad) return;
+    previewLoad = import(/* @vite-ignore */ previewModule).then((mod) => {
+      previewLoad = null;
+      if (closed) return;
+      preview = mod.createSessionPreview(doc, previewActions);
+      if (error === PREVIEW_LOAD_ERROR) error = "";
+      render();
+    }).catch(() => {
+      previewLoad = null;
+      // The owner can switch back to Current before the load fails: then no alert.
+      if (closed || renderer !== "a2ui") return;
+      // Chromium keeps a failed module for the life of the page, and the Compare routes refuse a query string, so
+      // only a reload retries.
+      error = PREVIEW_LOAD_ERROR;
+      drawAlert();
+    });
+  }
+  const FEEDBACK_CSS = "/_walkr/compare/feedback.css";
+  let feedbackUi = null, feedbackUiLoad = null;
+  function ensureFeedbackUi() {
+    if (closed) return Promise.resolve(null);
+    const host = $("feedbackWork");
+    if (!host) return Promise.resolve(null);
+    if (doc.head && !doc.head.querySelector(`link[href="${FEEDBACK_CSS}"]`)) {
+      const link = doc.createElement("link");
+      link.rel = "stylesheet";
+      link.href = FEEDBACK_CSS;
+      link.addEventListener("load", () => {
+        if (closed) return;
+        feedbackUi?.remeasure?.();
+        if (feedbackView) drawPickrOverlays();
+      }, { once: true });
+      link.addEventListener("error", () => link.remove(), { once: true });
+      doc.head.append(link);
+    }
+    if (feedbackUi) return Promise.resolve(feedbackUi);
+    // A specifier in a variable: a bundler leaves the Feedback code out of the bundle of the app page, which loads it
+    // here, after the first view, as the classic page does.
+    return (feedbackUiLoad ??= import(/* @vite-ignore */ feedbackModule).then(({ mountFeedback }) => {
+      if (closed) return null;
+      feedbackUi = mountFeedback(win, host, {
+        canSend: (sessionId) => Boolean(feedbackView && feedbackView.sessionId === sessionId && !busy && !pending),
+        expand: (sessionId, reqBody) => { void send({ mode: "feedback", op: "expand", sessionId, body: reqBody }); },
+        respond: (sessionId, reqBody) => { void send({ mode: "feedback", op: "respond", sessionId, body: reqBody }); },
+        newId,
+        getError: () => error,
+        setError: (next) => { error = next; drawAlert(); },
+        pickrAttach: registerPickrOption,
+        pickrDetach: detachPickrOption,
+        pickrClear: clearPickrFrames,
+        pickrLayout: () => { win.setTimeout(drawPickrOverlays, 0); },
+        pickrRefresh: () => { drawPickrLists(); drawPickrOverlays(); },
+      });
+      return feedbackUi;
+    }).catch((err) => {
+      feedbackUiLoad = null;
+      throw err;
+    }));
+  }
   function switchRenderer(value) {
     if (renderer === value) return;
     renderer = value;
+    if (error === PREVIEW_LOAD_ERROR) error = "";
     if (feedbackView) {
       render();
       return;
     }
-    preview.clear(); stageKey = ""; roundsKey = "";
+    preview?.clear(); stageKey = ""; roundsKey = "";
     clearPickrFrames();
     closePickrPop();
     for (const zoom of zooms.splice(0)) zoom.close();
@@ -342,8 +454,9 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   }
 
   const newId = () => win.crypto?.randomUUID ? win.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const activeFilter = () => (managedChrome ? filterValue : $("typeFilter")?.value ?? filterValue);
   const shown = () => {
-    const raw = $("typeFilter").value;
+    const raw = activeFilter();
     if (!raw) return sessions;
     const [kind, workflow] = raw.split(":");
     return sessions.filter((item) => (!kind || item.type === kind) && (!workflow || item.workflow === workflow));
@@ -385,6 +498,10 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   }
 
   function drawAlert() {
+    if (globalThis.__WALKR_APP_ONLY__ || managedChrome) {
+      if (!inRender) emitChrome();
+      return;
+    }
     $("alert").hidden = !error && !pending;
     $("alertText").textContent = error || (pending ? "A request is not confirmed. Retry the same request." : "");
     $("resolve").hidden = !pending;
@@ -403,6 +520,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       // Only an answer for this session with a result proves the save. Any other answer keeps the request for a retry.
       if (answer?.view?.sessionId !== item.sessionId || !answer.result) throw Object.assign(new Error("The server answer did not confirm the save."), { code: "MALFORMED" });
       clearPending(item);
+      if (item.mode === "feedback" && !feedbackUi) await ensureFeedbackUi().catch(() => null);
       if (item.mode === "feedback" && item.op === "respond" && item.body?.note && answer.result.outcome === "submitted") {
         feedbackUi?.noteDelivered(item.sessionId);
       }
@@ -439,7 +557,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     }
     readGeneration += 1;
     selected = sessionId; view = null; feedbackView = null; record = null; loaded = ""; single = 0;
-    if (error === DRAFT_STORAGE_ERROR || error.startsWith("This batch exceeds ") || error.startsWith("This response exceeds ")) error = "";
+    if (feedbackUi?.isFeedbackAlert(error)) error = "";
     contextKey = "";
     folds.clear();
     clearPickrFrames();
@@ -462,6 +580,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       const answer = await call("/history");
       if (stale()) return;
       sessions = answer.rows; // Newest first.
+      historyLoaded = true;
       const row = sessions.find((item) => item.ref === selected);
       if (selected && !row) { error = "This session is not in the saved sessions."; selected = null; view = null; feedbackView = null; record = null; }
       // A record that the server cannot read: the page shows its error code and changes nothing.
@@ -477,14 +596,19 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
         feedbackView = null;
         loaded = `${row.sessionId}/${row.updatedAt}/${row.isNew}`;
         if (view.isNew) call(`/sessions/${wanted}/seen`, { method: "POST", body: "{}" }).catch(() => {});
-      } else if (isFeedback(row) && !busy && loaded !== `feedback:${row.sessionId}/${row.updatedAt}/${row.revision}/${row.isNew}`) {
+      } else if (isFeedback(row) && !busy && (loaded !== `feedback:${row.sessionId}/${row.updatedAt}/${row.revision}/${row.isNew}` || ($("feedbackWork") && !feedbackUi))) {
         const wanted = row.sessionId;
-        const fresh = (await feedbackCall(`/sessions/${wanted}`)).view;
-        if (stale() || wanted !== selected || fresh.sessionId !== wanted) return;
+        const fbKey = `feedback:${row.sessionId}/${row.updatedAt}/${row.revision}/${row.isNew}`;
+        const [fbReply] = await Promise.all([
+          loaded !== fbKey ? feedbackCall(`/sessions/${wanted}`) : Promise.resolve({ view: feedbackView }),
+          ensureFeedbackUi(),
+        ]);
+        const fresh = fbReply.view;
+        if (stale() || wanted !== selected || !fresh || fresh.sessionId !== wanted) return;
         if (feedbackView?.sessionId === wanted && fresh.revision < feedbackView.revision) return;
         feedbackView = fresh;
         view = null;
-        loaded = `feedback:${row.sessionId}/${row.updatedAt}/${row.revision}/${row.isNew}`;
+        loaded = fbKey;
         if (feedbackView.isNew) feedbackCall(`/sessions/${wanted}/seen`, { method: "POST", body: "{}" }).catch(() => {});
       }
       if (!pending && error.startsWith("Could not read")) error = "";
@@ -495,24 +619,18 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     render();
   }
 
-  function chipText(item) {
-    if (item.type === "feedback") return item.workflow ? `Feedback · ${item.workflow}` : "Feedback";
-    return item.workflow ? `Compare · ${item.workflow}` : "Compare";
-  }
-
-  function rowOriginText(item) {
-    const parts = [];
-    if (item?.herdr?.workspace) parts.push(`Herdr: ${item.herdr.workspace}`);
-    if (item?.repo?.name) parts.push(`Repo: ${item.repo.name}`);
-    return parts.join(" · ");
-  }
-
-  function drawOrigin(target) {
-    const slot = $("origin");
-    if (!slot) return;
+  function originParts(target) {
     const parts = [];
     if (target?.herdr?.workspace) parts.push(`Herdr space ${target.herdr.workspace}`);
     if (target?.repo?.name) parts.push(`Repository ${target.repo.name}${target.repo.revision ? ` at ${target.repo.revision}` : ""}`);
+    return parts;
+  }
+
+  function drawOrigin(target) {
+    if (globalThis.__WALKR_APP_ONLY__ || managedChrome) return;
+    const slot = $("origin");
+    if (!slot) return;
+    const parts = originParts(target);
     const key = parts.join("\0");
     if (key === originKey) return;
     originKey = key;
@@ -524,40 +642,17 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     }));
   }
 
-  function rowState(item) {
-    if (isFeedback(item)) {
-      if (item.status === "submitted") return "Submitted";
-      if (item.pendingExpands > 0) return "Expanding options...";
-      if (item.answeredCount > 0) return `${item.answeredCount}/${item.actionableCount} answered`;
-      return item.actionableCount > 1 ? `Waiting (${item.actionableCount} items)` : "Waiting for feedback";
-    }
-    if (!isCompare(item)) return item.state;
-    return item.status === "open" ? "Waiting for your pick" : item.pick === null ? "No option fitted" : `Picked: ${item.pickLabel}`;
-  }
-
-  // The phase of a row for the rail: "waiting" (the owner must answer), "agent" (the agent works on it) or "closed".
-  function rowPhase(item) {
-    if (isFeedback(item)) {
-      if (item.awaitsAgent) return "agent";
-      if (item.status === "submitted") return "closed";
-      return item.pendingExpands > 0 ? "agent" : "waiting";
-    }
-    if (isCompare(item)) return item.status === "open" ? "waiting" : "closed";
-    return "closed";
-  }
-  const PHASE_LABELS = { waiting: "Waiting for you", agent: "Waiting for the agent", closed: "Closed" };
-
   function pickOption(id) {
     if (!view || view.status !== "open" || pending || busy) return;
     draft.pick = draft.pick === id ? null : id;
     draft.none = false;
-    if (!decisionRefused) decision.apply([{ version: A2UI_VERSION, updateDataModel: { surfaceId: DECISION, path: "/pick", value: draft.pick ? [draft.pick] : [] } }]);
+    if (!decisionRefused && decision) decision.apply([{ version: A2UI_VERSION, updateDataModel: { surfaceId: DECISION, path: "/pick", value: draft.pick ? [draft.pick] : [] } }]);
     render();
   }
 
   function syncDecisionFeedback(before) {
     const after = { commented: hasFeedback(draft), overlong: overLong(draft) };
-    for (const name of Object.keys(after)) if (!decisionRefused && before[name] !== after[name]) {
+    for (const name of Object.keys(after)) if (!decisionRefused && decision && before[name] !== after[name]) {
       decision.apply([{ version: A2UI_VERSION, updateDataModel: { surfaceId: DECISION, path: `/${name}`, value: after[name] } }]);
     }
   }
@@ -570,12 +665,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   }
 
   // ---- Pickr: hover reticle, wheel depth, part marks and comment dialog ----
-  const feedbackHasOpenPreview = (fb) => Boolean(fb?.items?.some((item) => item.status === "open" && !item.response && item.kind === "component" && item.preview));
-  const feedbackHasSavedMarks = (fb) => Boolean(fb?.items?.some((item) =>
-    (Array.isArray(item.response?.pickr) && item.response.pickr.length > 0)
-    || (Array.isArray(item.rounds) && item.rounds.some((r) => Array.isArray(r.response?.pickr) && r.response.pickr.length > 0)),
-  ));
-  const canEditPickr = () => Boolean(!busy && !pending && (feedbackView ? feedbackHasOpenPreview(feedbackView) : view?.status === "open"));
+  const canEditPickr = () => Boolean(!busy && !pending && (feedbackView ? feedbackUi?.hasOpenPreview(feedbackView) : view?.status === "open"));
   const canEditEntry = (entry) => Boolean(canEditPickr() && (!feedbackView || entry?.editable));
   const pickrLive = (entry = null) => Boolean(pickrOn && (entry ? canEditEntry(entry) : canEditPickr()));
   const activeMarks = () => (view?.status === "open" ? draft.pickr : view?.result?.pickr ?? []);
@@ -749,7 +839,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
         position: "absolute",
         right: winW && r.right > winW - 10 ? "2px" : "-8px",
         top: r.top < 10 ? "2px" : "-9px",
-        font: `700 11px/18px ${pal.mono}`, color: pal.markFg, background: color, borderRadius: "999px",
+        font: `700 10px/18px ${pal.mono}`, color: pal.markFg, background: color, borderRadius: "999px",
         minWidth: "18px", height: "18px", display: "inline-flex", alignItems: "center", justifyContent: "center",
         padding: "0 6px", boxShadow: `0 0 0 2px ${pal.card}`,
       }, "Note"));
@@ -806,7 +896,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     const ls = dom.style(entry.retLabel);
     Object.assign(ls, {
       background: `color-mix(in srgb, ${pal.card} 95%, transparent)`, color: pal.strong,
-      border: `1px solid ${pal.border}`, boxShadow: `0 2px 10px ${pal.shadow}`, font: `11px/1.4 ${pal.mono}`,
+      border: `1px solid ${pal.border}`, boxShadow: `0 2px 10px ${pal.shadow}`, font: `10px/1.4 ${pal.mono}`,
       maxWidth: entry.isInline && winW ? `${Math.max(120, winW - 16)}px` : "calc(100vw - 16px)",
     });
     const gap = 8;
@@ -901,21 +991,24 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   }
 
   function syncPickrChrome() {
-    const toggle = $("pickrToggle");
+    const toggle = globalThis.__WALKR_APP_ONLY__ || managedChrome ? null : $("pickrToggle");
     const bar = $("pickrBar");
     const hint = $("pickrHint");
-    if (!toggle || !bar) return;
     const inCompare = Boolean(view && !feedbackView);
     const inFeedback = Boolean(feedbackView);
-    const openTarget = inCompare ? view.status === "open" : inFeedback && feedbackHasOpenPreview(feedbackView);
+    const openTarget = inCompare ? view.status === "open" : inFeedback && Boolean(feedbackUi?.hasOpenPreview(feedbackView));
     const hasSavedMarks = inCompare
       ? view.status !== "open" && activeMarks().length > 0
-      : inFeedback && !openTarget && feedbackHasSavedMarks(feedbackView);
+      : inFeedback && !openTarget && Boolean(feedbackUi?.hasSavedMarks(feedbackView));
 
-    toggle.hidden = !openTarget;
-    toggle.disabled = !openTarget || busy || Boolean(pending);
-    toggle.setAttribute("aria-pressed", String(openTarget && pickrOn));
-    toggle.textContent = pickrOn ? "Pickr on" : "Pickr off";
+    if (!globalThis.__WALKR_APP_ONLY__ && toggle) {
+      toggle.hidden = !openTarget;
+      toggle.disabled = !openTarget || busy || Boolean(pending);
+      toggle.setAttribute("aria-pressed", String(openTarget && pickrOn));
+      toggle.textContent = pickrOn ? "Pickr on" : "Pickr off";
+    }
+    if ((globalThis.__WALKR_APP_ONLY__ || managedChrome) && !inRender) emitChrome();
+    if (!bar) return;
 
     bar.hidden = !openTarget && !hasSavedMarks;
     if (bar.hidden) return;
@@ -1513,7 +1606,8 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
 
   function layoutColumns() {
     const columns = view && viewMode() === "columns";
-    $("showAll").hidden = !columns || !folds.size;
+    if (!globalThis.__WALKR_APP_ONLY__ && !managedChrome) $("showAll").hidden = !columns || !folds.size;
+    else if (!inRender) emitChrome();
     $("stage").classList.toggle("has-folds", Boolean(columns && folds.size));
     $("stage").classList.toggle("is-grid-2x2", Boolean(columns && view.options.length >= 4 && folds.size === 0));
     const tracks = [];
@@ -1601,6 +1695,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   // field. A new draw of the same panel gives the focus back to the same control, so the first show of the Next round
   // cards keeps the focus on the card that the owner just selected, and the note keeps its caret.
   function focusOf() {
+    if (!decision) return null;
     const active = doc.activeElement;
     const part = active && decision.element.contains(active) ? active.closest("[data-a2ui-id]") : null;
     if (!part) return null;
@@ -1609,7 +1704,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       caret: text ? [active.selectionStart, active.selectionEnd, active.selectionDirection, active.scrollTop] : null };
   }
   function refocus(spot) {
-    const part = spot && [...decision.element.querySelectorAll("[data-a2ui-id]")].find((node) => node.dataset.a2uiId === spot.id);
+    const part = decision && spot && [...decision.element.querySelectorAll("[data-a2ui-id]")].find((node) => node.dataset.a2uiId === spot.id);
     if (!part) return;
     const target = [part, ...part.querySelectorAll("input, textarea, button")]
       .find((node) => node.tagName === spot.tag && (spot.value === null || node.value === spot.value));
@@ -1624,7 +1719,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
 
   // The selection and the scroll of the note, apart from the focus: a new draw of the same panel puts them back, also
   // when another control has the focus.
-  const noteField = () => decision.element.querySelector('[data-a2ui-id="note"] textarea');
+  const noteField = () => decision?.element.querySelector('[data-a2ui-id="note"] textarea') ?? null;
   function noteSpot() {
     const field = noteField();
     return field ? [field.selectionStart, field.selectionEnd, field.selectionDirection, field.scrollTop] : null;
@@ -1650,6 +1745,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
 
   // Take the panel away: no control of it stays live.
   function clearDecision() {
+    if (!decision) return;
     decision.apply([{ version: A2UI_VERSION, deleteSurface: { surfaceId: DECISION } }]);
     decisionText.hidden = true;
     decisionText.replaceChildren();
@@ -1664,6 +1760,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       decisionKey = "";
       return;
     }
+    ensureDecision();
     const locked = busy || Boolean(pending);
     if (view.status === "open" && (draft.pick || draft.none)) draft.chose = true;
     const key = `${view.sessionId}/${view.status}/${view.status === "open" ? showsNextCards(view, draft) : Boolean(view.outcome)}`;
@@ -1697,6 +1794,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   // the result, so a session with an outcome and no receipt shows no line. The text only changes on a new value, so a
   // screen reader announces each change once. `loaded` reads the view again after the write, because it moves `updatedAt`.
   function drawReceipt() {
+    if (!receipt) return;
     const text = !view || view.status === "open" || (!view.receivedAt && view.outcome) ? ""
       : view.receivedAt ? `The agent received your result at ${localTime(view.receivedAt)}.` : "Waiting for the agent to read your result.";
     if (receipt.textContent !== text) receipt.textContent = text;
@@ -1718,6 +1816,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     if (key === roundsKey) return;
     roundsKey = key;
     if (!feedbackView && renderer === "a2ui") {
+      if (!preview) { ensurePreview(); $("rounds").hidden = true; return; }
       const lines = [...(earlier ? [{ prefix: `Round ${active.round ?? 2}. Earlier round:`, title: earlierRow?.title ?? earlier, target: earlierRow?.ref }] : []),
         ...later.map((item) => ({ prefix: "Next round:", title: item.title, target: item.ref }))];
       preview.rounds(lines); $("rounds").hidden = !lines.length;
@@ -1745,98 +1844,201 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     $("rounds").hidden = !lines.length;
   }
 
-  function render() {
-    if (closed) return;
-    const isFb = Boolean(feedbackView);
-    const isPreview = !isFb && renderer === "a2ui";
-    $("app").dataset.mode = isFb ? "feedback" : view ? "compare" : "";
-    if (isFb && feedbackView.sessionId !== drawerSession) {
-      drawerSession = feedbackView.sessionId;
-      if (narrow()) listOpen = false;
-    }
-    $("renderer").value = renderer;
-    $("renderer").disabled = isFb;
-    $("showAll").setAttribute("aria-controls", isPreview ? "aStage" : "stage");
-    drawDecision();
-    drawReceipt();
-    drawRounds();
-    const list = shown();
-    const fresh = sessions.filter((item) => item.isNew).length;
-    $("app").classList.toggle("is-list-closed", !listOpen);
-    $("toggleList").setAttribute("aria-expanded", String(listOpen));
-    const waiting = sessions.filter((item) => rowPhase(item) === "waiting").length;
-    $("waitCount").hidden = !waiting;
-    $("waitCount").textContent = waiting ? `${waiting} waiting` : "";
-    $("newCount").hidden = !fresh;
-    $("newCount").textContent = fresh ? `${fresh} new` : "";
-    // The filter lists the workflows of the saved sessions (Compare and Feedback).
+  function workflowEntries() {
     const wfEntries = [...new Map(sessions.filter((item) => item.workflow).map((item) => [`${item.type}:${item.workflow}`, item])).values()]
       .sort((a, b) => order(a.workflow, b.workflow) || order(a.type, b.type));
     const wfCounts = new Map();
     for (const item of wfEntries) wfCounts.set(item.workflow, (wfCounts.get(item.workflow) ?? 0) + 1);
+    return wfEntries.map((item) => ({
+      value: `${item.type}:${item.workflow}`,
+      label: wfCounts.get(item.workflow) > 1 ? `${item.type === "feedback" ? "Feedback" : "Compare"} · ${item.workflow}` : item.workflow,
+    }));
+  }
+
+  function buildChromeState() {
+    const isFb = Boolean(feedbackView);
+    const isPreview = !isFb && renderer === "a2ui";
+    const workflows = workflowEntries();
+    if (filterValue && !workflows.some((item) => item.value === filterValue)) filterValue = "";
+    const list = shown();
+    const index = list.findIndex((item) => item.ref === selected);
+    const currentViewMode = view ? viewMode() : "";
+    const columns = Boolean(view && !isFb && currentViewMode === "columns");
+    const openTarget = isFb ? Boolean(feedbackUi?.hasOpenPreview(feedbackView)) : Boolean(view && view.status === "open");
+    const head = isFb ? {
+      typeVisible: true,
+      typeText: `Feedback · ${feedbackView.workflow}`,
+      typeKind: "feedback",
+      typeWorkflow: feedbackView.workflow,
+      originItems: originParts(feedbackView),
+      title: feedbackView.title,
+      stateText: feedbackUi?.statusText(feedbackView) ?? (feedbackView.status === "submitted" ? "Submitted" : "Waiting for feedback"),
+      stateStatus: feedbackView.status === "submitted" ? "submitted" : "open",
+    } : view ? {
+      typeVisible: true,
+      typeText: `Compare · ${view.workflow}`,
+      typeKind: "compare",
+      typeWorkflow: view.workflow,
+      originItems: originParts(view),
+      title: view.title,
+      stateText: view.status !== "open" ? "Submitted" : "Waiting for your pick",
+      stateStatus: view.status !== "open" ? "submitted" : "open",
+    } : {
+      typeVisible: Boolean(record),
+      typeText: record ? (record.type === "feedback" ? "Feedback" : "Compare") : "",
+      typeKind: record ? record.type : "",
+      typeWorkflow: null,
+      originItems: [],
+      title: record ? record.title : "Walkr sessions",
+      stateText: record ? record.state : "",
+      stateStatus: "",
+    };
+    const showTabs = Boolean(view && !isFb && !isPreview && currentViewMode === "single");
+    const picked = view ? (view.status !== "open" ? view.result.pick : draft.pick) : null;
+    const activeTab = view ? Math.min(single, view.options.length - 1) : 0;
+    return {
+      loaded: historyLoaded,
+      mode: isFb ? "feedback" : view ? "compare" : "",
+      listOpen,
+      waitCount: sessions.filter((item) => rowPhase(item) === "waiting").length,
+      newCount: sessions.filter((item) => item.isNew).length,
+      canNewer: list.length > 0 && index !== 0,
+      canOlder: list.length > 0 && index !== list.length - 1,
+      filterValue,
+      workflows,
+      renderer,
+      rendererDisabled: isFb,
+      viewMode: currentViewMode,
+      viewModeDisabled: !view,
+      viewModes: view ? Object.keys(VIEWS).map((value) => ({ value, label: VIEWS[value] })) : [],
+      showAllVisible: Boolean(columns && folds.size > 0),
+      showAllControls: isPreview ? "aStage" : "stage",
+      pickrVisible: openTarget,
+      pickrDisabled: !openTarget || busy || Boolean(pending),
+      pickrOn: Boolean(openTarget && pickrOn),
+      rows: list.map((item) => sessionRow(item, selected)),
+      head,
+      alert: {
+        visible: Boolean(error || pending),
+        text: error || (pending ? "A request is not confirmed. Retry the same request." : ""),
+        hasPending: Boolean(pending),
+        busy,
+      },
+      tabs: {
+        visible: showTabs,
+        items: showTabs ? view.options.map((item, at) => ({
+          optionId: item.optionId,
+          label: item.label,
+          selected: at === activeTab,
+          picked: item.optionId === picked,
+        })) : [],
+      },
+    };
+  }
+
+  function applyClassicChrome(state) {
+    $("app").dataset.mode = state.mode;
+    $("app").classList.toggle("is-list-closed", !state.listOpen);
+    $("toggleList").setAttribute("aria-expanded", String(state.listOpen));
+    $("waitCount").hidden = !state.waitCount;
+    $("waitCount").textContent = state.waitCount ? `${state.waitCount} waiting` : "";
+    $("newCount").hidden = !state.newCount;
+    $("newCount").textContent = state.newCount ? `${state.newCount} new` : "";
+    $("newer").disabled = !state.canNewer;
+    $("older").disabled = !state.canOlder;
+    $("renderer").value = state.renderer;
+    $("renderer").disabled = state.rendererDisabled;
+    $("showAll").setAttribute("aria-controls", state.showAllControls);
+    $("showAll").hidden = !state.showAllVisible;
     const filter = $("typeFilter");
-    const filterSig = wfEntries.map((item) => `${item.type}:${item.workflow}`).join();
+    const filterSig = state.workflows.map((item) => item.value).join();
     if (filter.dataset.workflows !== filterSig) {
       const keep = filter.value;
-      filter.replaceChildren(
-        new win.Option("All workflows", ""),
-        ...wfEntries.map((item) => new win.Option(
-          wfCounts.get(item.workflow) > 1 ? `${item.type === "feedback" ? "Feedback" : "Compare"} · ${item.workflow}` : item.workflow,
-          `${item.type}:${item.workflow}`,
-        )),
-      );
+      filter.replaceChildren(new win.Option("All workflows", ""), ...state.workflows.map((item) => new win.Option(item.label, item.value)));
       filter.value = [...filter.options].some((item) => item.value === keep) ? keep : "";
       filter.dataset.workflows = filterSig;
     }
-    $("empty").hidden = list.length > 0;
-    $("sessions").replaceChildren(...list.map((item) => {
-      const li = make("li"), button = make("button");
+    $("empty").hidden = state.rows.length > 0;
+    const part = (spec) => {
+      const node = make("span", spec.className, spec.text);
+      if (spec.data) Object.assign(node.dataset, spec.data);
+      if (spec.title !== undefined) node.title = spec.title;
+      return node;
+    };
+    $("sessions").replaceChildren(...state.rows.map((row) => {
+      const li = make("li"), button = make("button"), top = make("span", "cmp-row-top");
       button.type = "button";
-      button.dataset.session = item.ref;
-      button.dataset.type = item.type;
-      if (item.ref === selected) button.setAttribute("aria-current", "true");
-      const top = make("span", "cmp-row-top");
-      const phase = rowPhase(item);
-      button.dataset.phase = phase;
-      top.append(make("span", "cmp-phase", PHASE_LABELS[phase]));
-      if (item.isNew) top.append(make("span", "cmp-badge", "New"));
-      const chip = chipText(item);
-      const typeChip = make("span", "cmp-type", chip);
-      typeChip.dataset.type = item.type;
-      if (item.workflow) typeChip.dataset.workflow = item.workflow;
-      top.append(typeChip);
-      const readable = isCompare(item) || isFeedback(item);
-      // A later round of a comparison or feedback session.
-      const round = readable && item.round > 1 ? `Round ${item.round}` : "";
-      if (round) top.append(make("span", "cmp-round", round));
-      const state = rowState(item);
-      const when = localTime(item.time, "time unknown");
-      const origin = readable ? rowOriginText(item) : "";
-      const rowParts = [top, make("span", "cmp-row-title", item.title)];
-      if (origin) {
-        const originNode = make("span", "cmp-row-origin", origin);
-        originNode.title = origin;
-        rowParts.push(originNode);
-      }
-      rowParts.push(make("span", "cmp-row-meta", `${when} · ${state}`));
-      button.append(...rowParts);
-      button.setAttribute("aria-label", `${PHASE_LABELS[phase]}. ${item.isNew ? "New. " : ""}${chip}: ${item.title}. ${origin ? `${origin}. ` : ""}${round ? `${round}. ` : ""}${state}.`);
-      button.addEventListener("click", () => select(item.ref));
+      Object.assign(button.dataset, row.data);
+      if (row.current) button.setAttribute("aria-current", "true");
+      top.append(...row.top.map(part));
+      button.append(top, ...row.parts.map(part));
+      button.setAttribute("aria-label", row.label);
+      button.addEventListener("click", () => select(row.data.session));
       li.append(button);
       return li;
     }));
-    const index = list.findIndex((item) => item.ref === selected);
-    $("newer").disabled = !list.length || index === 0;
-    $("older").disabled = !list.length || index === list.length - 1;
-
+    $("type").hidden = !state.head.typeVisible;
+    $("type").textContent = state.head.typeText;
+    $("type").dataset.type = state.head.typeKind;
+    if (state.head.typeWorkflow) $("type").dataset.workflow = state.head.typeWorkflow;
+    else delete $("type").dataset.workflow;
+    drawOrigin(feedbackView ?? view);
+    $("title").textContent = state.head.title;
+    $("state").textContent = state.head.stateText;
+    $("state").dataset.status = state.head.stateStatus;
+    const modeSelect = $("viewMode");
+    modeSelect.disabled = state.viewModeDisabled;
+    if (state.viewModes.length) {
+      const modeSig = state.viewModes.map((item) => item.value).join();
+      if ([...modeSelect.options].map((item) => item.value).join() !== modeSig) {
+        modeSelect.replaceChildren(...state.viewModes.map((item) => new win.Option(item.label, item.value)));
+      }
+      modeSelect.value = state.viewMode;
+    }
     drawAlert();
+  }
+
+  function emitChrome() {
+    if (closed) return;
+    const state = buildChromeState();
+    if (globalThis.__WALKR_APP_ONLY__ || managedChrome) onChrome?.(state);
+    else applyClassicChrome(state);
+  }
+
+  function render() {
+    if (closed) return;
+    inRender = true;
+    try {
+      renderBody();
+    } finally {
+      inRender = false;
+      emitChrome();
+    }
+  }
+
+  function renderBody() {
+    const isFb = Boolean(feedbackView);
+    const isPreview = !isFb && renderer === "a2ui";
+    if (isFb && feedbackView.sessionId !== drawerSession) {
+      drawerSession = feedbackView.sessionId;
+      if (narrow()) listOpen = false;
+    }
+    drawDecision();
+    drawReceipt();
+    drawRounds();
+    const wfList = workflowEntries();
+    if (managedChrome && filterValue && !wfList.some((item) => item.value === filterValue)) filterValue = "";
+    const list = shown();
 
     if ($("feedbackWork")) $("feedbackWork").hidden = !isFb;
     for (const id of ["work", "stage", "decide"]) $(id).hidden = !view;
     $("context").hidden = !view && !isFb;
     $("aStage").hidden = !isPreview || !view; $("aInfo").hidden = !isPreview;
     if (!view || !isPreview) $("aTabs").hidden = true;
-    if (isPreview) $("tabs").hidden = $("stage").hidden = $("context").hidden = true;
+    if (isPreview) {
+      if (!globalThis.__WALKR_APP_ONLY__ && !managedChrome) $("tabs").hidden = true;
+      $("stage").hidden = $("context").hidden = true;
+    }
     $("original").hidden = isPreview || isFb || !view?.source;
     $("record").hidden = !record;
     // With no session, the page shows how to start one: the guidance of src/compare-server.js.
@@ -1848,20 +2050,17 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       $("guide").replaceChildren(part);
     }
     $("hint").hidden = Boolean(view || isFb || record || guide);
-    $("type").hidden = !view && !isFb && !record;
-    $("viewMode").disabled = !view;
     if (isFb) {
-      $("tabs").hidden = true;
-      $("showAll").hidden = true;
+      if (!globalThis.__WALKR_APP_ONLY__ && !managedChrome) $("tabs").hidden = true;
       folds.clear();
       for (const zoom of zooms.splice(0)) zoom.close();
-      preview.clear();
+      preview?.clear();
       if (stageKey) {
         clearPickrFrames();
         $("stage").replaceChildren();
         stageKey = "";
       }
-      const fbEditable = feedbackHasOpenPreview(feedbackView);
+      const fbEditable = Boolean(feedbackUi?.hasOpenPreview(feedbackView));
       if (feedbackView.sessionId !== pickrSession) {
         pickrSession = feedbackView.sessionId;
         pickrCanEditSession = fbEditable;
@@ -1883,22 +2082,6 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
         contextKey = cKey;
         $("contextBody").replaceChildren(...context(feedbackView));
       }
-      $("type").textContent = `Feedback · ${feedbackView.workflow}`;
-      Object.assign($("type").dataset, { type: "feedback", workflow: feedbackView.workflow });
-      drawOrigin(feedbackView);
-      $("title").textContent = feedbackView.title;
-      const fbDone = feedbackView.status === "submitted";
-      const fbStatusText = fbDone
-        ? "Submitted"
-        : feedbackView.pendingExpands?.length
-          ? "Expanding options..."
-          : feedbackView.answeredCount > 0
-            ? `${feedbackView.answeredCount}/${feedbackView.actionableCount} answered`
-            : feedbackView.actionableCount > 1
-              ? `Waiting (${feedbackView.actionableCount} items)`
-              : "Waiting for feedback";
-      $("state").textContent = fbStatusText;
-      $("state").dataset.status = fbDone ? "submitted" : "open";
       feedbackUi?.render({ view: feedbackView, locked: busy || Boolean(pending), frames: body.feedbackFrames || "" });
       if (pickrEdit && !canEditEntry(pickrFrames.get(pickrEdit.optionId))) closePickrPop();
       syncPickrChrome();
@@ -1907,26 +2090,21 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       return;
     }
     if (!view) {
-      $("title").textContent = record ? record.title : "Walkr sessions";
-      $("state").textContent = record ? record.state : "";
-      $("state").dataset.status = "";
-      $("type").textContent = record ? (record.type === "feedback" ? "Feedback" : "Compare") : "";
-      $("type").dataset.type = record ? record.type : "";
-      delete $("type").dataset.workflow;
-      drawOrigin(null);
       const key = record ? `${record.ref}/${record.error}` : "";
       if (key !== recordKey) {
         recordKey = key;
         $("record").replaceChildren(...(record ? [make("p", "cmp-record-error", `This record is not readable (${record.error}). The page does not change it. Preserve it before a recovery.`)] : []));
       }
-      $("tabs").hidden = true;
-      $("showAll").hidden = true;
+      if (!globalThis.__WALKR_APP_ONLY__ && !managedChrome) $("tabs").hidden = true;
       folds.clear();
       if (isPreview) {
-        const lines = record ? [[$("record").textContent]] : guide ? [["Start Compare", "h2"],
-          ...[...$("guide").querySelectorAll("p")].map((line) => [line.textContent])] : [[$("hint").textContent]];
-        preview.empty(record ? `record/${key}` : guide ? "guide" : "hint", lines);
-        $("guide").hidden = $("record").hidden = $("hint").hidden = true;
+        if (!preview) ensurePreview();
+        else {
+          const lines = record ? [[$("record").textContent]] : guide ? [["Start Compare", "h2"],
+            ...[...$("guide").querySelectorAll("p")].map((line) => [line.textContent])] : [[$("hint").textContent]];
+          preview.empty(record ? `record/${key}` : guide ? "guide" : "hint", lines);
+          $("guide").hidden = $("record").hidden = $("hint").hidden = true;
+        }
       }
       for (const zoom of zooms.splice(0)) zoom.close();
       clearPickrFrames();
@@ -1950,19 +2128,10 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       closePickrPop();
     }
     const mode = viewMode();
-    $("type").textContent = `Compare · ${view.workflow}`;
-    Object.assign($("type").dataset, { type: "compare", workflow: view.workflow });
-    drawOrigin(view);
-    $("title").textContent = view.title;
-    $("state").textContent = readOnly ? "Submitted" : "Waiting for your pick";
-    $("state").dataset.status = readOnly ? "submitted" : "open";
-    const modeSelect = $("viewMode");
-    const modes = Object.keys(VIEWS);
-    if ([...modeSelect.options].map((item) => item.value).join() !== modes.join()) modeSelect.replaceChildren(...modes.map((name) => new win.Option(VIEWS[name], name)));
-    modeSelect.value = mode;
 
     syncPickrChrome();
     if (isPreview) {
+      if (!preview) { ensurePreview(); return; }
       preview.render({ view, mode, single, folds, locked: readOnly || busy || Boolean(pending),
         comments: readOnly ? view.result.comments ?? {} : draft.comments, frames: body.frames, storage: storage(), picked: readOnly ? view.result.pick : draft.pick });
       drawPickrLists();
@@ -1988,16 +2157,18 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       $("stage").dataset.view = mode;
       $("stage").dataset.count = String(visible.length);
       $("stage").replaceChildren(...visible.map((item) => option(item, mode, readOnly)));
-      $("tabs").hidden = mode !== "single";
-      $("tabs").replaceChildren(...(mode === "single" ? view.options.map((item, at) => {
-        const tab = make("button", "", item.label);
-        tab.type = "button";
-        tab.setAttribute("role", "tab");
-        tab.setAttribute("aria-selected", String(at === single));
-        tab.dataset.tab = item.optionId;
-        tab.addEventListener("click", () => { single = at; render(); });
-        return tab;
-      }) : []));
+      if (!globalThis.__WALKR_APP_ONLY__ && !managedChrome) {
+        $("tabs").hidden = mode !== "single";
+        $("tabs").replaceChildren(...(mode === "single" ? view.options.map((item, at) => {
+          const tab = make("button", "", item.label);
+          tab.type = "button";
+          tab.setAttribute("role", "tab");
+          tab.setAttribute("aria-selected", String(at === single));
+          tab.dataset.tab = item.optionId;
+          tab.addEventListener("click", () => { single = at; render(); });
+          return tab;
+        }) : []));
+      }
     }
     const picked = readOnly ? view.result.pick : draft.pick;
     layoutColumns();
@@ -2013,7 +2184,9 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
         rail.setAttribute("aria-label", `Show ${label}${on ? ", picked" : ""}`);
       }
     }
-    for (const tab of $("tabs").children) tab.dataset.picked = String(tab.dataset.tab === picked);
+    if (!globalThis.__WALKR_APP_ONLY__ && !managedChrome) {
+      for (const tab of $("tabs").children) tab.dataset.picked = String(tab.dataset.tab === picked);
+    }
     for (const button of $("stage").querySelectorAll("[data-pick]")) {
       const on = button.dataset.pick === picked;
       button.setAttribute("aria-pressed", String(on));
@@ -2028,6 +2201,23 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   }
 
   const step = (by) => { const list = shown(); const at = list.findIndex((item) => item.ref === selected); const next = at < 0 ? null : list[at + by]; if (next) select(next.ref); };
+  const actions = {
+    toggleList() { listOpen = !listOpen; store("list", listOpen ? "open" : "closed"); render(); },
+    step,
+    setFilter(value) { filterValue = String(value ?? ""); render(); },
+    setRenderer(value) { switchRenderer(value === "a2ui" ? "a2ui" : "current"); store("renderer", renderer); address(selected, true); },
+    setViewMode(value) { if (view) store(`view:${view.workflow}`, value); render(); },
+    showAll() {
+      if (renderer === "a2ui") { preview?.showAll(folds); return; }
+      const first = $("stage").querySelector(".is-folded [data-fold]");
+      folds.clear(); layoutColumns(); first?.focus();
+    },
+    togglePickr() { setPickrOn(!pickrOn); },
+    select,
+    retryPending() { if (pending) void send(pending); },
+    selectTab(at) { single = at; render(); },
+    onThemeChange() { win.setTimeout(drawPickrOverlays, 0); },
+  };
   const onDocKeyDown = (event) => {
     handlePickrKeyDown(event, doc);
     // Escape closes the list drawer of a Feedback session at 900 px or less and gives the focus back to its toggle.
@@ -2056,20 +2246,18 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     positionPickrPop();
   };
   const handlers = [
-    [$("toggleList"), "click", () => { listOpen = !listOpen; store("list", listOpen ? "open" : "closed"); render(); }],
-    [$("newer"), "click", () => step(-1)],
-    [$("older"), "click", () => step(1)],
-    [$("typeFilter"), "change", () => render()],
-    [$("renderer"), "change", () => {
-      switchRenderer($("renderer").value); store("renderer", renderer); address(selected, true);
-    }],
-    [$("viewMode"), "change", () => { if (view) store(`view:${view.workflow}`, $("viewMode").value); render(); }],
-    [$("showAll"), "click", () => {
-      if (renderer === "a2ui") { preview.showAll(folds); return; }
-      const first = $("stage").querySelector(".is-folded [data-fold]");
-      folds.clear(); layoutColumns(); first?.focus();
-    }],
-    ...($("pickrToggle") ? [[$("pickrToggle"), "click", () => setPickrOn(!pickrOn)]] : []),
+    ...(globalThis.__WALKR_APP_ONLY__ || managedChrome ? [] : [
+      [$("toggleList"), "click", () => actions.toggleList()],
+      [$("newer"), "click", () => actions.step(-1)],
+      [$("older"), "click", () => actions.step(1)],
+      [$("typeFilter"), "change", () => actions.setFilter($("typeFilter").value)],
+      [$("renderer"), "change", () => actions.setRenderer($("renderer").value)],
+      [$("viewMode"), "change", () => actions.setViewMode($("viewMode").value)],
+      [$("showAll"), "click", () => actions.showAll()],
+      ...($("pickrToggle") ? [[$("pickrToggle"), "click", () => actions.togglePickr()]] : []),
+      ...($("theme") ? [[$("theme"), "change", () => actions.onThemeChange()]] : []),
+      [$("resolve"), "click", () => actions.retryPending()],
+    ]),
     ...($("pickrPopSave") ? [[$("pickrPopSave"), "click", savePickrPop]] : []),
     ...($("pickrPopCancel") ? [[$("pickrPopCancel"), "click", closePickrPop]] : []),
     ...($("pickrPopDel") ? [[$("pickrPopDel"), "click", () => {
@@ -2077,27 +2265,25 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       closePickrPop();
     }]] : []),
     ...($("pickrPopText") ? [[$("pickrPopText"), "input", updatePickrPopSave]] : []),
-    ...($("theme") ? [[$("theme"), "change", () => win.setTimeout(drawPickrOverlays, 0)]] : []),
     [doc, "keydown", onDocKeyDown],
     [$("stage"), "scroll", onStageScroll],
     [$("aStage"), "scroll", onStageScroll],
     [win, "resize", onStageScroll],
-    [$("resolve"), "click", () => { if (pending) void send(pending); }],
     [win, "hashchange", () => { switchRenderer(forced() ?? (stored("renderer") === "a2ui" ? "a2ui" : "current")); select(hashId()); }],
   ];
   for (const [node, type, fn] of handlers) node.addEventListener(type, fn);
   doc.addEventListener("click", onDocClickCapture, true);
   const tick = async () => { await load(); if (!closed) timer = win.setTimeout(tick, refreshMs); };
   const ready = tick();
-  return { ready, load, close() {
+  return { ready, load, actions, close() {
     closed = true; win.clearTimeout(timer);
     for (const [node, type, fn] of handlers) node.removeEventListener(type, fn);
     doc.removeEventListener("click", onDocClickCapture, true);
     clearPickrFrames();
     closePickrPop();
     for (const zoom of zooms.splice(0)) zoom.close();
-    preview.close(); decision.close(); feedbackUi?.close();
+    preview?.close(); decision?.close(); feedbackUi?.close();
   } };
 }
 
-if (typeof window !== "undefined" && window.document?.body?.dataset.compare !== undefined) bootCompare(window);
+if (!globalThis.__WALKR_APP_ONLY__ && typeof window !== "undefined" && window.document?.body?.dataset.compare !== undefined) bootCompare(window);

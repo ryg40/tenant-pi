@@ -5,7 +5,9 @@ description: Hand the work of this coordinator to a new Herdr coordinator pane, 
 
 # Coordinator handoff in `agy`
 
-Read these three files in `~/.gemini/config/skills/herdr/` before you parse any argument or run a command:
+First check the role of this pane, before you read any skill file or parse any argument. Run one plain command with `run_command` and `BypassSandbox` set to true: `python3 <home>/.gemini/config/skills/herdr/scripts/handoff.py --check-caller`. Put your real home folder in place of `<home>`, with no shell variable. On exit 10 (role `worker`, `reviewer`, `researcher` or `scout`), stop at once. Reply in one line that this pane is a `<role>` pane and that you ran no handoff step. Write no file, close no pane and run no other command. On exit 0 (`role=coordinator`), or exit 2 with `role=none` (no coordinator record yet; step 4 runs `init.py`), continue below. On any other exit 2, stop and report its line.
+
+Read these three files in `~/.gemini/config/skills/herdr/` before you parse any argument or run another command:
 
 1. `~/.gemini/config/skills/herdr/commands/handoff_coordinator.md` (the command rules and steps)
 2. `~/.gemini/config/skills/herdr/SKILL.md`

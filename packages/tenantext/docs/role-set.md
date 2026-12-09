@@ -58,6 +58,17 @@ An `agy` pane also gets the first message of `spawn.py`, which names its role pr
 
 Each role takes only the keys of its list in `scripts/role_set.py` (`ROLE_MODELS`) and the Copilot keys of the machine. `herdr-role-set --models` prints the Copilot models of the machine. It starts no pane and writes no file. A machine gets these models after `/login` for GitHub Copilot in Pi with the kit profile.
 
+## Reviewer slots
+
+The reviewer role has four slots. Slot 1 is the reviewer of the role card: the main reviewer, with the merge gate. Slots 2 to 4 are optional, and a council (`/council`) takes the filled slots as its members. Each slot holds a model key, a thinking level, and for a `claude/` key an account (`1` or `2`).
+
+- In the `--set` JSON, slot 1 is the role `reviewer`, and slots 2 to 4 are the roles `reviewer2` to `reviewer4`. Each takes the keys of the reviewer list. A reviewer slot can also have `"account": "1"` or `"2"` with a `claude/` key.
+- Start launches a pane only for slot 1, in the reviewer tab. Slots 2 to 4 go only into the role models line and into the `roles=` argument of the handoff command.
+- The role models line names a slot with its key, for example `reviewer2: --harness agy --model gemini-4-neon-medium --thinking medium`. The `roles=` value has the same key, for example `reviewer2:agy:gemini-4-neon-medium:medium`. A `claude` slot with an account has the harness field `claude1` or `claude2` there.
+- A line or a value without slot keys works as before: it gives slot 1 only.
+- `spawn.py` accepts a reviewer pane whose inputs match a slot that the role models in force name. Other inputs still exit with 5.
+- The local file `~/.config/herdr-skill/models.json` can hold the slots too, in `roles.reviewer.slots`. When the role models in force name a reviewer slot (`reviewer`, `reviewer2`, `reviewer3` or `reviewer4`), only the slots that they name pass the check of `spawn.py`, and the slots of `models.json` add no slot. When no role models are in force, or they name no reviewer slot, `spawn.py` does not check the reviewer, and the slots of `models.json` give defaults only. A council takes its default members from the reviewer slots in force: the slots of the role models in force, else the slots of `models.json`. Slot 1 and slots 2 to 4 come from the same source. The agent rules are in [`SPAWN.md`, section "Reviewer slots"](../skills/herdr/SPAWN.md#reviewer-slots).
+
 ## Set coordinator
 
 The menu item "Set coordinator" of a tab runs `herdr-role-set --coordinator <space> <tab>`. It makes the tab the coordinator tab of its space:

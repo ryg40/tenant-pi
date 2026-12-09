@@ -473,6 +473,6 @@
   --band-soft: #261d40; --band-danger: #f9adbd; --band-ok: #95e7c9; --band-focus: #b9a0ff;
   --stage: #110d1c;
 }
-.theme-control { display: flex; align-items: center; gap: 8px; color: var(--mute-2); font: 12px/1.4 var(--sans); }
+.theme-control { display: flex; align-items: center; gap: 8px; color: var(--mute-2); font: 11px/1.4 var(--sans); }
 .theme-control select { min-width: 0; max-width: 100%; padding: 6px 9px; border: 1px solid var(--hair); border-radius: 10px; background: var(--card); color: var(--txt); font: inherit; cursor: pointer; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }

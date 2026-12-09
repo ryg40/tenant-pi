@@ -98,14 +98,15 @@ desktop_module=computer-use
 [ "$(uname -s)" = Darwin ] && desktop_module=computer-use-macos
 # all means every optional module of this platform; it stands alone.
 optional_modules=wiki,hermes,mcp,$desktop_module,okknow,servr,heliumpublic,walkr,memory
-# agy is a module for another harness (Antigravity CLI), so all leaves it out, as mcp-codemode.
+# agy is a module for another harness (Antigravity CLI), so all leaves it out, as mcp-codemode. all leaves out
+# memory-search too: its tool guidelines go into each prompt, and its main store openviking is a manual module.
 # The AWS rows: the components of config/manifest.json with a git source (scripts/kit_aws.py). all leaves them out.
 aws_modules=aws-core,aws-agents,aws-data-analytics,aws-agents-for-devsecops,aws-startup-advisor,aws-emulator
 # The checks of a --with value that ask nothing and write nothing. A refused platform exits before the first write.
 check_modules() {
   case ,$modules, in
     ,all,) modules=$optional_modules ;;
-    *,all,*) fail "all stands alone; use $optional_modules, mcp-codemode, agy, $aws_modules, all or none" ;;
+    *,all,*) fail "all stands alone; use $optional_modules, mcp-codemode, memory-search, agy, $aws_modules, all or none" ;;
   esac
   # The memory viewer is a section of servr, the local server of the servr module.
   case ,$modules, in
@@ -201,7 +202,7 @@ if [ -z "$modules" ] && [ "$ui" != plain ] && [ "$approved" != yes ] &&
           echo 'tui:     the inventory did not run (see the line above), so the plain questions follow' >&2
         elif selection=$(printf '%s\n' "$profile_state" |
             python3 "$kit/scripts/kit_tui.py" --inventory - --catalog "$kit/config/catalog.json" --no-remove \
-              --choices "$optional_modules,mcp-codemode,agy,$aws_modules" --exclusive mcp,mcp-codemode --replaces mcp-codemode=mcp \
+              --choices "$optional_modules,mcp-codemode,memory-search,agy,$aws_modules" --exclusive mcp,mcp-codemode --replaces mcp-codemode=mcp \
               --requires aws-agents=aws-core --requires aws-data-analytics=aws-core \
               --requires aws-agents-for-devsecops=aws-core --requires aws-startup-advisor=aws-core \
               --runtime "${runtimes%%,*}" --runtimes "$runtimes" -- python3 "$kit/scripts/kit_inventory.py" "$@"); then
@@ -224,7 +225,7 @@ print(",".join(name for name in data["consent"] if name in known and name in dat
                and name not in ("computer-use", "computer-use-macos")))
 # DUMMIES is active in the profile: its block is there and the Pi switch is on.
 print("on" if "dummies" in data["enable"] else "")
-' "$optional_modules,mcp-codemode,agy,$aws_modules") || fail "the selection of the screen is not valid"
+' "$optional_modules,mcp-codemode,memory-search,agy,$aws_modules") || fail "the selection of the screen is not valid"
           modules=$(printf '%s\n' "$parsed" | sed -n 1p)
           [ -n "$runtime_choice" ] || runtime_choice=$(printf '%s\n' "$parsed" | sed -n 2p)
           tui_consent=$(printf '%s\n' "$parsed" | sed -n 3p)
@@ -240,8 +241,9 @@ print("on" if "dummies" in data["enable"] else "")
       fi ;;
   esac
 fi
-# all holds mcp, and mcp-codemode replaces it, so all leaves out mcp-codemode. all leaves out agy and the AWS rows too.
-if [ -z "$modules" ]; then ask "Optional modules [$optional_modules, mcp-codemode, agy, $aws_modules, all or none]:"; modules=$answer; asked=yes; fi
+# all holds mcp, and mcp-codemode replaces it, so all leaves out mcp-codemode. all leaves out memory-search, agy and the
+# AWS rows too.
+if [ -z "$modules" ]; then ask "Optional modules [$optional_modules, mcp-codemode, memory-search, agy, $aws_modules, all or none]:"; modules=$answer; asked=yes; fi
 check_modules
 # A module that needs consent and that the screen turned on gets an explicit yes here. A no cancels the run.
 if [ -n "$tui_consent" ]; then
@@ -357,12 +359,12 @@ try:
     if modules == ['none']:
         modules = []
     aws_names = os.environ['aws_modules'].split(',')
-    if any(module not in ('wiki', 'hermes', 'mcp', 'mcp-codemode', 'computer-use', 'computer-use-macos', 'okknow', 'servr', 'heliumpublic', 'walkr', 'memory', 'questions', 'agy', *aws_names)
+    if any(module not in ('wiki', 'hermes', 'mcp', 'mcp-codemode', 'computer-use', 'computer-use-macos', 'okknow', 'servr', 'heliumpublic', 'walkr', 'memory', 'memory-search', 'questions', 'agy', *aws_names)
            for module in modules):
-        fail('unknown optional module; use ' + os.environ['optional_modules'] + ', mcp-codemode, agy, ' + os.environ['aws_modules'] + ', all or none')
+        fail('unknown optional module; use ' + os.environ['optional_modules'] + ', mcp-codemode, memory-search, agy, ' + os.environ['aws_modules'] + ', all or none')
     manifest = json.loads((kit / 'config/manifest.json').read_text())
     # questions is mandatory; accept its old --with name without installing twice. Only an npm source is a Pi package
-    # install: okknow, servr, heliumpublic and walkr are tree packages, the AWS rows come from one git clone, and
+    # install: okknow, servr, heliumpublic, walkr and memory-search are tree packages, the AWS rows come from one git clone, and
     # mcp-codemode has no package (Pi carries the MCP client and codemode).
     specs = ['npm:' + manifest['components'][module]['source']['spec']
              for module in dict.fromkeys([*modules, 'questions'])
@@ -370,7 +372,7 @@ try:
     # The AWS rows: Pi skills entries into the kit clone, and the plan lines of scripts/kit_aws.py.
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(kit))
-    from scripts import kit_aws
+    from scripts import kit_aws, kit_skills_off
     aws_rows = kit_aws.components(manifest)
     if sorted(aws_rows) != sorted(aws_names):
         fail('the AWS rows of install.sh differ from config/manifest.json')
@@ -388,6 +390,9 @@ try:
     heliumpublic_package = kit / manifest['components']['heliumpublic']['source']['path']
     heliumpublic_script = heliumpublic_package / 'skills/heliumpublic/scripts/heliumpublic'
     heliumpublic_link = home / '.local/bin/heliumpublic'
+    # The memory-search module: the package of the memory chain. Pi loads the tool memory_find and its Pi skill from
+    # the package entry; agy gets the agy skill of the package. It has no dependency, so no npm step.
+    memory_search_package = kit / manifest['components']['memory-search']['source']['path']
     herdr_role_set_script = kit / 'packages/tenantext/skills/herdr/scripts/role_set.py'
     herdr_role_set_link = home / '.local/bin/herdr-role-set'
     # The Pi commands of the herdr skill: Pi names a prompt after its file, so each command gets a link under its plain
@@ -395,7 +400,7 @@ try:
     # so the plain name links to the file of the skill and the plugin name to the command file of the plugin; a test of
     # the package keeps the two files equal.
     herdr_prompt_links = {profile / 'prompts' / (prefix + command + '.md'): kit / 'packages/tenantext' / folder / (command + '.md')
-                          for command in ('handoff_coordinator', 'spawn_agent')
+                          for command in ('handoff_coordinator', 'spawn_agent', 'free-review')
                           for prefix, folder in (('', 'skills/herdr/commands'), ('tenantext:', 'claude-code/commands'))}
     choice = os.environ['runtime_choice']
     if any(ord(c) < 32 or ord(c) == 127 for c in choice):
@@ -533,7 +538,8 @@ esac'''
         fail('settings packages must be a list')
     for desired in ([str(kit / 'packages/tenantext')] + ([str(okknow_package)] if 'okknow' in modules else [])
                     + ([str(servr_package)] if 'servr' in modules else [])
-                    + ([str(heliumpublic_package)] if 'heliumpublic' in modules else [])):
+                    + ([str(heliumpublic_package)] if 'heliumpublic' in modules else [])
+                    + ([str(memory_search_package)] if 'memory-search' in modules else [])):
         found = False
         tail = '/packages/' + Path(desired).name
         for index, entry in enumerate(packages):
@@ -592,6 +598,10 @@ esac'''
                    for item in manifest['components'][cid]['resources']['skills']]
     if 'heliumpublic' in modules:
         skills += [heliumpublic_package / item for item in manifest['components']['heliumpublic']['resources']['skills']]
+    # The skills that the Configuratr page turned off for Claude Code get no link (scripts/kit_skills_off.py); a bad
+    # record counts as no skill turned off. scripts/kit_agy.py reads the same record for agy.
+    off_names, off_note = kit_skills_off.read(home)
+    off_record = kit_skills_off.path(home)
 
     def agy_step(step):
         # The kit list of skills for agy: the skills of the Claude Code links above, with a SKILL.md.
@@ -602,6 +612,9 @@ esac'''
                 args += ['--skill', str(skill)]
         if 'servr' in modules:
             args.append('--artifactr')
+        if 'memory-search' in modules:
+            # The agy skill of the memory search; with it, scripts/kit_agy.py also links its rule and allow rule.
+            args += ['--skill', str(memory_search_package / 'agy-skills/memory-search')]
         if 'walkr' in modules:
             # The Walkr skills of the kit are templates: agy gets links to the copies that the Walkr setup renders.
             args.append('--walkr')
@@ -695,6 +708,10 @@ esac'''
             dest = folder / skill.name
             if not (skill / 'SKILL.md').is_file():
                 yield skill, dest, 'warning: the manifest declares ' + str(skill) + ' but it has no SKILL.md; no link'
+            elif skill.name in off_names['claude']:
+                # An off skill: no new link, and its place stays as it is.
+                yield skill, dest, ('off: ' + skill.name + ' (turned off for Claude Code in ' + str(off_record)
+                                    + '); no link')
             elif not dest.exists() and not dest.is_symlink():
                 yield skill, dest, None
             elif dest.is_symlink() and (not dest.is_dir() or dest.resolve().is_relative_to(kit.resolve())):
@@ -752,9 +769,14 @@ esac'''
             # Walkr has its own installer for the skills and the Pi prompts; the kit runs it after the profile step.
             print('walkr: package ' + str(kit / manifest['components']['walkr']['source']['path'])
                   + ' (its setup writes the Walkr skills to ~/.claude, ~/.codex and ~/.agents, and the prompts to the profile)')
+            if (kit / 'packages/walkr/app/package.json').is_file():
+                print('walkr: app build (runs walkr build into packages/walkr/app/build/ when Node 24 and npm are available; keeps the classic page otherwise)')
         if 'memory' in modules:
             print('memory: package ' + str(kit / 'packages/memory')
                   + ' (npm ci installs its dependencies; servr start runs it as the section /memory/)')
+        if 'memory-search' in modules:
+            print('memory-search: package ' + str(memory_search_package)
+                  + ' (Pi loads the tool memory_find and its skill; the tool uses the memory stores of the profile)')
         if 'okknow' in modules:
             print('okknow: package ' + str(okknow_package))
             print('okknow: CLI link ' + str(okknow_link) + (' (' + okknow_link_state() + ')' if okknow_link_state() else ''))
@@ -772,6 +794,8 @@ esac'''
             print('servr: package ' + str(servr_package))
             for cid, (_, link) in servr_links.items():
                 print(cid + ': CLI link ' + str(link) + (' (' + servr_link_state(link) + ')' if servr_link_state(link) else ''))
+            if (servr_package / 'app/package.json').is_file():
+                print('servr: app build (runs servr build into ~/.local/share/tenant-servr/app/ when Node 24 and npm are available; keeps classic pages otherwise)')
         if 'heliumpublic' in modules:
             print('heliumpublic: package ' + str(heliumpublic_package))
             print('heliumpublic: CLI link ' + str(heliumpublic_link)
@@ -792,10 +816,16 @@ esac'''
                   + (' (install from ' + str(kit / 'packages/tenantext') + ' when absent, else update)'
                      if shutil.which('claude') else ' skipped: no claude command on PATH'))
         if (home / '.claude').is_dir():
-            links = [dest.name for _, dest, skipped in claude_links() if not skipped]
+            found = list(claude_links())
+            links = [dest.name for _, dest, skipped in found if not skipped]
             print('Claude skill links: ' + str(len(links)) + '\ntarget: ' + str(folder))
             for link in links:
                 print('link: ' + link)
+            if off_note:
+                print(off_note)
+            for _, _, skipped in found:
+                if skipped and skipped.startswith('off: '):
+                    print(skipped)
     elif action == 'profile':
         os.umask(0o077)
         profile.mkdir(parents=True, exist_ok=True)
@@ -821,6 +851,8 @@ esac'''
                 subprocess.run([str(runtime), 'install', spec], env=env, check=True)
     elif action == 'links':
         folder.mkdir(parents=True, exist_ok=True)
+        if off_note:
+            print(off_note, file=sys.stderr)
         for skill, dest, skipped in claude_links():
             if skipped:
                 print(skipped, file=sys.stderr)
@@ -1101,10 +1133,25 @@ case ,$modules, in
     fi
     case ,$modules, in *,mcp,* | *,mcp-codemode,*) helper okknow-mcp || okknow_failed=yes ;; esac ;;
 esac
-# servr: the CLI links servr and artifactr. The run writes no user config and starts no server.
+# servr: the CLI links servr and artifactr, then the optional SvelteKit app build when Node 24 and npm are available.
+# Without npm or Node 24, print one line and keep the classic pages. The run writes no user config and starts no server.
 servr_failed=no
 case ,$modules, in
-  *,servr,*) helper servr-cli || servr_failed=yes ;;
+  *,servr,*)
+    helper servr-cli || servr_failed=yes
+    if [ "$servr_failed" = no ] && [ "${INSTALL_SKIP_PACKAGES:-}" != 1 ] && [ -f "$kit/packages/servr/app/package.json" ]; then
+      servr_build_rc=0
+      servr_build_out=$(python3 "$kit/packages/servr/skills/servr/scripts/servr" build --if-needed 2>&1) || servr_build_rc=$?
+      if [ "$servr_build_rc" -eq 0 ]; then
+        [ -n "$servr_build_out" ] && printf '%s\n' "$servr_build_out"
+      elif [ "$servr_build_rc" -eq 4 ]; then
+        servr_missing=$(printf '%s\n' "$servr_build_out" | sed -n '1{s/^servr: *//;p;}')
+        echo "servr:   ${servr_missing:-Node 24 or npm is not available}; keeping the classic pages (run servr build for app pages)"
+      else
+        [ -n "$servr_build_out" ] && printf '%s\n' "$servr_build_out" >&2
+        echo "servr:   warning: app build failed (exit $servr_build_rc); keeping the classic pages (retry with: servr build)" >&2
+      fi
+    fi ;;
 esac
 # heliumpublic: the CLI link heliumpublic. The run writes no user config and starts no SSH connection.
 heliumpublic_failed=no
@@ -1113,8 +1160,9 @@ case ,$modules, in
 esac
 # The Walkr setup makes ~/.claude when it is absent. The Claude skill links of the kit follow the state before it.
 claude_dir=no; [ -d "$HOME/.claude" ] && claude_dir=yes
-# walkr: the command links, then its own setup writes the skills and the Pi prompts. The package has no runtime
-# dependency, so no npm step runs.
+# walkr: the command links, then its own setup writes the skills and the Pi prompts, then the optional build of the
+# app page (walkr build --if-needed). The command finds Node 24 by its own list, so no shell startup file is read.
+# Without Node 24 or npm it prints one line and the classic page stays; a failed build is a warning, not a failure.
 # The package is not a Pi package of the profile: the skills hold the path of this clone.
 walkr_failed=no
 case ,$modules, in
@@ -1180,6 +1228,19 @@ PY
         const { installSkills } = await import(setup);
         for (const line of installSkills(home, { global: true, home, piAgentDir: profile })) console.log("walkr:   " + line);
       ' "$walkr_dir/src/setup.js" "$HOME" "$profile" || walkr_failed=yes
+    fi
+    if [ "$walkr_failed" = no ] && [ "${INSTALL_SKIP_PACKAGES:-}" != 1 ] && [ -f "$walkr_dir/app/package.json" ]; then
+      walkr_build_rc=0
+      walkr_build_out=$(node "$walkr_dir/src/cli.js" build --if-needed 2>&1) || walkr_build_rc=$?
+      if [ "$walkr_build_rc" -eq 0 ]; then
+        [ -n "$walkr_build_out" ] && printf '%s\n' "$walkr_build_out" | sed 's/^/walkr:   /'
+      elif [ "$walkr_build_rc" -eq 4 ]; then
+        walkr_missing=$(printf '%s\n' "$walkr_build_out" | sed -n '1{s/^walkr: *//;s/;.*//;p;}')
+        echo "walkr:   ${walkr_missing:-Node 24 or npm is not available}; keeping the classic page (run walkr build for the app page)"
+      else
+        [ -n "$walkr_build_out" ] && printf '%s\n' "$walkr_build_out" >&2
+        echo "walkr:   warning: app build failed (exit $walkr_build_rc); keeping the classic page (retry with: walkr build)" >&2
+      fi
     fi ;;
 esac
 # agy: the rules, the kit skills, the command rules and, with the OpenViking Claude Code plugin, the memory hooks in

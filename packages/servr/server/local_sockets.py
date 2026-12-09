@@ -19,6 +19,8 @@ LINE_BYTES = 512
 # pending connection requests of a listener (state 03, SYN_RECV) among them (TCP_SEQ_STATE_OPENREQ of tcp_ipv4.c).
 LISTEN = '0A'
 LISTENING_ROWS = (LISTEN, '03')
+# The state ESTABLISHED in the TCP tables (peer_uid with `established`).
+ESTABLISHED = '01'
 # holds() reads no process with more open files than this.
 FD_ENTRIES = 4096
 
@@ -81,15 +83,17 @@ def table_address(address, six):
     return ''.join(f'{word:08X}' for word in words) + f':{address[1]:04X}'
 
 
-def peer_uid(peer, local, tables=None):
+def peer_uid(peer, local, tables=None, established=False):
     """The user ID of the client socket of a TCP connection of this server: the line of a TCP table whose local
     address is `peer` and whose remote address is `local`. The read stops at that line. None when no line names that
-    socket, when the tables give no answer (Unknown), or for a line that cannot be read."""
+    socket, when the tables give no answer (Unknown), or for a line that cannot be read. With `established`, also None
+    when that line is not in the state ESTABLISHED: the kernel prints the user ID 0 for a client socket that its
+    program closed (FIN_WAIT2 or TIME_WAIT), so for a server of root such a line would name the wrong user."""
     try:
         wanted = {six: (table_address(peer, six), table_address(local, six)) for six in (False, True)}
         for six, fields in table_rows(tables):
             if len(fields) > 7 and (fields[1], fields[2]) == wanted[six]:
-                return int(fields[7])
+                return None if established and fields[3] != ESTABLISHED else int(fields[7])
     except (Unknown, ValueError):
         pass
     return None

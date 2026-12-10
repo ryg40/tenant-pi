@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Collect local Claude Code, Codex, Warp, Pi, Grok Build, ZCode, and agy sessions and skills for scoring.
+"""Collect local Claude Code, Codex, Warp, Pi, Grok Build, and ZCode sessions and skills for scoring.
 
 Scans Claude Code project history, Codex rollout files, Warp's local
 conversation databases, Pi agent session JSONL, Grok Build chat history,
-ZCode model-io rollouts, and/or agy (Antigravity CLI) transcripts, discovers
+and/or ZCode model-io rollouts, discovers
 installed skills, detects which sessions used which skills, and emits:
 
   <out>/inventory.json        - skills, per-session stats, sampling decisions
@@ -47,12 +47,6 @@ GENERIC_EDIT_TOOLS = {"edit", "write", "apply_patch", "edit_file", "write_file",
 # prompt_path). A session with no role prompt file counts as a coordinator session.
 ROLES = ("coordinator", "worker", "reviewer", "researcher", "scout")
 ROLE_NAMES = "|".join(ROLES)
-# agy: the request text of the first user turn is the launch message of spawn.py (AGY_FIRST_MESSAGE):
-# "Read the file <role prompt file>. It gives your role ...". An older form is "First read the file ...".
-AGY_ROLE_FILE = re.compile(
-    rf"read the file \S*/prompts/[^\s/]+-({ROLE_NAMES})-\d+\.md[.:,]?\s+it gives your role",
-    re.I,
-)
 # Pi: the first system message holds the role prompt text. The line ends after the role name.
 PI_ROLE_LINE = re.compile(rf"^# Role: ({ROLE_NAMES})[ \t]*$", re.M)
 
@@ -61,7 +55,7 @@ def parse_args():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
         "--harness",
-        choices=("auto", "all", "claude", "codex", "warp", "pi", "grok", "zcode", "hermes", "agy"),
+        choices=("auto", "all", "claude", "codex", "warp", "pi", "grok", "zcode", "hermes"),
         default="auto",
         help="session source (default: auto; scans every locally available source)",
     )
@@ -94,11 +88,6 @@ def parse_args():
         help="ZCode home (default: ~/.zcode)",
     )
     p.add_argument(
-        "--agy-home",
-        default="~/.gemini/antigravity-cli",
-        help="agy (Antigravity CLI) home (default: ~/.gemini/antigravity-cli)",
-    )
-    p.add_argument(
         "--hermes-home",
         default=None,
         help="Hermes Agent home containing state.db (default: HERMES_HOME, ~/.hermes, then ~)",
@@ -126,7 +115,7 @@ def parse_args():
         help="score conversations from every project represented in local history",
     )
     p.add_argument("--include-global-skills", action="store_true",
-                   help="also discover skills outside the repo (~/.codex/skills, ~/.agents/skills, ~/.claude/skills, ~/.pi/agent/skills, ~/.grok/skills, ~/.zcode/skills, Hermes home/skills, ~/.gemini/config/skills)")
+                   help="also discover skills outside the repo (~/.codex/skills, ~/.agents/skills, ~/.claude/skills, ~/.pi/agent/skills, ~/.grok/skills, ~/.zcode/skills, Hermes home/skills)")
     p.add_argument("--days", type=int, default=45, help="only consider sessions modified in the last N days")
     p.add_argument("--max-sessions", type=int, default=12, help="max sessions to sample for scoring")
     p.add_argument("--per-skill", type=int, default=3, help="max sampled sessions per skill")
@@ -175,7 +164,7 @@ def resolve_repos(repo_args):
 
 def discover_skills(repos, codex_home: Path, extra_dirs, include_global: bool,
                     pi_home: Path = None, grok_home: Path = None, zcode_home: Path = None,
-                    hermes_home: Path = None, agy_home: Path = None):
+                    hermes_home: Path = None):
     if isinstance(repos, Path):
         repos = [repos]
     roots = []
@@ -194,9 +183,6 @@ def discover_skills(repos, codex_home: Path, extra_dirs, include_global: bool,
         for home in (pi_home, grok_home, zcode_home, hermes_home):
             if home is not None:
                 roots.append(Path(home) / "skills")
-        if agy_home is not None:
-            # agy reads its global skills from config/skills beside its home: ~/.gemini/config/skills.
-            roots.append(Path(agy_home).parent / "config" / "skills")
     roots += [Path(d).expanduser() for d in extra_dirs]
 
     skills = {}
@@ -1499,173 +1485,6 @@ def parse_zcode_session(path: Path, skill_names, include_subagents: bool):
     return meta, stats, entries, sorted(skills_used & set(skill_names))
 
 
-# Kit change: the agy (Antigravity CLI) collector. The transcript schema of agy is not
-# documented; this mapping follows the files of agy 1.5.18.
-# The request ends at the last closing tag before the trailing blocks of agy (or the end), so a
-# prompt that holds </USER_REQUEST> stays whole, and a closing tag inside a trailing block does not
-# end it. A record with another layout falls back to the last closing tag.
-AGY_USER_REQUEST = re.compile(
-    r"<USER_REQUEST>\n?(.*)</USER_REQUEST>\s*(?=<ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>|\Z)", re.S
-)
-AGY_USER_REQUEST_ANY = re.compile(r"<USER_REQUEST>\n?(.*)</USER_REQUEST>", re.S)
-# The time lines that agy puts at the start of a tool result.
-AGY_STEP_TIMES = re.compile(
-    r"(?:(?:Created|Completed) At: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})[ \t]*(?:\r?\n|$))+"
-)
-# The wrapper of agy around a system message.
-AGY_SYSTEM_OPEN = (
-    "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system"
-    " as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n"
-)
-AGY_SYSTEM_CLOSE = "</SYSTEM_MESSAGE>"
-# Harness context, not session events, at the start of a system message: the efficiency reminder
-# after most steps, and hook context.
-AGY_SKIPPED_SYSTEM = re.compile(r"Reminder: work efficiently|The following system message was injected by a \w+ hook:")
-AGY_MEDIA_MARKER = "[media omitted]"
-
-
-def agy_system_body(content: str) -> str:
-    """The text of a system message without the wrapper of agy. A message without the whole wrapper stays whole."""
-    stripped = content.rstrip()
-    if content.startswith(AGY_SYSTEM_OPEN) and stripped.endswith(AGY_SYSTEM_CLOSE):
-        content = stripped[len(AGY_SYSTEM_OPEN):-len(AGY_SYSTEM_CLOSE)]
-    return content.strip()
-
-
-def load_agy_workspaces(agy_home: Path):
-    """Map each agy conversation ID to its working directory from history.jsonl; the first nonempty workspace wins."""
-    path = agy_home / "history.jsonl"
-    workspaces = {}
-    if not path.is_file():
-        return workspaces
-    for obj in iter_jsonl_records(path):
-        if isinstance(obj, dict) and obj.get("conversationId") and obj.get("workspace"):
-            workspaces.setdefault(obj["conversationId"], obj["workspace"])
-    return workspaces
-
-
-def find_agy_session_files(agy_home: Path, cutoff: datetime):
-    root = agy_home / "brain"
-    if not root.is_dir():
-        return []
-    files = []
-    for path in root.glob("*/.system_generated/logs/transcript_full.jsonl"):
-        if not path.is_file():
-            continue
-        try:
-            mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
-        except OSError:
-            continue
-        if mtime >= cutoff:
-            files.append((mtime, path))
-    files.sort(key=lambda item: item[0], reverse=True)
-    return files
-
-
-def parse_agy_session(path: Path, skill_names, include_subagents: bool, workspaces=None):
-    """Normalize one agy transcript_full.jsonl to the shared transcript shape.
-
-    Each line is one step: USER_INPUT, PLANNER_RESPONSE (text, tool_calls),
-    GENERIC (the result of a tool call), SYSTEM_MESSAGE, or CHECKPOINT. The
-    working directory comes from history.jsonl (`workspaces`). An agy subagent
-    has no parent link in the transcript, so include_subagents is ignored.
-    """
-    try:
-        records = iter_jsonl_records(path)
-    except OSError:
-        return None
-
-    stats = {"user_turns": 0, "assistant_turns": 0, "tool_calls": 0, "repeated_tool_calls": 0, "error_outputs": 0}
-    entries = TranscriptBuffer()
-    seen_calls = {}
-    used_tool_names = set()
-    skills_used = set()
-    first_ts = last_ts = None
-    herdr_role = None
-
-    for obj in records:
-        if not isinstance(obj, dict):
-            continue
-        ts = obj.get("created_at")
-        if ts:
-            first_ts = first_ts or ts
-            last_ts = ts
-        record_type = obj.get("type")
-        content = obj.get("content")
-        content = content if isinstance(content, str) else ""
-        # The collector does not decode media; the marker tells the grader that the text is not all the evidence.
-        media = "\n" + AGY_MEDIA_MARKER if obj.get("media") else ""
-
-        if record_type == "USER_INPUT":
-            match = AGY_USER_REQUEST.search(content) or AGY_USER_REQUEST_ANY.search(content)
-            if not stats["user_turns"]:
-                # Kit change: only the request text of the first user turn holds the launch message of a Herdr pane.
-                found = AGY_ROLE_FILE.search(match.group(1) if match else content)
-                herdr_role = found.group(1) if found else None
-            stats["user_turns"] += 1
-            text = truncate(match.group(1) if match else content, MAX_MSG_CHARS)
-            entries.append(("user", (text + media).strip()))
-        elif record_type == "PLANNER_RESPONSE":
-            stats["assistant_turns"] += 1
-            if content.strip():
-                entries.append(("assistant", truncate(content, MAX_MSG_CHARS)))
-            for call in obj.get("tool_calls") or []:
-                if not isinstance(call, dict):
-                    continue
-                stats["tool_calls"] += 1
-                name = str(call.get("name") or "unknown")
-                args = call.get("args") or {}
-                args_text = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)
-                key = hashlib.sha1((name + args_text).encode()).hexdigest()
-                seen_calls[key] = seen_calls.get(key, 0) + 1
-                if seen_calls[key] > 1:
-                    stats["repeated_tool_calls"] += 1
-                used_tool_names.add(name)
-                skills_used.update(detect_skill_candidates(args_text))
-                entries.append((f"tool:{name}", truncate(args_text, MAX_TOOL_CHARS)))
-        elif record_type == "GENERIC":
-            times = AGY_STEP_TIMES.match(content)
-            result = (content[times.end():] if times else content).strip()
-            status = obj.get("status")
-            error = str(obj.get("error") or "").strip()
-            # One line end is one character in the scan window, as in the other collectors.
-            low = result.replace("\r\n", "\n")[:2000].lower()
-            # The text hints of the other collectors count only in a finished result:
-            # a RUNNING result is followed by its final result.
-            if (
-                status == "ERROR"
-                or error
-                or (status != "RUNNING" and ("error" in low or "failed" in low or "traceback" in low))
-            ):
-                stats["error_outputs"] += 1
-            if error and error not in result:
-                result += "\n[error] " + error
-            result = (truncate(result, MAX_TOOL_CHARS) + media).strip()
-            if result:
-                entries.append(("output", result))
-        elif record_type == "SYSTEM_MESSAGE":
-            body = agy_system_body(content)
-            if body and not AGY_SKIPPED_SYSTEM.match(body):
-                entries.append(("system", truncate(body, MAX_TOOL_CHARS)))
-        elif record_type == "CHECKPOINT":
-            entries.append(("note", "[context checkpoint] " + truncate(content, MAX_TOOL_CHARS)))
-
-    session_id = path.parents[2].name
-    meta = {
-        "id": session_id,
-        "cwd": (workspaces or {}).get(session_id),
-        "started_at": first_ts,
-        "originator": "agy",
-        "thread_source": None,
-    }
-    if herdr_role:
-        meta["role"] = herdr_role
-    stats["first_ts"] = first_ts
-    stats["last_ts"] = last_ts
-    stats["has_code_edits"] = bool(used_tool_names & GENERIC_EDIT_TOOLS)
-    return meta, stats, entries.finish(), sorted(skills_used & set(skill_names))
-
-
 def render_transcript(meta, stats, skills_used, entries) -> str:
     # Kit change: error_outputs is None when the source holds no tool output.
     errors = "unknown" if stats["error_outputs"] is None else stats["error_outputs"]
@@ -1781,7 +1600,6 @@ def main():
     grok_home = Path(args.grok_home).expanduser()
     zcode_home = Path(args.zcode_home).expanduser()
     hermes_home = resolve_hermes_home(args.hermes_home)
-    agy_home = Path(args.agy_home).expanduser()
     out_dir = Path(args.out).expanduser()
     transcripts_dir = out_dir / "transcripts"
     transcripts_dir.mkdir(parents=True, exist_ok=True)
@@ -1796,7 +1614,6 @@ def main():
         grok_home=grok_home,
         zcode_home=zcode_home,
         hermes_home=hermes_home,
-        agy_home=agy_home,
     )
     cutoff = datetime.now(timezone.utc) - timedelta(days=args.days)
 
@@ -2068,38 +1885,9 @@ def main():
         print(f"error: Hermes state.db not found under {args.hermes_home}", file=sys.stderr)
         sys.exit(1)
 
-    requested_agy = local_files("agy") and args.harness in ("auto", "all", "agy")
-    if requested_agy and (agy_home / "brain").is_dir():
-        agy_files = find_agy_session_files(agy_home, cutoff)
-        agy_workspaces = load_agy_workspaces(agy_home)
-        sources["agy"] = {"home": str(agy_home), "records_in_window": len(agy_files)}
-        scanned_count += len(agy_files)
-        for mtime, path in agy_files:
-            parsed = parse_agy_session(path, skills.keys(), args.include_subagents, agy_workspaces)
-            if parsed is None:
-                continue
-            meta, stats, entries, skills_used = parsed
-            if not in_scope(meta):
-                continue
-            in_scope_count += 1
-            if stats["assistant_turns"] < 1 or stats["tool_calls"] < 1:
-                continue
-            sessions.append({
-                "harness": "agy",
-                "meta": meta,
-                "stats": stats,
-                "skills_used": skills_used,
-                "file": str(path),
-                "modified_at": mtime.isoformat(),
-                "_entries": entries,
-            })
-    elif local_files("agy") and args.harness == "agy":
-        print(f"error: agy conversations not found at {agy_home / 'brain'}", file=sys.stderr)
-        sys.exit(1)
-
     if not sources:
         print(
-            "error: no supported session source found (Claude Code, Codex, Warp, Pi, Grok, ZCode, Hermes, or agy)",
+            "error: no supported session source found (Claude Code, Codex, Warp, Pi, Grok, ZCode, or Hermes)",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -2114,7 +1902,6 @@ def main():
             grok_home=grok_home,
             zcode_home=zcode_home,
             hermes_home=hermes_home,
-            agy_home=agy_home,
         )
     installed_skill_names = set(skills)
     for session in sessions:
@@ -2192,7 +1979,6 @@ def main():
         "grok_home": str(grok_home) if "grok" in homes else None,
         "zcode_home": str(zcode_home) if "zcode" in homes else None,
         "hermes_home": str(hermes_home) if "hermes" in homes else None,
-        "agy_home": str(agy_home) if "agy" in homes else None,
         "warp_databases": [str(path) for path in warp_databases],
         "conversation_scope": conversation_scope,
         "repo": str(repos[0]) if len(repos) == 1 else None,

@@ -233,7 +233,6 @@ Warning: with `AWS_MCP_PROXY_PROFILES` set, the launcher keeps the emulator vari
 - A Claude Code session that calls a tool of the kit server. Verified only: `claude mcp list` with a fake `uvx` starts the kit server and not the servers of the plugins.
 - A real AWS account with the skills or the server.
 - macOS: no run of the AWS rows.
-- Pi-Bolt: no run of the AWS rows.
 - The adopt of a real user marketplace and of an installed plugin from another marketplace: only fakes in the tests.
 - The texts of the skills: the diff from commit `26c84e3` to the pin was read for the plugin manifests, the skill lists, the hook and the MCP entries, not for each skill.
 - The MCP servers of `aws-agents`, `aws-agents-for-devsecops` and the hooks, commands and agents of `aws-startup-advisor` in Claude Code.

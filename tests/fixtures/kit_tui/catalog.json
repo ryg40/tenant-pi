@@ -424,7 +424,7 @@
       "group": "shell",
       "title": "Profile launcher",
       "description": "A small script in ~/.local/bin that starts the selected runtime with this profile.",
-      "when_on": "It sets the profile and PATH, clears an inherited session directory and can start through the credsync launch wrapper. It records the runtime path; run an upgrade after you move Pi, Pi-Bolt or Node. It keeps configurations apart; it is not an OS sandbox.",
+      "when_on": "It sets the profile and PATH, clears an inherited session directory and can start through the credsync launch wrapper. It records the runtime path; run an upgrade after you move Pi or Node. It keeps configurations apart; it is not an OS sandbox.",
       "when_off": "No launcher; you start Pi by hand.",
       "default": "ask",
       "needs": [],

@@ -405,7 +405,7 @@ def _move_coordinator_links(old, new, deadline, unread, failed):
 
 
 # The agent name that herdr-core reports in status.app, for each harness name of the skill that differs.
-CORE_APP_HARNESS = {"claude-code": "claude", "antigravity": "agy"}
+CORE_APP_HARNESS = {"claude-code": "claude"}
 
 
 def core_harness(terminal):
@@ -568,8 +568,9 @@ def session_file(info):
 
 # ---------------------------------------------------------------------------
 # Pi session files on disk, for a Pi pane that Herdr gives no transcript path
-# (Pi-Bolt runs without HERDR_SOCKET_PATH, so it reports no session).
+# (a pane without HERDR_SOCKET_PATH reports no session).
 # ---------------------------------------------------------------------------
+# pi-bolt: the agent name of the retired Pi-Bolt runtime; old pane records still carry it.
 PI_AGENTS = ("pi", "pi-bolt")
 # The prompt text that must be in the user entry. Pi can keep stray editor characters before it.
 # A prompt up to this length must end the user entry; a longer one must be in it.
@@ -581,7 +582,7 @@ CLOCK_SLACK = 2
 
 
 def pi_session_dir_name(cwd):
-    """The folder name that Pi and Pi-Bolt give the sessions of a working directory.
+    """The folder name that Pi gives the sessions of a working directory.
 
     The same rule as getDefaultSessionDirPath of Pi: drop one leading separator, then each / \\ : becomes -.
     """
@@ -704,119 +705,6 @@ def find_pi_session(cwds, since, prompt, agent_dirs=None):
 
 
 DISK_NOTE = "note: Herdr gave no transcript path; the reply below is from the Pi session file on disk: "
-
-
-# ---------------------------------------------------------------------------
-# The transcript of an agy (Antigravity CLI) pane. The core gives no path and agy writes no cwd, so ask.py
-# takes a file only when exactly one transcript holds the sent prompt after the send. The only file of
-# ~/.gemini/ that the skill opens is this transcript: never a login, a token or a settings file.
-# The schema is not documented; these fields come from real files of agy 1.5.15.
-# ---------------------------------------------------------------------------
-AGY_TRANSCRIPT = os.path.join(".system_generated", "logs", "transcript.jsonl")
-# agy wraps the typed text: <USER_REQUEST>text</USER_REQUEST>, then metadata blocks.
-AGY_REQUEST = re.compile(r"<USER_REQUEST>(.*?)</USER_REQUEST>", re.DOTALL)
-AGY_NOTE = "note: the reply below is from the agy transcript on disk: "
-AGY_CUT = "\n[... the agy transcript cut this reply; read the result file of the task; with no result file, read the rest on the screen of the pane ...]"
-
-
-def agy_brain_dir():
-    return os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli", "brain")
-
-
-def _agy_rows(path, start_line=0):
-    """The JSON objects of an agy transcript after start_line, with their 0-based line numbers."""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            for n, line in enumerate(f):
-                if n < start_line:
-                    continue
-                try:
-                    d = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(d, dict):
-                    yield n, d
-    except OSError:
-        return
-
-
-def _agy_epoch(d):
-    try:
-        return datetime.datetime.fromisoformat(str(d["created_at"]).replace("Z", "+00:00")).timestamp()
-    except (KeyError, ValueError, TypeError):
-        return None
-
-
-def find_agy_transcript(since, prompt, brain=None):
-    """Return (path, start line) of the one agy transcript that holds the prompt, or None when it is not certain.
-
-    A candidate is <brain>/<conversation id>/.system_generated/logs/transcript.jsonl, modified at or after
-    `since`, with a USER_INPUT entry created at or after `since` whose request text matches the prompt by the
-    rule of the Pi search (_prompt_matches). The start line is the line after that entry. A prompt shorter
-    than PROMPT_MIN_CHARS, no file or more than one file gives None.
-    """
-    try:
-        return _find_agy_transcript(since, prompt, brain)
-    except Exception:  # noqa: BLE001 - an unknown transcript shape gives no path, never a traceback after the send
-        return None
-
-
-def _find_agy_transcript(since, prompt, brain):
-    needle = _squash(prompt or "")
-    if len(needle) < PROMPT_MIN_CHARS:
-        return None
-    hits = []
-    for path in glob.glob(os.path.join(brain or agy_brain_dir(), "*", AGY_TRANSCRIPT)):
-        try:
-            if os.stat(path).st_mtime < since - CLOCK_SLACK:
-                continue
-        except OSError:
-            continue
-        found = None
-        for n, d in _agy_rows(path):
-            content = d.get("content")
-            if d.get("type") != "USER_INPUT" or not isinstance(content, str):
-                continue
-            request = AGY_REQUEST.search(content)
-            when = _agy_epoch(d)
-            if (_prompt_matches(request.group(1) if request else content, needle)
-                    and when is not None and when >= since - CLOCK_SLACK):
-                found = n + 1
-        if found is not None:
-            hits.append((path, found))
-    return hits[0] if len(hits) == 1 else None
-
-
-def _agy_final(d):
-    """True for a PLANNER_RESPONSE that ends a turn: done, with text, and no tool call."""
-    content = d.get("content")
-    return (d.get("type") == "PLANNER_RESPONSE" and d.get("status") == "DONE" and not d.get("tool_calls")
-            and isinstance(content, str) and bool(content.strip()))
-
-
-def agy_texts(path, start_line=0):
-    """The final replies of an agy transcript after start_line; [] while the last PLANNER_RESPONSE is no final one.
-
-    start_line is the line after the USER_INPUT of the prompt: the reading stops at the next USER_INPUT, so a
-    later turn in the same conversation gives no reply. A reply that agy cut in the file (its field
-    truncated_fields is a list that names content) ends with the AGY_CUT line. A row of another shape counts
-    as no row. The reader never raises: a failure gives None, and the caller then shows the screen.
-    """
-    out, last = [], None
-    try:
-        for _, d in _agy_rows(path, start_line):
-            if d.get("type") == "USER_INPUT":
-                break
-            if d.get("type") != "PLANNER_RESPONSE":
-                continue
-            last = d
-            if _agy_final(d):
-                fields = d.get("truncated_fields")
-                cut = isinstance(fields, list) and "content" in fields
-                out.append(d["content"].strip() + (AGY_CUT if cut else ""))
-    except Exception:  # noqa: BLE001 - an unknown transcript shape must never lose the reply after the send
-        return None
-    return out if last is not None and _agy_final(last) else []
 
 
 def _pane_cwds(info):
@@ -1111,7 +999,7 @@ def watch_dir(env=None):
 
     The key holds both pane variables, `<HC_TERMINAL_ID>+<HERDR_PANE_ID>`, each one empty when unset: the reader of an
     agent has the environment of the agent, and a pane of one backend inside a terminal of the other still gets its own
-    key. The panel of the tenantext Claude Code plugin and the agy status line build the same key.
+    key. The panel of the tenantext Claude Code plugin builds the same key.
     """
     env = os.environ if env is None else env
     ids = [env.get("HC_TERMINAL_ID") or "", env.get("HERDR_PANE_ID") or ""]
@@ -1125,7 +1013,7 @@ def begin_watch(target, name, timeout, watcher=None):
 
     The record holds the watcher pane, the target pane, the shown name of the target, the start, the process ID and
     the timeout: no prompt and no reply. A failure to write it never stops the wait. A kill by a signal leaves the
-    file; the Claude Code panel or the agy status line drops it because the process is gone, and the next call in
+    file; the Claude Code panel drops it because the process is gone, and the next call in
     this pane removes it first.
     """
     folder = watch_dir()

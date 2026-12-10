@@ -15,6 +15,9 @@ const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
 const SHARED = fileURLToPath(new URL("../../openviking-pi/shared", import.meta.url));
 const HOOK = join(PACKAGE, "scripts", "shadow-hook.mjs");
 const PROMPT = "how does the alpha build work";
+// The limit of a wait for the shadow record and its request. A wait ends at once when the event
+// happens; the long limit only lets a busy host start the run late.
+const EVENT_MS = 20_000;
 
 function recordLines(state) {
 	if (!existsSync(state)) return 0;
@@ -56,8 +59,8 @@ for (const mode of ["shadow", "off"]) {
 		assert.equal(handlers.before_agent_start(event, {}), undefined);
 		assert.deepEqual(event, before);
 		if (mode === "shadow") {
-			assert.ok(await waitFor(() => recordLines(state) === 1), "one run for the prompt");
-			assert.equal(server.requests.length, 1);
+			assert.ok(await waitFor(() => recordLines(state) === 1, EVENT_MS), "one run for the prompt");
+			assert.ok(await waitFor(() => server.requests.length === 1, EVENT_MS), "one OpenViking request");
 		} else {
 			await new Promise((resolve) => setTimeout(resolve, 200));
 			assert.equal(existsSync(state), false);
@@ -73,8 +76,8 @@ for (const mode of ["shadow", "off"]) {
 		assert.equal(child.stdout, "");
 		if (mode === "shadow") {
 			// The detached child of the hook writes the record after the hook exits.
-			assert.ok(await waitFor(() => recordLines(state) === 1), "one run for the prompt");
-			assert.equal(server.requests.length, 1);
+			assert.ok(await waitFor(() => recordLines(state) === 1, EVENT_MS), "one run for the prompt");
+			assert.ok(await waitFor(() => server.requests.length === 1, EVENT_MS), "one OpenViking request");
 		} else {
 			assert.equal(existsSync(state), false);
 			assert.equal(server.requests.length, 0);

@@ -4,7 +4,7 @@
   "staleIssueDays": 14,
   "sessions": [
     {
-      "sessionKey": "server-a:agy:20261128-2038",
+      "sessionKey": "server-a:pi:20261128-2038",
       "endedAt": "2026-11-28T20:38:00Z",
       "repo": "tenant-pi",
       "host": "server-a",

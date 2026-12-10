@@ -7,7 +7,7 @@ Status: offline implementation, not a qualified runtime. This document gives the
 | Part | What it is | How the kit handles it |
 | --- | --- | --- |
 | Herdr application | A host tool: the `herdr` command and its server. It is not an npm package and not a package of a profile. | The kit does not install, update or start it. |
-| Herdr Pi integration | The Pi extension `herdr-agent-state.ts` of Herdr. It reports the state and the transcript path of a Pi pane to Herdr. | When `herdr` is on `PATH` and the runtime is not Pi-Bolt, `install.sh` writes it into `<profile>/extensions`; see [the Herdr Pi integration](#the-herdr-pi-integration). |
+| Herdr Pi integration | The Pi extension `herdr-agent-state.ts` of Herdr. It reports the state and the transcript path of a Pi pane to Herdr. | When `herdr` is on `PATH`, `install.sh` writes it into `<profile>/extensions`; see [the Herdr Pi integration](#the-herdr-pi-integration). |
 | Desktop Chat session extension | The Herdr app's `mods/chat-pane/pi-session.js` reports the Pi session to Desktop Chat. | The managed launcher adds the readable extension from `$HERDR_APP_HOME` (default: `~/.config/herdr-app`) if the arguments do not already load it. It requires a nonempty `HC_TERMINAL_ID` because the extension writes a terminal control sequence for the Herdr app. |
 | Herdr skill | The skill directory `packages/tenantext/skills/herdr` of this kit. | The core install loads it in the profile, and `install.sh` links it into `~/.claude/skills`. `install.sh` also links its commands into `<profile>/prompts`; see [the commands of the herdr skill](#the-commands-of-the-herdr-skill). The installer of the skill, `packages/tenantext/skills/herdr/install.sh`, is the separate option that also makes `~/.agents/skills/herdr`. |
 | Side-browser skill | The skill directory `packages/tenantext/skills/side-browser` of this kit. It teaches the `side-browser` command of the Herdr app: a web page or a local HTML file in the browser block beside the terminal of the agent. The command is `mods/browser/side-browser` in the app home; it needs a Herdr app built with the `servo` feature on Linux and its browser mod. | The core install loads it in the profile, and `install.sh` links it into `~/.claude/skills`. The kit does not install the Herdr app, its browser mod or the command. |
@@ -23,9 +23,8 @@ The skill has three commands: `handoff_coordinator` hands the work of a coordina
 | --- | --- | --- | --- |
 | Claude Code | `/tenantext:handoff_coordinator`, `/tenantext:spawn_agent`, `/tenantext:free-review` | The commands of the `tenantext` plugin. A test keeps them equal to the files of the skill. | The install of the plugin; see [the package README](../packages/tenantext/README.md#claude-code-plugin) |
 | Pi | `/handoff_coordinator`, `/tenantext:handoff_coordinator`, `/spawn_agent`, `/tenantext:spawn_agent`, `/free-review`, `/tenantext:free-review` | Links in `<profile>/prompts`. Pi names a prompt after its file and loads one prompt for each real file. So the plain name links to the file of the skill, and the `tenantext:` name links to the command file of the plugin. A test keeps the two files equal. | `install.sh`, at each new install and each upgrade |
-| `agy` | `/handoff_coordinator`, `/spawn_agent`, `/free-review` | The skills `handoff_coordinator`, `spawn_agent` and `free-review` of `packages/agy`. Each one reads the file of the skill. | `install.sh --with agy`; see [agy](guides/modules.md#agy) |
 
-The Pi links replace a link into the clone and keep each other file or link, with one `skipped:` line. When `<profile>/prompts` is not a folder inside the profile, the step makes no Pi command link and prints one `skipped:` line. After a move of the clone, the links point into the old path, and an upgrade does not repair them: it keeps them as links of another place. Move those stale links aside first, then run an upgrade of the profile. Pi loads a new link at the start of a session or after `/reload`. When the target of a link is gone, Pi skips the link. `agy` gets no `tenantext:` name: its documents and `agy plugin validate` do not show that a skill name with a colon gives a slash command. Without the plugin, `packages/tenantext/skills/herdr/install.sh` links `/spawn_agent`, `/handoff_coordinator` and `/free-review` into `~/.claude/commands`.
+The Pi links replace a link into the clone and keep each other file or link, with one `skipped:` line. When `<profile>/prompts` is not a folder inside the profile, the step makes no Pi command link and prints one `skipped:` line. After a move of the clone, the links point into the old path, and an upgrade does not repair them: it keeps them as links of another place. Move those stale links aside first, then run an upgrade of the profile. Pi loads a new link at the start of a session or after `/reload`. When the target of a link is gone, Pi skips the link. Without the plugin, `packages/tenantext/skills/herdr/install.sh` links `/spawn_agent`, `/handoff_coordinator` and `/free-review` into `~/.claude/commands`.
 
 The third-party package `@ogulcancelik/pi-herdr` is not a part of this kit.
 
@@ -53,7 +52,7 @@ The command prints the path and the version of the installed Herdr, or nothing. 
 
 ## The Herdr Pi integration
 
-The scripts of the Herdr skill read the reply of a Pi pane from its transcript. Herdr knows the path of that transcript only when the Pi session reports it. The Herdr Pi integration does that report. Without a transcript path, `ask.py` prints `NO TRANSCRIPT PATH from Herdr for this pane` and the screen tail, and the `herdr-watch` status is `no transcript path, read the screen`. The cause can be a missing integration, a pane that runs without `HERDR_SOCKET_PATH` (Pi-Bolt), or a transcript file that does not exist yet.
+The scripts of the Herdr skill read the reply of a Pi pane from its transcript. Herdr knows the path of that transcript only when the Pi session reports it. The Herdr Pi integration does that report. Without a transcript path, `ask.py` prints `NO TRANSCRIPT PATH from Herdr for this pane` and the screen tail, and the `herdr-watch` status is `no transcript path, read the screen`. The cause can be a missing integration, a pane that runs without `HERDR_SOCKET_PATH`, or a transcript file that does not exist yet.
 
 `herdr integration install pi` writes the integration into `$PI_CODING_AGENT_DIR/extensions`, else into `~/.pi/agent/extensions`. Pi loads each file of `<agent directory>/extensions` beside the packages of `settings.json`. A profile of the kit is its own agent directory, so the file of `~/.pi/agent` does not reach it.
 
@@ -63,15 +62,13 @@ When `herdr` is on `PATH`, `install.sh` runs this for the selected profile, at e
 PI_CODING_AGENT_DIR="$HOME/.pi/profiles/<name>" herdr integration install pi
 ```
 
-Herdr writes the file of its own version and replaces an older one. Without `herdr` on `PATH`, `install.sh` prints one `herdr:` line and skips the step. When the profile runtime is Pi-Bolt, `install.sh` also skips the step with one `herdr:` line: Pi-Bolt has its own Herdr reporter, and a second reporter could disagree with it on the agent name. When the command fails, `install.sh` prints a `herdr:` warning and still exits 0, because the profile and the alias are in place. After an update of Herdr, run an upgrade of the profile, or the command above. Check the result:
+Herdr writes the file of its own version and replaces an older one. Without `herdr` on `PATH`, `install.sh` prints one `herdr:` line and skips the step. When the command fails, `install.sh` prints a `herdr:` warning and still exits 0, because the profile and the alias are in place. After an update of Herdr, run an upgrade of the profile, or the command above. Check the result:
 
 ```sh
 PI_CODING_AGENT_DIR="$HOME/.pi/profiles/<name>" herdr integration status | grep '^pi:'
 ```
 
 The line must say `current`. In a running pane, `herdr agent get <pane>` must show an `agent_session` that is not null. Restart the Pi sessions of the profile after the step: Pi loads extensions at the start.
-
-Pi-Bolt panes are an exception. `spawn.py` starts them without `HERDR_SOCKET_PATH`, because Herdr 0.9.5 refuses the agent name `pi-bolt` of the built-in reporter of Pi-Bolt (see [the herdr skill](../packages/tenantext/skills/herdr/SPAWN.md)). The Herdr Pi integration also needs that variable, so these panes report no transcript path. The watch then gives `no transcript path, read the screen`.
 
 ## Verification results
 

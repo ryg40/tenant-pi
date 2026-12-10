@@ -855,11 +855,10 @@
       "ConfiguratrHarnessLabels": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["pi", "claude", "agy"],
+        "required": ["pi", "claude"],
         "properties": {
           "pi": {"type": "string"},
-          "claude": {"type": "string"},
-          "agy": {"type": "string"}
+          "claude": {"type": "string"}
         }
       },
       "ConfiguratrGroup": {
@@ -891,7 +890,7 @@
         "additionalProperties": false,
         "required": ["harness", "label", "path", "state", "keys"],
         "properties": {
-          "harness": {"type": "string", "enum": ["pi", "claude", "agy"]},
+          "harness": {"type": "string", "enum": ["pi", "claude"]},
           "label": {"type": "string"},
           "path": {"type": "string", "description": "The path of the file, with the home folder as ~."},
           "state": {"type": "string", "enum": ["ok", "missing", "not valid"]},
@@ -940,11 +939,10 @@
       "ConfiguratrMarks": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["claude", "pi", "agy"],
+        "required": ["claude", "pi"],
         "properties": {
           "claude": {"type": "boolean"},
-          "pi": {"type": "boolean"},
-          "agy": {"type": "boolean"}
+          "pi": {"type": "boolean"}
         }
       },
       "ConfiguratrLocks": {
@@ -953,8 +951,7 @@
         "description": "Why Save cannot change a cell, or null. A missing harness is locked too.",
         "properties": {
           "claude": {"type": ["string", "null"]},
-          "pi": {"type": ["string", "null"]},
-          "agy": {"type": ["string", "null"]}
+          "pi": {"type": ["string", "null"]}
         }
       },
       "ConfiguratrHints": {
@@ -962,8 +959,7 @@
         "additionalProperties": false,
         "properties": {
           "claude": {"type": "string"},
-          "pi": {"type": "string"},
-          "agy": {"type": "string"}
+          "pi": {"type": "string"}
         }
       },
       "ConfiguratrModelRow": {

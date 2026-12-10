@@ -58,7 +58,10 @@ class Workflows(unittest.TestCase):
 
     def test_the_pi_version_comes_from_the_manifest(self):
         manifest = json.loads((ROOT / "config/manifest.json").read_text())
-        self.assertNotIn(manifest["runtime"]["piVersion"], (ROOT / WORKFLOW).read_text())
+        text = (ROOT / WORKFLOW).read_text()
+        # Other tools in the workflow have their own version lines, so check the Pi package literal, not the bare pin.
+        self.assertNotIn("pi-coding-agent@" + manifest["runtime"]["piVersion"], text)
+        self.assertNotRegex(text, r"pi-coding-agent@v?\d")
 
     def test_betterleaks_installs_at_the_pin_before_the_check(self):
         # Without the binary the scan part says "skipped" and CI still passes.

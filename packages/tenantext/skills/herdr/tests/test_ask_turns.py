@@ -365,7 +365,7 @@ class PiSessionOnDisk(PiFiles, unittest.TestCase):
 
 
 class PiTurnOnDisk(PiFiles, unittest.TestCase):
-    """A Pi-Bolt pane: Herdr stalls and shows idle, so ask.py follows the session file that holds the prompt."""
+    """A pane with the old agent name pi-bolt: Herdr stalls and shows idle, so ask.py follows the session file."""
 
     PROMPT = "do the task of the worker"
 

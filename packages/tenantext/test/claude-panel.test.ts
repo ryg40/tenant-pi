@@ -1,15 +1,11 @@
-// The Claude Code panel of the kit: the watch row against watchLine() of the agy status line, and its key bindings.
+// The Claude Code panel of the kit: its key bindings.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { type WatchIo, watchFolder, watchRow } from "../claude-code/hooks/watch-row.ts";
-
-const root = join(import.meta.dirname, "..", "..", "..");
-const agyScript = join(root, "packages/agy/scripts/statusline-ops-footer.mjs");
 const installScript = join(import.meta.dirname, "..", "claude-code", "install-statusline.mjs");
 
 function scratch(t: TestContext): string {
@@ -17,64 +13,6 @@ function scratch(t: TestContext): string {
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	return dir;
 }
-
-// The calls of the panel, served by node:fs; a process check as the status lines do it (EPERM: alive).
-const nodeIo: WatchIo = {
-	list: async folder => readdirSync(folder).map(name => ({ name, isFile: lstatSync(join(folder, name)).isFile() })),
-	read: async path => readFileSync(path, "utf8"),
-	alive: async pid => {
-		try {
-			process.kill(pid, 0);
-			return true;
-		} catch (error) {
-			return (error as NodeJS.ErrnoException).code === "EPERM";
-		}
-	},
-	remove: async path => unlinkSync(path),
-};
-
-// The agy status line is in the full edition only: a clone without the agy package (the core edition) skips the case.
-test("the watch row gives the text of watchLine() of the agy status line and handles the records the same way", { skip: !existsSync(agyScript) && "no packages/agy in this edition" }, async (t) => {
-	const dir = scratch(t);
-	const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
-	t.after(() => sleeper.kill());
-	const dead = spawnSync(process.execPath, ["-e", ""]).pid;
-	const now = Date.now();
-	const record = (pid: number, fields: Record<string, unknown>) => JSON.stringify({ watcher: "t9", target: "t10", pid, timeout: 600, ...fields });
-	const sets: Record<string, Record<string, string>> = {
-		one: {
-			[`${process.pid}.json`]: record(process.pid, { name: "proj/worker1", started: now / 1000 - 90 }),
-			[`${dead}.json`]: record(dead, { name: "proj/gone", started: now / 1000 - 30 }),
-			"7.json": JSON.stringify({ other: true }),
-			"8.json": "{ broken",
-			[`${process.ppid}.json`]: record(process.pid, { name: "proj/wrong-pid", started: now / 1000 - 30 }),
-		},
-		three: {
-			[`${process.pid}.json`]: record(process.pid, { target: "t11", name: 7, started: now / 1000 - 4000, timeout: 7200 }),
-			[`${process.ppid}.json`]: record(process.ppid, { name: "proj/\u0007reviewer\u009b1", started: now / 1000 - 5 }),
-			"1.json": record(1, { name: "proj/old", started: now / 1000 - 5000, timeout: 60 }),
-		},
-		four: Object.fromEntries([process.pid, process.ppid, 1, sleeper.pid ?? 0].map((pid, n) =>
-			[`${pid}.json`, record(pid, { name: `proj/w${n}`, started: now / 1000 - 60 * (n + 1), timeout: 3600 })])),
-	};
-	for (const [name, files] of Object.entries(sets)) {
-		// One copy of the folder for each side, so a removal on one side cannot hide a record from the other.
-		const state = { panel: join(dir, name, "panel"), agy: join(dir, name, "agy") };
-		const folder = (side: string) => watchFolder({ HC_TERMINAL_ID: "t9", HERDR_SKILL_STATE_DIR: side }) ?? "";
-		mkdirSync(folder(state.panel), { recursive: true });
-		mkdirSync(join(folder(state.panel), "9.json"));
-		for (const [file, text] of Object.entries(files)) writeFileSync(join(folder(state.panel), file), text);
-		cpSync(state.panel, state.agy, { recursive: true });
-
-		const panel = await watchRow(folder(state.panel), now, nodeIo);
-		const out = spawnSync(process.execPath, ["--no-warnings", "--input-type=module", "-e",
-			`const { watchLine } = await import(${JSON.stringify(agyScript)}); process.stdout.write(JSON.stringify(watchLine(process.env, ${now}) ?? null));`],
-		{ env: { PATH: process.env.PATH, HOME: dir, HC_TERMINAL_ID: "t9", HERDR_SKILL_STATE_DIR: state.agy }, encoding: "utf8" });
-		assert.equal(out.status, 0, out.stderr);
-		assert.equal(panel ?? null, JSON.parse(out.stdout), name);
-		assert.deepEqual(readdirSync(folder(state.panel)).sort(), readdirSync(folder(state.agy)).sort(), name);
-	}
-});
 
 test("the key bindings of the panel keep a foreign binding of the same key, and remove takes out only the kit's own", (t) => {
 	const dir = scratch(t);

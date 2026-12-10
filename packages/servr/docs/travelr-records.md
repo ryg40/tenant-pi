@@ -90,7 +90,7 @@ The full job input passed to `check_record(record, job)` and `add_record(record,
 | `endedAt` | `string` | ISO 8601 UTC timestamp of the last transcript entry. |
 | `outcome` | `string \| null` | Last assistant message when it is a dummies report or outcome (up to 1,500 characters), else `null`. |
 | `events` | `array<object>` | Chronological trace digest: at most 200 events, each `text` one line of at most 300 characters, total `text` length at most 32,000 characters. Allowed types: `owner`, `report`, `commit`, `merge`, `push`, `tag`, `check-failed`, `pane`. No raw tool output enters an event. |
-| `harness` | `string` | One of `claude`, `pi`, `agy`. |
+| `harness` | `string` | One of `claude`, `pi`. A job of an older client can carry `agy`, a retired harness: `put`, the runner and the page still take it. |
 | `createdAt` | `string` | ISO 8601 UTC timestamp when the job file was created. |
 
 `servr travelr put -` accepts at most 256 KiB of UTF-8 JSON, validates the exact key set and event rules above, prints `known` (exit `0`) when `sessionKey` already exists in `jobs/`, `records.jsonl`, or `failed.jsonl`, or stores `jobs/<name>.json`, starts `servr travelr run` detached, and prints `stored` (exit `0`). Content validation errors print `refused` with the reason on stderr, write nothing, and exit `4`. Store or lock errors exit `2`.
@@ -389,7 +389,7 @@ Optional runner and tracker settings live under the `travelr` object in `~/.conf
 | `model` | `string` | `openai-codex/gpt-6-luna` | Non-empty single-line route name passed to `--model`. Printed in diagnostics; must hold no secret. |
 | `thinking` | `string` | `xhigh` | One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. |
 | `piAgentDir` | `string` | unset | Optional value for `PI_CODING_AGENT_DIR` in the model subprocess environment (use a literal absolute path; printed in diagnostics and must hold no secret). Omit the key to leave it unset (JSON `null` is refused with exit `2`); when omitted, Pi uses its default agent directory (`<HOME>/.pi/agent`, or an inherited `PI_CODING_AGENT_DIR`). |
-| `piCommand` | `string` | `pi` | Non-empty single-line executable name or literal absolute path (`~` is not expanded). On a host where `pi` on `PATH` is a profile launcher wrapper that overwrites `PI_CODING_AGENT_DIR` or requires extra host variables, point `piCommand` at the raw Pi runtime (for example `/home/user/.local/bin/pi-bolt`). |
+| `piCommand` | `string` | `pi` | Non-empty single-line executable name or literal absolute path (`~` is not expanded). On a host where `pi` on `PATH` is a profile launcher wrapper that overwrites `PI_CODING_AGENT_DIR` or requires extra host variables, point `piCommand` at the raw Pi runtime (for example `/home/user/.local/share/tenant-pi/pi-1.9/bin/pi`). |
 | `piExtensions` | `string[]` | `[]` | Literal absolute paths of Pi extensions that the call loads with `-e`, after `--no-extensions` (`~` is not expanded). The default native model (`openai-codex/gpt-6-luna`) needs no extension. Name here the one extension that registers the provider of `model`, when an extension registers it (for example `/path/to/tenant-pi/packages/tenantext/extensions/codex-accounts/index.ts` for a `litellm-codex/*` gateway model). With a route that no loaded part knows, `pi` exits 1 and the run stops with exit 3. |
 | `timeoutSeconds` | `integer` | `300` | Allowed range `30` to `1800`. |
 | `trackers` | `object` | `{}` | Maps repository name to `{"api": "<url>"}`. `api` must use `https` (or `http` for a loopback address), have path form `/api/v1/repos/<owner>/<repo>`, and contain no user part, query, fragment, whitespace, or control character. Unknown keys are refused. |
@@ -411,7 +411,7 @@ Test seams (environment variables, not settings): `SERVR_TRAVELR_MODEL_COMMAND` 
 ### Session job queue and runner (`servr travelr`)
 
 ```sh
-servr travelr job --harness <claude|pi|agy> --cwd <dir> [--session <id>] [--transcript <file>]
+servr travelr job --harness <claude|pi> --cwd <dir> [--session <id>] [--transcript <file>]
 servr travelr put -
 servr travelr jobs
 servr travelr run [--max N]
@@ -420,7 +420,7 @@ servr travelr issues
 servr travelr drafts
 ```
 
-- `job`: client side, started detached by the session-start hooks of Claude Code, Pi, and `agy`. Scans earlier finished coordinator sessions of the same harness and repository (at most 3 per run), builds and secret-scans each job, and writes into `jobs/` locally (or with `--here`, then launches `servr travelr run` detached when a new job was queued) or into `outbox/` and flushes `outbox/` over SSH via `servr --here travelr put -` when `remote` is configured. A failed SSH send or any non-`4` exit code (including exit `2` from an older CLI) leaves the job in `outbox/` for the next start and exits `0`; a job refused by the remote `put` (exit `4`) moves into `outbox/rejected/`.
+- `job`: client side, started detached by the session-start hooks of Claude Code and Pi. Scans earlier finished coordinator sessions of the same harness and repository (at most 3 per run), builds and secret-scans each job, and writes into `jobs/` locally (or with `--here`, then launches `servr travelr run` detached when a new job was queued) or into `outbox/` and flushes `outbox/` over SSH via `servr --here travelr put -` when `remote` is configured. A failed SSH send or any non-`4` exit code (including exit `2` from an older CLI) leaves the job in `outbox/` for the next start and exits `0`; a job refused by the remote `put` (exit `4`) moves into `outbox/rejected/`.
 - `put <file|->`: server side. Reads one session job (up to 256 KiB) from stdin (`-`) or a file, validates its schema, and stores it in `jobs/`. Prints `stored` (and starts `servr travelr run` detached) or `known` (exit `0`), prints `refused` with the reason on stderr and exits `4` for invalid content (writing nothing), or exits `2` on file/store/lock errors.
 - `jobs`: lists queued jobs in `jobs/` (`<sessionKey>\t<endedAt>`) followed by failed sessions in `failed.jsonl` (`<sessionKey>\t<endedAt>\tfailed`).
 - `run [--max N]`: acquires `runner.lock` non-blocking (prints `busy` and exits `0` when another runner holds it), processes `jobs/*.json` oldest `endedAt` first until empty or `N` jobs have been handled, refreshes due tracker issues, runs pending issue drift checks and stale-issue drafts under the configured call limits, updates `page.json`, and drains any newly arrived session jobs once before releasing the lock. Exits `0` when done, `2` on invalid config/arguments/store errors, and `3` after two consecutive model call process failures on one session job.

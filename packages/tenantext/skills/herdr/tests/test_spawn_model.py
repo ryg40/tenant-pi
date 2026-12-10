@@ -56,6 +56,51 @@ class NoModel(unittest.TestCase):
                         prompt.assert_not_called()
 
 
+class RetiredAgy(unittest.TestCase):
+    """The harness agy is retired: spawn.py refuses it, and an old agy entry of models.json stops no other spawn."""
+    ME = {"workspace": "proj", "workspace_id": "w1", "tab_id": "t1", "pane_id": "p1"}
+
+    def run_main(self, home, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"HOME": home, "XDG_CONFIG_HOME": os.path.join(home, "config")}), \
+                mock.patch.multiple(spawn, require_herdr_env=lambda: None, ensure_layout=lambda quiet: self.ME,
+                                    ensure_layout_readonly=lambda: self.ME, live_agents=lambda: []), \
+                mock.patch.object(spawn, "place") as place, mock.patch.object(spawn, "herdr") as herdr, \
+                mock.patch.object(spawn, "hc") as hc, mock.patch.object(sys, "argv", ["spawn.py", *argv]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                spawn.main()
+                code = 0
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue(), [m for m in (place, herdr, hc) if m.called]
+
+    def test_the_harness_agy_exits_with_2_and_starts_no_pane(self):
+        with tempfile.TemporaryDirectory(prefix="herdr-spawn-test-") as home:
+            for dry_run in (False, True):
+                with self.subTest(dry_run=dry_run):
+                    code, out, called = self.run_main(home, ["--harness", "agy", "--role", "worker", "--model",
+                                                             "gemini-4-neon-high", "--cwd", home]
+                                                      + (["--dry-run"] if dry_run else []))
+                    self.assertEqual((code, out, called), (spawn.EXIT["invalid"], "", []))
+
+    def test_an_agy_entry_of_models_json_is_skipped_and_a_claude_spawn_still_resolves(self):
+        with tempfile.TemporaryDirectory(prefix="herdr-spawn-test-") as home:
+            path = os.path.join(home, "config", "herdr-skill", "models.json")
+            os.makedirs(os.path.dirname(path))
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"roles": {
+                    "worker": {"agy": {"model": "gemini-4-neon-high"}, "claude": {"model": "claude-opus-5-5"}},
+                    "reviewer": {"slots": {"1": {"harness": "claude", "model": "claude-sonnet-5-5"},
+                                           "2": {"harness": "agy", "model": "gemini-4-neon-medium"}}}}}, f)
+            for role, model in (("worker", "claude-opus-5-5"), ("reviewer", "claude-sonnet-5-5")):
+                with self.subTest(role=role):
+                    code, out, called = self.run_main(home, ["--harness", "claude", "--role", role, "--cwd", home,
+                                                             "--dry-run"])
+                    self.assertEqual((code, called), (0, []))
+                    self.assertEqual(json.loads(out.splitlines()[-1])["model"], model)
+
+
 class HerdrAppPane(unittest.TestCase):
     """spawn.py uses `hc run` only in a pane of the Herdr app; a classic Herdr pane keeps the herdr CLI.
 

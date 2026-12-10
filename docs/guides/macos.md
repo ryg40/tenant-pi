@@ -100,12 +100,6 @@ Use the user-owned prefix of INSTALL.md if the global prefix is not writable or 
 Do not run npm with `sudo` to work around that check.
 Then run `python3 scripts/check_runtime.py`.
 
-### Pi-Bolt
-
-[Pi-Bolt](../../INSTALL.md#pi-bolt-an-alternative-runtime) has a build for Apple silicon and macOS 13 or later. Run its install line in zsh. The installer links `pi-bolt` into `~/.local/bin`. When that directory is not on `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` and run `exec zsh`. Then run `python3 scripts/check_runtime.py --pi "$(command -v pi-bolt)"`.
-
-In the macOS build, `pi` is a small launcher that starts `pi-bin` beside its real path. The launcher of `install.sh --runtime pi-bolt` starts that `pi` through its real path. Herdr 0.9.5 detects the agent from the process name, and on macOS that name can be `pi-bin`. Not verified: Herdr detects a Pi-Bolt pane on macOS as `pi`. A file downloaded with a browser can carry a quarantine attribute; see the Pi-Bolt troubleshooting page. Not verified: Pi-Bolt with the kit on macOS.
-
 ## Clone and install.sh
 
 Follow [the clone](../../INSTALL.md#clone) and [install.sh](../../INSTALL.md#run-installsh) unchanged.
@@ -140,13 +134,7 @@ Add `mcp` to `--with` (`--with mcp,okknow`) for the MCP server `okknow` of the p
 
 The packages `pi-hermes-memory` and `wiki` use the native module `better-sqlite3`. Observed with `better-sqlite3` 13.0.3 and npm 11.19.0 on Linux x64: the package holds prebuilt binaries for `darwin-arm64`, `darwin-x64`, Linux and Windows. It has no install script, so npm compiles nothing. The binaries use Node-API, so one binary loads in Node 24 (`NODE_MODULE_VERSION` 137) and in the Node 26 of Pi-Bolt 1.0.4 to 1.0.6 (147). Not verified on macOS: the `darwin-arm64` binary loads.
 
-The `wiki` package indexes and searches with `@tobilu/qmd`. Under Pi-Bolt, which runs on Bun, qmd opens SQLite with `bun:sqlite` and not with `better-sqlite3`. Observed on Linux x64: that SQLite loads the vector extension `sqlite-vec`. The qmd source states: on macOS, `bun:sqlite` uses the SQLite of the system, and that build cannot load an extension. qmd then looks for a Homebrew SQLite at `/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib` or `/usr/local/opt/sqlite/lib/libsqlite3.dylib`. Without it, wiki vector search fails with `sqlite-vec extension is unavailable`; keyword search still works. With `--runtime pi-bolt --with wiki`, `install.sh` prints a note when neither file exists. For a Pi-Bolt profile with `wiki`, install Homebrew SQLite:
-
-```sh
-brew install sqlite
-```
-
-Not verified on macOS: Pi-Bolt loads `sqlite-vec` through that SQLite. The `pi` runtime with Node 24 uses `better-sqlite3` and needs no Homebrew SQLite.
+The `wiki` package indexes and searches with `@tobilu/qmd`. The `pi` runtime with Node 24 uses `better-sqlite3` and needs no Homebrew SQLite.
 
 Only when no prebuilt binary fits the platform, a build from source needs a compiler toolchain. With npm 11, npm does not start that build on its own. For a build from source, install the Apple toolchain when absent:
 

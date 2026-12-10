@@ -192,14 +192,6 @@ with open(os.environ["FAKE_PI_LISTING"], encoding="utf-8") as f:
     sys.stdout.write(f.read())
 '''
 
-FAKE_AGY = '''#!{python}
-import sys
-if sys.argv[1:2] == ["models"]:
-    print("gemini-4-neon-xhigh\\tGemini 4 Neon xhigh")
-    sys.exit(0)
-sys.exit(3)
-'''
-
 PI_HEADER = "provider        model             context  max-out  thinking  images\n"
 
 
@@ -220,10 +212,6 @@ class RoleSetTests(unittest.TestCase):
         with open(pi_bin, "w", encoding="utf-8") as f:
             f.write(FAKE_PI.format(python=sys.executable))
         os.chmod(pi_bin, 0o755)
-        agy_bin = os.path.join(self.bin_dir, "agy")
-        with open(agy_bin, "w", encoding="utf-8") as f:
-            f.write(FAKE_AGY.format(python=sys.executable))
-        os.chmod(agy_bin, 0o755)
         self.pi_listing, self.pi_log = os.path.join(self.root, "pi-listing.txt"), os.path.join(self.root, "pi-log.txt")
         self.write_listing([])
         self.log_path, self.state_path = os.path.join(self.root, "hc-log.jsonl"), os.path.join(self.root, "hc-state.json")
@@ -418,7 +406,7 @@ class RoleSetTests(unittest.TestCase):
                 self.assert_no_mutation()
         retired_role = role_set._common.RETIRED_ROLE
         with self.subTest(case="retired coordinator never selected or displaces active coordinator"):
-            retired = self.term("t9", tab, app="antigravity", role=retired_role)
+            retired = self.term("t9", tab, app="claude-code", role=retired_role)
             active = self.term("t10", "tb-other", app="claude-code", role="coordinator")
             self.write_state({"t9": retired, "t10": active})
             self.write_coordinator_record("t10", "sp-demo")
@@ -431,7 +419,7 @@ class RoleSetTests(unittest.TestCase):
         with self.subTest(case="beside an older agent"):
             older = self.term("t8", tab, app="claude-code")
             older["created_ms"] -= 30000
-            retired = self.term("t9", tab, app="antigravity", role=retired_role)
+            retired = self.term("t9", tab, app="claude-code", role=retired_role)
             self.write_state({"t6": labelled, "t7": named, "t8": older, "t9": retired})
             proc = self.run_raw(["--coordinator", "sp-demo", tab])
             self.assertEqual(json.loads(proc.stdout)["coordinator"], "t8", proc.stdout + proc.stderr)
@@ -519,6 +507,7 @@ class RoleSetTests(unittest.TestCase):
             ("space lone surrogate", ["--set", '{"version":1,"space":"sp\\ud800","roles":{}}']),
             ("unknown role", {"version": 1, "space": space, "roles": {"scout": {"model": "codex/luna"}}}),
             ("unknown model", {"version": 1, "space": space, "roles": {"worker": {"model": "vendor/unknown"}}}),
+            ("retired agy label", {"version": 1, "space": space, "roles": {"worker": {"model": "agy/neon"}}}),
             ("role-specific model", {"version": 1, "space": space, "roles": {"researcher": {"model": "claude/opus"}}}),
             ("provider effort", {"version": 1, "space": space, "roles": {"worker": {"model": "claude/opus", "thinking": "minimal"}}}),
             ("repeated dry-run", ["--set", valid, "--dry-run", "--dry-run"]),
@@ -560,6 +549,9 @@ class RoleSetTests(unittest.TestCase):
         self.assertEqual((harness, model, thinking), ("pi", role_set.CODEX_MODELS["codex/sol"], None))
         self.assertEqual(model.split("/", 1)[0], "openai-codex")
 
+    def test_google_neon_maps_to_pi_google_ai_ultra_model(self):
+        self.assertEqual(role_set.map_label("google/neon", "low"), ("pi", "google-ai-ultra/gemini-4-neon", "low"))
+
     def test_copilot_key_spawns_github_copilot_model_on_pi(self):
         space, wtab = "sp-demo", role_tab("sp-demo", "worker")
         self.write_listing([("github-copilot", "gpt-6-sol"), ("github-copilot", "grok-4.7")])
@@ -582,14 +574,14 @@ class RoleSetTests(unittest.TestCase):
         })
         proc = self.run_helper({"version": 1, "space": space, "roles": {
             "coordinator": {"model": "claude/opus", "thinking": "max"},
-            "researcher": {"model": "codex/luna"}, "worker": {"model": "agy/neon", "thinking": "xhigh"}}}, dry_run=True)
+            "researcher": {"model": "codex/luna"}, "worker": {"model": "google/neon", "thinking": "xhigh"}}}, dry_run=True)
         lines = proc.stdout.strip().splitlines()
         self.assertEqual((proc.returncode, len(lines)), (0, 1), proc.stdout + proc.stderr)
         out = json.loads(lines[0])
         self.assertEqual((out["version"], out["ok"], out["space"], out["coordinator_tokens"], out["handoff"]), (1, True, space, 214000, True))
         self.assertTrue(isinstance(out.get("preview"), str) and 0 < len(out["preview"]) <= 120)
         self.assertEqual({x["terminal"]: x for x in out["launch"]}, {
-            "t12": {"terminal": "t12", "role": "worker", "model": "agy/neon", "thinking": "xhigh"},
+            "t12": {"terminal": "t12", "role": "worker", "model": "google/neon", "thinking": "xhigh"},
             "t14": {"terminal": "t14", "role": "scout", "model": "codex/luna"}})
         skipped = {s["terminal"]: s for s in out["skip"]}
         self.assertTrue(skipped["t13"]["role"] == "reviewer" and isinstance(skipped["t13"]["reason"], str) and bool(skipped["t13"]["reason"].strip()))
@@ -663,67 +655,6 @@ class RoleSetTests(unittest.TestCase):
                 actions, last = self.assert_action_fail(code, out, done=0)
                 self.assertNotIn("internal error", last["error"])
                 self.assertEqual((actions, self.sends()), ([], []))
-
-    def test_agy_launch_sends_the_first_message_of_spawn_to_the_new_pane(self):
-        space, wtab = "sp-demo", role_tab("sp-demo", "worker")
-        agy_fg = {"foreground": {"pid": 4301, "cwd": self.work_cwd, "name": "agy", "argv": ["agy", "--model", "x"]}}
-        ready = dict(agy_fg, status={"app": "antigravity", "state": "idle"})
-        payload = {
-            "version": 1, "space": space,
-            "roles": {"coordinator": {"model": "agy/neon", "thinking": "xhigh"},
-                      "worker": {"model": "agy/neon", "thinking": "xhigh"}},
-        }
-        existing_coord = self.term("t31", "tb-coord", app="claude-code", status_state="working",
-                                   role="coordinator", pid=4310, fg_name="claude")
-        self.write_state({
-            "t31": existing_coord,
-            "t32": self.term("t32", "tb-coord", pid=4320),
-            "t30": self.term("t30", wtab, pid=4300),
-            "t33": self.term("t33", "tb-user", pid=4330),
-        }, mutations={"t32": [None, ready], "t30": [None, ready]})
-        proc = self.run_helper(payload)
-        actions, last = self.assert_real_stdout(proc.stdout)
-        self.assertEqual((proc.returncode, last), (0, {"version": 1, "ok": True, "done": 2}), proc.stderr)
-        by_term = {a["terminal"]: a for a in actions}
-        self.assertEqual(set(by_term), {"t32", "t30"})
-        sends = self.sends()
-        for addr, role, is_task in (("t32", "coordinator", False), ("t30", "worker", True)):
-            prompt_file = by_term[addr]["role_prompt"]
-            self.assertEqual(by_term[addr]["first_message"], "sent")
-            self.assertTrue(os.path.isfile(prompt_file))
-            matches = [(a, text) for _, a, text in sends if prompt_file in text]
-            self.assertEqual([a for a, _ in matches], [addr])
-            body = matches[0][1].replace(prompt_file, "").lower()
-            self.assertIn(role, body)
-            for other in role_set.ROLES:
-                if other != role:
-                    self.assertNotIn(other, body)
-            self.assertTrue(any("reply" in s and role in s for s in body.split(".")), body)
-            for task_term in ("task session", "result format"):
-                (self.assertIn if is_task else self.assertNotIn)(task_term, body)
-
-        with self.subTest(case="a failed first message keeps the pane address"):
-            worker_payload = {"version": 1, "space": space, "roles": {"worker": {"model": "agy/neon", "thinking": "xhigh"}}}
-            working = dict(agy_fg, status={"app": "antigravity", "state": "working"})
-            self.write_state({"t30": self.term("t30", wtab, pid=4300)}, mutations={"t30": [None, ready, working]})
-            proc = self.run_helper(worker_payload)
-            actions, last = self.assert_real_stdout(proc.stdout)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual((actions[0]["terminal"], actions[0]["first_message"]), ("t30", "not sent"))
-            self.assertTrue(actions[0]["first_message_error"])
-
-    def test_agy_launch_sends_no_first_message_to_a_terminal_that_runs_another_app(self):
-        space, wtab = "sp-demo", role_tab("sp-demo", "worker")
-        other = {"status": {"app": "claude-code", "state": "idle"},
-                 "foreground": {"pid": 4301, "cwd": self.work_cwd, "name": "claude"}}
-        payload = {"version": 1, "space": space, "roles": {"worker": {"model": "agy/neon", "thinking": "xhigh"}}}
-        self.write_state({"t30": self.term("t30", wtab, pid=4300)}, mutations={"t30": [None, other]})
-        code, out, err = self.run_inprocess(payload, mock.patch.object(role_set, "AGY_READY_SECONDS", 2))
-        actions, last = self.assert_real_stdout(out)
-        self.assertEqual((code, last["ok"]), (0, True), err)
-        self.assertEqual((actions[0]["terminal"], actions[0]["first_message"]), ("t30", "not sent"))
-        self.assertIn("claude", actions[0]["first_message_error"])
-        self.assertEqual([addr for _, addr, text in self.sends() if actions[0]["role_prompt"] in text], [])
 
     def test_no_handoff_at_or_below_200000_tokens_or_with_unknown_tokens(self):
         space = "sp-demo"
@@ -855,45 +786,6 @@ class RoleSetTests(unittest.TestCase):
                 real = self.run_helper({"version": 1, "space": "sp-demo", "roles": roles})
                 last = json.loads(real.stdout.splitlines()[-1])
                 self.assertEqual((real.returncode, last["handoff_command"]), (0, want), real.stdout)
-
-    def test_an_agy_coordinator_choice_and_a_live_agy_coordinator_both_stage_handoff(self):
-        payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "agy/neon", "thinking": "xhigh"}}}
-        self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
-        self.write_state({"t33": self.term("t33", "tb-coord", app="claude-code", status_state="done", role="coordinator", pid=5104, fg_name="claude")})
-        real = self.run_helper(payload)
-        self.assertEqual(real.returncode, 0, real.stdout + real.stderr)
-        # The slug carries the effort, so the command gives no second thinking level (spawn.py refuses another
-        # effort and accepts the same one).
-        self.assert_staged("t33", ["/tenantext:handoff_coordinator", "agy", "gemini-4-neon-xhigh"])
-
-        # A live agy coordinator above 200000 tokens stages /handoff_coordinator with the choices of the set.
-        proc_root = os.path.join(self.root, "proc-agy-handoff")
-        agy_home = os.path.join(self.root, "agy-home-handoff")
-        self.write_agy_transcript(agy_home, "conv-handoff", [
-            {"type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 150000, "cache_read_tokens": 100000},
-        ])
-        self.write_proc_entry(proc_root, agy_home, 5105, "bash", children=[5106])
-        self.write_proc_entry(proc_root, agy_home, 5106, "agy", ppid=5105, lock_ids=("conv-handoff",))
-        self.write_state({"t34": self.term("t34", "tb-coord", app="antigravity", status_state="idle", role="coordinator",
-                                           pid=5105, fg_pid=5106, fg_name="agy")})
-        agy_payload = {"version": 1, "space": "sp-demo", "roles": {
-            "coordinator": {"model": "agy/neon", "thinking": "xhigh"},
-            "worker": {"model": "claude/opus", "thinking": "medium"},
-            "reviewer": {"model": "codex/astra", "thinking": "low"},
-        }}
-        code, out, err = self.run_inprocess(
-            agy_payload,
-            mock.patch.object(role_set, "PROC_ROOT", proc_root),
-            mock.patch.object(role_set, "AGY_HOME", agy_home),
-        )
-        self.assertEqual((code, self.assert_real_stdout(out)),
-                         (0, ([{"version": 1, "action": "handoff_staged", "terminal": "t34", "ok": True}],
-                              {"version": 1, "ok": True, "done": 1})), out + err)
-        want_words = ["/handoff_coordinator", "agy", "gemini-4-neon-xhigh",
-                      f"roles=worker:claude:claude-opus-5-5:medium,reviewer:pi:{role_set.CODEX_MODELS['codex/astra']}:low"]
-        self.assert_staged("t34", want_words)
-        self.assertEqual("".join(part for _, part in self.typed()), " ".join(want_words) + " ")
-        self.assertTrue(any("--if-app=antigravity" in call for call in self.type_calls()), self.type_calls())
 
     NOTICE_ROLES = {"coordinator": {"model": "claude/fable", "thinking": "medium"},
                     "reviewer": {"model": "codex/astra", "thinking": "low"},
@@ -1113,13 +1005,8 @@ class RoleSetTests(unittest.TestCase):
         with self.subTest(case="two first-tab fallback candidates of any harness suppress handoff and notice"):
             older_claude = agent("t1e2", 6302, status_state="idle")
             older_claude["created_ms"] -= 30000
-            newer_agy = first("t1e4", 6304, app="antigravity", status_state="idle", fg_name="agy")
-            older_agy = first("t1e5", 6305, app="antigravity", status_state="idle", fg_name="agy")
-            older_agy["created_ms"] -= 30000
             for pair_name, terms, want_tokens in (
                 ("two claude", {"t1d7": agent("t1d7", 6201, status_state="idle"), "t1e2": older_claude}, 314662),
-                ("mixed agy and claude", {"t1e4": newer_agy, "t1e2": older_claude}, None),
-                ("two agy", {"t1e4": newer_agy, "t1e5": older_agy}, None),
             ):
                 with self.subTest(pair=pair_name):
                     self.write_state(terms)
@@ -1186,7 +1073,7 @@ class RoleSetTests(unittest.TestCase):
         payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"}}}
         self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
         coord = self.term("t33", "tb-coord", app="claude-code", status_state="idle", role="coordinator", pid=5104, fg_name="claude")
-        # The second form is the command of Pi and agy. An owner draft before the command and the wrap of the box keep it.
+        # The second form is the command of Pi. An owner draft before the command and the wrap of the box keep it.
         for draft in ("/tenantext:handoff_coordinator claude claude-opus-5-5 max ",
                       "owner note first /handoff_coordinator pi sol high "):
             with self.subTest(draft=draft):
@@ -1389,164 +1276,6 @@ class RoleSetTests(unittest.TestCase):
                 except SystemExit as exc:
                     code = exc.code if isinstance(exc.code, int) else 1
             assert_tokens_fail(code, out_buf.getvalue(), out_buf.getvalue() + err_buf.getvalue())
-
-    def write_agy_transcript(self, agy_home, conv_id, rows):
-        tdir = os.path.join(agy_home, "brain", conv_id, ".system_generated", "logs")
-        os.makedirs(tdir, exist_ok=True)
-        path = os.path.join(tdir, "transcript.jsonl")
-        with open(path, "w", encoding="utf-8") as f:
-            for row in rows:
-                f.write(json.dumps(row) + "\n")
-        return path
-
-    def write_proc_entry(self, proc_root, agy_home, pid, comm, *, ppid=1, lock_ids=(), children=None, extra_fds=()):
-        pdir = os.path.join(proc_root, str(pid))
-        fd_dir = os.path.join(pdir, "fd")
-        os.makedirs(fd_dir, exist_ok=True)
-        with open(os.path.join(pdir, "comm"), "w", encoding="utf-8") as f:
-            f.write(comm + "\n")
-        with open(os.path.join(pdir, "stat"), "w", encoding="utf-8") as f:
-            f.write(f"{pid} ({comm}) S {ppid} {pid} {pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {pid * 10}\n")
-        p_dir = os.path.join(agy_home, "presence")
-        os.makedirs(p_dir, exist_ok=True)
-        fd_num = 10
-        for conv_id in lock_ids:
-            lock_path = os.path.join(p_dir, f"{conv_id}.lock")
-            with open(lock_path, "w", encoding="utf-8"):
-                pass
-            os.symlink(lock_path, os.path.join(fd_dir, str(fd_num)))
-            fd_num += 1
-        for target in extra_fds:
-            os.symlink(target, os.path.join(fd_dir, str(fd_num)))
-            fd_num += 1
-        if children is not None:
-            tdir = os.path.join(pdir, "task", str(pid))
-            os.makedirs(tdir, exist_ok=True)
-            with open(os.path.join(tdir, "children"), "w", encoding="utf-8") as f:
-                f.write(" ".join(str(c) for c in children))
-
-    def run_coordinator_tokens_inprocess(self, *patches):
-        with open(self.log_path, "w", encoding="utf-8"):
-            pass
-        out, err, code = io.StringIO(), io.StringIO(), 0
-        with contextlib.ExitStack() as stack:
-            for ctx in (mock.patch.dict(os.environ, self.env, clear=True),
-                        mock.patch.object(role_set.spawn, "STATE_DIR", self.state_dir),
-                        mock.patch.object(role_set.spawn._common, "STATE_DIR", self.state_dir),
-                        *patches, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
-                stack.enter_context(ctx)
-            try:
-                role_set.main(["--coordinator-tokens"])
-            except SystemExit as exc:
-                code = exc.code if isinstance(exc.code, int) else 1
-        return code, out.getvalue(), err.getvalue()
-
-    def test_agy_coordinator_with_single_presence_lock_counts_transcript(self):
-        proc_root = os.path.join(self.root, "proc")
-        agy_home = os.path.join(self.root, "agy-state-tokens")
-        self.write_agy_transcript(agy_home, "conv-explicit", [
-            {"type": "USER_INPUT", "status": "DONE", "content": "hi"},
-            {"type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 1000, "cache_read_tokens": 5000},
-            {"type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 2858, "cache_read_tokens": 234915, "output_tokens": 900},
-            {"type": "PLANNER_RESPONSE", "status": "RUNNING", "input_tokens": 999, "cache_read_tokens": 1},
-        ])
-        self.write_agy_transcript(agy_home, "conv-fallback", [
-            {"type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 0, "cache_read_tokens": 0},
-        ])
-        self.write_proc_entry(proc_root, agy_home, 7000, "bash", children=[7001])
-        self.write_proc_entry(proc_root, agy_home, 7001, "agy", ppid=7000, lock_ids=("conv-explicit",))
-        self.write_proc_entry(proc_root, agy_home, 7002, "python3", ppid=7001)
-        self.write_proc_entry(proc_root, agy_home, 7100, "bash", children=[7101])
-        self.write_proc_entry(proc_root, agy_home, 7101, "agy", ppid=7100, lock_ids=("conv-fallback",))
-
-        # The explicit coordinator has a tool child in the foreground (the agy child of the terminal PID gives the
-        # lock); a fallback coordinator needs the agy program itself in the foreground (FALLBACK_FOREGROUND).
-        exp = self.term("t81", "tb-agy-exp", space="sp-agy-explicit", app="antigravity", status_state="done",
-                        role="coordinator", pid=7000, fg_pid=7002, fg_name="python3", where="exp / 2")
-        fb = self.term("t82", "tb-agy-fb", space="sp-agy-fallback", app="antigravity", status_state="idle",
-                       pid=7100, fg_pid=7101, fg_name="agy", where="proj / 1")
-        self.write_state({"t81": exp, "t82": fb})
-
-        code, out, err = self.run_coordinator_tokens_inprocess(
-            mock.patch.object(role_set, "PROC_ROOT", proc_root),
-            mock.patch.object(role_set, "AGY_HOME", agy_home),
-        )
-        self.assertEqual((code, json.loads(out.strip())), (0, {
-            "version": 1,
-            "ok": True,
-            "spaces": {
-                "sp-agy-explicit": 237773,
-                "sp-agy-fallback": 0,
-            },
-        }), out + err)
-        self.assert_no_mutation()
-
-    def test_agy_coordinator_without_unique_presence_lock_returns_null(self):
-        proc_root = os.path.join(self.root, "proc")
-        agy_home = os.path.join(self.root, "agy-state-nolock")
-        self.write_agy_transcript(agy_home, "conv-a", [
-            {"type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 50000, "cache_read_tokens": 10000},
-        ])
-        self.write_agy_transcript(agy_home, "conv-b", [
-            {"type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 80000, "cache_read_tokens": 20000},
-        ])
-        other_lock = os.path.join(self.root, "conv-a.lock")
-        with open(other_lock, "w", encoding="utf-8"):
-            pass
-        self.write_proc_entry(proc_root, agy_home, 1, "init", ppid=0)
-        self.write_proc_entry(proc_root, agy_home, 7200, "bash", children=[7201])
-        self.write_proc_entry(proc_root, agy_home, 7201, "agy", ppid=7200, extra_fds=(other_lock,))
-        self.write_proc_entry(proc_root, agy_home, 7210, "bash", children=[7202])
-        self.write_proc_entry(proc_root, agy_home, 7202, "agy", ppid=7210, lock_ids=("conv-a", "conv-b"))
-        self.write_proc_entry(proc_root, agy_home, 7220, "bash", children=[7203])
-        self.write_proc_entry(proc_root, agy_home, 7203, "agy", ppid=7220, lock_ids=("conv-missing",))
-        self.write_proc_entry(proc_root, agy_home, 7240, "bash", children=[])
-        self.write_proc_entry(proc_root, agy_home, 7999, "bash", children=[7241])
-        self.write_proc_entry(proc_root, agy_home, 7241, "agy", ppid=7999, lock_ids=("conv-a",))
-
-        self.write_state({
-            "t91": self.term("t91", "tb-1", space="sp-no-lock", app="antigravity", status_state="idle",
-                             role="coordinator", pid=7200, fg_pid=7201, fg_name="agy"),
-            "t92": self.term("t92", "tb-1", space="sp-two-locks", app="antigravity", status_state="idle",
-                             role="coordinator", pid=7210, fg_pid=7202, fg_name="agy"),
-            "t93": self.term("t93", "tb-1", space="sp-no-transcript", app="antigravity", status_state="idle",
-                             role="coordinator", pid=7220, fg_pid=7203, fg_name="agy"),
-            "t95": self.term("t95", "tb-1", space="sp-foreign-fg", app="antigravity", status_state="idle",
-                             role="coordinator", pid=7240, fg_pid=7241, fg_name="agy"),
-        })
-        code, out, err = self.run_coordinator_tokens_inprocess(
-            mock.patch.object(role_set, "PROC_ROOT", proc_root),
-            mock.patch.object(role_set, "AGY_HOME", agy_home),
-        )
-        self.assertEqual((code, json.loads(out.strip())), (0, {
-            "version": 1,
-            "ok": True,
-            "spaces": {
-                "sp-foreign-fg": None,
-                "sp-no-lock": None,
-                "sp-no-transcript": None,
-                "sp-two-locks": None,
-            },
-        }), out + err)
-        self.assert_no_mutation()
-
-        with self.subTest(case="missing proc root gives null"):
-            self.write_proc_entry(proc_root, agy_home, 7230, "bash", children=[7204])
-            self.write_proc_entry(proc_root, agy_home, 7204, "agy", ppid=7230, lock_ids=("conv-a",))
-            self.write_state({
-                "t94": self.term("t94", "tb-1", space="sp-no-proc", app="antigravity", status_state="idle",
-                                 role="coordinator", pid=7230, fg_pid=7204, fg_name="agy"),
-            })
-            code, out, err = self.run_coordinator_tokens_inprocess(
-                mock.patch.object(role_set, "PROC_ROOT", os.path.join(self.root, "no-proc")),
-                mock.patch.object(role_set, "AGY_HOME", agy_home),
-            )
-            self.assertEqual((code, json.loads(out.strip())), (0, {
-                "version": 1,
-                "ok": True,
-                "spaces": {"sp-no-proc": None},
-            }), out + err)
-            self.assert_no_mutation()
 
 
 if __name__ == "__main__":

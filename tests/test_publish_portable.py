@@ -772,6 +772,48 @@ class CoreEditionTests(PublisherFixture, RepositoryCase):
             self.assertEqual(expected, publish_portable.normalize_remote_url("git@gh-alias:owner/repo.git"))
             self.assertEqual(expected, publish_portable.normalize_remote_url("ssh://git@ssh.github.com:443/owner/repo.git"))
 
+    def test_extract_snapshot_tar_fallback_refuses_escapes(self):
+        import publish_portable
+        import tarfile
+        import types
+
+        def parent_traversal(writer):
+            info = tarfile.TarInfo("../outside.txt")
+            data = b"escaped\n"
+            info.size = len(data)
+            writer.addfile(info, io.BytesIO(data))
+
+        def link_chain(writer):
+            folder = tarfile.TarInfo("a")
+            folder.type = tarfile.DIRTYPE
+            writer.addfile(folder)
+            for name in ("a/b", "a/b/c"):
+                link = tarfile.TarInfo(name)
+                link.type = tarfile.SYMTYPE
+                link.linkname = ".."
+                writer.addfile(link)
+            info = tarfile.TarInfo("c/escaped.txt")
+            data = b"escaped\n"
+            info.size = len(data)
+            writer.addfile(info, io.BytesIO(data))
+
+        tarfile_no_filter = types.SimpleNamespace(open=tarfile.open)
+        for label, build in (("parent traversal", parent_traversal), ("link chain", link_chain)):
+            with self.subTest(label):
+                buf = io.BytesIO()
+                with tarfile.open(fileobj=buf, mode="w:") as writer:
+                    build(writer)
+                buf.seek(0)
+                with tempfile.TemporaryDirectory(prefix="tenant-pi-tar-fallback-") as outer:
+                    dest = Path(outer) / "extract"
+                    dest.mkdir()
+                    with mock.patch.object(publish_portable, "tarfile", tarfile_no_filter):
+                        with tarfile.open(fileobj=buf, mode="r:") as bundle:
+                            with self.assertRaises(SystemExit):
+                                publish_portable.extract_snapshot_tar(bundle, dest)
+                    self.assertEqual([], [p for p in Path(outer).rglob("*") if p != dest])
+                    self.assertEqual([], list(dest.iterdir()))
+
 
 if __name__ == "__main__":
     unittest.main()

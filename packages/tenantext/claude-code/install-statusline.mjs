@@ -8,7 +8,7 @@
  *   node packages/tenantext/claude-code/install-statusline.mjs apply  [--claude-dir DIR] [--replace]
  *   node packages/tenantext/claude-code/install-statusline.mjs remove [--claude-dir DIR]
  *
- * Ownership follows the agy status-line installer of the full edition: the record <claude-dir>/tenantext/tenant-kit-statusline.json
+ * Ownership: the record <claude-dir>/tenantext/tenant-kit-statusline.json
  * holds {"version": 1, "statusLine": <object or null>}. A statusLine in settings.json is the kit's only while it
  * equals the recorded object as JSON. Without --replace, a user's statusLine stays untouched. Before modifying an
  * existing settings.json, one backup settings.json.bak-<UTC time> is created with O_EXCL.

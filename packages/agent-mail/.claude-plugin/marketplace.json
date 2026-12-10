@@ -1,0 +1,16 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "agent-mail",
+  "description": "agent-mail for Claude Code: the check hooks of the kit module agent-mail",
+  "owner": { "name": "The tenant-pi authors" },
+  "plugins": [
+    {
+      "name": "agent-mail",
+      "description": "SessionStart and UserPromptSubmit hooks run agent_mail.py check with its 5-minute cache and add one context line only when agent mail waits.",
+      "author": { "name": "The tenant-pi authors" },
+      "source": "./claude-code",
+      "category": "productivity",
+      "license": "MIT"
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 {
-  "comment": "The contract of the scripts of this skill: the exit codes of ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, role_set.py and (in the full edition) the agy auto-approval helper with a short meaning, the marker lines of ask.py (on exit 3 or 4, a line that starts with not_sent_line_prefix: the prompt was not sent; on exit 4, a line that starts with blocked_line_prefix: the prompt was sent, then the target stopped on a question or an approval), and the backend refusal codes of each script. ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, role_set.py, the agy auto-approval helper (full edition) and the herdr-watch extension read this file. The roles are in roles.json. The tables in SKILL.md and SPAWN.md tell an agent what to do for each code.",
+  "comment": "The contract of the scripts of this skill: the exit codes of ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, and role_set.py with a short meaning, the marker lines of ask.py (on exit 3 or 4, a line that starts with not_sent_line_prefix: the prompt was not sent; on exit 4, a line that starts with blocked_line_prefix: the prompt was sent, then the target stopped on a question or an approval), and the backend refusal codes of each script. ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, role_set.py and the herdr-watch extension read this file. The roles are in roles.json. The tables in SKILL.md and SPAWN.md tell an agent what to do for each code.",
   "ask": {
     "exit": {
       "reply": { "code": 0, "meaning": "reply" },
@@ -21,18 +21,17 @@
   "spawn": {
     "exit": {
       "ready": { "code": 0, "meaning": "the agent is ready" },
-      "failed": { "code": 1, "meaning": "the start failed; an unconfirmed agy role turn can leave the pane open" },
+      "failed": { "code": 1, "meaning": "the start failed (the new pane is closed again)" },
       "invalid": { "code": 2, "meaning": "an input is not valid, nothing was started" },
       "startup_question": { "code": 4, "meaning": "the agent stopped at a startup question, the pane stays open" },
       "role_models": { "code": 5, "meaning": "the inputs differ from the role models of the owner in force for the calling coordinator, nothing was started; use those inputs, or pass --owner-word with a later word of the owner" }
-    },
-    "started_line_prefix": "spawn.py started pane: "
+    }
   },
   "watch": {
     "exit": {
       "ready": { "code": 0, "meaning": "the result file is a regular file and not empty" },
       "usage": { "code": 2, "meaning": "usage error, or (--blocked) the backend refusal" },
-      "blocked": { "code": 4, "meaning": "--blocked: the pane waits on a question or an approval that the auto-approval does not answer, read the screen" },
+      "blocked": { "code": 4, "meaning": "--blocked: the pane waits on a question or an approval, read the screen" },
       "timeout": { "code": 124, "meaning": "timeout, the file is not ready; run watch.py again" }
     }
   },
@@ -76,7 +75,7 @@
     "command": "herdr-role-set",
     "space_id": "opaque non-empty UTF-8 string with no whitespace and no control characters; passed to hc as one argument without a shell",
     "unknown_space": "exit 0 with zero actions: a well-formed ID with no live local terminal is an empty space, not bad input",
-    "handoff_command": "carries the target harness before the model (<prefix> <harness> <model> [<thinking>] [roles=<role>:<harness>:<model>[:<thinking>],...]); the roles= argument holds the task roles researcher, worker, reviewer of the set, in this order, and is absent with no task role; a coordinator choice with the harness agy gives the agy slug, which holds the effort, and no thinking level; a live coordinator that runs agy gets no handoff",
+    "handoff_command": "carries the target harness before the model (<prefix> <harness> <model> [<thinking>] [roles=<role>:<harness>:<model>[:<thinking>],...]); the roles= argument holds the task roles researcher, worker, reviewer of the set, in this order, and is absent with no task role",
     "role_models_text": "dry-run copy text for the task roles researcher (also scout), worker, reviewer of the set, starting with [Herdr app Role models], or null with no task role; depends only on the role choices",
     "exit": {
       "ok": { "code": 0, "meaning": "dry run printed, empty or unknown space (zero actions), or all actions finished" },
@@ -84,25 +83,9 @@
       "invalid": { "code": 2, "meaning": "bad input: unknown label, unknown version, or missing or invalid space (empty, whitespace, control character, or invalid UTF-8)" }
     }
   },
-  "auto_approve": {
-    "comment": "Full edition only: the switch of the auto-approval of agy permission cards for one Herdr space (on needs the words of the owner), and the answer step that watch.py --blocked makes and the herdr-watch extension runs after an exit 4 of ask.py. A card counts only when the screen ends with it: the header and the question of a kind in cards, answer 1 with the cursor and the text option_1, then the hint line. The step presses only key, at most max_presses times for one card, and writes one log line for each press. Each line that it prints starts with line_prefix.",
-    "key": "1",
-    "max_presses": 2,
-    "line_prefix": "auto-approve:",
-    "hint_line_prefix": "\u2191/\u2193 Navigate \u00b7 tab Amend",
-    "cards": {
-      "mcp": { "header": "MCP", "question": "Allow calling this tool?", "option_1": "Yes, allow tool call", "options": 6 },
-      "command": { "header": "Command", "question": "Run this command?", "option_1": "Yes, run command", "options": 4 }
-    },
-    "exit": {
-      "done": { "code": 0, "meaning": "done; answer: the card is gone, or the pane waits no more, so the wait goes on" },
-      "usage": { "code": 2, "meaning": "usage error, a missing owner word, or the backend refusal; nothing was changed" },
-      "blocked": { "code": 4, "meaning": "answer: the pane waits on a question or an approval that the auto-approval does not answer, read the screen" }
-    }
-  },
   "backend": {
-    "comment": "Each script selects its backend before any terminal action. herdr1: Herdr 1 (`herdr`). core: herdr-core (`herdr-core` or `hc`) with the Herdr app; spawn.py (hc run), init.py, panes.py, ask.py, last-reply.py, close.py, handoff.py, delegate.py, the agy auto-approval helper (full edition) and watch.py --blocked are ported to it, in a terminal with the labels herdr.space and herdr.tab. With no HC_TERMINAL_ID the backend is herdr1. Else each candidate must be live and an ancestor of the calling process; when both are valid, the candidate with the nearer root (the inner one) wins; equal roots or neither: refuse. On a refusal, each script does nothing and exits with its code below. A ported script on a core terminal without these labels also refuses with its code.",
+    "comment": "Each script selects its backend before any terminal action. herdr1: Herdr 1 (`herdr`). core: herdr-core (`herdr-core` or `hc`) with the Herdr app; spawn.py (hc run), init.py, panes.py, ask.py, last-reply.py, close.py, handoff.py, delegate.py and watch.py --blocked are ported to it, in a terminal with the labels herdr.space and herdr.tab. With no HC_TERMINAL_ID the backend is herdr1. Else each candidate must be live and an ancestor of the calling process; when both are valid, the candidate with the nearer root (the inner one) wins; equal roots or neither: refuse. On a refusal, each script does nothing and exits with its code below. A ported script on a core terminal without these labels also refuses with its code.",
     "names": ["herdr1", "core"],
-    "refusal_exit": { "ask": 2, "spawn": 2, "handoff": 2, "init": 1, "panes": 1, "close": 1, "last-reply": 1, "delegate": 2, "watch": 2, "free_review": 2, "auto_approve": 2 }
+    "refusal_exit": { "ask": 2, "spawn": 2, "handoff": 2, "init": 1, "panes": 1, "close": 1, "last-reply": 1, "delegate": 2, "watch": 2, "free_review": 2 }
   }
 }

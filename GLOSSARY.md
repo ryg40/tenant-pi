@@ -32,9 +32,7 @@ A temporary Linux user created for one trial and removed after it; it holds no c
 _Avoid_: Test user, service account
 
 **Pi-Bolt**:
-The Pi coding agent compiled ahead of time to one native executable, with the commands, settings and extensions of Pi.
-`install.sh --runtime pi-bolt` makes it the runtime of a profile. `pi-bolt --version` prints the Pi version first.
-_Avoid_: Bolt
+Retired: a compiled build of Pi that the kit no longer supports; every profile runs plain Pi, and `pi-bolt` stays only as an old agent name.
 
 **Refusal rules**:
 The location checks of `install.sh` that protect the live profile `~/.pi/agent` and the clone.

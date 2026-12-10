@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Start one task pane, send it the task file one time, and wait for its result file. One background call.
 
-Usage: delegate.py --harness pi|claude|agy --role researcher|scout|worker|reviewer
+Usage: delegate.py --harness pi|claude --role researcher|scout|worker|reviewer
                    [--account 1|2|3] [--model NAME] [--thinking LEVEL] [--cwd PATH] [--owner-word TEXT]
                    [--unattended] [--strict]
                    --task <task-file> --result <result-file> [--timeout SECONDS] [--notes <NOTES.md>]
@@ -14,8 +14,7 @@ The steps run as child processes, with their own checks and exit codes:
          still works) both continue to the wait. On exit 4, the line NOT SENT: or BLOCKED: of ask.py tells whether
          the task was sent before the pane stopped on a question.
   wait   watch.py --pane <pane> --file <result-file> --timeout <timeout> --blocked. The result file, not the end of a
-         turn, ends the task. A pane that stops on a question or an approval ends the wait with exit 4. In a space
-         with auto-approval on, the watcher answers agy permission cards (full edition only, when present) and waits on.
+         turn, ends the task. A pane that stops on a question or an approval ends the wait with exit 4.
 
 --timeout   the wait for the result file in seconds (default 3600)
 --notes     an existing session NOTES.md: after the send, one launch line is appended (UTC time, the say name and the
@@ -28,7 +27,7 @@ such as #, -, *), else the first line that is not empty. The pane stays open: re
 
 The task is never sent a second time, on any exit path. Each failure keeps the exit code of the script of its step,
 and the output names the step and the exit code (`delegate: step <step> ended with exit <code>`). After a failure or a
-stop by SIGTERM or SIGHUP, the output gives each pane that the spawn named (also in its early output), the close
+stop by SIGTERM or SIGHUP, the output gives each pane that the spawn named, the close
 command and the next step. A step that ends by a signal, and a stop, give the exit 128 + the signal number. Each
 printed command is quoted for the shell.
 Exit codes: 0 the result file is ready | 2 usage, a refused role, a missing task or notes file, or a result file
@@ -43,7 +42,6 @@ import shlex
 import signal
 import subprocess
 import sys
-import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -54,19 +52,18 @@ ASK = exit_codes("ask")
 STEP = CONTRACT["delegate"]["step_line_prefix"]
 SEND_TIMEOUT = 120  # the send only delivers the task; the wait of the result file does the long wait
 GRACE = 120  # the time a child script gets past its own timeout before delegate.py stops it
-# spawn.py: its default --start-timeout (60) and its longest first-message wait for agy (300 + 120), then GRACE.
-SPAWN_TIMEOUT = 60 + 300 + 120 + GRACE
+# spawn.py: its default --start-timeout (60), then GRACE.
+SPAWN_TIMEOUT = 60 + GRACE
 REAP = 10  # the wait for the output of a child after its kill; a descendant that holds the pipe cannot block it
 NOT_SENT = CONTRACT["ask"]["not_sent_line_prefix"]
 BLOCKED = CONTRACT["ask"]["blocked_line_prefix"]
-STARTED = CONTRACT["spawn"]["started_line_prefix"]  # the early stderr line of spawn.py that names a new agy pane
 TAIL = "--- screen tail ---"
 VALUED = ("harness", "role", "account", "model", "thinking", "cwd", "owner-word", "task", "result", "timeout", "notes")
 FLAGS = ("unattended", "strict")
 SPAWN_OPTIONS = ("harness", "role", "account", "model", "thinking", "cwd", "owner-word")
 MARKERS = re.compile(r"^[\s#>*_-]*")
 CHILD = None  # the running child process, stopped when delegate.py gets a signal
-STATE = {"step": None, "pane": None, "watch": None, "spawn_err": []}  # what the stop report uses
+STATE = {"step": None, "pane": None, "watch": None}  # what the stop report uses
 STOP = {"signum": None, "armed": False}  # the first stop signal; armed: the handler may raise Stopped now
 
 
@@ -142,18 +139,6 @@ def arm():
         raise Stopped(STOP["signum"])
 
 
-def tee(fd, keep):
-    """Pass the stderr of a child through at once, and keep its lines for the stop report."""
-    try:
-        with open(fd, "rb") as f:
-            for line in f:
-                keep.append(line.decode("utf-8", "replace"))
-                sys.stderr.buffer.write(line)
-                sys.stderr.buffer.flush()
-    except (OSError, ValueError):
-        pass
-
-
 def reap(child):
     """The stdout of a child that was told to stop. A descendant that holds the pipe past REAP seconds cannot block
     it, and the output that has arrived is kept."""
@@ -165,21 +150,15 @@ def reap(child):
         return out.decode("utf-8", "replace") if isinstance(out, bytes) else out
 
 
-def run(argv, timeout=None, keep_err=None):
-    """Run a script of this folder. Its stderr goes through (and into the list keep_err, when given); its stdout comes
-    back. Return (code, stdout); the code is None after a timeout."""
+def run(argv, timeout=None):
+    """Run a script of this folder. Its stderr goes through; its stdout comes back. Return (code, stdout); the code
+    is None after a timeout."""
     global CHILD
-    err_r, err_w = os.pipe() if keep_err is not None else (None, None)
     STOP["armed"] = False  # hold a stop signal until CHILD names the new child
     try:
         CHILD = subprocess.Popen([sys.executable, os.path.join(HERE, argv[0]), *argv[1:]], stdout=subprocess.PIPE,
-                                 stderr=err_w, stdin=subprocess.DEVNULL, text=True)
-        reader = threading.Thread(target=tee, args=(err_r, keep_err), daemon=True) if err_r is not None else None
-        if reader:
-            reader.start()
+                                 stdin=subprocess.DEVNULL, text=True)
     finally:
-        if err_w is not None:
-            os.close(err_w)
         arm()
     try:
         out, _ = CHILD.communicate(timeout=timeout)
@@ -187,8 +166,6 @@ def run(argv, timeout=None, keep_err=None):
     except subprocess.TimeoutExpired:
         CHILD.kill()
         code, out = None, reap(CHILD)
-    if reader:
-        reader.join(timeout=1)  # the last stderr lines; a descendant that holds the pipe cannot block it
     CHILD = None
     return code, out
 
@@ -206,10 +183,10 @@ def named(pane):
     return pane
 
 
-def launched(out, err):
-    """Each pane that a spawn.py with no final JSON named: in a stdout object or in its early stderr line."""
+def launched(out):
+    """Each pane that a spawn.py with no final JSON named in a stdout object."""
     found = []
-    for line in [*(out or "").splitlines(), *(line[len(STARTED):] for line in err if line.startswith(STARTED))]:
+    for line in (out or "").splitlines():
         try:
             data = json.loads(line)
         except ValueError:
@@ -234,7 +211,7 @@ def report(signum):
     step, pane = STATE["step"], STATE["pane"]
     code = 128 + signum
     print(f"delegate: stopped by signal {signum} in the step {step}, exit {code}. The task was not sent again.")
-    show([pane] if pane else launched(out, STATE["spawn_err"]) if step == "spawn" else [])
+    show([pane] if pane else launched(out) if step == "spawn" else [])
     if step is None:
         print("next: nothing was started.")
     elif step == "spawn":
@@ -350,7 +327,7 @@ def flow():
     if extra:
         argv += ["--", *extra]
     STATE["step"] = "spawn"
-    code, out = run(argv, timeout=SPAWN_TIMEOUT, keep_err=STATE["spawn_err"])
+    code, out = run(argv, timeout=SPAWN_TIMEOUT)
     pane = spawned(out)
     address = pane.get("pane_id")
     if address:
@@ -366,7 +343,7 @@ def flow():
             nxt = ("nothing was sent. A pane may have started: read the panes with "
                    f"`{command('panes.py')}` before a new start.")
         fail("spawn", "spawn.py", code if code != 0 else EXIT["error"], out,
-             [pane] if address else launched(out, STATE["spawn_err"]), nxt, sent=False)
+             [pane] if address else launched(out), nxt, sent=False)
 
     # send: one time only
     watch = command("watch.py", "--pane", address, "--file", opts["result"], "--timeout", opts["timeout"], "--blocked")
@@ -390,9 +367,8 @@ def flow():
                        "user; do not answer it yourself. After the decision, send the task one time with "
                        f"`{command('ask.py', address, '--file', opts['task'])}`, or close the pane.")
             elif state == "blocked":
-                nxt = ("the task was sent. In a space with auto-approval on, the watcher answers agy permission "
-                       f"cards: wait for the result file with `{watch}` now. Else show the screen text to the user; do "
-                       f"not answer it yourself. After the decision, wait for the result file with `{watch}`.")
+                nxt = ("the task was sent. Show the screen text to the user; do not answer it yourself. After the "
+                       f"decision, wait for the result file with `{watch}`.")
             else:
                 nxt = unknown
         else:
@@ -413,9 +389,8 @@ def flow():
     if code != 0:
         nxt = {
             EXIT["timeout"]: f"the result file is not ready yet. Run watch.py again with the same file: `{watch}`.",
-            EXIT["blocked"]: "show the screen text to the user; do not answer it yourself (in a space with "
-                             "auto-approval on, the watcher answers agy permission cards, so this screen is not one "
-                             f"that it answers). After the decision, wait again with `{watch}`.",
+            EXIT["blocked"]: "show the screen text to the user; do not answer it yourself. After the decision, "
+                             f"wait again with `{watch}`.",
         }.get(code, f"read the error of watch.py, then wait with `{watch}`.")
         fail("wait", "watch.py", code, out, [pane], nxt)
 

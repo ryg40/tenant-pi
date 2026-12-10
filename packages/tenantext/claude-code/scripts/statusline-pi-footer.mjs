@@ -7,7 +7,7 @@
  * the Pi footer's own render code in tenant-pi (packages/tenantext/extensions/ops-footer).
  *
  * Rows: model and usage, directory and agent state, context bar, the quota rows of the Pi footer of one Pi profile
- * (Codex accounts, Claude, Copilot, Antigravity, OpenRouter) with OpenViking status, then services with a problem. Rows that Pi
+ * (Codex accounts, Claude, Copilot, Google, OpenRouter) with OpenViking status, then services with a problem. Rows that Pi
  * fills from Pi-only sources (LLM Wiki, MCP, work queue) have no source here and stay absent. The waits of `ask.py` and
  * `watch.py` of the herdr skill are a row of the kit panel above the prompt (claude-code/hooks/panel.tsx), not of this script.
  *
@@ -25,7 +25,7 @@
  *               (copilot-usage/detect.ts `copilotProvider`: the `github-copilot` key of <profile>/auth.json, the
  *               COPILOT_GITHUB_TOKEN variable, or a github-copilot default provider or model). Shared reading:
  *               copilot-usage.json, one probe per `pollSeconds` of that file.
- *   Antigravity <profile>/ops-footer/settings.json `antigravityUsage` not `off`, `agy` on the PATH and, in `auto`, its
+ *   Google      <profile>/ops-footer/settings.json `antigravityUsage` not `off`, `agy` on the PATH and, in `auto`, its
  *               sign-in file. Shared reading: antigravity-usage.json, the file of the Pi footer, with its claim rules.
  *   OpenRouter  <profile>/ops-footer/settings.json `openrouterUsage` not `off`, and OPENROUTER_API_KEY in the environment
  *               (the Pi footer can also take the key of the Pi `openrouter` provider; this script reads no login file for it).
@@ -55,7 +55,7 @@
  *
  * Session cache (<XDG_CACHE_HOME or ~/.cache>/claude-pi-footer/session-<id>.json): keeps `version`, `scan`, `alerts`,
  * and, when present as finite positive numbers, `input.context_window` (`context_window_size`, `used_tokens`) with
- * `inputAt` (epoch ms), matching the `agy` status line shape so external readers can read the context window.
+ * `inputAt` (epoch ms), a fixed shape so external readers can read the context window.
  *
  * On any error the old one-line script (~/.claude/statusline.sh) runs in its place.
  *
@@ -673,8 +673,7 @@ function footerPaint(theme, ansiPaint, plainPaint) {
 // --- Compose ------------------------------------------------------------------------------------------------------
 
 /**
- * Context window fields for session-<id>.json, following the input.context_window / inputAt shape of the agy status
- * line. Keeps only finite positive numbers: context_window_size and the computed used_tokens.
+ * Context window fields for session-<id>.json, in the fixed input.context_window / inputAt shape. Keeps only finite positive numbers: context_window_size and the computed used_tokens.
  */
 export function sessionContextWindow(input) {
   const window = input?.context_window;

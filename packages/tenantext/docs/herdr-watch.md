@@ -23,7 +23,6 @@ The tools give this rule to the model as prompt guidelines. The herdr skill (`SK
 3. The extension writes the prompt to a file and starts `ask.py` of the herdr skill as a child process. The tool returns with a task id. It does not wait for the reply.
 4. The session goes on. The owner can send other prompts.
 5. `ask.py` sends the prompt to the pane, waits for the reply and exits.
-   On exit 4 after a `BLOCKED:` line, the extension runs `auto_approve.py answer --pane <pane>` of the herdr skill (full edition only, when present): the same check as `watch.py --blocked`. When it answers an agy permission card in a space with auto-approval on (exit 0), the extension runs `ask.py --wait-only` with the time that is left, and the line of `auto_approve.py` goes to `stderr.txt`. Else the watch ends with exit 4. For an agy pane, the wait-only run gives the screen tail and the status `no transcript path, read the screen`: read the result file of the task.
 6. The extension sends one custom message of the type `herdr-watch` into the session. When Pi is idle, the message starts a turn. When a turn runs, the message waits as a follow-up until that turn ends.
 
 The extension starts no process when it loads. A pane or a watch starts only from a tool.
@@ -61,10 +60,10 @@ Each tool has `executionMode: "sequential"`. Pi runs it one at a time with the o
 
 | Parameter | Value | `spawn.py` gets |
 | --- | --- | --- |
-| `harness` | `pi`, `claude` or `agy` (the Antigravity CLI; see `SPAWN.md` of the herdr skill, section "The agy harness") | `--harness` |
+| `harness` | `pi` or `claude` | `--harness` |
 | `role` | `researcher`, `scout`, `worker` or `reviewer`. `coordinator` is refused. | `--role` |
 | `account` | Optional. `1`, `2` or `3`, claude only: the pane starts `claude1`, `claude2` or `claude3`. | `--account` |
-| `model` | Optional only when `models.json` of the herdr skill names a model for the role and the harness. Without a model, `spawn.py` starts no `pi` or `claude` pane, and the tool returns its exit 2 with the message. An `agy` pane starts with the default model of `agy`. | `--model` |
+| `model` | Optional only when `models.json` of the herdr skill names a model for the role and the harness. Without a model, `spawn.py` starts no pane, and the tool returns its exit 2 with the message. | `--model` |
 | `thinking` | Optional. `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` | `--thinking` |
 | `cwd` | Required. The absolute working directory of the new agent. | `--cwd` |
 | `prompt` or `prompt_file` | Exactly one. The task. | nothing; `ask.py` sends it |
@@ -90,7 +89,7 @@ These cases return an error result (`isError: true`). No watch starts:
 
 | Case | The result names |
 | --- | --- |
-| Exit 1: the start failed. An unconfirmed `agy` role turn can leave the pane open. | The exit code, its meaning, the last 2000 characters of the standard error and of the output |
+| Exit 1: the start failed. | The exit code, its meaning, the last 2000 characters of the standard error and of the output |
 | Exit 2: an input is not valid. Nothing was started. | The same |
 | Exit 4: the agent stopped at a startup question. The pane stays open. | The same, the pane id, the name, and a line that says that the question is the screen text at the end of the standard error. `spawn.py` prints that screen. The line names `last-reply.py` for an empty text. No `close:` command: the pane waits for the decision of the user. |
 | Exit 0, but no JSON line with `name` and `pane_id` | The same |
@@ -115,14 +114,11 @@ Each session that starts a watch makes one state directory `herdr-watch-<random>
 
 The extension passes `--max-chars 1000000` to `ask.py`. Without it, `ask.py` clips the reply at 8000 characters. The extension does not delete the state directory.
 
-## The watch row of Claude Code and agy
+## The watch row of Claude Code
 
-The `agy` part of this section is for the full edition only.
+Claude Code has no watch tool: a coordinator there waits with `ask.py` or `watch.py` of the herdr skill in a background shell. While such a wait runs, one row names each wait, for example `watch: tenant-pi/worker1 12m · tenant-pi/reviewer1 3m`. With more than three waits, the row gives the count and the longest time. With no wait, the row is absent.
 
-Claude Code and `agy` have no watch tool: a coordinator there waits with `ask.py` or `watch.py` of the herdr skill in a background shell. While such a wait runs, one row names each wait, for example `watch: tenant-pi/worker1 12m · tenant-pi/reviewer1 3m`. With more than three waits, the row gives the count and the longest time. With no wait, the row is absent.
-
-- In Claude Code, the row is the first row of the kit panel above the prompt: the module `claude-code/hooks/panel.tsx` of the `tenantext` plugin, see [the Claude Code panel](../README.md#claude-code-panel). The panel reads the record folder when the session starts and then every 10 seconds, so the age stays current. The kit status line of Claude Code has no watch row.
-- In `agy`, the row is the last row of the kit status line, `statusline-ops-footer.mjs`. Each run of the status line reads the folder one time (one `readdir`).
+The row is the first row of the kit panel above the prompt: the module `claude-code/hooks/panel.tsx` of the `tenantext` plugin, see [the Claude Code panel](../README.md#claude-code-panel). The panel reads the record folder when the session starts and then every 10 seconds, so the age stays current. The kit status line of Claude Code has no watch row.
 
 The waits write the records:
 
@@ -136,9 +132,9 @@ The waits write the records:
 | Path | `<state>/watches/<HC_TERMINAL_ID>+<HERDR_PANE_ID>/<pid>.json`: `<state>` is `HERDR_SKILL_STATE_DIR`, else `<XDG_STATE_HOME or ~/.local/state>/herdr-skill`. An unset variable is empty in the key, and each character other than `A-Z`, `a-z`, `0-9`, `_` and `-` becomes `_`. New folders mode `0700`, file mode `0600` |
 | Fields | `watcher` (the pane variable of the writer), `target` (the watched pane), `name` (the `say` name of the target, else its name or ID), `started` (epoch seconds), `pid`, `timeout` (seconds). No prompt text and no reply text |
 
-The key holds both pane variables because the panel and the status line know their pane only from the environment. The Claude Code panel reads the environment of the Claude Code process. `agy` starts its status line command with its own environment. So both have the same `HC_TERMINAL_ID` (a pane of the Herdr app) or `HERDR_PANE_ID` (a Herdr 1 pane) as the `ask.py` that the agent runs (not verified in a live `agy` session). The status line input on stdin names no pane. A pane of one backend inside a terminal of the other inherits the outer variable, and the second variable keeps its key apart. A reader reads only the folder of its own key, so it never shows the wait of another pane. It removes a record whose process is gone, or whose start is more than its timeout plus 10 minutes ago, and leaves every other file. The panel checks a process on Linux with `/proc/<pid>`, and elsewhere with `kill -0` (not verified on macOS).
+The key holds both pane variables because the panel knows its pane only from the environment. The Claude Code panel reads the environment of the Claude Code process, so it has the same `HC_TERMINAL_ID` (a pane of the Herdr app) or `HERDR_PANE_ID` (a Herdr 1 pane) as the `ask.py` that the agent runs. A pane of one backend inside a terminal of the other inherits the outer variable, and the second variable keeps its key apart. A reader reads only the folder of its own key, so it never shows the wait of another pane. It removes a record whose process is gone, or whose start is more than its timeout plus 10 minutes ago, and leaves every other file. The panel checks a process on Linux with `/proc/<pid>`, and elsewhere with `kill -0` (not verified on macOS).
 
-In Pi, `herdr_watch_start` and `herdr_spawn` run `ask.py` too, so the same record exists during a Pi watch. No Pi row reads it. When `session_shutdown` stops a watch with `SIGTERM`, its record stays in the folder of the Pi pane until the next wait, the Claude Code panel or the `agy` status line in that pane removes it.
+In Pi, `herdr_watch_start` and `herdr_spawn` run `ask.py` too, so the same record exists during a Pi watch. No Pi row reads it. When `session_shutdown` stops a watch with `SIGTERM`, its record stays in the folder of the Pi pane until the next wait or the Claude Code panel in that pane removes it.
 
 ## The notification
 
@@ -191,11 +187,11 @@ The `status` line gives the meaning of the exit code of `ask.py`. The extension 
 | --- | --- | --- |
 | 0 | `reply` | Use the reply. |
 | 0 | `no new reply, read the screen` | `ask.py` found no new reply in the transcript. The output holds the screen tail. Read it. Do not send the prompt again before you know why. |
-| 0 | `no transcript path, read the screen` | Herdr gave no transcript path for the pane, so `ask.py` cannot read the reply. The output holds the screen tail. Read it. Possible causes: the Herdr integration of the harness is missing in the agent directory of the pane, the pane runs without `HERDR_SOCKET_PATH` (Pi-Bolt), or the transcript file does not exist yet. For a Pi or Pi-Bolt pane and a watch with a prompt (`herdr_spawn` or `herdr_watch_start`), `ask.py` first reads the session file of the pane on disk when exactly one file matches the prompt (a prompt of 20 characters or more); then the status is `reply` and a `note:` line names the file. `ask.py` keeps the path of that file in the pane record. A wait-only watch and `last-reply.py` then read the file that an earlier prompt in this pane found, when the record of the pane id, the agent name, the Pi harness and the header `cwd` of the file still agree. They also refuse the file when its header time is earlier than the pane record, or when another session file of the same folder has a later header time (after `/new`, `/resume` or a restart in the pane, or a later session in the same cwd). This status remains when no file or more than one file matches, after a stall of Herdr, and for a wait-only watch of a Pi-Bolt pane with no earlier match. See [the Herdr Pi integration](../../../docs/herdr-setup.md#the-herdr-pi-integration). |
+| 0 | `no transcript path, read the screen` | Herdr gave no transcript path for the pane, so `ask.py` cannot read the reply. The output holds the screen tail. Read it. Possible causes: the Herdr integration of the harness is missing in the agent directory of the pane, the pane runs without `HERDR_SOCKET_PATH`, or the transcript file does not exist yet. For a Pi pane and a watch with a prompt (`herdr_spawn` or `herdr_watch_start`), `ask.py` first reads the session file of the pane on disk when exactly one file matches the prompt (a prompt of 20 characters or more); then the status is `reply` and a `note:` line names the file. `ask.py` keeps the path of that file in the pane record. A wait-only watch and `last-reply.py` then read the file that an earlier prompt in this pane found, when the record of the pane id, the agent name, the Pi harness and the header `cwd` of the file still agree. They also refuse the file when its header time is earlier than the pane record, or when another session file of the same folder has a later header time (after `/new`, `/resume` or a restart in the pane, or a later session in the same cwd). This status remains when no file or more than one file matches, after a stall of Herdr, and for a wait-only watch of a Pi pane with no earlier match. See [the Herdr Pi integration](../../../docs/herdr-setup.md#the-herdr-pi-integration). |
 | 1 | `error, read the stderr file` | Read `stderr.txt`. For example, the session does not run inside a Herdr pane. |
 | 2 | `usage error or bad target, nothing sent` | Check the pane id with `panes.py` of the herdr skill. |
 | 3 | `busy, the pane works on another turn, nothing sent` | Start the watch again later. |
-| 4 | `blocked on a question, read the screen` | Show the screen text to the user. Do not answer it yourself. In a space with auto-approval on, an agy permission card does not end the watch (step 5 of "How it works"); a line `auto-approve:` in the stderr text says why a card was not answered. |
+| 4 | `blocked on a question, read the screen` | Show the screen text to the user. Do not answer it yourself. |
 | 5 | `no turn started, read the screen` | Read the screen. Do not send the prompt again before you know why. |
 | 6 | `API error, the transcript holds no other reply` | Read the commit of the agent. Send the task again only in a new pane. |
 | 124 | `timeout, the pane still works` | The prompt was delivered. Wait, then read the reply with `last-reply.py` of the herdr skill. |

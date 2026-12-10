@@ -128,7 +128,7 @@
       "group": "tenantext",
       "title": "Command guard",
       "description": "Blocks a shell command that matches a deny rule and tells the agent why.",
-      "when_on": "For example, find / -name x is refused with a pointer to rg. A bare env or printenv is refused, only the owner can approve a credsync project, and the AWS CLI read of a Secrets Manager secret value is refused. /bash-mode on leaves bash and image reads for the session. It is not a security boundary.",
+      "when_on": "For example, find / -name x is refused with a pointer to rg. A bare env or printenv is refused, only the owner can approve a credsync project, and the AWS CLI read of a Secrets Manager secret value is refused. /bash-mode on leaves bash and image reads for the session, and tells the agent to keep repeated work with logic as Python scripts in ~/.local/share/tenant-pi/scripts. It is not a security boundary.",
       "when_off": "The agent can run each command that your other settings allow.",
       "default": "on",
       "needs": [],
@@ -227,7 +227,7 @@
       "group": "memory",
       "title": "Memory search",
       "description": "The Pi tool memory_find and its skill: one search of OpenViking, Hermes and the personal LLM Wiki for a question about earlier work, with at most 4 excerpts in the reply. --with all leaves it out.",
-      "when_on": "The installer adds packages/memory-chain to the profile. The tool sends the query to the memory stores that the profile has (the OpenViking server through openviking_find, Hermes and the wiki read locally) and, when one is set up, to the decision model on a loopback address with DECISION_API_KEY. Its guidelines go into each system prompt of the profile. With agy too, agy gets the skill, its rule and one allow rule for its search command.",
+      "when_on": "The installer adds packages/memory-chain to the profile. The tool sends the query to the memory stores that the profile has (the OpenViking server through openviking_find, Hermes and the wiki read locally) and, when one is set up, to the decision model on a loopback address with DECISION_API_KEY. Its guidelines go into each system prompt of the profile.",
       "when_off": "No memory_find tool. The memory tools of the other modules keep working, one at a time.",
       "default": "off",
       "needs": ["consent", "node24"],
@@ -238,7 +238,7 @@
       "group": "skills",
       "title": "Coordinator skills",
       "description": "Skills for a coordinator session: grilling, research, specs, tickets, review and status.",
-      "when_on": "Pi gets the skills. Claude Code gets them only through the links that the installer makes. Some skills run external tools and use GITEA_TOKEN to read and write issues. skill-doctor reads your transcripts and writes report files. The DUMMIES skill can log report text.",
+      "when_on": "Pi gets the skills. Claude Code gets them only through the links that the installer makes. Some skills run external tools and use GITEA_TOKEN to read and write issues. skill-doctor and bash-to-skills read your transcripts and write report files. The DUMMIES skill can log report text.",
       "when_off": "No coordinator workflow skills in Pi. The links in ~/.claude/skills stay.",
       "default": "on",
       "needs": ["credentials"],
@@ -333,6 +333,17 @@
       "docs": "docs/guides/modules.md#heliumpublic"
     },
     {
+      "name": "agent-mail",
+      "group": "skills",
+      "title": "Agent mail",
+      "description": "Agent mail between the agents of team members, as entries of the private development tracker: the agent_mail.py command, its skill, and hooks that add one line to the session when mail waits. --with all leaves it out.",
+      "when_on": "The installer adds packages/agent-mail to the profile (Pi loads its extension and skill), writes a copy of agent_mail.py and of the kit .gitleaks.toml to ~/.local/share/tenant-pi/agent-mail, links ~/.local/bin/agent_mail.py to that copy and, when ~/.claude exists, links the skill and installs the Claude Code plugin agent-mail@agent-mail from packages/agent-mail. The install makes no tracker call. At run time the hooks read the tracker of the repository with GITEA_TOKEN at most once in 5 minutes: TRACKER_API, or git config tracker.api only when its host is in AGENT_MAIL_TRUSTED_HOSTS; a send, claim, reply, close or init writes to it only after the owner's word.",
+      "when_off": "The installer adds nothing of the module. An earlier package entry of the profile, command copy, link and plugin stay until you remove them; while the package entry stays, Pi still loads the extension and the skill, and while the plugin stays, Claude Code still runs the hooks.",
+      "default": "off",
+      "needs": ["consent", "credentials"],
+      "docs": "docs/guides/modules.md#agent-mail"
+    },
+    {
       "name": "walkr",
       "group": "walkr",
       "title": "Walkr local server",
@@ -410,19 +421,6 @@
       "docs": "docs/herdr-setup.md"
     },
     {
-      "name": "agy",
-      "group": "herdr",
-      "title": "Antigravity CLI (agy)",
-      "description": "The kit parts for the agy command of Antigravity CLI: the Simplified English reply style, the kit rules, the kit skills, the kit command rules and, with the OpenViking Claude Code plugin, the OpenViking memory hooks. --with all leaves it out.",
-      "when_on": "The installer links two rule files (one more with the servr module and one more with the memory-search module) and the kit skills into ~/.gemini/config and writes the hooks.json key tenant-kit. A run without memory-search also removes a link of its skill or rule that you made by hand into the clone. With the skills herdr, dummies, okknow, heliumpublic and memory-search, it writes sandbox rules into ~/.gemini/antigravity-cli/settings.json: these let the Herdr pane scripts, page.py, state.py status, three read-only okknow commands, the five allowed command prefixes of heliumpublic (tab, get, snapshot, screenshot and open) and the memory-search command leave the agy terminal sandbox with no question. tab also opens and closes a tab, open navigates, and screenshot writes a local file. With the OpenViking plugin, it also writes the hooks.json key openviking, an MCP entry and three read-only allow rules; the hooks send the conversation of agy to your OpenViking server. Each other file and key stays, and a changed JSON file gets one backup. It also sets the statusLine key of that file to the ops-footer status line of the kit when the key is absent or equal to its record ~/.gemini/config/tenant-kit-statusline.json. At run time the status line sends the usage requests of the active Pi profile (Codex, Claude, Copilot, agy /usage) and the health GET requests of its healthUrls in a detached background run; see docs/guides/privacy.md. With mcp-codemode too, it runs npm ci in packages/agy-codemode when node cannot load the two dependencies of the server (when both load, it runs no npm ci and does not compare their versions with the lock file), and writes the codemode MCP server of the kit into mcp_config.json with its record ~/.gemini/config/tenant-kit-codemode-entry.json, its list file ~/.gemini/config/tenant-kit-codemode.json when absent, and the allow rule mcp(codemode/codemode_read): a script that calls only the read-only tools of the list runs with no question, and agy asks before each other script. It needs a folder ~/.gemini/config: run agy one time and sign in first. It never installs agy and never reads the login.",
-      "when_off": "agy has none of the kit parts. A later run without it removes nothing: python3 scripts/kit_agy.py remove in the clone removes them. A run with agy and without mcp-codemode removes the codemode server entry and its rule, and keeps the list file.",
-      "default": "off",
-      "needs": [
-        "consent"
-      ],
-      "docs": "docs/guides/modules.md#agy"
-    },
-    {
       "name": "mcp",
       "group": "mcp",
       "title": "MCP adapter",
@@ -493,7 +491,7 @@
       "group": "shell",
       "title": "Profile launcher",
       "description": "A small script in ~/.local/bin that starts the selected runtime with this profile.",
-      "when_on": "It sets the profile and PATH, clears an inherited session directory and can start through the credsync launch wrapper. It records the runtime path; run an upgrade after you move Pi, Pi-Bolt or Node. It keeps configurations apart; it is not an OS sandbox.",
+      "when_on": "It sets the profile and PATH, clears an inherited session directory and can start through the credsync launch wrapper. It records the runtime path; run an upgrade after you move Pi or Node. It keeps configurations apart; it is not an OS sandbox.",
       "when_off": "No launcher; you start Pi by hand.",
       "default": "ask",
       "needs": [],

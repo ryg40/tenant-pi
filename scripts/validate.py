@@ -35,8 +35,8 @@ STATUSES = ("tested", "unverified")
 PACKAGES = "packages"
 MANIFEST = "config/manifest.json"
 RESOURCE_KINDS = ("extensions", "skills", "prompts", "themes")
-# An optional kind: rule files that the own installer script of a tree component links for another harness
-# (the agy installer of the full edition for agy). No Pi or Claude Code reader takes them.
+# An optional kind: rule files that the own installer script of a tree component links for another harness.
+# No Pi or Claude Code reader takes them.
 OPTIONAL_RESOURCE_KINDS = ("rules",)
 GAP_CODE = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*\Z")
 # Character bound of each name in the `hint` of a refusal.
@@ -351,13 +351,9 @@ def manifest(data):
     if type(data["schemaVersion"]) is not int or data["schemaVersion"] != SCHEMA_VERSION:
         fail("schema_version", "manifest.schemaVersion")
     runtime = data["runtime"]
-    fields(runtime, ("piVersion", "piAcceptedRange", "nodeRange", "pythonRange"), ("piBoltVersion",), "manifest.runtime")
+    fields(runtime, ("piVersion", "piAcceptedRange", "nodeRange", "pythonRange"), (), "manifest.runtime")
     if not isinstance(runtime["piVersion"], str) or not VERSION.fullmatch(runtime["piVersion"]):
         fail("exact_version", "manifest.runtime.piVersion")
-    # The tested Pi-Bolt release, optional. It can carry an older Pi than `piVersion`.
-    bolt = runtime.get("piBoltVersion")
-    if "piBoltVersion" in runtime and (not isinstance(bolt, str) or not VERSION.fullmatch(bolt)):
-        fail("exact_version", "manifest.runtime.piBoltVersion")
     if runtime["nodeRange"] != ">=24.0.0 <25" or runtime["pythonRange"] != ">=3.11":
         fail("runtime_range", "manifest.runtime")
     components = data["components"]

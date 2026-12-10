@@ -9,7 +9,7 @@ Usage: ask.py <pane-id-or-agent-name> (--file <prompt-file> | --text "<prompt>")
 --wait-only sends no prompt: it waits until the pane settles and prints the last reply.
 
 On herdr-core (a pane of the Herdr app) the target is a local, live terminal (a name or an address such as t13).
-The prompt goes out one time. For agy, follow the matching transcript turn. Other agents use `hc send --wait`.
+The prompt goes out one time with `hc send --wait`.
 A message to the caller ends that wait early; ask.py then waits with `hc wait`, never with a second send.
 
 Exit codes: 0 reply printed | 2 usage or bad target | 3 target is working, nothing sent
@@ -27,8 +27,8 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import (AGY_NOTE, CONTRACT, DISK_NOTE, PI_AGENTS, agent_info, agy_texts, assistant_texts, begin_watch,  # noqa: E402
-                     claude_core_session, clip, find_agy_transcript, core_error_kind, core_get, core_info, core_screen, ensure_layout, error_code, exit_codes,
+from _common import (CONTRACT, DISK_NOTE, PI_AGENTS, agent_info, assistant_texts, begin_watch,  # noqa: E402
+                     claude_core_session, clip, core_error_kind, core_get, core_info, core_screen, ensure_layout, error_code, exit_codes,
                      find_pi_session, hc, herdr, herdr_app_pane, line_count, pi_disk_session, pi_turn_done,
                      read_record, require_backend, require_herdr_env, save_pi_session, say_name, saved_pi_session, screen_tail,
                      session_file)
@@ -43,9 +43,6 @@ NO_BLOCK_NOTE = CONTRACT["ask"]["no_block_note"]
 # only), the prompt was sent, then the target stopped on a question or an approval. handoff.py reads it.
 NOT_SENT = CONTRACT["ask"]["not_sent_line_prefix"]
 BLOCKED = CONTRACT["ask"]["blocked_line_prefix"]
-# The next step after BLOCKED where the auto-approval applies. ask.py itself answers no card.
-AUTO_NOTE = ("In a space with auto-approval on, the watcher answers agy permission cards: wait with watch.py --blocked "
-             "(or herdr-watch in Pi); ask.py answers none.")
 # After agent_prompt_stalled, a turn can still start late, for example on the first turn of a new pane.
 STALL_SECONDS = 60
 PI_FILE_SECONDS = 20  # herdr-core: how long ask.py searches for the Pi session file after the turn
@@ -139,7 +136,7 @@ def wait_for_turn(target, info, path, offset, deadline, find=None):
     """After a stall, poll up to STALL_SECONDS, inside the deadline, for a turn that starts late. Never resend.
 
     Return (started, disk). `find()` looks for the Pi session file on disk that holds the prompt; when it
-    finds one, disk is its (path, start line). Herdr gives a Pi-Bolt pane no status, so only the file shows the turn.
+    finds one, disk is its (path, start line). Herdr can give such a pane no status, so only the file shows the turn.
     """
     end = min(deadline, time.time() + STALL_SECONDS)
     while True:
@@ -244,8 +241,8 @@ def read_prompt(opts):
 
 def send(target, info, prompt, timeout, start):
     """Send the prompt one time. Return the error code of Herdr, or None. Exit when the prompt was not sent."""
-    flags = [] if info.get("agent") in ("agy", "antigravity") else ["--wait", "--timeout", str(timeout * 1000)]
-    code, data, raw = herdr("agent", "prompt", info["pane_id"], prompt, *flags, timeout=timeout + 30)
+    code, data, raw = herdr("agent", "prompt", info["pane_id"], prompt, "--wait", "--timeout", str(timeout * 1000),
+                            timeout=timeout + 30)
     err = error_code(data) or ("timeout" if code == 124 else None if code == 0 else "error")
     if err == "agent_blocked":
         report(agent_info(target) or info, time.time() - start, "")
@@ -312,7 +309,6 @@ def core_blocked(info, elapsed, sent):
     report(dict(info, agent_status="blocked"), elapsed, "")
     if sent:
         print(f"{BLOCKED} the target stopped on a question or an approval. Show this to the user; do not answer it yourself.")
-        print(AUTO_NOTE)
     else:
         print(f"{NOT_SENT} the target waits on a question or an approval. Show this to the user; do not answer it yourself.")
     print("--- screen tail ---")
@@ -321,20 +317,16 @@ def core_blocked(info, elapsed, sent):
 
 
 def core_send(info, prompt, deadline, start):
-    """Send once. For agy, observe the transcript separately; other agents use `hc send --wait`.
+    """Send once with `hc send --wait`.
 
     The wait object is None when the send started no turn. Exit when nothing was typed (3 or 4) or when the
     delivery is not known (2).
     """
     address = info["pane_id"]
     remaining = max(1, int(deadline - time.time()))
-    args = ["send", "--json"]
-    if info.get("agent") != "agy":
-        args += ["--wait", "--timeout", str(remaining)]
+    args = ["send", "--json", "--wait", "--timeout", str(remaining)]
     if info.get("agent_status") in ("idle", "done"):
         args += ["--if", info["agent_status"]]
-    if info.get("agent") == "agy":
-        args += ["--if-app", "antigravity"]  # the launch record alone does not prove the agent is in front
     code, data, raw = hc(*args, "--", address, prompt, timeout=remaining + 30)
     kind = core_error_kind(data)
     if code in (9, 10) or kind == "status_mismatch" or (kind and "block" in kind):
@@ -345,16 +337,13 @@ def core_send(info, prompt, deadline, start):
         print(f"{NOT_SENT} the status of the target changed before the send; nothing was typed. Wait with "
               f"`ask.py {address} --wait-only`, then send the prompt again, or ask the user.")
         sys.exit(EXIT["busy"])
-    if (code in (5, 124) or kind == "timeout" or (info.get("agent") == "agy" and code != 127
-                                                   and (code or kind or not isinstance(data, dict)))):
+    if code in (5, 124) or kind == "timeout":
         print(f"hc send exit {code}: delivery is uncertain. Checking the turn without sending again.", file=sys.stderr)
         return None, None  # use the pre-send turn, never a second send
     if code != 0 or not isinstance(data, dict) or kind:
         print(f"error: hc send failed (exit {code}): {raw[:500]}. The delivery is not known: read the screen "
               f"with `hc read {address}` before you send anything again.", file=sys.stderr)
         sys.exit(EXIT["usage"])
-    if info.get("agent") == "agy":
-        return {}, data.get("turn")  # the paste succeeded; observe_agy follows the transcript
     if not data.get("started"):
         return None, data.get("turn")  # typed, but no turn yet: core_late_start decides
     return data.get("wait") or {}, data.get("turn")
@@ -447,7 +436,7 @@ def core_transcript(info, prompt, start, path, offset, deadline):
     Claude Code: the session that the sessions file of the SAME pid names now; a new session (/clear, a resume)
     is read from line 0. Pi: with a prompt, the one session file on disk that holds it after the send, searched
     every PI_FILE_POLL seconds for up to PI_FILE_SECONDS, inside the deadline, while no file matches;
-    without a prompt, the file that an earlier prompt saved in the record. observe_agy handles agy prompts.
+    without a prompt, the file that an earlier prompt saved in the record.
     """
     if info.get("agent") == "claude":
         sid = claude_core_session(info.get("pid"))
@@ -471,52 +460,6 @@ def core_transcript(info, prompt, start, path, offset, deadline):
     return None, 0, False
 
 
-def observe_agy(info, prompt, start, deadline, current, screen, max_chars, *, confirmed=False, retry_missing=False):
-    """Observe one submitted agy prompt on either backend. Status alone cannot identify its reply.
-
-    A user row can precede the final planner response by minutes. Do not return a screen or an older
-    reply while that row's turn is unfinished. After an uncertain send, require the input row itself.
-    """
-    lookup_end = min(deadline, time.time() + STALL_SECONDS)
-    while True:
-        now = current()
-        if now is None and retry_missing:  # Herdr 1 cannot distinguish a failed lookup from a missing pane.
-            remaining = deadline - time.time()
-            if remaining > 0:
-                time.sleep(min(PI_FILE_POLL, remaining))
-                continue
-        if now is None or now.get("agent") not in ("agy", "antigravity"):
-            report(info, time.time() - start, "")
-            print(f"ENDED: could not verify the agy pane {info['pane_id']} after the send.", file=sys.stderr)
-            sys.exit(EXIT["error"])
-        status = now.get("agent_status")
-        hit = find_agy_transcript(start, prompt)
-        replies = agy_texts(*hit) if hit else None
-        elapsed = time.time() - start
-        if status == "blocked" and (hit or confirmed):
-            report(now, elapsed, "")
-            print(f"{BLOCKED} the target stopped on a question or an approval.")
-            print(AUTO_NOTE)
-            print("--- screen tail ---\n" + clip(screen(), 3000))
-            sys.exit(EXIT["blocked"])
-        if replies and status != "working":
-            report(now, elapsed, f"transcript={hit[0]}")
-            print(f"{AGY_NOTE}{hit[0]}")
-            reply = replies[-1]
-            print_reply(now["pane_id"], reply, max_chars)
-            if is_api_error(reply):
-                sys.exit(EXIT["api_error"])
-            return
-        if time.time() >= deadline or (not hit and status != "working" and time.time() >= lookup_end):
-            if hit or (confirmed and status == "working"):
-                core_timeout(now, elapsed)
-            report(now, elapsed, "")
-            print(NO_TRANSCRIPT_LINE)
-            print("--- screen tail ---\n" + clip(screen(), 4000))
-            sys.exit(EXIT["reply"] if confirmed else EXIT["no_turn"])
-        time.sleep(PI_FILE_POLL)
-
-
 def ask_core(found, target, opts):
     prompt = None if opts["wait_only"] else read_prompt(opts)
     mine, terminal, info = core_target(found, target, EXIT["usage"])
@@ -530,7 +473,7 @@ def ask_core(found, target, opts):
     if prompt is not None and status == "blocked":
         core_blocked(info, 0, sent=False)
 
-    # The record names the wait in the Claude Code panel and the agy status line. It is written before the start, so its I/O never shortens the wait.
+    # The record names the wait in the Claude Code panel. It is written before the start, so its I/O never shortens the wait.
     labels = terminal.get("labels")
     begin_watch(address, say_name(info.get("name"), labels.get("where") if isinstance(labels, dict) else None)
                 or info.get("name"), opts["timeout"], watcher=mine)
@@ -541,9 +484,6 @@ def ask_core(found, target, opts):
     turn0 = terminal.get("turn")
     if prompt is not None:
         wait, sent_turn = core_send(info, prompt, deadline, start)
-        if info.get("agent") == "agy":
-            return observe_agy(info, prompt, start, deadline, lambda: core_now(address, info),
-                               lambda: core_screen(address, 60), opts["max_chars"], confirmed=wait is not None)
         turn0 = sent_turn if isinstance(sent_turn, int) else turn0
         if wait is None:
             core_late_start(info, turn0, deadline, start)
@@ -601,7 +541,7 @@ def ask_core(found, target, opts):
         report(now, elapsed, "")
         if not new_path:
             print(f"{NO_TRANSCRIPT_LINE} (on herdr-core: no Claude Code sessions file for the process of the "
-                  "terminal, or no single Pi session file or agy transcript that holds the prompt). "
+                  "terminal, or no single Pi session file that holds the prompt). "
                   "The screen tail follows.")
         else:
             print(f"{NO_NEW_REPLY_LINE}. The screen tail follows.")
@@ -657,7 +597,7 @@ def main():
         print(clip(screen_tail(target, 40), 3000))
         sys.exit(EXIT["blocked"])
 
-    # The record names the wait in the Claude Code panel and the agy status line. It is written before the start, so its I/O never shortens the wait.
+    # The record names the wait in the Claude Code panel. It is written before the start, so its I/O never shortens the wait.
     begin_watch(info["pane_id"], say_name(info.get("name")) or info.get("name"), opts["timeout"],
                 watcher=os.environ.get("HERDR_PANE_ID"))
     path = session_file(info)
@@ -666,11 +606,6 @@ def main():
     start = time.time()
     deadline = start + opts["timeout"]
     err = None if prompt is None else send(target, info, prompt, opts["timeout"], start)
-
-    if prompt is not None and info.get("agent") in ("agy", "antigravity"):
-        return observe_agy(info, prompt, start, deadline, lambda: agent_info(info["pane_id"]),
-                           lambda: screen_tail(info["pane_id"], 60), opts["max_chars"],
-                           confirmed=err is None, retry_missing=True)
 
     # A timeout or a stall does not prove failure. Poll the state; never resend.
     disk = None
@@ -690,7 +625,7 @@ def main():
     status = now.get("agent_status")
     working_on_disk = False
     if from_disk and status not in ("working", "blocked"):
-        # Herdr gives no status of a turn in a file on disk (Pi-Bolt shows idle): follow the file to its end.
+        # Herdr gives no status of a turn in a file on disk (the pane can show idle): follow the file to its end.
         # The file must stay the session of the same pane by the rule that found it: no other file, no resend.
         pane_id, found = now["pane_id"], (new_path, offset)
 
@@ -717,7 +652,6 @@ def main():
     if status == "blocked":
         report(now, elapsed, "")
         print(f"{BLOCKED} the target stopped on a question or an approval. Show this to the user; do not answer it yourself.")
-        print(AUTO_NOTE)
         print("--- screen tail ---")
         print(clip(screen_tail(target, 40), 3000))
         sys.exit(EXIT["blocked"])
@@ -728,7 +662,7 @@ def main():
                   "Read the screen before any other input.")
         elif not new_path:
             # Herdr knows the transcript only from the reporter of the harness; without it, or without the socket, no reply is readable.
-            print(f"{NO_TRANSCRIPT_LINE} (is the Herdr integration for the harness installed, or does the pane run without HERDR_SOCKET_PATH, as Pi-Bolt does?). The screen tail follows.")
+            print(f"{NO_TRANSCRIPT_LINE} (is the Herdr integration for the harness installed, or does the pane run without HERDR_SOCKET_PATH?). The screen tail follows.")
         else:
             print(f"{NO_NEW_REPLY_LINE}. The screen tail follows.")
         print("--- screen tail ---")

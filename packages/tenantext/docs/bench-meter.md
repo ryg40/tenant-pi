@@ -24,7 +24,7 @@ because Pi has no UI there, but it still writes the session entries.
 
 | Bar | Value |
 | --- | --- |
-| `decode` | Tokens per second of the output of the last request. |
+| `decode` | Tokens per second of the output of the last request. While a request streams, the live decode of that request: `live <rate> tok/s, <count> tok` (see [Live decode](#live-decode)). |
 | `prefill` | Tokens per second of the prompt processing of the last request. |
 | `draft accept` | Accepted drafted tokens / drafted tokens of the last request, in percent. `n/a` when the server gives no draft numbers. |
 | `decode max/avg` | Over the session: the highest request value, and the token-weighted average (sum of tokens / sum of seconds). |
@@ -45,6 +45,7 @@ Each value shows its source:
   Prefill uses `prompt_*`, decode uses `predicted_*`, and draft acceptance is `draft_n_accepted / draft_n`.
 - `est`: a client estimate from Pi's event times, when the server gives no `timings`.
 - `est+srv` in a max/avg bar: the session has values of both sources.
+- `live`: the client count of the request that streams now. Only the `decode` bar shows it.
 
 Server values win, one value at a time. A request with `timings` but `prompt_n` 0 gets an `est` prefill.
 
@@ -66,6 +67,20 @@ Limits of the estimate:
 - The first delta already holds some output tokens, so decode is high for short answers. When the whole answer
   comes in one or two chunks, the decode estimate has no meaning: a 3-token answer gave 1000 tok/s in a test.
 - Draft acceptance has no estimate.
+
+### Live decode
+
+While a request streams, the `decode` bar shows `live <rate> tok/s, <count> tok` for that request, and the bar
+updates each second. Before the first delta it shows `live 0 tok`. At `message_end` the bar shows the finished
+request again, with its `srv` or `est` value.
+
+- count: the number of text, thinking and tool call deltas of the request (`message_update` events). A llama.cpp
+  server sends one token per stream chunk, so the count is close to the token count. A provider that sends a
+  partial `usage.output` during the stream gives that number instead.
+- rate: count / (now - t1), with t1 the first delta.
+- The live values are for display only. They never go into a session entry, a max/avg bar or the request count.
+- Limits: a server that sends more than one token in a chunk (for example with speculative decoding) makes the count
+  low. The rate includes stalls of the stream.
 
 ## Session entry
 

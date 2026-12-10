@@ -14,7 +14,6 @@ Use your question tool, or plain text during bootstrap. Offer two to four concre
 - "Which Node do you want Pi to use?" Ask when several installs exist. Follow [the prerequisites](../../INSTALL.md#prerequisites).
 - "Install Pi globally with this Node, or under your own npm prefix?" Follow [the prerequisites](../../INSTALL.md#prerequisites).
 - "Which remote do you want to clone from?" Ask only when unclear. Follow [the clone](../../INSTALL.md#clone).
-- "Pi or Pi-Bolt as the runtime of the profile?" Ask when `pi` and `pi-bolt` are both installed, or when the user names Pi-Bolt. Follow [Pi-Bolt](../../INSTALL.md#pi-bolt-an-alternative-runtime).
 - "Upgrade an existing profile, or create a new alternate profile?" List the directories in `~/.pi/profiles` for an upgrade.
 - "Which existing name?" or "What new name?" The name selects `~/.pi/profiles/<name>` and its alias. An inherited directory is only a suggestion. Follow [install.sh](../../INSTALL.md#run-installsh).
 - "Configure Bash, Zsh, or neither?" Show the alias, launcher and startup file before approval. Zsh respects `ZDOTDIR`. Ask separately before replacing a conflicting alias, function or command; `--yes` alone does not approve it.
@@ -24,7 +23,7 @@ Use your question tool, or plain text during bootstrap. Offer two to four concre
 - "Turn DUMMIES on for Pi?" All Pi profiles of the user share the switch; the autostart block goes into this profile. A yes is `--dummies`; `--yes` does not give it. Follow [DUMMIES](../../docs/guides/modules.md#dummies).
 - "Native provider, the Tenantext gateway, or a direct provider?" "How will the key reach the Pi process?" Follow [the first start](../../INSTALL.md#first-start).
 
-Use `--upgrade` or `--new`, `--shell`, `--with`, `--runtime`, `--yes`, `--claude-plugin` and `--dummies` for non-interactive runs. `--with all` means every optional module of the platform, without `mcp-codemode`, without `memory-search`, without `agy` and without the AWS rows. `--with computer-use`, `--with computer-use-macos` and `--with all` count as the yes to desktop control. Review proposed settings changes; preserve legacy package filters. An upgrade keeps the directory and adds missing files. Shell setup follows profile success and backs up the startup file before replacing its managed block.
+Use `--upgrade` or `--new`, `--shell`, `--with`, `--runtime`, `--yes`, `--claude-plugin` and `--dummies` for non-interactive runs. `--with all` means every optional module of the platform, without `mcp-codemode`, without `memory-search`, without `agent-mail` and without the AWS rows. `--with computer-use`, `--with computer-use-macos` and `--with all` count as the yes to desktop control. Review proposed settings changes; preserve legacy package filters. An upgrade keeps the directory and adds missing files. Shell setup follows profile success and backs up the startup file before replacing its managed block.
 
 Record each check that did not run as "not run". End with the profile name, path, alias, startup file and command to load the alias.
 

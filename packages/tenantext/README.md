@@ -7,7 +7,7 @@ The Pi extensions that `pi.extensions` of `package.json` lists form the installa
 - **tenantext**: Simplified English output rules, a startup guard, and a context report.
 - **codex-accounts**: Isolated Codex OAuth accounts, subscription limits, and optional LiteLLM automatic routing.
 - **context-meter**: Full-width context-source visualization, transition guidance, and system-prompt warnings.
-- **ops-footer**: A multi-row session dashboard with context, quotas, Git worktrees, and integration health. It runs `agy -p "/usage"` for an `Antigravity` quota row when `agy` is on the `PATH` (setting `antigravityUsage`). It asks the OpenRouter key endpoint for an `OpenRouter` row of the money left (the balance on a $25 scale) when `OPENROUTER_API_KEY` or the Pi `openrouter` provider has a key (setting `openrouterUsage`). The setting `timeZone` sets the zone of every shown time.
+- **ops-footer**: A multi-row session dashboard with context, quotas, Git worktrees, and integration health. It runs `agy -p "/usage"` for a `Google` quota row (the Gemini group) when `agy` is on the `PATH` (setting `antigravityUsage`). It asks the OpenRouter key endpoint for an `OpenRouter` row of the money left (the balance on a $25 scale) when `OPENROUTER_API_KEY` or the Pi `openrouter` provider has a key (setting `openrouterUsage`). The setting `timeZone` sets the zone of every shown time.
 - **copilot-usage**: A GitHub Copilot quota meter that finds a local credential by itself and feeds the footer.
 - **anthropic-usage**: An Anthropic subscription quota meter that reads an active Claude Code or Pi login and feeds the footer.
 - **doctor**: `/tenantext-doctor` checks what this machine has and writes the matching settings.
@@ -138,12 +138,13 @@ Defaults: rules on, guard on.
 
 ## Prompts
 
-The package also ships two Pi prompts, outside the `tenantext` extension.
+The package also ships three Pi prompts, outside the `tenantext` extension.
 
 | Command | Effect |
 | --- | --- |
 | `/council [what to review] [members]` | The Pi prompt `prompts/council.md`: loads the `council` skill of `coordinator-skills` for the request |
-| `/context-swarm-review [pi\|claude\|claude1\|claude2\|claude3\|agy] [<model>] [<thinking>] [<n>d] [<map number>] [no-walkr]` | The Pi prompt `prompts/context-swarm-review.md`: starts the `context-swarm-review` skill of `coordinator-skills` for the request |
+| `/bash-to-skills [scope]` | The Pi prompt `prompts/bash-to-skills.md`: loads the `bash-to-skills` skill of `coordinator-skills` for the request |
+| `/context-swarm-review [pi\|claude\|claude1\|claude2\|claude3] [<model>] [<thinking>] [<n>d] [<map number>] [no-walkr]` | The Pi prompt `prompts/context-swarm-review.md`: starts the `context-swarm-review` skill of `coordinator-skills` for the request |
 
 ## The language rules
 
@@ -550,9 +551,21 @@ Commands:
 | --- | --- | --- | --- |
 | Claude Code | `Edit`, `MultiEdit`, `Write`, `NotebookEdit`, `Glob`, `Grep`, `LS`, `WebFetch`, `WebSearch`: the hook denies each call | `Read` of a `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` file only | `~/.claude/tenantext/bash-mode/<session id>.json`; the hook reads `session_id` of its input. `/clear` starts a new session id, so bash-mode is off after it |
 | Pi | `edit`, `write`, `grep`, `find`, `ls` leave the active tool set; `off` restores the set of before `on` | `read` of an image file only | A custom entry `bash-mode` in the session; a reload or a resume keeps the switch |
-| agy | Full edition only. See "bash-mode" in `packages/agy/README.md`. | | |
 
 The shell tool, skills, subagents and MCP tools stay. Claude Code still declares the denied tools to the model; Pi removes them from the declared set. The refusal text tells the agent to use the shell tool. The image rule checks the file name, not the content. bash-mode is a working mode, not a security boundary: the shell can still write each file.
+
+While bash-mode is on, the agent also gets the script rule (`scriptRule` in `claude-code/scripts/bash-mode-rules.mjs`, one text for both harnesses):
+
+- One command or a short pipe runs directly, and a one-time file edit stays inline.
+- Work with a loop, a condition or parsing that can occur again goes into a Python script in the script folder of the user: `<XDG_DATA_HOME>/tenant-pi/scripts`, by default `~/.local/share/tenant-pi/scripts`. A relative `XDG_DATA_HOME` is not used.
+- The agent lists the folder first and extends a script that fits. A new script has the name `<verb>_<object>.py`, a first docstring line that says what it does, and `argparse` arguments. It holds no project path and no secret value.
+
+| Harness | How the rule reaches the agent |
+| --- | --- |
+| Claude Code | `/bash-mode on`, and `/bash-mode` while on, print the rule after the status table. A `SessionStart` hook (`bash-mode.mjs session-start`) gives it again while bash-mode is on for the session id, so it is back after a compaction or a resume |
+| Pi | A `before_agent_start` handler sets the system prompt section `bash-mode` for each run while the switch is on. After `off` the section is gone. The `/bash-mode` reply names the script folder |
+
+The rule is text for the model: no hook checks that the agent follows it, and bash-mode creates no folder and no file. The skill [`bash-to-skills`](skills/coordinator-skills/README.md) counts the use of these scripts in the session files and recommends which ones to make a skill or a tool. Not verified: the rule in a live session of either harness. The hook was run by hand with hook input, and the Pi handler with a stand-in for the Pi API.
 
 ### Tenant Claude permission profile
 
@@ -639,10 +652,10 @@ Not verified: a live slash invocation, classifier behavior, native bypass accept
 
 The plugin also holds a mod of Claude Code: the module `claude-code/hooks/panel.tsx`, named under `modules` in `hooks/hooks.json`. It draws one panel above the prompt, with these rows in this order:
 
-1. The watch row, only while `ask.py` or `watch.py` of the herdr skill waits on another pane for this pane, for example `watch: tenant-pi/worker1 12m`. With more than three waits, it gives the count and the longest time. In a Herdr pane, the panel reads the record folder of the pane when the session starts and then every 10 seconds. Outside a Herdr pane, it reads nothing. See [the watch row](docs/herdr-watch.md#the-watch-row-of-claude-code-and-agy).
+1. The watch row, only while `ask.py` or `watch.py` of the herdr skill waits on another pane for this pane, for example `watch: tenant-pi/worker1 12m`. With more than three waits, it gives the count and the longest time. In a Herdr pane, the panel reads the record folder of the pane when the session starts and then every 10 seconds. Outside a Herdr pane, it reads nothing. See [the watch row](docs/herdr-watch.md#the-watch-row-of-claude-code).
 2. The effort switch, `effort: <level> (alt+e)`. alt+e or `ctrl+x e` sets the next level of `low`, `medium`, `high`, `xhigh` and `max`, then `low` again. Each press runs `/effort <level>`. Claude Code saves `low` to `xhigh` as the default of the model for new sessions, and keeps `max` for this session only.
 
-The rules of the watch row are in `claude-code/hooks/watch-row.ts`, a module without `$` and without Node. A test gives it the records of a folder and compares its text with `watchLine()` of the `agy` status line.
+The rules of the watch row are in `claude-code/hooks/watch-row.ts`, a module without `$` and without Node.
 
 The effort switch is a button that takes the keys of the engine action `app:toggleDiffPreSession`. That action has no key by default and no handler at the prompt. So the keys work only after a binding in `<claude-dir>/keybindings.json`. The installer of the [status line](#claude-code-status-line) adds the bindings:
 
@@ -728,7 +741,7 @@ By default, the script locates `packages/tenantext` relative to its own real pat
 
 The quota rows are the rows of the Pi footer of that profile. The `OpenRouter` row needs `OPENROUTER_API_KEY` in the environment of Claude Code; the script reads no login file for it. The shown times use `timeZone` of the profile's footer settings, else of `~/.pi/agent/ops-footer/settings.json`, else the system zone. An unknown name in the file that sets it gives the system zone, as in Pi.
 
-The script keeps one cache file per session at `<XDG_CACHE_HOME or ~/.cache>/claude-pi-footer/session-<id>.json` with `version` (`1`), `scan` and `alerts`. When finite positive numbers are available, it also writes `input.context_window` (`context_window_size` and the computed `used_tokens`) with `inputAt` (epoch milliseconds), matching the `agy` status line shape so external readers can draw a context meter. Older version-1 cache files without `input` or `inputAt` continue to load.
+The script keeps one cache file per session at `<XDG_CACHE_HOME or ~/.cache>/claude-pi-footer/session-<id>.json` with `version` (`1`), `scan` and `alerts`. When finite positive numbers are available, it also writes `input.context_window` (`context_window_size` and the computed `used_tokens`) with `inputAt` (epoch milliseconds), so external readers can draw a context meter. Older version-1 cache files without `input` or `inputAt` continue to load.
 
 Environment variables:
 
@@ -755,7 +768,7 @@ node packages/tenantext/claude-code/install-statusline.mjs remove [--claude-dir 
 - `--claude-dir DIR` selects the Claude Code config folder (default: `CLAUDE_CONFIG_DIR` or `~/.claude`).
 - `apply` writes `{"type": "command", "command": "node --no-warnings '<clone>/packages/tenantext/claude-code/scripts/statusline-pi-footer.mjs'", "padding": 0, "refreshInterval": 10}` to `<claude-dir>/settings.json` and records that exact object in `<claude-dir>/tenantext/tenant-kit-statusline.json` (mode `0600`, no backup).
 - Before modifying an existing `settings.json`, the installer writes a backup `settings.json.bak-<UTC time>` (`O_EXCL`, never overwrites) and preserves other keys and indentation.
-- Ownership follows `scripts/kit_agy.py`: an existing `statusLine` is replaced only when it equals the recorded object as JSON (for example after moving the clone), or when `--replace` is passed. Otherwise `apply` prints a `skipped:` line and changes nothing.
+- Ownership: an existing `statusLine` is replaced only when it equals the recorded object as JSON (for example after moving the clone), or when `--replace` is passed. Otherwise `apply` prints a `skipped:` line and changes nothing.
 - `remove` deletes `statusLine` only while it equals the record and writes `{"version": 1, "statusLine": null}` to the record. To restore an older `statusLine` replaced with `--replace`, restore from the `.bak-<UTC time>` backup.
 - `--replace` applies only to `statusLine`. A refused or skipped `statusLine` does not stop the key bindings. For the key bindings, see [the panel](#claude-code-panel).
 - The main `install.sh` does not install it.
@@ -766,7 +779,7 @@ Files:
 | --- | --- |
 | `.claude-plugin/marketplace.json` | Marketplace manifest at the package root (`packages/tenantext`) |
 | `claude-code/.claude-plugin/plugin.json` | Plugin manifest |
-| `claude-code/hooks/hooks.json` | `modules`: the panel module `panel.tsx`. `SessionStart` hooks, matcher `startup\|resume\|clear\|compact` (Simplified English injection and detached Travelr session job launcher); `PreToolUse` hooks for `Bash` (command rules) and for the tools of bash-mode; opt-in `Stop` (`async: true`) and `UserPromptSubmit` hooks for the owner-task rail |
+| `claude-code/hooks/hooks.json` | `modules`: the panel module `panel.tsx`. `SessionStart` hooks, matcher `startup\|resume\|clear\|compact` (Simplified English injection, detached Travelr session job launcher, and the script rule of bash-mode while it is on); `PreToolUse` hooks for `Bash` (command rules) and for the tools of bash-mode; opt-in `Stop` (`async: true`) and `UserPromptSubmit` hooks for the owner-task rail |
 | `claude-code/scripts/owner-popup-hook.mjs` | Opt-in launcher for the owner-task rail (`owner-popup/`); silent exit 0 unless `~/.config/owner-popup/settings.json` enables it |
 | `claude-code/scripts/session-start.mjs` | Emits the rule block as `additionalContext`, records the run, exits 0 on every path |
 | `claude-code/scripts/travelr-job.mjs` | `SessionStart` launcher for Travelr (`startup` and `clear` only): starts `servr travelr job` detached when `servr` is on `PATH`, prints nothing, exits 0 on every path |
@@ -784,8 +797,8 @@ Files:
 | `claude-code/bin/claude-account.mjs` | The `claude-account` command: log in Claude accounts and switch the live login. See [Claude accounts](docs/claude-accounts.md) |
 | `claude-code/scripts/claude-accounts.mjs` | The account store of `claude-account`. The Anthropic meter and the status line read it |
 | `claude-code/scripts/pre-tool-use.mjs` | `PreToolUse` hook for `Bash`. Denies a command that matches a rule, and allows the call on every failure |
-| `claude-code/scripts/bash-mode.mjs` | Backs `/bash-mode` and its `PreToolUse` hook (`bash-mode.mjs hook`). Prints `{}` on every failure |
-| `claude-code/scripts/bash-mode-rules.mjs` | The tools of bash-mode for Claude Code, Pi and agy, the image rule and the state files. The Pi extension `command-rules` and the agy hook import this file |
+| `claude-code/scripts/bash-mode.mjs` | Backs `/bash-mode`, its `PreToolUse` hook (`bash-mode.mjs hook`) and its `SessionStart` hook (`bash-mode.mjs session-start`). A hook prints `{}` on every failure |
+| `claude-code/scripts/bash-mode-rules.mjs` | The tools of bash-mode for Claude Code and Pi, the image rule, the script rule with the script folder, and the state files. The Pi extension `command-rules` imports this file |
 | `claude-code/scripts/command-rules.mjs` | The command rules and their matcher. The Pi extension `command-rules` imports this file |
 | `claude-code/scripts/rules.mjs` | Copy of `src/rules.ts`. A test asserts the two blocks are identical |
 | `claude-code/commands/spawn_agent.md` | Backs `/tenantext:spawn_agent` in Claude Code and in a Pi profile of the kit `install.sh`. Copy of `skills/herdr/commands/spawn_agent.md`; a test asserts the two are identical |

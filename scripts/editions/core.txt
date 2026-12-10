@@ -1,27 +1,7 @@
-# The paths that leave the core edition: the agy parts and the phone parts of servr.
+# The paths that leave the core edition: the phone parts of servr.
 # One repository-relative file path or directory prefix ending in / per line.
 # Blank lines and lines starting with # are ignored.
 # scripts/edition_check.py reads this list. The core edition keeps servr without its phone parts.
-
-# agy packages and the agy installer
-packages/agy/
-packages/agy-codemode/
-scripts/kit_agy.py
-tests/test_kit_agy.py
-
-# agy skill and rule of memory-search
-packages/memory-chain/agy-skills/
-packages/memory-chain/agy-rules/
-
-# agy auto-approval of the herdr skill and its tests
-packages/tenantext/skills/herdr/scripts/auto_approve.py
-packages/tenantext/skills/herdr/tests/test_auto_approve.py
-packages/tenantext/skills/herdr/tests/test_agy_harness.py
-packages/tenantext/skills/herdr/tests/agy-cards/
-
-# agy source of skill-doctor (the class AgyRoleFilterTest of test_role_filter.py moves out with it)
-packages/tenantext/skills/coordinator-skills/skill-doctor/tests/test_agy_source.py
-packages/tenantext/skills/coordinator-skills/skill-doctor/tests/fixtures/agy-home/
 
 # servr phone server: Chatr, Web Push, the phone owner rail
 packages/servr/server/chat_front.py

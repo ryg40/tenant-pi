@@ -187,14 +187,6 @@ class Handoff(unittest.TestCase):
         self.assertEqual((code, closes, os.path.exists(self.env["FAKE_LOG"])),
                          (CONTRACT["handoff"]["exit"]["usage"]["code"], [], False), out)
 
-    def test_the_harness_agy_starts_an_agy_coordinator(self):
-        code, out, _ = run(self.script, self.handoff, self.env, "--harness", "agy", "--model", "gemini-4-neon-xhigh")
-        self.assertEqual(code, 0, out)
-        with open(self.env["FAKE_LOG"], encoding="utf-8") as f:
-            argv = [e["spawn"] for e in map(json.loads, f) if "spawn" in e][-1]
-        options = {name: argv[argv.index(name) + 1] for name in ("--harness", "--role", "--model")}
-        self.assertEqual(options, {"--harness": "agy", "--role": "coordinator", "--model": "gemini-4-neon-xhigh"})
-
     def test_an_account_reaches_spawn_and_a_bad_account_starts_no_pane(self):
         def spawns():
             try:
@@ -204,7 +196,7 @@ class Handoff(unittest.TestCase):
                 return []
 
         usage = CONTRACT["handoff"]["exit"]["usage"]["code"]
-        for extra in (("--account", "4"), ("--account", "1", "--harness", "pi"), ("--account", "1", "--harness", "agy")):
+        for extra in (("--account", "4"), ("--account", "1", "--harness", "pi")):
             with self.subTest(extra=extra):
                 code, out, closes = run(self.script, self.handoff, self.env, *extra)
                 self.assertEqual((code, closes, spawns()), (usage, [], []), out)

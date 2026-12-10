@@ -8,9 +8,6 @@
       "claude": {
         "model": "<alias>",
         "thinking": "high"
-      },
-      "agy": {
-        "model": "<slug of agy models>"
       }
     },
     "reviewer": {
@@ -21,8 +18,8 @@
           "thinking": "high"
         },
         "2": {
-          "harness": "agy",
-          "model": "<slug of agy models>",
+          "harness": "pi",
+          "model": "<provider>/<model>",
           "thinking": "medium"
         },
         "3": {

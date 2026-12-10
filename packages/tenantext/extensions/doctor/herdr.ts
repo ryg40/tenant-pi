@@ -58,7 +58,7 @@ export async function herdrChecks(options: HerdrOptions): Promise<Check[]> {
 		else if (state.startsWith("current")) checks.push({ id: "herdr-pi-integration", status: "ok", message: line });
 		else if (state.startsWith("outdated")) checks.push({ id: "herdr-pi-integration", status: "warn", message: `${line}. Update it: ${install}` });
 		else if (state.startsWith("not installed")) checks.push({ id: "herdr-pi-integration", status: "info",
-			message: `${line}. A profile on Pi-Bolt needs no integration; a profile on plain Pi gets it with: ${install}` });
+			message: `${line}. Install it: ${install}` });
 		else checks.push({ id: "herdr-pi-integration", status: "info", message: `unknown: ${line}` });
 	}
 

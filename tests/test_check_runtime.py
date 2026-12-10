@@ -192,13 +192,12 @@ class CheckTests(unittest.TestCase):
                 self.assertEqual({"installed": installed, "required": PIN, "status": status, **PI_FIELDS}, report["pi"])
                 self.assertEqual(status != "mismatch", matches(report))
 
-    def test_pi_bolt_line_is_read_as_the_pi_version(self):
-        for pi, status in ((PIN, "untested_in_range"), (OUTSIDE, "mismatch")):
-            with self.subTest(pi=pi):
-                self.output["/bin/pi"] = Done(f"{pi} (Pi-Bolt 0.0.1, linux-x64, JIT off)\n".encode())
-                report = self.check()["pi"]
-                self.assertEqual((pi, status), (report["installed"], report["status"]))
-                self.assertEqual({"installed": "0.0.1", "tested": RUNTIME["piBoltVersion"]}, report["piBolt"])
+    def test_a_version_line_with_a_build_note_is_unparsed(self):
+        # The retired Pi-Bolt runtime printed this form; the kit runs plain Pi only.
+        self.output["/bin/pi"] = Done(f"{PIN} (Pi-Bolt 0.0.1, linux-x64, JIT off)\n".encode())
+        report = self.check()
+        self.assertEqual((None, "unparsed"), (report["pi"]["installed"], report["pi"]["status"]))
+        self.assertFalse(matches(report))
 
     def test_lower_bound_prerelease_is_a_mismatch(self):
         self.output["/bin/node"] = Done(b"v24.0.0-rc.1\n")

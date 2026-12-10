@@ -354,7 +354,7 @@ function serviceText(s: IntegrationSnapshot, now: number): string {
   return `${s.source} ${status}${s.index ? ` index:${s.index}` : ""}`;
 }
 /** Every value the footer hides stays here: tokens, cache, cost, host, session, paths, worktrees, all windows with absolute resets, counts, routing, freshness. */
-/** The report line for a missing `Antigravity` row. It holds the reason only, never text of the `agy` payload. */
+/** The report line for a missing `Google` row. It holds the reason only, never text of the `agy` payload. */
 function antigravityAbsentLine(absent: DashboardSnapshot["antigravityAbsent"], timeZone?: string): string {
   if (!absent) return "";
   const reason = absent.reason === "no-agy" ? "agy is not on the PATH"
@@ -362,7 +362,7 @@ function antigravityAbsentLine(absent: DashboardSnapshot["antigravityAbsent"], t
     : absent.reason === "back-off" ? `agy asked for a sign-in or did not answer in time; no run until ${new Date(absent.until).toISOString()} (local ${formatLocalTime(absent.until, timeZone)})`
     : absent.reason === "api-key" ? "agy has an API-key sign-in, which has no account quota"
     : `antigravityUsage is "off"`;
-  return `ANTIGRAVITY not shown: ${reason}`;
+  return `GOOGLE not shown: ${reason}`;
 }
 /** The report line for a missing `OpenRouter` row. It holds the reason only, never the key or text of the payload. */
 function openrouterAbsentLine(absent: DashboardSnapshot["openrouterAbsent"]): string {
@@ -413,8 +413,8 @@ export function detailedReport(data: DashboardSnapshot, context: ContextService,
       ...data.anthropic.accounts.map(a => `${a.label}: ${a.state}; ${windows(a) || "no windows"}`)].join("\n") : "ANTHROPIC not detected (see /anthropic-usage)",
     data.copilot ? [freshnessLine("COPILOT", data.copilot), `source:${data.copilot.source ?? "n/a"}; plan:${data.copilot.plan ?? "n/a"}`,
       ...data.copilot.accounts.map(a => `${a.label}: ${a.state}; ${a.windows.map(w => w.unavailable ? `${w.name} n/a` : `${w.name} ${Math.round(w.percent ?? 0)}%${w.entitlement !== undefined && w.remaining !== undefined ? ` (${Math.round(w.entitlement - w.remaining)}/${Math.round(w.entitlement)} used)` : ""}${w.resetsAt ? ` resets ${new Date(w.resetsAt).toISOString()} (in ${formatRelative(w.resetsAt - now)})` : ""}`).join("; ") || "no windows"}`)].join("\n") : "COPILOT not detected (see /copilot-usage)",
-    data.antigravity ? [freshnessLine("ANTIGRAVITY", data.antigravity), ...data.antigravity.accounts.map(a => `${a.label} (Gemini group): ${a.state}; ${windows(a) || "no windows"}`),
-      ...data.antigravity.other.map(g => `Antigravity group ${safeText(g.name)}: ${windows(g) || "no windows"}`)].join("\n") : antigravityAbsentLine(data.antigravityAbsent, timeZone),
+    data.antigravity ? [freshnessLine("GOOGLE", data.antigravity), ...data.antigravity.accounts.map(a => `${a.label} (Gemini group): ${a.state}; ${windows(a) || "no windows"}`),
+      ...data.antigravity.other.map(g => `Google group ${safeText(g.name)}: ${windows(g) || "no windows"}`)].join("\n") : antigravityAbsentLine(data.antigravityAbsent, timeZone),
     data.openrouter ? [freshnessLine("OPENROUTER", data.openrouter), ...data.openrouter.accounts.map(a => `${a.label}: ${a.state}; ${windows(a) || "no windows"}${a.note ? `; ${a.note.full}` : ""}`)].join("\n")
       : openrouterAbsentLine(data.openrouterAbsent),
     dropped.length ? `Quota rows not shown: ${dropped.join(", ")}. The row budget is maximumRows:${rows!.settings.maximumRows} in the ops-footer settings; a larger value shows them.` : "",

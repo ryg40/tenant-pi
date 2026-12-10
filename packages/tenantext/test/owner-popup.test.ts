@@ -85,6 +85,32 @@ async function waitUntil(ready: () => boolean, label: string, timeoutMs = 8000):
 	}
 }
 
+async function waitForJsonFile<T = unknown>(path: string, label: string, timeoutMs = 8000): Promise<T> {
+	const deadline = Date.now() + timeoutMs;
+	let lastStatus = "file was missing";
+	while (true) {
+		let raw: string | undefined;
+		try {
+			raw = readFileSync(path, "utf8");
+		} catch (error) {
+			const err = error as NodeJS.ErrnoException;
+			lastStatus = err.code === "ENOENT" ? "file was missing" : `file could not be read (${err.message})`;
+		}
+		if (raw !== undefined) {
+			try {
+				return JSON.parse(raw) as T;
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				lastStatus = `file held no valid JSON (${message})`;
+			}
+		}
+		if (Date.now() >= deadline) {
+			throw new Error(`Timed out waiting for ${label}: ${lastStatus}`);
+		}
+		await new Promise((done) => setTimeout(done, 15));
+	}
+}
+
 function rowByLabel(state: SurfaceState, label: string, address?: string): RowViewState {
 	const group = address ? state.coordinators.find((c) => c.address === address) : state.coordinators[0];
 	assert.ok(group, `coordinator group ${address ?? "(first)"} not found`);
@@ -2724,8 +2750,10 @@ test("30. writer uses native model and profile agent dir with no extension, and 
 		timeout: 5000,
 	});
 	assert.equal(hookRes.status, 0);
-	await waitUntil(() => existsSync(hookCaptureFile), "hook spawned stub producer");
-	const hookCap = JSON.parse(readFileSync(hookCaptureFile, "utf8")) as { argv: string[]; piAgentDirEnv: string | null };
+	const hookCap = await waitForJsonFile<{ argv: string[]; piAgentDirEnv: string | null }>(
+		hookCaptureFile,
+		"hook spawned stub producer",
+	);
 	assert.equal(hookCap.piAgentDirEnv, callerAgentDir);
 	assert.equal(hookCap.argv[hookCap.argv.indexOf("--pi-bin") + 1], nativePi.binPath);
 	assert.equal(hookCap.argv[hookCap.argv.indexOf("--pi-agent-dir") + 1], overrideAgentDir);
@@ -2858,8 +2886,10 @@ test("32. invalid explicit piAgentDir or writerModel in settings disables the wr
 		assert.equal(res.status, 0);
 		assert.equal(res.stdout, "");
 		assert.equal(res.stderr, "");
-		await waitUntil(() => existsSync(captureFile), `stub producer spawned for ${caseName}`);
-		const cap = JSON.parse(readFileSync(captureFile, "utf8")) as { argv: string[]; envKeys: string[] };
+		const cap = await waitForJsonFile<{ argv: string[]; envKeys: string[] }>(
+			captureFile,
+			`stub producer spawned for ${caseName}`,
+		);
 		assert.equal(cap.argv.includes("--no-writer"), true);
 		assert.equal(cap.argv.includes("--pi-bin"), false);
 		assert.equal(cap.argv.includes("--pi-agent-dir"), false);

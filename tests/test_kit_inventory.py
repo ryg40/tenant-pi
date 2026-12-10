@@ -70,10 +70,8 @@ class InventoryTests(unittest.TestCase):
         self.bin = self.base / "bin"
         self.bin.mkdir(parents=True)
         runtime = MANIFEST["runtime"]
-        for name, output in (("pi", runtime["piVersion"]),
-                             ("pi-bolt", f"{runtime['piVersion']} (Pi-Bolt {runtime['piBoltVersion']}, linux-x64, JIT off)")):
-            (self.bin / name).write_text(f"#!/bin/sh\necho '{output}'\n")
-            (self.bin / name).chmod(0o700)
+        (self.bin / "pi").write_text(f"#!/bin/sh\necho '{runtime['piVersion']}'\n")
+        (self.bin / "pi").chmod(0o700)
         self.env = {"HOME": str(self.home), "PATH": str(self.bin), "PYTHONDONTWRITEBYTECODE": "1",
                     "PYTHONIOENCODING": "utf-8"}
 
@@ -114,14 +112,12 @@ class InventoryTests(unittest.TestCase):
     def test_inventory_reads_installed_active_and_partial_state_and_writes_nothing(self):
         tenantext = ROOT / "packages/tenantext"
         base_extension = tenantext / "extensions/tenantext/index.ts"
-        # demo: the launcher, the alias block, links, DUMMIES, npm entries and the Pi-Bolt list.
+        # demo: the launcher, the alias block, links, DUMMIES and npm entries.
         demo = self.profile("demo", {
             "packages": ["npm:" + "@".join(pin("wiki")), f"npm:{pin('mcp')[0]}@5.3.0",
                          "npm:" + "@".join(pin("hermes")), "/missing/kit/packages/servr"],
             # The codemode tool of defaultTools without the MCP client of Pi.
-            "extensions": ["-builtin:mcp"], "defaultTools": ["+codemode"],
-            # Pi-Bolt only: no wiki.
-            "piBolt": {"packages": ["-npm:" + pin("wiki")[0]]}})
+            "extensions": ["-builtin:mcp"], "defaultTools": ["+codemode"]})
         self.npm(demo, "wiki")
         # The registered spec is old and the files are new.
         self.npm(demo, "mcp")
@@ -197,7 +193,7 @@ class InventoryTests(unittest.TestCase):
         with self.subTest("schema"):
             data = json.loads(self.inventory(demo, "--json"))
             self.assertEqual({"profile", "runtime", "items"}, set(data))
-            self.assertEqual({"pi", "pi_bolt", "node", "python"}, set(data["runtime"]))
+            self.assertEqual({"pi", "node", "python"}, set(data["runtime"]))
             for value in data["runtime"].values():
                 self.assertEqual(RUNTIME_KEYS, set(value))
             names = [item["name"] for item in data["items"]]
@@ -227,9 +223,6 @@ class InventoryTests(unittest.TestCase):
             self.assertStates({"tenantext": (True, True, "upgrade"), "context-meter": (False, None, "install"),
                                # A repair of an item that is off: upgrade, and active stays false.
                                "ops-footer": (True, False, "upgrade")}, self.states(explicit))
-        with self.subTest("Pi-Bolt overlay"):
-            # Pi-Bolt reads piBolt.packages; its install of the module takes the removal out.
-            self.assertEqual((True, False, "upgrade"), self.states(demo, "--runtime", str(self.bin / "pi-bolt"))["wiki"])
         with self.subTest("codemode ordered modifiers"):
             self.assertEqual((False, None, "skip"), self.states(tools_off)["mcp-codemode"])
             # The step of install.sh keeps a list that names +codemode, so the run leaves the item absent.

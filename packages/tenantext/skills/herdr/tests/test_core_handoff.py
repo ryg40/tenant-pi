@@ -395,8 +395,7 @@ class CoreHandoff(CoreCase):
     def test_spawn_failure_with_a_pane_id_rolls_it_back_before_sending_any_prompt(self):
         coordinator_record("t1")
         candidate = json.dumps({"pane_id": "t9", "name": "candidate"})
-        marker = _common.CONTRACT["spawn"]["started_line_prefix"] + candidate
-        for rc, stdout, stderr in ((1, candidate, "role prompt not confirmed"), (-9, "", marker), (0, "", marker)):
+        for rc, stdout, stderr in ((1, candidate, "start failed"),):
             with self.subTest(rc=rc):
                 core = FakeCore(terminal("t1", role="coordinator"))
 
@@ -407,7 +406,7 @@ class CoreHandoff(CoreCase):
 
                 with mock.patch.object(handoff.subprocess, "run", side_effect=spawn) as run:
                     code, out = self.run_main(handoff, core, core.terminals["t1"],
-                                              ["handoff.py", "--file", self.file, "--harness", "agy"])
+                                              ["handoff.py", "--file", self.file, "--harness", "claude"])
                 self.assertEqual((code, run.call_count), (EXIT["spawn_failed"], 1), out)
                 self.assertEqual([c[1] for c in core.did("kill")], ["t9"])
                 self.assertIsNone(_common.read_record("t9"))
@@ -496,15 +495,15 @@ class CoreHandoff(CoreCase):
                 self.assertFalse(message)
                 self.assertIsNotNone(_common.read_record("t2"))
 
-    def test_old_agy_retires_after_uncertain_work_delivery_and_rechecks_a_failed_close(self):
+    def test_old_coordinator_retires_after_uncertain_work_delivery_and_rechecks_a_failed_close(self):
         class Retry(FakeCore):
             def __call__(self, *args, timeout=None):
                 if args[0] == "kill" and not self.did("kill"):
                     self.calls.append(args)
                     return 5, None, "unknown"
                 return super().__call__(*args, timeout=timeout)
-        coordinator_record("t1", harness="agy")
-        core = Retry(dict(terminal("t1", role="coordinator"), pid=123, status={"app": "antigravity", "state": "working"}))
+        coordinator_record("t1", harness="claude")
+        core = Retry(dict(terminal("t1", role="coordinator"), pid=123, status={"app": "claude-code", "state": "working"}))
         code, calls = self.handoff(core, replies=((0, MARKER), (5, "")))
         self.assertEqual((code, calls.count("ask.py")), (EXIT["send_failed"], 2))
         self.assertEqual([c[1] for c in core.did("kill")], ["t1", "t1"])

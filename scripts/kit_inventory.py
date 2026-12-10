@@ -2,11 +2,11 @@
 """Show the state of each kit resource in one Pi profile, and the plan of an install.sh run. Read-only.
 
 Usage: kit_inventory.py --kit <root> --profile <dir> [--json | --plain] [--name <name>]
-           [--with <modules>] [--shell bash|zsh|none] [--dummies] [--claude-plugin] [--runtime pi|pi-bolt|<path>]
+           [--with <modules>] [--shell bash|zsh|none] [--dummies] [--claude-plugin] [--runtime pi|<path>]
 
 The script reads config/manifest.json, config/catalog.json, the files of the profile and the
 state files of the user. It writes no file of the profile or of the home directory. The version
-probe of scripts/check_runtime.py runs `pi`, `node`, `python3` and `pi-bolt` once each with
+probe of scripts/check_runtime.py runs `pi`, `node` and `python3` once each with
 `--version`; Pi gets an empty temporary agent directory that the probe makes and removes.
 A refusal prints one line on standard error and exits 2. `--json` is the default output.
 `--plain` prints a boxed table, with color only on a terminal and without `NO_COLOR`.
@@ -14,7 +14,7 @@ A refusal prints one line on standard error and exits 2. `--json` is the default
 The JSON form, the contract of the installer TUI (scripts/kit_tui.py):
 
     {"profile": "<absolute profile directory>",
-     "runtime": {"pi": R, "pi_bolt": R, "node": R, "python": R},
+     "runtime": {"pi": R, "node": R, "python": R},
      "items": [{"name": "<catalog name>", "group": "<catalog group id>",
                 "installed": true | false | "partial",
                 "active": true | false | null,
@@ -26,7 +26,7 @@ The JSON form, the contract of the installer TUI (scripts/kit_tui.py):
     R = {"installed": "<version>" | null, "required": "<pin or range>",
          "status": "match" | "untested_in_range" | "mismatch" | "missing" | "unparsed"}
 
-- Each R is an object with exactly these three keys, for each of the four runtime keys.
+- Each R is an object with exactly these three keys, for each of the three runtime keys.
 - `items` has one entry for each item of config/catalog.json, in the order of the catalog. An item has
   exactly the eight keys above.
 - `installed`: true when the item is registered and each of its parts is present where its reader finds it:
@@ -48,7 +48,7 @@ The JSON form, the contract of the installer TUI (scripts/kit_tui.py):
   for example ~/.config/tenant-pi/overlay.json, is outside this contract and is not read: Pi reads settings.json.
 - A Claude Code skill link that the off record names (~/.local/share/tenant-pi/skills-off.json of the Configuratr
   page, scripts/kit_skills_off.py) is no missing part: the run does not link it, and the record is in
-  `state_source`. `--plain` names each skill of the record in the plan box, for Claude Code and for agy.
+  `state_source`. `--plain` names each skill of the record in the plan box, for Claude Code.
 - `plan` is the result of an install.sh run with the selection. The run repairs and updates parts and leaves
   each own switch as it is. install: the item is absent and the run adds it. upgrade: the run changes an
   installed item (a new pin, a moved or missing package entry, a missing part, a stale generated file). An
@@ -79,7 +79,6 @@ import re  # noqa: E402
 import shlex  # noqa: E402
 import shutil  # noqa: E402
 import stat  # noqa: E402
-import subprocess  # noqa: E402
 import textwrap  # noqa: E402
 from urllib.parse import unquote  # noqa: E402
 
@@ -90,12 +89,9 @@ from scripts.validate import Invalid, load, manifest as checked_manifest, npm_pa
 
 PLANS = ("install", "upgrade", "keep", "remove", "skip")
 # The --with names of install.sh. questions is in the core install; its old --with name stays valid.
-# agy is in the full edition only: a clone without the agy package (the core edition) has no agy module.
-MODULES = tuple(one for one in ("wiki", "hermes", "mcp", "mcp-codemode", "computer-use", "computer-use-macos", "okknow",
-                                "servr", "heliumpublic", "walkr", "memory", "memory-search", "questions", "agy",
-                                "aws-core", "aws-agents", "aws-data-analytics", "aws-agents-for-devsecops",
-                                "aws-startup-advisor", "aws-emulator")
-                if one != "agy" or (ROOT / "packages/agy").is_dir())
+MODULES = ("wiki", "hermes", "mcp", "mcp-codemode", "computer-use", "computer-use-macos", "okknow", "servr",
+           "heliumpublic", "walkr", "memory", "memory-search", "agent-mail", "questions", "aws-core", "aws-agents",
+           "aws-data-analytics", "aws-agents-for-devsecops", "aws-startup-advisor", "aws-emulator")
 # Catalog items that one --with name selects.
 MODULE_ITEMS = {"servr": ("servr", "artifactr", "servr-prompt"), "walkr": ("walkr", "walkr-prompts")}
 # Catalog items that are not manifest components.
@@ -543,64 +539,12 @@ def package_place(source, base, home):
     return os.path.join(str(base), "git", found.group(1), path), f"git:{found.group(1)}/{path}"
 
 
-def identity_of(entry, base, home):
-    source = source_of(entry)
-    place = package_place(source, base, home) if source is not None else None
-    return place[1] if place else None
-
-
-def pi_bolt_packages(settings, base, home):
-    """The package list of Pi-Bolt: piBolt.packages over the shared packages, in the order of its entries.
-
-    A port of resolvePackageOverlay (src/core/package-source.ts) and of the one-time conversion of a legacy copy
-    (withLegacyPiBoltPackagesConverted, src/core/settings-manager.ts) of Pi-Bolt. A `-source` entry removes that
-    package for Pi-Bolt only. Pi-Bolt also moves its own Bun packages out of the shared list; the kit has none.
-    """
-    shared = settings.get("packages") if isinstance(settings.get("packages"), list) else []
-    own_settings = settings.get("piBolt") if isinstance(settings.get("piBolt"), dict) else {}
-    own = own_settings.get("packages") if isinstance(own_settings.get("packages"), list) else []
-    identity = lambda entry: identity_of(entry, base, home)  # noqa: E731
-    if own and own_settings.get("packagesOverlay") is not True and not any(
-            isinstance(entry, str) and entry.startswith("-") for entry in own):
-        # A list from Pi-Bolt before 0.9.1 is a full copy: a shared package that it lacks is off for Pi-Bolt.
-        own_ids = {identity(entry) for entry in own}
-        exclusions = {}
-        for entry in shared:
-            key = identity(entry)
-            if key is not None and key not in own_ids and key not in exclusions:
-                exclusions[key] = "-" + source_of(entry)
-
-        def declaration(entry):
-            filters = {key: value for key, value in (entry.items() if isinstance(entry, dict) else ()) if key != "source"}
-            key = identity(entry)
-            spec = key if key and key.startswith("local:") else str(source_of(entry)).strip()
-            return json.dumps([spec, sorted(filters.items())], sort_keys=True)
-
-        kept = []
-        for entry in own:
-            same = [one for one in shared if identity(one) is not None and identity(one) == identity(entry)]
-            if not same or not all(declaration(one) == declaration(entry) for one in same):
-                kept.append(entry)
-        own = [*exclusions.values(), *kept]
-    packages = list(shared)
-    for entry in own:
-        excluded = isinstance(entry, str) and entry.startswith("-")
-        key = identity(entry[1:]) if excluded else identity(entry)
-        index = next((number for number, one in enumerate(packages) if identity(one) == key), -1)
-        packages = [one for one in packages if identity(one) != key]
-        if not excluded:
-            packages.insert(len(packages) if index == -1 else index, entry)
-    return packages
-
-
 class PiView:
     """The extensions, skills and prompts that Pi finds in the user scope of one profile, and their state.
 
     A port of inventoryFromParsed of packages/tenantext/extensions/resources/inventory.ts, steps 1 to 4.
     It differs in these points:
     - Only the user scope. A profile has no project directory, so `<cwd>/.pi` of a session is not read.
-    - `packages` is the list of the selected runtime: with Pi-Bolt, the list of pi_bolt_packages. The
-      /resources command shows the shared list only.
     - These rules follow dist/core/package-manager.js of Pi 1.5.2, where inventory.ts differs: a package
       directory without resources loads as one extension only for a local entry (resolveLocalExtensionSource),
       not for npm and git. Without a filter for a type, a manifest field that is an empty list offers nothing of
@@ -748,17 +692,11 @@ class Inventory:
         # The skills that the Configuratr page turned off (scripts/kit_skills_off.py); a bad record turns nothing off.
         self.off, self.off_note = kit_skills_off.read(home)
 
-    def resolve(self, pi_bolt):
-        """Read the resources for the selected runtime. With Pi-Bolt, piBolt.packages changes the package list."""
-        self.pi_bolt = pi_bolt
-        self.packages = pi_bolt_packages(self.settings, self.profile, self.home) if pi_bolt else list(self.shared)
-        # The entries that a runtime reads first, then the shared entries that Pi-Bolt leaves out.
-        self.registered = self.packages + [entry for entry in self.shared if not any(entry is one for one in self.packages)]
+    def resolve(self):
+        """Read the resources that Pi finds with the package list of the profile."""
+        self.packages = list(self.shared)
+        self.registered = self.packages
         self.pi = PiView(str(self.profile), str(self.home), self.settings, self.packages)
-
-    def excluded(self, entry):
-        """True for a shared package entry that the Pi-Bolt list leaves out."""
-        return not any(entry is one for one in self.packages)
 
     # --- package entries -------------------------------------------------------
 
@@ -881,11 +819,7 @@ def tree_part(inv, component):
         # Only explicit entries of the resource arrays: here when each of them is in this clone.
         kit = os.path.realpath(inv.kit / rel)
         here = all(row["real"].startswith(kit + os.sep) for row in found)
-    if entry is not None and inv.excluded(entry) and not found:
-        # Pi-Bolt leaves the entry out: the files decide installed, and nothing loads.
-        present = sum(1 for _, file in files if (root / file).exists()) if root.is_dir() else int(root.is_file())
-        installed, active = (parts(present, len(files)), False) if present else (False, None)
-    elif entry is None and not found:
+    if entry is None and not found:
         installed, active = False, None
     elif entry is not None and not root.exists() and not found:
         # A local package entry whose path does not exist: nothing of the package is installed.
@@ -951,13 +885,9 @@ def npm_state(inv, cid, component):
     sources = ([inv.settings_path] if entry is not None else []) + ([folder / "package.json"] if have else [])
     if cid == "mcp" and (inv.profile / "mcp-adapter.json").is_file():
         sources.append(inv.profile / "mcp-adapter.json")
-    excluded = entry is not None and inv.excluded(entry)
     if entry is None:
         # Files without a package entry: Pi does not load them.
         installed, active = ("partial", False) if folder.is_dir() else (False, None)
-    elif excluded:
-        present = sum(1 for _, file in files if (folder / file).exists())
-        installed, active = (parts(present, len(files)) if have else "partial"), False
     else:
         # As tree_part: a required file counts when Pi finds it, or when the package offers it and the filter of the
         # entry leaves it out, for example a delta entry (autoload false) that does not name it.
@@ -969,7 +899,7 @@ def npm_state(inv, cid, component):
         installed = True if have and present == len(files) else "partial"
         active = any(row["enabled"] for row in found)
     # The registered spec and the installed files are separate facts; the run sets both to the pin.
-    change = installed is not True or have != pinned or spec_version != pinned or excluded
+    change = installed is not True or have != pinned or spec_version != pinned
     return state(installed, active, have, pinned, sources, change=change)
 
 
@@ -1010,32 +940,40 @@ def kit_package_state(inv, cid, component):
                  change=installed == "partial" or (installed is not False and moved))
 
 
-def agy_state(inv):
-    """agy (full edition only): installed and active when the kit rule links and the hooks.json key tenant-kit of this
-    kit are in ~/.gemini/config. Without that folder agy never ran, so the run installs nothing. A kit without the
-    agy package (the core edition) has no agy: the same state, and the agy installer is not loaded."""
-    config = inv.home / ".gemini/config"
-    pinned = version_of(inv.kit / "packages/agy")
-    if not config.is_dir() or not (inv.kit / "packages/agy").is_dir():
-        return state(False, None, None, pinned, installs=False)
-    from scripts import kit_agy
-    kit = inv.kit.resolve()
-    links = [config / "rules" / name for name in kit_agy.RULES]
-    found = [link for link in links
-             if link.is_symlink() and Path(kit_agy.first_hop(link)) == kit / "packages/agy/rules" / link.name]
-    hooks = config / "hooks.json"
-    data = read_json(hooks)
-    commands = kit_agy.commands_of(data.get("tenant-kit")) if isinstance(data, dict) else None
-    try:
-        words = [shlex.split(command) for command in commands or []]
-    except ValueError:
-        words = []
-    kit_key = bool(words) and all(len(one) == 2 and one[0] == "node" and Path(one[1]).is_relative_to(kit)
-                                  for one in words)
-    installed = parts(len(found) + kit_key, len(links) + 1)
-    return state(installed, True if installed is True else (False if installed else None),
-                 pinned if installed else None, pinned, found + ([hooks] if kit_key else []),
-                 change=installed == "partial")
+def agent_mail_state(inv, component):
+    """agent-mail: the package entry of the profile, the command copy beside the kit .gitleaks.toml in
+    ~/.local/share/tenant-pi/agent-mail, the link ~/.local/bin/agent_mail.py to that copy, and the Claude link of the
+    skill. A copy that differs from the kit is a change: the run writes it again. The Claude Code plugin of the hooks
+    is not read here."""
+    rel = component["source"]["path"]
+    part = tree_part(inv, component)
+    sources = list(part["sources"])
+    copy = inv.home / ".local/share/tenant-pi/agent-mail"
+    files = {copy / "agent_mail.py": inv.kit / rel / "agent_mail.py", copy / ".gitleaks.toml": inv.kit / ".gitleaks.toml"}
+
+    def same(dest, src):
+        try:
+            return not dest.is_symlink() and dest.is_file() and dest.read_bytes() == src.read_bytes()
+        except OSError:
+            return False
+    present = [dest for dest in files if dest.is_file()]
+    current = all(same(dest, src) for dest, src in files.items())
+    link = inv.home / ".local/bin/agent_mail.py"
+    link_ok = resolves_to(link, copy / "agent_mail.py")
+    # As agent_mail_link_state of install.sh: the run keeps a command of another place.
+    kept = (link.exists() and not link_ok
+            and not (link.is_symlink() and link.resolve().is_relative_to(inv.kit.resolve())))
+    links = inv.claude_links([inv.kit / rel / item for item in component["resources"]["skills"]])
+    sources += present + ([link] if link.exists() or link.is_symlink() else []) + links["linked"] + inv.off_source(links)
+    if part["installed"] is True and current and (link_ok or kept) and not links["missing"]:
+        installed = True
+    elif part["installed"] is not False or present or link_ok or links["linked"]:
+        installed = "partial"
+    else:
+        installed = False
+    moved = part["entry"] is None or not part["here"]
+    return state(installed, part["active"], part["version"], version_of(inv.kit / rel), sources,
+                 change=installed == "partial" or (installed is not False and (moved or not current)))
 
 
 def env_path(env, name, home):
@@ -1569,12 +1507,12 @@ def launcher_state(inv, runtime, shell=None):
 # ---------------------------------------------------------------------------
 
 def runtime_path(choice, explicit):
-    """The runtime file of the run, as install.sh finds it: `pi` and `pi-bolt` on PATH, else an absolute path.
+    """The runtime file of the run, as install.sh finds it: `pi` on PATH, else an absolute path.
 
     An explicit choice that does not work is a refusal with the words of install.sh. A choice from the launcher
     that does not work gives None: the runtime is missing.
     """
-    if choice in ("pi", "pi-bolt"):
+    if choice == "pi":
         found = shutil.which(choice)
         if not found:
             if explicit:
@@ -1584,20 +1522,16 @@ def runtime_path(choice, explicit):
     elif os.path.isabs(choice):
         path = Path(choice)
     else:
-        raise Refusal("runtime must be pi, pi-bolt or an absolute path")
+        raise Refusal("runtime must be pi or an absolute path")
     if not path.is_file() or not os.access(path, os.X_OK):
         if explicit:
             raise Refusal(f"runtime must be an executable file: {path}")
         return None
-    # As install.sh: the Pi-Bolt installer links pi-bolt to a release file named pi, and the launcher starts that file.
-    # A link to the start script of the default Linux x86-64 build of Pi-Bolt 1.3.0 stays a link.
-    if (choice == "pi-bolt" or path.name == "pi-bolt") and path.resolve().name == "pi":
-        path = path.resolve()
     return path
 
 
 def run_time(inv, runtime):
-    """R for Pi (the runtime of the run), Pi-Bolt, Node and Python, and True when the runtime is Pi-Bolt."""
+    """R for Pi (the runtime of the run), Node and Python."""
     pins = inv.manifest["runtime"]
     try:
         if runtime is not None:
@@ -1607,28 +1541,8 @@ def run_time(inv, runtime):
             report = check_runtime.check(pins, None, which=lambda command: None if command == "pi" else shutil.which(command))
     except Invalid as error:
         raise Refusal(f"runtime probe: {error}") from None
-    result = {"pi": report["pi"], "pi_bolt": {"installed": None, "required": pins.get("piBoltVersion"), "status": "missing"},
-              "node": report["node"], "python": report["python"]}
-    bolt = report["pi"].get("piBolt")
-    selected = bolt is not None
-    if bolt is None:
-        path = shutil.which("pi-bolt")
-        if path:
-            try:
-                found = check_runtime._probe_pi(os.path.abspath(path), os.environ, subprocess.run)
-            except Invalid:
-                found = "unparsed"
-            if isinstance(found, str):
-                result["pi_bolt"]["status"] = found
-            elif found[1] is None:
-                result["pi_bolt"]["status"] = "unparsed"
-            else:
-                bolt = {"installed": found[1]}
-    if bolt is not None:
-        result["pi_bolt"].update(installed=bolt["installed"],
-                                 status="match" if bolt["installed"] == pins.get("piBoltVersion") else "mismatch")
     return {key: {field: value.get(field) for field in ("installed", "required", "status")}
-            for key, value in result.items()}, selected
+            for key, value in report.items()}
 
 
 def modules_of(text, rows=None):
@@ -1678,8 +1592,8 @@ def inventory(kit, profile, home, name, env, modules=None, shell=None, dummies=F
     recorded = next((line[len(LAUNCHER_RUNTIME):] for line in text.splitlines() if line.startswith(LAUNCHER_RUNTIME)),
                     None) if marked else None
     run_path = runtime_path(runtime if runtime is not None else recorded or "pi", runtime is not None)
-    times, pi_bolt = run_time(inv, run_path)
-    inv.resolve(pi_bolt)
+    times = run_time(inv, run_path)
+    inv.resolve()
     states = {}
     for item in inv.catalog["items"]:
         cid = item["name"]
@@ -1702,14 +1616,14 @@ def inventory(kit, profile, home, name, env, modules=None, shell=None, dummies=F
             states[cid] = None
         elif cid in ("okknow", "servr", "artifactr", "servr-prompt", "heliumpublic", "memory-search"):
             states[cid] = kit_package_state(inv, cid, component)
+        elif cid == "agent-mail":
+            states[cid] = agent_mail_state(inv, component)
         elif cid in MANUAL:
             states[cid] = manual_state(inv, cid, component)
         elif cid in ("walkr", "walkr-prompts"):
             states[cid] = walkr_state(inv, cid, component)
         elif cid == "memory":
             states[cid] = memory_state(inv)
-        elif cid == "agy":
-            states[cid] = agy_state(inv)
         elif cid == "mcp-codemode":
             states[cid] = codemode_state(inv)
         elif cid == "claude-code-plugin":
@@ -1882,7 +1796,7 @@ def render(data, catalog, components, home, width, color, glyphs, off=None):
     new = "" if Path(data["profile"]).is_dir() else "  (new profile)"
     out.append(table.line([("Profile  " + short_path(data["profile"], home) + new, None)]))
     segments = [("Runtime", None)]
-    for key, label in (("pi", "pi"), ("node", "node"), ("python", "python"), ("pi_bolt", "pi-bolt")):
+    for key, label in (("pi", "pi"), ("node", "node"), ("python", "python")):
         found = data["runtime"][key]
         segments += [(f"  {label} {found['installed'] or ''}".rstrip() + " ", None),
                      (g["status"][found["status"]], TONE[found["status"]])]
@@ -1921,7 +1835,7 @@ def render(data, catalog, components, home, width, color, glyphs, off=None):
         for index, text in enumerate(wrap(names, table.inner - len(label)) or [""]):
             out.append(table.line([(label if index == 0 else " " * len(label), TONE[plan]), (text, None)]))
     names, note = off or ({}, None)
-    for harness, title in (("claude", "Claude Code"), ("agy", "agy")):
+    for harness, title in (("claude", "Claude Code"),):
         label = f"off {title}: "
         for index, text in enumerate(wrap(sorted(names.get(harness, ())), table.inner - len(label))):
             out.append(table.line([(label if index == 0 else " " * len(label), "dim"), (text, None)]))
@@ -1950,7 +1864,7 @@ def main(argv=None):
     parser.add_argument("--claude-plugin", action="store_true", help="the run installs the Claude Code plugin")
     parser.add_argument("--claude-aws", action="store_true", help="the run installs the Claude Code AWS plugins")
     parser.add_argument("--adopt-aws", action="store_true", help="the run moves an AWS entry of the user to the kit pin")
-    parser.add_argument("--runtime", help="the runtime of the run: pi, pi-bolt or an absolute path, as install.sh --runtime")
+    parser.add_argument("--runtime", help="the runtime of the run: pi or an absolute path, as install.sh --runtime")
     args = parser.parse_args(argv)
     try:
         home = os.environ.get("HOME", "")

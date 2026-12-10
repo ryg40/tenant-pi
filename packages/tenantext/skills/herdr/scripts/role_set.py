@@ -44,7 +44,6 @@ import os
 import re
 import select
 import shlex
-import stat
 import struct
 import subprocess
 import sys
@@ -69,7 +68,7 @@ VERSION = 1
 EXIT = exit_codes("role_set")
 HANDOFF_TOKEN_LIMIT = 200_000
 # The harnesses of a live coordinator that take the handoff slash command (handoff_command).
-HANDOFF_HARNESSES = ("claude", *PI_AGENTS, "agy")
+HANDOFF_HARNESSES = ("claude", *PI_AGENTS)
 PREVIEW_MAX = 120
 RUN_LIMIT_SECONDS = 600
 # The tab menu of the app waits 30 s for --coordinator (herdr-app mods-local/_lib/role-set-runner.js,
@@ -81,10 +80,6 @@ SEND_LIMIT_SECONDS = 90
 # after a completed turn while it waits for background tasks; in a turn the message is the tool detail.
 AWAITED_SUFFIX = " still running"
 HC_STATUS_MISMATCH_EXIT = 10
-# An agy pane gets the first message of spawn.py (the role prompt file) after the other actions of the run. The
-# startups can overlap, so one shared wait covers them all; the run does not wait for the turn.
-AGY_READY_SECONDS = 90
-AGY_POLL_SECONDS = 1
 HC_BLOCKED_EXIT = 9
 # The role models notice send runs in a background terminal of herdr-core (this script in a hidden mode) that writes
 # its outcome to a result file.
@@ -97,7 +92,7 @@ STAGE_HELLO_MAX = 64 * 1024
 # After the typing, the stage reads the screen until the command shows in the input, at most this long.
 STAGE_ECHO_SECONDS = 5
 STAGE_POLL_SECONDS = 0.1
-# The input box of Claude Code, Pi and agy is the lines between the last two rules of `─`; a screen with fewer than two
+# The input box of Claude Code and Pi is the lines between the last two rules of `─`; a screen with fewer than two
 # rules has no input box. A rule has at least STAGE_RULE_MIN `─` characters. The Pi editor writes
 # `↑ <n> more` or `↓ <n> more` into a rule when rows of the input are out of view (editor.ts, createScrollBorder).
 STAGE_RULE_MIN = 10
@@ -121,10 +116,10 @@ NOTICE_RECORD = "notice-last.json"
 
 # Fixed model labels per role button (researcher covers scout).
 ROLE_MODELS = {
-    "coordinator": ("claude/opus", "claude/fable", "codex/sol", "codex/astra", "agy/neon"),
+    "coordinator": ("claude/opus", "claude/fable", "codex/sol", "codex/astra", "google/neon"),
     "researcher": ("claude/sonnet", "claude/haiku", "codex/luna", "codex/terra"),
-    "worker": ("claude/opus", "claude/fable", "codex/sol", "codex/astra", "agy/neon"),
-    "reviewer": ("claude/sonnet", "claude/opus", "codex/sol", "codex/astra", "codex/terra", "codex/luna", "agy/neon"),
+    "worker": ("claude/opus", "claude/fable", "codex/sol", "codex/astra", "google/neon"),
+    "reviewer": ("claude/sonnet", "claude/opus", "codex/sol", "codex/astra", "codex/terra", "codex/luna", "google/neon"),
 }
 # The reviewer slots 2 to 4 (role_models_text.REVIEWER_SLOTS) take the labels of the reviewer. Start launches no pane
 # for them: they go only into the role models notice and the `roles=` value of the handoff.
@@ -137,7 +132,8 @@ PROVIDER_THINKING = {
     "claude": ("low", "medium", "high", "xhigh", "max"),
     "codex": ("minimal", "low", "medium", "high", "xhigh", "max"),
     "copilot": ("minimal", "low", "medium", "high", "xhigh", "max"),
-    "agy": ("low", "medium", "high", "xhigh", "max"),
+    # The thinkingLevelMap of google-ai-ultra/gemini-4-neon in Pi maps only these levels (off, minimal, max are null).
+    "google": ("low", "medium", "high", "xhigh"),
 }
 
 # Exact mapping from claude/<alias> labels to spawn.py model IDs.
@@ -155,6 +151,11 @@ CODEX_MODELS = {
     "codex/terra": "openai-codex/gpt-6.1-terra",
 }
 
+# google/<name> labels run on Pi with the Google AI Ultra provider.
+GOOGLE_MODELS = {
+    "google/neon": "google-ai-ultra/gemini-4-neon",
+}
+
 # copilot/<id> labels come from the live Pi listing, not from a fixed table.
 COPILOT_PREFIX = "copilot/"
 COPILOT_PROVIDER = "github-copilot"
@@ -167,21 +168,15 @@ SHELL_NAMES = frozenset({"bash", "zsh", "sh", "dash", "fish", "ksh"})
 # The foreground program names (`foreground.name` of `hc get`) under which each supported harness runs. A fallback
 # coordinator (_fallback_agent) needs its live harness here and its foreground in the set of that harness.
 # - claude: a live Claude Code terminal reports "claude". The kit launchers claude.sh and claude-slot.sh (claude1,
-#   claude2, claude3) and external wrapper scripts replace themselves with `claude` through exec.
-# - pi, pi-bolt: a live Pi terminal and a live Pi-Bolt terminal report "pi". The Pi-Bolt release file is `pi`,
-#   and its start helper replaces itself with that file, so the process name stays `pi` (UPDATE.md).
-# - agy: spawn.py starts the program `agy` (the Antigravity CLI); _proc_is_agy reads the same process name.
+#   claude2, claude3) and `credsync-launch.sh` (the shared wrapper of the kit launchers) end with `claude` as the
+#   foreground program.
+# - pi, pi-bolt: a live Pi terminal reports "pi". pi-bolt is the agent name of the retired Pi-Bolt runtime, whose
+#   release file was also named `pi`; old pane records still carry the name.
 FALLBACK_FOREGROUND = {
     "claude": frozenset({"claude"}),
     "pi": frozenset({"pi"}),
     "pi-bolt": frozenset({"pi"}),
-    "agy": frozenset({"agy"}),
 }
-AGY_HOME = os.path.join("~", ".gemini", "antigravity-cli")
-PROC_ROOT = "/proc"
-AGY_CONV_ID = re.compile(r"[A-Za-z0-9._-]+")
-PROC_MAX_DEPTH = 64
-PROC_DEADLINE_CHECK_MASK = 255
 
 
 class _DeadlineExceeded(Exception):
@@ -213,27 +208,6 @@ def log_skip(terminal, reason):
 def bad_input(message):
     emit({"version": VERSION, "ok": False, "error": message})
     sys.exit(EXIT["invalid"])
-
-
-# The agy panes whose launch line is not written yet. An entry leaves the list only after its line is written, so a
-# failure line follows the lines of all panes. "result" holds (sent, error) once the outcome is known: the cleanup
-# reports that outcome and never sends again.
-_agy_pending = []
-
-
-def emit_agy_launch(entry, sent, error=None):
-    line = {"version": VERSION, "action": "launch", "terminal": entry["terminal"], "ok": True,
-            "role_prompt": spawn.prompt_path(entry["name"]), "first_message": "sent" if sent else "not sent"}
-    if error:
-        line["first_message_error"] = error
-    emit(line)
-
-
-def flush_agy_entry(entry):
-    """Write the launch line of a pending agy entry, then remove the entry."""
-    sent, error = entry.get("result") or (False, "run stopped before the first message")
-    emit_agy_launch(entry, sent, error)
-    _agy_pending.remove(entry)
 
 
 # Step times of a real --set run (None in every other mode): closed steps in ms, open steps by start time.
@@ -279,8 +253,6 @@ def with_times(obj):
 
 
 def fail_run(message, done):
-    while _agy_pending:
-        flush_agy_entry(_agy_pending[0])
     emit(with_times({"version": VERSION, "ok": False, "done": done, "error": message}))
     sys.exit(EXIT["failed"])
 
@@ -463,11 +435,10 @@ def map_label(model, thinking=None):
         return "claude", CLAUDE_MODELS[model], thinking
     if model in CODEX_MODELS:
         return "pi", CODEX_MODELS[model], thinking
+    if model in GOOGLE_MODELS:
+        return "pi", GOOGLE_MODELS[model], thinking
     if model.startswith(COPILOT_PREFIX):
         return "pi", f"{COPILOT_PROVIDER}/{model[len(COPILOT_PREFIX):]}", thinking
-    if model == "agy/neon":
-        effort = thinking or "high"
-        return "agy", f"gemini-4-neon-{effort}", thinking
     raise _ValidationError(f"unknown model label: {model!r}")
 
 
@@ -953,329 +924,18 @@ def _input_usage(usage, keys):
     return total if seen else None
 
 
-def _proc_is_agy(pid):
-    """True when `PROC_ROOT/<pid>` is `agy`, False when not or gone, None when unreadable."""
-    pdir = os.path.join(PROC_ROOT, str(pid))
-    try:
-        with open(os.path.join(pdir, "comm"), encoding="utf-8", errors="replace") as f:
-            if _base_proc(f.read().strip()) == "agy":
-                return True
-    except (FileNotFoundError, ProcessLookupError):
-        pass
-    except OSError:
-        return None
-    try:
-        with open(os.path.join(pdir, "cmdline"), "rb") as f:
-            argv0 = f.read().split(b"\x00", 1)[0].decode("utf-8", errors="replace")
-            if _base_proc(argv0) == "agy":
-                return True
-    except (FileNotFoundError, ProcessLookupError):
-        pass
-    except OSError:
-        return None
-    return False
-
-
-def _parse_proc_stat(text, pid):
-    """Parse (ppid, starttime) from Linux `/proc/<pid>/stat` text, or None if invalid."""
-    if ")" not in text:
-        return None
-    head, tail = text.rsplit(")", 1)
-    if "(" not in head or head.split("(", 1)[0].strip() != str(pid):
-        return None
-    fields = tail.split()
-    if len(fields) < 2:
-        return None
-    try:
-        ppid = int(fields[1])
-    except ValueError:
-        return None
-    if ppid < 0:
-        return None
-    starttime = None
-    if len(fields) > 19:
-        try:
-            starttime = int(fields[19])
-        except ValueError:
-            return None
-    return ppid, starttime
-
-
-def _proc_stat(pid):
-    """Read (ppid, starttime) from `PROC_ROOT/<pid>/stat`, or None when unreadable or invalid."""
-    try:
-        with open(os.path.join(PROC_ROOT, str(pid), "stat"), encoding="utf-8", errors="replace") as f:
-            text = f.read()
-    except OSError:
-        return None
-    return _parse_proc_stat(text, pid)
-
-
-def _proc_owned_by(pid, tpid, *, deadline=None):
-    """Verify `pid` is `tpid` or a descendant of `tpid` via `PROC_ROOT/<p>/stat`.
-
-    Returns `(pid_stat, tpid_stat)` when ownership is established within `PROC_MAX_DEPTH`, else None.
-    """
-    if deadline is not None:
-        remaining_seconds(deadline)
-    if pid <= 0 or tpid <= 0:
-        return None
-    tpid_stat = _proc_stat(tpid)
-    if tpid_stat is None:
-        return None
-    if pid == tpid:
-        return tpid_stat, tpid_stat
-    pid_stat = _proc_stat(pid)
-    if pid_stat is None:
-        return None
-    cur_ppid = pid_stat[0]
-    visited = {pid}
-    for _ in range(PROC_MAX_DEPTH):
-        if cur_ppid == tpid:
-            return pid_stat, tpid_stat
-        if cur_ppid <= 0 or cur_ppid in visited:
-            return None
-        visited.add(cur_ppid)
-        st = _proc_stat(cur_ppid)
-        if st is None:
-            return None
-        cur_ppid = st[0]
-    return None
-
-
-def _proc_children(pid, *, deadline=None):
-    """Direct child PIDs of `pid` from PROC_ROOT (`task/*/children`, else `<p>/stat` ppid).
-
-    Returns None when the child listing cannot be read completely.
-    """
-    if deadline is not None:
-        remaining_seconds(deadline)
-    children = []
-    seen = set()
-    task_dir = os.path.join(PROC_ROOT, str(pid), "task")
-    tids = None
-    try:
-        tids = os.listdir(task_dir)
-    except FileNotFoundError:
-        tids = None
-    except OSError:
-        return None
-    if tids:
-        read_count = 0
-        for idx, tid in enumerate(tids):
-            if deadline is not None and (idx & PROC_DEADLINE_CHECK_MASK) == 0:
-                remaining_seconds(deadline)
-            try:
-                with open(os.path.join(task_dir, tid, "children"), encoding="utf-8", errors="replace") as f:
-                    text = f.read()
-            except FileNotFoundError:
-                continue
-            except OSError:
-                return None
-            read_count += 1
-            for tok in text.split():
-                try:
-                    cpid = int(tok)
-                except ValueError:
-                    return None
-                if cpid <= 0:
-                    return None
-                if cpid not in seen:
-                    seen.add(cpid)
-                    children.append(cpid)
-        if read_count == len(tids):
-            return children
-        if read_count > 0:
-            return None
-    try:
-        entries = os.listdir(PROC_ROOT)
-    except OSError:
-        return None
-    for idx, name in enumerate(entries):
-        if deadline is not None and (idx & PROC_DEADLINE_CHECK_MASK) == 0:
-            remaining_seconds(deadline)
-        if not name.isdigit():
-            continue
-        cpid = int(name)
-        if cpid <= 0:
-            continue
-        try:
-            with open(os.path.join(PROC_ROOT, name, "stat"), encoding="utf-8", errors="replace") as f:
-                text = f.read()
-        except (FileNotFoundError, ProcessLookupError):
-            continue
-        except OSError:
-            return None
-        parsed = _parse_proc_stat(text, cpid)
-        if parsed is None:
-            return None
-        if parsed[0] == pid and cpid not in seen:
-            seen.add(cpid)
-            children.append(cpid)
-    return children
-
-
-def _agy_process_pid(terminal, *, deadline=None):
-    """Return `(pid, ident)` for the owned `agy` process in `terminal`, or `(None, None)`.
-
-    Prefers `foreground.pid` when it is an `agy` process owned by `terminal.pid` (same PID or
-    descendant via `PROC_ROOT/<pid>/stat`). Otherwise looks for a single owned `agy` child of
-    `terminal.pid` (or `terminal.pid` itself if it is `agy` with no `agy` children).
-    """
-    if deadline is not None:
-        remaining_seconds(deadline)
-    if not PROC_ROOT or not os.path.isdir(PROC_ROOT):
-        return None, None
-    tpid = _pos_int(terminal.get("pid"))
-    if tpid is None:
-        return None, None
-    fg_pid, _ = _foreground_identity(terminal)
-    if fg_pid is not None:
-        fg_agy = _proc_is_agy(fg_pid)
-        if fg_agy is None:
-            return None, None
-        if fg_agy:
-            ident = _proc_owned_by(fg_pid, tpid, deadline=deadline)
-            if ident is not None:
-                return fg_pid, ident
-            return None, None
-    children = _proc_children(tpid, deadline=deadline)
-    if children is None:
-        return None, None
-    agy_children = []
-    for idx, cpid in enumerate(children):
-        if deadline is not None and (idx & PROC_DEADLINE_CHECK_MASK) == 0:
-            remaining_seconds(deadline)
-        child_agy = _proc_is_agy(cpid)
-        if child_agy is None:
-            return None, None
-        if child_agy:
-            ident = _proc_owned_by(cpid, tpid, deadline=deadline)
-            if ident is None:
-                return None, None
-            agy_children.append((cpid, ident))
-    if len(agy_children) == 1:
-        return agy_children[0]
-    if len(agy_children) > 1:
-        return None, None
-    if tpid != fg_pid and _proc_is_agy(tpid) is True:
-        ident = _proc_owned_by(tpid, tpid, deadline=deadline)
-        if ident is not None:
-            return tpid, ident
-    return None, None
-
-
-def _agy_presence_id(pid, agy_home, *, deadline=None):
-    """Conversation ID from the single open regular presence lock of `pid` in PROC_ROOT, or None."""
-    if deadline is not None:
-        remaining_seconds(deadline)
-    fd_dir = os.path.join(PROC_ROOT, str(pid), "fd")
-    try:
-        fd_names = os.listdir(fd_dir)
-    except OSError:
-        return None
-    presence_dir = os.path.abspath(os.path.join(agy_home, "presence"))
-    try:
-        presence_st = os.stat(presence_dir)
-    except OSError:
-        return None
-    if not stat.S_ISDIR(presence_st.st_mode):
-        return None
-    presence_roots = {os.path.normpath(presence_dir), os.path.realpath(presence_dir)}
-    locks = set()
-    for idx, name in enumerate(fd_names):
-        if deadline is not None and (idx & PROC_DEADLINE_CHECK_MASK) == 0:
-            remaining_seconds(deadline)
-        fd_path = os.path.join(fd_dir, name)
-        try:
-            target = os.readlink(fd_path)
-        except FileNotFoundError:
-            continue
-        except OSError:
-            return None
-        if not os.path.isabs(target):
-            continue
-        parent, filename = os.path.split(os.path.normpath(target))
-        if not filename.endswith(".lock"):
-            continue
-        if parent not in presence_roots and os.path.realpath(parent) not in presence_roots:
-            continue
-        try:
-            fd_st = os.stat(fd_path)
-        except FileNotFoundError:
-            continue
-        except OSError:
-            return None
-        if not stat.S_ISREG(fd_st.st_mode):
-            continue
-        entry_path = os.path.join(presence_dir, filename)
-        try:
-            entry_st = os.lstat(entry_path)
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        except OSError:
-            return None
-        if not stat.S_ISREG(entry_st.st_mode):
-            continue
-        if (fd_st.st_dev, fd_st.st_ino) != (entry_st.st_dev, entry_st.st_ino):
-            continue
-        locks.add(filename[:-5])
-    if deadline is not None:
-        remaining_seconds(deadline)
-    if len(locks) != 1:
-        return None
-    conv_id = next(iter(locks))
-    if not conv_id or conv_id in (".", "..") or not AGY_CONV_ID.fullmatch(conv_id):
-        return None
-    return conv_id
-
-
-def agy_transcript(terminal, *, deadline=None):
-    """Resolve the transcript path of a live `agy` terminal via its single open presence lock, or None."""
-    if deadline is not None:
-        remaining_seconds(deadline)
-    if not AGY_HOME or not PROC_ROOT or not os.path.isdir(PROC_ROOT):
-        return None
-    agy_home = os.path.expanduser(os.fspath(AGY_HOME))
-    tpid = _pos_int(terminal.get("pid"))
-    if tpid is None:
-        return None
-    pid, ident = _agy_process_pid(terminal, deadline=deadline)
-    if pid is None:
-        return None
-    conv_id = _agy_presence_id(pid, agy_home, deadline=deadline)
-    if not conv_id:
-        return None
-    after = _proc_owned_by(pid, tpid, deadline=deadline)
-    if after != ident or _proc_is_agy(pid) is not True:
-        return None
-    brain_dir = os.path.join(agy_home, "brain")
-    transcript = os.path.join(brain_dir, conv_id, _common.AGY_TRANSCRIPT)
-    if os.path.islink(transcript) or not os.path.isfile(transcript):
-        return None
-    expected = os.path.join(os.path.realpath(brain_dir), conv_id, _common.AGY_TRANSCRIPT)
-    if os.path.realpath(transcript) != expected:
-        return None
-    if deadline is not None:
-        remaining_seconds(deadline)
-    return transcript
-
-
 def transcript_tokens(path, agent, *, deadline=None):
     """Input-side context token count of the last valid assistant message, or None.
 
     Claude Code: input_tokens + cache_read_input_tokens + cache_creation_input_tokens.
     Pi: input + cacheRead + cacheWrite.
-    agy: input_tokens + cache_read_tokens of the last PLANNER_RESPONSE row with status DONE.
     Preserves a measured zero; returns None when input-side usage is absent or invalid.
     Sidechain and API-error records are ignored before compaction boundaries apply.
     Checks the deadline before, periodically during, and after the scan (local file reads
     are not supervised by a separate thread or process).
     """
     last = None
-    if agent == "agy":
-        keys = ("input_tokens", "cache_read_tokens")
-    elif agent in PI_AGENTS:
+    if agent in PI_AGENTS:
         keys = ("input", "cacheRead", "cacheWrite")
     else:
         keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
@@ -1291,11 +951,6 @@ def transcript_tokens(path, agent, *, deadline=None):
                 except json.JSONDecodeError:
                     continue
                 if not isinstance(entry, dict):
-                    continue
-                if agent == "agy":
-                    if entry.get("type") != "PLANNER_RESPONSE" or entry.get("status") != "DONE":
-                        continue
-                    last = _input_usage(entry, keys)
                     continue
                 if entry.get("isSidechain") or entry.get("isApiErrorMessage"):
                     continue
@@ -1321,7 +976,7 @@ def transcript_tokens(path, agent, *, deadline=None):
 def coordinator_context(terminal, deadline):
     """Resolve coordinator transcript path and input-side token count: (path, tokens).
 
-    Claude Code and Pi use ask.core_transcript; agy resolves its single open presence lock under PROC_ROOT.
+    Claude Code and Pi use ask.core_transcript.
     """
     if not terminal:
         return None, None
@@ -1329,17 +984,13 @@ def coordinator_context(terminal, deadline):
     try:
         info = core_info(terminal)
         agent = info.get("agent") or terminal_agent(terminal)
-        if agent == "agy":
-            path = agy_transcript(terminal, deadline=deadline)
-            remaining_seconds(deadline)
-        else:
-            path, _, _ = ask.core_transcript(info, None, 0, None, 0, 0)
-            remaining_seconds(deadline)
-            if not path and agent == "claude":
-                tpid = _pos_int(terminal.get("pid"))
-                if tpid is not None and tpid != info.get("pid"):
-                    path, _, _ = ask.core_transcript(dict(info, pid=tpid), None, 0, None, 0, 0)
-                    remaining_seconds(deadline)
+        path, _, _ = ask.core_transcript(info, None, 0, None, 0, 0)
+        remaining_seconds(deadline)
+        if not path and agent == "claude":
+            tpid = _pos_int(terminal.get("pid"))
+            if tpid is not None and tpid != info.get("pid"):
+                path, _, _ = ask.core_transcript(dict(info, pid=tpid), None, 0, None, 0, 0)
+                remaining_seconds(deadline)
     except (OSError, UnicodeError):
         return None, None
     if not path:
@@ -1551,8 +1202,7 @@ def _validate_catalog():
 def build_shell_launch(terminal, item, cfg, seen_terminals, deadline):
     """Build the shell command line for launching an agent using spawn.py's shared builder.
 
-    Sets item["harness"], item["name"], item["session"] and item["program"] (the executable that the command starts);
-    for agy, build_command writes the role prompt file of `name`.
+    Sets item["harness"] and item["name"].
     """
     harness, model, thinking = map_label(item["model"], item.get("thinking"))
     name = make_name(core_project(terminal), item["role"], seen_terminals)
@@ -1578,9 +1228,7 @@ def build_shell_launch(terminal, item, cfg, seen_terminals, deadline):
                 "strict": False,
             }, cfg, lookup_timeout=lookup_timeout)
             remaining_seconds(deadline)
-            executable, _, argv = spawn.build_command(resolved, cfg, name, cwd, write=True)
-            item["session"] = resolved["session"]
-            item["program"] = executable
+            _, _, argv = spawn.build_command(resolved, cfg, name, cwd, write=True)
     except SystemExit as exc:
         if time.monotonic() >= deadline:
             raise _DeadlineExceeded() from None
@@ -1619,14 +1267,13 @@ def handoff_command(coord_harness, coord_spec, roles=None):
     `roles` is the validated payload roles; the task-role choices go into one `roles=` argument."""
     if coord_harness == "claude":
         prefix = CLAUDE_HANDOFF_PREFIX
-    elif coord_harness in (*PI_AGENTS, "agy"):
+    elif coord_harness in PI_AGENTS:
         prefix = PLAIN_HANDOFF_PREFIX
     else:
         raise _ValidationError(f"unsupported coordinator harness for handoff: {coord_harness or 'unknown'}")
     target_harness, target_model, target_thinking = map_label(coord_spec["model"], coord_spec.get("thinking"))
     parts = [prefix, target_harness, target_model]
-    # The agy slug carries the effort (gemini-4-neon-<effort>), so the command gives no second thinking level.
-    if target_thinking and target_harness != "agy":
+    if target_thinking:
         parts.append(target_thinking)
     roles_value = handoff_roles_value(roles)
     if roles_value:
@@ -1726,11 +1373,8 @@ def notice_still_newest(plan, value):
     """True when the recorded notice `value` of the coordinator is still the role models source in force for
     spawn.py: no newer role models line in the transcript of the coordinator gives other inputs.
 
-    spawn.py reads no agy transcript, so for agy the record stays the newest source. A Claude Code or Pi coordinator
-    whose transcript cannot be read gives False: a newer paste cannot be ruled out."""
+    A coordinator whose transcript cannot be read gives False: a newer paste cannot be ruled out."""
     entry = read_notice_record().get(plan["coordinator"]["address"]) or {}
-    if (plan.get("coord_identity") or {}).get("harness") == "agy":
-        return True
     path = plan.get("coord_transcript")
     lines = spawn.transcript_sources(path) if path else None
     if lines is None:
@@ -1991,7 +1635,7 @@ def input_area(screen):
     """(input, hidden) of `screen` (the text of `terminal.read`): the chat input squashed (_squash), or None when the
     screen shows no input box; `hidden` is True when a rule of the box has a scroll marker (STAGE_SCROLL_MARK).
 
-    The input box is the lines between the last two rules: Claude Code, Pi and agy draw it there, and the history and the
+    The input box is the lines between the last two rules: Claude Code and Pi draw it there, and the history and the
     transcript are above it. Text outside the box never counts as the input. The core joins soft-wrapped rows; a
     harness wraps its input over more rows of the box, and the squash joins those rows again, so a wrapped command
     matches as one text.
@@ -2405,48 +2049,6 @@ def send_handoff_child(job):
     sys.exit(EXIT["ok"] if outcome == "ok" else EXIT["failed"])
 
 
-def send_agy_role_prompts(deadline):
-    """Send the first message of spawn.py (agy_first_message) to each pending agy pane, without waiting for its turn.
-
-    Waits at most AGY_READY_SECONDS in total for the ready status of the panes; each read is bounded by that shared
-    cutoff, and a pane that is not ready at the cutoff gets "not sent" (the run goes on). A send that starts keeps the
-    run deadline, so its outcome is known. Sends with `--if idle` for an idle pane. Emits one launch line for each
-    pane: first_message "sent" (delivered, the turn is not confirmed) or "not sent" with first_message_error.
-    """
-    start = time.monotonic()
-    ready_end = min(start + AGY_READY_SECONDS, deadline)
-    seen = {}
-    while _agy_pending:
-        for entry in list(_agy_pending):
-            if time.monotonic() >= ready_end:
-                break
-            try:
-                status, reason = spawn.agy_ready_state(*bounded_core_get(entry["terminal"], ready_end), entry["program"])
-            except _DeadlineExceeded:
-                break
-            if status == "wait":
-                seen[entry["terminal"]] = reason
-                continue
-            if status == "ready":
-                first_message = spawn.agy_first_message(entry["name"], entry["role"], entry["session"])
-                outcome, detail = run_hc_send(entry["terminal"], first_message,
-                                              if_idle=(reason == "idle"), deadline=deadline)
-                entry["result"] = (True, None) if outcome == "ok" else (False, detail)
-            else:
-                entry["result"] = (False, reason)
-            flush_agy_entry(entry)
-        if not _agy_pending:
-            break
-        if time.monotonic() + AGY_POLL_SECONDS >= ready_end:
-            waited = round(time.monotonic() - start)
-            for entry in list(_agy_pending):
-                last = seen.get(entry["terminal"]) or "the terminal was not read"
-                entry["result"] = (False, f"agy gave no ready status in {waited} seconds; {last}")
-                flush_agy_entry(entry)
-            break
-        time.sleep(AGY_POLL_SECONDS)
-
-
 def send_role_models_notice(coord_addr, notice, space, coord_identity, deadline, done):
     """Send the role models notice to the coordinator at its prompt; a skip goes to stderr and writes no record.
 
@@ -2490,7 +2092,6 @@ def main(argv=None):
     global _times, _run_start, _answer_command
     _run_start = time.monotonic()
     deadline = _run_start + RUN_LIMIT_SECONDS
-    _agy_pending.clear()
     _times = None
     _answer_command = None
     _open_steps.clear()
@@ -2612,11 +2213,7 @@ def main(argv=None):
             if outcome != "ok":
                 fail_run(detail, done)
             done += 1
-            if item.get("harness") == "agy":
-                _agy_pending.append({"terminal": addr, "name": item["name"], "program": item["program"],
-                                     "role": item["role"], "session": item["session"]})
-            else:
-                emit({"version": VERSION, "action": "launch", "terminal": addr, "ok": True})
+            emit({"version": VERSION, "action": "launch", "terminal": addr, "ok": True})
         end_step("launch")
 
         if do_handoff:
@@ -2666,7 +2263,6 @@ def main(argv=None):
             with timed("notice"):
                 send_role_models_notice(coordinator["address"], notice, space, coord_identity, deadline, done)
 
-        send_agy_role_prompts(deadline)
         remaining_seconds(deadline)
         emit(with_times({"version": VERSION, "ok": True, "done": done}))
     except _DeadlineExceeded:

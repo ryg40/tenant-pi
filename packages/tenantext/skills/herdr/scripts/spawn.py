@@ -1,27 +1,25 @@
 #!/usr/bin/env python3
 """Start one new agent in the tab of its role. Does not send a task.
 
-Usage: spawn.py --harness pi|claude|agy --role coordinator|researcher|scout|worker|reviewer
+Usage: spawn.py --harness pi|claude --role coordinator|researcher|scout|worker|reviewer
                 [--account 1|2|3] [--model NAME] [--thinking LEVEL] [--cwd PATH] [--interactive]
                 [--strict] [--unattended] [--owner-word TEXT] [--handoff-file PATH] [--start-timeout SECONDS]
                 [--dry-run]
                 [-- <extra native arguments>]
 
 Inputs
-  --harness      the agent program: pi, claude or agy (the Antigravity CLI; see SPAWN.md, "The agy harness")
+  --harness      the agent program: pi or claude. The harness agy is retired: spawn.py refuses it with exit 2
   --role         sets the tab, the focus and the access (read or write); see roles.json
   --account      claude only: start the program claude1, claude2 or claude3 in place of claude, with the login of that
                  account slot (docs/claude-accounts.md). Install them with
                  node packages/tenantext/claude-code/install-launcher.mjs --slots
   --model        pi: provider/model, or a model name that `pi --list-models` finds one time
                  claude: a model ID or an alias of the claude CLI (opus, claude-opus-5-5)
-                 agy: a slug of `agy models` (the first column)
                  absent: the role models in force (below) or models.json must name one for the role and the
-                 harness, else spawn.py starts no pane and exits with 2 (agy: it starts with its own default model)
-  --thinking     off|minimal|low|medium|high|xhigh|max  (claude: low is the minimum;
-                 agy: low|medium|high|xhigh|max, given as --effort)
+                 harness, else spawn.py starts no pane and exits with 2
+  --thinking     off|minimal|low|medium|high|xhigh|max  (claude: low is the minimum)
                  absent: the role models in force give their level for the same harness and account (also with
-                 an explicit model; not to an agy slug that carries an effort), else models.json supplies a level
+                 an explicit model), else models.json supplies a level
                  when no model is named, else the harness chooses
   --interactive  the user works in this session: no task session result format. coordinator implies it
   --strict       apply hard tool limits: read roles cannot edit files, and a role with web
@@ -47,14 +45,10 @@ the role models in force name (`reviewer` or `reviewer2` to `reviewer4`); the sl
 A slot whose model is not available is no match. While the free review of the calling coordinator is on
 (free_review.py), a strict Pi reviewer with exactly the model and thinking level of its config passes too. Inputs
 that differ, and a native model, provider, thinking or effort argument after -- (for Claude also --settings), start
-nothing (exit 5) unless --owner-word is given. Limits: an agy coordinator has no
-transcript that spawn.py can read, so a line pasted from Copy Subagents does not count for it (the owner uses Start or
-Copy All). On Herdr 1 a line that another pane sends by a path other than ask.py counts like a line of the owner.
+nothing (exit 5) unless --owner-word is given. On Herdr 1 a line that another pane sends by a path other than ask.py counts like a line of the owner.
 
 Placement and names are fixed; see LAYOUT.md. The name is <project>-<role>-<n>.
 On the herdr-core backend (a pane of the Herdr app) the agent starts through `hc run`; see SPAWN.md.
-agy has no flag for a role prompt: spawn.py writes the role prompt file, and when the pane is ready it sends one
-first message through ask.py that tells the session to read the file. The pane counts as ready after that turn.
 Prints one JSON line. Exit codes: 0 ready | 2 bad input
   4 the agent stopped at a startup question | 1 start failed (the new pane is closed again)
   5 the inputs differ from the role models in force, nothing was started
@@ -69,7 +63,6 @@ import shutil
 import subprocess
 import sys
 import time
-import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL = os.path.dirname(HERE)
@@ -86,34 +79,10 @@ EXIT = exit_codes("spawn")
 SCREEN_CHARS = 1500
 
 THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
-HARNESSES = ("pi", "claude", "agy")
+HARNESSES = ("pi", "claude")
+# The retired harness: spawn.py refuses it, and models.json entries for it are skipped.
+RETIRED_HARNESS = "agy"
 SLOT_INSTALL = "node packages/tenantext/claude-code/install-launcher.mjs --slots"
-# The values of `agy --effort` (agy --help of agy 1.5.15). A slug of `agy models` can end with one of them.
-AGY_EFFORT = ["low", "medium", "high", "xhigh", "max"]
-# A line of `agy models` is `slug<TAB>name`: the slug of a model is the first column.
-AGY_SLUG = re.compile(r"([a-z0-9][a-z0-9._-]*)\t+\S")
-# The print mode, the initial-prompt mode and the ACP server of agy: the skill never starts them.
-# The names are flag names without dashes: agy reads its flags with the Go `flag` package, which takes
-# `-print` and `--print` as the same flag. `acp` is a subcommand.
-AGY_REFUSED_FLAGS = ("p", "print", "prompt", "i", "prompt-interactive")
-AGY_REFUSED_COMMANDS = ("acp",)
-# agy has no system-prompt flag, so its first message points to the role prompt file and makes coordinator vs task
-# identity explicit (SPAWN.md, "The agy harness"). The opening sentence keeps the prefix that skill-doctor parses.
-AGY_FIRST_MESSAGE_COORDINATOR = (
-    "Read the file {path}. It gives your role (coordinator) and the rules of this primary coordinator session. "
-    "Follow it for this session. Reply with only coordinator. Wait for the next message before starting work.")
-AGY_FIRST_MESSAGE_INTERACTIVE = (
-    "Read the file {path}. It gives your role ({role}) and the rules of this interactive primary session. "
-    "Follow it for this session. Reply with only {role}. Wait for the next message before starting work.")
-AGY_FIRST_MESSAGE_TASK = (
-    "Read the file {path}. It gives your role ({role}), the rules, and the result format of this scoped task session. "
-    "Follow it for the task in this session. Reply with only {role}. Wait for the next message before starting work.")
-AGY_FIRST_SECONDS = 300  # the longest wait for the turn of the first message
-# The line on stderr that names a started agy pane before the wait for its first turn. The last stdout line
-# stays the one JSON result; a caller that stops spawn.py during the wait reads this line (contract.json).
-AGY_STARTED_PREFIX = _common.CONTRACT["spawn"]["started_line_prefix"]
-# The note of ask.py for a reply with no result block. The reply of the first message is one line by design.
-ASK_NO_BLOCK_NOTE = _common.CONTRACT["ask"]["no_block_note"]
 CLAUDE_READ_TOOLS = ("Read Grep Glob Bash(rg:*) Bash(ls:*) Bash(cat:*) Bash(git log:*) "
                      "Bash(git diff:*) Bash(git show:*) Bash(git status:*) Bash(git grep:*)")
 # Each agent can use this skill: read panes, prompt other agents, start agents.
@@ -190,10 +159,23 @@ def local_models(cfg):
     check_object(data, {"roles"}, "root")
     roles = data.get("roles", {})
     check_object(roles, set(cfg["roles"]), "roles")
+    skipped = []
     for role, harnesses in roles.items():
+        # A cell or a reviewer slot of the retired harness agy (an older servr can still write one) is skipped, so
+        # that it does not break the spawns of the other harnesses.
+        if isinstance(harnesses, dict):
+            if RETIRED_HARNESS in harnesses:
+                harnesses = roles[role] = {k: v for k, v in harnesses.items() if k != RETIRED_HARNESS}
+                skipped.append(f"roles.{role}.{RETIRED_HARNESS}")
+            slots = harnesses.get("slots")
+            if isinstance(slots, dict):
+                for n in [n for n, slot in slots.items()
+                          if isinstance(slot, dict) and slot.get("harness") == RETIRED_HARNESS]:
+                    del slots[n]
+                    skipped.append(f"roles.{role}.slots.{n}")
         # Only the reviewer has slots (SPAWN.md, "Reviewer slots").
         check_object(harnesses, set(HARNESSES) | ({"slots"} if role == "reviewer" else set()), f"roles.{role}")
-        for harness, entry in harnesses.items():
+        for harness, entry in list(harnesses.items()):
             if harness != "slots":
                 check_entry(entry, {"model", "thinking"}, f"roles.{role}.{harness}")
                 continue
@@ -206,6 +188,8 @@ def local_models(cfg):
                 if "account" in slot and (slot["harness"] != "claude" or slot["account"] not in ACCOUNTS):
                     fail(f"{path}: {location}.account applies only to the harness claude and must be one of: "
                          f"{', '.join(ACCOUNTS)}")
+    if skipped:
+        print(f"note: {path}: skipped {', '.join(skipped)}: the harness agy is retired", file=sys.stderr)
     return roles
 
 
@@ -227,6 +211,9 @@ def model_message(r):
 
 def resolve(opts, cfg, *, lookup_timeout=None, in_force=None):
     roles = cfg["roles"]
+    if opts["harness"] == RETIRED_HARNESS:
+        fail("the harness agy is retired. Use --harness pi with a Gemini model (for example "
+             "google-ai-ultra/gemini-4-neon) or --harness claude. No pane was started.")
     if opts["harness"] not in HARNESSES:
         fail(f"--harness must be one of: {', '.join(HARNESSES)}")
     if opts["role"] not in roles:
@@ -250,27 +237,19 @@ def resolve(opts, cfg, *, lookup_timeout=None, in_force=None):
     model = opts["model"] if opts["model"] is not None else defaults.get("model")
     source = ("request" if opts["model"] is not None else f"role models, {in_force['kind']}" if taken
               else "models.json" if model else "harness default")
-    # An agy slug that carries an effort (`-high`) keeps that effort: the role models give no thinking level to it.
-    own_effort = harness == "agy" and opts["model"] is not None and opts["model"].rsplit("-", 1)[-1] in AGY_EFFORT
     thinking = (opts["thinking"] if opts["thinking"] is not None
-                else in_force.get("thinking") if same and not own_effort else defaults.get("thinking"))
+                else in_force.get("thinking") if same else defaults.get("thinking"))
     if thinking is not None and thinking not in THINKING:
         fail(f"--thinking must be one of: {', '.join(THINKING)}")
     if harness == "claude" and thinking in ("off", "minimal"):
         thinking = "low"
     if model and harness == "pi":
         model = resolve_pi_model(model) if lookup_timeout is None else resolve_pi_model(model, timeout=lookup_timeout)
-    effort = None
-    if harness == "agy":
-        model, effort = (resolve_agy(model, thinking, opts) if lookup_timeout is None
-                         else resolve_agy(model, thinking, opts, timeout=lookup_timeout))
     primary = opts["interactive"] or role["session"] == "primary"
     out = {"harness": harness, "role": opts["role"], "model": model, "model_source": source, "thinking": thinking,
            "strict": bool(opts.get("strict")),
            "session": "primary" if primary else "subagent", "access": role["access"],
            "web": role["web"], "focus": role["focus"]}
-    if harness == "agy":
-        out["effort"] = effort  # the value of --effort, or None when the slug carries the effort
     if account is not None:
         out["account"] = account
     return out
@@ -289,7 +268,7 @@ FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
 CLOSING_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*$")
 QUOTE = re.compile(r" {0,3}>")
 # The native arguments after -- that set the model, the provider or the thinking level of a harness (pi: --model,
-# --models, --provider, --thinking; claude: --model, --fallback-model, --effort; agy: --model, --effort), in each
+# --models, --provider, --thinking; claude: --model, --fallback-model, --effort), in each
 # spelling: one or two dashes, and `=value`. Claude also takes --settings (a file or JSON): its `env` can set
 # CLAUDE_CODE_EFFORT_LEVEL, which wins over --effort, and its model routing.
 NATIVE_MODEL_FLAGS = ("model", "models", "provider", "thinking", "effort", "fallback-model")
@@ -460,9 +439,7 @@ def pi_env_transcript():
 
 def caller_transcript(info, harness):
     """The transcript of the caller pane: the path that Herdr gives (as ask.py reads it), else the session of the
-    calling process. None for agy and when no file is found."""
-    if harness == "agy":
-        return None
+    calling process. None when no file is found."""
     path = _common.session_file(info)
     if not path and harness in _common.PI_AGENTS:
         path = _common.saved_pi_session(info) or pi_env_transcript()
@@ -539,8 +516,7 @@ def caller_coordinator(app):
 def role_models_in_force(app):
     """The newest role models source of the calling coordinator session, or None (no check).
 
-    The sources: the role models lines of the owner and of herdr-role-set in the transcript of the caller (none for
-    agy), the section of the handoff file in the record of the caller (handoff.py gives it to spawn.py as
+    The sources: the role models lines of the owner and of herdr-role-set in the transcript of the caller, the section of the handoff file in the record of the caller (handoff.py gives it to spawn.py as
     --handoff-file), and the Start notice record of the caller terminal. The newest by time wins.
     """
     caller = caller_coordinator(app)
@@ -571,12 +547,8 @@ def shown_inputs(i):
 
 
 def effective(r):
-    """(harness, account, model, thinking) of a resolved launch; for agy the thinking is the effort of the slug or --effort."""
-    thinking = r["thinking"]
-    if r["harness"] == "agy":
-        suffix = (r["model"] or "").rsplit("-", 1)[-1]
-        thinking = r.get("effort") or (suffix if suffix in AGY_EFFORT else None)
-    return r["harness"], r.get("account"), r["model"], thinking
+    """(harness, account, model, thinking) of a resolved launch."""
+    return r["harness"], r.get("account"), r["model"], r["thinking"]
 
 
 def native_model_args(extra, harness=None):
@@ -615,11 +587,8 @@ def same_launch(opts, cfg, inputs):
     `inputs` (missing values come from `inputs`), else None."""
     if inputs["harness"] != opts["harness"] or inputs.get("account") != opts.get("account"):
         return None
-    # agy takes only an exact slug of `agy models`: another slug is no match, and needs no lookup.
-    if opts["harness"] == "agy" and opts["model"] is not None and opts["model"] != inputs["model"]:
-        return None
     r = resolve(opts, cfg, in_force=inputs)
-    # The same text needs no second lookup (`pi --list-models`, `agy models`); other text is compared after resolution.
+    # The same text needs no second lookup (`pi --list-models`); other text is compared after resolution.
     if (opts["model"] or inputs["model"], opts["thinking"] or inputs.get("thinking")) != (inputs["model"], inputs.get("thinking")):
         theirs = slot_launch(opts, cfg, inputs)
         if theirs is None or effective(r) != effective(theirs):
@@ -721,16 +690,6 @@ def pi_executable():
     return executable
 
 
-def is_pi_bolt(executable):
-    """True when the first line of `<executable> --version` names Pi-Bolt."""
-    try:
-        out = subprocess.run([executable, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                             timeout=20).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return "(Pi-Bolt " in (out.splitlines() or [""])[0]
-
-
 def prepare_pi_launcher(pane, executable, project=False, harness="pi", account=False):
     if executable == "pi" and not project:
         return
@@ -761,10 +720,6 @@ def prepare_pi_launcher(pane, executable, project=False, harness="pi", account=F
         wrapper = os.path.join(HERE, "credsync-launch.sh")
         target = f'/bin/sh {shlex.quote(wrapper)} {target}'
     command = f'{harness}() {{ {target} "$@"; }}'
-    if harness == "pi" and executable != "pi" and is_pi_bolt(executable):
-        # Pi-Bolt reports the agent name pi-bolt, which Herdr 0.9.5 does not know. Without
-        # HERDR_SOCKET_PATH it skips that report and Herdr detects the process as pi.
-        command = f'pi() {{ (unset HERDR_SOCKET_PATH; exec {target} "$@"); }}'
     code, data, raw = herdr("pane", "run", pane, command)
     if code != 0 or error_code(data):
         if project and executable in HARNESSES:
@@ -798,59 +753,6 @@ def resolve_pi_model(asked, timeout=60):
         near = ", ".join(full[:8]) or "none"
         fail(f"pi lists no model '{asked}'. Near matches: {near}. Give provider/model.")
     fail(f"the model '{asked}' is ambiguous. Give one of: {', '.join(hits)}")
-
-
-def agy_refused(arg):
-    """True for a native argument that starts a mode of agy that the skill never starts, in each spelling.
-
-    Each argument counts, in each position: also after a second `--` or after a non-flag argument."""
-    if arg in AGY_REFUSED_COMMANDS:
-        return True
-    return arg.startswith("-") and arg.lstrip("-").split("=", 1)[0] in AGY_REFUSED_FLAGS
-
-
-def agy_executable():
-    """The path of `agy` in PATH. Exit 2 when it is not there."""
-    path = shutil.which("agy")
-    if not path:
-        fail("the harness agy needs the program `agy` (the Antigravity CLI) in PATH, and it is not there. "
-             "Install it and sign in by hand. No pane was started.")
-    return path
-
-
-def resolve_agy(model, thinking, opts, timeout=60):
-    """Return (model, effort) for the harness agy. Exit 2 for a value that agy does not take.
-
-    The slug of a model can carry the effort, for example `-xhigh`. A thinking level that names another
-    effort is refused; the same effort adds no --effort. A thinking level with no model or with a slug
-    without an effort part becomes `--effort`. `agy models` is the authority for a slug.
-    """
-    executable = agy_executable()
-    if opts.get("strict"):
-        fail("--strict has no effect for agy: the skill sets no tool limit for it. Leave --strict out.")
-    if thinking is not None and thinking not in AGY_EFFORT:
-        fail(f"--thinking for agy must be one of: {', '.join(AGY_EFFORT)} (the values of agy --effort)")
-    if model is None:
-        return None, thinking
-    try:
-        p = subprocess.run([executable, "models"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired):
-        fail("could not run `agy models`. Leave --model out, or check agy by hand. No pane was started.")
-    slugs = [m.group(1) for m in map(AGY_SLUG.match, (p.stdout or "").splitlines()) if m]
-    if p.returncode != 0 or not slugs:
-        lines = [l.strip() for l in ((p.stdout or "") + "\n" + (p.stderr or "")).splitlines() if l.strip()]
-        why = next((l for l in lines if "rror" in l), lines[-1] if lines else "")
-        fail(f"`agy models` listed no model (exit {p.returncode}: {why[:200]}). Sign in to agy by hand, "
-             "or leave --model out for the default model of agy. No pane was started.")
-    if model not in slugs:
-        fail(f"agy lists no model '{model}'. Give a slug of `agy models`: {', '.join(slugs)}")
-    suffix = model.rsplit("-", 1)[-1]
-    if suffix in AGY_EFFORT:
-        if thinking is not None and thinking != suffix:
-            fail(f"the model {model} carries the effort {suffix}, and the thinking level is {thinking}. "
-                 "Give the slug with the effort that you want, or leave the thinking level out.")
-        return model, None
-    return model, thinking
 
 
 def render_methods(text, resources, role=None):
@@ -896,11 +798,6 @@ def native_args(r, cfg, unattended, name, write=True):
     paths = load_launch(cfg)
     sub = r["session"] == "subagent"
     strict = r.get("strict")
-    if r["harness"] == "agy":
-        # No permission flag and no prompt flag: the role prompt file goes in the first message (agy_first_message).
-        write_prompt(r, cfg, name, write)
-        a = ["--model", r["model"]] if r["model"] else []
-        return a + (["--effort", r["effort"]] if r.get("effort") else [])
     if r["harness"] == "pi":
         a = []
         if r["model"]:
@@ -975,57 +872,6 @@ def write_prompt(r, cfg, name, write):
     return prompt_file
 
 
-def agy_first_message(name, role, session):
-    """Build the role-specific first message for an agy pane, explicit about coordinator vs task identity."""
-    if role not in _common.ROLES:
-        raise ValueError(f"unknown role for agy first message: {role!r}")
-    if session not in ("primary", "subagent"):
-        raise ValueError(f"unknown session for agy first message: {session!r}")
-    if role == "coordinator" and session != "primary":
-        raise ValueError("coordinator agy session must be primary")
-    template = (AGY_FIRST_MESSAGE_COORDINATOR if role == "coordinator"
-                else AGY_FIRST_MESSAGE_INTERACTIVE if session == "primary"
-                else AGY_FIRST_MESSAGE_TASK)
-    return template.format(path=prompt_path(name), role=role)
-
-
-def send_agy_role_prompt(pane, name, out):
-    """Send the first message of an agy pane through ask.py and wait for its turn. Exit when it does not end well.
-
-    `out` is the JSON object of the ready pane; spawn.py prints it with the result of this turn. Before the wait,
-    one flushed stderr line names the pane, so that a caller that stops spawn.py can still close the pane.
-    """
-    print(AGY_STARTED_PREFIX + json.dumps({"pane_id": pane, "name": name}), file=sys.stderr, flush=True)
-    timeout = AGY_FIRST_SECONDS
-    message = f"Request {uuid.uuid4().hex}. {agy_first_message(name, out['role'], out['session'])}"
-    try:
-        p = subprocess.run([sys.executable, os.path.join(HERE, "ask.py"), pane, "--text", message,
-                            "--timeout", str(timeout)], capture_output=True, text=True, timeout=timeout + 120)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        why = (f"ask.py did not end in {timeout + 120} seconds" if isinstance(exc, subprocess.TimeoutExpired)
-               else f"ask.py could not start: {exc}")
-        p = None
-    if p is not None:
-        reply = _common.ask_reply(p.stdout or "")
-        reply = "\n".join(line for line in reply.splitlines() if line.strip() != ASK_NO_BLOCK_NOTE).strip()
-        if p.returncode == 0 and reply.strip("`*. ").casefold() == out["role"]:
-            print(json.dumps(dict(out, role_prompt=prompt_path(name), first_reply=reply[:300])))
-            return
-        if p.returncode == exit_codes("ask")["blocked"]:
-            print(json.dumps(dict(out, status="blocked", role_prompt=prompt_path(name))))
-            print("The agent stopped at a question on its first message (the role prompt file). Read its screen, "
-                  "show the question to the user, and wait for the decision.", file=sys.stderr)
-            command = f"hc read {pane}" if out.get("backend") == "herdr-core" else f"herdr agent read {pane} --source visible"
-            print_screen(lambda: p.stdout, command)
-            sys.exit(EXIT["startup_question"])
-        why = f"ask.py gave exit {p.returncode}" if p.returncode else "no fresh reply with the role name"
-    print(json.dumps(dict(out, status="role prompt not confirmed", role_prompt=prompt_path(name))))
-    detail = (p.stderr or p.stdout or "")[-300:] if p is not None else ""
-    print(f"{why} on the first message of {pane}, the role prompt file; the pane stays "
-          f"open. Read its screen before you send a task. {detail}".rstrip(), file=sys.stderr)
-    sys.exit(EXIT["failed"])
-
-
 def print_screen(read, command):
     """Print the screen of a new pane that waits at a startup question on stderr, as the last text of spawn.py.
 
@@ -1040,8 +886,8 @@ def print_screen(read, command):
 
 
 def require_model(r):
-    """Exit 2 when pi or claude has no model. agy starts with its own default model."""
-    if not r["model"] and r["harness"] != "agy":
+    """Exit 2 when the launch has no model."""
+    if not r["model"]:
         fail(f"no model for the role {r['role']} and the harness {r['harness']}. Name one with --model <name>, "
              f"or add roles.{r['role']}.{r['harness']}.model to {models_path()} (models.example.json shows the shape). "
              "No pane was started.")
@@ -1129,10 +975,6 @@ def main():
         if not os.path.isfile(opts["handoff_file"]):
             fail(f"--handoff-file: no file {opts['handoff_file']}")
     r, role_models = check_role_models(opts, cfg, app, extra)
-    if r["harness"] == "agy":
-        refused = [x for x in extra if agy_refused(x)]
-        if refused:
-            fail(f"spawn.py starts agy only as an interactive session; it refuses {', '.join(refused)} after --.")
     if not os.path.isdir(opts["cwd"]):
         fail(f"cwd is not a directory: {opts['cwd']}")
     cwd = os.path.realpath(opts["cwd"])
@@ -1158,12 +1000,10 @@ def main():
     label = pane_label(name, program(r), r["model"], r["thinking"])
     # The check of the model follows the catalog check of native_args, so a bad catalog keeps its own error.
     executable, args, _ = build_command(r, cfg, name, cwd, unattended=opts["unattended"], extra=extra,
-                                        write=bool(r["model"] or r["harness"] == "agy") and not opts["dry_run"])
+                                        write=bool(r["model"]) and not opts["dry_run"])
     shown = [x if len(x) < 100 else x[:60].replace("\n", " ") + f"... ({len(x)} chars)" for x in args]
     summary = dict(r, name=name, say=say_name(name), pane_label=label, tab=r["role"], cwd=cwd, workspace=me["workspace"],
                    executable=executable, session_env=session_env(r))
-    if r["harness"] == "agy":
-        summary["first_message"] = agy_first_message(name, r["role"], r["session"])
 
     print(model_message(r), file=sys.stderr)
     if opts["dry_run"]:
@@ -1176,8 +1016,8 @@ def main():
                             workspace_id=me["workspace_id"], created_at_epoch=time.time()))
 
     time.sleep(1)  # let the shell reach its prompt
-    # The shell of the pane exports the variables of a task session, so the agent and the Pi-Bolt subshell of the
-    # `pi` function inherit them; `herdr agent start` has no option for the environment.
+    # The shell of the pane exports the variables of a task session, so the agent that the `pi` function starts
+    # inherits them; `herdr agent start` has no option for the environment.
     command = session_env_command(r)
     if command is not None:
         code, data, raw = herdr("pane", "run", pane, command)
@@ -1215,8 +1055,6 @@ def main():
     recorded = set_agent_meta(pane, r)
     out = dict(summary, pane_id=pane, placement=how, status=a.get("agent_status"),
                transcript=(a.get("agent_session") or {}).get("value"), meta_recorded=recorded)
-    if r["harness"] == "agy":
-        return send_agy_role_prompt(pane, name, out)
     print(json.dumps(out))
 
 
@@ -1264,30 +1102,7 @@ def app_command(r, executable, args, cwd):
     return [shell, "-ic", 'exec "$@"', shell, *launch_argv(r, executable, args, cwd)]
 
 
-def agy_ready_state(state, fresh, program):
-    """(status, reason): "ready" with the status state, "wait" with what the terminal runs, or "failed" with the reason.
-
-    Ready needs the agy app of herdr-core in `status.app` and the started program in `foreground`; a record with no
-    foreground is not ready.
-    """
-    if state != "ok" or not isinstance(fresh, dict) or fresh.get("state") != "live":
-        return "failed", "terminal is no longer available or the agent ended"
-    status = fresh.get("status") if isinstance(fresh.get("status"), dict) else {}
-    app, current = status.get("app"), status.get("state")
-    fg = fresh.get("foreground") if isinstance(fresh.get("foreground"), dict) else {}
-    argv = fg.get("argv") if isinstance(fg.get("argv"), list) else []
-    names = {n for n in (fg.get("name"), argv[0] if argv else None) if isinstance(n, str) and n}
-    runs_program = os.path.basename(program) in {os.path.basename(n) for n in names}
-    is_agy = _common.CORE_APP_HARNESS.get(app) == "agy"
-    if is_agy and runs_program and current in APP_READY:
-        return "ready", current
-    if is_agy and runs_program and current == "blocked":
-        return "failed", "agy stopped at a question (for example folder trust); answer it in the terminal"
-    shown = ", ".join(sorted(names)) or "no reported program"
-    return "wait", f"the terminal runs {shown} (app {app or 'none'}, status {current or 'none'})"
-
-
-def app_wait(address, seconds, agy=False):
+def app_wait(address, seconds):
     """Wait for the first status of the agent. Return its state, "exited", or None after the timeout."""
     end = time.time() + seconds
     while True:
@@ -1296,10 +1111,6 @@ def app_wait(address, seconds, agy=False):
         if (code == 0 and data.get("state") not in (None, "live")) or _common.core_error_kind(data) == "not_found":
             return "exited"
         state = (data.get("status") or {}).get("state") if code == 0 else None
-        if agy:
-            ready, _ = agy_ready_state("ok" if code == 0 else "error", data, "agy")
-            if ready != "ready" and not (ready == "failed" and state == "blocked"):
-                state = None  # the shell or a stale report is not a ready agy
         if state in APP_READY or state == "blocked":
             return state
         if time.time() >= end:
@@ -1324,13 +1135,11 @@ def spawn_in_app(me, r, cfg, opts, extra, cwd):
     if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", name):
         fail(f"could not build a valid name from the place of the pane: {name}", EXIT["failed"])
     executable, args, _ = build_command(r, cfg, name, cwd, unattended=opts["unattended"], extra=extra,
-                                        write=bool(r["model"] or r["harness"] == "agy") and not opts["dry_run"])
+                                        write=bool(r["model"]) and not opts["dry_run"])
     tab, how = app_tab(me, r["role"])
     summary = dict(r, name=name, say=say_name(name), pane_label=pane_label(name, program(r), r["model"], r["thinking"]),
                    tab=r["role"],
                    cwd=cwd, workspace=project, executable=executable, session_env=session_env(r), backend="herdr-core")
-    if r["harness"] == "agy":
-        summary["first_message"] = agy_first_message(name, r["role"], r["session"])
     command = app_command(r, executable, args, cwd)
     labels = {"herdr.space": me["labels"]["herdr.space"], "herdr.tab": tab, "herdr.seen": "0", "skill.role": r["role"]}
     if r["role"] != "coordinator":
@@ -1352,12 +1161,10 @@ def spawn_in_app(me, r, cfg, opts, extra, cwd):
             labels[COORDINATOR_LABEL] = link
     if r["model"]:
         # The model and the thinking level in force: herdr-core puts them into its notes to the parent, for example
-        # `<hc>t7 proj-worker-1 (claude-opus-5-5 medium) is blocked (permission). ...</hc>`. For agy the level in
-        # force is its effort; a slug that carries the effort (`-high`) has none of its own.
+        # `<hc>t7 proj-worker-1 (claude-opus-5-5 medium) is blocked (permission). ...</hc>`.
         labels["agent.model"] = r["model"]
-        level = r.get("effort") if r["harness"] == "agy" else r["thinking"]
-        if level:
-            labels["agent.thinking"] = level
+        if r["thinking"]:
+            labels["agent.thinking"] = r["thinking"]
     run = ["run", "--json", "--bg", "--keep", "--outlive-parent", "--name", name, "--cwd", cwd]
     for key, value in labels.items():
         run += ["--label", f"{key}={value}"]
@@ -1373,14 +1180,12 @@ def spawn_in_app(me, r, cfg, opts, extra, cwd):
         fail(f"hc run started no terminal: {raw[:400]}", EXIT["failed"])
     write_record(address, dict(summary, pane_id=address, owner_pane_id=me["address"],
                                workspace_id=labels["herdr.space"], created_at_epoch=time.time()))
-    state = app_wait(address, int(opts["start_timeout"]), agy=r["harness"] == "agy")
+    state = app_wait(address, int(opts["start_timeout"]))
     if state == "exited":
         remove_record(address)
         fail(f"the agent ended at once; read its screen with `hc read {address}`", EXIT["failed"])
     out = dict(summary, pane_id=address, placement=how, status=state or "started")
     if state in APP_READY:
-        if r["harness"] == "agy":
-            return send_agy_role_prompt(address, name, out)
         print(json.dumps(out))
         return
     print(json.dumps(dict(out, status="blocked" if state == "blocked" else "no status yet")))

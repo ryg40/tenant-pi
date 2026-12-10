@@ -367,6 +367,34 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(404, status)
             self.assertIn('error', json.loads(body))
 
+    def test_a_keep_alive_connection_answers_after_an_error_and_a_body_request_closes_it(self):
+        # Each read waits at most 10 s: an answer with no end of body hangs, and the test fails.
+        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+        self.addCleanup(connection.close)
+        first = None
+        for path, expected in (('/no-such-route', 404), ('/healthz', 200)):
+            connection.request('GET', path, headers=signed(self.port, {}))
+            reply = connection.getresponse()
+            reply.read()
+            self.assertEqual(expected, reply.status, path)
+            self.assertFalse(reply.will_close, path)
+            first = first or connection.sock
+            self.assertIs(first, connection.sock, path)
+        # A body that the route does not read: the answer closes the connection.
+        connection.request('POST', '/healthz', body=b'{}', headers=signed(self.port, {}))
+        reply = connection.getresponse()
+        reply.read()
+        self.assertTrue(reply.will_close)
+        # Two Content-Length headers (0, then 5): the answer closes the connection, so the body is never a request.
+        fields = ''.join(f'{name}: {value}\r\n' for name, value in signed(self.port, {}).items())
+        with socket.create_connection(('127.0.0.1', self.port), timeout=10) as raw:
+            raw.sendall(('GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n' + fields +
+                         'Content-Length: 0\r\nContent-Length: 5\r\n\r\nGET /').encode())
+            received = b''
+            while chunk := raw.recv(4096):
+                received += chunk
+        self.assertIn(b'\r\nConnection: close\r\n', received)
+
     def test_another_local_user_cannot_archive(self):
         from tests.test_servr_walkr import server_modules
         server, _ = server_modules()

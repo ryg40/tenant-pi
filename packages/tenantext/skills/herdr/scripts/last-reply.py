@@ -7,7 +7,6 @@ earlier prompt of ask.py matched in this pane, when it is still certain.
 Falls back to the terminal screen when no transcript is found.
 On herdr-core (a pane of the Herdr app) the target is a local, live terminal: Claude Code
 gives its transcript through ~/.claude/sessions/<pid>.json, and the screen comes from `hc read`.
-An agy pane keeps no transcript file for this script: it shows the screen.
 
 Usage: last-reply.py <pane-id-or-agent-name> [--max-chars N]
 """

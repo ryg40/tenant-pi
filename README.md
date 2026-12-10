@@ -14,8 +14,8 @@ The profile generator, the private overlay and the candidate lifecycle were remo
 
 Two editions publish from one source tree:
 
-- **Full edition** (the repository `tenant-pi`, tags `portable/<yyyymmdd>-<source sha>`): every kit package, including Antigravity CLI (`agy`) support and the phone and Chatr parts of `servr`.
-- **Core edition** (the repository `tenant-pi-core` of the same account, tags `core/<yyyymmdd>-<source sha>`): leaves out Antigravity CLI (`agy`) support and the phone and Chatr parts of `servr` (`scripts/editions/core.txt`). Steps marked "Full edition only" apply only to the full edition.
+- **Full edition** (the repository `tenant-pi`, tags `portable/<yyyymmdd>-<source sha>`): every kit package, including the phone and Chatr parts of `servr`.
+- **Core edition** (the repository `tenant-pi-core` of the same account, tags `core/<yyyymmdd>-<source sha>`): leaves out the phone and Chatr parts of `servr` (`scripts/editions/core.txt`). Steps marked "Full edition only" apply only to the full edition.
 
 ## Install
 

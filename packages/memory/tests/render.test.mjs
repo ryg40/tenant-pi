@@ -90,12 +90,15 @@ test('unmatched delimiters and null inline input remain safe', () => {
   assert.deepEqual(inline(null), []);
 });
 
-test('deep quotes and unmatched brackets render within a bounded time', { timeout: 1000 }, async () => {
+// On a quiet 16-core host this test takes about 0.2 s; a renderer with an unbounded bracket scan
+// (quadratic) takes about 46 s on the same input. A busy host made the old 1 s limit fail at 1.2 s,
+// so the limit leaves a margin of about 50 times, and the large input keeps a quadratic render far above it.
+test('deep quotes and unmatched brackets render within a bounded time', { timeout: 10000 }, async () => {
   const quoted = renderMarkdown('>'.repeat(5000));
   const quotes = descendants(quoted, 'blockquote');
   assert.ok(quotes.length > 0 && quotes.length < 100);
   assert.equal(quoted.textContent, '>'.repeat(5000 - quotes.length));
-  const brackets = '['.repeat(50000);
+  const brackets = '['.repeat(300000);
   assert.equal(renderMarkdown(brackets).textContent, brackets);
   // Let the test deadline run after the synchronous renderer finishes.
   await setImmediate();

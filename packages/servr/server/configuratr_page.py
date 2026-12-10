@@ -5,7 +5,7 @@ The page has five sections in this order: Modules, Settings, Skills, Models and 
 - Modules: one block for each group of `config/catalog.json`, each item with its live state from
   `scripts/kit_inventory.py --kit <kit> --profile <profile> --json`. The inventory takes some seconds, so the server
   keeps its result for INVENTORY_SECONDS and the page shows the time of the reading.
-- Settings: the keys of ALLOWED of three harness settings files: the Pi profile, Claude Code and agy. A key of the
+- Settings: the keys of ALLOWED of two harness settings files: the Pi profile and Claude Code. A key of the
   never-list (`blocked`) never shows, also inside the value of an allowed key. A missing or broken file shows as such.
 - Skills: each SKILL.md of the kit with its description and a mark for each harness that loads that skill folder of
   the kit (see `skills`).
@@ -51,7 +51,6 @@ ALLOWED = {
     'pi': ('defaultProvider', 'defaultModel', 'defaultThinkingLevel', 'enabledModels', 'modelThinkingLevels',
            'packages', 'extensions', 'skills', 'defaultTools', 'theme'),
     'claude': ('model', 'alwaysThinkingEnabled', 'autoCompactWindow', 'enabledPlugins', 'theme', 'showTurnDuration'),
-    'agy': ('model',),
 }
 # The keys of ALLOWED that the edit form of the local address changes, with their kind (see configuratr_write.py):
 # ('text',), ('bool',), ('int', low, high), ('choice', values), ('list',) of texts, ('levels',) one entry of a
@@ -72,18 +71,13 @@ EDIT = {
                'theme': ('choice', ('auto', 'dark', 'light', 'dark-daltonized', 'light-daltonized', 'dark-ansi',
                                     'light-ansi')),
                'showTurnDuration': ('bool',)},
-    'agy': {'model': ('text',)},
 }
 assert all(set(EDIT[harness]) == set(ALLOWED[harness]) - READ_ONLY for harness in ALLOWED)
 # The role table of the Herdr skill (spawn.py): roles.<role>.<harness> = {model, thinking?}, and the reviewer slots
 # roles.reviewer.slots."1" to "4" = {harness, model, thinking?, account?}.
 HERDR_ROLES = ('coordinator', 'researcher', 'scout', 'worker', 'reviewer')
-HERDR_HARNESSES = ('pi', 'claude', 'agy')
+HERDR_HARNESSES = ('pi', 'claude')
 HERDR_SLOTS = ('1', '2', '3', '4')
-# The thinking levels of the harness agy: AGY_EFFORT of packages/tenantext/skills/herdr/scripts/spawn.py:90 (the
-# values of `agy --effort`). spawn.py resolve_agy refuses another level (line 812) and an agy model slug that ends
-# with another effort (line 829). This copy is no import: spawn.py loads the Herdr skill helpers at import.
-AGY_EFFORT = ('low', 'medium', 'high', 'xhigh', 'max')
 # The never-list: these key names, and each key name that holds one of NEVER_WORDS, at any depth.
 NEVER_KEYS = frozenset(('env', 'hooks', 'permissions'))
 NEVER_WORDS = re.compile(r'key|token|secret|password|auth|header', re.IGNORECASE)
@@ -93,7 +87,7 @@ PI_MODEL_KEYS = frozenset(('defaultProvider', 'defaultModel', 'defaultThinkingLe
                            'modelThinkingLevels'))
 SECTIONS = (('modules', 'Modules'), ('settings', 'Settings'), ('skills', 'Skills'), ('models', 'Models'),
             ('explanations', 'Explanations'))
-HARNESS_LABELS = {'pi': 'Pi', 'claude': 'Claude Code', 'agy': 'agy'}
+HARNESS_LABELS = {'pi': 'Pi', 'claude': 'Claude Code'}
 # The explanations of the tools that are not an item of the catalog: (id, title, text, guide section).
 TOOLS = (
     ('claude-code', 'Claude Code', 'The Claude Code command of Anthropic. Its user settings file is '
@@ -144,8 +138,7 @@ def places(config, home=None):
 
 def settings_files(where):
     home = where['home']
-    return {'pi': where['profile'] / 'settings.json', 'claude': home / '.claude' / 'settings.json',
-            'agy': home / '.gemini' / 'antigravity-cli' / 'settings.json'}
+    return {'pi': where['profile'] / 'settings.json', 'claude': home / '.claude' / 'settings.json'}
 
 
 def models_file(home, xdg=None):
@@ -394,8 +387,7 @@ def front_matter(path):
 
 # The skills of the module walkr (SKILL_NAMES of packages/walkr/src/setup.js). Their kit folders are templates: the
 # Walkr setup writes a rendered copy to <base>/skills/<name> for the bases ~/.claude and ~/.agents and records the
-# SHA-256 of each copy in <base>/.walkr-setup.json; the agy step of the full edition links ~/.gemini/config/skills/<name> to
-# the copy in ~/.agents/skills.
+# SHA-256 of each copy in <base>/.walkr-setup.json.
 WALKR_SKILLS = ('walkr', 'walkr-compare', 'walkr-feedback', 'walkr-wayfinder', 'walkr-grill-me')
 WALKR_PLACEHOLDER = re.compile(r'\{\{(?:LOCAL_COMPARE_COMMAND|LOCAL_FEEDBACK_COMMAND|REPOSITORY)\}\}')
 # Pi: a package source that is not a local path.
@@ -618,15 +610,14 @@ def pi_package_loads(skill, view):
 
 
 def skills(kit, home, profile, pi_settings, catalog, manifest):
-    """[{name, description, path, links: {claude, pi, agy}, explain}] for each SKILL.md of the kit. A mark is true
+    """[{name, description, path, links: {claude, pi}, explain}] for each SKILL.md of the kit. A mark is true
     only when a skill place that the harness reads holds the skill folder of the kit (see `is_kit_skill`): an entry
-    of ~/.claude/skills for Claude Code, of ~/.gemini/config/skills for agy, and for Pi the places of `pi_loads`."""
+    of ~/.claude/skills for Claude Code, and for Pi the places of `pi_loads`."""
     home = Path(home)
     pi_view = pi_places(profile, home, pi_settings or {})
     # Each place resolves once per request, not once for each kit skill.
     walkr = real(Path(kit) / 'packages' / 'walkr')
-    found = {harness: [real(entry) for entry in entries(folder)] for harness, folder in (
-        ('claude', home / '.claude' / 'skills'), ('agy', home / '.gemini' / 'config' / 'skills'))}
+    found = {'claude': [real(entry) for entry in entries(home / '.claude' / 'skills')]}
     items = {item['name'] for item in catalog.get('items', [])}
     owners = []
     for name, component in (manifest.get('components') or {}).items():
@@ -648,8 +639,7 @@ def skills(kit, home, profile, pi_settings, catalog, manifest):
                        if component in items and (folder == prefix or folder.startswith(prefix + '/'))), None))
         out.append({'name': name, 'description': description, 'path': folder,
                     'links': {'claude': any(is_kit_skill(target, skill, walkr) for target in found['claude']),
-                              'pi': pi_loads(skill, pi_view, walkr),
-                              'agy': any(is_kit_skill(target, skill, walkr) for target in found['agy'])},
+                              'pi': pi_loads(skill, pi_view, walkr)},
                     'explain': 'x-' + (owner or 'other-skills')})
     return out
 
@@ -674,12 +664,12 @@ def settings_block(harness, path, home):
 def settings_explain(harness, key):
     if harness == 'pi':
         return 'x-model-routing' if key in PI_MODEL_KEYS else 'x-core'
-    return 'x-claude-code' if harness == 'claude' else 'x-agy'
+    return 'x-claude-code'
 
 
 def model_rows(blocks, home, xdg=None):
     values = {block['harness']: {row['key']: row['value'] for row in block['keys']} for block in blocks}
-    pi, claude, agy = values.get('pi', {}), values.get('claude', {}), values.get('agy', {})
+    pi, claude = values.get('pi', {}), values.get('claude', {})
     provider, model = pi.get('defaultProvider'), pi.get('defaultModel')
     pi_model = f'{provider}/{model}' if provider and model and not str(model).startswith(f'{provider}/') else model
     thinking = claude.get('alwaysThinkingEnabled')
@@ -688,8 +678,6 @@ def model_rows(blocks, home, xdg=None):
          'thinking': pi.get('defaultThinkingLevel'), 'explain': 'x-model-routing'},
         {'source': 'Harness default', 'role': '', 'harness': 'Claude Code', 'model': claude.get('model'),
          'thinking': None if thinking is None else ('always on' if thinking else 'off'), 'explain': 'x-claude-code'},
-        {'source': 'Harness default', 'role': '', 'harness': 'agy', 'model': agy.get('model'), 'thinking': None,
-         'explain': 'x-agy'},
     ]
     path = models_file(home, xdg)
     data, state = read_json(path)
@@ -755,7 +743,7 @@ def gather(config, inventory, home=None):
                          'pinned': text_value((live or {}).get('version_pinned')), 'explain': 'x-' + item['name']})
         groups.append({'id': group.get('id'), 'title': group.get('title') or group.get('id'), 'items': rows})
     files = settings_files(where)
-    blocks = [settings_block(harness, files[harness], home) for harness in ('pi', 'claude', 'agy')]
+    blocks = [settings_block(harness, files[harness], home) for harness in ('pi', 'claude')]
     for block in blocks:
         for row in block['keys']:
             row['explain'] = settings_explain(block['harness'], row['key'])
@@ -980,7 +968,7 @@ def settings_html(data, edit=False):
     return note + f'<div class="cfg-cards{" cfg-editing" if edit else ""}">' + ''.join(parts) + '</div>'
 
 
-SKILL_HARNESSES = ('claude', 'pi', 'agy')
+SKILL_HARNESSES = ('claude', 'pi')
 
 
 def switch_html(skill, harness):
@@ -1021,14 +1009,13 @@ def skills_html(data, edit=False):
     note = ('<p class="cfg-note">A mark says that a skill place of the harness holds this skill folder of the kit: a '
             'link to it, or the copy of a Walkr skill that the Walkr setup wrote. The places: '
             '<code>~/.claude/skills</code> for Claude Code; <code>~/.agents/skills</code>, the profile, its '
-            '<code>skills</code> list and its local package entries for Pi; <code>~/.gemini/config/skills</code> for '
-            'agy.</p>')
+            '<code>skills</code> list and its local package entries for Pi.</p>')
     if not edit:
         return note + body
     note += ('<p class="cfg-note cfg-edit-note">Review lists each changed box with its link or settings entry; nothing '
-             'changes before Save. For Claude Code and agy, Save removes or adds only a link into the kit, and keeps '
+             'changes before Save. For Claude Code, Save removes or adds only a link into the kit, and keeps '
              'the off choice in the off record <code>~/.local/share/tenant-pi/skills-off.json</code>: '
-             '<code>install.sh</code> and <code>scripts/kit_agy.py</code> link no skill that it names, and on takes '
+             '<code>install.sh</code> links no skill that it names, and on takes '
              'the name out. For Pi, Save writes a <code>-</code> or <code>+</code> entry in the <code>skills</code> '
              'list of the profile settings, with a backup copy; an install keeps these entries. A locked box says why '
              'it cannot change here. A new session of the harness gets the change.</p>')

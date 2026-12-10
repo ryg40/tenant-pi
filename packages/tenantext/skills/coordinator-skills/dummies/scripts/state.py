@@ -3,13 +3,14 @@
 
 The state is one small file for each user, outside each repository:
 `dummies-skill/state.json` in `XDG_CONFIG_HOME`, or in `~/.config`. It holds one
-value for each harness, `claude`, `pi` and `agy`, and two shared values: `log` for
+value for each harness, `claude` and `pi`, and two shared values: `log` for
 the entry of `page.py add` on the page DUMMIES, and `format` for the form of the
 report. No file means off, with the log on and the format compact. An absent key of
-a harness means off. A relative
+a harness means off. A key of another harness, for example `agy` of an older kit, stays
+in the file and is not read. A relative
 `XDG_CONFIG_HOME` is not used. A state file that is a link is not used.
 
-Usage: state.py [status|on|off] [--harness pi|claude|agy] [--autostart]
+Usage: state.py [status|on|off] [--harness pi|claude] [--autostart]
        state.py log on|off
        state.py format compact|detailed
 
@@ -20,7 +21,6 @@ Usage: state.py [status|on|off] [--harness pi|claude|agy] [--autostart]
     on --autostart
              also add the marked block to the user instruction file of the
              harness, so that each new coordinator session reads REPORT.md.
-             For agy the file is ~/.gemini/GEMINI.md
     off      set the state to off and remove each autostart block of the harness.
              After `on --autostart` and then `off`, the instruction file has the
              same bytes as before. `off` removes a file only when `on` created it
@@ -64,7 +64,7 @@ BEGIN_LINE, END_LINE = (re.compile(r"(?m)^%s[ \t]*(?P<eol>\r?\n|\Z)" % re.escape
 # Pi loads the first of these files that is in its agent directory.
 PI_CONTEXT_FILES = ("AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD")
 # The file names that `on` can choose for a harness.
-INSTRUCTION_NAMES = {"claude": ("CLAUDE.md",), "pi": PI_CONTEXT_FILES, "agy": ("GEMINI.md",)}
+INSTRUCTION_NAMES = {"claude": ("CLAUDE.md",), "pi": PI_CONTEXT_FILES, }
 # The state file records two lists for each harness: the files that got a block, and the files that `on` created.
 RECORDS = ("autostart", "created")
 # The shared values of each harness, with their words. The first word is the default of an absent key.
@@ -168,8 +168,6 @@ def instruction_file(harness, env=None):
         if not config_dir or is_claude_slot_dir(config_dir, env):
             config_dir = os.path.join(home(), ".claude")
         return os.path.join(config_dir, "CLAUDE.md")
-    if harness == "agy":
-        return os.path.join(home(), ".gemini", "GEMINI.md")
     directory = env.get("PI_CODING_AGENT_DIR") or os.path.join(home(), ".pi", "agent")
     for name in PI_CONTEXT_FILES:
         if os.path.isfile(os.path.join(directory, name)):
@@ -356,8 +354,8 @@ def status_line(data, harness, path, agent, env=None):
         project = project_slug()
         log = ("on (okknow)" if shutil.which("okknow") else
                f"on (local file {short(local_log_path(project or '<project>', env=env))})")
-    # A session of claude or pi shows the other one of the two, as before agy. An agy session shows both.
-    shown = [one for one in HARNESSES if one != harness and (harness == "agy" or one != "agy")]
+    # A session of claude or pi shows the other one of the two.
+    shown = [one for one in HARNESSES if one != harness]
     others = "".join(f"{one}: {data.get(one, 'off')} | " for one in shown)
     form = data.get("format", FORMATS[0])
     return (f"dummies: {data.get(harness, 'off')} for {harness} | {others}"
@@ -397,7 +395,7 @@ def run(word, named=None, autostart=False, env=None, out=print, value=None):
         agent = herdr_agent(env)
         harness = detect_harness(named, env, agent)
     if harness is None:
-        raise Stop(2, "the harness is not known: add --harness pi, --harness claude or --harness agy")
+        raise Stop(2, "the harness is not known: add --harness pi or --harness claude")
     path = state_path(env)
     try:
         data = load_state(path)

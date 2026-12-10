@@ -6,11 +6,6 @@
       "required": "1.5.2",
       "status": "match"
     },
-    "pi_bolt": {
-      "installed": null,
-      "required": "1.2.1",
-      "status": "missing"
-    },
     "node": {
       "installed": "24.21.0",
       "required": ">=24.0.0 <25",

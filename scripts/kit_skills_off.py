@@ -1,13 +1,13 @@
-"""The off record of the kit skills: the skills that the owner turned off for Claude Code or agy on the Configuratr
-page of Servr. install.sh and (in the full edition) the agy installer do not link them again; scripts/kit_inventory.py names them.
+"""The off record of the kit skills: the skills that the owner turned off for Claude Code on the Configuratr page of
+Servr. install.sh does not link them again; scripts/kit_inventory.py names them.
 
 The record is <home>/.local/share/tenant-pi/skills-off.json, the folder of the other host record of the kit
 (kit-aws-claude.json of scripts/kit_aws.py). It is outside the clone and outside each Pi profile:
 
-    {"version": 1, "claude": ["<skill name>", ...], "agy": ["<skill name>", ...]}
+    {"version": 1, "claude": ["<skill name>", ...]}
 
-A skill name is the link name of a kit skill, the name of its folder: ~/.claude/skills/<name> for Claude Code and
-~/.gemini/config/skills/<name> for agy. The Save of the skills table (packages/servr/server/configuratr_skills.py)
+A skill name is the link name of a kit skill, the name of its folder: ~/.claude/skills/<name>. A record may hold
+other keys, for example the list of a retired harness; the reader ignores them. The Save of the skills table (packages/servr/server/configuratr_skills.py)
 writes the record: off adds the name for that harness, on takes it out. Pi has no part here: its `-` entries of the
 profile `skills` list stay after an install.
 
@@ -20,7 +20,7 @@ import os
 from pathlib import Path
 
 RECORD = Path(".local", "share", "tenant-pi", "skills-off.json")
-HARNESSES = ("claude", "agy")
+HARNESSES = ("claude",)
 VERSION = 1
 
 
@@ -49,8 +49,8 @@ def parse(text):
 
 
 def folder_reason(home):
-    """Why a folder of the record path below `home` cannot hold the record (a link or no folder), or None. As
-    safe_dir() of the agy installer of the full edition: a record behind a link to another place is not read."""
+    """Why a folder of the record path below `home` cannot hold the record (a link or no folder), or None. A record
+    behind a link to another place is not read."""
     current = Path(home)
     for part in RECORD.parts[:-1]:
         current = current / part
@@ -80,5 +80,5 @@ def read(home):
         else:
             if names is not None:
                 return names, None
-            reason = "is not a record of version " + str(VERSION) + " with the lists claude and agy of skill names"
+            reason = "is not a record of version " + str(VERSION) + " with the list claude of skill names"
     return nothing, "skipped: " + str(file) + " " + reason + "; no skill counts as turned off"

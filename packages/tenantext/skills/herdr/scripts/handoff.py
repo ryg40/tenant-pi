@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hand the work of this coordinator pane to a new coordinator, then close this pane.
 
-Usage: handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2|3] [--model NAME] [--thinking LEVEL]
+Usage: handoff.py --file <handoff.md> [--harness claude|pi] [--account 1|2|3] [--model NAME] [--thinking LEVEL]
                   [--timeout SECONDS] [--roles ROLE:HARNESS:MODEL[:THINKING],...] [--job-wait SECONDS]
                   [--job-limit SECONDS]
        handoff.py --check-caller
@@ -65,7 +65,7 @@ ASK_EXIT = exit_codes("ask")
 NOT_SENT_PREFIX = CONTRACT["ask"]["not_sent_line_prefix"]
 BLOCKED_PREFIX = CONTRACT["ask"]["blocked_line_prefix"]
 REPLY_LINE = "--- reply ---\n"
-HARNESSES = ("claude", "pi", "agy")
+HARNESSES = ("claude", "pi")
 # The second prompt only has to start a turn: ask.py waits this long, then exit 124 means the turn still works.
 SEND_SECONDS = 45
 # ask.py ends by itself at --timeout; this extra time only guards against a hung ask.py.
@@ -74,7 +74,7 @@ SECTION = "## Open panes at the handoff"
 FENCE = re.compile(r"( {0,3})(`{3,}|~{3,})(.*)")  # a Markdown code fence line (CommonMark)
 LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")  # a Markdown line: only LF, CR and CRLF end it
 from role_models_text import ACCOUNTS, EXTRA_SLOTS, ROLES_SECTION  # noqa: E402  (shared with spawn.py)
-ROLES_HARNESSES = ("pi", "claude", "agy")
+ROLES_HARNESSES = ("pi", "claude")
 # The harness field of --roles for an account slot of claude: claude1, claude2 or claude3 (as the owner says it).
 ROLES_ACCOUNTS = {f"claude{n}": n for n in ACCOUNTS}
 # The task roles of --roles, and the reviewer slots 2 to 4 (reviewer2 to reviewer4; slot 1 is the reviewer).
@@ -479,8 +479,8 @@ def fd_target(pid, fd):
 def agent_process(root, pid=None):
     """(pid, start ticks) of the agent process: the ancestor of `pid` (default: this process) nearest to the terminal
     process `root`, at or below it, whose program is a harness. The topmost one, so a helper of the harness with the
-    same name (a task under agy) is not taken for it. None when `root` is no ancestor (also in a PID namespace of
-    its own, such as the sandbox of an agy task, which does not see `root`), or without /proc."""
+    same name (a task of the harness) is not taken for it. None when `root` is no ancestor (also in a PID namespace of
+    its own, such as a sandbox, which does not see `root`), or without /proc."""
     pid = os.getpid() if pid is None else pid
     found, seen = None, set()
     while isinstance(pid, int) and pid > 1 and pid not in seen:
@@ -1019,10 +1019,6 @@ def spawn(opts, harness, cwd, handoff_file):
     sys.stderr.write(p.stderr)
     code = p.returncode
     out = spawn_output(reversed(p.stdout.splitlines()))
-    if not out and harness == "agy":
-        prefix = CONTRACT["spawn"]["started_line_prefix"]
-        out = spawn_output(line[len(prefix):] for line in p.stderr.splitlines() if line.startswith(prefix))
-        code = code or SPAWN_EXIT["failed"]  # The early marker identifies a candidate for rollback, not a ready pane.
     if out:
         return out["pane_id"], out.get("name"), code
     fail(f"spawn.py exit {p.returncode} without a pane ID. Inspect panes.py before retrying; "
@@ -1401,7 +1397,7 @@ def transfer(opts, found, me, workspace, own_harness):
     path, text = check_file(opts["file"])
     harness = opts["harness"] or own_harness
     if harness not in HARNESSES:
-        fail(f"cannot tell the harness of pane {me} ({harness}); give --harness claude, pi or agy",
+        fail(f"cannot tell the harness of pane {me} ({harness}); give --harness claude or pi",
              EXIT["usage"])
     if opts["account"] and harness != "claude":
         fail(f"--account applies only to the harness claude, and pane {me} runs {harness}; give --harness claude",

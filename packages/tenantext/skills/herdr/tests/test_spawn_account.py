@@ -55,11 +55,10 @@ class Account(unittest.TestCase):
             self.assertNotIn("account", plain)
 
     def test_account_with_another_harness_or_value_is_refused(self):
-        for harness, account in (("pi", "2"), ("agy", "1"), ("claude", "4")):
+        for harness, account in (("pi", "2"), ("claude", "4")):
             with self.subTest(harness=harness, account=account), \
                     mock.patch.object(spawn.shutil, "which", side_effect=lambda name: f"/fixture/{name}"), \
                     mock.patch.object(spawn, "resolve_pi_model", side_effect=lambda model, **kw: model), \
-                    mock.patch.object(spawn, "resolve_agy", side_effect=lambda model, thinking, o, **kw: (model, thinking)), \
                     contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
                 spawn.resolve(opts(harness=harness, account=account), CFG)
             self.assertEqual(exc.exception.code, spawn.EXIT["invalid"])

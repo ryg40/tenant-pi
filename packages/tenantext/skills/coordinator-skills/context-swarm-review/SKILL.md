@@ -1,7 +1,7 @@
 ---
 name: context-swarm-review
 description: Review each map and ticket against what is built, judge the scope creep (adapt, end or defer), realign the maps and make only the tracker writes that the user approves. Use for /context-swarm-review.
-argument-hint: "[pi|claude|claude1|claude2|claude3|agy] [<model>] [<thinking>] [<n>d] [<map number>] [no-walkr]"
+argument-hint: "[pi|claude|claude1|claude2|claude3] [<model>] [<thinking>] [<n>d] [<map number>] [no-walkr]"
 disable-model-invocation: true
 ---
 
@@ -19,7 +19,7 @@ Before each step, read the section of the **form**, [REVIEW-FORM.md](REVIEW-FORM
 
 | Word | Meaning | Absent |
 | --- | --- | --- |
-| `pi`, `claude`, `claude1`, `claude2`, `claude3`, `agy`, first word only | The harness of the scouts | Section 3 |
+| `pi`, `claude`, `claude1`, `claude2`, `claude3`, first word only | The harness of the scouts | Section 3 |
 | one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | The thinking level of the scouts | The scout dialog, section 2 |
 | `<n>d`, n from 1 | The window in days | 14 |
 | a number from 1 | One map | Each open map, and each issue with no map that is open or closed inside the window |
@@ -32,19 +32,19 @@ The window limits closed issues, merges, commits, tags and session files. Open m
 
 ## 2. Prepare
 
-Load the herdr skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi. In `agy`, read its SKILL.md too.
+Load the herdr skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi.
 
 **The scout dialog.** The words of section 1 and of the chat input give the scout model and level. Settle them before step 1:
 
-- A model and a level: use them as given, with no dialog. An `agy` slug with an effort part counts as both.
+- A model and a level: use them as given, with no dialog.
 - Neither: ask one question with these options. The answer of the free-text field gives any other model and level.
   - Haiku 5.5 xhigh (Recommended): `--harness claude --model claude-haiku-5-5 --thinking xhigh`
   - Sonnet 5.5 high: `--model claude-sonnet-5-5 --thinking high`
   - Opus 5.5 high: `--model claude-opus-5-5 --thinking high`
 - Only one of the two: ask only for the missing part, and keep the given part. For a missing model, the options are the three models above; for a missing level, `xhigh`, `high` and `medium`.
-- The harness word `pi` or `agy` with no model: skip the dialog. A thinking word that the user gave stays. Section 3 gives the model and any missing level. The harness words `claude`, `claude1`, `claude2` and `claude3` take the dialog.
+- The harness word `pi` with no model: skip the dialog. A thinking word that the user gave stays. Section 3 gives the model and any missing level. The harness words `claude`, `claude1`, `claude2` and `claude3` take the dialog.
 
-Ask with the question tool: `AskUserQuestion` in Claude Code, `ask_user_question` in Pi, `ask_question` in agy. With no question tool, ask in plain text. Wait for the answer. The answer is the word of the owner for this launch (section 3).
+Ask with the question tool: `AskUserQuestion` in Claude Code, `ask_user_question` in Pi. With no question tool, ask in plain text. Wait for the answer. The answer is the word of the owner for this launch (section 3).
 
 1. Make the session folder `<main checkout>/.local/ops/<YYYYMMDD>-context-swarm-review/` with `context/` and `scratch/`. The main checkout is the parent of `git rev-parse --git-common-dir`. When the folder exists, add `-2`, `-3`. Start it with `NOTES.md`: the mode `operational`, the integration branch, the date, the goal and a link to `params.md`.
 2. Write the goal line and the deliverable line (form, "The goal"). When no source states the deliverable, ask the user one question and wait.
@@ -55,10 +55,9 @@ Ask with the question tool: `AskUserQuestion` in Claude Code, `ask_user_question
 
 Start the scouts `tracker`, `git`, `built` and `record` in one turn, role `scout`, working directory the main checkout. Without the tracker, start no `tracker` scout. The launch inputs and the commands are in the herdr skill, section B, and `SPAWN.md` sections 3, 3b and 4. The values of this skill:
 
-- Harness: the first word, else the harness that the herdr skill infers from the model (section B), else the scout entry of the role models of the owner, else your own. Model and thinking: the words of section 1 and the answer of the scout dialog (section 2). For `pi` or `agy` with no model word: the scout entry for that harness in the role models of the owner, else in `models.json` (read it yourself: `spawn.py` skips it for a named model). Compare the chosen scout inputs (harness, account, model and level) with any role models of the owner in force. When they differ, pass the words of the owner (command words, dialog answer, or both) as `--owner-word "<text>"` (`owner_word` in Pi). Else `spawn.py` exits with 5. An `agy` slug with an effort part carries the level: drop an inherited level, and stop at the check below when a thinking word of section 1 names another level. A scout gathers and does not judge: pass `medium` only when none of these gives a level.
-- Before any pane starts, check the model and the level as the herdr skill says (`SPAWN.md`, "Model and effort" for `agy`). A failed check, or no model for `pi` or `claude`, stops the skill: name it and ask.
+- Harness: the first word, else the harness that the herdr skill infers from the model (section B), else the scout entry of the role models of the owner, else your own. Model and thinking: the words of section 1 and the answer of the scout dialog (section 2). For `pi` with no model word: the scout entry for that harness in the role models of the owner, else in `models.json` (read it yourself: `spawn.py` skips it for a named model). Compare the chosen scout inputs (harness, account, model and level) with any role models of the owner in force. When they differ, pass the words of the owner (command words, dialog answer, or both) as `--owner-word "<text>"` (`owner_word` in Pi). Else `spawn.py` exits with 5. A scout gathers and does not judge: pass `medium` only when none of these gives a level.
+- Before any pane starts, check the model and the level as the herdr skill says. A failed check, or no model for `pi` or `claude`, stops the skill: name it and ask.
 - `claude1`, `claude2` or `claude3`: harness `claude` with account `1`, `2` or `3`.
-- An `agy` scout reads the session folder: `extra_args: ["--add-dir", "<session>"]` in Pi, `-- --add-dir <session>` after the `spawn.py` options in the shell.
 - Prompt, one line: `Read <absolute path of SCOUTS.md> and do the brief of the scout <id>. Parameters: <session>/params.md. Context file: <session>/context/<id>.md. Scratch folder: <session>/scratch/<id>/.`
 - Pi with `herdr_spawn`: one call for each scout, `label` `swarm <id>`, `timeout_seconds` 1800. Else `spawn.py`, then one background `ask.py --timeout 1800` for each scout.
 

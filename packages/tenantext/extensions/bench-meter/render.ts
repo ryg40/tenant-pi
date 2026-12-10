@@ -1,6 +1,6 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { ink, palette, segmentBar, type Segment } from "../context-meter/bar.ts";
-import type { Aggregate, BenchSession, Speed } from "./stats.ts";
+import type { Aggregate, BenchSession, LiveDecode, Speed } from "./stats.ts";
 
 const LABEL = 16;
 const VALUE = 28;
@@ -32,8 +32,17 @@ function row(width: number, color: boolean, label: string, value: string, parts?
 const single = (s: Speed | undefined, scale: number | undefined) => s && scale ? [{ fraction: s.tps / scale, bg: palette.assistant }] : [];
 const pair = (agg: Aggregate | undefined) => agg ? [{ fraction: agg.avg / agg.max, bg: palette.assistant }, { fraction: 1, bg: palette.sys }] : [];
 
-/** The bench-meter widget lines. Pure: the caller passes the time. */
-export function renderBench(session: BenchSession, width: number, nowMs: number, color = true): string[] {
+/** The decode row of the request that streams now: a client count, marked `live`, never `srv`. */
+function liveText(live: LiveDecode): string {
+  // The mark comes first, so a narrow terminal that cuts the line keeps it.
+  return live.tps === undefined ? `live ${live.tokens} tok` : `live ${rate(live.tps)} tok/s, ${live.tokens} tok`;
+}
+
+/**
+ * The bench-meter widget lines. Pure: the caller passes the time. While a request streams, `live` replaces the
+ * decode row of the last request; the other rows keep the finished requests.
+ */
+export function renderBench(session: BenchSession, width: number, nowMs: number, color = true, live?: LiveDecode): string[] {
   if (width <= 0) return [];
   const last = session.last;
   const decode = session.decode, prefill = session.prefill;
@@ -42,7 +51,9 @@ export function renderBench(session: BenchSession, width: number, nowMs: number,
   const run = session.runSeconds(nowMs);
   const runText = run === undefined ? "n/a" : `${run.toFixed(1)} s, ${session.samples.length} req${session.active ? ", live" : ""}`;
   return [
-    row(width, color, "decode", speedText(last?.decode), single(last?.decode, decode?.max)),
+    live
+      ? row(width, color, "decode", liveText(live), live.tps === undefined ? [] : [{ fraction: live.tps / Math.max(live.tps, decode?.max ?? 0), bg: palette.assistant }])
+      : row(width, color, "decode", speedText(last?.decode), single(last?.decode, decode?.max)),
     row(width, color, "prefill", speedText(last?.prefill), single(last?.prefill, prefill?.max)),
     row(width, color, "draft accept", last?.draft ? `${last.draft.percent.toFixed(1)}% srv` : "n/a",
       last?.draft ? [{ fraction: last.draft.percent / 100, bg: palette.prompt }] : []),

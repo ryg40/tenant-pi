@@ -1,0 +1,8 @@
+{
+  "name": "agent-mail",
+  "version": "0.1.0",
+  "description": "SessionStart and UserPromptSubmit hooks run agent_mail.py check with its 5-minute cache and add one context line only when agent mail waits. install.sh --with agent-mail installs this plugin; a host without the module has no such hook.",
+  "author": { "name": "The tenant-pi authors" },
+  "license": "MIT",
+  "keywords": ["agent-mail", "hooks"]
+}

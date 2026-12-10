@@ -5,8 +5,8 @@
 	import { untrack } from 'svelte';
 	import type { ConfiguratrInventory, ConfiguratrSkill, SkillChange } from '../client/configuratr.ts';
 
-	type Harness = 'claude' | 'pi' | 'agy';
-	const HARNESSES: readonly Harness[] = ['claude', 'pi', 'agy'];
+	type Harness = 'claude' | 'pi';
+	const HARNESSES: readonly Harness[] = ['claude', 'pi'];
 
 	let {
 		skills,
@@ -146,15 +146,14 @@
 <p class="cfg-note">
 	A mark says that a skill place of the harness holds this skill folder of the kit: a link to it, or the copy of a
 	Walkr skill that the Walkr setup wrote. The places: <code>~/.claude/skills</code> for Claude Code;
-	<code>~/.agents/skills</code>, the profile, its <code>skills</code> list and its local package entries for Pi;
-	<code>~/.gemini/config/skills</code> for agy.
+	<code>~/.agents/skills</code>, the profile, its <code>skills</code> list and its local package entries for Pi.
 </p>
 {#if version}
 	<p class="cfg-note cfg-edit-note">
-		Review lists each changed box with its link or settings entry; nothing changes before Save. For Claude Code and
-		agy, Save removes or adds only a link into the kit, and keeps the off choice in the off record
-		<code>~/.local/share/tenant-pi/skills-off.json</code>: <code>install.sh</code> and
-		<code>scripts/kit_agy.py</code> link no skill that it names, and on takes the name out. For Pi, Save writes a
+		Review lists each changed box with its link or settings entry; nothing changes before Save. For Claude Code,
+		Save removes or adds only a link into the kit, and keeps the off choice in the off record
+		<code>~/.local/share/tenant-pi/skills-off.json</code>: <code>install.sh</code> links no skill that it names,
+		and on takes the name out. For Pi, Save writes a
 		<code>-</code> or <code>+</code> entry in the <code>skills</code> list of the profile settings, with a backup copy;
 		an install keeps these entries. A locked box says why it cannot change here. A new session of the harness gets
 		the change.

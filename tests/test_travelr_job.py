@@ -248,47 +248,42 @@ class TravelrJobTests(unittest.TestCase):
         self.assertEqual(['pi', 'remote-sess-1'], remote_job['sessionKey'].split(':')[-2:])
 
     def test_seen_mark_prevents_second_job(self):
-        now = datetime.now(timezone.utc) - timedelta(minutes=15)
-        agy_root = self.home / '.gemini' / 'antigravity-cli'
-        conv_id = 'agy-conv-1'
-        _write_jsonl(agy_root / 'history.jsonl', [
-            {'conversationId': conv_id, 'workspace': str(self.repo)},
-        ])
-        transcript = agy_root / 'brain' / conv_id / '.system_generated' / 'logs' / 'transcript.jsonl'
-        _write_jsonl(transcript, [
-            {
-                'step_index': 1, 'source': 'USER_EXPLICIT', 'type': 'USER_INPUT', 'status': 'DONE',
-                'created_at': _iso(now - timedelta(minutes=4)),
-                'content': '<USER_REQUEST>\nInspect the docs.\n</USER_REQUEST>',
-            },
-            {
-                'step_index': 2, 'type': 'PLANNER_RESPONSE', 'status': 'DONE',
-                'created_at': _iso(now - timedelta(minutes=3)),
-                'content': 'Checked the docs.',
-            },
-            {
-                'step_index': 3, 'source': 'USER_EXPLICIT', 'type': 'USER_INPUT', 'status': 'DONE',
-                'created_at': _iso(now - timedelta(minutes=2)),
-                'content': '<USER_REQUEST>\nSummarize the result.\n</USER_REQUEST>',
-            },
-            {
-                'step_index': 4, 'type': 'PLANNER_RESPONSE', 'status': 'DONE',
-                'created_at': _iso(now),
-                'content': 'Summary complete.\n\n## Next\n\n- **[A]** Owner: Review.',
-            },
-        ])
-        _set_old_mtime(transcript, minutes=15)
+        self.write_pi_session('coord-seen-1', ['Inspect the docs.', 'Summarize the result.'])
 
-        first = self.run_servr('travelr', 'job', '--harness', 'agy', '--cwd', str(self.repo))
+        first = self.run_servr('travelr', 'job', '--harness', 'pi', '--cwd', str(self.repo))
         self.assertEqual(0, first.returncode, first.stderr.decode('utf-8', 'replace'))
         jobs = list((self.travelr_dir / 'jobs').glob('*.json'))
         self.assertEqual(1, len(jobs))
         # Simulate the runner consuming the queued job; the seen mark must still prevent a second job.
         jobs[0].unlink()
 
-        second = self.run_servr('travelr', 'job', '--harness', 'agy', '--cwd', str(self.repo))
+        second = self.run_servr('travelr', 'job', '--harness', 'pi', '--cwd', str(self.repo))
         self.assertEqual(0, second.returncode, second.stderr.decode('utf-8', 'replace'))
         self.assertEqual([], list((self.travelr_dir / 'jobs').glob('*.json')))
+
+    def test_a_queued_job_of_the_retired_harness_agy_still_loads(self):
+        # Defect: an outbox or queued job that an older client wrote with harness agy is refused, so its session
+        # never reaches the records and the runner fails on it.
+        now_iso = _iso(datetime.now(timezone.utc))
+        old_job = {
+            'schemaVersion': 1,
+            'sessionKey': 'workstation:agy:old-sess-1',
+            'repo': 'sample-repo',
+            'host': 'workstation',
+            'endedAt': now_iso,
+            'outcome': None,
+            'events': [{'id': 'E1', 'type': 'owner', 'text': 'Inspect the docs.'}],
+            'harness': 'agy',
+            'createdAt': now_iso,
+        }
+        raw = json.dumps(old_job).encode('utf-8')
+        self.assertEqual(old_job, travelr_job.parse_job_bytes(raw))
+        done = self.run_servr('travelr', 'put', '-', stdin_bytes=raw)
+        self.assertEqual(0, done.returncode, done.stderr.decode('utf-8', 'replace'))
+        listed = self.run_servr('travelr', 'jobs')
+        self.assertEqual(0, listed.returncode, listed.stderr.decode('utf-8', 'replace'))
+        keys = [line.split('\t')[0] for line in listed.stdout.decode('utf-8').splitlines()]
+        self.assertEqual([old_job['sessionKey']], keys)
 
     def test_put_rejects_event_text_over_300_chars(self):
         now_iso = _iso(datetime.now(timezone.utc))

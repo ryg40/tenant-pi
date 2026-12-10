@@ -68,6 +68,7 @@ function loadFake() {
   const calls: string[] = [];
   const entries: { type: string; data: Record<string, unknown> }[] = [];
   const handlers = new Map<string, Handler[]>();
+  const widget: { render?: (width: number) => string[] } = {};
   const record = (name: string) => (..._args: unknown[]) => { calls.push(name); };
   const pi = new Proxy({
     on: (name: string, handler: Handler) => { handlers.set(name, [...handlers.get(name) ?? [], handler]); },
@@ -75,7 +76,7 @@ function loadFake() {
   } as Record<string, unknown>, { get: (target, key: string) => target[key] ?? record(key) }) as unknown as ExtensionAPI;
   const ui = new Proxy({} as Record<string, unknown>, {
     get: (_target, key: string) => key === "setWidget"
-      ? (name: string, factory: unknown, options: unknown) => { calls.push(`ui.setWidget:${name}:${JSON.stringify(options)}`); if (typeof factory === "function") factory({ requestRender() {} }, {}); }
+      ? (name: string, factory: unknown, options: unknown) => { calls.push(`ui.setWidget:${name}:${JSON.stringify(options)}`); if (typeof factory === "function") Object.assign(widget, factory({ requestRender() {} }, {})); }
       : record(`ui.${key}`),
   });
   const ctx = { hasUI: true, mode: "tui", ui };
@@ -84,7 +85,7 @@ function loadFake() {
   try { extension(pi); } finally { if (previous === undefined) delete process.env[ENV]; else process.env[ENV] = previous; }
   const results: unknown[] = [];
   const emit = async (name: string, event: object = {}) => { for (const h of handlers.get(name) ?? []) results.push(await h({ type: name, ...event }, ctx)); };
-  return { calls, entries, results, emit };
+  return { calls, entries, results, emit, widget };
 }
 
 test("loading and feeding events registers no tool and sends nothing to the model", async () => {
@@ -155,4 +156,45 @@ test("while off, loading registers no handler and makes no call on pi", () => {
   process.env[ENV] = "off";
   try { extension(pi); } finally { if (previous === undefined) delete process.env[ENV]; else process.env[ENV] = previous; }
   assert.deepEqual(calls, []);
+});
+
+// A recorded shape of a long thinking turn: message_start, thinking deltas, then the last chunk with `timings`.
+async function streamTurn(fake: ReturnType<typeof loadFake>, deltas: number, onStream?: () => Promise<void>) {
+  const message = { role: "assistant", timestamp: 1_000_000, usage: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0 } };
+  await fake.emit("session_start", { reason: "startup" });
+  await fake.emit("message_start", { message });
+  for (let i = 0; i < deltas; i++) {
+    await fake.emit("message_update", { message, assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "tok", partial: message } });
+  }
+  await onStream?.();
+  await fake.emit("provider_stream_event", { provider: "p", api: "openai-completions", model: "m", data: chunk });
+  await fake.emit("message_end", { message: { ...message, durationMs: 5000, usage: { ...message.usage, output: 300 } } });
+}
+
+test("while a request streams, the decode row shows a live rate and token count, never srv", async () => {
+  const fake = loadFake();
+  let during: string[] = [];
+  await streamTurn(fake, 40, async () => {
+    await new Promise(resolve => setTimeout(resolve, 30));
+    during = fake.widget.render?.(120) ?? [];
+  });
+  const decodeRow = during[0] ?? "";
+  assert.match(decodeRow, /\blive\b/);
+  assert.match(decodeRow, /live \d+(\.\d+)? tok\/s/);
+  assert.match(decodeRow, /\b40 tok\b/);
+  assert.doesNotMatch(decodeRow, /\bsrv\b/);
+  // After message_end the decode row shows the server value of the finished request, with no live mark.
+  const after = fake.widget.render?.(120)[0] ?? "";
+  assert.match(after, /\bsrv\b/);
+  assert.doesNotMatch(after, /\blive\b/);
+});
+
+test("the live count changes neither the session entry nor the srv values: one entry per request", async () => {
+  const withLive = loadFake(), without = loadFake();
+  await streamTurn(withLive, 250);
+  await streamTurn(without, 1);
+  assert.equal(withLive.entries.length, 1);
+  const strip = (data: Record<string, unknown>) => ({ ...data, firstDeltaMs: typeof data.firstDeltaMs });
+  assert.deepEqual(strip(withLive.entries[0].data), strip(without.entries[0].data));
+  assert.deepEqual(withLive.entries[0].data.decode, { tps: 100, tokens: 300, seconds: 3, source: "srv" });
 });

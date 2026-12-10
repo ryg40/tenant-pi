@@ -2184,7 +2184,13 @@ def public_route(handler, path, raw):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    # HTTP/1.1 keeps the connection open for the next request. Each answer has a Content-Length (send)
+    # or closes the connection (close_connection: a stream, a WebSocket, a request with a body).
+    protocol_version = 'HTTP/1.1'
+    # The socket timeout of each read: it also ends an idle keep-alive connection after 30 s.
     timeout = 30
+    # TCP_NODELAY (StreamRequestHandler.setup): the body does not wait for the ACK of the headers. UnixHandler: off.
+    disable_nagle_algorithm = True
     # The public origin for a public request (admitted), else None.
     public = None
     # The Set-Cookie value that renews the session cookie of this answer, else None.
@@ -2201,6 +2207,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def version_string(self):
         return store_lib.SERVICE
 
+    def log_error(self, format, *args):
+        # The timeout of an idle keep-alive connection is its normal end, not an error.
+        if format.startswith('Request timed out'):
+            return
+        super().log_error(format, *args)
+
     def log_message(self, format, *args):
         # The path of the Compare page and of its frames holds the page secret: the log never holds it.
         log(walkr_front.mask(self.address_string() + ' ' + format % args))
@@ -2214,6 +2226,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # A 304 has no body, and its Content-Length would have to be the length of the full answer: send none.
         if answer.status != 304:
             headers['Content-Length'] = str(len(wire_body))
+        # A request with a body: the route may not have read all of it, and the rest would be read as the next
+        # request. The connection closes after this answer (send_header sets close_connection). Each Content-Length
+        # counts: two of them (0 and then 5) would hide the body behind the first one.
+        lengths = self.headers.get_all('Content-Length') or []
+        if len(lengths) > 1 or any(value.strip() != '0' for value in lengths) or 'Transfer-Encoding' in self.headers:
+            headers['Connection'] = 'close'
         for name, value in headers.items():
             self.send_header(name, value)
         self.end_headers()
@@ -2221,6 +2239,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(wire_body)
 
     def route(self):
+        self.public = None
         self.cookie = None
         self.has_session = False
         self.tailnet = None
@@ -2301,7 +2320,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception as error:  # one failed request must not stop the server
             log(walkr_front.mask(f'error: {type(error).__name__}: {error}'))
             result = text(500, 'server error')
-        if result is not None:
+        if result is None:
+            # The route wrote its own answer (an event stream, a WebSocket): the connection ends with it.
+            self.close_connection = True
+        else:
             app_version(self, result)
             self.send(result, body=self.command != 'HEAD')
             if result.status >= 400:
@@ -2353,6 +2375,9 @@ class QuietDrops:
 
 class Server(QuietDrops, http.server.ThreadingHTTPServer):
     daemon_threads = True
+    # A burst of parallel connects overflows the default backlog of 5: the kernel drops the SYN, and the client
+    # retries it after 1 s. The same queue as UnixServer.
+    request_queue_size = 128
 
     def __init__(self, port, store, hub=None, memory=None, public=None, logins=None, cli_token='', public_site=True,
                  tailnet_conflict=None, rail=None, rail_host_name=None, app_pages=()):
@@ -2408,6 +2433,8 @@ class Server(QuietDrops, http.server.ThreadingHTTPServer):
 
 class UnixHandler(Handler):
     """A request of the Unix socket. Its peer has no address (client_address is ''), so the log names it `unix`."""
+    # A Unix socket has no TCP options.
+    disable_nagle_algorithm = False
 
     def address_string(self):
         return 'unix'

@@ -21,7 +21,7 @@ or keep; off: leave it), and an item that is not a choice keeps the plan of the 
 Enter confirms only a plan of the planner: after a failure, Enter in the plan view asks the planner again.
 Without a planner, Enter confirms the estimate.
 Output on stdout, one line:
-  {"enable": [...], "disable": [...], "consent": [...], "runtime": "pi|pi-bolt", "confirmed": true|false}
+  {"enable": [...], "disable": [...], "consent": [...], "runtime": "pi|<absolute path>", "confirmed": true|false}
 Each item of the screen is in `enable` or `disable`. `consent` lists the requested items: an item that
 needs consent and that the screen turned on. The caller asks for that consent before it installs them.
 Exit 0 on confirm, 1 on an abort (q or Ctrl-C) only, 2 on an error: one line on stderr, also for an
@@ -40,7 +40,7 @@ Options for a caller such as install.sh:
   --requires A=B    A needs B (repeatable): A on turns B on, and B off turns A off
   --no-remove       the caller removes no item that the screen turns off: an installed item that is off keeps
                     the plan `keep`. A `remove` plan of the inventory or of --replaces stays.
-  --hide A,B        the screen leaves out these catalog items and their inventory rows (agy in a clone without it)
+  --hide A,B        the screen leaves out these catalog items and their inventory rows (items that this clone does not hold)
   --runtime NAME    the runtime at the start (default: pi)
   --runtimes A,B    the runtimes that `r` switches between (default: the start runtime only); without a planner,
                     `r` offers no other runtime, because the screen cannot read the state for it
@@ -75,7 +75,7 @@ CATALOG_TEXT = ('name', 'group', 'title', 'description', 'when_on', 'when_off', 
 DEFAULTS = ('on', 'off', 'ask')
 INVENTORY_KEYS = ('profile', 'runtime', 'items')
 INVENTORY_FIELDS = ('name', 'group', 'installed', 'active', 'version_installed', 'version_pinned', 'state_source', 'plan')
-RUNTIMES = ('pi', 'pi_bolt', 'node', 'python')
+RUNTIMES = ('pi', 'node', 'python')
 RUNTIME_FIELDS = ('installed', 'required', 'status')
 STATUSES = ('match', 'untested_in_range', 'mismatch', 'missing', 'unparsed')
 NO_DESCRIPTION = 'no description: config/catalog.json has no entry for this item'
@@ -242,7 +242,7 @@ class Model:
                  replaces=(), planner=None, requires=(), hide=()):
         groups, entries = read_catalog(catalog)
         states = read_inventory(inventory)
-        # --hide: items that this clone does not hold, for example agy in the core edition. The screen leaves them out.
+        # --hide: items that this clone does not hold. The screen leaves them out.
         entries = {name: entry for name, entry in entries.items() if name not in hide}
         states = {name: found for name, found in states.items() if name not in hide}
         missing = [text(name) for name in entries if name not in states]
@@ -287,7 +287,7 @@ class Model:
         self.message = '; '.join(notes)
 
     def load_runtime(self, inventory):
-        """The installed version and the pin (`required`) of each runtime key: pi, pi_bolt, node, python."""
+        """The installed version and the pin (`required`) of each runtime key: pi, node, python."""
         self.versions = {key: (text(value['installed']), text(value['required']))
                          for key, value in inventory['runtime'].items()}
         self.states_runtime = self.runtime
@@ -482,7 +482,7 @@ class Model:
 
     def runtime_text(self):
         """The runtime with its installed version and its pin, for example `pi 1.5.0, pin 1.5.0`."""
-        installed, pinned = self.versions.get('pi_bolt' if self.runtime == 'pi-bolt' else 'pi', ('', ''))
+        installed, pinned = self.versions.get('pi', ('', ''))
         return self.runtime + ' ' + (installed or 'not found') + (', pin ' + pinned if pinned else '')
 
     def switch_runtime(self):
@@ -1099,7 +1099,7 @@ def main(argv=None):
     parser.add_argument('--exclusive', action='append', default=[])
     parser.add_argument('--replaces', action='append', default=[])
     parser.add_argument('--requires', action='append', default=[])
-    parser.add_argument('--hide', help='items that the screen leaves out, for example agy in a clone without it')
+    parser.add_argument('--hide', help='items that the screen leaves out, for example an item that this clone does not hold')
     parser.add_argument('--no-remove', action='store_true')
     parser.add_argument('--runtime', default='pi')
     parser.add_argument('--runtimes', default='')

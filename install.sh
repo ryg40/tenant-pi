@@ -98,12 +98,12 @@ desktop_module=computer-use
 [ "$(uname -s)" = Darwin ] && desktop_module=computer-use-macos
 # all means every optional module of this platform; it stands alone.
 optional_modules=wiki,hermes,mcp,$desktop_module,okknow,servr,heliumpublic,walkr,memory
-# agy is a module for another harness (Antigravity CLI), so all leaves it out, as mcp-codemode. all leaves out
+# mcp-codemode replaces mcp, so all leaves it out. all leaves out
 # memory-search too: its tool guidelines go into each prompt, and its main store openviking is a manual module.
+# all leaves out agent-mail at first: its hooks run a tracker check in each session.
 # The AWS rows: the components of config/manifest.json with a git source (scripts/kit_aws.py). all leaves them out.
 aws_modules=aws-core,aws-agents,aws-data-analytics,aws-agents-for-devsecops,aws-startup-advisor,aws-emulator
-manual_modules="mcp-codemode, memory-search"
-[ -d "$kit/packages/agy" ] && manual_modules="$manual_modules, agy"
+manual_modules="mcp-codemode, memory-search, agent-mail"
 # The checks of a --with value that ask nothing and write nothing. A refused platform exits before the first write.
 check_modules() {
   case ,$modules, in
@@ -129,9 +129,9 @@ check_modules() {
         *,mcp,*) fail "choose one of mcp and mcp-codemode; see docs/guides/modules.md#mcp-with-codemode" ;;
       esac ;;
   esac
-  # agy is in the full edition only: a clone without the agy package (the core edition) refuses it before a write.
+  # The module agy is retired: refuse it before a write.
   case ,$modules, in
-    *,agy,*) [ -d "$kit/packages/agy" ] || fail "agy is not in this edition" ;;
+    *,agy,*) fail "agy is retired; the kit has no agy module. Use Pi with a Gemini model (google-ai-ultra/gemini-4-neon)" ;;
   esac
   case ,$modules, in
     *,computer-use,*) [ "$(uname -s)" = Linux ] || fail "computer-use supports Linux only. On macOS use computer-use-macos; see docs/guides/modules.md#computer-use" ;;
@@ -162,7 +162,7 @@ if [ "$inventory" = yes ]; then
   exec python3 "$kit/scripts/kit_inventory.py" "$@"
 fi
 if [ -z "$shell" ]; then ask 'Shell [bash/zsh/none]:'; shell=$answer; fi
-# The Pi runtime: --runtime, else the choice in the launcher of an upgrade, else a question, else pi.
+# The Pi runtime: --runtime, else the choice in the launcher of an upgrade, else pi.
 if [ -z "$runtime_choice" ] && [ "$mode" = upgrade ]; then
   case $name in
     '' | *[!a-z0-9-]*) ;;
@@ -185,11 +185,7 @@ if [ -z "$modules" ] && [ "$ui" != plain ] && [ "$approved" != yes ] &&
       if [ ! -f "$kit/scripts/kit_inventory.py" ] || [ ! -f "$kit/config/catalog.json" ]; then
         echo 'tui:     no scripts/kit_inventory.py or config/catalog.json in this clone, so the plain questions follow' >&2
       else
-        runtimes=$runtime_choice
-        if [ -z "$runtimes" ]; then
-          runtimes=pi
-          if command -v pi >/dev/null 2>&1 && command -v pi-bolt >/dev/null 2>&1; then runtimes=pi,pi-bolt; fi
-        fi
+        runtimes=${runtime_choice:-pi}
         # The inventory reads state only, with the choices that are known now. The screen draws on the terminal and
         # prints the selection JSON. It runs the same inventory command with --with of its selection (and --runtime
         # after r) for the plan, as the dry run does. DUMMIES is no choice there: --dummies sets the plan of its row,
@@ -202,16 +198,13 @@ if [ -z "$modules" ] && [ "$ui" != plain ] && [ "$approved" != yes ] &&
         [ -z "$claude_aws" ] || set -- "$@" --claude-aws
         [ "$adopt" = no ] || set -- "$@" --adopt-aws
         [ -z "$runtime_choice" ] || set -- "$@" --runtime "$runtime_choice"
-        # A clone without the agy package (the core edition) has no agy: the screen leaves out its item.
-        tui_hide=
-        [ -d "$kit/packages/agy" ] || tui_hide=agy
         # Ctrl-C ends the run as q does. The screen restores the terminal first; the trap runs after it exits.
         trap 'fail "cancelled"' INT
         if ! profile_state=$(python3 "$kit/scripts/kit_inventory.py" "$@"); then
           echo 'tui:     the inventory did not run (see the line above), so the plain questions follow' >&2
         elif selection=$(printf '%s\n' "$profile_state" |
-            python3 "$kit/scripts/kit_tui.py" --inventory - --catalog "$kit/config/catalog.json" --no-remove --hide "$tui_hide" \
-              --choices "$optional_modules,mcp-codemode,memory-search,agy,$aws_modules" --exclusive mcp,mcp-codemode --replaces mcp-codemode=mcp \
+            python3 "$kit/scripts/kit_tui.py" --inventory - --catalog "$kit/config/catalog.json" --no-remove \
+              --choices "$optional_modules,mcp-codemode,memory-search,agent-mail,$aws_modules" --exclusive mcp,mcp-codemode --replaces mcp-codemode=mcp \
               --requires aws-agents=aws-core --requires aws-data-analytics=aws-core \
               --requires aws-agents-for-devsecops=aws-core --requires aws-startup-advisor=aws-core \
               --runtime "${runtimes%%,*}" --runtimes "$runtimes" -- python3 "$kit/scripts/kit_inventory.py" "$@"); then
@@ -234,7 +227,7 @@ print(",".join(name for name in data["consent"] if name in known and name in dat
                and name not in ("computer-use", "computer-use-macos")))
 # DUMMIES is active in the profile: its block is there and the Pi switch is on.
 print("on" if "dummies" in data["enable"] else "")
-' "$optional_modules,mcp-codemode,memory-search,agy,$aws_modules") || fail "the selection of the screen is not valid"
+' "$optional_modules,mcp-codemode,memory-search,agent-mail,$aws_modules") || fail "the selection of the screen is not valid"
           modules=$(printf '%s\n' "$parsed" | sed -n 1p)
           [ -n "$runtime_choice" ] || runtime_choice=$(printf '%s\n' "$parsed" | sed -n 2p)
           tui_consent=$(printf '%s\n' "$parsed" | sed -n 3p)
@@ -250,8 +243,8 @@ print("on" if "dummies" in data["enable"] else "")
       fi ;;
   esac
 fi
-# all holds mcp, and mcp-codemode replaces it, so all leaves out mcp-codemode. all leaves out memory-search, agy and the
-# AWS rows too.
+# all holds mcp, and mcp-codemode replaces it, so all leaves out mcp-codemode. all leaves out memory-search, agent-mail
+# and the AWS rows too.
 if [ -z "$modules" ]; then ask "Optional modules [$optional_modules, $manual_modules, $aws_modules, all or none]:"; modules=$answer; asked=yes; fi
 check_modules
 # A module that needs consent and that the screen turned on gets an explicit yes here. A no cancels the run.
@@ -295,14 +288,11 @@ elif [ -z "$dummies" ] && [ "$asked" = yes ]; then
   ask 'DUMMIES reports: a coordinator session ends each reply with a compact report for a junior developer, and next-prompt drafts the next action. Turn it on for Pi? All your profiles share the switch; the autostart block goes into this profile. [y/N]'
   case $answer in y | Y | yes | Yes) dummies=yes ;; *) dummies= ;; esac
 fi
-if [ -z "$runtime_choice" ] && [ "$approved" != yes ] && command -v pi >/dev/null 2>&1 && command -v pi-bolt >/dev/null 2>&1; then
-  ask 'Pi runtime [pi/pi-bolt]:'; runtime_choice=$answer
-fi
 runtime_choice=${runtime_choice:-pi}
 case $runtime_choice in
-  pi | pi-bolt) runtime=$(command -v "$runtime_choice") || fail "$runtime_choice is not installed; install it separately" ;;
+  pi) runtime=$(command -v pi) || fail "pi is not installed; install it separately" ;;
   /*) runtime=$runtime_choice ;;
-  *) fail "runtime must be pi, pi-bolt or an absolute path" ;;
+  *) fail "runtime must be pi or an absolute path" ;;
 esac
 case $runtime in /*) ;; *) runtime=$(cd "$(dirname "$runtime")" && pwd -P)/${runtime##*/} ;; esac
 export kit mode name shell modules runtime_choice runtime replace dummies plugin optional_modules claude_aws adopt aws_modules
@@ -368,9 +358,9 @@ try:
     if modules == ['none']:
         modules = []
     aws_names = os.environ['aws_modules'].split(',')
-    if any(module not in ('wiki', 'hermes', 'mcp', 'mcp-codemode', 'computer-use', 'computer-use-macos', 'okknow', 'servr', 'heliumpublic', 'walkr', 'memory', 'memory-search', 'questions', 'agy', *aws_names)
+    if any(module not in ('wiki', 'hermes', 'mcp', 'mcp-codemode', 'computer-use', 'computer-use-macos', 'okknow', 'servr', 'heliumpublic', 'walkr', 'memory', 'memory-search', 'agent-mail', 'questions', *aws_names)
            for module in modules):
-        fail('unknown optional module; use ' + os.environ['optional_modules'] + ', mcp-codemode, memory-search, agy, ' + os.environ['aws_modules'] + ', all or none')
+        fail('unknown optional module; use ' + os.environ['optional_modules'] + ', mcp-codemode, memory-search, agent-mail, ' + os.environ['aws_modules'] + ', all or none')
     manifest = json.loads((kit / 'config/manifest.json').read_text())
     # questions is mandatory; accept its old --with name without installing twice. Only an npm source is a Pi package
     # install: okknow, servr, heliumpublic, walkr and memory-search are tree packages, the AWS rows come from one git clone, and
@@ -400,8 +390,15 @@ try:
     heliumpublic_script = heliumpublic_package / 'skills/heliumpublic/scripts/heliumpublic'
     heliumpublic_link = home / '.local/bin/heliumpublic'
     # The memory-search module: the package of the memory chain. Pi loads the tool memory_find and its Pi skill from
-    # the package entry; agy gets the agy skill of the package. It has no dependency, so no npm step.
+    # the package entry. It has no dependency, so no npm step.
     memory_search_package = kit / manifest['components']['memory-search']['source']['path']
+    # The agent-mail module: the package (Pi extension and skill), a command copy beside the kit Betterleaks rules
+    # (agent_mail.py reads .gitleaks.toml beside its own file), its link on PATH and a Claude Code plugin with the hooks.
+    agent_mail_package = kit / manifest['components']['agent-mail']['source']['path']
+    agent_mail_copy = home / '.local/share/tenant-pi/agent-mail'
+    agent_mail_files = {agent_mail_copy / 'agent_mail.py': agent_mail_package / 'agent_mail.py',
+                        agent_mail_copy / '.gitleaks.toml': kit / '.gitleaks.toml'}
+    agent_mail_link = home / '.local/bin/agent_mail.py'
     herdr_role_set_script = kit / 'packages/tenantext/skills/herdr/scripts/role_set.py'
     herdr_role_set_link = home / '.local/bin/herdr-role-set'
     # The Pi commands of the herdr skill: Pi names a prompt after its file, so each command gets a link under its plain
@@ -417,11 +414,6 @@ try:
     runtime = Path(os.environ['runtime'])
     if not runtime.is_file() or not os.access(runtime, os.X_OK):
         fail('runtime must be an executable file: ' + str(runtime))
-    # Herdr knows a Pi agent by the name of the started file. The Pi-Bolt installer links
-    # pi-bolt to a release file named pi, so the launcher starts that file. In the default Linux x86-64 build,
-    # Pi-Bolt 1.3.0 links it to a start script; the launcher keeps the link, and the script ends in the release file pi.
-    if choice == 'pi-bolt' and runtime.resolve().name == 'pi':
-        runtime = runtime.resolve()
     launcher = home / '.local/bin' / name
     startup = home / '.bashrc' if shell == 'bash' else Path(os.environ.get('ZDOTDIR') or str(home)) / '.zshrc'
     if not startup.is_absolute():
@@ -430,12 +422,13 @@ try:
     end = '# <<< tenant-pi ' + name + ' <<<'
     launcher_mark = '# tenant-pi launcher: ' + name
     # With the okknow CLI link of the kit, the launcher puts its directory at the end of PATH.
-    # The same holds for the servr, artifactr, heliumpublic, Walkr and Herdr command links of the kit, which are in the same directory.
+    # The same holds for the servr, artifactr, heliumpublic, agent_mail.py, Walkr and Herdr command links of the kit, which are in the same directory.
     walkr_link = home / '.local/bin/walkr-compare'
     okknow_path = ['export PATH="$PATH":' + shlex.quote(str(okknow_link.parent))] if (
         okknow_link.is_symlink() and okknow_link.resolve() == okknow_script.resolve()
         or any(link.is_symlink() and link.resolve() == script.resolve() for script, link in servr_links.values())
         or heliumpublic_link.is_symlink() and heliumpublic_link.resolve() == heliumpublic_script.resolve()
+        or agent_mail_link.is_symlink() and agent_mail_link.resolve() == (agent_mail_copy / 'agent_mail.py').resolve()
         or walkr_link.is_symlink() and walkr_link.resolve() == (kit / 'packages/walkr/src/walkr-compare.js').resolve()
         or herdr_role_set_script.is_file() and herdr_role_set_link.is_symlink()
         and herdr_role_set_link.resolve() == herdr_role_set_script.resolve()) else []
@@ -457,8 +450,8 @@ try:
         'esac']
     chat_extension = r'''# Keep Pi's help, metadata and commands that need the first argument unchanged.
 case ${1-} in
-  --help|-h|--version|-v|--list-models|auth|install|uninstall|remove|update|list|compile|\
-  config|doctor|mobile-ui|mcp|remote-control|service) ;;
+  --help|-h|--version|-v|--list-models|auth|install|uninstall|remove|update|list|\
+  config|doctor|mcp) ;;
   *)
     tenant_chat_extension=${HERDR_APP_HOME:-"$HOME/.config/herdr-app"}/mods/chat-pane/pi-session.js
     tenant_chat_missing() {
@@ -548,7 +541,8 @@ esac'''
     for desired in ([str(kit / 'packages/tenantext')] + ([str(okknow_package)] if 'okknow' in modules else [])
                     + ([str(servr_package)] if 'servr' in modules else [])
                     + ([str(heliumpublic_package)] if 'heliumpublic' in modules else [])
-                    + ([str(memory_search_package)] if 'memory-search' in modules else [])):
+                    + ([str(memory_search_package)] if 'memory-search' in modules else [])
+                    + ([str(agent_mail_package)] if 'agent-mail' in modules else [])):
         found = False
         tail = '/packages/' + Path(desired).name
         for index, entry in enumerate(packages):
@@ -607,35 +601,13 @@ esac'''
                    for item in manifest['components'][cid]['resources']['skills']]
     if 'heliumpublic' in modules:
         skills += [heliumpublic_package / item for item in manifest['components']['heliumpublic']['resources']['skills']]
+    if 'agent-mail' in modules:
+        # Claude Code gets the skill.
+        skills += [agent_mail_package / item for item in manifest['components']['agent-mail']['resources']['skills']]
     # The skills that the Configuratr page turned off for Claude Code get no link (scripts/kit_skills_off.py); a bad
-    # record counts as no skill turned off. The agy installer of the full edition reads the same record for agy.
+    # record counts as no skill turned off.
     off_names, off_note = kit_skills_off.read(home)
     off_record = kit_skills_off.path(home)
-
-    def agy_step(step):
-        # The kit list of skills for agy: the skills of the Claude Code links above, with a SKILL.md.
-        import subprocess
-        args = [sys.executable, str(kit / 'scripts/kit_agy.py'), step]
-        for skill in skills:
-            if (skill / 'SKILL.md').is_file():
-                args += ['--skill', str(skill)]
-        if 'servr' in modules:
-            args.append('--artifactr')
-        if 'memory-search' in modules:
-            # The agy skill of the memory search; with it, the agy installer of the full edition also links its rule and allow rule.
-            args += ['--skill', str(memory_search_package / 'agy-skills/memory-search')]
-        if 'walkr' in modules:
-            # The Walkr skills of the kit are templates: agy gets links to the copies that the Walkr setup renders.
-            args.append('--walkr')
-        if 'mcp-codemode' in modules:
-            # The codemode server of agy reaches the servers of <profile>/mcp.json that its list file names.
-            args += ['--mcp-codemode', str(profile)]
-        done = subprocess.run(args, capture_output=True, text=True)
-        sys.stderr.write(done.stderr)
-        for line in done.stdout.splitlines():
-            print(line if line.startswith('agy:') else 'agy: ' + line)
-        if done.returncode:
-            fail('scripts/kit_agy.py ' + step + ' exited ' + str(done.returncode))
 
     def okknow_link_state():
         # Make or replace only a link of this kit; keep another okknow command.
@@ -660,6 +632,21 @@ esac'''
         if heliumpublic_link.is_symlink() and (not heliumpublic_link.exists() or heliumpublic_link.resolve().is_relative_to(kit.resolve())):
             return None
         return 'skipped: ' + str(heliumpublic_link) + ' exists and is not a link of this kit'
+
+    def agent_mail_link_state():
+        # Make or replace only a link to the command copy or into this kit (also dangling); keep another command.
+        link = agent_mail_link
+        if not link.exists() and not link.is_symlink():
+            return None
+        if link.is_symlink() and (not link.exists() or link.resolve() == (agent_mail_copy / 'agent_mail.py').resolve()
+                                  or link.resolve().is_relative_to(kit.resolve())):
+            return None
+        return 'skipped: ' + str(link) + ' exists and is not a link of this kit'
+
+    def agent_mail_changes():
+        # The files of the command copy that differ from the kit: the run writes only these.
+        return [dest for dest, src in agent_mail_files.items()
+                if dest.is_symlink() or not dest.is_file() or dest.read_bytes() != src.read_bytes()]
 
     def herdr_link_state(link):
         # Make or replace only a link into this kit (also dangling); keep another command, prompt or link.
@@ -738,9 +725,7 @@ esac'''
             print(block, end='')
         else:
             print('alias: none (shell setup disabled)\nstartup: none')
-        if choice == 'pi-bolt':
-            print('herdr: none (pi-bolt has its own Herdr reporter)')
-        elif shutil.which('herdr'):
+        if shutil.which('herdr'):
             print('herdr: Pi integration in ' + str(profile / 'extensions'))
         if herdr_role_set_script.is_file():
             print('herdr: CLI link ' + str(herdr_role_set_link)
@@ -769,11 +754,6 @@ esac'''
         if 'computer-use-macos' in modules:
             print('settings pi-computer-use: ' + json.dumps(settings['pi-computer-use'], ensure_ascii=True)
                   + ' (no driver start and no macOS grant during the install)')
-        # Pi-Bolt runs on Bun, so the qmd index of the wiki opens SQLite with bun:sqlite. On macOS
-        # that SQLite loads the sqlite-vec extension only from a Homebrew SQLite at these paths.
-        brew_sqlite = ('/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib', '/usr/local/opt/sqlite/lib/libsqlite3.dylib')
-        if 'wiki' in modules and choice == 'pi-bolt' and sys.platform == 'darwin' and not any(Path(p).exists() for p in brew_sqlite):
-            print('note: wiki vector search on Pi-Bolt needs Homebrew SQLite: brew install sqlite; see docs/guides/macos.md#optional-modules')
         if 'walkr' in modules:
             # Walkr has its own installer for the skills and the Pi prompts; the kit runs it after the profile step.
             print('walkr: package ' + str(kit / manifest['components']['walkr']['source']['path'])
@@ -809,9 +789,18 @@ esac'''
             print('heliumpublic: package ' + str(heliumpublic_package))
             print('heliumpublic: CLI link ' + str(heliumpublic_link)
                   + (' (' + heliumpublic_link_state() + ')' if heliumpublic_link_state() else ''))
-        if 'agy' in modules:
-            # The lines of the agy step; the step writes only when <home>/.gemini/config exists.
-            agy_step('plan')
+        if 'agent-mail' in modules:
+            print('agent-mail: package ' + str(agent_mail_package)
+                  + ' (Pi loads its extension, which adds one line when agent mail waits, and its skill)')
+            changes = agent_mail_changes()
+            print('agent-mail: command copy ' + str(agent_mail_copy) + ' with the kit Betterleaks rules .gitleaks.toml'
+                  + (' (writes ' + ', '.join(dest.name for dest in changes) + ')' if changes else ' (unchanged)'))
+            print('agent-mail: CLI link ' + str(agent_mail_link)
+                  + (' (' + agent_mail_link_state() + ')' if agent_mail_link_state() else ''))
+            if (home / '.claude').is_dir():
+                print('agent-mail: Claude Code plugin agent-mail@agent-mail with the check hooks'
+                      + (' (install from ' + str(agent_mail_package) + ' when absent, else update)'
+                         if shutil.which('claude') else ' skipped: no claude command on PATH'))
         if os.environ.get('dummies') == 'yes':
             print('DUMMIES: on for Pi, shared by all profiles of this user; autostart block in the instruction file of the profile, else a new AGENTS.md')
         for line in aws_lines + kit_aws.plan_lines(home, profile, aws_rows, modules, os.environ.get('claude_aws') == 'yes',
@@ -905,6 +894,25 @@ esac'''
                 heliumpublic_link.unlink()
             heliumpublic_link.symlink_to(heliumpublic_script)
             print('heliumpublic: ' + str(heliumpublic_link))
+    elif action == 'agent-mail-cli':
+        # The command copy beside the kit Betterleaks rules, then the link on PATH. A repeat run writes nothing.
+        if agent_mail_copy.is_symlink() or (agent_mail_copy.exists() and not agent_mail_copy.is_dir()):
+            fail('refusing ' + str(agent_mail_copy) + ': it is not a folder')
+        agent_mail_copy.mkdir(parents=True, exist_ok=True)
+        for dest in agent_mail_changes():
+            if dest.is_symlink():
+                fail('refusing a symlink ' + str(dest))
+            put(dest, agent_mail_files[dest].read_text(), 0o755 if dest.suffix == '.py' else 0o644)
+            print('agent-mail: ' + str(dest))
+        state = agent_mail_link_state()
+        if state:
+            print(state, file=sys.stderr)
+        elif not (agent_mail_link.is_symlink() and agent_mail_link.resolve() == (agent_mail_copy / 'agent_mail.py').resolve()):
+            agent_mail_link.parent.mkdir(parents=True, exist_ok=True)
+            if agent_mail_link.is_symlink():
+                agent_mail_link.unlink()
+            agent_mail_link.symlink_to(agent_mail_copy / 'agent_mail.py')
+            print('agent-mail: ' + str(agent_mail_link))
     elif action == 'herdr-links':
         links = [(herdr_role_set_link, herdr_role_set_script)] if herdr_role_set_script.is_file() else []
         if herdr_prompts_state():
@@ -921,8 +929,6 @@ esac'''
                 link.unlink()
             link.symlink_to(target)
             print('herdr:   ' + str(link))
-    elif action == 'agy':
-        agy_step('apply')
     elif action == 'okknow-mcp':
         # Only the command of a header helper enters the file, never a credential.
         import subprocess
@@ -977,10 +983,12 @@ esac'''
         else:
             print('plugin:  ' + PLUGIN + ' ' + version + ' differs from the kit pin ' + pin
                   + '; see docs/guides/modules.md#computer-use')
-    elif action == 'tenantext-plugin':
-        # The kit plugin for the user: add the marketplace and install the plugin when absent, else update both.
+    elif action in ('tenantext-plugin', 'agent-mail-plugin'):
+        # A kit plugin for the user: add the marketplace and install the plugin when absent, else update both.
         import subprocess
         claude_env = {k: v for k, v in os.environ.items() if k != 'CLAUDE_CONFIG_DIR'}
+        plugin_id, plugin_source = ((TENANTEXT_PLUGIN, kit / 'packages/tenantext') if action == 'tenantext-plugin'
+                                    else ('agent-mail@agent-mail', agent_mail_package))
 
         def claude(*args):
             done = subprocess.run(['claude', *args], env=claude_env)
@@ -997,21 +1005,21 @@ esac'''
             except (ValueError, TypeError) as error:
                 fail('cannot parse `claude ' + ' '.join(args) + ' --json` (' + type(error).__name__ + ')')
 
-        market = TENANTEXT_PLUGIN.split('@')[1]
+        market = plugin_id.split('@')[1]
         known = any(item.get('name') == market for item in listed('plugin', 'marketplace', 'list'))
-        installed = any(item.get('id') == TENANTEXT_PLUGIN and item.get('scope') == 'user'
+        installed = any(item.get('id') == plugin_id and item.get('scope') == 'user'
                         for item in listed('plugin', 'list'))
         # A marketplace of the user keeps its source; the update reads it again.
         if not known:
-            claude('plugin', 'marketplace', 'add', str(kit / 'packages/tenantext'))
+            claude('plugin', 'marketplace', 'add', str(plugin_source))
         elif installed:
             claude('plugin', 'marketplace', 'update', market)
         if installed:
-            claude('plugin', 'update', TENANTEXT_PLUGIN, '--scope', 'user')
-            print('plugin:  ' + TENANTEXT_PLUGIN + ' updated')
+            claude('plugin', 'update', plugin_id, '--scope', 'user')
+            print('plugin:  ' + plugin_id + ' updated')
         else:
-            claude('plugin', 'install', TENANTEXT_PLUGIN, '--scope', 'user')
-            print('plugin:  ' + TENANTEXT_PLUGIN + ' installed for the user')
+            claude('plugin', 'install', plugin_id, '--scope', 'user')
+            print('plugin:  ' + plugin_id + ' installed for the user')
     elif action == 'alias' and shell != 'none':
         startup.parent.mkdir(parents=True, exist_ok=True)
         launcher.parent.mkdir(parents=True, exist_ok=True)
@@ -1119,9 +1127,7 @@ set -- mcp --kit "$kit" --profile "$profile" --with "$modules"
 python3 "$kit/scripts/kit_aws.py" "$@" || aws_failed=yes
 # Herdr reads the transcript path of a Pi pane from its Pi integration. Pi loads it from <profile>/extensions.
 # The step is best effort: a failure prints a warning and the install still exits 0.
-if [ "$runtime_choice" = pi-bolt ]; then
-  echo "herdr:   runtime pi-bolt has its own Herdr reporter, so no Herdr Pi integration"
-elif command -v herdr >/dev/null 2>&1; then
+if command -v herdr >/dev/null 2>&1; then
   PI_CODING_AGENT_DIR=$profile herdr integration install pi ||
     echo "herdr:   warning: the Herdr Pi integration step failed; the install continues" >&2
 else
@@ -1168,6 +1174,11 @@ esac
 heliumpublic_failed=no
 case ,$modules, in
   *,heliumpublic,*) helper heliumpublic-cli || heliumpublic_failed=yes ;;
+esac
+# agent-mail: the command copy with the kit Betterleaks rules and its link agent_mail.py. The run makes no tracker call.
+agent_mail_failed=no
+case ,$modules, in
+  *,agent-mail,*) helper agent-mail-cli || agent_mail_failed=yes ;;
 esac
 # The Walkr setup makes ~/.claude when it is absent. The Claude skill links of the kit follow the state before it.
 claude_dir=no; [ -d "$HOME/.claude" ] && claude_dir=yes
@@ -1254,31 +1265,6 @@ PY
       fi
     fi ;;
 esac
-# agy (full edition only): the rules, the kit skills, the command rules and, with the OpenViking Claude Code plugin, the memory hooks in
-# ~/.gemini/config (handled by the agy installer). With walkr, also the links to the Walkr skills that the Walkr setup renders
-# into ~/.agents/skills, so this step runs after the walkr step. Without that folder the step prints one line and
-# writes nothing. A later run without agy removes nothing: the remove subcommand of the agy installer does that.
-# With mcp-codemode too: first the dependencies of the codemode server of agy (full edition only), then the step
-# writes its entry, its list file and the allow rule of codemode_read.
-agy_failed=no
-case ,$modules, in
-  *,agy,*)
-    case ,$modules, in
-      *,mcp-codemode,*)
-        codemode_dir=$kit/packages/agy-codemode
-        if ! command -v node >/dev/null 2>&1; then
-          echo 'agy:     no node command on PATH for the codemode server' >&2; agy_failed=yes
-        elif [ "${INSTALL_SKIP_PACKAGES:-}" != 1 ]; then
-          # A node_modules folder proves nothing: an interrupted npm run leaves one. Load each dependency.
-          codemode_deps() { (cd "$codemode_dir" && node --input-type=module -e 'await import("@earendil-works/pi-codemode"); await import("@earendil-works/pi-mcp");') >/dev/null 2>&1; }
-          if ! codemode_deps; then
-            (cd "$codemode_dir" && npm ci --ignore-scripts --omit=dev) && codemode_deps || {
-              echo 'agy:     the dependencies of packages/agy-codemode are not complete' >&2; agy_failed=yes; }
-          fi
-        fi ;;
-    esac
-    [ "$agy_failed" = yes ] || helper agy || agy_failed=yes ;;
-esac
 # memory: the dependencies of the memory viewer (the AWS SDK of its AgentCore source). The run links nothing and
 # changes no profile: servr, the local server of the servr module, starts the viewer as its section /memory/.
 memory_failed=no
@@ -1328,6 +1314,10 @@ fi
 tenantext_failed=no
 if [ "$claude_dir" = yes ] && command -v claude >/dev/null 2>&1; then
   helper tenantext-plugin || tenantext_failed=yes
+  # The hooks of agent-mail are a plugin of their own, so a host without the module runs no such hook.
+  case ,$modules, in
+    *,agent-mail,*) helper agent-mail-plugin || agent_mail_failed=yes ;;
+  esac
 fi
 # The Claude Code AWS plugins after the yes: for the chosen rows, and off for the kit plugins of the other rows.
 aws_claude_failed=no
@@ -1362,8 +1352,8 @@ if [ "$heliumpublic_failed" = yes ]; then
   echo 'install: the heliumpublic CLI link failed; the profile and the alias are in place. See docs/guides/modules.md#heliumpublic' >&2
   exit 1
 fi
-if [ "$agy_failed" = yes ]; then
-  echo 'install: the agy step failed; the profile and the alias are in place. See docs/guides/modules.md#agy' >&2
+if [ "$agent_mail_failed" = yes ]; then
+  echo 'install: an agent-mail step (the command copy, its link or the Claude Code plugin) failed; the profile and the alias are in place. See docs/guides/modules.md#agent-mail' >&2
   exit 1
 fi
 if [ "$walkr_failed" = yes ]; then

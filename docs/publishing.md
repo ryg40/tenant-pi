@@ -24,7 +24,7 @@ A reader of the published copy can run the same checks.
 
 ## Core edition
 
-The core edition publishes the portable set minus the paths in `scripts/editions/core.txt` (the `agy` parts and the phone parts of `servr`). The full edition publishes to the repository `tenant-pi` (the remote `github`), and the core edition publishes to the repository `tenant-pi-core` of the same account (the remote `github-core`). Both `scripts/editions/core.txt` and `scripts/editions/core-allow.txt` stay in the published tree.
+The core edition publishes the portable set minus the paths in `scripts/editions/core.txt` (the phone parts of `servr`). The full edition publishes to the repository `tenant-pi` (the remote `github`), and the core edition publishes to the repository `tenant-pi-core` of the same account (the remote `github-core`). Both `scripts/editions/core.txt` and `scripts/editions/core-allow.txt` stay in the published tree.
 
 ```sh
 python3 scripts/publish_portable.py --edition core --remote <core remote> --no-push

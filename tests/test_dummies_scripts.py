@@ -375,53 +375,24 @@ class StateTests(Sandbox):
                 self.assertTrue(self.state(**extra).stdout.startswith(f"dummies: off for {harness} | "))
         # The argument wins over a marker. Two markers with no AI_AGENT need Herdr or the argument.
         self.assertTrue(self.state("status", "--harness", "pi", CLAUDECODE="1").stdout.startswith("dummies: off for pi"))
-        for extra in ({}, {"CLAUDECODE": "1", "PI_CODING_AGENT": "true"}, {"ANTIGRAVITY_AGENT": "1", "CLAUDECODE": "1"},
-                      {"ANTIGRAVITY_AGENT": "1", "PI_CODING_AGENT": "true"}):
+        for extra in ({}, {"CLAUDECODE": "1", "PI_CODING_AGENT": "true"}):
             unknown = self.state("on", "--autostart", **extra)
             self.assertEqual(2, unknown.returncode)
             self.assertIn("the harness is not known", unknown.stderr)
-            self.assertFalse((self.home / ".gemini/GEMINI.md").exists())
             self.assertFalse(self.state_file().exists())
         herdr = {"HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1",
                  "FAKE_HERDR_AGENT": json.dumps({"agent": "pi", "name": "demo-coordinator-1"})}
         self.assertTrue(self.state(**herdr).stdout.startswith("dummies: off for pi | "))
 
-    def test_agy_changes_no_file_and_no_value_of_claude_and_pi(self):
-        agent_dir = self.work / "profile"
-        agent_dir.mkdir()
-        pi = {"AI_AGENT": "pi", "PI_CODING_AGENT_DIR": str(agent_dir)}
-        for extra in ({"CLAUDECODE": "1"}, pi):
-            self.assertEqual(0, self.state("on", "--autostart", **extra).returncode)
-        files = {path: path.read_bytes() for path in (self.home / ".claude/CLAUDE.md", agent_dir / "AGENTS.md")}
-        before = self.saved()
-        for args in (("off", "--harness", "agy"), ("on", "--harness", "agy", "--autostart")):
-            with self.subTest(args=args):
-                result = self.state(*args, **pi)
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertIn("agy", result.stdout)
-                self.assertEqual(files, {path: path.read_bytes() for path in files})
-                after = self.saved()
-                for key in ("claude", "pi"):
-                    self.assertEqual(before[key], after[key])
-                    for table in ("autostart", "created"):
-                        self.assertEqual(before.get(table, {}).get(key), after.get(table, {}).get(key))
-        gemini = self.home / ".gemini/GEMINI.md"
-        self.assertIn(BEGIN, gemini.read_text(encoding="utf-8"))
-        self.assertEqual([str(gemini)], self.saved()["autostart"]["agy"])
-
-    def test_an_agy_session_is_agy_and_an_old_state_file_stays_valid(self):
+    def test_a_state_file_with_an_entry_of_the_retired_harness_agy_still_loads(self):
         self.state_file().parent.mkdir(parents=True)
-        self.state_file().write_text(json.dumps({"claude": "on", "pi": "off"}), encoding="utf-8")
-        result = self.state(ANTIGRAVITY_AGENT="1")
+        self.state_file().write_text(json.dumps({"claude": "on", "pi": "off", "agy": "on",
+                                                 "autostart": {"agy": ["/old/GEMINI.md"]}}), encoding="utf-8")
+        result = self.state(CLAUDECODE="1")
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertTrue(result.stdout.startswith("dummies: off for agy | "), result.stdout)
-
-    def test_an_agy_session_shows_the_format_of_a_claude_session(self):
-        self.assertEqual(0, self.state("format", "detailed", CLAUDECODE="1").returncode)
-        def form(**env):
-            return self.state(**env).stdout.split("| format: ", 1)[1].split(" |", 1)[0]
-        self.assertEqual(form(CLAUDECODE="1"), "detailed")
-        self.assertEqual(form(ANTIGRAVITY_AGENT="1"), form(CLAUDECODE="1"))
+        self.assertTrue(result.stdout.startswith("dummies: on for claude | "), result.stdout)
+        self.assertEqual(0, self.state("off", CLAUDECODE="1").returncode)
+        self.assertEqual("on", self.saved()["agy"])
 
     def test_role_of_a_herdr_pane(self):
         for name, expected in (("demo-coordinator-1", "role: coordinator (Herdr) |"),

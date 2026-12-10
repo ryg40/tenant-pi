@@ -67,14 +67,13 @@ PUBLISH_DIRS = (
     ("packages/okknow", ()),
     ("packages/servr", ("app/node_modules/", "app/build/", "app/.svelte-kit/")),
     ("packages/heliumpublic", ()),
-    # The files of the agy component (full edition); this row publishes nothing when the folder is absent (core).
-    ("packages/agy", ()),
-    # The codemode MCP server of agy (full edition); this row publishes nothing when the folder is absent (core).
-    ("packages/agy-codemode", ("node_modules/",)),
     # The Walkr package. Its hosted deployment and upstream design files are in the private-copy list.
     ("packages/walkr", ("node_modules/", "app/node_modules/", "app/build/", "app/.svelte-kit/")),
     # The memory viewer of the local server.
     ("packages/memory", ("node_modules/",)),
+    # Team agent mail: the CLI and tracker adapter, its skill, the Pi extension and the Claude Code plugin with the check
+    # hooks.
+    ("packages/agent-mail", ()),
 )
 # Optional list of repository-relative files or directory prefixes ending in "/".
 # The list excludes itself. A portable copy has neither the list nor its excluded files.

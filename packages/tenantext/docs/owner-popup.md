@@ -148,7 +148,7 @@ Optional keys in `~/.config/owner-popup/settings.json` (forwarded to `producer.t
 
 - `port`: integer TCP port on `127.0.0.1` (`--port`, default `18766`).
 - `lockFile`: absolute path to an optional decider GPU lock file (`--lock-file`).
-- `piBin`: absolute path to the Pi binary for the writer (`--pi-bin`, `WriterConfig.piBin`, default `pi`). Set this to the raw Pi runtime (for example `/home/user/.local/bin/pi-bolt`) on a host where `pi` on `PATH` is a profile launcher wrapper that overrides `PI_CODING_AGENT_DIR` or requires gateway variables.
+- `piBin`: absolute path to the Pi binary for the writer (`--pi-bin`, `WriterConfig.piBin`, default `pi`). Set this to the raw Pi runtime (for example `/home/user/.local/share/tenant-pi/pi-1.9/bin/pi`) on a host where `pi` on `PATH` is a profile launcher wrapper that overrides `PI_CODING_AGENT_DIR` or requires gateway variables.
 - `piAgentDir`: absolute path to the Pi profile agent directory used by the writer (`--pi-agent-dir`, `WriterConfig.piAgentDir`). When omitted, the writer uses the producer's `PI_CODING_AGENT_DIR` (forwarded from the hook when set), else `<HOME>/.pi/agent`.
 - `writerModel`: explicit model route for the writer (`--writer-model`, `WriterConfig.model`, default `openai-codex/gpt-6-luna`).
 

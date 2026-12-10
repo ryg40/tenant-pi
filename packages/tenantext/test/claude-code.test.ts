@@ -35,8 +35,6 @@ test("the Claude Code plugin ships the Herdr runtime and command without drift",
 	];
 	// Private model notes are absent from portable snapshots in both directories.
 	if (existsSync(join(source, "MODEL-NOTES.md"))) expected.push("MODEL-NOTES.md");
-	// The agy auto-approver is absent from a tree without agy (the core edition).
-	if (existsSync(join(source, "scripts/auto_approve.py"))) expected.push("scripts/auto_approve.py");
 	// Optional MCP files join the runtime if the kit adds them.
 	if (existsSync(join(source, "mcp"))) expected.push(...files(join(source, "mcp")).map((path) => `mcp/${path}`));
 	expected.sort();

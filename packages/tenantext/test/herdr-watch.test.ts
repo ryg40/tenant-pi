@@ -266,7 +266,7 @@ test("exit 0 with NO NEW REPLY gets its own status word; the same text inside a 
 });
 
 test("exit 0 without a transcript path from Herdr gets its own status word", () => {
-	const output = `pane=pane-t agent=pi status=done cwd=/work elapsed=3s\n${NO_TRANSCRIPT_LINE} (is the Herdr integration for the harness installed, or does the pane run without HERDR_SOCKET_PATH, as Pi-Bolt does?). The screen tail follows.\n--- screen tail ---\n> done\n`;
+	const output = `pane=pane-t agent=pi status=done cwd=/work elapsed=3s\n${NO_TRANSCRIPT_LINE} (is the Herdr integration for the harness installed, or does the pane run without HERDR_SOCKET_PATH?). The screen tail follows.\n--- screen tail ---\n> done\n`;
 	assert.deepEqual([statusOf(0, null, output), statusOf(5, null, output)], [NO_TRANSCRIPT_STATUS, "no turn started, read the screen"]);
 });
 

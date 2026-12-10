@@ -6,9 +6,9 @@ import shutil
 import subprocess
 import tempfile
 
-HARNESSES = ("claude", "pi", "agy")
-# The agent names of a Herdr record for each harness. herdr-core names an agy pane `antigravity`.
-HERDR_NAMES = {"claude": "claude", "pi": "pi", "agy": "agy", "antigravity": "agy"}
+HARNESSES = ("claude", "pi")
+# The agent names of a Herdr record for each harness.
+HERDR_NAMES = {"claude": "claude", "pi": "pi"}
 # The two forms of the report, the default first. `REPORT.md` gives the compact form, `DETAILED.md` the detailed form.
 FORMATS = ("compact", "detailed")
 
@@ -132,25 +132,16 @@ def herdr_agent(env=None):
 
 
 def detect_harness(named=None, env=None, agent=None):
-    """`claude`, `pi` or `agy`: the argument, then the marker of the harness, then the Herdr record. Else None.
-
-    `ANTIGRAVITY_AGENT` is set in each shell command of agy. It means agy only when no marker of claude or pi
-    is set: two markers of different harnesses give no guess, and the Herdr record or the argument decides.
-    """
+    """`claude` or `pi`: the argument, then the marker of the harness, then the Herdr record. Else None."""
     env = os.environ if env is None else env
     if named:
         return named
     marker = (env.get("AI_AGENT") or "").lower()
     in_pi, in_claude = env.get("PI_CODING_AGENT") == "true", env.get("CLAUDECODE") == "1"
-    in_agy = bool(env.get("ANTIGRAVITY_AGENT"))
-    other = marker == "pi" or marker.startswith("claude") or in_pi or in_claude
-    if not in_agy or not other:
-        if marker == "pi":
-            return "pi"
-        if marker.startswith("claude"):
-            return "claude"
-        if in_pi != in_claude:
-            return "pi" if in_pi else "claude"
-        if in_agy:
-            return "agy"
+    if marker == "pi":
+        return "pi"
+    if marker.startswith("claude"):
+        return "claude"
+    if in_pi != in_claude:
+        return "pi" if in_pi else "claude"
     return HERDR_NAMES.get((agent or {}).get("agent"))

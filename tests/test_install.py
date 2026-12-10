@@ -17,8 +17,6 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'install.sh'
 MANIFEST = json.loads((ROOT / 'config/manifest.json').read_text())
-# agy is in the full edition only: the core edition has no agy package, so its agy cases skip.
-HAS_AGY = (ROOT / 'packages/agy').is_dir()
 DECLARED_SKILL = next(item for component in MANIFEST['components'].values()
                       if component['source'] == {'kind': 'tree', 'path': 'packages/tenantext'}
                       for item in component['resources']['skills'])
@@ -261,12 +259,6 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.assertTrue(call['path'].startswith(str(self.bin) + ':'))
 
     def test_launcher_execs_the_selected_runtime_and_a_repeat_switches_it(self):
-        # The Pi-Bolt installer links pi-bolt to a release file named pi.
-        release = self.base / 'bolt release' / 'pi'
-        release.parent.mkdir()
-        release.write_text(self.pi.read_text().replace("'args'", "'bolt': True, 'args'"))
-        release.chmod(0o700)
-        (self.bin / 'pi-bolt').symlink_to(release)
         other = self.base / 'own runtime'
         other.write_text(self.pi.read_text().replace("'args'", "'own': True, 'args'"))
         other.chmod(0o700)
@@ -279,19 +271,22 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
             subprocess.run([str(launcher), 'x'], cwd=launch_cwd, env=self.env, check=True)
             return json.loads((self.profile / 'calls.jsonl').read_text().splitlines()[-1])
 
-        self.success(self.run_install('--new', 'demo', '--shell', 'bash', '--with', 'none', '--yes', '--runtime', 'pi-bolt'))
-        self.assertTrue(launched().get('bolt'))
+        self.success(self.run_install('--new', 'demo', '--shell', 'bash', '--with', 'none', '--yes', '--runtime', str(other)))
+        self.assertTrue(launched().get('own'))
         exec_line = [line for line in launcher.read_text().splitlines() if line.startswith('exec ')]
-        self.assertEqual(str(release.resolve()), shlex.split(exec_line[0])[1])
+        self.assertEqual(str(other), shlex.split(exec_line[0])[1])
         # An upgrade without the option keeps the runtime; one with the option switches it.
         self.success(self.install(mode='upgrade'))
-        self.assertTrue(launched().get('bolt'))
+        self.assertTrue(launched().get('own'))
         self.success(self.run_install('--upgrade', 'demo', '--shell', 'bash', '--with', 'none', '--yes', '--runtime', 'pi'))
         call = launched()
-        self.assertNotIn('bolt', call)
+        self.assertNotIn('own', call)
         self.assertEqual(['x'], call['args'])
-        self.success(self.run_install('--upgrade', 'demo', '--shell', 'bash', '--with', 'none', '--yes', '--runtime', str(other)))
-        self.assertTrue(launched().get('own'))
+        # The retired name pi-bolt is no runtime choice any more; the refusal leaves the launcher as it was.
+        before = launcher.read_bytes()
+        self.assertEqual(2, self.run_install('--upgrade', 'demo', '--shell', 'bash', '--with', 'none', '--yes',
+                                             '--runtime', 'pi-bolt').returncode)
+        self.assertEqual(before, launcher.read_bytes())
 
     def launch(self, *args):
         cwd = self.base / 'launch-cwd'
@@ -542,42 +537,38 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.assertTrue((self.home / '.claude/skills' / Path(DECLARED_SKILL).name).is_symlink())
         self.assertFalse(os.path.lexists(self.home / '.claude/skills/draft-skill'))
 
-    @unittest.skipUnless(HAS_AGY, 'no packages/agy in this edition')
     def test_a_skill_that_the_configuratr_page_turned_off_stays_off_after_a_reinstall(self):
-        # Defect: install.sh or the agy installer of the full edition links again a skill that a Save of the Configuratr page turned off,
+        # Defect: install.sh links again a skill that a Save of the Configuratr page turned off,
         # or a Save that turns it on again leaves it out of the next run.
         sys.dont_write_bytecode = True
         if str(ROOT / 'packages/servr/server') not in sys.path:
             sys.path.insert(0, str(ROOT / 'packages/servr/server'))
         import configuratr_skills
         skill = ROOT / 'packages/tenantext' / DECLARED_SKILL
-        links = [self.home / '.claude/skills' / skill.name, self.home / '.gemini/config/skills' / skill.name]
+        links = [self.home / '.claude/skills' / skill.name]
         (self.home / '.claude').mkdir()
-        (self.home / '.gemini/config').mkdir(parents=True)
 
         def save(on):
             body = {'changes': [{'skill': str(skill.relative_to(ROOT)), 'harness': harness, 'on': on}
-                                for harness in ('claude', 'agy')],
+                                for harness in ('claude',)],
                     'version': configuratr_skills.read(None, self.home)['version']}
             self.assertEqual([], configuratr_skills.save(None, body, self.home)['failed'])
 
         def reinstall():
-            self.success(self.install(mode='upgrade', shell='none', modules='agy'))
-            self.success(subprocess.run([sys.executable, str(ROOT / 'scripts/kit_agy.py'), 'apply', '--skill',
-                                         str(skill)], env=self.env, capture_output=True, text=True, timeout=60))
+            self.success(self.install(mode='upgrade', shell='none'))
 
-        self.success(self.install(shell='none', modules='agy'))
-        self.assertEqual([skill, skill], [link.resolve() for link in links])
+        self.success(self.install(shell='none'))
+        self.assertEqual([skill], [link.resolve() for link in links])
         save(False)
-        self.assertEqual([False, False], [os.path.lexists(link) for link in links])
+        self.assertEqual([False], [os.path.lexists(link) for link in links])
         reinstall()
-        self.assertEqual([False, False], [os.path.lexists(link) for link in links])
+        self.assertEqual([False], [os.path.lexists(link) for link in links])
         save(True)
         # Save itself adds the links; without them, the next run must add them again.
         for link in links:
             link.unlink()
         reinstall()
-        self.assertEqual([skill, skill], [link.resolve() for link in links])
+        self.assertEqual([skill], [link.resolve() for link in links])
 
     def command(self, name, body):
         path = self.bin / name
@@ -600,8 +591,6 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
                                          ('Darwin', 'computer-use-macos', 'computer-use')):
             with self.subTest(platform=platform):
                 self.command('uname', 'echo ' + platform + '\n')
-                # agy ran for this user, but all leaves agy out: its folder stays empty.
-                (self.home / '.gemini/config').mkdir(parents=True, exist_ok=True)
                 # all selects walkr too: fake node and npm commands record the step.
                 for name in ('node', 'npm'):
                     self.command(name, 'echo "' + name + ' $*" >>"$HOME/walkr-calls"\n')
@@ -615,8 +604,10 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
                 # all leaves out memory-search: no package entry of the memory chain.
                 packages = json.loads((self.profile / 'settings.json').read_text())['packages']
                 self.assertNotIn(str(ROOT / 'packages/memory-chain'), packages)
+                # all leaves out agent-mail: no package entry and no command copy.
+                self.assertNotIn(str(ROOT / 'packages/agent-mail'), packages)
+                self.assertFalse(os.path.lexists(self.home / '.local/share/tenant-pi/agent-mail'))
                 self.assertIn('packages/walkr/src/setup.js', (self.home / 'walkr-calls').read_text())
-                self.assertEqual([], os.listdir(self.home / '.gemini/config'))
                 if platform == 'Linux':
                     # The Darwin subtest shares this home, so only the first run proves the link.
                     self.assertTrue((self.home / '.local/bin/okknow').is_symlink())
@@ -642,30 +633,12 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.assertEqual({k: v for k, v in before.items() if k != calls},
                          {k: v for k, v in self.snapshot().items() if k != calls})
 
-    @unittest.skipUnless(HAS_AGY, 'no packages/agy in this edition')
-    def test_agy_without_agy_config_writes_nothing_for_agy_and_installs_the_rest(self):
-        # agy never ran for this user: no ~/.gemini/config. The run skips agy with one line and finishes servr.
-        result = self.install(shell='none', modules='servr,agy')
-        self.success(result)
-        self.assertFalse(os.path.lexists(self.home / '.gemini'))
-        self.assertTrue((self.home / '.local/bin/servr').is_symlink())
-        self.assertTrue((self.profile / 'settings.json').is_file())
-
-    def test_agy_in_a_clone_without_packages_agy_is_refused_before_a_write(self):
-        # The core edition has no agy package: --with agy stops with one line, also when agy ran for this user.
-        kit = self.kit_copy(self.base / 'kit')
-        # ~/.gemini/config: agy ran for this user, the state in which the agy step would write below ~/.gemini.
-        (self.home / '.gemini' / 'config').mkdir(parents=True)
+    def test_the_retired_module_agy_is_refused_before_a_write(self):
+        # The module agy is retired: --with agy stops with exit 2 and writes nothing.
         before = self.snapshot()
-        result = self.install(shell='none', modules='servr,agy', script=kit / 'install.sh')
+        result = self.install(shell='none', modules='servr,agy')
         self.assertEqual(2, result.returncode, result.stdout + result.stderr)
-        # The refusal line, not the failure of a missing agy installer script, which also exits 2.
-        self.assertIn('agy is not in this edition', result.stderr)
-        self.assertNotIn('kit_agy', result.stderr)
         self.assertEqual(before, self.snapshot())
-        written = [os.path.relpath(os.path.join(top, name), self.home / '.gemini')
-                   for top, dirs, files in os.walk(self.home / '.gemini') for name in dirs + files]
-        self.assertEqual(['config'], written)
 
     def test_memory_search_adds_the_package_of_the_memory_chain_only_when_chosen(self):
         def sources():
@@ -678,22 +651,34 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.success(self.install(mode='upgrade', shell='none', modules='memory-search'))
         self.assertEqual(1, sources().count(package))
 
-    @unittest.skipUnless(HAS_AGY, 'no packages/agy in this edition')
-    def test_agy_with_memory_search_keeps_its_agy_skill_and_rule(self):
-        # Defect: each install with agy removed a link to the agy skill of the memory search.
-        config = self.home / '.gemini/config'
-        config.mkdir(parents=True)
-        package = ROOT / 'packages/memory-chain'
-        links = {config / 'skills/memory-search': package / 'agy-skills/memory-search',
-                 config / 'rules/memory-search.md': package / 'agy-rules/memory-search.md'}
-        for mode in ('new', 'upgrade'):
-            self.success(self.install(mode=mode, shell='none', modules='agy,memory-search'))
-            self.assertEqual(list(links.values()), [link.resolve() for link in links])
-        allow = json.loads((self.home / '.gemini/antigravity-cli/settings.json').read_text())['permissions']['allow']
-        self.assertIn('command(node ' + str(package / 'agy-skills/memory-search/scripts/search.mjs') + ')', allow)
-        # Without the module, the run removes the links of the kit.
-        self.success(self.install(mode='upgrade', shell='none', modules='agy'))
-        self.assertEqual([False, False], [os.path.lexists(link) for link in links])
+    def test_agent_mail_is_off_by_default_and_installs_with_its_flag(self):
+        def sources():
+            packages = json.loads((self.profile / 'settings.json').read_text())['packages']
+            return [entry.get('source') if isinstance(entry, dict) else entry for entry in packages]
+
+        package = ROOT / 'packages/agent-mail'
+        copy = self.home / '.local/share/tenant-pi/agent-mail'
+        link = self.home / '.local/bin/agent_mail.py'
+        (self.home / '.claude').mkdir()
+        self.command('claude', 'echo "$*" >> "$HOME/claude-calls"\necho "[]"\n')
+        calls = self.home / 'claude-calls'
+        # Off by default: no package entry, no command, no skill link and no plugin of the module.
+        self.success(self.install(shell='none'))
+        self.assertNotIn(str(package), sources())
+        self.assertFalse(os.path.lexists(copy))
+        self.assertFalse(os.path.lexists(link))
+        self.assertFalse(os.path.lexists(self.home / '.claude/skills/agent-mail'))
+        self.assertNotIn('agent-mail@agent-mail', calls.read_text())
+        # --with agent-mail: the package, the command copy beside the kit Betterleaks rules, its link, the skill link
+        # and the plugin with the hooks.
+        self.success(self.install(mode='upgrade', shell='none', modules='agent-mail'))
+        self.assertEqual(1, sources().count(str(package)))
+        self.assertEqual((package / 'agent_mail.py').read_bytes(), (copy / 'agent_mail.py').read_bytes())
+        self.assertEqual((ROOT / '.gitleaks.toml').read_bytes(), (copy / '.gitleaks.toml').read_bytes())
+        self.assertEqual((copy / 'agent_mail.py').resolve(), link.resolve())
+        self.assertEqual((package / 'skills/agent-mail').resolve(), (self.home / '.claude/skills/agent-mail').resolve())
+        self.assertIn('plugin marketplace add ' + str(package), calls.read_text())
+        self.assertIn('plugin install agent-mail@agent-mail --scope user', calls.read_text())
 
     def test_memory_needs_servr_and_node_24(self):
         # The memory viewer is a section of servr, the local server: alone it is refused before the first write.

@@ -1437,7 +1437,7 @@
      "label": "Computer use",
      "sub": "npm @agent-sh/computer-use-linux (Linux); npm @amaster.ai/pi-computer-use (macOS)",
      "x": 820,
-     "y": 1190,
+     "y": 1264,
      "cols": 1,
      "tone": "live",
      "nodeW": 320
@@ -1548,7 +1548,7 @@
      "group": "g-c-tenantext",
      "label": "command-rules",
      "kind": "comp-tenantext",
-     "summary": "Blocks a shell command that matches a deny rule and gives the reason to the agent, and adds /bash-mode: while on, the built-in file and search tools leave the session and read reads only images. The Claude Code plugin applies the same rules. It makes no model call and no request.",
+     "summary": "Blocks a shell command that matches a deny rule and gives the reason to the agent, and adds /bash-mode: while on, the built-in file and search tools leave the session, read reads only images, and the agent gets the script rule for reusable Python scripts. The Claude Code plugin applies the same rules. It makes no model call and no request.",
      "inputs": "the rule table in the package",
      "consent": "none",
      "doc": "docs/guides/modules.md",
@@ -1738,7 +1738,7 @@
      "group": "g-c-memory",
      "label": "memory-search",
      "kind": "comp-memory",
-     "summary": "Optional: the Pi tool memory_find and its skill from packages/memory-chain. One call searches the memory stores of the profile (OpenViking, Hermes, the personal LLM Wiki) and can rank the hits with a decision model on loopback. install.sh --with memory-search adds the package to the profile; with agy too, agy gets the skill, its rule and the allow rule of its command.",
+     "summary": "Optional: the Pi tool memory_find and its skill from packages/memory-chain. One call searches the memory stores of the profile (OpenViking, Hermes, the personal LLM Wiki) and can rank the hits with a decision model on loopback. install.sh --with memory-search adds the package to the profile.",
      "inputs": "the store tools of the openviking, hermes and wiki modules; optional DECISION_API_KEY and a decision model on loopback",
      "consent": "your agreement to the query going to your memory stores and to the decision model",
      "files": [
@@ -1756,7 +1756,7 @@
      "group": "g-c-skills",
      "label": "coordinator-skills",
      "kind": "comp-skills",
-     "summary": "Skills for a coordinator: grilling, wayfinder, research, prototype, specs and tickets, review, status. They name host tools that the kit does not install.",
+     "summary": "Skills for a coordinator: grilling, wayfinder, research, prototype, specs and tickets, review, status, and the analysis of repeated shell work. They name host tools that the kit does not install.",
      "inputs": "the issue tracker for to-spec, to-tickets and wayfinder",
      "consent": "none",
      "files": [
@@ -1869,6 +1869,24 @@
      ]
     },
     {
+     "id": "agent-mail",
+     "component": "agent-mail",
+     "group": "g-c-skills",
+     "label": "agent-mail",
+     "kind": "comp-skills",
+     "summary": "Optional: agent mail between the agents of team members, as entries of the private development tracker. packages/agent-mail holds the command agent_mail.py (check, send, claim, reply, close, init), its skill, a Pi extension, and a Claude Code plugin with SessionStart and UserPromptSubmit hooks. Each hook runs agent_mail.py check with its 5-minute cache and adds one context line only when mail waits. install.sh --with agent-mail adds the package to the profile, writes a copy of the command beside the kit .gitleaks.toml, links ~/.local/bin/agent_mail.py and, with Claude Code, installs the plugin. --with all leaves it out.",
+     "inputs": "TRACKER_API or git config tracker.api (a private Forgejo tracker); GITEA_TOKEN of the member; the five labels of agent_mail.py init",
+     "consent": "your agreement to a tracker read in each session, and to each tracker write only after the owner's word",
+     "files": [
+      "packages/agent-mail/README.md",
+      "packages/agent-mail/package.json"
+     ],
+     "doc": "docs/guides/modules.md#agent-mail",
+     "tags": [
+      "not a detected installation"
+     ]
+    },
+    {
      "id": "walkr",
      "component": "walkr",
      "group": "g-c-walkr",
@@ -1948,20 +1966,6 @@
      "inputs": "none",
      "consent": "none",
      "doc": "docs/herdr-setup.md",
-     "tags": [
-      "not a detected installation"
-     ]
-    },
-    {
-     "id": "agy",
-     "component": "agy",
-     "group": "g-c-herdr",
-     "label": "agy",
-     "kind": "comp-herdr",
-     "summary": "Optional: the kit parts for the agy command of Antigravity CLI. install.sh --with agy runs scripts/kit_agy.py: it links the Simplified English style rule, the kit rule, the kit skills, the command skills ste, ops-footer and bash-mode and (with herdr) the command skills handoff_coordinator, spawn_agent and free-review into ~/.gemini/config, sets the hooks.json key tenant-kit for the kit command rules and the bash-mode hook, writes the terminal sandbox rules of the skills herdr, dummies, okknow, heliumpublic and memory-search (with memory-search, also its rule memory-search.md) and the statusLine key of the ops-footer status line (with its record tenant-kit-statusline.json) and, with the OpenViking Claude Code plugin, the OpenViking hooks, MCP entry and allow rules. With mcp-codemode too, it writes the codemode MCP server of packages/agy-codemode (two tools: codemode_read with the allow rule mcp(codemode/codemode_read), and codemode, which agy asks for each time), its list file ~/.gemini/config/tenant-kit-codemode.json when absent and the record tenant-kit-codemode-entry.json of the entry, after npm ci in that package when node cannot load its two dependencies (when both load, no npm ci and no version check against the lock file). At run time the status line sends the usage requests of the active Pi profile (Codex, Claude, Copilot, agy /usage) and the health GET requests of its healthUrls in a detached background run; see docs/guides/privacy.md. --with all leaves it out.",
-     "inputs": "a folder ~/.gemini/config (agy ran one time and the user signed in); node; the OpenViking Claude Code plugin for the memory part; with mcp-codemode, the mcp.json of the Pi profile and the npm registry when npm ci runs",
-     "consent": "your agreement to the kit files in the agy user folder and, with the plugin, to the conversation of agy going to your OpenViking server",
-     "doc": "docs/guides/modules.md#agy",
      "tags": [
       "not a detected installation"
      ]

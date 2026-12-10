@@ -239,14 +239,14 @@ export function anthropicStatus(value: unknown, now = Date.now(), lifetimeFloor 
     route: { state: "unknown" }, source, plan, ...times(v, now, MAX_QUOTA_LIFETIME_MS, lifetimeFloor) };
 }
 /**
- * The Antigravity reading as one `Antigravity` account after Copilot. A reading with no Gemini window has nothing to meter.
+ * The Antigravity reading as one `Google` account after Copilot (the visible label; the reading keeps its file and setting names). A reading with no Gemini window has nothing to meter.
  * The lifetime is three poll periods, so one skipped or failed poll shows no `stale`.
  */
 export function antigravityStatus(result: AntigravityResult, lifetimeFloor = 0): DashboardSnapshot["antigravity"] {
   if (result.kind !== "reading" || !result.reading.windows.length) return;
   let severity: StatusState = "ok";
   for (const w of result.reading.windows) if ((w.percent ?? 100) <= 10) severity = "warning";
-  return { state: severity, summary: severity, accounts: [{ label: "Antigravity", order: 1100, state: "ok", windows: result.reading.windows }],
+  return { state: severity, summary: severity, accounts: [{ label: "Google", order: 1100, state: "ok", windows: result.reading.windows }],
     route: { state: "unknown" }, other: result.reading.other, checkedAt: result.at, staleAfter: Math.max(3 * ANTIGRAVITY_POLL_MS, lifetimeFloor) };
 }
 

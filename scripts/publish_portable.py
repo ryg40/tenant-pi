@@ -466,6 +466,25 @@ def blob_sha256(root, ref, rel):
     return hashlib.sha256(result.stdout).hexdigest()
 
 
+def extract_snapshot_tar(bundle, destination):
+    """Extract `bundle` into `destination`, using tarfile's data filter when available.
+
+    Without the data filter, the fallback accepts only regular files and folders.
+    """
+    if hasattr(tarfile, "data_filter"):
+        bundle.extractall(destination, filter="data")
+        return
+    members = bundle.getmembers()
+    for member in members:
+        name = member.name
+        path = Path(name)
+        if path.is_absolute() or name.startswith(("/", "\\")) or ".." in path.parts:
+            raise SystemExit(f"unsafe archive member path: {name}")
+        if not (member.isfile() or member.isdir()):
+            raise SystemExit(f"unsupported archive member type: {name}")
+    bundle.extractall(destination, members=members)
+
+
 def check_snapshot_edition(root, tree, source_ref, edition):
     """Run edition_check in fail mode on the extracted snapshot tree with the source commit's file list."""
     list_rel = EDITION_LIST_REL[edition]
@@ -477,7 +496,7 @@ def check_snapshot_edition(root, tree, source_ref, edition):
     with tempfile.TemporaryDirectory(prefix="tenant-pi-edition-check-") as temp_name:
         temp = Path(temp_name)
         with tarfile.open(fileobj=io.BytesIO(archive.stdout), mode="r:") as bundle:
-            bundle.extractall(temp, filter="data")
+            extract_snapshot_tar(bundle, temp)
         try:
             entries = edition_check.read_list(temp / list_rel)
             allow_entries = edition_check.read_allow(temp / allow_rel)

@@ -18,7 +18,7 @@ listed folder only code and style files count (CODE_SUFFIXES): its data files (f
 as history.jsonl that kept code also uses for other files.
 A /static/<name> URL is matched for each removed file. The last segment of a listed folder is distinctive when it
 is a compound name (it holds - or _), no kept path has a folder or file of that name, and it is not generic:
-a plain word such as agy or chat is also the name of a harness or a feature in kept text.
+a plain word such as chat or pi is also the name of a feature or a harness in kept text.
 Report mode is the default: the check prints the findings and a count, and exits 0. With --fail, it exits 1 when
 any finding is not covered by the allow list (default: <list>-allow.txt beside the list when present) or when an
 allow entry matches no finding (stale-allow). With --allow-listed, listed-path-exists is omitted only when every

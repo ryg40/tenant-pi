@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wait until a result file exists and is not empty. The panel of Claude Code and the status line of agy name the wait.
+"""Wait until a result file exists and is not empty. The panel of Claude Code names the wait.
 
 Usage: watch.py --pane <pane-id> --file <path> [--timeout SECONDS] [--blocked]
 
@@ -8,12 +8,9 @@ every 2 seconds, and removes the record at its end. It sends nothing. Without --
 
 --blocked  also read the status of the pane every 10 seconds, each read bounded to 20 seconds. A pane that waits on a question or an approval ends the
            wait with exit 4 and the screen tail. This option selects the backend first (contract.json, `backend`).
-           In a space with the auto-approval on (full edition only, when present), an agy permission card is no stop: the wait presses the
-           key of option 1 (allow this call), checks that the card is gone, prints one line, logs the press and goes on.
-           A card that stays after the second press ends the wait with exit 4 and one line that says so.
 
 Exit codes: 0 the file is a regular file and not empty | 2 usage | 4 (--blocked) the pane waits on a question or an
-approval that the auto-approval does not answer | 124 timed out (default --timeout 3600, 0 checks once; run it again)
+approval | 124 timed out (default --timeout 3600, 0 checks once; run it again)
 """
 import os
 import stat
@@ -29,18 +26,6 @@ STATUS_SECONDS = 10  # --blocked: how often the status of the pane is read
 READ_SECONDS = 20  # --blocked: the longest status or screen read; a stalled CLI cannot hold the wait
 BLOCKED_EXIT = CONTRACT["ask"]["exit"]["blocked"]["code"]
 BLOCKED_LINE = CONTRACT["ask"]["blocked_line_prefix"]
-
-
-def answer(pane, backend):
-    """The answer step of the agy auto-approval helper (full edition only). Without that module (an edition with no agy), every
-    blocked pane stays blocked: ("blocked", None), as with the auto-approval off."""
-    try:
-        import auto_approve
-    except ModuleNotFoundError as exc:
-        if exc.name != "auto_approve":
-            raise
-        return "blocked", None
-    return auto_approve.answer(pane, backend)
 
 
 def usage():
@@ -82,21 +67,21 @@ def ready(path):
 
 
 def status_reader(pane):
-    """(status, screen, backend) for the pane on the selected backend. A pane that is gone gives the status None."""
+    """(status, screen) for the pane on the selected backend. A pane that is gone gives the status None."""
     found = require_backend("watch", core=True)
     if found["backend"] == "core":
         def status():
             state, terminal = core_get(pane)
             return ((terminal.get("status") or {}).get("state") if state == "ok" and terminal.get("state") == "live"
                     else None)
-        return status, lambda: core_screen(pane, 40), "core"
+        return status, lambda: core_screen(pane, 40)
     return (lambda: (agent_info(pane, timeout=READ_SECONDS) or {}).get("agent_status"),
-            lambda: screen_tail(pane, 40, timeout=READ_SECONDS), found["backend"])
+            lambda: screen_tail(pane, 40, timeout=READ_SECONDS))
 
 
 def main():
     opts = parse(sys.argv[1:])
-    status, screen, backend = status_reader(opts["pane"]) if opts["blocked"] else (None, None, None)
+    status, screen = status_reader(opts["pane"]) if opts["blocked"] else (None, None)
     record = read_record(opts["pane"])
     name = record.get("name") if isinstance(record, dict) else None
     begin_watch(opts["pane"], say_name(name) or name, opts["timeout"])
@@ -106,11 +91,6 @@ def main():
         if status and (checked is None or time.monotonic() - checked >= STATUS_SECONDS):
             checked = time.monotonic()
             if status() == "blocked" and not ready(opts["file"]):
-                outcome, line = answer(opts["pane"], backend)
-                if line:
-                    print(line, flush=True)
-                if outcome != "blocked":
-                    continue
                 print(f"{BLOCKED_LINE} the pane {opts['pane']} waits on a question or an approval, and {opts['file']} "
                       "is not ready. Show this to the user; do not answer it yourself.")
                 print("--- screen tail ---")

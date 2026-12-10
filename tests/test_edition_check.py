@@ -35,19 +35,19 @@ class EditionCheckTest(unittest.TestCase):
         self.assertEqual(imports, [("python-import", "server/main.py", 2)])
 
     def test_a_listed_path_that_still_exists_is_reported(self):
-        root = self.tree({"server/main.py": "import agy.tool\n", "agy/tool.py": "", "agy/data.json": "{}"})
-        findings = edition_check.check(root, ["agy/", "gone.py"])
+        root = self.tree({"server/main.py": "import extra.tool\n", "extra/tool.py": "", "extra/data.json": "{}"})
+        findings = edition_check.check(root, ["extra/", "gone.py"])
         # The files below a listed folder count as removed, so the import of one of them is reported too.
         self.assertEqual({(kind, path, line) for kind, path, line, _ in findings
                           if kind in ("listed-path-exists", "python-import")},
-                         {("listed-path-exists", "agy/", None), ("python-import", "server/main.py", 1)})
+                         {("listed-path-exists", "extra/", None), ("python-import", "server/main.py", 1)})
 
     def test_from_import_of_a_removed_module_is_reported(self):
         root = self.tree({
             "scripts/__init__.py": "",
-            "scripts/kit_inventory.py": "import json\n\n\ndef agy():\n    from scripts import kit_agy\n",
+            "scripts/kit_inventory.py": "import json\n\n\ndef extra():\n    from scripts import kit_extra\n",
         })
-        findings = edition_check.check(root, ["scripts/kit_agy.py"])
+        findings = edition_check.check(root, ["scripts/kit_extra.py"])
         imports = [(kind, path, line) for kind, path, line, _ in findings if kind == "python-import"]
         self.assertEqual(imports, [("python-import", "scripts/kit_inventory.py", 5)])
 

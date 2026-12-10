@@ -13,13 +13,12 @@ This file is the single source of truth for harness support in `skill-doctor`. R
 | Grok Build | `grok` | Grok Build chat_history JSONL (`~/.grok/sessions`) |
 | ZCode | `zcode` | ZCode model-io rollout (`~/.zcode/cli/rollout`) |
 | Hermes | `hermes` | Hermes Agent state.db (SQLite: `sessions` + `messages`) |
-| agy (Antigravity CLI) | `agy` | agy transcript JSONL (`~/.gemini/antigravity-cli/brain`) |
 
 At startup, identify the harness executing the skill from the runtime context. Do not infer it from conversation files found on disk.
 
 If the executing harness is not listed above, or cannot be identified confidently, stop before creating a report directory or reading conversation history. Tell the user:
 
-> skill-doctor currently supports Warp, Claude Code, Codex, Pi, Grok Build, ZCode, Hermes, and agy. This run appears to be using an unsupported harness, so no conversations were read.
+> skill-doctor currently supports Warp, Claude Code, Codex, Pi, Grok Build, ZCode, and Hermes. This run appears to be using an unsupported harness, so no conversations were read.
 
 ## Collector source selection
 
@@ -38,7 +37,6 @@ Harness-specific source overrides:
 - `--grok-home PATH`: nonstandard Grok Build home (default `~/.grok`).
 - `--zcode-home PATH`: nonstandard ZCode home (default `~/.zcode`).
 - `--hermes-home PATH`: Hermes Agent home containing `state.db` (default discovery checks `HERMES_HOME`, `~/.hermes`, then `~`).
-- `--agy-home PATH`: nonstandard agy home (default `~/.gemini/antigravity-cli`). It also moves the global agy skill folder; see "Skill locations".
 
 ## Session sources
 
@@ -77,24 +75,6 @@ OpenViking keeps no working directory. Each message carries the peer ID of its r
 
 The Pi package sends no tool results by default (`captureToolResults`). A Pi transcript from OpenViking then has the tool calls without tool output: its header says `tool output: not available`, and its `inventory.json` stats give `tool_output_available: false` and `error_outputs: null`, because the error count is unknown.
 
-## agy storage
-
-agy keeps one folder for each conversation in `brain/` of its home. The collector reads the file `brain/<conversation ID>/.system_generated/logs/transcript_full.jsonl`. Each line of it is one step of the conversation.
-
-- `USER_INPUT` is a user turn. The collector keeps the text inside `<USER_REQUEST>` up to the last closing tag before the trailing blocks of agy (`<ADDITIONAL_METADATA>`, `<USER_SETTINGS_CHANGE>`), so a prompt that holds `</USER_REQUEST>` stays whole.
-- `PLANNER_RESPONSE` is an assistant turn: its text and its `tool_calls`.
-- `GENERIC` is the output of a tool call, without the time lines that agy puts at its start. An error output is a result with the status `ERROR`, an `error` field, or the text hints of the other collectors (`error`, `failed`, `traceback`) in the first 2,000 characters of a finished result. A `RUNNING` result does not count by text, because its later result counts.
-- `SYSTEM_MESSAGE` is a system entry, without the wrapper sentence of agy. The collector skips a message that starts with the efficiency reminder of agy or with the context of a hook.
-- `CHECKPOINT` is the summary of a context compaction.
-
-The collector does not decode media. A user turn or a tool output with a nonempty `media` field gets the marker `[media omitted]`.
-
-The transcript holds no working directory. The collector takes it from `history.jsonl` in the agy home: the first nonempty `workspace` of the lines with the `conversationId` of the session. A conversation without such a line has no working directory. Then `--repo` does not match it, and `--all-conversations` includes it.
-
-The transcript holds no link to a parent session. So the child-session flag of Step 1 does not change the agy sessions.
-
-The transcript schema of agy is not documented. The collector follows the files of agy 1.5.18. A later agy version can change the schema.
-
 ## Herdr roles
 
 `--role ROLE` keeps only the sessions of one Herdr role. The values are `coordinator`, `worker`, `reviewer`, `researcher` and `scout`. The flag is repeatable. Without the flag, each session stays. The collector applies the flag after the parse and before the sample, together with the repository filter, so the counts in scope give only the selected sessions.
@@ -103,7 +83,6 @@ Herdr gives each pane that it starts a role prompt file, `prompts/<workspace>-<r
 
 | Harness | Where the collector finds the role |
 | --- | --- |
-| agy | The request text of the first user turn, when it is the launch message of `spawn.py`: "Read the file <role prompt file>. It gives your role ...". The older form "First read the file ..." matches too. A role prompt path in another text, or in a later turn, sets no role. |
 | Pi (local files) | The first `system` message of the session file: a line `# Role: <role>` in `sections.addendum`, where Pi keeps the role prompt. The collector reads `content` only when the message has no `sections`. A later `system` message sets no role. The collector keeps only the role, not the text of the message. |
 | Pi (OpenViking) | Nowhere. OpenViking holds no `system` message. So with `--role`, the collector does not read Pi sessions from OpenViking (see the source rule below). |
 | Claude Code | Nowhere, in the local files and in OpenViking. Herdr gives the file with `--append-system-prompt-file`, and the transcript does not hold the system prompt. |
@@ -129,6 +108,4 @@ Project skills are discovered from:
 - `.claude/skills`
 - `.codex/skills`
 
-Global skills are discovered from the corresponding directories under the user's home and configured harness homes when `--include-global-skills` is set: `~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`, Pi's skill directory under its agent home (default `~/.pi/agent/skills`), Grok Build's `~/.grok/skills`, ZCode's `~/.zcode/skills`, and the folder `config/skills` beside the agy home (default `~/.gemini/config/skills`).
-
-The agy skill folder follows `--agy-home`: the collector takes `config/skills` beside the agy home, as in a Gemini folder that holds `antigravity-cli` and `config/skills`. For an export that holds only transcripts, add the global agy skills with `--skills-dir ~/.gemini/config/skills`.
+Global skills are discovered from the corresponding directories under the user's home and configured harness homes when `--include-global-skills` is set: `~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`, Pi's skill directory under its agent home (default `~/.pi/agent/skills`), Grok Build's `~/.grok/skills`, and ZCode's `~/.zcode/skills`.

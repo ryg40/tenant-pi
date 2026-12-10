@@ -1,12 +1,12 @@
 """The skill switches of the Configuratr page: turn a kit skill on or off for one harness, on the local address.
 
 A request names each row by the kit folder path of a skill as the page lists it (configuratr_page.skills), a harness
-(`claude`, `pi` or `agy`) and the new state. The server takes each place, the kit folder and the link target from its
+(`claude` or `pi`) and the new state. The server takes each place, the kit folder and the link target from its
 own data (configuratr_page.places and skills), never from the request, and refuses a value that is not on the list.
 
-- Claude Code (~/.claude/skills) and agy (~/.gemini/config/skills): Save removes an entry only when it is a link whose
-  real path is the kit skill folder, and adds the link <place>/<folder name> -> <kit skill folder> (the name and the
-  target form of install.sh and the agy installer of the full edition) only when that name is free.
+- Claude Code (~/.claude/skills): Save removes an entry only when it is a link whose real path is the kit skill
+  folder, and adds the link <place>/<folder name> -> <kit skill folder> (the name and the target form of install.sh)
+  only when that name is free.
 - Pi: one write of the profile settings file with the parts of configuratr_write (the lock folder of Pi, a backup
   copy, a temporary file and a rename). Off drops a plain or `+` entry of the skill, then adds a `-` entry for each
   place that still loads it; on drops each `!` and `-` entry that names the skill, then adds a `+` entry (after a `!`
@@ -18,18 +18,19 @@ own data (configuratr_page.places and skills), never from the request, and refus
   folder, a Pi row that a local package entry loads, or puts in the map of Pi as off before the `skills` list when
   no entry of <profile>/skills or ~/.agents/skills finds it (`packages` is read-only here), each Pi row when the
   settings file cannot be written back unchanged, and a Pi row that no entry of the `skills` list turns over.
-- Two kit skills with the same folder name share one link name: their free cells of Claude Code and agy get a hint,
+- Two kit skills with the same folder name share one link name: their free cells of Claude Code get a hint,
   and a request that turns on both for one harness is refused.
-- The off record ~/.local/share/tenant-pi/skills-off.json, {"version": 1, "claude": [names], "agy": [names]}, names
-  the skills that Save turned off for Claude Code and agy (a name is the link name, the folder name of the kit
-  skill). install.sh and the agy installer of the full edition link no skill that it names (scripts/kit_skills_off.py reads it there).
+- The off record ~/.local/share/tenant-pi/skills-off.json, {"version": 1, "claude": [names]}, names the skills that
+  Save turned off for Claude Code (a name is the link name, the folder name of the kit skill). install.sh links no
+  skill that it names (scripts/kit_skills_off.py reads it there). An older record can also hold a list `agy` of the
+  retired harness agy: the read ignores it, and the next Save writes the record without it.
   Save writes it before the links, in the same step: off adds the name for that harness, on takes it out. When a link
   step fails, Save writes the record again with only the changes of the done link steps, or puts the old bytes back.
   A missing record names no skill. A record that is a link, that has a link or a non-folder in its folders below the
   home folder, that cannot be read or that has another shape names no skill either; the page says so, and a Save of
-  a Claude Code or agy row is refused until the owner fixes or moves it.
+  a Claude Code row is refused until the owner fixes or moves it.
 
-The version token is an HMAC of the Pi settings bytes, of the entries (name, kind, link text) of the four skill
+The version token is an HMAC of the Pi settings bytes, of the entries (name, kind, link text) of the three skill
 places and of the bytes of the off record, with the random key of configuratr_write. The page gets it with the
 table; a preview or a Save after an outside change is refused. After Save the server reads the marks again with the
 same functions and answers each row's new state. Python 3 standard library only.
@@ -49,9 +50,9 @@ import configuratr_page as page
 import configuratr_write as write
 
 HARNESSES = page.SKILL_HARNESSES
-# The link places of the kit skills: the links of install.sh (Claude Code) and of the agy installer of the full edition (agy).
-LINK_PLACES = {'claude': ('.claude', 'skills'), 'agy': ('.gemini', 'config', 'skills')}
-# The off record of the skills that Save turned off for Claude Code and agy, below the home folder: the folder of the
+# The link places of the kit skills: the links of install.sh (Claude Code).
+LINK_PLACES = {'claude': ('.claude', 'skills')}
+# The off record of the skills that Save turned off for Claude Code, below the home folder: the folder of the
 # other host record of the kit (kit-aws-claude.json of scripts/kit_aws.py). This server reads it with its own code.
 OFF_RECORD = ('.local', 'share', 'tenant-pi', 'skills-off.json')
 OFF_VERSION = 1
@@ -81,7 +82,7 @@ def listing(folder):
 
 
 def token(state, raw):
-    places = (state['places']['claude'], state['places']['agy'], state['profile'] / 'skills',
+    places = (state['places']['claude'], state['profile'] / 'skills',
               state['home'] / '.agents' / 'skills')
     off = state['off']
     facts = json.dumps([[str(folder), listing(folder)] for folder in places]
@@ -171,7 +172,7 @@ def lock_note(state, row, harness):
 
 
 # ---------------------------------------------------------------------------
-# Claude Code and agy: the links of the place
+# Claude Code: the links of the place
 # ---------------------------------------------------------------------------
 def link_step(state, row, harness, on):
     """(lock note, step) of turning the kit skill of `row` on or off in the link place of `harness`."""
@@ -299,7 +300,7 @@ def pi_now(state, row, view):
 
 
 # ---------------------------------------------------------------------------
-# The off record of Claude Code and agy
+# The off record of Claude Code
 # ---------------------------------------------------------------------------
 def off_names(data):
     """{harness: set of names} of a record object, or None for another shape (as scripts/kit_skills_off.py)."""
@@ -315,7 +316,7 @@ def off_names(data):
 
 def off_folders(home, path, create=False):
     """Why the folders of the off record `path` below `home` cannot hold it, or None. A folder that is a link or no
-    folder refuses it (as safe_dir() of the agy installer of the full edition), so no write goes through a link to another place. With
+    folder refuses it, so no write goes through a link to another place. With
     `create`, each missing folder is made; without, the walk stops at the first missing one."""
     home = Path(home)
     current = home
@@ -356,7 +357,7 @@ def off_read(home):
     except (UnicodeDecodeError, ValueError, RecursionError):
         names = None
     if names is None:
-        found['error'] = f'it is not a record of version {OFF_VERSION} with the lists claude and agy of skill names'
+        found['error'] = f'it is not a record of version {OFF_VERSION} with the list claude of skill names'
     else:
         found['names'] = names
     return found
@@ -368,7 +369,7 @@ def off_note(state):
     where = shown(state, off['path'])
     if off['error']:
         return (f'The off record {where} cannot be used: {off["error"]}. No skill counts as turned off for an install, '
-                'and a Save of a Claude Code or agy box is refused until you fix or move the file.')
+                'and a Save of a Claude Code box is refused until you fix or move the file.')
     if off['raw'] is None:
         return f'The off record {where} does not exist: no skill is turned off for an install.'
     parts = [f'{page.HARNESS_LABELS[harness]}: {", ".join(sorted(off["names"][harness]))}'
@@ -419,7 +420,7 @@ def check_shape(body):
     for item in changes:
         if (type(item) is not dict or set(item) != CHANGE_KEYS or type(item['skill']) is not str
                 or item['harness'] not in HARNESSES or type(item['on']) is not bool):
-            raise write.bad('Each change holds skill (a kit folder of the list), harness (claude, pi or agy) and on '
+            raise write.bad('Each change holds skill (a kit folder of the list), harness (claude or pi) and on '
                             '(true or false).')
     if len({(item['skill'], item['harness']) for item in changes}) != len(changes):
         raise write.bad('A change names a row twice.')
@@ -441,7 +442,7 @@ def label(row, harness, on):
 
 def plan(state, rows, version):
     """The steps of the changes: one Pi step for each Pi row, the write of the off record, then one link step for each
-    row of Claude Code and agy. Each step has its labels and the lines of the review. A changed place, a locked row, a
+    row of Claude Code. Each step has its labels and the lines of the review. A changed place, a locked row, a
     row that is already in the state or an off record that cannot be used is refused."""
     if not hmac.compare_digest(state['version'], version):
         raise write.conflict('The skills or their places changed after the page loaded. Nothing changed; load the '

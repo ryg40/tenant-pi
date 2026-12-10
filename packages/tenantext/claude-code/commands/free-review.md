@@ -5,7 +5,7 @@ argument-hint: "on|off|status|report"
 
 Free review: $ARGUMENTS
 
-Load the herdr skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi. In agy, read its SKILL.md too. Read `SPAWN.md`, section "Free review", in the skill directory. `$S` is the scripts folder of the skill.
+Load the herdr skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi. Read `SPAWN.md`, section "Free review", in the skill directory. `$S` is the scripts folder of the skill.
 
 The free review is advisory. While it is on, each review run of this coordinator, except a council, also starts a free reviewer pane beside the main reviewer. The main reviewer keeps the merge gate.
 

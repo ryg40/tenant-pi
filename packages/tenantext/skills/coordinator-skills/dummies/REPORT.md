@@ -20,7 +20,7 @@ When its output starts with `dummies: off`, stop: use no part of this file. The 
 
 With `format: detailed`, read `DETAILED.md` beside this file and use its form and its syntax in place of sections 3 and 6; sections 1, 2, 4 and 5 still apply. With `format: compact`, use this section and section 6. In both forms, never give planned work as done.
 
-A turn is one reply to the user. End its last message with one report: a harness can shorten text between tool calls. Claude Code, Pi and `agy` use the same compact form: plain Markdown lines with no table and no code fence. Each line follows section 6.
+A turn is one reply to the user. End its last message with one report: a harness can shorten text between tool calls. Claude Code and Pi use the same compact form: plain Markdown lines with no table and no code fence. Each line follows section 6.
 
 ```markdown
 **REPORT 3** The fix is merged; the tag check failed

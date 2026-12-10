@@ -79,6 +79,20 @@ export function sampleRequest(input: RequestInput): RequestSample {
   };
 }
 
+/**
+ * The decode of the request that streams now. `tokens` counts the streamed deltas (text, thinking and tool call),
+ * or is the provider's partial `usage.output` when the provider sends one. Display only: never a sample, never an
+ * aggregate, never in the session entry.
+ */
+export interface LiveDecode { tokens: number; tps?: number }
+
+/** The live decode from the first delta to now. No rate before the first delta or when no time passed. */
+export function liveDecode(tokens: number, firstDeltaMs: number | undefined, nowMs: number): LiveDecode {
+  const n = Math.max(0, num(tokens) ?? 0);
+  const t = firstDeltaMs === undefined ? undefined : positive(nowMs - firstDeltaMs);
+  return t === undefined || n === 0 ? { tokens: n } : { tokens: n, tps: n / (t / 1000) };
+}
+
 export interface Aggregate { max: number; avg: number; tokens: number; seconds: number; sources: Source[] }
 
 /** The highest request value and the token-weighted average (sum of tokens / sum of seconds). */

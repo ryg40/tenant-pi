@@ -237,7 +237,7 @@ A later release can drop `--keep-ambient` from the shared helper's `credsync run
 
 Warning: the session still holds every ambient secret in this mode. The wrapper provides no secret isolation.
 
-`install.sh` writes this path for either Pi runtime, including a launcher named `bolt`.
+`install.sh` writes this path for each Pi runtime path that it records in a launcher.
 `node packages/tenantext/claude-code/install-launcher.mjs --claude` links the ordinary
 Claude launcher without selecting a permission mode. It keeps existing files and links.
 Put its directory before the native Claude directory on PATH. Without the flag, the

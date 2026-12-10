@@ -1038,7 +1038,7 @@ test("antigravity: the Gemini group gives the 5h and 7d windows of the row after
     ["5h", 0.9800644516944885 * 100, Date.parse("2026-11-24T06:16:36Z")], ["7d", 0.9875161647796631 * 100, Date.parse("2026-12-01T01:16:36Z")]]);
   const data = { ...healthy(), copilot: copilot(), antigravity: antigravityStatus({ kind: "reading", at: NOW - 30_000, reading }) };
   const rows = render(data, contextStub(), 200, plainPaint, { maximumRows: 12 });
-  const copilotRow = rows.findIndex(r => /^Copilot\b/.test(r)), row = rows.findIndex(r => /^Antigravity\b/.test(r));
+  const copilotRow = rows.findIndex(r => /^Copilot\b/.test(r)), row = rows.findIndex(r => /^Google\b/.test(r));
   assert.ok(copilotRow >= 0 && row > copilotRow, "the row comes after Copilot");
   assert.match(rows[row], /5h 98%/); assert.match(rows[row], /7d 99%/);
   assert.ok(!rows.join("\n").includes("Claude and GPT"), "the other group is not in the footer");
@@ -1080,9 +1080,9 @@ test("antigravity runtime: off starts no agy; no agy on PATH or exit code 2 give
       const footer = h.footer(200); await h.emit("session_shutdown");
       return { footer, calls };
     };
-    const noRow = (footer: string, why: string) => assert.doesNotMatch(footer, /Antigravity|\bAG\b/, why);
+    const noRow = (footer: string, why: string) => assert.doesNotMatch(footer, /Google|\bGO\b/, why);
     const on = await session("on", good, "auto");
-    assert.ok(await countRuns(join(dir, "good.runs")) >= 1, "control: the fake agy ran"); assert.match(on.footer, /^Antigravity\b/m, "control: the fake agy gives a row");
+    assert.ok(await countRuns(join(dir, "good.runs")) >= 1, "control: the fake agy ran"); assert.match(on.footer, /^Google\b/m, "control: the fake agy gives a row");
     const before = await countRuns(join(dir, "good.runs"));
     const off = await session("off", good, "off");
     assert.equal(off.calls, 0, "off asks for no reading"); assert.equal(await countRuns(join(dir, "good.runs")), before, "off starts no agy process"); noRow(off.footer, "off: no row");

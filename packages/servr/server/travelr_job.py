@@ -7,7 +7,6 @@ and stores it in `<state folder of servr>/travelr/jobs/` (or `outbox/` and pushe
 Python 3 standard library only. Reuses the private storage and validation helpers of
 `travelr_records.py` and the shared SSH/scanner helpers of `cli_shared.py`.
 """
-from collections import deque
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -27,7 +26,10 @@ import cli_shared
 import travelr_records as records_lib
 
 SCHEMA_VERSION = 1
-HARNESSES = ('claude', 'pi', 'agy')
+# The harnesses whose transcripts `job` reads. RECORD_HARNESSES adds the retired harness agy: a queued, failed or
+# sent job of an older client can still carry it, and the store keeps reading and showing it.
+HARNESSES = ('claude', 'pi')
+RECORD_HARNESSES = HARNESSES + ('agy',)
 JOB_KEYS = frozenset({
     'schemaVersion', 'sessionKey', 'repo', 'host', 'endedAt',
     'outcome', 'events', 'harness', 'createdAt',
@@ -107,11 +109,6 @@ WRAPPER_TAG_RE = re.compile(
     r'local-command-stdout|command-name|command-message|command-args)[^>]*>.*?</\1>',
     re.DOTALL | re.I,
 )
-AGY_REQUEST_RE = re.compile(
-    r'<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>',
-    re.DOTALL,
-)
-AGY_EXIT_CODE_RE = re.compile(r'Command exited with code ([1-9][0-9]*)\.')
 CHECK_CMD_RE = re.compile(r'(?:check\.py|\bnpm\s+test\b|\bunittest\b|\bpytest\b)')
 PYTHON_EXE_RE = re.compile(r'^(?:.*/)?python(?:\d+(?:\.\d+)*)?$')
 REFLOG_DATE_RE = re.compile(r'@\{([^}]+)\}')
@@ -317,8 +314,8 @@ def validate_session_job(job):
 
     if type(job['schemaVersion']) is not int or job['schemaVersion'] != SCHEMA_VERSION:
         raise records_lib.JobError(f'job.schemaVersion: must be integer {SCHEMA_VERSION}')
-    if not isinstance(job['harness'], str) or job['harness'] not in HARNESSES:
-        raise records_lib.JobError(f'job.harness: must be one of {", ".join(HARNESSES)}')
+    if not isinstance(job['harness'], str) or job['harness'] not in RECORD_HARNESSES:
+        raise records_lib.JobError(f'job.harness: must be one of {", ".join(RECORD_HARNESSES)}')
     for field in ('sessionKey', 'repo', 'host'):
         value = job[field]
         if not isinstance(value, str) or not value.strip() or len(value) > MAX_EVENT_TEXT_CHARS:
@@ -332,8 +329,8 @@ def validate_session_job(job):
     if not _valid_session_key_part(key_host) or not _valid_session_key_part(key_id):
         raise records_lib.JobError(
             'job.sessionKey: host and id parts must match [A-Za-z0-9._-]+ with no "." or ".."')
-    if key_harness not in HARNESSES:
-        raise records_lib.JobError(f'job.sessionKey: harness part must be one of {", ".join(HARNESSES)}')
+    if key_harness not in RECORD_HARNESSES:
+        raise records_lib.JobError(f'job.sessionKey: harness part must be one of {", ".join(RECORD_HARNESSES)}')
     if key_host != job['host']:
         raise records_lib.JobError('job.sessionKey: host part must equal job.host')
     if key_harness != job['harness']:
@@ -1011,18 +1008,6 @@ def _text_from_blocks(content):
     return ''
 
 
-def _unwrap_agy_arg(value):
-    """agy transcript tool_calls[].args often store JSON-encoded string values; decode when wrapped."""
-    if isinstance(value, str) and len(value) >= 2 and value[0] == '"' and value[-1] == '"':
-        try:
-            decoded = json.loads(value)
-            if isinstance(decoded, str):
-                return decoded
-        except ValueError:
-            pass
-    return value
-
-
 def _detect_role_in_text(text):
     if not text:
         return None
@@ -1067,10 +1052,6 @@ def _load_herdr_pane_roles():
             stem = Path(transcript).stem
             if stem:
                 by_id[stem] = (role, session_kind)
-            # For agy brain/<convId>/.system_generated/logs/transcript.jsonl, index <convId> too.
-            parts = Path(transcript).parts
-            if len(parts) >= 4 and parts[-3] == '.system_generated' and parts[-2] == 'logs':
-                by_id[parts[-4]] = (role, session_kind)
     return by_path, by_id
 
 
@@ -1403,131 +1384,11 @@ def _parse_pi_transcript(path, pane_by_path, pane_by_id):
     }
 
 
-def _agy_session_id_from_path(path):
-    p = Path(path)
-    parts = p.parts
-    if len(parts) >= 4 and parts[-3] == '.system_generated' and parts[-2] == 'logs':
-        return parts[-4]
-    return p.stem
-
-
-def _parse_agy_transcript(path, pane_by_path, pane_by_id):
-    real_path = os.path.realpath(path)
-    session_id = _agy_session_id_from_path(real_path)
-    first_dt = last_dt = None
-    role = None
-    first_user_checked = False
-    user_count = 0
-    assistant_count = 0
-    last_assistant_text = ''
-    events = []
-    pending_calls = deque()
-
-    for obj in _iter_jsonl_lines(path):
-        dt = _parse_ts(obj.get('created_at'))
-        if dt is not None:
-            if first_dt is None or dt < first_dt:
-                first_dt = dt
-            if last_dt is None or dt > last_dt:
-                last_dt = dt
-
-        etype = obj.get('type')
-        if etype == 'USER_INPUT':
-            source = obj.get('source')
-            if source not in (None, '', 'USER_EXPLICIT'):
-                continue
-            raw_content = str(obj.get('content') or '')
-            match = AGY_REQUEST_RE.search(raw_content)
-            raw_text = match.group(1) if match else raw_content
-            if raw_text.strip() and not first_user_checked:
-                first_user_checked = True
-                detected = _detect_role_in_text(raw_text)
-                if detected:
-                    role = detected
-            cleaned = _clean_user_message(raw_text)
-            if cleaned:
-                user_count += 1
-                owner_text = _scan_one_line(cleaned)
-                if owner_text is not None:
-                    events.append((dt, {'type': 'owner', 'text': owner_text}))
-
-        elif etype == 'PLANNER_RESPONSE':
-            content = obj.get('content')
-            if isinstance(content, str) and content.strip():
-                assistant_count += 1
-                full_text = content.strip()
-                last_assistant_text = content if len(content) <= MAX_SCAN_TEXT_CHARS else ''
-                if role is None and 'Marker: SUBAGENT_COMPLETE' in full_text:
-                    sub = SUBAGENT_CONTEXT_RE.search(full_text)
-                    if sub:
-                        role = sub.group(1).lower()
-                summary = extract_dummies_report(content)
-                if summary:
-                    events.append((dt, {'type': 'report', 'text': summary}))
-            calls = obj.get('tool_calls')
-            if isinstance(calls, list):
-                for call in calls:
-                    if not isinstance(call, dict):
-                        continue
-                    tname = str(call.get('name') or '')
-                    raw_args = call.get('args') if isinstance(call.get('args'), dict) else {}
-                    args = {k: _unwrap_agy_arg(v) for k, v in raw_args.items()}
-                    pending_calls.append((tname, args))
-                    if tname == 'run_command':
-                        cmd = str(args.get('CommandLine') or '')
-                        pane_text = _parse_spawn_command(cmd)
-                        if pane_text:
-                            events.append((dt, {'type': 'pane', 'text': pane_text}))
-                    elif tname == 'herdr_spawn' or tname.endswith('herdr_spawn'):
-                        pane_text = _format_pane_event(
-                            args.get('role'), args.get('harness'), args.get('model'))
-                        if pane_text:
-                            events.append((dt, {'type': 'pane', 'text': pane_text}))
-
-        elif etype == 'GENERIC':
-            if not pending_calls:
-                continue
-            tname, args = pending_calls.popleft()
-            if tname == 'run_command':
-                cmd = str(args.get('CommandLine') or '')
-                if _is_check_command(cmd):
-                    content = str(obj.get('content') or '')
-                    failed = (
-                        obj.get('status') == 'ERROR'
-                        or bool(obj.get('error'))
-                        or bool(AGY_EXIT_CODE_RE.search(content))
-                    )
-                    if failed:
-                        cmd_text = _scan_one_line(cmd)
-                        if cmd_text:
-                            events.append((dt, {'type': 'check-failed', 'text': cmd_text}))
-
-    pane_info = pane_by_path.get(real_path) or pane_by_id.get(session_id)
-    if role is None and _pane_is_task(pane_info):
-        role = pane_info[0] or pane_info[1]
-    elif role is None and pane_info and pane_info[0]:
-        role = pane_info[0]
-    role = role or 'coordinator'
-
-    return {
-        'session_id': session_id,
-        'role': role,
-        'first_dt': first_dt,
-        'last_dt': last_dt,
-        'user_count': user_count,
-        'assistant_count': assistant_count,
-        'last_assistant_text': last_assistant_text,
-        'events': events,
-    }
-
-
 def _parse_transcript(harness, path, pane_by_path, pane_by_id):
     if harness == 'claude':
         return _parse_claude_transcript(path, pane_by_path, pane_by_id)
     if harness == 'pi':
         return _parse_pi_transcript(path, pane_by_path, pane_by_id)
-    if harness == 'agy':
-        return _parse_agy_transcript(path, pane_by_path, pane_by_id)
     raise records_lib.JobError(f'unsupported harness: {harness}')
 
 
@@ -1839,20 +1700,6 @@ def _pi_agent_dirs():
     return out
 
 
-def _load_agy_workspaces(agy_root):
-    """Map conversationId -> workspace path from `~/.gemini/antigravity-cli/history.jsonl`."""
-    mapping = {}
-    history = Path(agy_root) / 'history.jsonl'
-    if not history.is_file():
-        return mapping
-    for obj in _iter_jsonl_lines(history):
-        cid = obj.get('conversationId')
-        ws = obj.get('workspace')
-        if isinstance(cid, str) and cid and isinstance(ws, str) and ws:
-            mapping[cid] = ws
-    return mapping
-
-
 def _pi_header_session_id(path):
     try:
         with open(path, 'r', encoding='utf-8', errors='replace') as handle:
@@ -1943,59 +1790,6 @@ def find_candidate_transcripts(harness, cwd, main_root, has_git, worktrees,
             except OSError:
                 continue
 
-    elif harness == 'agy':
-        agy_root = Path.home() / '.gemini' / 'antigravity-cli'
-        brain_root = agy_root / 'brain'
-        if current_transcript:
-            p = Path(current_transcript)
-            if len(p.parts) >= 4 and p.parts[-3] == '.system_generated' and p.parts[-2] == 'logs':
-                alt_brain = p.parents[3]
-                if alt_brain.is_dir():
-                    brain_root = alt_brain
-                    agy_root = alt_brain.parent
-        workspaces = _load_agy_workspaces(agy_root)
-        repo_cache = {}
-        repo_path_set = set(repo_paths)
-
-        def same_repo(ws_path):
-            if not ws_path:
-                return False
-            real_ws = os.path.realpath(ws_path) if os.path.exists(ws_path) else os.path.abspath(ws_path)
-            if real_ws in repo_path_set or real_ws.startswith(main_root + os.sep):
-                return True
-            if not has_git:
-                return real_ws == main_root
-            if real_ws not in repo_cache:
-                ws_root, _r, _g, _w = resolve_repo(real_ws)
-                repo_cache[real_ws] = ws_root
-            return repo_cache[real_ws] == main_root
-
-        if brain_root.is_dir():
-            try:
-                conv_dirs = list(brain_root.iterdir())
-            except OSError:
-                conv_dirs = []
-            for conv_dir in conv_dirs:
-                if not conv_dir.is_dir():
-                    continue
-                cid = conv_dir.name
-                logs_dir = conv_dir / '.system_generated' / 'logs'
-                candidate = logs_dir / 'transcript.jsonl'
-                if not candidate.is_file():
-                    candidate = logs_dir / 'transcript_full.jsonl'
-                if not candidate.is_file() or candidate.is_symlink():
-                    continue
-                # Check mtime before resolving workspace repo for speed.
-                try:
-                    mtime = candidate.stat().st_mtime
-                except OSError:
-                    continue
-                age = now_ts - mtime
-                if age < FINISHED_AGE_SECONDS or age > MAX_SESSION_AGE_SECONDS:
-                    continue
-                ws = workspaces.get(cid)
-                if same_repo(ws):
-                    raw_paths.append((candidate, cid))
     else:
         raise records_lib.JobError(f'unsupported harness: {harness}')
 

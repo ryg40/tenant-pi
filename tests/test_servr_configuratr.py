@@ -37,8 +37,8 @@ def settings_text():
 
 
 def seed_settings(home):
-    """The same settings file with secret-shaped keys for Pi, Claude Code and agy, in a scratch home."""
-    for place in ('.pi/profiles/tenant-pi', '.claude', '.gemini/antigravity-cli'):
+    """The same settings file with secret-shaped keys for Pi and Claude Code, in a scratch home."""
+    for place in ('.pi/profiles/tenant-pi', '.claude'):
         path = Path(home) / place / 'settings.json'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(settings_text())
@@ -255,18 +255,6 @@ class ConfiguratrWriteTests(LocalWrites, unittest.TestCase):
                 self.assertEqual(400, self.write(action, body, cookie)[0], (action, file, key))
         self.assert_unchanged()
 
-    def test_a_herdr_agy_entry_with_a_thinking_level_that_spawn_refuses_is_refused(self):
-        # Defect: a saved agy cell or slot that spawn.py refuses at each later launch of the role (off, minimal, or a
-        # model slug that carries another effort).
-        cookie = self.local_cookie()
-        for entry, value in (('worker.agy', {'model': 'mark-agy', 'thinking': 'off'}),
-                             ('slot.2', {'harness': 'agy', 'model': 'mark-agy', 'thinking': 'minimal'}),
-                             ('worker.agy', {'model': 'mark-agy-medium', 'thinking': 'high'})):
-            body = {'file': 'herdr', 'key': 'roles', 'entry': entry, 'value': value, 'version': '0' * 64}
-            for action in ('preview', 'save'):
-                self.assertEqual(400, self.write(action, body, cookie)[0], (action, entry, value))
-        self.assert_unchanged()
-
     def test_a_write_makes_a_backup_first_and_changes_only_the_one_entry(self):
         # Defect: a write with no backup, a whole-object write that drops or moves other entries, or a diff that
         # shows the lines of another key.
@@ -328,7 +316,7 @@ def snapshot(folder):
 
 
 class OffRecordSaveTests(unittest.TestCase):
-    """The off record of a Save of Claude Code and agy rows, called in this process: a failed link step and a link in
+    """The off record of a Save of Claude Code rows, called in this process: a failed link step and a link in
     the folders of the record."""
 
     def setUp(self):
@@ -341,8 +329,7 @@ class OffRecordSaveTests(unittest.TestCase):
         self.home = Path(temp.name).resolve()
         self.kit = skill_kit(self.home / 'kit')
         self.config = {'configuratr': {'kit': str(self.kit)}}
-        for place in ('.claude/skills', '.gemini/config/skills'):
-            (self.home / place).mkdir(parents=True)
+        (self.home / '.claude/skills').mkdir(parents=True)
         (self.home / '.claude/skills/mark-linked').symlink_to(self.kit / 'skills/mark-linked')
         self.record = self.home / '.local/share/tenant-pi/skills-off.json'
 
@@ -354,11 +341,11 @@ class OffRecordSaveTests(unittest.TestCase):
     def test_a_failed_link_step_leaves_only_the_done_changes_in_the_record(self):
         # Defect: the record keeps the change of a link step that failed, so the next install links back a skill that
         # Save did not turn on, or removes one that is still on.
-        write_json(self.record, {'version': 1, 'claude': [], 'agy': ['mark-plain']})
+        write_json(self.record, {'version': 1, 'claude': ['mark-plain']})
         with unittest.mock.patch.object(self.skills.os, 'symlink', side_effect=PermissionError(13, 'denied')):
-            answer = self.save(('skills/mark-linked', 'claude', False), ('skills/mark-plain', 'agy', True))
+            answer = self.save(('skills/mark-linked', 'claude', False), ('skills/mark-plain', 'claude', True))
         self.assertIsNotNone(answer['error'])
-        self.assertEqual({'version': 1, 'claude': ['mark-linked'], 'agy': ['mark-plain']},
+        self.assertEqual({'version': 1, 'claude': ['mark-linked', 'mark-plain']},
                          json.loads(self.record.read_text()))
 
     def test_a_link_in_the_folders_of_the_record_writes_nothing_outside(self):
@@ -374,19 +361,19 @@ class OffRecordSaveTests(unittest.TestCase):
 
 
 class ConfiguratrSkillTests(LocalWrites, unittest.TestCase):
-    """The skill boxes of the local address: Save removes or adds only a kit link (Claude Code, agy) or writes the
+    """The skill boxes of the local address: Save removes or adds only a kit link (Claude Code) or writes the
     skills list of the Pi settings with a backup copy; a locked row and a value outside the kit list write nothing."""
 
     def setUp(self):
         super().setUp()
         home = self.scratch.home
         self.kit = skill_kit(home / 'kit')
-        self.claude, self.agy = home / '.claude' / 'skills', home / '.gemini' / 'config' / 'skills'
+        self.claude = home / '.claude' / 'skills'
         self.agents = home / '.agents' / 'skills'
-        for place in (self.claude, self.agy, self.agents):
+        for place in (self.claude, self.agents):
             place.mkdir(parents=True)
         linked = self.kit / 'skills' / 'mark-linked'
-        for place in (self.claude, self.agy, self.agents):
+        for place in (self.claude, self.agents):
             (place / 'mark-linked').symlink_to(linked)
         # A real folder and a link to another place under the names of two kit skills.
         (self.claude / 'mark-folder').mkdir()
@@ -411,7 +398,7 @@ class ConfiguratrSkillTests(LocalWrites, unittest.TestCase):
         status, _, page = request(self.scratch.port, '/configuratr', headers={'Cookie': self.cookie}, token=False)
         self.assertEqual(200, status)
         self.version = re.search(rb'data-version="([0-9a-f]{64})"', page).group(1).decode()
-        self.places = {place: snapshot(place) for place in (self.claude, self.agy, self.agents)}
+        self.places = {place: snapshot(place) for place in (self.claude, self.agents)}
 
     def change(self, skill, harness, on):
         return {'skill': skill, 'harness': harness, 'on': on}
@@ -435,17 +422,15 @@ class ConfiguratrSkillTests(LocalWrites, unittest.TestCase):
                 body = {'changes': changes, 'version': self.version}
                 self.assertEqual(409, self.write(f'skills/{action}', body, self.cookie)[0], (action, changes))
         self.assert_nothing_written()
-        body = {'changes': [self.change('skills/mark-linked', 'claude', False),
-                            self.change('skills/mark-linked', 'agy', False)], 'version': self.version}
+        body = {'changes': [self.change('skills/mark-linked', 'claude', False)], 'version': self.version}
         self.assertEqual(200, self.write('skills/preview', body, self.cookie)[0])
         self.assertEqual(self.places, {place: snapshot(place) for place in self.places})
         status, answer = self.write('skills/save', body, self.cookie)
         self.assertEqual(200, status)
         self.assertEqual([], json.loads(answer)['failed'])
-        for place in (self.claude, self.agy):
-            expected = dict(self.places[place])
-            del expected['mark-linked']
-            self.assertEqual(expected, snapshot(place), place)
+        expected = dict(self.places[self.claude])
+        del expected['mark-linked']
+        self.assertEqual(expected, snapshot(self.claude))
         self.assertEqual(self.places[self.agents], snapshot(self.agents))
         self.assertEqual(self.pi_before, self.pi.read_bytes())
 
@@ -454,7 +439,7 @@ class ConfiguratrSkillTests(LocalWrites, unittest.TestCase):
         linked = self.kit / 'skills' / 'mark-linked'
         for skill in ('skills/mark-none', str(linked), str(self.claude / 'mark-linked'), '../skills/mark-linked',
                       'skills/./mark-linked', 'skills/mark-linked/', str(self.claude / 'mark-folder')):
-            for harness, on in (('claude', False), ('agy', False), ('pi', False), ('claude', True)):
+            for harness, on in (('claude', False), ('pi', False), ('claude', True)):
                 body = {'changes': [self.change(skill, harness, on)], 'version': self.version}
                 for action in ('preview', 'save'):
                     self.assertEqual(400, self.write(f'skills/{action}', body, self.cookie)[0], (action, skill))

@@ -1,0 +1,3 @@
+interface:
+  display_name: "Bash to Skills"
+  short_description: "Find repeated shell work to package as a script, a skill or a tool"

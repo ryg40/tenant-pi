@@ -2,8 +2,7 @@
  * The watch row of the Claude Code panel: the running waits of `ask.py` and `watch.py` of the herdr skill in the pane
  * of this session, for example `watch: tenant-pi/worker1 12m`, else undefined.
  *
- * The rules match `watchLine()` of the agy ops-footer status line (full edition only): the folder key of
- * `watch_dir` in the skill's `_common.py`, one listing of that folder, and only a regular file (not a link) whose JSON
+ * The rules: the folder key of `watch_dir` in the skill's `_common.py`, one listing of that folder, and only a regular file (not a link) whose JSON
  * object names its own process ID and a start is a record. A record whose process is gone, or whose start is more than
  * its timeout plus 10 minutes ago, is removed; every other entry is skipped and stays.
  *

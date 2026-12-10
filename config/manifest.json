@@ -1,9 +1,8 @@
 {
   "schemaVersion": 2,
   "runtime": {
-    "piVersion": "1.8.0",
-    "piBoltVersion": "1.4.0",
-    "piAcceptedRange": ">=1.7.0 <1.9",
+    "piVersion": "1.9.0",
+    "piAcceptedRange": ">=1.9.0 <1.10",
     "nodeRange": ">=24.0.0 <25",
     "pythonRange": ">=3.11"
   },
@@ -11,7 +10,7 @@
     "core": {
       "source": {
         "kind": "npm",
-        "spec": "@earendil-works/pi-coding-agent@1.8.0"
+        "spec": "@earendil-works/pi-coding-agent@1.9.0"
       },
       "status": "tested",
       "requires": [],
@@ -179,7 +178,7 @@
         },
         {
           "code": "servr_link_click_unverified",
-          "fact": "The servr row reads servr --json status of the optional module servr and is an OSC 8 link to the artifactr page of servr. Not verified by a test: the link text shows with no stray characters in a Pi session in a Herdr pane on Linux; no test clicks the link. Herdr sends the links of a frame to its client only while its mouse capture is off; with the capture on it removes them and uses ctrl-click for its own links. A shift-click in Sheprd, a click in other terminals, a click in a Herdr pane and the row in Pi-Bolt are not run."
+          "fact": "The servr row reads servr --json status of the optional module servr and is an OSC 8 link to the artifactr page of servr. Not verified by a test: the link text shows with no stray characters in a Pi session in a Herdr pane on Linux; no test clicks the link. Herdr sends the links of a frame to its client only while its mouse capture is off; with the capture on it removes them and uses ctrl-click for its own links. A shift-click in Sheprd, a click in other terminals, and a click in a Herdr pane are not run."
         }
       ]
     },
@@ -628,6 +627,7 @@
           "skills/coordinator-skills/tenant-design",
           "skills/coordinator-skills/ponytail-audit",
           "skills/coordinator-skills/council",
+          "skills/coordinator-skills/bash-to-skills",
           "skills/coordinator-skills/writing-for-agents"
         ],
         "prompts": [],
@@ -941,7 +941,7 @@
         },
         {
           "code": "live_session_unverified",
-          "fact": "The package tests run the tool with fake stores and a fake decider on loopback. Not verified: a live Pi session with the switch file in shadow mode, memory_find in Pi-Bolt, and a profile of install.sh --with memory-search in a live Pi session with the stores."
+          "fact": "The package tests run the tool with fake stores and a fake decider on loopback. Not verified: a live Pi session with the switch file in shadow mode, memory_find in Pi, and a profile of install.sh --with memory-search in a live Pi session with the stores."
         },
         {
           "code": "sibling_package_import",
@@ -1051,7 +1051,7 @@
         },
         {
           "code": "desktop_runtime_unverified",
-          "fact": "No test of the kit ran on a Mac. Not verified: the grants, input, screenshots, the background input, the display scope (main display only is not proven for driver 0.65.0), the behavior over SSH without a GUI session, and the load in Pi and Pi-Bolt on macOS. Read in the source of @amaster.ai/pi-shared 0.1.38 (dist/settings.js, loadPiSettings), not run on a Mac: the extension reads the pi-computer-use block of settings.json in the profile directory that PI_CODING_AGENT_DIR names, and a key there wins over the same key in ~/.pi/agent/settings.json. Screenshots, accessibility text and typed text go into the conversation and so to the model provider."
+          "fact": "No test of the kit ran on a Mac. Not verified: the grants, input, screenshots, the background input, the display scope (main display only is not proven for driver 0.65.0), the behavior over SSH without a GUI session, and the load in Pi on macOS. Read in the source of @amaster.ai/pi-shared 0.1.38 (dist/settings.js, loadPiSettings), not run on a Mac: the extension reads the pi-computer-use block of settings.json in the profile directory that PI_CODING_AGENT_DIR names, and a key there wins over the same key in ~/.pi/agent/settings.json. Screenshots, accessibility text and typed text go into the conversation and so to the model provider."
         }
       ]
     },
@@ -1205,7 +1205,7 @@
       "gaps": [
         {
           "code": "pi_line_unqualified",
-          "fact": "No test in this repository loads the prompt with the kit pin, and no Pi or Pi-Bolt session ran /servr from this package."
+          "fact": "No test in this repository loads the prompt with the kit pin, and no Pi session ran /servr from this package."
         }
       ]
     },
@@ -1250,6 +1250,63 @@
         {
           "code": "pi_line_unqualified",
           "fact": "No test in this repository loads the skill with the kit pin. The profile-load step of scripts/pi_update.py qualify installs no optional module."
+        }
+      ]
+    },
+    "agent-mail": {
+      "source": {
+        "kind": "tree",
+        "path": "packages/agent-mail"
+      },
+      "status": "unverified",
+      "requires": [
+        "core"
+      ],
+      "owner": "agent-mail",
+      "license": "MIT",
+      "resources": {
+        "extensions": [],
+        "skills": [
+          "skills/agent-mail"
+        ],
+        "prompts": [],
+        "themes": []
+      },
+      "env": [
+        "AGENT_MAIL_CACHE_DIR",
+        "AGENT_MAIL_HARNESS",
+        "AGENT_MAIL_HOST",
+        "AGENT_MAIL_MODEL",
+        "AGENT_MAIL_PANE",
+        "AGENT_MAIL_ROLE",
+        "AGENT_MAIL_TRUSTED_HOSTS",
+        "BETTERLEAKS_BIN",
+        "BETTERLEAKS_CONFIG",
+        "GITEA_TOKEN",
+        "GITLEAKS_CONFIG",
+        "HERDR_ROLE",
+        "TRACKER_API"
+      ],
+      "gaps": [
+        {
+          "code": "tracker_and_labels_required",
+          "fact": "The module needs a private development tracker (TRACKER_API or git config tracker.api, Forgejo only), the token GITEA_TOKEN of the member, and the five labels of agent_mail.py init on that repository. init and each write to a tracker need the word of the owner. The kit makes no tracker call during the install."
+        },
+        {
+          "code": "live_hooks_unverified",
+          "fact": "The package tests run the Claude Code hook and the Pi extension with a stub agent_mail.py and no tracker. Not verified: the hooks in a live Claude Code or Pi session and the Claude Code plugin from its folder marketplace."
+        },
+        {
+          "code": "command_copy_goes_stale",
+          "fact": "install.sh --with agent-mail writes a copy of agent_mail.py and of the kit .gitleaks.toml to ~/.local/share/tenant-pi/agent-mail, so that the secret guard uses the pinned Betterleaks rules. A pull of the kit does not change the copy; the next install.sh run with the module writes it again."
+        },
+        {
+          "code": "platform_unverified",
+          "fact": "No macOS run of install.sh --with agent-mail. The Linux checks of the kit run the installer offline with a scratch home and fake claude and pi commands."
+        },
+        {
+          "code": "pi_line_unqualified",
+          "fact": "No test in this repository loads the extension or the skill with the kit pin. The profile-load step of scripts/pi_update.py qualify installs no optional module."
         }
       ]
     },
@@ -1340,49 +1397,7 @@
         },
         {
           "code": "pi_line_unqualified",
-          "fact": "No test in this repository loads a Walkr prompt with the kit pin, and no Pi or Pi-Bolt session ran one from this package."
-        }
-      ]
-    },
-    "agy": {
-      "source": {
-        "kind": "tree",
-        "path": "packages/agy"
-      },
-      "status": "unverified",
-      "requires": [
-        "core"
-      ],
-      "owner": "agy",
-      "license": "MIT",
-      "resources": {
-        "extensions": [],
-        "skills": [],
-        "prompts": [],
-        "themes": [],
-        "rules": [
-          "rules/style.md",
-          "rules/tenant-kit.md",
-          "rules/tenant-kit-artifactr.md"
-        ]
-      },
-      "env": [],
-      "gaps": [
-        {
-          "code": "live_session_unverified",
-          "fact": "The installer tests ran with agy 1.5.15 on Linux, with scratch homes. A live agy 1.5.18 session on Linux showed the kit skills, a denied command, the OpenViking hooks SessionStart and PreInvocation, the OpenViking MCP tools and the sandbox rules. Not verified: the rows of the statusLine script inside a running agy screen, and the capture of the OpenViking hook Stop."
-        },
-        {
-          "code": "platform_unverified",
-          "fact": "No macOS run of install.sh --with agy, of scripts/kit_agy.py or of the hook adapters."
-        },
-        {
-          "code": "herdr_classic_unverified",
-          "fact": "Classic Herdr with an agy pane is not tested, and no test runs the real herdr integration install antigravity-cli; the tests use fake herdr commands only."
-        },
-        {
-          "code": "codemode_live_unverified",
-          "fact": "With mcp-codemode, the codemode server of packages/agy-codemode ran only against a fake upstream server and a scratch --gemini folder. Not verified: an agy session with the real servers okknow, donsetch and grep, and the token cost of its tool descriptions."
+          "fact": "No test in this repository loads a Walkr prompt with the kit pin, and no Pi session ran one from this package."
         }
       ]
     },

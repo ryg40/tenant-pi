@@ -198,7 +198,7 @@ Walkr Feedback is designed to offload session rendering and wait/expand polling 
 - The **coordinator** supplies a detailed brief specifying the exact items, decision tree links, button presets, option facts, and visual overview guidance.
 - The **runner worker** renders the small sandboxed HTML overviews, creates the session, hands the URL back to the coordinator, handles any **Expand** requests autonomously via `patch`, and returns structured owner responses when the owner clicks `Accept`, `Submit`, or `Another round`.
 
-The default runner uses `claude2` with `claude-opus-5-5` at thinking `medium`. This needs the `claude2` launcher on `PATH` and a signed-in second Claude account with access to that model. If either is unavailable, give the same brief to your configured worker. Alternatives include `agy` with `neon` or `pi` with `astra`, both at thinking `medium`, when configured.
+The default runner uses `claude2` with `claude-opus-5-5` at thinking `medium`. This needs the `claude2` launcher on `PATH` and a signed-in second Claude account with access to that model. If either is unavailable, give the same brief to your configured worker. Alternatives include `pi` with `google-ai-ultra/gemini-4-neon` or `pi` with `astra`, both at thinking `medium`, when configured.
 
 ## Commands
 

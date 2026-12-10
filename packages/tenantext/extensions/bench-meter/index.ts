@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { renderBench } from "./render.ts";
-import { BenchSession, sampleRequest, serverTimings, type Timings, type UsageCounts } from "./stats.ts";
+import { BenchSession, liveDecode, sampleRequest, serverTimings, type Timings, type UsageCounts } from "./stats.ts";
 
 // Speed bars for benchmark runs. It only reads events: no tool, no command, no message to the model,
 // no change of the request. The only write is one `bench-meter` session entry per model request.
@@ -40,16 +40,20 @@ export default function benchMeter(pi: ExtensionAPI): void {
   let timingsAtMs: number | undefined;
   let startMs: number | undefined;
   let firstDeltaMs: number | undefined;
+  // The live count of the request that streams now. Display only: the entry and the aggregates never read it.
+  let deltas = 0;
+  let partialOutput = 0;
 
   const stopTimer = () => { if (timer) clearInterval(timer); timer = undefined; };
-  const reset = () => { timings = undefined; timingsAtMs = undefined; startMs = undefined; firstDeltaMs = undefined; };
+  const reset = () => { timings = undefined; timingsAtMs = undefined; startMs = undefined; firstDeltaMs = undefined; deltas = 0; partialOutput = 0; };
+  const live = (nowMs: number) => session.active ? liveDecode(partialOutput > 0 ? partialOutput : deltas, firstDeltaMs, nowMs) : undefined;
 
   pi.on("session_start", (_event, ctx) => {
     if (!ctx.hasUI) return;
     ui = ctx.ui;
     ui.setWidget(WIDGET, tui => {
       requestRender = () => tui.requestRender();
-      return { render: (width: number) => renderBench(session, width, Date.now()), invalidate() {}, dispose() { requestRender = undefined; } };
+      return { render: (width: number) => { const now = Date.now(); return renderBench(session, width, now, true, live(now)); }, invalidate() {}, dispose() { requestRender = undefined; } };
     }, { placement: "belowEditor" });
   });
 
@@ -67,14 +71,21 @@ export default function benchMeter(pi: ExtensionAPI): void {
     // Pi sets the timestamp before the HTTP request; message_start fires only after the response headers.
     startMs = finite(message.timestamp) ?? Date.now();
     firstDeltaMs = undefined;
+    deltas = 0;
+    partialOutput = 0;
     session.begin(startMs);
     if (requestRender && !timer) timer = setInterval(() => requestRender?.(), TICK_MS);
     requestRender?.();
   });
 
+  // Each text, thinking or tool call delta counts as one token: a llama.cpp server sends one token per chunk.
+  // A provider that sends a partial `usage.output` during the stream wins over the count.
   pi.on("message_update", event => {
-    if (!assistant(event.message) || firstDeltaMs !== undefined) return;
-    firstDeltaMs = Date.now();
+    const message = assistant(event.message);
+    if (!message) return;
+    if (firstDeltaMs === undefined) firstDeltaMs = Date.now();
+    if (/_delta$/.test(event.assistantMessageEvent?.type ?? "")) deltas++;
+    partialOutput = finite(message.usage?.output) ?? partialOutput;
   });
 
   pi.on("message_end", event => {

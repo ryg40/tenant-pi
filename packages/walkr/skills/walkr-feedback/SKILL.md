@@ -20,7 +20,7 @@ In remote mode the sessions are stored on another computer; see [Remote mode](#r
 Offload every Walkr Feedback session to a **runner worker** running a fast, capable model so the coordinator stays focused on architecture, decisions, and synthesis rather than authoring small HTML sketches or polling `wait`:
 
 - **Default runner worker**: Herdr `worker` pane running `claude2` with `claude-opus-5-5` at thinking `medium`. This preference needs the `claude2` launcher on `PATH`, a signed-in second Claude account, and access to that model.
-- **Drop-in alternatives**: `agy` with `neon` at thinking `medium`, or `pi` with `astra` at thinking `medium`. If the launcher or model is unavailable, give the same brief to your configured worker with a model it can run.
+- **Drop-in alternatives**: `pi` with `google-ai-ultra/gemini-4-neon` at thinking `medium`, or `pi` with `astra` at thinking `medium`. If the launcher or model is unavailable, give the same brief to your configured worker with a model it can run.
 
 ### What the coordinator provides in the worker brief
 

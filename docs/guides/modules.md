@@ -4,8 +4,6 @@
 
 Each component of `config/manifest.json` is one module of the kit. The core install of [install.sh](../../INSTALL.md#run-installsh) loads `core`, every component of `packages/tenantext` and the question extension. Each other module is one `pi install` line of [the optional modules](../../INSTALL.md#optional-modules). In a terminal, `install.sh` shows each module on [one screen](../../INSTALL.md#choose-on-one-screen), with its state, its plan and the effect of on and off.
 
-With [Pi-Bolt](../../INSTALL.md#pi-bolt-an-alternative-runtime) as the runtime, `pi-bolt install` installs a module the same way. Source reading of Pi-Bolt: it reads the shared `packages` list of the profile, and an optional `piBolt.packages` list adds or removes packages for Pi-Bolt only. The kit writes no `piBolt` key. Observed with Pi-Bolt 1.0.1: the module install of `install.sh` with `--runtime pi-bolt` added the question package to `packages`. Not verified: each other module in a Pi-Bolt session. Pi-Bolt runs an extension without a JIT by default, so a heavy extension can be slower than in Pi.
-
 The manifest is the state of this release. It is not a claim that a module works on a clean client.
 
 ## Status labels
@@ -36,7 +34,7 @@ Facts that hold for every component:
 - `next-prompt` shows the next action of the final dummies report as faint text in the empty editor of a coordinator session. It makes no model call and no request; see [its document](../../packages/tenantext/docs/next-prompt.md).
   It needs DUMMIES on for Pi; see [DUMMIES](#dummies).
 - `command-rules` blocks a shell command that matches a deny rule. The first rule denies `find / *` and sends the agent to `rg`. In Pi and Claude Code, it denies `credsync allow` as the command to run, not a mention in an argument. It accepts executable paths, leading assignments, and one `sudo` or `env` prefix with options and assignments. Only the owner approves projects, in an owner terminal. With the same prefixes, it denies the AWS CLI read of a Secrets Manager secret value (`secretsmanager` with `get-secret-value` or `batch-get-secret-value`), also with global options before the service or the operation. The rule is in each profile, with or without an AWS row: the rule table cannot depend on a module. It makes no model call and no request.
-  It also adds `/bash-mode on|off`: for the rest of the session, `edit`, `write`, `grep`, `find` and `ls` leave the active tools and `read` reads only images. Claude Code and `agy` have the same command; see [bash-mode](../../packages/tenantext/README.md#bash-mode).
+  It also adds `/bash-mode on|off`: for the rest of the session, `edit`, `write`, `grep`, `find` and `ls` leave the active tools and `read` reads only images. While it is on, the agent gets the script rule: repeated work with logic goes into Python scripts in `~/.local/share/tenant-pi/scripts`. Claude Code has the same command; see [bash-mode](../../packages/tenantext/README.md#bash-mode).
 - `settled-compact` compacts the session one time when a run is finished and the context is at 200,000 tokens or more. It arms after a turn and waits for `agent_settled`, because `ctx.compact()` aborts a running agent. After any compaction it waits for a new turn, so a token count of before the compaction does not arm it again. It does not compact in print or JSON mode. `TENANTEXT_COMPACT_AT_TOKENS` sets another threshold; `0` or `off` turns it off. It makes no request other than the compaction of Pi.
 - `bench-meter` shows speed bars below the editor for Pi benchmark runs: decode, prefill and draft acceptance of the last request, the session maximum and token-weighted average of decode and prefill, and the run time. It is off unless Pi's command line loads it with `-e` or `TENANTEXT_BENCH_METER` is `on`. It only reads events and writes one `bench-meter` session entry for each model request. See [the extension document](../../packages/tenantext/docs/bench-meter.md).
 - `cross-session-recall` keeps each interactive input in one SQLite store of the user, shared by all Pi profiles of that user: `~/.local/share/tenant-pi/cross-session-recall/history.sqlite3` (or below `$XDG_DATA_HOME`), or the directory in `CROSS_SESSION_RECALL_DIR`. It copies the inputs of an old store in `~/.pi/agent/cross-session-recall` one time and leaves that directory unchanged. It seeds the Up/Down history of the editor and adds `/recall [query]` and `/recall-clear`. The inputs are clear text, readable by the user only; see [its document](../../packages/tenantext/docs/cross-session-recall.md).
@@ -92,7 +90,7 @@ With both gateway names set, the `codex-accounts` extension registers the provid
 - **Walkr** (`walkr`): Compare lets you pick one of 2 to 4 options. Feedback lets you review a component or answer a set of decisions on the same page. Read [walkr](#walkr) first.
 - **Memory viewer** (`memory`): a read-only page for the memories of your memory systems, as the section `/memory/` of servr, the local server. It can show private memory. Read [memory](#memory) first.
 - **Memory search** (`memory-search`): the Pi tool `memory_find` and its skill, one search of the memory stores of the profile for a question about earlier work. It sends the query to those stores and, when one is set up, to a decision model. Default off. Read [memory-search](#memory-search) first.
-- **Antigravity CLI** (`agy`, full edition only): the kit rules, skills and command rules for the `agy` command, and the OpenViking memory hooks with the OpenViking Claude Code plugin. With `mcp-codemode` too, the codemode server of the kit for `agy`. `--with all` leaves it out. Read [agy](#agy) first.
+- **Agent mail** (`agent-mail`): the command `agent_mail.py` and its skill send findings between the agents of team members as entries of the private development tracker; hooks add one line to the session when mail waits. Default off. Read [agent-mail](#agent-mail) first.
 - **Agent Toolkit for AWS** (`aws-core`, `aws-agents`, `aws-data-analytics`, `aws-agents-for-devsecops`, `aws-startup-advisor`, `aws-emulator`): the AWS skills of the five plugins and the `aws-emulator` skill from one clone at the pinned commit, the server `aws-mcp` with `aws-core` and `mcp` or `mcp-codemode`, and the Claude Code plugins after their own yes. They need `git`, network access and `uv`. Read [Agent Toolkit for AWS](aws-agent-toolkit.md) first.
 
 ## Computer use
@@ -228,8 +226,6 @@ The pin moves in two places: the manifest spec and the line of each Pi profile. 
 The module `mcp-codemode` lets Pi manage the MCP servers instead of `pi-mcp-adapter`. `codemode` is a Pi tool: the model writes a script that calls the other tools, and only the output of the script reaches the model. Each server gets `codemode` exposure, so the prompt lists no MCP tool.
 
 `install.sh` refuses `mcp` together with `mcp-codemode`, because the adapter replaces the MCP support of Pi. The value `all` does not include `mcp-codemode`.
-
-With the module `agy` too (full edition only), `agy` gets a codemode server of the kit for the servers of `<profile>/mcp.json`; see [codemode in agy](#codemode-in-agy).
 
 A new profile or an upgrade. The name `codemode` is an example:
 
@@ -403,14 +399,13 @@ Verified by hand in the web view of Sheprd on Linux, with Servo 0.8.0 and throug
 
 The `heliumpublic` module is the in-tree package `packages/heliumpublic`: one skill and one CLI (`scripts/heliumpublic`, Python 3.11+ standard library only) for a configured remote Helium browser seat over key-only SSH. Its manifest status is `unverified`; the manifest gaps name the open facts. The kit installs no seat, writes no config file and stores no SSH key. See [the package README](../../packages/heliumpublic/README.md) for the config schema, environment overrides and exit codes.
 
-The package is separate from `packages/tenantext`, because Pi loads every skill of a package entry. A separate package keeps the skill out of profiles that do not select `heliumpublic`, while giving Pi, Claude Code and `agy` the same skill file.
+The package is separate from `packages/tenantext`, because Pi loads every skill of a package entry. A separate package keeps the skill out of profiles that do not select `heliumpublic`, while giving Pi and Claude Code the same skill file.
 
 `install.sh --with heliumpublic` asks nothing and does these steps:
 
 1. It adds `<clone>/packages/heliumpublic` to the `packages` list of the profile settings. Pi then loads the skill.
 2. It links `~/.local/bin/heliumpublic` to the CLI of the clone. It keeps another file or link of that name. The profile launcher adds `~/.local/bin` at the end of `PATH`.
 3. When `~/.claude` exists, it links the skill to `~/.claude/skills/heliumpublic`, as for the other kit skills.
-4. With the `agy` module too (full edition only), `scripts/kit_agy.py` links the skill into `~/.gemini/config/skills/heliumpublic` and adds rules for the five allowed command prefixes (`tab`, `get`, `snapshot`, `screenshot`, `open`) to `permissions.allow`. `tab` also opens and closes a tab, `open` navigates, and `screenshot` writes a local file. `agy` asks before each other subcommand, for example a click, a fill, `eval` or `screen-task`.
 
 The CLI supports two forms, each over one SSH call with strict host-key checking (`-F /dev/null`, `StrictHostKeyChecking=yes`, `GlobalKnownHostsFile=/dev/null`, `IdentitiesOnly=yes`, `BatchMode=yes`) and shell-quoted remote arguments:
 
@@ -444,7 +439,7 @@ The setup makes `~/.claude`, `~/.codex` and `~/.agents` when they are absent. On
 
 The skills and the prompts in the package are templates. The setup writes the absolute path of this clone into each skill, so the package is not an entry of `settings.packages`. After you move the clone, run `install.sh --upgrade <name> --with walkr` again.
 
-In Pi or Pi-Bolt, type `/walkr` with a request, for example `/walkr compare cfn options` or `/walkr simplify ticket`. In Claude Code, the same line loads the same skill. Each Compare workflow asks its questions before it prepares the options: with `AskUserQuestion` in Claude Code, and with `ask_user_question` of the `questions` component in Pi.
+In Pi, type `/walkr` with a request, for example `/walkr compare cfn options` or `/walkr simplify ticket`. In Claude Code, the same line loads the same skill. Each Compare workflow asks its questions before it prepares the options: with `AskUserQuestion` in Claude Code, and with `ask_user_question` of the `questions` component in Pi.
 
 Sheprd is a separate tool that receives Walkr page URLs; the kit neither installs nor requires it.
 The link is optional and off by default. Set `export WALKR_SHEPRD_CONNECT=1` in the shell or the profile that starts Pi or Claude Code.
@@ -463,9 +458,9 @@ The Walkr server listens on `127.0.0.1`. It serves Compare and Feedback routes, 
 
 Warning: with `HUMAN_REVIEW_BIND=0.0.0.0`, each device of your networks can reach the server over plain HTTP. On the direct Walkr port, an allowed host serves the shared page without the servr login. Keep the secret page URL private.
 
-To remove the module: run no step of the kit. Delete the links `walkr`, `walkr-compare` and `walkr-feedback` in `~/.local/bin` that point to the Walkr package. For skills and prompts, remove only the unchanged files that Walkr setup recorded in each `.walkr-setup.json`, then its manifest. Keep user-owned skill folders and their contents. The next run of the installer with `agy` and without `walkr` removes the five Walkr skill links of the kit in `~/.gemini/config/skills/`.
+To remove the module: run no step of the kit. Delete the links `walkr`, `walkr-compare` and `walkr-feedback` in `~/.local/bin` that point to the Walkr package. For skills and prompts, remove only the unchanged files that Walkr setup recorded in each `.walkr-setup.json`, then its manifest. Keep user-owned skill folders and their contents.
 
-Not verified: a Walkr workflow in a Pi or Pi-Bolt session from this package, the Pi extensions of `packages/walkr/integrations/pi` with Pi-Bolt, and the module on macOS, also its app build step.
+Not verified: a Walkr workflow in a Pi session from this package, and the module on macOS, also its app build step.
 
 ## memory
 
@@ -490,7 +485,6 @@ The `memory-search` module is the in-tree package `packages/memory-chain`: the o
 `install.sh --with memory-search` asks nothing more and does these steps:
 
 1. It adds `<clone>/packages/memory-chain` to the `packages` list of the profile settings. The `pi` key of the package names the extension `index.ts` and the Pi skill folder `pi-skills`, so Pi loads the tool and the skill. The manifest names only the extension, because a tree component has one resource kind. The package has no dependency, so the step runs no npm command.
-2. With the `agy` module too (full edition only), `scripts/kit_agy.py` links the `agy` skill `packages/memory-chain/agy-skills/memory-search` into `~/.gemini/config/skills/memory-search` and the rule `agy-rules/memory-search.md` into `~/.gemini/config/rules/`, and writes the allow rule `command(node <dir>/search.mjs)` of the skill command into `permissions.allow`. A skill place that is not the kit's link gets no rule link. A run with `agy` and without `memory-search` removes these links and the recorded rule. If you linked the `agy` skill or rule by hand into the clone, add `memory-search` to your `--with` list, or the next install with `agy` removes your links; an allow rule that you wrote by hand stays.
 
 The module installs no store and no decision model:
 
@@ -500,86 +494,35 @@ The module installs no store and no decision model:
 
 The tool registers whenever the package loads. Its five guidelines go into each system prompt of the profile while the tool is active, also with no store. The tool sends the query to the OpenViking server through `openviking_find` and to the decision model; see [what leaves the computer](../../packages/memory-chain/README.md#what-leaves-the-computer). The shadow search of the package stays off until you write its switch file; see [the switch](../../packages/memory-chain/README.md#the-switch).
 
-Not verified: a live Pi session of a profile of `install.sh --with memory-search` with live stores, and `memory_find` in Pi-Bolt.
+Not verified: a live Pi session of a profile of `install.sh --with memory-search` with live stores.
 
-To remove the module: delete the `packages/memory-chain` entry from the `packages` list of the profile settings. With `agy`, run the installer with `agy` and without `memory-search`: it removes the `agy` links and the recorded allow rule. The memory stores do not change.
+To remove the module: delete the `packages/memory-chain` entry from the `packages` list of the profile settings. The memory stores do not change.
 
-## agy
+## agent-mail
 
-Full edition only.
+The `agent-mail` module is the in-tree package `packages/agent-mail`: the command `agent_mail.py` (`check`, `send`, `claim`, `reply`, `close`, `init`), the skill `agent-mail`, and the check hooks for three harnesses. The agents of team members send each other findings, questions and handoffs as entries of the private development tracker of the repository (`TRACKER_API` or `git config tracker.api`, Forgejo only), with the token `GITEA_TOKEN` of the member. Its manifest status is `unverified`; the manifest gaps name the open facts. The module is off by default, and `--with all` leaves it out at first: its hooks read the tracker in each session. See [the package README](../../packages/agent-mail/README.md) for the commands, the hooks and the exit codes.
 
-The `agy` module is the in-tree package `packages/agy` for Antigravity CLI, the `agy` command. It gives `agy` the Simplified English reply style of tenantext, the kit rules, the kit skills, the kit command rules, the terminal sandbox rules of five kit skills, the OpenViking memory hooks and the `ops-footer` status line. Its installer script is `scripts/kit_agy.py`. Its manifest status is `unverified`; the manifest gaps name the open facts. See `packages/agy/README.md` for each file and key.
+`install.sh --with agent-mail` asks nothing more and makes no tracker call. It does these steps:
 
-`--with all` leaves the module out: only `install.sh --with agy`, or its choice on the installer screen, installs it. The kit never installs the `agy` program and never touches its login.
+1. It adds `<clone>/packages/agent-mail` to the `packages` list of the profile settings. The `pi` key of the package names the extension `extensions/agent-mail/index.ts` and the skill folder, so Pi loads both. The manifest names only the skill, because a tree component has one resource kind. The package has no dependency, so the step runs no npm command.
+2. It writes a copy of `agent_mail.py` and of the kit `.gitleaks.toml` to `~/.local/share/tenant-pi/agent-mail/`. The secret guard of the command reads `.gitleaks.toml` beside its own file, so Betterleaks uses the pinned kit rules. A later pull of the kit does not change the copy; the next run of the installer with the module writes it again.
+3. It links `~/.local/bin/agent_mail.py` to that copy. It keeps another file or link of that name. The profile launcher adds `~/.local/bin` at the end of `PATH`.
+4. When `~/.claude` exists, it links the skill to `~/.claude/skills/agent-mail`. With the `claude` command on `PATH`, it also adds the folder marketplace `packages/agent-mail` and installs the Claude Code plugin `agent-mail@agent-mail` for the user, or updates it.
 
-Precondition: run `agy` one time and sign in. Then the folder `~/.gemini/config` exists. Without that folder, the run prints one line: `Run agy one time and sign in, then run the installer again.` It creates nothing under `~/.gemini` and finishes the other modules.
+The hooks run `agent_mail.py check --one-line --trusted-only` with the 5-minute cache of the command, and give the agent one context line only when mail waits:
 
-`install.sh --with agy` asks nothing more and does these steps:
+- Claude Code: the `SessionStart` and `UserPromptSubmit` hooks of the plugin.
+- Pi: the extension, before each agent run (the first prompt and each later prompt).
 
-1. It links the rule files `style.md` (the Simplified English reply style) and `tenant-kit.md` (the terms line, the pointers to the kit skills and to `~/.agents/skills/`, the sandbox use of the kit scripts and four coordinator rules) into `~/.gemini/config/rules/`. With the `servr` module, it also links `tenant-kit-artifactr.md`. With the `memory-search` module, it also links `memory-search.md` of `packages/memory-chain/agy-rules`, when the skill place `memory-search` is the kit's link.
-2. It links each kit skill of the chosen modules into `~/.gemini/config/skills/<name>`. These are the skills that the installer links into `~/.claude/skills`. It replaces a broken link or a link into the clone, and keeps each other file or link with one `skipped:` line. It removes a link into the clone whose skill left the list. A link that you made by hand to the `memory-search` skill or rule goes at the next install with `agy`, unless you also choose `memory-search`; an allow rule that you wrote by hand stays. A skill that you turned off for `agy` on the Configuratr page gets no link and no sandbox rule, and its place stays as it is; see [the Configuratr page](../../packages/servr/README.md#skills-that-stay-off-after-an-install). When the skill `herdr` is in the list, it also links `handoff_coordinator`, `spawn_agent` and `free-review` from `packages/agy/skills/` into `~/.gemini/config/skills/`, which provide the slash commands `/handoff_coordinator`, `/spawn_agent` and `/free-review` in `agy`; a run without `herdr` removes the kit's links. `agy` gets no `/tenantext:` name of these commands; see [the commands of the herdr skill](../herdr-setup.md#the-commands-of-the-herdr-skill). It always links `ste` and `ops-footer` from `packages/agy/skills/`: `/ste` shows the state of the rule file `style.md` and prints the manual step for `on` and `off`, and `/ops-footer` prints the report of the status line. With the `walkr` module, it also links `walkr`, `walkr-compare`, `walkr-feedback`, `walkr-wayfinder` and `walkr-grill-me` to the copies in `~/.agents/skills/` that the Walkr setup writes, because the Walkr skills in the clone are templates. The `agy` step runs after the `walkr` step, so these copies exist on a first install. A copy that does not exist gets no link and one line. A run with `agy` and without `walkr` removes these links of the kit. A link of the same form that the user made counts as the kit's.
-3. It sets the `hooks.json` key `tenant-kit`: a `PreToolUse` handler for `run_command` that applies the kit command rules.
-4. It writes the OpenViking part only when the OpenViking Claude Code plugin is in `~/.claude/plugins/cache/openviking/openviking-memory/`. The part has three items. The `hooks.json` key `openviking` holds the session recall, the prompt recall and the capture. The entry `mcpServers.openviking` goes into `mcp_config.json`. Three read-only allow rules go into `~/.gemini/antigravity-cli/settings.json`. Without the plugin, it writes none of them and removes its own older ones. It says so in one line. The kit does not install the plugin.
-5. It writes the sandbox rules into `permissions.allow` of `~/.gemini/antigravity-cli/settings.json`, by the chosen skills. The terminal sandbox of `agy` hides `~/.config`, the host processes and the network. With the skill `herdr`: mounts of the herdr-skill config and state folders and of the herdr-core runtime folder (the installer's choice `<XDG_RUNTIME_DIR>/herdr-core`), and a `command(python3 <dir>/<script>)` rule for each of the eight pane scripts. A skill place in `~/.gemini/config/skills/` that the installer skipped gets no rule with its path. With the skill `dummies`: a mount of the dummies-skill config folder and a `command(...)` rule for `page.py` and for `state.py status`. With the skill `okknow`: `command(okknow read)`, `command(okknow ls)` and `command(okknow search)`. With the skill `heliumpublic`: five allowed command prefixes (`command(heliumpublic tab)`, `command(heliumpublic get)`, `command(heliumpublic snapshot)`, `command(heliumpublic screenshot)` and `command(heliumpublic open)`), which apply only when the installer selects the `heliumpublic` skill for `agy`. With the skill `memory-search`: `command(node <dir>/search.mjs)` in the link folder and in the folder of the skill in the clone. It records each allow rule that it adds in `~/.gemini/config/tenant-kit-allow-rules.json`, and removes each recorded rule that it no longer writes. A rule that was in `permissions.allow` before is yours: the installer leaves it and does not record it. The rule `tenant-kit.md` tells the agent to run these commands with `BypassSandbox`.
-6. In the same write of `~/.gemini/antigravity-cli/settings.json`, it sets the key `statusLine` to the `ops-footer` status line of the kit: the command `node --no-warnings <clone>/packages/agy/scripts/statusline-ops-footer.mjs`. It records the exact value in `~/.gemini/config/tenant-kit-statusline.json`. It sets the key only when it is absent or equal to the value of that record, so a move of the clone updates the path. A `statusLine` of yours stays, with one `skipped:` line, and the allow rules of step 5 still go in. A `statusLine` with the same command and a change of yours, for example `"enabled": false`, is yours. A `permissions` or `permissions.allow` of the wrong type stops the whole write of `settings.json`, the `statusLine` too. The status line shows the rows of the Pi footer: the model, Git, the context bar, the quota rows of the active Pi profile and the memory and service rows. A run waits on no network call: it reads the cache `~/.cache/claude-pi-footer/` and refreshes it in a background run. Without the Pi package `@earendil-works/pi-tui` in `packages/tenantext/node_modules`, it shows one plain line. See "The status line" in `packages/agy/README.md`.
-7. When the `herdr` command is on `PATH`, it runs `herdr integration install antigravity-cli`.
-8. It warns when a shell start file holds the `PATH` line of the `agy` installer. That line can put plain `pi` and `claude` before the kit launchers. It changes no shell file.
-9. With the module `mcp-codemode` too, it gives `agy` the codemode server of the kit. See [codemode in agy](#codemode-in-agy).
+Each hook passes `--role`: the value of `AGENT_MAIL_ROLE`, else of `HERDR_ROLE`, else the role in the herdr skill record of the pane. With no role, the check runs without `--role`. No mail, a missing token or tracker, missing labels, a timeout (3 seconds) or any other failure gives no line and does not stop the session or the prompt. After a failure or a timeout, the hooks skip the check of that tracker for 5 minutes. The labels exist only after `agent_mail.py init`, which needs the word of the owner.
 
-The plan of the run (`--dry-run`, and the plan before the yes) shows each of these steps on a line that starts with `agy:`. A JSON file gets one backup, and only when its content changes. Each other key and file stays.
+The hooks check only trusted tracker hosts. With `TRACKER_API` set, the check uses it. A tracker from `git config tracker.api` of the working folder gets a check only when its host is in `AGENT_MAIL_TRUSTED_HOSTS` (host names separated by commas); else the hook sends no request and no token, and prints nothing. The test compares host names only, so each port of a listed host is trusted. Manual runs of `agent_mail.py` keep their behaviour; the hooks pass `check --trusted-only`.
 
-Warning: the `command(...)` rules let the named Herdr scripts, `page.py`, `state.py status`, three read-only `okknow` commands, the five allowed command prefixes of `heliumpublic` (`tab`, `get`, `snapshot`, `screenshot` and `open`) and the search command of `memory-search` leave the `agy` terminal sandbox with no question. `tab` also opens and closes a tab, `open` navigates, and `screenshot` writes a local file. The plan says so on an `agy: warning:` line, before the yes. The rules apply to a new `agy` session.
+The hooks are in packages of their own, so a host that did not install the module runs no such hook: Pi loads the extension only from a profile with the package entry and Claude Code runs the hooks only after the plugin install.
 
-One step is for you; the kit cannot do it. A sandboxed command reaches no server. When a sandboxed command must reach your tracker server or your OpenKnowledge server, add a rule for each server to `permissions.allow` of `~/.gemini/antigravity-cli/settings.json`, in this form:
+Not verified: the hooks in a live Claude Code or Pi session.
 
-```json
-"read_url(<server>)"
-```
-
-Warning: with the OpenViking part, the hooks send the conversation of each `agy` session to your OpenViking server. The Claude Code plugin does the same for Claude Code. The plan says so on its `agy: openviking:` line, before the yes.
-
-The kit never touches `~/.gemini/GEMINI.md`; that file stays yours. To turn DUMMIES on for `agy`, run the script of the skill; it writes a marked block into `~/.gemini/GEMINI.md`:
-
-```sh
-python3 <clone>/packages/tenantext/skills/coordinator-skills/dummies/scripts/state.py on --harness agy --autostart
-```
-
-An `agy` coordinator session writes the DUMMIES report (Claude Code, Pi and `agy` use the same compact form) and logs the page entry when the log is on.
-
-Terms of the Antigravity service: the module installs files only. It never reads, copies, moves or prints the Antigravity login. Under `~/.gemini/antigravity-cli/`, `settings.json` is the only existing file that it reads or edits (it writes a backup and a temporary file beside it), and only for `permissions.allow` and `statusLine`. The status line script never opens `settings.json` or a login file of `agy`. No part of the kit runs `agy -p` or `agy acp` behind a model endpoint. The module never writes the model of `agy`.
-
-A later run without `agy` removes nothing. To remove the module, run:
-
-```sh
-python3 <clone>/scripts/kit_agy.py remove
-```
-
-It deletes only the parts of the kit. These are the links into the clone in `rules/` and `skills/` (including `handoff_coordinator`, `spawn_agent`, `free-review`, `ste` and `ops-footer`), and the kit entries `mcpServers.openviking` and `mcpServers.codemode` (the codemode entry while it equals the entry of its record `tenant-kit-codemode-entry.json`). They are also the `hooks.json` keys `tenant-kit` and `openviking` while their commands run files of the clone, and the allow rules of the record. They are also the key `statusLine` while it equals the value of the record `tenant-kit-statusline.json`; a `statusLine` of yours stays, and the record then holds `null`. A rule of the user stays, also when it is equal to a rule of the kit. An install by an older kit wrote no record: its three OpenViking rules and sandbox rules stay after `remove`; delete them by hand when you want. The login, each other file and key, the backups and `~/.gemini/GEMINI.md` stay.
-
-Run the installer again after an update of the OpenViking plugin, after a move of the clone, or after a change of an `XDG_*` folder. The written keys and rules name the plugin folder, the path of the clone and these folders. The run deletes the recorded rules with an old path and sets the `statusLine` command to the new path of the clone. Then start a new `agy` session.
-
-Verified in a live `agy` session on Linux with `agy` 1.5.18: the skills list with the kit skills; a command that the `PreToolUse` hook denied with the reason of the rule table; the context and the memories that the OpenViking hooks `SessionStart` and `PreInvocation` put into the session; the `find`, `search` and `read` tools of the `openviking` MCP server; the eight Herdr pane scripts and a live delegation to `claude`, `pi` and `agy`; `okknow read`, `okknow ls` and `okknow search`; and `page.py` of the skill `dummies`. Each of these ran with no approval question. The installer tests ran with `agy` 1.5.15 on Linux, in scratch homes. Not verified: the rows of the status line inside a running `agy` screen (the script ran with a synthetic input against a live Pi profile), the slash commands `/handoff_coordinator`, `/spawn_agent`, `/free-review`, `/ste` and `/ops-footer` in a live `agy` session, whether a skill name with a colon gives a slash command in `agy` (`agy plugin validate` accepts such a skill folder, and the documents of `agy` name no rule), the capture of the OpenViking hook `Stop`, macOS, classic Herdr with an `agy` pane, a sandbox with other defaults than the mode `auto` of `agy` 1.5.18, a mount rule for a folder that does not exist yet, and whether `agy update` writes the installer `PATH` line again.
-
-### Codemode in agy
-
-Full edition only.
-
-With the modules `agy` and `mcp-codemode` (`install.sh --with agy,mcp-codemode`), the `agy` step also installs the codemode MCP server of the kit, `packages/agy-codemode`. In it, the model writes a script that calls the MCP tools of the servers of your Pi profile, as with the Pi tool `codemode`. Only the output of the script reaches the model, and the `agy` prompt lists no tool of those servers. A script reaches only the MCP tools of the listed servers: no file, no network, no shell and no environment value. The credentials of the servers stay in the server process. See `packages/agy-codemode/README.md`.
-
-1. Before the step, the installer checks that `node` can load the two dependencies of `packages/agy-codemode`. When one does not load, it runs `npm ci --ignore-scripts --omit=dev` there and checks again; this needs network access to the npm registry. When both load, it runs no `npm ci` and does not compare their versions with the lock file.
-2. It writes the list file `~/.gemini/config/tenant-kit-codemode.json`, only when no file has that name. The list names the servers of `<profile>/mcp.json` that a script reaches (default: `okknow`, `donsetch` and `grep`) and, per server, the read-only tools (default: `grep` `searchGitHub`; `okknow` `search`, `audit`, `links` and `history`; `donsetch` `web_fetch` and `web_search`). Edit it to add a server, for example `ha`, or a read-only tool. A tool that is not on the list asks, also a new tool of a server. The installer never writes over the list file, and `remove` keeps it.
-3. It writes the server entry `mcpServers.codemode` into `~/.gemini/config/mcp_config.json`, and the exact entry into the record `~/.gemini/config/tenant-kit-codemode-entry.json`. The entry names the list file and `<profile>/mcp.json` of the profile of the run. An entry `codemode` that is not the entry of the record is yours, also one of the same shape: it stays, and the installer writes no codemode entry and no rule.
-4. It adds one allow rule, `mcp(codemode/codemode_read)`. The tool `codemode_read` runs a script that calls only read-only tools, with no question. The tool `codemode` gets no rule, so `agy` asks before each `codemode` script.
-
-The approval card of a `codemode` call shows only `codemode/codemode`, not the script. To read the script, follow these steps:
-
-1. Press no key on the card. The first key can answer it.
-2. Press `ctrl+o`. The history expands, and the call line shows the script as JSON, above the open card.
-3. Answer with option 1 (allow this call) or option 2 (this conversation).
-
-Warning: option 3 writes `mcp(codemode/codemode)` to `permissions.allow` of `~/.gemini/antigravity-cli/settings.json`. Then `agy` asks for no later `codemode` script. `kit_agy.py plan` and `apply` print one `agy: warning:` line for each such rule; delete it by hand.
-
-A run with `agy` and without `mcp-codemode` removes the server entry and the rule of the kit and keeps the list file. Not verified: a live `agy` session with this server and the real servers, and the token cost of the tool descriptions in such a session.
+To remove the module: delete the `packages/agent-mail` entry from the `packages` list of the profile settings, run `claude plugin uninstall agent-mail@agent-mail`, and delete the link `~/.local/bin/agent_mail.py`, the folder `~/.local/share/tenant-pi/agent-mail` and the link `~/.claude/skills/agent-mail`. The tracker entries do not change.
 
 ## Claude Code
 
@@ -594,6 +537,7 @@ The Pi profile is the reference. The Claude Code form of the kit carries each co
 | `okknow` | The skill; the MCP server is a step of the user | The link of `install.sh --with okknow` |
 | `servr`, `artifactr` | The skills `servr` and `artifactr` | The links of `install.sh --with servr` |
 | `heliumpublic` | The skill `heliumpublic` | The link of `install.sh --with heliumpublic` |
+| `agent-mail` | The skill `agent-mail`, and the `SessionStart` and `UserPromptSubmit` hooks of the mail check | The skill: the link of `install.sh --with agent-mail`. The hooks: the plugin `agent-mail@agent-mail` that the same run installs from the folder marketplace `packages/agent-mail` |
 | `walkr` | The skills `walkr`, `walkr-compare`, `walkr-feedback`, `walkr-wayfinder` and `walkr-grill-me` | The files that the Walkr setup of `install.sh --with walkr` writes; they are not links |
 | `agentcore` | The plugin `packages/agentcore-claude` | `claude --plugin-dir`; see [in-tree packages](../packages.md) |
 | `computer-use` | The plugin of the package | [The Claude Code plugin](#claude-code-plugin) |
@@ -617,8 +561,7 @@ The other components have no Claude Code form in the kit:
 - Claude Code has its own model selection, MCP client and question tool: `model-routing`, `mcp` and `questions`.
 - `doctor`, `resources` and `herdr-watch` act on the Pi profile or on Pi sessions.
 - `hermes`, `wiki` and `openviking` are Pi packages. The kit has no Claude Code form of them.
-- `agy` is the form of the kit for Antigravity CLI; see [agy](#agy).
 
 ## Change a selection
 
-To switch a single extension or skill off or on, use `/resources` inside Pi. To remove an optional module, run `pi remove` with its source; see [POST_INSTALL.md](../../POST_INSTALL.md#add-or-remove-an-optional-module). To turn an AWS row off, run an upgrade with a selection without it; see [Agent Toolkit for AWS](aws-agent-toolkit.md#turn-a-row-off-or-move-the-pin). To remove the `agy` module, run `python3 <clone>/scripts/kit_agy.py remove`; see [agy](#agy).
+To switch a single extension or skill off or on, use `/resources` inside Pi. To remove an optional module, run `pi remove` with its source; see [POST_INSTALL.md](../../POST_INSTALL.md#add-or-remove-an-optional-module). To turn an AWS row off, run an upgrade with a selection without it; see [Agent Toolkit for AWS](aws-agent-toolkit.md#turn-a-row-off-or-move-the-pin).

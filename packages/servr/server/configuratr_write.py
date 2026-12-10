@@ -1,6 +1,6 @@
 """The write path of the Configuratr page: one entry of a harness settings file or of the Herdr role table at a time.
 
-A request names a file (`pi`, `claude`, `agy` or `herdr`), a key, for some keys an entry, and a value. The server
+A request names a file (`pi`, `claude` or `herdr`), a key, for some keys an entry, and a value. The server
 takes the path of each file from its own config (configuratr_page.places), never from the request.
 
 - Preview: the check of the request and the diff of the changed entry, and a version token of the file bytes. The
@@ -31,7 +31,7 @@ import time
 
 import configuratr_page as page
 
-FILES = ('pi', 'claude', 'agy', 'herdr')
+FILES = ('pi', 'claude', 'herdr')
 BODY_LIMIT = 16384
 TEXT = re.compile(r'[^\x00-\x1f\x7f]{1,200}')
 LIST_MAX = 200
@@ -69,13 +69,8 @@ def paths(config, home=None, xdg=None):
 
 
 def serialize(data, file):
-    """The JSON text of `data` as the harnesses write it: an indent of 2, raw non-ASCII text; agy also writes <, > and &
-    as escapes."""
-    text = json.dumps(data, indent=2, ensure_ascii=False)
-    if file == 'agy':
-        for char in '<>&  ':
-            text = text.replace(char, f'\\u{ord(char):04x}')
-    return text
+    """The JSON text of `data` as the harnesses write it: an indent of 2, raw non-ASCII text."""
+    return json.dumps(data, indent=2, ensure_ascii=False)
 
 
 def reject_constant(value):
@@ -155,12 +150,8 @@ def check_value(spec, value, current, name):
     return value
 
 
-def check_cell(value, slot, harness=None):
-    """The new value of a Herdr cell ({model, thinking?}) or slot ({harness, model, thinking?}), or None (remove).
-
-    `harness` is the harness of a cell (from its entry); a slot names its own. For agy, spawn.py takes only the
-    thinking levels of AGY_EFFORT, and no model slug that ends with another effort.
-    """
+def check_cell(value, slot):
+    """The new value of a Herdr cell ({model, thinking?}) or slot ({harness, model, thinking?}), or None (remove)."""
     if value is None:
         return None
     if type(value) is not dict:
@@ -172,17 +163,12 @@ def check_cell(value, slot, harness=None):
     if slot:
         if value.get('harness') not in page.HERDR_HARNESSES:
             raise bad(f'harness must be one of: {", ".join(page.HERDR_HARNESSES)}.')
-        out['harness'] = harness = value['harness']
+        out['harness'] = value['harness']
     out['model'] = text_value(value.get('model'), 'model')
     thinking = value.get('thinking')
     if thinking is not None:
-        levels = page.AGY_EFFORT if harness == 'agy' else page.LEVELS
-        if thinking not in levels:
-            raise bad(f'thinking {"for agy " if harness == "agy" else ""}must be one of: {", ".join(levels)}.')
-        suffix = out['model'].rsplit('-', 1)[-1]
-        if harness == 'agy' and suffix in page.AGY_EFFORT and suffix != thinking:
-            raise bad(f'The model {out["model"]} carries the effort {suffix}. Give thinking {suffix}, no thinking, '
-                      'or a model with the effort that you want.')
+        if thinking not in page.LEVELS:
+            raise bad(f'thinking must be one of: {", ".join(page.LEVELS)}.')
         out['thinking'] = thinking
     return out
 
@@ -247,7 +233,7 @@ def apply(data, file, key, entry, value):
         if type(holder) is not dict:
             raise conflict(f'The parent of {label} is not an object.')
         old = holder.get(name)
-        cell = check_cell(value, where[0] == 'slot', None if where[0] == 'slot' else where[2])
+        cell = check_cell(value, where[0] == 'slot')
         if cell is None and old is None:
             return copy.deepcopy(data), label, None, None
         if cell is None:

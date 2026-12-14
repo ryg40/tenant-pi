@@ -2,14 +2,9 @@
    the text pages. The colors and the fonts are the tokens of theme.css; this file names no color of its own but the
    white paper of a frame. No external request. The parts have the look of the same parts of the Walkr pages: the
    navy band, the yellow mark of the page, the teal action, the chips, the fields and the focus ring. */
-:root {
-  /* A live preview is a frame of 1200px by 750px (16:10), scaled down: the card of the gallery and the peek of the
-     table. */
-  --card-scale: 0.28;
-  --peek-w: 384px;
-  --peek-h: 240px;
-  --peek-scale: 0.32;
-}
+.pager { display: flex; align-items: center; gap: 16px; margin: 10px 0; }
+.pager [aria-disabled] { color: var(--mute); }
+.pager a { padding: 6px 0; }
 
 * { box-sizing: border-box; }
 
@@ -211,6 +206,22 @@ main.plain p { margin: 0 0 10px; }
 .views button:hover { background: var(--accent-soft); }
 .views button[aria-pressed="true"] { background: var(--btn-bg); color: var(--btn-fg); font-weight: 700; }
 
+/* The button "New only": the look of a view button in its own frame. With no new row it is off and muted. */
+.new-only {
+  padding: 5px 12px;
+  border: 1px solid var(--strong-border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--txt);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.new-only:hover:enabled { background: var(--accent-soft); }
+.new-only[aria-pressed="true"] { background: var(--btn-bg); color: var(--btn-fg); font-weight: 700; }
+.new-only:disabled { color: var(--mute); cursor: default; }
+
 .sorter { display: inline-flex; align-items: center; gap: 6px; color: var(--mute); font-size: 11.5px; }
 main:not([data-view="gallery"]) .sorter { display: none; }
 
@@ -266,8 +277,7 @@ tbody tr:hover { background: var(--accent-soft); }
   white-space: nowrap;
 }
 
-/* The preview cell. The table shows a small static tile with the type: a row has no frame, so the table costs no
-   page load for each row. index.js shows a live preview on demand: the peek of the table, the cards of the gallery. */
+/* Keep the type tile under the stored picture until it loads. */
 td.thumb, th.thumb { width: 4.4rem; padding-right: 0; }
 
 td.thumb a {
@@ -298,47 +308,7 @@ td.thumb a {
   text-transform: uppercase;
 }
 
-/* A live view of the artifact, scaled down, over the tile. It shows when its page is loaded. The link around it
-   takes the click. The white of the frame is the paper of a page that sets no background, as in a browser tab. */
-td.thumb iframe, .peek iframe {
-  position: absolute;
-  top: 0;
-  left: 0;
-  border: 0;
-  transform-origin: 0 0;
-  pointer-events: none;
-  background: white;
-  opacity: 0;
-  transition: opacity 0.15s ease-out;
-}
-
-td.thumb iframe.ready, .peek iframe.ready { opacity: 1; }
-
-@media (prefers-reduced-motion: reduce) {
-  td.thumb iframe, .peek iframe { transition: none; }
-}
-
-/* The peek of the table view: one live preview in a card near the row. index.js sets its place. */
-.peek {
-  position: fixed;
-  z-index: 5;
-  top: 0;
-  left: 0;
-  width: var(--peek-w);
-  height: var(--peek-h);
-  overflow: hidden;
-  border: 1px solid var(--strong-border);
-  border-radius: 9px;
-  background: var(--rail);
-  box-shadow: 0 8px 28px var(--shadow);
-  pointer-events: none;
-}
-
-.peek iframe {
-  width: calc(var(--peek-w) / var(--peek-scale));
-  height: calc(var(--peek-h) / var(--peek-scale));
-  transform: scale(var(--peek-scale));
-}
+td.thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 
 a.title {
   font-weight: 700;
@@ -348,6 +318,21 @@ a.title {
 a.title:hover { text-decoration: underline; }
 
 .name .title { display: block; }
+
+/* The mark "New" of a row that the signed-in user has not opened (index.js): a word in the colors of the count badge
+   of the band. */
+.new-mark {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--brand);
+  color: var(--brand-ink);
+  font-size: 0.75em;
+  font-weight: 700;
+  line-height: 1.5;
+  vertical-align: 0.1em;
+}
 .file:empty { display: none; }
 
 .file {
@@ -414,9 +399,7 @@ td.size { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
-/* The gallery view: the same table, each row a card in a grid. The preview box of a card shows the static tile,
-   and a live preview while the card is in view. A narrow window gives one column. The sort list takes the place of
-   the column heads. */
+/* The gallery view: the same table, each row a card in a grid. */
 [data-view="gallery"] table, [data-view="gallery"] td { display: block; }
 [data-view="gallery"] thead, [data-view="gallery"] .file, [data-view="gallery"] td.size { display: none; }
 
@@ -456,20 +439,6 @@ time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 [data-view="gallery"] .tile { flex-direction: column; gap: 6px; padding: 0 16px; font-size: 11.5px; text-align: center; }
 
-/* A large page gets its live preview only on demand (index.js): the tile of its card says how. */
-[data-view="gallery"] tr.large .tile::after {
-  content: "Large page, " attr(data-size) ". Point at the card to load the preview.";
-  font: 400 11px/1.4 var(--sans);
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-[data-view="gallery"] td.thumb iframe {
-  width: calc(100% / var(--card-scale));
-  height: calc(100% / var(--card-scale));
-  transform: scale(var(--card-scale));
-}
-
 /* A click on a card opens the viewer: the title link covers the card. The repo button and the download link stay
    above it. */
 [data-view="gallery"] a.title::after { content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: 0; }
@@ -485,6 +454,12 @@ body.viewer {
   height: 100vh;
   overflow: hidden;
 }
+
+/* Keep one set of tools outside the disclosure so a closed phone menu never hides desktop links.
+   On desktop the section links and type still come before the title in the flex row. */
+.viewer-menu { display: none; }
+#viewer-tools { display: contents; }
+.viewer .mark, .viewer .app-nav, .viewer .page-name { order: -1; }
 
 .band .nav { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .band .nav + .band-end { margin-left: 0; }
@@ -539,4 +514,62 @@ body.viewer {
   .band { padding-left: 10px; padding-right: 10px; }
   main { padding-left: 10px; padding-right: 10px; }
   th, td { padding: 6px 8px; }
+}
+
+/* The note comes before the tools on a phone. On desktop keep it last in the band and the Tab order. */
+@media (width > 600px) {
+  .viewer .band { reading-flow: source-order; }
+  .viewer .note { order: 1; reading-order: 1; }
+}
+
+@media (max-width: 600px) {
+  body.viewer { height: 100dvh; }
+  .viewer .frame { min-height: 0; }
+  .viewer .band {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 4px 8px;
+    padding-block: 4px;
+    flex: none;
+    max-height: 80vh;
+    max-height: 80dvh;
+  }
+  .viewer .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* Let a long title scroll rather than push the tools off a short screen. */
+  .viewer .band:has(.viewer-menu[open]) .name {
+    white-space: normal;
+    overflow: auto;
+    max-height: 35vh;
+    max-height: 35dvh;
+  }
+  .viewer-menu { display: block; }
+  .viewer-menu summary {
+    padding: 12px 8px;
+    border-radius: 8px;
+    background: var(--band-soft);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .viewer .band :is(a, summary, select, button) { min-width: 44px; min-height: 44px; }
+  .viewer .band a { display: inline-flex; align-items: center; justify-content: center; }
+
+  /* Keep the toggle and the reload note visible when the tools need to scroll. */
+  .viewer .note { grid-column: 1 / -1; }
+  #viewer-tools {
+    grid-column: 1 / -1;
+    align-self: stretch;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    overflow: auto;
+    padding: 4px;
+  }
+  .viewer-menu:not([open]) ~ #viewer-tools { display: none; }
+  .viewer .app-nav .nav-group { flex-wrap: wrap; margin-right: 0; }
+  .viewer .app-nav .nav-label { min-width: 56px; }
+  .viewer .facts { overflow-wrap: anywhere; }
+  .viewer .nav, .viewer .band-end { width: 100%; }
+  .viewer .nav a { flex: 1 auto; }
+  .viewer .band-end { justify-content: space-between; }
 }

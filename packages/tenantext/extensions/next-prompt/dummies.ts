@@ -8,8 +8,7 @@ import { isAbsolute, join } from "node:path";
  * the state file and the Herdr role. Nothing here changes the state.
  */
 
-// A key of another harness, for example `agy` of an older state file, is not checked and does not make the file invalid.
-const HARNESSES = ["claude", "pi"];
+const HARNESSES = ["claude", "pi", "agy"];
 const RECORDS = ["autostart", "created"];
 // The shared values of each harness, as SHARED of state.py: the allowed words, the default of an absent key first.
 const SHARED: Record<string, readonly string[]> = { log: ["on", "off"], format: ["compact", "detailed"] };
@@ -45,7 +44,7 @@ function readState(path: string): Record<string, unknown> | undefined {
 }
 
 /** True only when the state file is valid and the named harness value is `on`. An absent, invalid or linked file counts as off. */
-export function dummiesOn(path = statePath(), harness: "pi" | "claude" = "pi"): boolean {
+export function dummiesOn(path = statePath(), harness: "pi" | "claude" | "agy" = "pi"): boolean {
   return readState(path)?.[harness] === "on";
 }
 

@@ -410,7 +410,8 @@ class UpdateTests(unittest.TestCase):
         for package in ("tenantext", "openviking-pi"):
             link = run / "kit/packages" / package / "node_modules/@earendil-works/pi-coding-agent"
             self.assertEqual(link.resolve(), run / "prefix/node_modules" / update.PACKAGE)
-        packages = list((ROOT / "packages").glob("*/package-lock.json"))
+        packages = [lock for pattern in ("*/package-lock.json", "*/*/package-lock.json")
+                    for lock in (ROOT / "packages").glob(pattern) if "node_modules" not in lock.parts]
         for step in report["steps"]:
             self.assertTrue(Path(step["log"]).is_file())
         self.assertEqual((run / "logs/print-mode.log").read_text(), "43\n")

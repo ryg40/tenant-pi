@@ -90,13 +90,13 @@ for (const longPath of [false, true]) for (const reverse of [false, true]) test(
     assert.ok(component);
     assert.ok(!widgets.has("context-meter"), "standalone widget is hidden");
     await fire("before_provider_request", { payload: { instructions: "x".repeat(40000) } });
-    bus.emit("tenantext:codex:status", { checkedAt: Date.now(), staleAfter: 60000, accounts: [{ provider: "openai-codex-2", label: "Codex 2", state: "ok", windows: [{ label: "5h", remainingPercent: 0 }] }], routing: { state: "unknown", selectedAccount: "codex2" } });
+    bus.emit("tenantext:codex:status", { checkedAt: Date.now(), staleAfter: 60000, accounts: [{ provider: "openai-codex-2", label: "Codex 2", state: "ok", windows: [{ label: "7d", remainingPercent: 0 }] }], routing: { state: "unknown", selectedAccount: "codex2" } });
     assert.ok(!widgets.has("ops-footer-top"), "the default layout v4 sets no widget above the editor");
     const v4 = component!.render(directoryWidth).map(stripTerminalSequences);
     assert.match(v4[0], /^openai-codex\/gpt-6-astra · low/, "v4: the model row is first below the editor");
     assert.equal(v4[1].match(/pwd (.+?)(?: ·| {2,}|$)/)?.[1], expectedDirectory, "v4: the directory row shows the session start directory up to the adapter cap");
     assert.match(v4[2], /WARN 75\.0k\/100k 75%/, "v4: the bar is third");
-    assert.match(v4[3], /Codex2 .*✗ 5h 0%.*◂ routed/);
+    assert.match(v4[3], /Codex2 .*✗ 7d 0%.*◂ routed/);
     // The assertions below are for the v3 composition, selected by name.
     await commands.get("ops-footer").handler("layout v3", ctx);
     assert.ok(widgets.has("ops-footer-top"), "v3: the directory row and the bar sit in a widget above the editor");
@@ -114,8 +114,8 @@ for (const longPath of [false, true]) for (const reverse of [false, true]) test(
       if (width >= 80) assert.match(lines[bar], /WARN 75\.0k\/100k 75%/);
       // The renderer cuts a long path with no glyph, and the directory name can lead the row.
       if (width >= 80) { const shown = lines[0].match(/pwd (\S+)/)?.[1] ?? ""; assert.ok(shown.length > 0 && dir.startsWith(shown), "top row shows a non-empty prefix of the session start directory"); }
-      if (width >= 80) assert.match(lines[3], /Codex2 .*✗ 5h 0%.*◂ routed/);
-      else if (width >= 40) assert.match(lines[3], /C(odex)?2 .*✗ 5h 0%/, "short or full account names below 80 columns, whichever fits");
+      if (width >= 80) assert.match(lines[3], /Codex2 .*✗ 7d 0%.*◂ routed/);
+      else if (width >= 40) assert.match(lines[3], /C(odex)?2 .*✗ 7d 0%/, "short or full account names below 80 columns, whichever fits");
       assert.ok(!lines.join("\n").includes("-----") && !lines.join("\n").includes("!1"));
     }
     assert.equal(text(directoryWidth)[0].match(/pwd (.+?)(?: ·| {2,}|$)/)?.[1], expectedDirectory, "v3: the top row shows the session start directory up to the adapter cap");
@@ -163,7 +163,7 @@ for (const longPath of [false, true]) for (const reverse of [false, true]) test(
   }
 });
 
-test("each Codex period end reaches only its own row through the real collector, bus, footer and report", async () => {
+test("each Codex period end reaches only its own account through the real collector, bus, footer and report", async () => {
   const dir = join(tmpdir(), `tenantext-period-${randomUUID()}`);
   mkdirSync(join(dir, "codex-accounts"), { recursive: true });
   const previous = process.env.PI_CODING_AGENT_DIR, previousFetch = globalThis.fetch;
@@ -189,7 +189,7 @@ test("each Codex period end reaches only its own row through the real collector,
     write(5, { ...login(5, retained.toISOString(), 3_600_000, DAY), access_token: "", account_id: "" }),
   ];
   writeFileSync(join(dir, "codex-accounts", "settings.json"), JSON.stringify({ accounts: files.map((tokenFile, i) => ({ provider: i ? `openai-codex-${i + 1}` : "openai-codex", label: `Codex ${i + 1}`, tokenFile })) }));
-  globalThis.fetch = (async () => new Response(JSON.stringify({ rate_limit: { primary_window: { used_percent: 30, limit_window_seconds: 18_000 } } }))) as typeof fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ rate_limit: { primary_window: { used_percent: 30, limit_window_seconds: 604_800 } } }))) as typeof fetch;
   const handlers = new Map<string, Set<(event: any, ctx: any) => any>>();
   const bus = new EventEmitter();
   const commands = new Map<string, any>();
@@ -225,12 +225,20 @@ test("each Codex period end reaches only its own row through the real collector,
     await fire("session_start", { reason: "startup" });
     await new Promise(resolve => setTimeout(resolve, 20));
     const rows = () => component!.render(200).map(stripTerminalSequences);
-    const row = (label: string) => rows().find(line => line.startsWith(`${label} `)) ?? assert.fail(`no ${label} row`);
-    const dates = (text: string): string[] => text.match(/\d{4}-\d{2}-\d{2}/g) ?? [];
-    assert.deepEqual(dates(row("Codex1")), [day(one)], "an offset timestamp shows its own calendar day");
-    assert.deepEqual(dates(row("Codex2")), [day(two)]);
+    // The text of one account on its family row: from its label to the next account.
+    const row = (label: string) => {
+      const start = new RegExp(`(?:^|· )${label} `), line = rows().find(l => start.test(l)) ?? assert.fail(`no ${label} account`);
+      const text = line.slice(line.search(start)).replace(/^· /, "");
+      const next = text.search(/ · Codex\d /);
+      return next >= 0 ? text.slice(0, next) : text;
+    };
+    // The month and the day of each date: an account that shares its row shows the short form `end 10-05`, an account alone the full date.
+    const dates = (text: string): string[] => [...text.matchAll(/(?:\d{4}-|end )(\d{2}-\d{2})\b/g)].map(match => match[1]);
+    const monthDay = (date: Date) => day(date).slice(5);
+    assert.deepEqual(dates(row("Codex1")), [monthDay(one)], "an offset timestamp shows its own calendar day");
+    assert.deepEqual(dates(row("Codex2")), [monthDay(two)]);
     assert.match(row("Codex2"), /stale/, "provider evidence older than a day is marked");
-    assert.deepEqual(dates(row("Codex3")), [day(past)]);
+    assert.deepEqual(dates(row("Codex3")), [monthDay(past)]);
     assert.match(row("Codex3"), /past/, "a past period end is not shown as upcoming");
     assert.deepEqual(dates(row("Codex4")), [], "a timestamp without a zone gives no date and keeps the row");
     assert.deepEqual(dates(row("Codex5")), [], "a no login row shows no retained date");
@@ -241,7 +249,7 @@ test("each Codex period end reaches only its own row through the real collector,
     const periods = [one, two, past, undefined, undefined].map(date => date && day(date));
     for (const [i, period] of periods.entries()) {
       const others = [...periods, day(retained)].filter(other => other && other !== period);
-      const shownDates = dates(own(i + 1));
+      const shownDates: string[] = own(i + 1).match(/\d{4}-\d{2}-\d{2}/g) ?? [];
       assert.ok((!period || shownDates.includes(period)) && !shownDates.some(date => others.includes(date)), `the Codex${i + 1} report line names only its own date`);
     }
     assert.match(own(3), /past/);
@@ -249,7 +257,7 @@ test("each Codex period end reaches only its own row through the real collector,
     // A manual footer refresh reads the replaced file again.
     write(1, login(1, later.toISOString(), 60_000, DAY));
     await commands.get("ops-footer").handler("refresh", ctx);
-    assert.deepEqual(dates(row("Codex1")), [day(later)]);
+    assert.deepEqual(dates(row("Codex1")), [monthDay(later)]);
     const shown = [JSON.stringify(published), rows().join("\n"), notes.join("\n")].join("\n");
     assert.ok(!shown.includes("sentinel") && !shown.includes(Buffer.from("{}").toString("base64url") + "."), "no token, identity or claim crosses the bus or reaches the display");
   } finally {

@@ -1,15 +1,31 @@
 <script lang="ts">
-	// The archive of Artifactr: Restore, and Delete with a confirm step. Each row is in the page; the live refresh
-	// follows the same poll as the main list.
-	import { onMount, untrack } from 'svelte';
+	// The archive uses the same one-page refresh as the main list.
+	import { replaceState } from '$app/navigation';
+	import Pager from './Pager.svelte';
+	import { getContext, onMount, untrack } from 'svelte';
 	import { writeArtifact, type ArtifactrAction, type ArtifactrItem, type ArtifactrPage } from '../client/artifactr.ts';
+	import { BAND_COUNTS_CONTEXT, type BandContext } from '../client/shell.ts';
 	import { createRowActions, humanSize, localTime } from './list.ts';
 	import { createLiveList, pressRow, type LiveSnapshot } from './live.ts';
 
 	let { first }: { first: ArtifactrPage } = $props();
 
-	let snap = $state<LiveSnapshot>(untrack(() => ({ items: [...first.items], counts: first.counts, retention: first.retention, error: null })));
-	const live = createLiveList('archived', untrack(() => first), (next) => (snap = next));
+	let snap = $state<LiveSnapshot>(untrack(() => ({ ...first, error: null })));
+	let page = untrack(() => first.page);
+	const query = () => page === 1 ? '' : 'page=' + page;
+	const live = createLiveList(
+		'archived', untrack(() => first), (next) => {
+			snap = next;
+			if (!next.error) {
+				page = next.page;
+				replaceState(location.pathname + (query() ? '?' + query() : ''), {});
+			}
+		}, getContext<BandContext | undefined>(BAND_COUNTS_CONTEXT), query
+	);
+	function select(value: number) {
+		page = value;
+		void live.reload();
+	}
 	let note = $state<string | null>(null);
 	let armed = $state<string | null>(null);
 	// The item of the last Delete click: the confirm dialog names it, also when the live refresh drops its row.
@@ -51,7 +67,6 @@
 
 	onMount(() => {
 		const stop = live.start();
-		if (first.next !== null) void live.loadRest();
 		// A click outside the box of the confirm dialog disarms: a click on its backdrop, or on the page.
 		const onClick = (event: MouseEvent) => {
 			if (!(event.target instanceof Element) || !event.target.closest('.confirm-box')) actions.disarm();
@@ -69,7 +84,7 @@
 </svelte:head>
 
 <section class="artifactr">
-	<p class="facts"><span>{snap.items.length} archived</span></p>
+	<p class="facts"><span>{snap.total} archived</span></p>
 	<p class="back"><a href="/artifactr">Back to artifactr</a></p>
 	{#if note}
 		<p class="note" role="status">{note}</p>
@@ -81,6 +96,7 @@
 		<p class="empty">No artifact is archived.</p>
 	{/if}
 
+	<Pager page={snap.page} pages={snap.pages} {select} />
 	<div class="list" hidden={!snap.items.length}>
 		<table>
 			<thead>

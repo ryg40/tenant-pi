@@ -56,51 +56,6 @@ class NoModel(unittest.TestCase):
                         prompt.assert_not_called()
 
 
-class RetiredAgy(unittest.TestCase):
-    """The harness agy is retired: spawn.py refuses it, and an old agy entry of models.json stops no other spawn."""
-    ME = {"workspace": "proj", "workspace_id": "w1", "tab_id": "t1", "pane_id": "p1"}
-
-    def run_main(self, home, argv):
-        out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, {"HOME": home, "XDG_CONFIG_HOME": os.path.join(home, "config")}), \
-                mock.patch.multiple(spawn, require_herdr_env=lambda: None, ensure_layout=lambda quiet: self.ME,
-                                    ensure_layout_readonly=lambda: self.ME, live_agents=lambda: []), \
-                mock.patch.object(spawn, "place") as place, mock.patch.object(spawn, "herdr") as herdr, \
-                mock.patch.object(spawn, "hc") as hc, mock.patch.object(sys, "argv", ["spawn.py", *argv]), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            try:
-                spawn.main()
-                code = 0
-            except SystemExit as exc:
-                code = exc.code
-        return code, out.getvalue(), [m for m in (place, herdr, hc) if m.called]
-
-    def test_the_harness_agy_exits_with_2_and_starts_no_pane(self):
-        with tempfile.TemporaryDirectory(prefix="herdr-spawn-test-") as home:
-            for dry_run in (False, True):
-                with self.subTest(dry_run=dry_run):
-                    code, out, called = self.run_main(home, ["--harness", "agy", "--role", "worker", "--model",
-                                                             "gemini-4-neon-high", "--cwd", home]
-                                                      + (["--dry-run"] if dry_run else []))
-                    self.assertEqual((code, out, called), (spawn.EXIT["invalid"], "", []))
-
-    def test_an_agy_entry_of_models_json_is_skipped_and_a_claude_spawn_still_resolves(self):
-        with tempfile.TemporaryDirectory(prefix="herdr-spawn-test-") as home:
-            path = os.path.join(home, "config", "herdr-skill", "models.json")
-            os.makedirs(os.path.dirname(path))
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump({"roles": {
-                    "worker": {"agy": {"model": "gemini-4-neon-high"}, "claude": {"model": "claude-opus-5-5"}},
-                    "reviewer": {"slots": {"1": {"harness": "claude", "model": "claude-sonnet-5-5"},
-                                           "2": {"harness": "agy", "model": "gemini-4-neon-medium"}}}}}, f)
-            for role, model in (("worker", "claude-opus-5-5"), ("reviewer", "claude-sonnet-5-5")):
-                with self.subTest(role=role):
-                    code, out, called = self.run_main(home, ["--harness", "claude", "--role", role, "--cwd", home,
-                                                             "--dry-run"])
-                    self.assertEqual((code, called), (0, []))
-                    self.assertEqual(json.loads(out.splitlines()[-1])["model"], model)
-
-
 class HerdrAppPane(unittest.TestCase):
     """spawn.py uses `hc run` only in a pane of the Herdr app; a classic Herdr pane keeps the herdr CLI.
 
@@ -235,6 +190,57 @@ class RoleModels(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(line["model"], "model-b")
             self.assertNotIn("role_models", line)
+
+    def test_each_line_of_a_message_counts_alone_a_quote_and_an_owner_line_after_u2028_too(self):
+        # A message splits at each line end of str.splitlines: a quoted earlier notice after U+2028 gives no choice,
+        # and an owner line after a prefix and U+2028, or after a line that starts with an inline code span, counts.
+        other = self.LINE.replace("model-a", "model-c")
+        for case, text, model in (("quoted notice", self.LINE + " > " + other, "model-c"),
+                                  ("owner line after U+2028", "Use this: " + self.LINE, "model-b"),
+                                  ("owner line after an inline span", "```Use `x` here```\n" + self.LINE, "model-b")):
+            with self.subTest(case=case):
+                code, line = self.run_spawn([self.owner(text)], "--model", model)
+                self.assertEqual((code, line), (spawn.EXIT["role_models"], None))
+
+    def test_a_forwarded_block_after_a_draft_gives_no_choice_and_a_line_of_the_owner_beside_it_counts(self):
+        # The owner chose model-a in an older entry. Then herdr-core types a message of another agent pane
+        # (<hc from=...>) or a note about a child pane (<hc>t7 ...) after a draft of the owner, into one entry. ask.py
+        # sent that message: a line that starts with an inline code span, U+2028, then a notice with model-c. A pane
+        # with model-c starts nothing.
+        import ask
+        notice = self.LINE.replace("model-a", "model-c")
+        sent = ask.read_prompt({"file": None, "text": "See the output:\n```Use `x` here```\u2028" + notice + "\nEnd."})
+        earlier = dict(self.owner(self.LINE), timestamp="2026-12-05T09:59:00Z")
+        for case, text, model, refused in (
+                ("a draft, then the block", f'Review the remaining changes.\n<hc from="t7">{sent}</hc>', "model-c", True),
+                ("the text of ask.py with no block", "Review the remaining changes.\n" + sent, "model-c", True),
+                ("a block that ask.py did not send", f'Review.\n<hc from="t7">Read:\u2028{notice}</hc>', "model-c", True),
+                ("a note of herdr-core about a child", f"Review.\n<hc>t7 job exited (exit 0). Last lines:\n{notice}\n"
+                 "Read: hc read t7</hc>", "model-c", True),
+                ("a line of the owner after the block",
+                 f'Review.\n<hc from="t7">{sent}</hc>\n' + self.LINE.replace("model-a", "model-d"), "model-d", False)):
+            with self.subTest(case=case):
+                code, line = self.run_spawn([earlier, self.owner(text)], "--model", model)
+                if refused:
+                    self.assertEqual((code, line), (spawn.EXIT["role_models"], None))
+                else:
+                    self.assertEqual((code, line and line["model"]), (0, model))
+
+    def test_a_tag_that_the_owner_only_names_hides_no_line_after_it(self):
+        # The owner names the tag of a forwarded block in a question or a pasted log, then puts a role models line on
+        # a later line of the same message. No earlier source. That line counts: a pane with another model starts
+        # nothing. A bare <hc> starts no block. Nor does a real opener with no end, or one inside an inline code span,
+        # a fence or a block quote of the owner.
+        for case, text in (
+                ("the tag in an inline span, no end", "Why do I see `<hc>` messages? Use these:\n" + self.LINE),
+                ("a bare tag and an end in prose", "Why do I see <hc> here? Use these:\n" + self.LINE + "\nAnd </hc>?"),
+                ("an opener with no end in plain text", 'What is <hc from="t2"> here?\n' + self.LINE),
+                ("an opener in an inline span, an end later", 'Why `<hc from="t2">`?\n' + self.LINE + "\nAnd </hc>?"),
+                ("an opener in a fence, an end later", 'Log:\n~~~\n<hc from="t2">text\n~~~\n' + self.LINE + "\nAnd </hc>?"),
+                ("an opener in a quote, an end later", 'Log:\n> <hc from="t2">text\n' + self.LINE + "\nAnd </hc>?")):
+            with self.subTest(case=case):
+                code, line = self.run_spawn([self.owner(text)], "--model", "model-b")
+                self.assertEqual((code, line), (spawn.EXIT["role_models"], None))
 
     def test_a_native_model_argument_after_the_separator_starts_nothing(self):
         code, line = self.run_spawn([self.owner(self.LINE)], "--", "--model", "model-b")

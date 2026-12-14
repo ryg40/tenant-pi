@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { denyReason } from "../../claude-code/scripts/command-rules.mjs";
+import { denyReason } from "../../shared/command-rules.mjs";
 import { registerBashMode } from "./bash-mode.ts";
 
 /** Blocks a bash call that matches a deny rule, and adds /bash-mode. The Claude Code plugin applies the same rules. */

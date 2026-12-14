@@ -192,6 +192,15 @@ with open(os.environ["FAKE_PI_LISTING"], encoding="utf-8") as f:
     sys.stdout.write(f.read())
 '''
 
+FAKE_AGY = '''#!{python}
+import os, sys
+if sys.argv[1:2] == ["models"]:
+    for slug in os.environ.get("FAKE_AGY_MODELS", "gemini-4-neon-xhigh").split(","):
+        print(slug + "\\tlisted")
+    sys.exit(0)
+sys.exit(3)
+'''
+
 PI_HEADER = "provider        model             context  max-out  thinking  images\n"
 
 
@@ -212,6 +221,10 @@ class RoleSetTests(unittest.TestCase):
         with open(pi_bin, "w", encoding="utf-8") as f:
             f.write(FAKE_PI.format(python=sys.executable))
         os.chmod(pi_bin, 0o755)
+        agy_bin = os.path.join(self.bin_dir, "agy")
+        with open(agy_bin, "w", encoding="utf-8") as f:
+            f.write(FAKE_AGY.format(python=sys.executable))
+        os.chmod(agy_bin, 0o755)
         self.pi_listing, self.pi_log = os.path.join(self.root, "pi-listing.txt"), os.path.join(self.root, "pi-log.txt")
         self.write_listing([])
         self.log_path, self.state_path = os.path.join(self.root, "hc-log.jsonl"), os.path.join(self.root, "hc-state.json")
@@ -406,7 +419,7 @@ class RoleSetTests(unittest.TestCase):
                 self.assert_no_mutation()
         retired_role = role_set._common.RETIRED_ROLE
         with self.subTest(case="retired coordinator never selected or displaces active coordinator"):
-            retired = self.term("t9", tab, app="claude-code", role=retired_role)
+            retired = self.term("t9", tab, app="antigravity", role=retired_role)
             active = self.term("t10", "tb-other", app="claude-code", role="coordinator")
             self.write_state({"t9": retired, "t10": active})
             self.write_coordinator_record("t10", "sp-demo")
@@ -419,7 +432,7 @@ class RoleSetTests(unittest.TestCase):
         with self.subTest(case="beside an older agent"):
             older = self.term("t8", tab, app="claude-code")
             older["created_ms"] -= 30000
-            retired = self.term("t9", tab, app="claude-code", role=retired_role)
+            retired = self.term("t9", tab, app="antigravity", role=retired_role)
             self.write_state({"t6": labelled, "t7": named, "t8": older, "t9": retired})
             proc = self.run_raw(["--coordinator", "sp-demo", tab])
             self.assertEqual(json.loads(proc.stdout)["coordinator"], "t8", proc.stdout + proc.stderr)
@@ -507,14 +520,21 @@ class RoleSetTests(unittest.TestCase):
             ("space lone surrogate", ["--set", '{"version":1,"space":"sp\\ud800","roles":{}}']),
             ("unknown role", {"version": 1, "space": space, "roles": {"scout": {"model": "codex/luna"}}}),
             ("unknown model", {"version": 1, "space": space, "roles": {"worker": {"model": "vendor/unknown"}}}),
-            ("retired agy label", {"version": 1, "space": space, "roles": {"worker": {"model": "agy/neon"}}}),
             ("role-specific model", {"version": 1, "space": space, "roles": {"researcher": {"model": "claude/opus"}}}),
             ("provider effort", {"version": 1, "space": space, "roles": {"worker": {"model": "claude/opus", "thinking": "minimal"}}}),
+            ("astra off", {"version": 1, "space": space, "roles": {"worker": {"model": "codex/astra", "thinking": "off"}}}),
+            ("astra minimal", {"version": 1, "space": space, "roles": {"worker": {"model": "codex/astra", "thinking": "minimal"}}}),
             ("repeated dry-run", ["--set", valid, "--dry-run", "--dry-run"]),
             ("equals set form", [f"--set={valid}"]),
         ):
             with self.subTest(case=label):
                 self.assert_bad_input(self.run_raw(["--set", json.dumps(item)] if isinstance(item, dict) else item))
+
+    def test_codex_astra_is_gpt_6_3_astra_without_off_or_minimal(self):
+        # Pi 1.10.0 catalogs gpt-6.3-astra with off null and minimal mapped to low; the rail offers neither.
+        self.assertEqual(role_set.map_label("codex/astra", "low"), ("pi", "openai-codex/gpt-6.3-astra", "low"))
+        self.assertEqual(role_set.thinking_levels_for("codex/astra"), ("low", "medium", "high", "xhigh", "max"))
+        self.assertEqual(role_set.thinking_levels_for("codex/sol"), role_set.PROVIDER_THINKING["codex"])
 
     def test_models_lists_copilot_without_claude_ids(self):
         self.write_listing([("openai-codex", "gpt-6-sol"), ("github-copilot", "gpt-6-sol"), ("github-copilot", "claude-opus-5.5"),
@@ -525,6 +545,13 @@ class RoleSetTests(unittest.TestCase):
         self.assertEqual((out["version"], out["ok"], out["providers"]["copilot"]["models"]),
                          (1, True, ["copilot/gpt-6-sol", "copilot/grok-4.7"]))
         self.assertEqual(self.calls(), [])
+        with self.subTest(case="retired astra ids"):
+            self.write_listing([("github-copilot", "gpt-6-astra"), ("github-copilot", "gpt-6.2-astra"),
+                                ("github-copilot", "gpt-6.3-astra"), ("github-copilot", "gpt-6.2-sol")])
+            proc = self.run_raw(["--models"])
+            out = json.loads(proc.stdout.strip())
+            self.assertEqual((proc.returncode, out["providers"]["copilot"]["models"]),
+                             (0, ["copilot/gpt-6.3-astra", "copilot/gpt-6.2-sol"]))
         with self.subTest(case="no github-copilot line"):
             self.write_listing([("openai-codex", "gpt-6-sol")])
             proc = self.run_raw(["--models"])
@@ -552,6 +579,25 @@ class RoleSetTests(unittest.TestCase):
     def test_google_neon_maps_to_pi_google_ai_ultra_model(self):
         self.assertEqual(role_set.map_label("google/neon", "low"), ("pi", "google-ai-ultra/gemini-4-neon", "low"))
 
+    def test_agy_claude_labels_map_to_expected_slugs(self):
+        self.assertEqual(role_set.map_label("agy/opus"), ("agy", "claude-opus-5-5-medium", None))
+        self.assertEqual(role_set.map_label("agy/opus", "low"), ("agy", "claude-opus-5-5-low", "low"))
+        self.assertEqual(role_set.map_label("agy/sonnet"), ("agy", "claude-sonnet-5-5-high", None))
+        self.assertEqual(role_set.map_label("agy/sonnet", "medium"), ("agy", "claude-sonnet-5-5-medium", "medium"))
+
+    def test_agy_claude_labels_refuse_xhigh(self):
+        space = "sp-demo"
+        self.write_state({"t12": self.term("t12", role_tab(space, "worker"))})
+        for role, model, thinking in (
+            ("worker", "agy/opus", "xhigh"),
+            ("worker", "agy/opus", "max"),
+            ("researcher", "agy/sonnet", "xhigh"),
+            ("reviewer", "agy/sonnet", "max"),
+        ):
+            with self.subTest(role=role, model=model, thinking=thinking):
+                payload = {"version": 1, "space": space, "roles": {role: {"model": model, "thinking": thinking}}}
+                self.assert_bad_input(self.run_raw(["--set", json.dumps(payload)]))
+
     def test_copilot_key_spawns_github_copilot_model_on_pi(self):
         space, wtab = "sp-demo", role_tab("sp-demo", "worker")
         self.write_listing([("github-copilot", "gpt-6-sol"), ("github-copilot", "grok-4.7")])
@@ -574,14 +620,14 @@ class RoleSetTests(unittest.TestCase):
         })
         proc = self.run_helper({"version": 1, "space": space, "roles": {
             "coordinator": {"model": "claude/opus", "thinking": "max"},
-            "researcher": {"model": "codex/luna"}, "worker": {"model": "google/neon", "thinking": "xhigh"}}}, dry_run=True)
+            "researcher": {"model": "codex/luna"}, "worker": {"model": "agy/neon", "thinking": "xhigh"}}}, dry_run=True)
         lines = proc.stdout.strip().splitlines()
         self.assertEqual((proc.returncode, len(lines)), (0, 1), proc.stdout + proc.stderr)
         out = json.loads(lines[0])
         self.assertEqual((out["version"], out["ok"], out["space"], out["coordinator_tokens"], out["handoff"]), (1, True, space, 214000, True))
         self.assertTrue(isinstance(out.get("preview"), str) and 0 < len(out["preview"]) <= 120)
         self.assertEqual({x["terminal"]: x for x in out["launch"]}, {
-            "t12": {"terminal": "t12", "role": "worker", "model": "google/neon", "thinking": "xhigh"},
+            "t12": {"terminal": "t12", "role": "worker", "model": "agy/neon", "thinking": "xhigh"},
             "t14": {"terminal": "t14", "role": "scout", "model": "codex/luna"}})
         skipped = {s["terminal"]: s for s in out["skip"]}
         self.assertTrue(skipped["t13"]["role"] == "reviewer" and isinstance(skipped["t13"]["reason"], str) and bool(skipped["t13"]["reason"].strip()))
@@ -655,6 +701,67 @@ class RoleSetTests(unittest.TestCase):
                 actions, last = self.assert_action_fail(code, out, done=0)
                 self.assertNotIn("internal error", last["error"])
                 self.assertEqual((actions, self.sends()), ([], []))
+
+    def test_agy_launch_sends_the_first_message_of_spawn_to_the_new_pane(self):
+        space, wtab = "sp-demo", role_tab("sp-demo", "worker")
+        agy_fg = {"foreground": {"pid": 4301, "cwd": self.work_cwd, "name": "agy", "argv": ["agy", "--model", "x"]}}
+        ready = dict(agy_fg, status={"app": "antigravity", "state": "idle"})
+        payload = {
+            "version": 1, "space": space,
+            "roles": {"coordinator": {"model": "agy/neon", "thinking": "xhigh"},
+                      "worker": {"model": "agy/neon", "thinking": "xhigh"}},
+        }
+        existing_coord = self.term("t31", "tb-coord", app="claude-code", status_state="working",
+                                   role="coordinator", pid=4310, fg_name="claude")
+        self.write_state({
+            "t31": existing_coord,
+            "t32": self.term("t32", "tb-coord", pid=4320),
+            "t30": self.term("t30", wtab, pid=4300),
+            "t33": self.term("t33", "tb-user", pid=4330),
+        }, mutations={"t32": [None, ready], "t30": [None, ready]})
+        proc = self.run_helper(payload)
+        actions, last = self.assert_real_stdout(proc.stdout)
+        self.assertEqual((proc.returncode, last), (0, {"version": 1, "ok": True, "done": 2}), proc.stderr)
+        by_term = {a["terminal"]: a for a in actions}
+        self.assertEqual(set(by_term), {"t32", "t30"})
+        sends = self.sends()
+        for addr, role, is_task in (("t32", "coordinator", False), ("t30", "worker", True)):
+            prompt_file = by_term[addr]["role_prompt"]
+            self.assertEqual(by_term[addr]["first_message"], "sent")
+            self.assertTrue(os.path.isfile(prompt_file))
+            matches = [(a, text) for _, a, text in sends if prompt_file in text]
+            self.assertEqual([a for a, _ in matches], [addr])
+            body = matches[0][1].replace(prompt_file, "").lower()
+            self.assertIn(role, body)
+            for other in role_set.ROLES:
+                if other != role:
+                    self.assertNotIn(other, body)
+            self.assertTrue(any("reply" in s and role in s for s in body.split(".")), body)
+            for task_term in ("task session", "result format"):
+                (self.assertIn if is_task else self.assertNotIn)(task_term, body)
+
+        with self.subTest(case="a failed first message keeps the pane address"):
+            worker_payload = {"version": 1, "space": space, "roles": {"worker": {"model": "agy/neon", "thinking": "xhigh"}}}
+            working = dict(agy_fg, status={"app": "antigravity", "state": "working"})
+            self.write_state({"t30": self.term("t30", wtab, pid=4300)}, mutations={"t30": [None, ready, working]})
+            proc = self.run_helper(worker_payload)
+            actions, last = self.assert_real_stdout(proc.stdout)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual((actions[0]["terminal"], actions[0]["first_message"]), ("t30", "not sent"))
+            self.assertTrue(actions[0]["first_message_error"])
+
+    def test_agy_launch_sends_no_first_message_to_a_terminal_that_runs_another_app(self):
+        space, wtab = "sp-demo", role_tab("sp-demo", "worker")
+        other = {"status": {"app": "claude-code", "state": "idle"},
+                 "foreground": {"pid": 4301, "cwd": self.work_cwd, "name": "claude"}}
+        payload = {"version": 1, "space": space, "roles": {"worker": {"model": "agy/neon", "thinking": "xhigh"}}}
+        self.write_state({"t30": self.term("t30", wtab, pid=4300)}, mutations={"t30": [None, other]})
+        code, out, err = self.run_inprocess(payload, mock.patch.object(role_set, "AGY_READY_SECONDS", 2))
+        actions, last = self.assert_real_stdout(out)
+        self.assertEqual((code, last["ok"]), (0, True), err)
+        self.assertEqual((actions[0]["terminal"], actions[0]["first_message"]), ("t30", "not sent"))
+        self.assertIn("claude", actions[0]["first_message_error"])
+        self.assertEqual([addr for _, addr, text in self.sends() if actions[0]["role_prompt"] in text], [])
 
     def test_no_handoff_at_or_below_200000_tokens_or_with_unknown_tokens(self):
         space = "sp-demo"
@@ -786,6 +893,45 @@ class RoleSetTests(unittest.TestCase):
                 real = self.run_helper({"version": 1, "space": "sp-demo", "roles": roles})
                 last = json.loads(real.stdout.splitlines()[-1])
                 self.assertEqual((real.returncode, last["handoff_command"]), (0, want), real.stdout)
+
+    def test_an_agy_coordinator_choice_and_a_live_agy_coordinator_both_stage_handoff(self):
+        payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "agy/neon", "thinking": "xhigh"}}}
+        self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
+        self.write_state({"t33": self.term("t33", "tb-coord", app="claude-code", status_state="done", role="coordinator", pid=5104, fg_name="claude")})
+        real = self.run_helper(payload)
+        self.assertEqual(real.returncode, 0, real.stdout + real.stderr)
+        # The slug carries the effort, so the command gives no second thinking level (spawn.py refuses another
+        # effort and accepts the same one).
+        self.assert_staged("t33", ["/tenantext:handoff_coordinator", "agy", "gemini-4-neon-xhigh"])
+
+        # A live agy coordinator above 200000 tokens stages /handoff_coordinator with the choices of the set.
+        proc_root = os.path.join(self.root, "proc-agy-handoff")
+        agy_home = os.path.join(self.root, "agy-home-handoff")
+        self.write_agy_transcript(agy_home, "conv-handoff", [
+            {"type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 150000, "cache_read_tokens": 100000},
+        ])
+        self.write_proc_entry(proc_root, agy_home, 5105, "bash", children=[5106])
+        self.write_proc_entry(proc_root, agy_home, 5106, "agy", ppid=5105, lock_ids=("conv-handoff",))
+        self.write_state({"t34": self.term("t34", "tb-coord", app="antigravity", status_state="idle", role="coordinator",
+                                           pid=5105, fg_pid=5106, fg_name="agy")})
+        agy_payload = {"version": 1, "space": "sp-demo", "roles": {
+            "coordinator": {"model": "agy/neon", "thinking": "xhigh"},
+            "worker": {"model": "claude/opus", "thinking": "medium"},
+            "reviewer": {"model": "codex/astra", "thinking": "low"},
+        }}
+        code, out, err = self.run_inprocess(
+            agy_payload,
+            mock.patch.object(role_set, "PROC_ROOT", proc_root),
+            mock.patch.object(role_set, "AGY_HOME", agy_home),
+        )
+        self.assertEqual((code, self.assert_real_stdout(out)),
+                         (0, ([{"version": 1, "action": "handoff_staged", "terminal": "t34", "ok": True}],
+                              {"version": 1, "ok": True, "done": 1})), out + err)
+        want_words = ["/handoff_coordinator", "agy", "gemini-4-neon-xhigh",
+                      f"roles=worker:claude:claude-opus-5-5:medium,reviewer:pi:{role_set.CODEX_MODELS['codex/astra']}:low"]
+        self.assert_staged("t34", want_words)
+        self.assertEqual("".join(part for _, part in self.typed()), " ".join(want_words) + " ")
+        self.assertTrue(any("--if-app=antigravity" in call for call in self.type_calls()), self.type_calls())
 
     NOTICE_ROLES = {"coordinator": {"model": "claude/fable", "thinking": "medium"},
                     "reviewer": {"model": "codex/astra", "thinking": "low"},
@@ -1005,8 +1151,13 @@ class RoleSetTests(unittest.TestCase):
         with self.subTest(case="two first-tab fallback candidates of any harness suppress handoff and notice"):
             older_claude = agent("t1e2", 6302, status_state="idle")
             older_claude["created_ms"] -= 30000
+            newer_agy = first("t1e4", 6304, app="antigravity", status_state="idle", fg_name="agy")
+            older_agy = first("t1e5", 6305, app="antigravity", status_state="idle", fg_name="agy")
+            older_agy["created_ms"] -= 30000
             for pair_name, terms, want_tokens in (
                 ("two claude", {"t1d7": agent("t1d7", 6201, status_state="idle"), "t1e2": older_claude}, 314662),
+                ("mixed agy and claude", {"t1e4": newer_agy, "t1e2": older_claude}, None),
+                ("two agy", {"t1e4": newer_agy, "t1e5": older_agy}, None),
             ):
                 with self.subTest(pair=pair_name):
                     self.write_state(terms)
@@ -1073,7 +1224,7 @@ class RoleSetTests(unittest.TestCase):
         payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"}}}
         self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
         coord = self.term("t33", "tb-coord", app="claude-code", status_state="idle", role="coordinator", pid=5104, fg_name="claude")
-        # The second form is the command of Pi. An owner draft before the command and the wrap of the box keep it.
+        # The second form is the command of Pi and agy. An owner draft before the command and the wrap of the box keep it.
         for draft in ("/tenantext:handoff_coordinator claude claude-opus-5-5 max ",
                       "owner note first /handoff_coordinator pi sol high "):
             with self.subTest(draft=draft):
@@ -1276,6 +1427,744 @@ class RoleSetTests(unittest.TestCase):
                 except SystemExit as exc:
                     code = exc.code if isinstance(exc.code, int) else 1
             assert_tokens_fail(code, out_buf.getvalue(), out_buf.getvalue() + err_buf.getvalue())
+
+    def write_agy_transcript(self, agy_home, conv_id, rows):
+        tdir = os.path.join(agy_home, "brain", conv_id, ".system_generated", "logs")
+        os.makedirs(tdir, exist_ok=True)
+        path = os.path.join(tdir, "transcript.jsonl")
+        with open(path, "w", encoding="utf-8") as f:
+            for row in rows:
+                f.write(json.dumps(row) + "\n")
+        return path
+
+    def write_proc_entry(self, proc_root, agy_home, pid, comm, *, ppid=1, lock_ids=(), children=None, extra_fds=()):
+        pdir = os.path.join(proc_root, str(pid))
+        fd_dir = os.path.join(pdir, "fd")
+        os.makedirs(fd_dir, exist_ok=True)
+        with open(os.path.join(pdir, "comm"), "w", encoding="utf-8") as f:
+            f.write(comm + "\n")
+        with open(os.path.join(pdir, "stat"), "w", encoding="utf-8") as f:
+            f.write(f"{pid} ({comm}) S {ppid} {pid} {pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {pid * 10}\n")
+        p_dir = os.path.join(agy_home, "presence")
+        os.makedirs(p_dir, exist_ok=True)
+        fd_num = 10
+        for conv_id in lock_ids:
+            lock_path = os.path.join(p_dir, f"{conv_id}.lock")
+            with open(lock_path, "w", encoding="utf-8"):
+                pass
+            os.symlink(lock_path, os.path.join(fd_dir, str(fd_num)))
+            fd_num += 1
+        for target in extra_fds:
+            os.symlink(target, os.path.join(fd_dir, str(fd_num)))
+            fd_num += 1
+        if children is not None:
+            tdir = os.path.join(pdir, "task", str(pid))
+            os.makedirs(tdir, exist_ok=True)
+            with open(os.path.join(tdir, "children"), "w", encoding="utf-8") as f:
+                f.write(" ".join(str(c) for c in children))
+
+    def run_coordinator_tokens_inprocess(self, *patches):
+        with open(self.log_path, "w", encoding="utf-8"):
+            pass
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with contextlib.ExitStack() as stack:
+            for ctx in (mock.patch.dict(os.environ, self.env, clear=True),
+                        mock.patch.object(role_set.spawn, "STATE_DIR", self.state_dir),
+                        mock.patch.object(role_set.spawn._common, "STATE_DIR", self.state_dir),
+                        *patches, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+                stack.enter_context(ctx)
+            try:
+                role_set.main(["--coordinator-tokens"])
+            except SystemExit as exc:
+                code = exc.code if isinstance(exc.code, int) else 1
+        return code, out.getvalue(), err.getvalue()
+
+    def test_agy_coordinator_with_single_presence_lock_counts_transcript(self):
+        proc_root = os.path.join(self.root, "proc")
+        agy_home = os.path.join(self.root, "agy-state-tokens")
+        self.write_agy_transcript(agy_home, "conv-explicit", [
+            {"type": "USER_INPUT", "status": "DONE", "content": "hi"},
+            {"type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 1000, "cache_read_tokens": 5000},
+            {"type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 2858, "cache_read_tokens": 234915, "output_tokens": 900},
+            {"type": "PLANNER_RESPONSE", "status": "RUNNING", "input_tokens": 999, "cache_read_tokens": 1},
+        ])
+        self.write_agy_transcript(agy_home, "conv-fallback", [
+            {"type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 0, "cache_read_tokens": 0},
+        ])
+        self.write_proc_entry(proc_root, agy_home, 7000, "bash", children=[7001])
+        self.write_proc_entry(proc_root, agy_home, 7001, "agy", ppid=7000, lock_ids=("conv-explicit",))
+        self.write_proc_entry(proc_root, agy_home, 7002, "python3", ppid=7001)
+        self.write_proc_entry(proc_root, agy_home, 7100, "bash", children=[7101])
+        self.write_proc_entry(proc_root, agy_home, 7101, "agy", ppid=7100, lock_ids=("conv-fallback",))
+
+        # The explicit coordinator has a tool child in the foreground (the agy child of the terminal PID gives the
+        # lock); a fallback coordinator needs the agy program itself in the foreground (FALLBACK_FOREGROUND).
+        exp = self.term("t81", "tb-agy-exp", space="sp-agy-explicit", app="antigravity", status_state="done",
+                        role="coordinator", pid=7000, fg_pid=7002, fg_name="python3", where="exp / 2")
+        fb = self.term("t82", "tb-agy-fb", space="sp-agy-fallback", app="antigravity", status_state="idle",
+                       pid=7100, fg_pid=7101, fg_name="agy", where="proj / 1")
+        self.write_state({"t81": exp, "t82": fb})
+
+        code, out, err = self.run_coordinator_tokens_inprocess(
+            mock.patch.object(role_set, "PROC_ROOT", proc_root),
+            mock.patch.object(role_set, "AGY_HOME", agy_home),
+        )
+        self.assertEqual((code, json.loads(out.strip())), (0, {
+            "version": 1,
+            "ok": True,
+            "spaces": {
+                "sp-agy-explicit": 237773,
+                "sp-agy-fallback": 0,
+            },
+        }), out + err)
+        self.assert_no_mutation()
+
+    def test_agy_coordinator_without_unique_presence_lock_returns_null(self):
+        proc_root = os.path.join(self.root, "proc")
+        agy_home = os.path.join(self.root, "agy-state-nolock")
+        self.write_agy_transcript(agy_home, "conv-a", [
+            {"type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 50000, "cache_read_tokens": 10000},
+        ])
+        self.write_agy_transcript(agy_home, "conv-b", [
+            {"type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 80000, "cache_read_tokens": 20000},
+        ])
+        other_lock = os.path.join(self.root, "conv-a.lock")
+        with open(other_lock, "w", encoding="utf-8"):
+            pass
+        self.write_proc_entry(proc_root, agy_home, 1, "init", ppid=0)
+        self.write_proc_entry(proc_root, agy_home, 7200, "bash", children=[7201])
+        self.write_proc_entry(proc_root, agy_home, 7201, "agy", ppid=7200, extra_fds=(other_lock,))
+        self.write_proc_entry(proc_root, agy_home, 7210, "bash", children=[7202])
+        self.write_proc_entry(proc_root, agy_home, 7202, "agy", ppid=7210, lock_ids=("conv-a", "conv-b"))
+        self.write_proc_entry(proc_root, agy_home, 7220, "bash", children=[7203])
+        self.write_proc_entry(proc_root, agy_home, 7203, "agy", ppid=7220, lock_ids=("conv-missing",))
+        self.write_proc_entry(proc_root, agy_home, 7240, "bash", children=[])
+        self.write_proc_entry(proc_root, agy_home, 7999, "bash", children=[7241])
+        self.write_proc_entry(proc_root, agy_home, 7241, "agy", ppid=7999, lock_ids=("conv-a",))
+
+        self.write_state({
+            "t91": self.term("t91", "tb-1", space="sp-no-lock", app="antigravity", status_state="idle",
+                             role="coordinator", pid=7200, fg_pid=7201, fg_name="agy"),
+            "t92": self.term("t92", "tb-1", space="sp-two-locks", app="antigravity", status_state="idle",
+                             role="coordinator", pid=7210, fg_pid=7202, fg_name="agy"),
+            "t93": self.term("t93", "tb-1", space="sp-no-transcript", app="antigravity", status_state="idle",
+                             role="coordinator", pid=7220, fg_pid=7203, fg_name="agy"),
+            "t95": self.term("t95", "tb-1", space="sp-foreign-fg", app="antigravity", status_state="idle",
+                             role="coordinator", pid=7240, fg_pid=7241, fg_name="agy"),
+        })
+        code, out, err = self.run_coordinator_tokens_inprocess(
+            mock.patch.object(role_set, "PROC_ROOT", proc_root),
+            mock.patch.object(role_set, "AGY_HOME", agy_home),
+        )
+        self.assertEqual((code, json.loads(out.strip())), (0, {
+            "version": 1,
+            "ok": True,
+            "spaces": {
+                "sp-foreign-fg": None,
+                "sp-no-lock": None,
+                "sp-no-transcript": None,
+                "sp-two-locks": None,
+            },
+        }), out + err)
+        self.assert_no_mutation()
+
+        with self.subTest(case="missing proc root gives null"):
+            self.write_proc_entry(proc_root, agy_home, 7230, "bash", children=[7204])
+            self.write_proc_entry(proc_root, agy_home, 7204, "agy", ppid=7230, lock_ids=("conv-a",))
+            self.write_state({
+                "t94": self.term("t94", "tb-1", space="sp-no-proc", app="antigravity", status_state="idle",
+                                 role="coordinator", pid=7230, fg_pid=7204, fg_name="agy"),
+            })
+            code, out, err = self.run_coordinator_tokens_inprocess(
+                mock.patch.object(role_set, "PROC_ROOT", os.path.join(self.root, "no-proc")),
+                mock.patch.object(role_set, "AGY_HOME", agy_home),
+            )
+            self.assertEqual((code, json.loads(out.strip())), (0, {
+                "version": 1,
+                "ok": True,
+                "spaces": {"sp-no-proc": None},
+            }), out + err)
+            self.assert_no_mutation()
+
+
+    # The model table of the owner in the window "Role models" (SPAWN.md, "Role set launch"): table labels, old labels
+    # that follow a row, and the launch of both with the active account of the row.
+    def example_table(self, *, active_codex="2", login=True):
+        """model-table.example.json with models of fixed labels in its rows: deep (claude/opus), quick (codex/astra, two
+        accounts), gateway-quick (google/neon, levels low to high), slug (agy/neon, levels low to high), agy-opus
+        (agy/opus, levels low and medium), and two rows with the model of claude/fable."""
+        with open(os.path.join(os.path.dirname(SCRIPTS), "model-table.example.json"), encoding="utf-8") as f:
+            table = json.load(f)
+        rows = {r["alias"]: r for r in table["rows"]}
+        for entry in rows["deep"]["accounts"].values():
+            entry["model"] = "claude-opus-5-5"
+        rows["quick"]["accounts"]["1"]["model"] = "openai-codex/gpt-6.3-astra"
+        rows["quick"]["accounts"]["2"] = {"model": "openai-codex-2/gpt-6.3-astra", **({} if login else {"login": False})}
+        rows["gateway-quick"]["accounts"]["gateway"]["model"] = "google-ai-ultra/gemini-4-neon"
+        rows["slug"]["accounts"]["antigravity"]["model"] = "gemini-4-neon-<level>"
+        table["rows"].append({"alias": "agy-opus", "harness": "agy", "family": "antigravity",
+                              "thinking": ["low", "medium"],
+                              "accounts": {"antigravity": {"model": "claude-opus-5-5-<level>"}}})
+        table["rows"] += [{"alias": alias, "also": [], "harness": "claude", "family": "claude",
+                           "accounts": {"1": {"model": "claude-fable-5-2"}}, "thinking": ["low", "medium", "high"]}
+                          for alias in ("fable-a", "fable-b")]
+        table["active"] = {"claude": "2", "codex": active_codex}
+        return table
+
+    def write_table(self, table):
+        path = os.path.join(self.env["XDG_CONFIG_HOME"], "herdr-skill", "model-table.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(table if isinstance(table, str) else json.dumps(table))
+
+    def run_main(self, argv, *patches):
+        """role_set.main(argv) in this process with the state of the test and `patches`: (exit code, the JSON lines of
+        stdout, stderr)."""
+        with open(self.log_path, "w", encoding="utf-8"): pass
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with contextlib.ExitStack() as stack:
+            for ctx in (mock.patch.dict(os.environ, self.env, clear=True),
+                        mock.patch.object(role_set.spawn, "STATE_DIR", self.state_dir),
+                        mock.patch.object(role_set.spawn._common, "STATE_DIR", self.state_dir),
+                        mock.patch.object(role_set.spawn._common, "MACHINE_CATALOG", self.env["HERDR_SKILL_RESOURCES"]),
+                        *patches, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+                stack.enter_context(ctx)
+            try: role_set.main(argv)
+            except SystemExit as exc: code = exc.code if isinstance(exc.code, int) else 1
+        return code, [json.loads(line) for line in out.getvalue().splitlines() if line.strip()], err.getvalue()
+
+    def read_with_table(self, table, read):
+        """`read()` with the model table `table` as the table of the readers of spawn.py (spawn.TABLE)."""
+        with mock.patch.object(role_set.spawn, "TABLE", role_set.model_table.parse(json.dumps(table), "table")):
+            return read()
+
+    def final(self, table, inputs):
+        """The final launch (harness, account, model ID, level) of role inputs that a reader gave, as spawn.py
+        normalizes them."""
+        return self.read_with_table(table, lambda: role_set.spawn.effective(role_set.model_table.normalize_inputs(
+            role_set.spawn.TABLE, inputs)))
+
+    def test_old_labels_follow_one_row_of_the_table_at_each_level_that_the_row_lists(self):
+        table = self.example_table(login=True)
+        self.write_table(table)
+        self.write_listing([("github-copilot", "gpt-6-sol")])
+        code, lines, err = self.run_main(["--models"])
+        self.assertEqual(code, 0, err)
+        labels = lines[0]["table"]["labels"]
+        self.assertEqual(set(labels), {label for keys in role_set.ROLE_MODELS.values() for label in keys})
+        # (label, level, the row that it follows or None, its launch now: account, model, level; else the exact model)
+        for label, level, row, launch in (
+                ("claude/opus", "xhigh", "table/claude/deep", ("2", "claude-opus-5-5", "xhigh")),
+                ("claude/opus", None, "table/claude/deep", ("2", "claude-opus-5-5", None)),
+                ("codex/astra", "medium", "table/pi/quick", ("2", "openai-codex-2/gpt-6.3-astra", "medium")),
+                ("google/neon", "low", "table/pi/gateway-quick", ("gateway", "google-ai-ultra/gemini-4-neon", "low")),
+                ("google/neon", "xhigh", None, "google-ai-ultra/gemini-4-neon"),  # the row lists no xhigh
+                ("agy/neon", None, "table/agy/slug", ("antigravity", "gemini-4-neon-high", "high")),  # default effort
+                ("agy/neon", "xhigh", None, "gemini-4-neon-xhigh"),
+                # agy/opus has the default effort medium and the levels low to high.
+                ("agy/opus", None, "table/agy/agy-opus", ("antigravity", "claude-opus-5-5-medium", "medium")),
+                ("claude/fable", "high", None, "claude-fable-5-2"),  # two rows have its model
+                ("codex/sol", "high", None, "openai-codex/gpt-6.2-sol")):  # no row
+            with self.subTest(label=label, level=level):
+                spec = {"model": label, **({"thinking": level} if level else {})}
+                code, lines, err = self.run_main(["--set", json.dumps({"version": 1, "space": "sp-empty",
+                                                                       "roles": {"worker": spec}}), "--dry-run"])
+                self.assertEqual(code, 0, err)
+                out = lines[0]
+                model = self.read_with_table(
+                    table, lambda: role_set.spawn.notice_roles(out["role_models_text"])["worker"]["model"])
+                got = out["table_roles"].get("worker")
+                if row is None:
+                    self.assertEqual((got, model), (None, launch))
+                else:
+                    self.assertEqual((got["label"], got["saved"], (got["account"], got["model"], got["thinking"])),
+                                     (row, label, launch))
+                    self.assertEqual(model, got["name"])
+                # The `labels` field of --models gives the same rule as the launch.
+                entry = labels[label]
+                self.assertEqual(entry["row"] if level is None or level in entry["levels"] else None, row)
+        self.assertTrue(all(name in labels["claude/fable"]["cause"] for name in ("fable-a", "fable-b")))
+
+    def test_a_table_label_that_cannot_start_refuses_the_set_before_anything_starts(self):
+        space = "sp-demo"
+        self.write_state({"t12": self.term("t12", role_tab(space, "worker"))})
+        table = self.example_table()
+        table["rows"].append({"alias": "local x", "harness": "pi", "family": "local",
+                              "accounts": {"local": {"model": "local/x"}}, "thinking": ["low"]})
+        for case, written, roles in (
+                ("no table file", None, {"worker": {"model": "table/pi/quick", "thinking": "low"}}),
+                ("table not valid", '{"rows": [{"alias": "x"}]}', {"worker": {"model": "table/pi/quick"}}),
+                ("no such row", table, {"worker": {"model": "table/pi/nosuch"}}),
+                ("row of another harness", table, {"worker": {"model": "table/agy/quick"}}),
+                ("a row whose name has no label shape", table, {"worker": {"model": "table/pi/local x"}}),
+                ("level that the row does not list", table, {"worker": {"model": "table/agy/slug", "thinking": "xhigh"}}),
+                ("agy row with no level", table, {"worker": {"model": "table/agy/slug"}}),
+                ("account with a table label", table, {"reviewer": {"model": "table/claude/deep", "account": "2"}})):
+            with self.subTest(case=case):
+                path = os.path.join(self.env["XDG_CONFIG_HOME"], "herdr-skill", "model-table.json")
+                if written is None:
+                    with contextlib.suppress(FileNotFoundError): os.remove(path)
+                else:
+                    self.write_table(written)
+                for dry in (True, False):
+                    self.assert_bad_input(self.run_helper({"version": 1, "space": space, "roles": roles}, dry_run=dry))
+
+    def test_a_launch_that_the_table_refuses_refuses_the_whole_run_before_the_first_launch(self):
+        space = "sp-demo"
+        terminals = {"t12": self.term("t12", role_tab(space, "worker")), "t13": self.term("t13", role_tab(space, "reviewer"))}
+        self.write_listing([("google-ai-ultra", "gemini-4-neon"), ("openai-codex-2", "gpt-6.3-astra")])
+        worker = {"worker": {"model": "google/neon", "thinking": "low"}}  # the first launch: no refusal of its own
+        # (case, table, reviewer choice, a marker of the refusal, whether start_refusal of the dry run has it: the dry
+        # run checks the table, the account and the program, not the listing of Pi)
+        for case, table, reviewer, marker, dry_has_it in (
+                ("bad active account", self.example_table(login=False), {"model": "codex/astra", "thinking": "medium"},
+                 "login", True),
+                ("no program claude2", self.example_table(), {"model": "claude/opus", "thinking": "high"}, "claude2",
+                 True),
+                ("pi lists no model of account 1", self.example_table(active_codex="1"),
+                 {"model": "table/pi/quick", "thinking": "medium"}, "openai-codex", False),
+                # Old labels that start without the table: only the table fault refuses them.
+                ("table not valid, old labels only", '{"rows": [{"alias": "x"}]}', {"model": "google/neon"}, "valid",
+                 True)):
+            with self.subTest(case=case):
+                self.write_table(table)
+                self.write_state(dict(terminals))
+                payload = {"version": 1, "space": space, "roles": dict(worker, reviewer=reviewer)}
+                dry = self.run_helper(payload, dry_run=True)
+                refusal = json.loads(dry.stdout)["start_refusal"]
+                real = self.run_helper(payload)
+                actions, last = self.assert_action_fail(real.returncode, real.stdout, done=0)
+                self.assertEqual((actions, self.delivered()), ([], []), real.stdout + real.stderr)
+                self.assertEqual((marker in last["error"], marker in (refusal or "")), (True, dry_has_it), last)
+        with self.subTest(case="a launch with the table starts the model of the active account"):
+            self.write_table(self.example_table())
+            self.write_state(dict(terminals))
+            real = self.run_helper({"version": 1, "space": space, "roles": dict(
+                worker, reviewer={"model": "codex/astra", "thinking": "medium"})})
+            self.assertEqual(real.returncode, 0, real.stdout + real.stderr)
+            words = [cmd.split() for _, _, cmd in self.sends()]
+            models = sorted(w[w.index("--provider") + 1] + "/" + w[w.index("--model") + 1] for w in words)
+            self.assertEqual(models, ["google-ai-ultra/gemini-4-neon", "openai-codex-2/gpt-6.3-astra"])
+
+    def test_a_handoff_target_that_spawn_would_refuse_refuses_the_start_before_the_first_send(self):
+        # A valid first worker and a planned handoff: with a model table, the helper resolves the new coordinator as
+        # spawn.py will (the listing of Pi or agy too), before it sends anything.
+        space = "sp-demo"
+        self.write_table(self.example_table())
+        self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
+        terminals = {"t33": self.term("t33", "tb-coord", app="claude-code", status_state="done", role="coordinator",
+                                      pid=5104, fg_name="claude"),
+                     "t12": self.term("t12", role_tab(space, "worker"))}
+        neon = ("google-ai-ultra", "gemini-4-neon")
+        for case, listing, coordinator, starts in (
+                ("pi lists no model of the target", [neon], {"model": "table/pi/quick", "thinking": "medium"}, False),
+                ("agy lists no slug of the target", [neon], {"model": "table/agy/slug", "thinking": "medium"}, False),
+                ("the target is listed", [neon, ("openai-codex-2", "gpt-6.3-astra")],
+                 {"model": "table/pi/quick", "thinking": "medium"}, True)):
+            with self.subTest(case=case):
+                self.write_listing(listing)
+                self.write_state(dict(terminals))
+                real = self.run_helper({"version": 1, "space": space, "roles": {
+                    "coordinator": coordinator, "worker": {"model": "google/neon", "thinking": "low"}}})
+                if starts:
+                    self.assertEqual(real.returncode, 0, real.stdout + real.stderr)
+                    self.assertEqual(([t for _, t, _ in self.sends()], [t for t, _ in self.typed()]),
+                                     (["t12"], ["t33"]))
+                else:
+                    self.assert_action_fail(real.returncode, real.stdout, done=0)
+                    self.assertEqual(self.delivered(), [], real.stdout)
+
+    def test_a_followed_label_starts_the_row_of_its_level_or_nothing(self):
+        # (case, table, worker choice, the agy slug or Pi model that starts, or a marker of the refusal)
+        space = "sp-demo"
+        self.env["FAKE_AGY_MODELS"] = "gemini-4-neon-low,gemini-4-neon-high,gemini-4-neon-xhigh"
+        self.write_listing([("openai-codex", "gpt-6.3-astra"), ("openai-codex-2", "gpt-6.3-astra")])
+
+        def agy_row(alias, model, levels, family="antigravity", login=True):
+            return {"alias": alias, "harness": "agy", "family": family, "thinking": levels,
+                    "accounts": {family: {"model": model, **({} if login else {"login": False})}}}
+        # Two rows of one slug pattern at other levels: each level follows its own row; the account of `bad` has no
+        # login (the mark is of the account of a family).
+        split = {"rows": [agy_row("good", "gemini-4-neon-<level>", ["xhigh"]),
+                          agy_row("bad", "gemini-4-neon-<level>", ["low"], family="other", login=False)]}
+        unprintable = self.example_table()
+        next(r for r in unprintable["rows"] if r["alias"] == "quick")["alias"] = "quick 6"
+        for case, table, worker, want in (
+                ("the level of a row that starts", split, {"model": "agy/neon", "thinking": "xhigh"},
+                 ("starts", "gemini-4-neon-xhigh")),
+                ("the level of a row with no login", split, {"model": "agy/neon", "thinking": "low"},
+                 ("refuses", "login")),
+                # The default effort high of agy/neon is no level of the row: the label keeps its exact slug.
+                ("a default effort that the row does not list",
+                 {"rows": [agy_row("fixed", "gemini-4-neon-high", ["low"])]}, {"model": "agy/neon"},
+                 ("starts", "gemini-4-neon-high")),
+                # The only row of codex/astra has a name with no label shape: no fallback to account 1.
+                ("a row whose name cannot be a label", unprintable, {"model": "codex/astra", "thinking": "medium"},
+                 ("refuses", "shape"))):
+            with self.subTest(case=case):
+                self.write_table(table)
+                ready = {"foreground": {"pid": 4301, "cwd": self.work_cwd, "name": "agy", "argv": ["agy"]},
+                         "status": {"app": "antigravity", "state": "idle"}}
+                payload = {"version": 1, "space": space, "roles": {"worker": worker}}
+                self.write_state({"t12": self.term("t12", role_tab(space, "worker"))})
+                dry = self.run_helper(payload, dry_run=True)
+                self.assertEqual((dry.returncode, json.loads(dry.stdout)["start_refusal"] is None),
+                                 (0, want[0] == "starts"), dry.stdout + dry.stderr)
+                self.write_state({"t12": self.term("t12", role_tab(space, "worker"))}, mutations={"t12": [None, ready]})
+                real = self.run_helper(payload)
+                if want[0] == "refuses":
+                    _, last = self.assert_action_fail(real.returncode, real.stdout, done=0)
+                    self.assertEqual((want[1] in last["error"], self.delivered()), (True, []), last)
+                    continue
+                self.assertEqual(real.returncode, 0, real.stdout + real.stderr)
+                words = self.sends()[0][2].split()
+                self.assertEqual((words[words.index("agy")], words[words.index("--model") + 1]), ("agy", want[1]))
+
+    def spawn_decision(self, table, roles, role="worker", account=None):
+        """(exit code, stderr, final launch or None) of the role models check of spawn.py for a pane of `role` with
+        no --model and `account`, with `roles` (the role inputs that a reader of a text gave) as the role models in
+        force: check_role_models, then check_table_account, as spawn.py main runs them. 0: the pane would start. Each
+        program claude<N> is on PATH."""
+        opts = {"role": role, "harness": roles[role].get("harness") or "pi", "model": None, "account": account,
+                "thinking": None, "interactive": False, "strict": False}
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(role_set.spawn._common, "MACHINE_CATALOG", self.env["HERDR_SKILL_RESOURCES"]), \
+                mock.patch.object(role_set.spawn, "TABLE", role_set.model_table.parse(json.dumps(table), "table")), \
+                mock.patch.object(role_set.spawn, "role_models_in_force",
+                                  return_value={"roles": roles, "kind": "test", "where": "test"}), \
+                mock.patch.object(role_set.spawn.shutil, "which", lambda name: f"/bin/{name}"), \
+                contextlib.redirect_stderr(err):
+            try:
+                launch, _ = role_set.spawn.check_role_models(opts, role_set.load_roles_config(), None)
+                role_set.spawn.check_table_account(launch, False)
+            except SystemExit as exc:
+                return exc.code, err.getvalue(), None
+        return 0, err.getvalue(), role_set.spawn.effective(launch)
+
+    def test_a_text_keeps_the_checks_of_the_row_of_its_choice_or_the_start_refuses(self):
+        # Each text of the helper (the role models line, the roles= value) as the new coordinator reads it (spawn.py,
+        # handoff.py): with the text as its source, spawn.py refuses the worker of a row with no login, as the helper
+        # does. A text that drops the row (its exact model ID) would start that worker. Where the line cannot name the
+        # row, there is no line, and the Start refuses before the first send.
+        import handoff
+        space = "sp-demo"
+        self.write_listing([("p", "first"), ("p", "second")])
+
+        def row(alias, model, harness="pi", account="only", login=True):
+            return {"alias": alias, "harness": harness, "family": "test", "thinking": ["low", "high"],
+                    "accounts": {account: {"model": model, **({} if login else {"login": False})}}}
+        coordinator = self.term("t33", "tb-coord", app="claude-code", status_state="idle", role="coordinator",
+                                fg_name="claude")
+        # (case, table, worker choice, whether the dry run gives the role models line and the handoff command)
+        for case, table, worker, texts in (
+                ("a name that reads back", {"rows": [row("quick", "p/first"), row("safe", "p/second", login=False)]},
+                 {"model": "table/pi/safe", "thinking": "low"}, (True, True)),
+                # The role models line ends a part at a period and a space: `--model quick.` would read as quick.
+                ("a name that ends with a period",
+                 {"rows": [row("quick", "p/first"), row("quick.", "p/second", login=False)]},
+                 {"model": "table/pi/quick.", "thinking": "low"}, (False, True)),
+                # A name of the table that equals the exact model of a label that follows no row: no text reads back.
+                ("a name that equals the exact model of the label",
+                 {"rows": [row("claude-opus-5-5", "claude-sonnet-5-5", harness="claude", account="2")]},
+                 {"model": "claude/opus", "thinking": "high"}, (False, False))):
+            with self.subTest(case=case):
+                self.write_table(table)
+                self.write_state({"t33": coordinator})
+                payload = {"version": 1, "space": space, "roles": {
+                    "coordinator": {"model": "codex/sol", "thinking": "medium"}, "worker": worker}}
+                dry = json.loads(self.run_helper(payload, dry_run=True).stdout)
+                line, command = dry["role_models_text"], dry["handoff_command"]
+                self.assertEqual((line is not None, command is not None), texts, dry)
+                sources = []
+                with mock.patch.dict(os.environ, self.env, clear=True):  # handoff.py reads the table of the test
+                    if line:
+                        sources.append(self.read_with_table(table, lambda: role_set.spawn.notice_roles(line)))
+                    if command:
+                        value = command.split("roles=", 1)[1]
+                        sources.append(self.read_with_table(table, lambda: role_set.spawn.section_roles(
+                            handoff.roles_section(handoff.parse_roles(value)))))
+                for roles in sources:
+                    code, err, _ = self.spawn_decision(table, roles)
+                    self.assertEqual((code, "login" in err), (2, True), (roles, err))
+                if line:
+                    self.assertIsNone(dry["start_refusal"], dry)
+                    continue
+                self.assertIsNotNone(dry["start_refusal"])
+                real = self.run_helper(payload)
+                self.assert_action_fail(real.returncode, real.stdout, done=0)
+                self.assertEqual(self.delivered(), [], real.stdout)
+
+    def test_a_choice_that_roles_cannot_hold_skips_the_notice_and_refuses_a_handoff(self):
+        # A Copilot ID with a colon: the role models line can hold it, the roles= value and the notice record cannot.
+        # With no planned handoff the notice is skipped, as before the model table, and the worker starts.
+        space = "sp-demo"
+        self.write_table(self.example_table())
+        self.write_listing([("github-copilot", "x:y"), ("openai-codex", "gpt-6.2-sol")])
+        terminals = {"t33": self.term("t33", "tb-coord", app="claude-code", status_state="done", role="coordinator",
+                                      pid=5104, fg_name="claude"),
+                     "t12": self.term("t12", role_tab(space, "worker"))}
+        payload = {"version": 1, "space": space, "roles": {
+            "coordinator": {"model": "codex/sol", "thinking": "medium"}, "worker": {"model": "copilot/x:y",
+                                                                                   "thinking": "low"}}}
+        for case, handoff in (("no planned handoff", False), ("a planned handoff", True)):
+            with self.subTest(case=case):
+                if handoff:
+                    self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
+                self.write_state(dict(terminals))
+                dry = json.loads(self.run_helper(payload, dry_run=True).stdout)
+                self.assertEqual((dry["handoff"], "x:y" in (dry["start_refusal"] or "")), (handoff, handoff), dry)
+                real = self.run_helper(payload)
+                if handoff:
+                    self.assert_action_fail(real.returncode, real.stdout, done=0)
+                    self.assertEqual(self.delivered(), [], real.stdout)
+                else:
+                    self.assertEqual(real.returncode, 0, real.stdout + real.stderr)
+                    self.assertEqual([t for _, t, _ in self.sends()], ["t12"])
+
+    def test_a_part_that_the_handoff_reader_refuses_changes_no_other_choice(self):
+        # A reader of roles= that refuses one part (as the reader of another branch can) refuses that part only: the
+        # handoff text is not given, and the refusal names that choice. The notice record is read by spawn.py, not by
+        # that reader: the notice keeps the name of each row.
+        import handoff
+        space = "sp-demo"
+        parse_roles = handoff.parse_roles
+
+        def reader(value):
+            if "reviewer:pi:safe:medium" in value.split(","):
+                raise SystemExit(2)
+            return parse_roles(value)
+        rows = [{"alias": alias, "harness": "pi", "family": alias, "thinking": ["low", "medium"],
+                 "accounts": {"only": {"model": model}}} for alias, model in (("quick", "p/first"), ("safe", "p/second"))]
+        table = {"rows": rows}
+        self.write_table(table)
+        self.write_listing([("p", "first"), ("p", "second"), ("openai-codex", "gpt-6.2-sol")])
+        coordinator = self.term("t33", "tb-coord", app="claude-code", status_state="done", role="coordinator",
+                                pid=5104, fg_name="claude")
+        argv = ["--set", json.dumps({"version": 1, "space": space, "roles": {
+            "coordinator": {"model": "codex/sol", "thinking": "medium"},
+            "worker": {"model": "table/pi/quick", "thinking": "low"},
+            "reviewer": {"model": "table/pi/safe", "thinking": "medium"}}})]
+        patch = mock.patch.object(role_set.handoff, "parse_roles", reader)
+        with self.subTest(case="no planned handoff"):
+            self.write_state({"t33": coordinator})
+            code, lines, err = self.run_main(argv + ["--dry-run"], patch)
+            dry = lines[0]
+            names = self.read_with_table(table, lambda: role_set.spawn.notice_roles(dry["role_models_text"]))
+            self.assertEqual((code, dry["start_refusal"], dry["role_models"], dry["handoff_command"],
+                              {key: inputs["model"] for key, inputs in names.items()}),
+                             (0, None, True, None, {"worker": "quick", "reviewer": "safe"}), err)
+        with self.subTest(case="a planned handoff"):
+            self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
+            self.write_state({"t33": coordinator})
+            code, lines, err = self.run_main(argv + ["--dry-run"], patch)
+            self.assertTrue(lines[0]["handoff"] and "safe" in (lines[0]["start_refusal"] or ""), lines)
+            self.write_state({"t33": coordinator})
+            code, lines, err = self.run_main(argv, patch)
+            self.assertEqual((code, lines[-1]["done"], self.delivered()), (1, 0, []), lines)
+
+    def test_models_gives_the_table_for_each_status_and_keeps_its_answer(self):
+        self.write_listing([("github-copilot", "gpt-6-sol")])
+        keys = {"version", "status", "error", "active", "rows", "left_out", "labels"}
+        table = self.example_table(login=False)
+        quick = next(r for r in table["rows"] if r["alias"] == "quick")
+        # quick-b: the accounts of quick, so its problem names its own row.
+        table["rows"].append(dict(quick, alias="quick-b", accounts={"1": {"model": "openai-codex/gpt-6.2-sol"},
+                                                                   "2": dict(quick["accounts"]["2"])}))
+        table["rows"].append({"alias": "local x", "harness": "pi", "family": "local",
+                              "accounts": {"local": {"model": "local/x"}}, "thinking": ["low"]})
+        invalid = '{"rows": [{"alias": "x"}]}'
+        for status, written in (("none", None), ("ok", table), ("invalid", invalid)):
+            with self.subTest(status=status):
+                if written is not None:
+                    self.write_table(written)
+                proc = self.run_raw(["--models"])
+                out = json.loads(proc.stdout)
+                got = out.pop("table")
+                self.assertEqual((proc.returncode, out), (0, {"version": 1, "ok": True, "providers": {"copilot": {
+                    "models": ["copilot/gpt-6-sol"], "thinking": list(role_set.PROVIDER_THINKING["copilot"])}}}))
+                self.assertEqual((keys - set(got), got["version"], got["status"]), (set(), 1, status))
+                if status != "ok":
+                    self.assertEqual((got["active"], got["rows"], got["left_out"], got["labels"]), ({}, [], [], {}))
+                    self.assertTrue(got["error"] is None if status == "none" else
+                                    0 < len(got["error"]) <= 300 and "\n" not in got["error"])
+                    continue
+                rows = {r["name"]: r for r in got["rows"]}
+                self.assertEqual(([r["name"] for r in got["left_out"]], [r["name"] for r in got["rows"]]),
+                                 (["local x"], ["deep", "quick", "gateway-quick", "slug", "agy-opus", "fable-a",
+                                               "fable-b", "quick-b"]))
+                self.assertEqual({k: rows["quick"][k] for k in ("label", "account", "model", "needs_level")},
+                                 {"label": "table/pi/quick", "account": "2", "model": "openai-codex-2/gpt-6.3-astra",
+                                  "needs_level": False})
+                # The mark login: false of the active account; the problem of each row names that row.
+                self.assertTrue("login" in rows["quick"]["problem"] and "quick-b" in rows["quick-b"]["problem"])
+                self.assertEqual((rows["slug"]["needs_level"], rows["slug"]["model"], rows["deep"]["problem"]),
+                                 (True, "gemini-4-neon-<level>", None))
+        with self.subTest(case="a failed listing keeps its answer and adds the table"):
+            self.write_table(invalid)
+            self.env["FAKE_PI_LISTING"] = os.path.join(self.root, "no-listing")
+            proc = self.run_raw(["--models"])
+            out = json.loads(proc.stdout)
+            self.assertEqual((proc.returncode, out["ok"], out["table"]["status"]), (1, False, "invalid"))
+
+    def test_each_text_form_reads_back_with_the_launch_of_the_helper(self):
+        import handoff
+        self.write_table(self.example_table())
+        # Each form that the helper writes: a table label, an old label that follows a row (also agy with no level),
+        # a fixed label with no row, a level that the row does not list, and a Claude account of a reviewer slot.
+        payload = {"version": 1, "space": "sp-empty", "roles": {
+            "coordinator": {"model": "table/agy/slug", "thinking": "medium"},
+            "worker": {"model": "table/claude/deep", "thinking": "xhigh"},
+            "researcher": {"model": "codex/luna", "thinking": "high"},
+            "reviewer": {"model": "codex/astra", "thinking": "medium"},
+            "reviewer2": {"model": "agy/neon"},
+            "reviewer3": {"model": "claude/opus", "thinking": "medium", "account": "3"},
+            "reviewer4": {"model": "agy/neon", "thinking": "xhigh"}}}
+        saved = role_set.spawn.TABLE
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            role_set._table = None
+            try:
+                _, roles = role_set.validate_payload(json.dumps(payload))
+                table, _ = role_set.run_table()
+                value, line = role_set.handoff_roles_value(roles), role_set.role_models_notice(roles)
+                # The agy target of the handoff command carries its level as its own argument (`agy slug medium`):
+                # handoff_coordinator passes it as --thinking, and spawn.py builds the slug of the row from it.
+                target = role_set.handoff_command("claude", roles["coordinator"], roles).split()[1:4]
+                opts = role_set.spawn.apply_table(dict(zip(("harness", "model", "thinking"), target), account=None))
+                section = handoff.roles_section(handoff.parse_roles(value))
+                back, notice = role_set.spawn.section_roles(section), role_set.spawn.notice_roles(line)
+            finally:
+                role_set._table, role_set.spawn.TABLE = None, saved
+        fields = {part.split(":")[0]: part.split(":") for part in value.split(",")}
+        for part in value.split(","):
+            self.assertTrue("`" not in part and (len(part.split(":")) == 3 or part.split(":")[3] in
+                                                 role_set.model_table.LEVELS), value)
+
+        def final(inputs):
+            return role_set.spawn.effective(role_set.model_table.normalize_inputs(table, inputs))
+
+        self.assertEqual((target, opts["model"]), (["agy", "slug", "medium"], "gemini-4-neon-medium"))
+        for key, spec in roles.items():
+            if key == "coordinator":
+                continue
+            with self.subTest(key=key):
+                choice = spec.get("table")
+                if choice is not None:
+                    hit = role_set.model_table.lookup(table, choice["name"], harness=choice["harness"],
+                                                      thinking=choice["thinking"])
+                    want = role_set.spawn.effective(dict(hit, account=hit["claude_account"]))
+                    # A choice of a row whose name reads back names the row: the account follows `active`.
+                    self.assertEqual(fields[key][2], choice["name"])
+                else:
+                    harness, model, thinking = role_set.map_label(spec["model"], spec.get("thinking"))
+                    want = role_set.spawn.effective({"harness": harness, "account": spec.get("account"),
+                                                     "model": model, "thinking": thinking})
+                self.assertEqual((final(back[key]), final(notice[key])), (want, want), (value, section))
+
+    # A Start compares what the owner chose: the row of the model table, and whether the account is fixed or follows
+    # the active account of the row. With the example table (active Claude account 2), both choices
+    # give the same launch today: claude2, claude-opus-5-5, medium.
+    FIXED = {"reviewer": {"model": "claude/opus", "thinking": "medium", "account": "2"}}
+    FOLLOWS = {"reviewer": {"model": "table/claude/deep", "thinking": "medium"}}
+
+    @contextlib.contextmanager
+    def in_process(self):
+        """role_set in this process with the environment of the test: its model table, its notice record, a new
+        snapshot of the table for the run."""
+        saved = role_set.spawn.TABLE
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(role_set._common, "STATE_DIR", self.state_dir):
+            role_set._table = None
+            try:
+                yield
+            finally:
+                role_set._table, role_set.spawn.TABLE = None, saved
+
+    def payload_roles(self, roles):
+        return role_set.validate_payload(json.dumps({"version": 1, "space": "sp-demo", "roles": roles}))[1]
+
+    def second_start(self, first, paste):
+        """The role models notice that a second Start of `first` plans, after a first Start of `first` (its notice
+        sent and recorded) and a paste into the coordinator: the Copy text of the payload roles `paste`, or a text
+        `paste` with the inputs as the owner wrote them (`worker: --harness pi --model ...`); None: no notice."""
+        pid, start = os.getpid(), 1_900_000_000
+        transcript = os.path.join(self.root, "coordinator.jsonl")
+        plan = {"coordinator": {"address": "t33"}, "do_handoff": False, "coord_transcript": transcript,
+                "coord_identity": {"harness": "claude", "cpid": pid, "tpid": pid}}
+
+        def said(text, at):
+            return {"type": "user", "promptSource": "typed", "message": {"role": "user", "content": text},
+                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))}
+        self.write_table(self.example_table())
+        with self.in_process():
+            first = self.payload_roles(first)
+            prefix = role_set.COPY_NOTICE_PREFIX
+            pasted = (f"{prefix} The owner chose these role models: {paste}." if isinstance(paste, str)
+                      else role_set.role_models_notice(self.payload_roles(paste), prefix=prefix))
+            with mock.patch.object(role_set.time, "time", return_value=start):
+                notice = role_set.plan_notice(plan, first)
+                role_set.write_notice_record("t33", notice["value"], pid, pid)
+            with open(transcript, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(e) + "\n" for e in (said(notice["text"], start), said(pasted, start + 60)))
+            with mock.patch.object(role_set.time, "time", return_value=start + 120):
+                return role_set.plan_notice(plan, first)
+
+    def assert_the_notice_restores(self, first, paste):
+        """The second Start of `first` after the paste of `paste` plans the notice of `first` again."""
+        notice = self.second_start(first, paste)
+        with self.in_process():
+            want = role_set.notice_value(self.payload_roles(first))
+        self.assertEqual((notice or {}).get("value"), want, notice)
+
+    def test_a_start_after_a_paste_of_the_other_kind_of_choice_sends_its_notice_again(self):
+        # The paste has the same launch today and is the newest source: only the notice of the Start puts the fixed
+        # account (or the name that follows the active account) in force again. The same rule in both directions.
+        # The Pi row quick has two accounts (active Codex account 2): its name follows, its exact ID is fixed.
+        for case, first, paste in (
+                ("a fixed account, then a pasted table name", self.FIXED, self.FOLLOWS),
+                ("a table name, then a pasted fixed account", self.FOLLOWS, self.FIXED),
+                ("a Pi table name, then a pasted exact provider ID", {"worker": {"model": "table/pi/quick",
+                                                                                 "thinking": "high"}},
+                 "worker: --harness pi --model openai-codex-2/gpt-6.3-astra --thinking high")):
+            with self.subTest(case=case):
+                self.assert_the_notice_restores(first, paste)
+
+    def test_a_start_after_a_paste_of_another_row_with_the_same_launch_sends_its_notice_again(self):
+        # fable-a and fable-b have one account each and the same launch: the paste of the other row is another
+        # choice, and the row decides the checks of spawn.py (the login, the quota).
+        self.assert_the_notice_restores({"worker": {"model": "table/claude/fable-a", "thinking": "medium"}},
+                                        {"worker": {"model": "table/claude/fable-b", "thinking": "medium"}})
+
+    def test_a_start_that_repeats_the_newest_choice_sends_nothing(self):
+        for case, choice in (("a fixed account", self.FIXED), ("a table name", self.FOLLOWS)):
+            with self.subTest(case=case):
+                self.assertIsNone(self.second_start(choice, choice))
+
+    def test_a_planned_handoff_keeps_a_fixed_account_fixed_and_a_table_name_following(self):
+        import handoff
+        table = self.example_table()
+        self.write_table(table)
+        plan = {"launch": [], "do_handoff": True}
+        with self.in_process():
+            roles = self.payload_roles(dict(self.FIXED, worker=self.FOLLOWS["reviewer"],
+                                            coordinator={"model": "codex/sol", "thinking": "medium"}))
+            self.assertIsNone(role_set.start_refusal(plan, roles))
+            parsed = handoff.parse_roles(role_set.handoff_roles_value(roles))
+            # A section of the handoff file that writes the active account into the line of the name reads the same
+            # launch today, as a fixed account: the Start refuses.
+            section = handoff.roles_section
+            with mock.patch.object(handoff, "roles_section", lambda rows: section(
+                    [(*row[:4], row[4] or "2") for row in rows])):
+                self.assertIsNotNone(role_set.start_refusal(plan, roles))
+        # After the handoff the owner makes Claude account 1 active: the name follows it, the fixed account stays.
+        table["active"]["claude"] = "1"
+        section = self.read_with_table(table, lambda: role_set.spawn.section_roles(handoff.roles_section(parsed)))
+        for role, account, want in (("worker", None, (0, ("claude", "1", "claude-opus-5-5", "medium"))),
+                                    ("reviewer", "2", (0, ("claude", "2", "claude-opus-5-5", "medium"))),
+                                    ("reviewer", "1", (role_set.spawn.EXIT["role_models"], None))):
+            with self.subTest(role=role, account=account):
+                code, err, launch = self.spawn_decision(table, section, role, account)
+                self.assertEqual((code, launch), want, err)
 
 
 if __name__ == "__main__":

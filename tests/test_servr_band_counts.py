@@ -32,18 +32,20 @@ class ArtifactrCountTests(unittest.TestCase):
         items = [artifact('new', '2026-12-09T13:00:00Z'), artifact('seen', '2026-12-09T13:00:00Z'),
                  artifact('archived', '2026-12-09T13:00:00Z', archived='2026-12-09T14:00:00Z'),
                  artifact('before', '2026-12-09T11:00:00Z')]
-        self.assertEqual(1, band_counts.unseen(items, ROLLOUT, {'seen'}))
+        self.assertEqual(['new'], band_counts.unseen(items, ROLLOUT, {'seen'}))
 
     def test_the_first_read_records_the_rollout_and_a_view_marks_one_user_only(self):
         with tempfile.TemporaryDirectory() as folder:
             marks = band_counts.SeenMarks(Path(folder) / band_counts.SEEN_FILE, clock=lambda: ROLLOUT)
-            items = [artifact('old', '2026-12-01T00:00:00Z'), artifact('new', '2026-12-10T00:00:00Z')]
-            self.assertEqual(1, marks.count('admin', items))
+            items = [artifact('old', '2026-12-01T00:00:00Z'), artifact('new', '2026-12-10T00:00:00Z'),
+                     artifact('later', '2026-12-11T00:00:00Z')]
+            self.assertEqual(['new', 'later'], marks.unseen('admin', items))
             marks.mark('admin', 'new', items)
-            # A new reader of the same file: the marks and the rollout time stay.
+            # A new reader of the same file: the marks and the rollout time stay. The open of one user leaves the
+            # mark "New" of the other user.
             again = band_counts.SeenMarks(marks.path, clock=lambda: ROLLOUT + datetime.timedelta(days=30))
-            self.assertEqual(0, again.count('admin', items))
-            self.assertEqual(1, again.count('other', items))
+            self.assertEqual(['later'], again.unseen('admin', items))
+            self.assertEqual(['new', 'later'], again.unseen('other', items))
 
 
 def write_session(root, number, record):
@@ -102,10 +104,12 @@ class BandServerTests(unittest.TestCase):
         self.assertIn('/static/band-counts.js', sources)
         self.assertEqual(200, request(self.port, '/static/band-counts.js')[0])
         entry = self.counts()['artifactr']
-        self.assertEqual(1, entry['count'])
+        # The read names the artifacts of the count: the rows of the list with the mark "New".
+        self.assertEqual((1, [slug]), (entry['count'], entry['slugs']))
         self.assertTrue(entry['label'])
         self.assertEqual(200, request(self.port, f'/v/{slug}')[0])
-        self.assertEqual(0, self.counts()['artifactr']['count'])
+        entry = self.counts()['artifactr']
+        self.assertEqual((0, []), (entry['count'], entry['slugs']))
 
 
 if __name__ == '__main__':

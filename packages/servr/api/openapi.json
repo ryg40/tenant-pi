@@ -184,10 +184,17 @@
         "operationId": "listArtifactrItems",
         "tags": ["artifactr"],
         "summary": "One page of the main list or of the archive",
-        "description": "A page holds up to 200 artifacts. The main list (state=live) has the order of the Updated column: the last change first. The archive (state=archived) has the created time, newest first. The value `next` of an answer is the cursor of the next page; null means that no page follows. The value `state` is the state value of /api/state for the changes read.",
+        "description": "One page of 15 rows or 12 gallery cards. The main list defaults to the most recent change first. The archive has creation time order, newest first. Filters and ordering precede the page cut. Use page for direct access or next as cursor with the same options. The state value matches /api/state.",
         "parameters": [
           {"name": "state", "in": "query", "required": false, "description": "live (the default) or archived.", "schema": {"type": "string", "enum": ["live", "archived"]}},
-          {"name": "cursor", "in": "query", "required": false, "description": "The value `next` of an earlier answer. With no cursor, the first page.", "schema": {"type": "string"}}
+          {"name": "page", "in": "query", "description": "Page number, starting at 1.", "schema": {"type": "integer"}},
+          {"name": "view", "in": "query", "schema": {"type": "string", "enum": ["table", "gallery"]}},
+          {"name": "filter", "in": "query", "schema": {"type": "string"}},
+          {"name": "repo", "in": "query", "schema": {"type": "string"}},
+          {"name": "new", "in": "query", "description": "1 selects the signed-in user's unopened artifacts. With none or with no readable marks, this filter is off.", "schema": {"type": "string"}},
+          {"name": "sort", "in": "query", "schema": {"type": "string", "enum": ["name", "type", "repo", "updated", "size"]}},
+          {"name": "dir", "in": "query", "schema": {"type": "string", "enum": ["asc", "desc"]}},
+          {"name": "cursor", "in": "query", "description": "The next value of an earlier answer.", "schema": {"type": "string"}}
         ],
         "responses": {
           "200": {
@@ -566,7 +573,8 @@
         "required": ["count", "label"],
         "properties": {
           "count": {"type": "integer", "description": "0 or more. The band shows no badge for 0."},
-          "label": {"type": "string", "description": "The accessible label of the badge."}
+          "label": {"type": "string", "description": "The accessible label of the badge."},
+          "slugs": {"type": "array", "items": {"type": "string"}, "description": "Artifactr only: the slug of each artifact that the count counts. The Artifactr list marks these rows \"New\"."}
         }
       },
       "BandCounts": {
@@ -633,7 +641,7 @@
       "ArtifactrItem": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["slug", "title", "file", "repo", "type", "created", "updated", "version", "size", "archived"],
+        "required": ["slug", "title", "file", "repo", "type", "created", "updated", "version", "size", "archived", "thumbnail"],
         "properties": {
           "slug": {"type": "string"},
           "title": {"type": "string", "description": "The title, or the slug when the artifact has none."},
@@ -644,7 +652,8 @@
           "updated": {"type": ["string", "null"], "description": "The time of the last replace, or null."},
           "version": {"type": "string", "description": "Changes with each replace (the value of /api/state/<slug>)."},
           "size": {"type": "integer", "description": "The size of the file in bytes."},
-          "archived": {"type": "boolean"}
+          "archived": {"type": "boolean"},
+          "thumbnail": {"type": ["string", "null"], "description": "Version key for /a/{slug}?thumb={key}, or null without a picture."}
         }
       },
       "ArtifactrCounts": {
@@ -659,11 +668,16 @@
       "ArtifactrPage": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["state", "retention", "counts", "items", "next"],
+        "required": ["state", "retention", "counts", "items", "next", "page", "pages", "total", "repos"],
         "properties": {
           "state": {"type": "string", "description": "The state value of the store at this read."},
+          "archiveState": {"type": "string", "description": "Only on archive pages. Matches archiveState from /api/state."},
           "retention": {"type": "string", "description": "The retention line of the band."},
           "counts": {"$ref": "#/components/schemas/ArtifactrCounts"},
+          "page": {"type": "integer"},
+          "pages": {"type": "integer"},
+          "total": {"type": "integer", "description": "The number of matching items before pagination."},
+          "repos": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["name", "count"], "properties": {"name": {"type": "string"}, "count": {"type": "integer"}}}},
           "items": {"type": "array", "items": {"$ref": "#/components/schemas/ArtifactrItem"}},
           "next": {"type": ["string", "null"]}
         }
@@ -855,10 +869,11 @@
       "ConfiguratrHarnessLabels": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["pi", "claude"],
+        "required": ["pi", "claude", "agy"],
         "properties": {
           "pi": {"type": "string"},
-          "claude": {"type": "string"}
+          "claude": {"type": "string"},
+          "agy": {"type": "string"}
         }
       },
       "ConfiguratrGroup": {
@@ -890,7 +905,7 @@
         "additionalProperties": false,
         "required": ["harness", "label", "path", "state", "keys"],
         "properties": {
-          "harness": {"type": "string", "enum": ["pi", "claude"]},
+          "harness": {"type": "string", "enum": ["pi", "claude", "agy"]},
           "label": {"type": "string"},
           "path": {"type": "string", "description": "The path of the file, with the home folder as ~."},
           "state": {"type": "string", "enum": ["ok", "missing", "not valid"]},
@@ -939,10 +954,11 @@
       "ConfiguratrMarks": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["claude", "pi"],
+        "required": ["claude", "pi", "agy"],
         "properties": {
           "claude": {"type": "boolean"},
-          "pi": {"type": "boolean"}
+          "pi": {"type": "boolean"},
+          "agy": {"type": "boolean"}
         }
       },
       "ConfiguratrLocks": {
@@ -951,7 +967,8 @@
         "description": "Why Save cannot change a cell, or null. A missing harness is locked too.",
         "properties": {
           "claude": {"type": ["string", "null"]},
-          "pi": {"type": ["string", "null"]}
+          "pi": {"type": ["string", "null"]},
+          "agy": {"type": ["string", "null"]}
         }
       },
       "ConfiguratrHints": {
@@ -959,7 +976,8 @@
         "additionalProperties": false,
         "properties": {
           "claude": {"type": "string"},
-          "pi": {"type": "string"}
+          "pi": {"type": "string"},
+          "agy": {"type": "string"}
         }
       },
       "ConfiguratrModelRow": {

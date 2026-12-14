@@ -16,7 +16,8 @@ export const ArtifactrItem = Schema.Struct({
 	updated: Schema.NullOr(Schema.String),
 	version: Schema.String,
 	size: Schema.Int,
-	archived: Schema.Boolean
+	archived: Schema.Boolean,
+	thumbnail: Schema.NullOr(Schema.String)
 });
 export type ArtifactrItem = typeof ArtifactrItem.Type;
 
@@ -25,25 +26,22 @@ export type ArtifactrCounts = typeof ArtifactrCounts.Type;
 
 export const ArtifactrPage = Schema.Struct({
 	state: Schema.String,
+	archiveState: Schema.optionalKey(Schema.String),
 	retention: Schema.String,
 	counts: ArtifactrCounts,
+	page: Schema.Int,
+	pages: Schema.Int,
+	total: Schema.Int,
+	repos: Schema.Array(Schema.Struct({ name: Schema.String, count: Schema.Int })),
 	items: Schema.Array(ArtifactrItem),
 	next: Schema.NullOr(Schema.String)
 });
 export type ArtifactrPage = typeof ArtifactrPage.Type;
 
-export const ArtifactrChanges = Schema.Struct({
-	state: Schema.String,
-	reset: Schema.Boolean,
-	retention: Schema.String,
-	changed: Schema.Array(ArtifactrItem),
-	removed: Schema.Array(Schema.String),
-	counts: ArtifactrCounts
-});
-export type ArtifactrChanges = typeof ArtifactrChanges.Type;
-
 // /api/state: the state value of the store (the classic pages use the same read).
-export const ArtifactrState = Schema.Struct({ state: Schema.String, count: Schema.Int });
+export const ArtifactrState = Schema.Struct({
+	state: Schema.String, count: Schema.Int, archiveState: Schema.optionalKey(Schema.String)
+});
 export type ArtifactrState = typeof ArtifactrState.Type;
 
 export const ArtifactrWrite = Schema.Struct({ slug: Schema.String });
@@ -51,15 +49,12 @@ export const ArtifactrWrite = Schema.Struct({ slug: Schema.String });
 export type ArtifactrList = 'live' | 'archived';
 export type ArtifactrAction = 'archive' | 'restore' | 'delete';
 
-export const listArtifactrItems = (list: ArtifactrList, cursor: string | null = null, options?: RequestOptions) =>
+export const listArtifactrItems = (list: ArtifactrList, query = '', options?: RequestOptions) =>
 	getJson(
-		`/api/v1/artifactr/items?state=${list}` + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''),
+		`/api/v1/artifactr/items?state=${list}` + (query ? `&${query}` : ''),
 		decoder(ArtifactrPage),
 		options
 	);
-
-export const getArtifactrChanges = (since: string, options?: RequestOptions) =>
-	getJson(`/api/v1/artifactr/changes?since=${encodeURIComponent(since)}`, decoder(ArtifactrChanges), options);
 
 export const getArtifactrState = (options?: RequestOptions) =>
 	getJson('/api/state', decoder(ArtifactrState), { delays: [], ...options });

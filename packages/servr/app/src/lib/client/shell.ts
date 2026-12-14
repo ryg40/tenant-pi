@@ -1,4 +1,4 @@
-import { getJson, type RequestOptions } from './http.ts';
+import { getJson, type RequestOptions, type Result } from './http.ts';
 
 // The shell checks the login answer by hand so no Effect import enters the shell bundle.
 // `appPages`: the sections that the server serves from this app; each other section gets a full-load link.
@@ -74,7 +74,8 @@ export const isChatPath = (pathname: string): boolean => pathname === '/chat' ||
 // The count badges on the links of the band (GET /api/v1/band/counts, band_counts_read of servr_server.py): the
 // artifacts that the user has not opened and the Walkr sessions that wait for the owner. Each count has the label
 // of its badge from the server, so this band and the server-drawn bands (web/band-counts.js) show the same text.
-export type BandCount = { count: number; label: string };
+// `slugs` (Artifactr only): the artifacts that the count counts, the rows with the mark "New" of the Artifactr list.
+export type BandCount = { count: number; label: string; slugs?: readonly string[] };
 export type BandCounts = Readonly<Record<string, BandCount>>;
 
 export function decodeBandCounts(input: unknown): BandCounts {
@@ -84,13 +85,34 @@ export function decodeBandCounts(input: unknown): BandCounts {
 	}
 	const kept: Record<string, BandCount> = {};
 	for (const [id, entry] of Object.entries(counts)) {
-		const value = entry as { count?: unknown; label?: unknown } | null;
+		const value = entry as { count?: unknown; label?: unknown; slugs?: unknown } | null;
 		if (value && Number.isInteger(value.count) && typeof value.label === 'string') {
-			kept[id] = { count: value.count as number, label: value.label };
+			const slugs = value.slugs;
+			const named = Array.isArray(slugs) && slugs.every((slug) => typeof slug === 'string');
+			kept[id] = named ? { count: value.count as number, label: value.label, slugs } : { count: value.count as number, label: value.label };
 		}
 	}
 	return kept;
 }
+
+// The layout gives each page the band read under this context key: the last counts, so the Artifactr list marks its
+// rows from the same read as the badge; refresh(), so a list whose rows changed gets a new read at once; and sync(),
+// so the main list that opens under a running layout gets a read as new as its rows (createBandReader).
+export const BAND_COUNTS_CONTEXT = Symbol('band-counts');
+export type BandContext = { counts: () => BandCounts | null; refresh: () => void; sync: () => void };
+
+// The slugs of the rows with the mark "New": the `slugs` of the Artifactr count, or null when the band has no such
+// read (no session, a failed read): then no row has the mark. With the same slugs as `previous` it gives `previous`,
+// so a read that changes no mark changes no row and keeps the preview of the page.
+export const newSlugs = (
+	counts: BandCounts | null,
+	previous: ReadonlySet<string> | null = null
+): ReadonlySet<string> | null => {
+	const slugs = counts?.artifactr?.slugs;
+	if (!slugs) return null;
+	const same = previous !== null && previous.size === slugs.length && slugs.every((slug) => previous.has(slug));
+	return same ? previous : new Set(slugs);
+};
 
 // One read with no retry: the band reads again in a minute.
 export const getBandCounts = (options?: RequestOptions) =>
@@ -104,3 +126,54 @@ export const sectionBadge = (id: string, counts: BandCounts | null): BandCount |
 
 // The band reads the counts this often while the page is visible.
 export const BAND_COUNTS_MS = 60_000;
+
+// The band read of the layout: on start, every BAND_COUNTS_MS while the page is visible, at once when the page is shown
+// again, and on refresh(). A refresh during a read reads once more after it, so the last answer is not older than the
+// change that asked it. A hidden page does not read. A failed read gives null: no badge and no mark.
+export function createBandReader(
+	onCounts: (counts: BandCounts | null) => void,
+	read: () => Promise<Result<BandCounts>> = () => getBandCounts()
+) {
+	let alive = true;
+	let busy = false;
+	let again = false;
+	const refresh = async (): Promise<void> => {
+		if (!alive || (typeof document !== 'undefined' && document.hidden)) return;
+		if (busy) {
+			again = true;
+			return;
+		}
+		busy = true;
+		try {
+			do {
+				again = false;
+				const result = await read();
+				if (alive) onCounts(result.ok ? result.value : null);
+			} while (again && alive);
+		} finally {
+			busy = false;
+		}
+	};
+	return {
+		refresh,
+		// A read now, unless a read runs already: the page then takes the answer of that read. On the first load of a
+		// page the read of start() runs at that time, so the page adds no second read.
+		sync: async (): Promise<void> => {
+			if (!busy) await refresh();
+		},
+		// Read now, every BAND_COUNTS_MS and when the page is shown again. Returns the stop function.
+		start() {
+			const shown = () => {
+				if (!document.hidden) void refresh();
+			};
+			void refresh();
+			const timer = setInterval(refresh, BAND_COUNTS_MS);
+			document.addEventListener('visibilitychange', shown);
+			return () => {
+				alive = false;
+				clearInterval(timer);
+				document.removeEventListener('visibilitychange', shown);
+			};
+		}
+	};
+}

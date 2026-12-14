@@ -58,6 +58,12 @@ def inventory(source, skills, notices=()):
             raise ValueError(f"two declared skills have the name: {skill.name}")
         names.append(skill.name)
         visit(skill, Path(skill.name))
+        # A cached plugin cannot import the report reader from outside the plugin directory.
+        if skill.name == "dummies":
+            reader = source.parent / "extensions/next-prompt"
+            roots.append(reader)
+            for name in ("report.ts", "dialog.ts", "dummies.ts"):
+                visit(reader / name, Path("dummies/scripts") / name)
         for name in SUPPORT.get(skill.name, ()):
             support = source.parent / name
             if not support.is_dir():

@@ -1,5 +1,6 @@
 """Shared helpers for the herdr skill scripts. Standard library only."""
 import atexit
+import contextlib
 import datetime
 import glob
 import hashlib
@@ -9,9 +10,11 @@ import pathlib
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
+import uuid
 
 
 def herdr(*args, timeout=None):
@@ -255,8 +258,10 @@ def core_record(terminal):
     """The record of the skill for a herdr-core terminal, or None when there is no valid one.
 
     A wiped or copied core state gives old addresses to new terminals, so a record counts only when spawn.py or
-    init.py wrote it on herdr-core for this terminal: `backend` is herdr-core and `created_at_epoch` is not earlier
-    than the start of the terminal (`created_ms`, CLOCK_SLACK seconds of slack). Another record is ignored.
+    init.py wrote it on herdr-core for this terminal: `backend` is herdr-core, and the `created_ms` of the record is
+    the creation time of the terminal. A record without `created_ms` (written before it was stored) counts when its
+    `created_at_epoch` is not earlier than the start of the terminal, with CLOCK_SLACK seconds of slack.
+    Another record is ignored.
     """
     address = terminal.get("address")
     if not core_local(address):
@@ -264,6 +269,8 @@ def core_record(terminal):
     record = read_record(address)
     if not isinstance(record, dict) or record.get("backend") != "herdr-core":
         return None
+    if record.get("created_ms") is not None:
+        return record if record["created_ms"] == terminal.get("created_ms") else None
     created, started = record.get("created_at_epoch"), terminal.get("created_ms")
     if not isinstance(created, (int, float)) or not isinstance(started, (int, float)):
         return None
@@ -405,7 +412,7 @@ def _move_coordinator_links(old, new, deadline, unread, failed):
 
 
 # The agent name that herdr-core reports in status.app, for each harness name of the skill that differs.
-CORE_APP_HARNESS = {"claude-code": "claude"}
+CORE_APP_HARNESS = {"claude-code": "claude", "antigravity": "agy"}
 
 
 def core_harness(terminal):
@@ -425,7 +432,7 @@ def core_coordinator_record(terminal, space, harness=None):
     return {"pane_id": terminal.get("address"), "role": "coordinator",
             "harness": harness or core_harness(terminal),
             "workspace_id": space, "session": "primary", "self": True,
-            "backend": "herdr-core", "created_at_epoch": time.time()}
+            "backend": "herdr-core", "created_at_epoch": time.time(), "created_ms": terminal.get("created_ms")}
 
 
 def core_terminals(space=None):
@@ -705,6 +712,119 @@ def find_pi_session(cwds, since, prompt, agent_dirs=None):
 
 
 DISK_NOTE = "note: Herdr gave no transcript path; the reply below is from the Pi session file on disk: "
+
+
+# ---------------------------------------------------------------------------
+# The transcript of an agy (Antigravity CLI) pane. The core gives no path and agy writes no cwd, so ask.py
+# takes a file only when exactly one transcript holds the sent prompt after the send. The only file of
+# ~/.gemini/ that the skill opens is this transcript: never a login, a token or a settings file.
+# The schema is not documented; these fields come from real files of agy 1.5.15.
+# ---------------------------------------------------------------------------
+AGY_TRANSCRIPT = os.path.join(".system_generated", "logs", "transcript.jsonl")
+# agy wraps the typed text: <USER_REQUEST>text</USER_REQUEST>, then metadata blocks.
+AGY_REQUEST = re.compile(r"<USER_REQUEST>(.*?)</USER_REQUEST>", re.DOTALL)
+AGY_NOTE = "note: the reply below is from the agy transcript on disk: "
+AGY_CUT = "\n[... the agy transcript cut this reply; read the result file of the task; with no result file, read the rest on the screen of the pane ...]"
+
+
+def agy_brain_dir():
+    return os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli", "brain")
+
+
+def _agy_rows(path, start_line=0):
+    """The JSON objects of an agy transcript after start_line, with their 0-based line numbers."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for n, line in enumerate(f):
+                if n < start_line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(d, dict):
+                    yield n, d
+    except OSError:
+        return
+
+
+def _agy_epoch(d):
+    try:
+        return datetime.datetime.fromisoformat(str(d["created_at"]).replace("Z", "+00:00")).timestamp()
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
+def find_agy_transcript(since, prompt, brain=None):
+    """Return (path, start line) of the one agy transcript that holds the prompt, or None when it is not certain.
+
+    A candidate is <brain>/<conversation id>/.system_generated/logs/transcript.jsonl, modified at or after
+    `since`, with a USER_INPUT entry created at or after `since` whose request text matches the prompt by the
+    rule of the Pi search (_prompt_matches). The start line is the line after that entry. A prompt shorter
+    than PROMPT_MIN_CHARS, no file or more than one file gives None.
+    """
+    try:
+        return _find_agy_transcript(since, prompt, brain)
+    except Exception:  # noqa: BLE001 - an unknown transcript shape gives no path, never a traceback after the send
+        return None
+
+
+def _find_agy_transcript(since, prompt, brain):
+    needle = _squash(prompt or "")
+    if len(needle) < PROMPT_MIN_CHARS:
+        return None
+    hits = []
+    for path in glob.glob(os.path.join(brain or agy_brain_dir(), "*", AGY_TRANSCRIPT)):
+        try:
+            if os.stat(path).st_mtime < since - CLOCK_SLACK:
+                continue
+        except OSError:
+            continue
+        found = None
+        for n, d in _agy_rows(path):
+            content = d.get("content")
+            if d.get("type") != "USER_INPUT" or not isinstance(content, str):
+                continue
+            request = AGY_REQUEST.search(content)
+            when = _agy_epoch(d)
+            if (_prompt_matches(request.group(1) if request else content, needle)
+                    and when is not None and when >= since - CLOCK_SLACK):
+                found = n + 1
+        if found is not None:
+            hits.append((path, found))
+    return hits[0] if len(hits) == 1 else None
+
+
+def _agy_final(d):
+    """True for a PLANNER_RESPONSE that ends a turn: done, with text, and no tool call."""
+    content = d.get("content")
+    return (d.get("type") == "PLANNER_RESPONSE" and d.get("status") == "DONE" and not d.get("tool_calls")
+            and isinstance(content, str) and bool(content.strip()))
+
+
+def agy_texts(path, start_line=0):
+    """The final replies of an agy transcript after start_line; [] while the last PLANNER_RESPONSE is no final one.
+
+    start_line is the line after the USER_INPUT of the prompt: the reading stops at the next USER_INPUT, so a
+    later turn in the same conversation gives no reply. A reply that agy cut in the file (its field
+    truncated_fields is a list that names content) ends with the AGY_CUT line. A row of another shape counts
+    as no row. The reader never raises: a failure gives None, and the caller then shows the screen.
+    """
+    out, last = [], None
+    try:
+        for _, d in _agy_rows(path, start_line):
+            if d.get("type") == "USER_INPUT":
+                break
+            if d.get("type") != "PLANNER_RESPONSE":
+                continue
+            last = d
+            if _agy_final(d):
+                fields = d.get("truncated_fields")
+                cut = isinstance(fields, list) and "content" in fields
+                out.append(d["content"].strip() + (AGY_CUT if cut else ""))
+    except Exception:  # noqa: BLE001 - an unknown transcript shape must never lose the reply after the send
+        return None
+    return out if last is not None and _agy_final(last) else []
 
 
 def _pane_cwds(info):
@@ -999,7 +1119,7 @@ def watch_dir(env=None):
 
     The key holds both pane variables, `<HC_TERMINAL_ID>+<HERDR_PANE_ID>`, each one empty when unset: the reader of an
     agent has the environment of the agent, and a pane of one backend inside a terminal of the other still gets its own
-    key. The panel of the tenantext Claude Code plugin builds the same key.
+    key. The panel of the tenantext Claude Code plugin and the agy status line build the same key.
     """
     env = os.environ if env is None else env
     ids = [env.get("HC_TERMINAL_ID") or "", env.get("HERDR_PANE_ID") or ""]
@@ -1013,7 +1133,7 @@ def begin_watch(target, name, timeout, watcher=None):
 
     The record holds the watcher pane, the target pane, the shown name of the target, the start, the process ID and
     the timeout: no prompt and no reply. A failure to write it never stops the wait. A kill by a signal leaves the
-    file; the Claude Code panel drops it because the process is gone, and the next call in
+    file; the Claude Code panel or the agy status line drops it because the process is gone, and the next call in
     this pane removes it first.
     """
     folder = watch_dir()
@@ -1056,6 +1176,486 @@ def end_watch(path):
         os.remove(path)
     except OSError:
         pass
+
+
+# ---------------------------------------------------------------------------
+# The task ledger of a space (herdr-core). One private file per space records each task pane that a coordinator
+# watches: the identity of the terminal, the owner, the send state, the watcher and the outcome. A watcher process
+# (watch.py --task) publishes into it; a coordinator collects from it (watch.py --collect), also after a restart, a new
+# session or a coordinator change. The file is the state; no Pi process keeps it.
+# ---------------------------------------------------------------------------
+TASK_FINAL = ("collected", "stopped")  # an explicit stop stays stopped, a collected task stays collected
+LEDGER_LOCK_SECONDS = 10
+LEDGER_KEEP_SECONDS = 7 * 86400  # a collected or stopped task leaves the file, with its task folder, after this time
+LEDGER_VERSION = 1
+
+
+class LedgerError(OSError):
+    """The ledger cannot be locked, read or written. Nothing was changed."""
+
+
+def ledger_dir(space):
+    """The private folder of the ledger of `space` on this machine."""
+    key = re.sub(r"[^A-Za-z0-9_-]", "_", space) if isinstance(space, str) else ""
+    if not key:
+        raise LedgerError("no space id")
+    return os.path.join(STATE_DIR, "spaces", f"core-{key}")
+
+
+def private_dir(path):
+    """Make `path` a folder of this user with mode 0700. Raise LedgerError for a link or a folder of another user."""
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise LedgerError(f"{path} is not a folder of this user")
+    if st.st_mode & 0o077:
+        os.chmod(path, 0o700)
+    return path
+
+
+@contextlib.contextmanager
+def ledger_locked(space, wait=LEDGER_LOCK_SECONDS):
+    """Hold the exclusive lock of the ledger of `space`. Yield its folder. Raise LedgerError after `wait` seconds."""
+    import fcntl
+    try:
+        folder = private_dir(ledger_dir(space))
+        fd = os.open(os.path.join(folder, "tasks.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as exc:
+        raise LedgerError(f"cannot open the ledger lock: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+            raise LedgerError(f"the ledger lock {os.path.join(folder, 'tasks.lock')} is not a private file of this user")
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise LedgerError(f"the ledger of {space} stayed locked for {wait} seconds") from None
+                time.sleep(0.05)
+        yield folder
+    finally:
+        os.close(fd)  # the close releases the lock
+
+
+def ledger_path(space):
+    return os.path.join(ledger_dir(space), "tasks.json")
+
+
+def ledger_read(space):
+    """The ledger of `space`: {"version", "space", "tasks": {key: task}}. Empty when there is no file.
+
+    Raise LedgerError for a file that is not private, not JSON or of another space: no caller writes over it.
+    """
+    path = ledger_path(space)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {"version": LEDGER_VERSION, "space": space, "tasks": {}}
+    except OSError as exc:
+        raise LedgerError(f"cannot read the ledger {path}: {exc}") from exc
+    try:
+        with os.fdopen(fd, encoding="utf-8") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+                raise LedgerError(f"the ledger {path} is not private to this user")
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise LedgerError(f"cannot read the ledger {path}: {exc}") from exc
+    if not isinstance(data, dict) or data.get("space") != space or not isinstance(data.get("tasks"), dict):
+        raise LedgerError(f"the ledger {path} has no task list of the space {space}")
+    if data.get("version") != LEDGER_VERSION:
+        raise LedgerError(f"the ledger {path} has the version {data.get('version')!r}; this script reads version "
+                          f"{LEDGER_VERSION} only")
+    bad = [key for key, task in data["tasks"].items() if not isinstance(task, dict)]
+    if bad:
+        raise LedgerError(f"the ledger {path} has a task row that is not an object: {bad[0]!r}")
+    return data
+
+
+def write_private(path, data):
+    """Write JSON to `path` through a new temporary file (mode 0600, no link), then replace `path` atomically."""
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(tmp)  # a temporary file of an ended process with the same pid
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=1, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
+def ledger_update(space, change):
+    """Run `change(data)` under the lock of the ledger of `space`, write the data, and return the value of `change`.
+
+    A failure to lock, read or write raises LedgerError; the file then keeps its earlier content.
+    """
+    with ledger_locked(space) as folder:
+        data = ledger_read(space)
+        result = change(data)
+        now = time.time()
+        old = [k for k, t in data["tasks"].items() if t.get("state") in TASK_FINAL
+               and now - max(t.get("registered_at") or 0, (t.get("collected") or t.get("stopped") or {}).get("at") or 0)
+               > LEDGER_KEEP_SECONDS]
+        for key in old:
+            del data["tasks"][key]
+        try:
+            write_private(os.path.join(folder, "tasks.json"), data)
+        except OSError as exc:
+            raise LedgerError(f"cannot write the ledger of {space}: {exc}") from exc
+        for key in old:  # the file no longer names them: their prompt, output and outcome files go too
+            if re.fullmatch(r"[0-9a-f]{16}", key):
+                shutil.rmtree(os.path.join(folder, "tasks", key), ignore_errors=True)
+        return result
+
+
+def task_dir(space, key):
+    """The private folder of one task: its prompt, output, stderr and outcome files."""
+    if not re.fullmatch(r"[0-9a-f]{16}", key or ""):
+        raise LedgerError(f"bad task key {key!r}")
+    return private_dir(os.path.join(private_dir(os.path.join(private_dir(ledger_dir(space)), "tasks")), key))
+
+
+def task_files(space, key):
+    folder = task_dir(space, key)
+    return {"dir": folder, "prompt": os.path.join(folder, "prompt.md"), "stdout": os.path.join(folder, "stdout.txt"),
+            "stderr": os.path.join(folder, "stderr.txt"), "outcome": os.path.join(folder, "outcome.json")}
+
+
+def new_task_key():
+    return uuid.uuid4().hex[:16]
+
+
+def process_start(pid):
+    """The start time of a process in clock ticks since boot (/proc), or None. A zombie counts as ended: None."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return None
+    if not fields or fields[0] == "Z" or len(fields) < 20:
+        return None
+    return fields[19]
+
+
+def boot_id():
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def this_process():
+    """The identity of this process for a watcher entry: pid, start time, boot and host."""
+    return {"pid": os.getpid(), "start": process_start(os.getpid()), "boot": boot_id(), "host": socket.gethostname()}
+
+
+def process_alive(proc):
+    """True when the process of a watcher entry runs: same host and boot, the pid exists, same start time."""
+    if not isinstance(proc, dict) or not isinstance(proc.get("pid"), int) or proc["pid"] <= 1:
+        return False
+    if proc.get("host") != socket.gethostname() or proc.get("boot") != boot_id():
+        return False
+    start = process_start(proc["pid"])
+    return start is not None and start == proc.get("start")
+
+
+def task_terminal(task, need_live=False, get=None):
+    """(problem, terminal) for the terminal of a ledger task. `problem` is None when the live terminal matches the record.
+
+    The record counts only when the live terminal has the same creation time (its generation), parent, space and role,
+    a role label (when the terminal has one) equal to the recorded role, and a turn count that is not below the turn of
+    the send. A label or a display name gives no authority. `need_live`: a terminal that is not live is a problem too
+    (a wait reads the pane). `get` reads a terminal (core_get, or a cache of it).
+    """
+    state, term = (get or core_get)(task.get("pane"))
+    if state == "not_found":
+        return "the terminal is gone", None
+    if state != "ok":
+        return f"the terminal could not be read ({state})", None
+    if term.get("created_ms") != task.get("created_ms"):
+        return "the address names another terminal now (its creation time differs from the record)", term
+    if term.get("parent") != task.get("parent"):
+        return "the parent of the terminal differs from the record", term
+    if (term.get("labels") or {}).get("herdr.space") != task.get("space"):
+        return "the terminal is in another space now", term
+    label = (term.get("labels") or {}).get("skill.role")
+    if core_role(term) != task.get("role") or (label and label != task.get("role")):
+        return "the role of the terminal differs from the record", term
+    turn, sent = term.get("turn"), task.get("sent_turn")
+    if isinstance(sent, int) and (not isinstance(turn, int) or turn < sent):
+        return "the turn count of the terminal is below the turn of the send", term
+    if need_live and term.get("state") != "live":
+        return f"the terminal is not live (state {term.get('state')})", term
+    return None, term
+
+
+# The turn counter of herdr-core (crates/herdr-core/src/status.rs, end_turn): `turn` rises by one each time the status
+# leaves `working`, to done, idle, blocked or a program end. It does not rise when work starts. So a turn that starts at
+# count N ends at N + 1, a card that stops it also counts (blocked at N + 1), and the work after the card keeps N + 1
+# and ends at N + 2.
+def task_end_turn(task):
+    """The turn count at the end of the task turn, or None when no count is known: `wait_turn` (set at the start of a
+    wait, and moved on by a card in the task turn), else one more than `sent_turn` (the count when the task was typed)."""
+    wait, sent = task.get("wait_turn"), task.get("sent_turn")
+    if isinstance(wait, int):
+        return wait
+    return sent + 1 if isinstance(sent, int) else None
+
+
+def task_wait_end(task, term):
+    """(end, problem) at the start of a wait: `end` is the turn count at which the turn that the wait reads ends.
+
+    A terminal is busy when its status is working or blocked. Each other status (idle, done, or any other) is at rest:
+    herdr-core counted the end of the turn when the status left working. `task` None (a new wait-only task): a busy
+    terminal ends its turn at one more than its count; a terminal at rest ended its last turn at its count. A task row
+    needs its end count (task_end_turn), and the live terminal must still be in the task turn: busy one below the end
+    (the turn runs), at rest at the end (the turn ended), blocked at the end (a card stopped the task turn: its work
+    after the card ends one later), or, when the last outcome of the task was that card, working at the end (the work
+    after the card runs), at rest one above the end (that work ended before this wait) or blocked one above the end (a
+    second card stopped that work: the work after it ends one later again). Each other state is another turn. After
+    that card, more turns can be one more approval or a later turn: the count does not tell them apart.
+    """
+    turn, state = term.get("turn"), (term.get("status") or {}).get("state")
+    if not isinstance(turn, int):
+        return None, "the terminal reports no turn count"
+    busy = state in ("working", "blocked")
+    if task is None:
+        return turn + 1 if busy else turn, None
+    end = task_end_turn(task)
+    if end is None:
+        return None, "the task has no turn count of its send or of a wait, so no wait can be matched to it"
+    outcome = task.get("outcome") or {}
+    card = outcome.get("status") == "blocked" and outcome.get("turn") == end
+    if turn == end - 1 and busy or turn == end and not busy:
+        return end, None
+    if turn == end and (state == "blocked" or card) or turn == end + 1 and card and not busy:
+        return end + 1, None
+    if turn == end + 1 and card and state == "blocked":
+        return end + 2, None
+    if turn < end:
+        return None, "no turn ran in the pane after the send"
+    if card:
+        return None, ("more turns ran in the pane after the card of the task turn: one more approval of the task or a "
+                      "later turn, and the turn count does not tell which")
+    return None, "a later turn ran in the pane after the task turn"
+
+
+def turn_problem(task, term):
+    """None when the live turn count of the terminal is the end of the task turn (task_end_turn), else the cause. A
+    reply is taken only then. With no count there is no check."""
+    end = task_end_turn(task)
+    if end is None:
+        return None
+    turn = term.get("turn")
+    if not isinstance(turn, int):
+        return "the terminal reports no turn count"
+    if turn > end:
+        return "a later turn ran in the pane after the task turn"
+    if turn < end:
+        return "the task turn has not ended: the turn count of the terminal is below its end"
+    return None
+
+
+def task_turn_problem(task, term, outcome=None):
+    """turn_problem for a stored reply: the turn count of the outcome (its watcher read it then) must be the end of the
+    task turn, and the live terminal may not show another turn since. Without a count in the outcome, the live
+    terminal decides."""
+    got = (outcome or {}).get("turn")
+    if not isinstance(got, int):
+        return turn_problem(task, term)
+    if term.get("turn") != got:
+        return "the turn count of the terminal changed after the reply was stored"
+    return turn_problem(task, {"turn": got, "status": {"state": (outcome or {}).get("status")}})
+
+
+def task_session_id(term):
+    """The session identity of the agent of a terminal, when the core gives one: the Claude Code session id that its
+    process wrote (claude_core_session). None for other agents: the core names no transcript for them."""
+    if core_harness(term) != "claude":
+        return None
+    foreground = term.get("foreground") or {}
+    return claude_core_session(foreground.get("pid") or term.get("pid"))
+
+
+def task_session_problem(task, term, field):
+    """The cause when the session identity bound in `task[field]` (at the send or at the start of the wait) is not the
+    live one, or cannot be read now. None when nothing was bound."""
+    bound = task.get(field)
+    if not bound:
+        return None
+    now = task_session_id(term) if term else None
+    if not now:
+        return "the session of the agent in the pane cannot be read, so the reply cannot be matched to the task"
+    return None if now == bound else "the agent in the pane runs another session than at the send"
+
+
+def task_send_state(output):
+    """From the output of ask.py: "not_sent" or "blocked" (sent, then stopped) by its marker line, else None."""
+    for line in (output or "").partition("--- screen tail ---")[0].splitlines():  # the screen tail can quote any text
+        if line.startswith(CONTRACT["ask"]["not_sent_line_prefix"]):
+            return "not_sent"
+        if line.startswith(CONTRACT["ask"]["blocked_line_prefix"]):
+            return "blocked"
+    return None
+
+
+TASK_CAUSES = {
+    2: ("the watcher could not reach the pane, or the pane ended",
+        "check the pane with panes.py and read the stderr file of the task; do not send the task again"),
+    3: ("the pane worked on another turn, so nothing was sent", "send the task one time when the pane is idle, or close it"),
+    5: ("no turn started after the send", "read the screen with last-reply.py before any input"),
+    6: ("the reply is an API error", "read the work of the pane; send the task again only in a new pane"),
+    124: ("the deadline passed while the pane still works",
+          "wait again with herdr_watch_start wait_only (or ask.py --wait-only); never send the task again"),
+}
+
+
+def task_cause(code, send=None):
+    """(cause, decision) for a watcher that ended with `code`; `send` is the task_send_state of its output."""
+    if code == CONTRACT["ask"]["exit"]["blocked"]["code"]:
+        if send == "not_sent":
+            return ("the pane waited on a question before the send; nothing was sent",
+                    "show the screen text to the owner; after the decision, send the task one time")
+        return ("the pane waits on a question or an approval", "show the screen text to the owner; do not answer it "
+                "yourself; after the decision, wait again with herdr_watch_start wait_only")
+    return TASK_CAUSES.get(code, (f"the watcher ended with exit {code}", "read the output and stderr files of the task"))
+
+
+def task_apply_outcome(task, outcome):
+    """Put the outcome of an ended watcher into the task: ready on exit 0, else blocked with the cause and decision."""
+    task["outcome"], task["watcher"] = outcome, None
+    task.pop("delivery", None)  # a new outcome was shown to no one yet
+    if task.get("send") == "sending":  # ask.py ended before it wrote the receipt
+        busy = CONTRACT["ask"]["exit"]["busy"]["code"]
+        task["send"] = "not_sent" if outcome.get("exit") == busy or outcome.get("send") == "not_sent" else "uncertain"
+    if outcome.get("exit") == 0:
+        task["state"], task["cause"], task["decision"] = "ready", None, None
+    else:
+        task["state"] = "blocked"
+        task["cause"], task["decision"] = outcome.get("cause") or task_cause(outcome.get("exit"), outcome.get("send"))
+
+
+def task_publish(space, key, outcome, files):
+    """Write the outcome file of the task first, then the ledger. Return True when the ledger has it.
+
+    Each outcome gets an id: a delivery and its acknowledgment name it, so an older notice never stands for a newer
+    reply. A failed ledger write keeps the outcome file: the next collect or re-arm takes the outcome from it, so no
+    reply is lost. A stopped or collected task keeps its state, and only the watcher that holds the task publishes.
+    """
+    outcome.setdefault("id", new_task_key())
+    try:
+        write_private(files["outcome"], outcome)
+    except (OSError, KeyError, TypeError) as exc:
+        warn(f"warning: cannot write the outcome file of task {key}: {exc}")
+
+    def change(data):
+        task = data["tasks"].get(key)
+        if task and task.get("state") not in TASK_FINAL and task.get("watcher") == outcome.get("watcher"):
+            task_apply_outcome(task, outcome)
+    try:
+        ledger_update(space, change)
+        return True
+    except LedgerError as exc:
+        warn(f"warning: the outcome of task {key} is in its outcome file, not in the ledger: {exc}")
+        return False
+
+
+def _journal_successor(record, owner, mine):
+    """True when the handoff journal beside the handoff file of `record` records a chain of accepted handoffs from
+    the terminal `owner` to the terminal `mine` (dicts with address and created_ms), and the last step starts at the
+    pane that spawned `mine` (record owner). An entry that names the generations of its panes (old_created_ms,
+    new_created_ms) counts only for those generations."""
+    path = record.get("handoff_file")
+    start, end = owner.get("address"), mine.get("address")
+    if not isinstance(path, str) or not isinstance(start, str) or not start:
+        return False
+    edges = {}
+    try:
+        with open(os.path.join(os.path.dirname(path), "handoffs.jsonl"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(entry, dict) and entry.get("status") == "recorded"
+                        and isinstance(entry.get("old_pane_id"), str) and isinstance(entry.get("new_pane_id"), str)):
+                    edges[entry["old_pane_id"]] = entry  # the last accepted handoff of a pane counts
+    except OSError:
+        return False
+    pane, seen, created = start, set(), owner.get("created_ms")
+    while pane in edges and pane not in seen:
+        seen.add(pane)
+        entry = edges[pane]
+        old_ms, new_ms = entry.get("old_created_ms"), entry.get("new_created_ms")
+        if old_ms is not None and old_ms != created:
+            return False  # the edge belongs to another terminal at this address
+        pane, before, created = entry["new_pane_id"], pane, new_ms
+        if pane == end:
+            return record.get("owner_pane_id") == before and (new_ms is None or new_ms == mine.get("created_ms"))
+    return False
+
+
+def task_role_terminal(terminal):
+    """True when the live terminal shows a task role: the label skill.role or the role in its name
+    (`<project>-<role>-<n>`). Such a terminal holds no coordinator authority, whatever record its address has."""
+    labels = terminal.get("labels") or {}
+    named = re.search(r"-([a-z]+)-[0-9A-Za-z]+$", terminal.get("name") or "")
+    return labels.get("skill.role") in TASK_ROLES or bool(named and named.group(1) in TASK_ROLES)
+
+
+def task_authority(task, me, get=None):
+    """(ok, why): may the terminal `me` (an `hc get` record with its address) read and act for this ledger task?
+
+    Yes for the owner terminal itself (same address and creation time). Another pane needs a valid coordinator record
+    of the same space (init.py or spawn.py wrote it for this terminal), no task role on its live terminal, and one of:
+    (a) the handoff journal of its handoff file names it as the accepted successor of the owner; (b) the owner
+    terminal has ended (gone, not live, or its address names another terminal now). Each other case is a blocker.
+    `get` reads a terminal (core_get, or a cache of it).
+    """
+    owner = task.get("owner") or {}
+    mine = me.get("address")
+    if owner.get("address") == mine and owner.get("created_ms") == me.get("created_ms"):
+        return True, "owner"
+    space = task.get("space")
+    record = core_record(me) or {}
+    if (record.get("role") != "coordinator" or record.get("workspace_id") != space or is_retired(me)
+            or task_role_terminal(me) or (me.get("labels") or {}).get("herdr.space") != space):
+        return False, f"this pane is not the owner {owner.get('address')} and holds no coordinator record of the space"
+    if _journal_successor(record, owner, me):
+        return True, "the handoff journal names this pane as the accepted successor of the owner"
+    state, term = (get or core_get)(owner.get("address"))
+    if state == "not_found" or (state == "ok" and (term.get("state") != "live"
+                                                    or term.get("created_ms") != owner.get("created_ms"))):
+        return True, "the owner terminal has ended, and this pane holds the coordinator record of the space"
+    if state == "ok":
+        return False, f"the owner {owner.get('address')} is live, and no accepted handoff names this pane"
+    return False, f"the owner {owner.get('address')} could not be read ({state})"
+
+
+def spawn_owner(term, record, get=None):
+    """The owner of a task pane for task_authority, from the record of spawn.py (owner_pane_id), or None.
+
+    A live terminal at that address counts as the owner only when it is older than the task pane: a newer one is
+    another terminal, so the owner has ended (created_ms -1 then matches no terminal).
+    """
+    address = (record or {}).get("owner_pane_id")
+    if not isinstance(address, str) or not address:
+        return None
+    state, owner = (get or core_get)(address)
+    created = owner.get("created_ms") if state == "ok" else None
+    if not isinstance(created, int) or not isinstance(term.get("created_ms"), int) or created > term["created_ms"]:
+        created = -1
+    return {"address": address, "created_ms": created}
 
 
 def workspace_label(workspace_id):

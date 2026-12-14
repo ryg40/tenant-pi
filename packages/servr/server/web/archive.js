@@ -1,5 +1,5 @@
-// Both lists use the same write request. Only the main list loads the preview code.
-import { localTimes } from "/static/live.js";
+// Both lists use the same write request. Only the main list loads pictures.
+import { localTimes, watch } from "/static/live.js";
 
 // A button with data-confirm (Delete) sends its write only on a second click within ARM_MS. The first click arms
 // it and shows the data-confirm text; the time limit, or a click elsewhere, disarms it. A second click sooner than
@@ -29,7 +29,12 @@ document.addEventListener("click", (event) => {
   }
 }, true);
 
-// `action` names the write of a button without data-action. `done(slug, row, action)` runs after the write.
+// A row joined or left a list: ask the band for a new read (web/band-counts.js), so the badge, the marks "New" and
+// the button "New only" agree again at once, not after the read of the next minute.
+export const askBand = () => document.dispatchEvent(new Event("servr-band-counts-refresh"));
+
+// `action` names the write of a button without data-action. `done(slug, row, action)` runs after the write; then the
+// row has left its list (an archive, a restore or a delete), so the band reads again.
 export const bindAction = (table, action, done) => {
   const note = document.getElementById("note");
   table.addEventListener("click", async (event) => {
@@ -51,6 +56,7 @@ export const bindAction = (table, action, done) => {
         throw new Error(data?.error?.message || `The server answered ${reply.status}.`);
       }
       done(row.dataset.slug, row, name);
+      askBand();
     } catch (error) {
       note.textContent = error.message;
       note.hidden = false;
@@ -61,14 +67,13 @@ export const bindAction = (table, action, done) => {
 };
 
 const archive = document.getElementById("archive");
-if (archive) {
-  localTimes(archive);
-  // A restore and a delete both take the row out of this list.
-  bindAction(archive, "restore", (_, row) => {
-    row.remove();
-    const count = archive.tBodies[0].rows.length;
-    document.getElementById("archive-count").textContent = `${count} archived`;
-    archive.hidden = count === 0;
-    document.getElementById("empty").hidden = count !== 0;
+if (location.pathname === "/artifactr/archive") {
+  if (archive) {
+    localTimes(archive);
+    // A write may move the first row of the next page here or remove the last page.
+    bindAction(archive, "restore", () => location.reload());
+  }
+  watch("/api/state", (state) => {
+    if ((state.archiveState ?? state.state) !== document.body.dataset.state) location.reload();
   });
 }

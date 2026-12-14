@@ -1,280 +1,78 @@
 <script lang="ts">
-	// The main list of Artifactr: the table or the gallery, the sort, the filter, the repo filter, the view state in
-	// the URL fragment, the live previews on demand and the live refresh. The rules are those of the classic page
-	// (packages/servr/server/web/index.js). Up to LONG_LIST rows each row is in the page, so the find of the browser
-	// reaches each title; the gallery skips the paint of the cards away from the window with content-visibility
-	// (artifactr.css). A longer list draws only the rows near the window (LongList.svelte).
-	import { onMount, untrack } from 'svelte';
+	import { getContext, onMount, untrack } from 'svelte';
 	import { replaceState } from '$app/navigation';
 	import { writeArtifact, type ArtifactrItem, type ArtifactrPage } from '../client/artifactr.ts';
+	import { BAND_COUNTS_CONTEXT, newSlugs, type BandContext } from '../client/shell.ts';
 	import {
-		COLUMNS,
-		COLUMN_LABELS,
-		TILES,
-		createRowActions,
-		filterItems,
-		fromFragment,
-		humanSize,
-		localTime,
-		plural,
-		repoOptions,
-		sortItems,
-		toFragment,
-		type Column,
-		type View
+		COLUMNS, COLUMN_LABELS, TILES, createRowActions, fromFragment, humanSize, localTime,
+		plural, toFragment, type Column, type View
 	} from './list.ts';
 	import { createLiveList, pressRow, type LiveSnapshot } from './live.ts';
+	import Pager from './Pager.svelte';
 
 	let { first }: { first: ArtifactrPage } = $props();
+	let snap = $state<LiveSnapshot>(untrack(() => ({ ...first, error: null })));
+	let view = $state<View>(fromFragment(location.hash || location.search));
+	let note = $state<string | null>(null);
+	let debounce: ReturnType<typeof setTimeout> | undefined;
+	const band = getContext<BandContext | undefined>(BAND_COUNTS_CONTEXT);
+	const actions = createRowActions({ write: (action, slug) => writeArtifact(action, slug) });
+	const repos = $derived([...snap.repos].sort((a, b) => {
+		if (!a.name || !b.name) return Number(!a.name) - Number(!b.name);
+		return a.name.localeCompare(b.name);
+	}));
+	const live = createLiveList('live', untrack(() => first), (next) => {
+		snap = next;
+		if (!next.error) syncView();
+	}, band, () => toFragment(view));
 
-	// ---------------------------------------------------------------------------
-	// The list and the live refresh
-	// ---------------------------------------------------------------------------
-	let snap = $state<LiveSnapshot>(untrack(() => ({ items: [...first.items], counts: first.counts, retention: first.retention, error: null })));
-	let complete = $state(untrack(() => first.next === null));
-	const live = createLiveList('live', untrack(() => first), (next) => (snap = next));
+	// Keep old fragment links readable. Save a query so the same link also opens on the classic page.
+	function save() {
+		const query = toFragment(view);
+		replaceState(location.pathname + (query ? '?' + query : ''), {});
+	}
 
-	let view = $state<View>(fromFragment(typeof location === 'undefined' ? '' : location.hash));
-	// The sort works on the current order, as the classic page does: equal keys keep the order of the last sort. A
-	// list that only lost rows keeps its order; a new list from the server is sorted from the server order.
-	let ordered = $state<ArtifactrItem[]>(untrack(() => sortItems(snap.items, view)));
-	let orderedFrom = untrack(() => snap.items);
-	let orderedBy = untrack(() => `${view.column}:${view.direction}`);
+	function syncView() {
+		if (view.repo !== null && !repos.some((option) => option.name === view.repo)) {
+			view.repo = null;
+			change();
+		} else {
+			view.page = snap.page;
+			save();
+		}
+	}
+
+	function change(page = 1, delay = 0) {
+		clearTimeout(debounce);
+		view.page = page;
+		save();
+		if (delay) debounce = setTimeout(() => void live.reload(), delay);
+		else void live.reload();
+	}
+
+	// The badge and the marks use the same read. An opened viewer changes seen marks, not the store state.
+	let lastFresh: ReadonlySet<string> | null = null;
+	const fresh = $derived.by(() => (lastFresh = newSlugs(band?.counts() ?? null, lastFresh)));
+	const freshCount = $derived(fresh?.size ?? 0);
 	$effect(() => {
-		const items = snap.items;
-		const key = `${view.column}:${view.direction}`;
+		const current = fresh;
 		untrack(() => {
-			if (items === orderedFrom && key === orderedBy) return;
-			let base = ordered;
-			if (items !== orderedFrom) {
-				const old = new Set(ordered);
-				const present = new Set(items.map((item) => item.slug));
-				base = items.every((item) => old.has(item)) ? ordered.filter((item) => present.has(item.slug)) : items;
-			}
-			ordered = base === ordered && key === orderedBy ? base : sortItems(base, view);
-			orderedFrom = items;
-			orderedBy = key;
+			if (!view.newOnly || !current) return;
+			if (!current.size) view.newOnly = false;
+			change(view.page);
 		});
 	});
-	const shown = $derived(filterItems(ordered, view));
-	const repos = $derived(repoOptions(snap.items));
-	let note = $state<string | null>(null);
-
-	const save = () => {
-		const hash = toFragment(view);
-		replaceState(hash ? `#${hash}` : location.pathname + location.search, {});
-	};
-
-	// A repo pick that the full list no longer holds goes back to all repos.
-	$effect(() => {
-		if (complete && view.repo !== null && !repos.some((option) => option.name === view.repo)) {
-			untrack(() => {
-				view.repo = null;
-				save();
-			});
-		}
-	});
-
-	const actions = createRowActions({ write: (action, slug) => writeArtifact(action, slug) });
 
 	async function archiveRow(item: ArtifactrItem) {
 		note = null;
-		release(item.slug);
 		note = (await pressRow(actions, live, item, 'archive'))?.message ?? null;
 	}
 
-	let listEl: HTMLElement | undefined = $state();
-
-	// ---------------------------------------------------------------------------
-	// A long list. With all rows in the page, the switch to the gallery took 80 ms at 300 rows, 124 ms at 500 and
-	// 232 ms at 1,000 on the phone profile. Above LONG_LIST rows the page draws only the rows near the
-	// window. It loads LongList.svelte, and @tanstack/svelte-virtual with it, only when the list is that long; a failed
-	// load keeps all rows in the page.
-	// ---------------------------------------------------------------------------
-	const LONG_LIST = 400;
-	let LongList = $state<typeof import('./LongList.svelte').default | null>(null);
-	const long = $derived(LongList !== null && shown.length > LONG_LIST);
-	$effect(() => {
-		if (LongList || Math.max(snap.items.length, snap.counts.live) <= LONG_LIST) return;
-		import('./LongList.svelte').then(
-			(module) => (LongList = module.default),
-			() => {}
-		);
-	});
-	const measured = (node: HTMLElement, measure?: (node: HTMLElement) => void) => measure?.(node);
-
-	// ---------------------------------------------------------------------------
-	// The live previews: a frame of /a/<slug>?thumb only on demand, never more than LIVE_FRAMES at one time.
-	// - Gallery: the cards in view, from the top; the card under the pointer or with the focus first. A large page
-	//   (above LARGE_BYTES) gets a frame only when the pointer or the focus rests on its card, or after a tap on its
-	//   Load preview button (on a screen with no hover).
-	// - Table: no frame at load. On a screen with hover, the row under the pointer or with the focus shows one frame in
-	//   a card (the peek).
-	// The page looks at the view only after the scroll, the window size and the rows are quiet for SETTLE_MS, and
-	// at most LOADS previews start at one time. A preview that needs more than LOAD_MS frees its place.
-	// An artifact is untrusted HTML: the frame has the sandbox attribute with no allow-same-origin.
-	// ---------------------------------------------------------------------------
-	const LIVE_FRAMES = 12;
-	const LARGE_BYTES = 1024 * 1024;
-	const LOADS = 2;
-	const LOAD_MS = 4000;
-	const SETTLE_MS = 150;
-	const PEEK_MS = 300;
-
-	let theme = $state('');
-	let frames = $state<string[]>([]); // the slugs with a live frame in the gallery
-	let ready = $state<Record<string, true>>({});
-	let wanted: string[] = [];
-	let loading = 0;
-	const pending = new Map<string, ReturnType<typeof setTimeout>>();
-	const asked = new Set<string>(); // the large cards in view that the reader asked a frame for
-	let pointed: string | null = null;
-
-	const frameSrc = (slug: string) =>
-		`/a/${encodeURIComponent(slug)}?thumb${theme ? `&theme=${encodeURIComponent(theme)}` : ''}`;
-
-	function frameDone(slug: string) {
-		const timer = pending.get(slug);
-		if (timer === undefined) return;
-		clearTimeout(timer);
-		pending.delete(slug);
-		loading -= 1;
-		ready = { ...ready, [slug]: true };
-		pump();
-	}
-
-	function release(slug: string) {
-		if (!frames.includes(slug)) return;
-		frames = frames.filter((name) => name !== slug);
-		if (pending.has(slug)) {
-			clearTimeout(pending.get(slug));
-			pending.delete(slug);
-			loading -= 1;
-		}
-		const { [slug]: _, ...rest } = ready;
-		ready = rest;
-	}
-
-	function pump() {
-		for (const slug of wanted) {
-			if (loading >= LOADS) return;
-			if (frames.includes(slug)) continue;
-			loading += 1;
-			pending.set(slug, setTimeout(() => frameDone(slug), LOAD_MS));
-			frames = [...frames, slug];
-		}
-	}
-
-	const cardOf = (slug: string) => listEl?.querySelector<HTMLElement>(`[data-slug="${CSS.escape(slug)}"]`) ?? null;
-	const inView = (node: HTMLElement | null) => {
-		if (!node) return false;
-		const box = node.getBoundingClientRect();
-		return box.height > 0 && box.bottom > 0 && box.top < innerHeight;
-	};
-
-	function lookAtView() {
-		// A hidden page starts no frame. It keeps its frames, so the page is complete when it shows again.
-		if (document.hidden) return;
-		wanted = [];
-		if (view.gallery && listEl) {
-			if (pointed && !inView(cardOf(pointed))) pointed = null;
-			if (pointed) {
-				wanted.push(pointed);
-				if (cardOf(pointed)?.classList.contains('large')) asked.add(pointed);
-			}
-			for (const slug of Array.from(asked)) {
-				if (!inView(cardOf(slug))) asked.delete(slug);
-			}
-			for (const card of listEl.querySelectorAll<HTMLElement>('.card[data-slug]')) {
-				if (wanted.length >= LIVE_FRAMES) break;
-				const slug = card.dataset.slug ?? '';
-				if (slug === pointed) continue;
-				const box = card.getBoundingClientRect();
-				// The cards follow the order of the grid: no card after the first card below the window is in view.
-				if (box.top >= innerHeight) break;
-				if (box.bottom <= 0) continue;
-				if (!card.classList.contains('large') || asked.has(slug)) wanted.push(slug);
-			}
-		} else {
-			asked.clear();
-		}
-		for (const slug of frames) {
-			if (!wanted.includes(slug)) release(slug);
-		}
-		pump();
-	}
-
-	let settle: ReturnType<typeof setTimeout> | undefined;
-	function lookSoon() {
-		wanted = []; // A frame that finishes before the check must not start a row from the old view.
-		clearTimeout(settle);
-		settle = setTimeout(lookAtView, SETTLE_MS);
-	}
-
-	// The peek of the table view: one frame in a card below (or above) the row.
-	let peekSlug = $state<string | null>(null);
-	let peekReady = $state(false);
-	let peekTop = $state(0);
-	let peekLeft = $state(0);
-	let peekShown = $state(false);
-	let peekTimer: ReturnType<typeof setTimeout> | undefined;
-	let peekWant: string | null = null;
-
-	function hidePeek() {
-		clearTimeout(peekTimer);
-		peekWant = null;
-		peekSlug = null;
-		peekShown = false;
-		peekReady = false;
-	}
-
-	function showPeek(slug: string | null, anchor: HTMLElement | null) {
-		if (slug === peekWant) return;
-		hidePeek();
-		// A screen with no hover gets no peek: a tap on a row opens the viewer.
-		if (!slug || !anchor || view.gallery || !matchMedia('(hover: hover)').matches) return;
-		peekWant = slug;
-		peekTimer = setTimeout(() => {
-			if (peekWant !== slug || !anchor.isConnected) return;
-			peekSlug = slug;
-			peekReady = false;
-			peekShown = true;
-			const box = anchor.getBoundingClientRect();
-			// The size of the peek card: --peek-w and --peek-h of artifactr.css with the border.
-			const size = { width: 386, height: 242 };
-			const below = box.bottom + 6;
-			peekTop = Math.round(below + size.height <= innerHeight ? below : Math.max(6, box.top - size.height - 6));
-			peekLeft = Math.round(Math.max(6, Math.min(box.left, innerWidth - size.width - 6)));
-		}, PEEK_MS);
-	}
-
-	// The card that the pointer, the focus or the Load preview button of a large card asks a frame for.
-	function pointCard(slug: string) {
-		pointed = slug;
-		lookSoon();
-	}
-
-	// The row that the pointer or the focus asks a preview for: its tile or its title, and no other part of the row.
-	function point(target: EventTarget | null) {
-		if (!(target instanceof Element)) return;
-		if (view.gallery) {
-			const slug = target.closest<HTMLElement>('.card[data-slug]')?.dataset.slug ?? null;
-			if (slug && slug !== pointed) pointCard(slug);
-		} else {
-			const part = target.closest('.thumb a, a.title');
-			const row = part?.closest<HTMLElement>('tr[data-slug]') ?? null;
-			showPeek(row?.dataset.slug ?? null, row?.querySelector<HTMLElement>('td.name') ?? null);
-		}
-	}
-
-	// ---------------------------------------------------------------------------
-	// The view controls
-	// ---------------------------------------------------------------------------
 	function sortBy(column: Column) {
 		const again = column === view.column && view.direction === 'ascending';
 		view.column = column;
 		view.direction = again ? 'descending' : 'ascending';
-		save();
+		change();
 	}
 
 	function setSort(value: string) {
@@ -282,93 +80,55 @@
 		if (!(COLUMNS as readonly string[]).includes(name)) return;
 		view.column = name as Column;
 		view.direction = dir === 'asc' ? 'ascending' : 'descending';
-		save();
+		change();
 	}
 
 	function setGallery(gallery: boolean) {
 		view.gallery = gallery;
-		save();
+		change();
 	}
 
 	function setWords(text: string) {
 		view.words = text;
-		save();
+		change(1, 150);
+	}
+
+	function toggleNewOnly() {
+		view.newOnly = !view.newOnly;
+		change();
 	}
 
 	// The repo list: '*' is all repos; '=<name>' one repo ('=' alone: no repo).
 	function setRepo(value: string) {
 		view.repo = value.startsWith('=') ? value.slice(1) : null;
-		save();
+		change();
 	}
 
-	// The view changes the rows: hide the peek and look at the view again.
-	$effect(() => {
-		void shown;
-		void view.gallery;
-		untrack(() => {
-			hidePeek();
-			lookSoon();
-		});
-	});
-
 	onMount(() => {
-		theme = document.documentElement.dataset.theme ?? '';
 		const stop = live.start();
-		if (!complete) void live.loadRest().then(() => (complete = true));
-		const onScroll = () => {
-			hidePeek();
-			lookSoon();
-		};
-		const onResize = () => {
-			hidePeek();
-			lookSoon();
-		};
+		syncView();
 		const onHash = () => {
-			view = fromFragment(location.hash);
+			view = fromFragment(location.hash || location.search);
+			change(view.page);
 		};
-		const onTheme = () => {
-			theme = document.documentElement.dataset.theme ?? '';
-			for (const slug of frames) release(slug);
-			hidePeek();
-			lookSoon();
-		};
-		const onKey = (event: KeyboardEvent) => {
-			if (event.key === 'Escape') hidePeek();
-		};
-		window.addEventListener('scroll', onScroll, { passive: true });
-		window.addEventListener('resize', onResize);
 		window.addEventListener('hashchange', onHash);
-		document.addEventListener('visibilitychange', lookSoon);
-		document.addEventListener('servr-theme', onTheme);
-		document.addEventListener('keydown', onKey);
 		return () => {
-			stop();
-			clearTimeout(settle);
-			clearTimeout(peekTimer);
-			for (const timer of pending.values()) clearTimeout(timer);
-			window.removeEventListener('scroll', onScroll);
-			window.removeEventListener('resize', onResize);
+			clearTimeout(debounce);
 			window.removeEventListener('hashchange', onHash);
-			document.removeEventListener('visibilitychange', lookSoon);
-			document.removeEventListener('servr-theme', onTheme);
-			document.removeEventListener('keydown', onKey);
+			stop();
 		};
 	});
 </script>
 
 {#snippet thumb(item: ArtifactrItem)}
 	<a href="/v/{encodeURIComponent(item.slug)}" tabindex="-1" aria-hidden="true" data-sveltekit-reload>
-		<span class="tile" data-size={humanSize(item.size)}>{TILES[item.type]}</span>
-		{#if view.gallery && frames.includes(item.slug)}
-			<iframe
-				src={frameSrc(item.slug)}
-				sandbox="allow-scripts"
-				scrolling="no"
-				tabindex="-1"
-				title=""
-				class:ready={ready[item.slug]}
-				onload={() => frameDone(item.slug)}
-			></iframe>
+		<span class="tile">{TILES[item.type]}</span>
+		{#if item.thumbnail}
+			{#key item.thumbnail}
+				<img loading="lazy" width="256" height="160" alt=""
+					src="/a/{encodeURIComponent(item.slug)}?thumb={encodeURIComponent(item.thumbnail)}"
+					onerror={(event) => (event.currentTarget.hidden = true)} />
+			{/key}
 		{/if}
 	</a>
 {/snippet}
@@ -389,7 +149,10 @@
 {/snippet}
 
 {#snippet nameCell(item: ArtifactrItem)}
-	<a class="title" href="/v/{encodeURIComponent(item.slug)}" data-sveltekit-reload>{item.title}</a>
+	<!-- The mark "New": a word in the title link; the hidden comma keeps it apart from the title for a screen reader. -->
+	<a class="title" href="/v/{encodeURIComponent(item.slug)}" data-sveltekit-reload
+		>{item.title}{#if fresh?.has(item.slug)}<span class="new-mark"><span class="hidden-label">{', '}</span>New</span>{/if}</a
+	>
 	<span class="file">{item.file}</span>
 	<span class="row-actions">
 		<a class="download" href="/d/{encodeURIComponent(item.slug)}" download data-sveltekit-reload>Download</a>
@@ -398,18 +161,8 @@
 {/snippet}
 
 {#snippet card(item: ArtifactrItem)}
-	<article class="card" class:large={item.size > LARGE_BYTES} data-slug={item.slug}>
-		<div class="thumb">
-			{@render thumb(item)}
-			{#if item.size > LARGE_BYTES && !frames.includes(item.slug)}
-				<button
-					type="button"
-					class="row-action load"
-					aria-label="Load preview of {item.title}"
-					onclick={() => pointCard(item.slug)}>Load preview</button
-				>
-			{/if}
-		</div>
+	<article class="card" data-slug={item.slug}>
+		<div class="thumb">{@render thumb(item)}</div>
 		<div class="name">{@render nameCell(item)}</div>
 		<span class="meta"><span class="type">{item.type}</span></span>
 		<span class="meta">{@render repoCell(item)}</span>
@@ -417,10 +170,8 @@
 	</article>
 {/snippet}
 
-<!-- The index and the measure come from LongList.svelte: a row of a long list. The data-label of a cell is its label
-     in the narrow table, where the header row is hidden (artifactr.css). -->
-{#snippet row(item: ArtifactrItem, index?: number, measure?: (node: HTMLElement) => void)}
-	<tr data-slug={item.slug} data-index={index} use:measured={measure}>
+{#snippet row(item: ArtifactrItem)}
+	<tr data-slug={item.slug}>
 		<td class="thumb">{@render thumb(item)}</td>
 		<td class="name">{@render nameCell(item)}</td>
 		<td data-label={COLUMN_LABELS.type}><span class="type">{item.type}</span></td>
@@ -436,7 +187,7 @@
 
 <section class="artifactr" data-view={view.gallery ? 'gallery' : 'table'}>
 	<p class="facts">
-		<span>{plural(shown.length, 'artifact')}</span>
+		<span>{plural(snap.total, 'artifact')}</span>
 		{#if snap.counts.archived}
 			<a href="/artifactr/archive">{snap.counts.archived} archived</a>
 		{/if}
@@ -446,10 +197,13 @@
 		<p class="note" role="status">{note}</p>
 	{/if}
 	{#if snap.error}
-		<p class="note" role="status">The list did not load in full: {snap.error.message}</p>
+		<p class="note" role="status">
+			The page did not load: {snap.error.message}
+			<button type="button" class="row-action" onclick={() => void live.reload()}>Load again</button>
+		</p>
 	{/if}
 
-	{#if snap.items.length}
+	{#if snap.counts.live}
 		<div class="tools">
 			<input
 				class="filter"
@@ -460,12 +214,21 @@
 				value={view.words}
 				oninput={(event) => setWords(event.currentTarget.value)}
 			/>
+			{#if fresh}
+				<button
+					type="button"
+					class="new-only"
+					aria-pressed={view.newOnly && freshCount > 0}
+					disabled={freshCount === 0}
+					onclick={toggleNewOnly}>New only ({freshCount})</button
+				>
+			{/if}
 			<label
 				>Repo
 				<select value={view.repo === null ? '*' : '=' + view.repo} onchange={(event) => setRepo(event.currentTarget.value)}>
 					<option value="*">All repos</option>
 					{#each repos as option (option.name)}
-						<option value={'=' + option.name}>{option.label}</option>
+						<option value={'=' + option.name}>{option.name || 'No repo'} ({option.count})</option>
 					{/each}
 				</select>
 			</label>
@@ -491,33 +254,18 @@
 	{:else}
 		<p class="empty">No artifact is on the main list.</p>
 	{/if}
-	{#if snap.items.length && !shown.length}
+	<Pager page={snap.page} pages={snap.pages} select={change} />
+	{#if snap.counts.live && !snap.items.length}
 		<p class="empty">No artifact matches the filter.</p>
 	{/if}
 
-	<div
-		class="list"
-		bind:this={listEl}
-		hidden={!shown.length}
-		onmouseover={(event) => point(event.target)}
-		onfocusin={(event) => point(event.target)}
-		onfocusout={() => hidePeek()}
-		onmouseleave={() => {
-			pointed = null;
-			hidePeek();
-		}}
-		role="presentation"
-	>
+	<div class="list" hidden={!snap.items.length}>
 		{#if view.gallery}
-			{#if long && LongList}
-				<LongList items={shown} gallery list={listEl} {card} {row} />
-			{:else}
-				<div class="gallery">
-					{#each shown as item (item.slug)}
-						{@render card(item)}
-					{/each}
-				</div>
-			{/if}
+			<div class="gallery">
+				{#each snap.items as item (item.slug)}
+					{@render card(item)}
+				{/each}
+			</div>
 		{:else}
 			<table>
 				<thead>
@@ -533,29 +281,11 @@
 					</tr>
 				</thead>
 				<tbody>
-					{#if long && LongList}
-						<LongList items={shown} gallery={false} list={listEl} {card} {row} />
-					{:else}
-						{#each shown as item (item.slug)}
-							{@render row(item)}
-						{/each}
-					{/if}
+					{#each snap.items as item (item.slug)}
+						{@render row(item)}
+					{/each}
 				</tbody>
 			</table>
-		{/if}
-	</div>
-
-	<div class="peek" hidden={!peekShown} style:top="{peekTop}px" style:left="{peekLeft}px">
-		{#if peekSlug}
-			<iframe
-				src={frameSrc(peekSlug)}
-				sandbox="allow-scripts"
-				scrolling="no"
-				tabindex="-1"
-				title=""
-				class:ready={peekReady}
-				onload={() => (peekReady = true)}
-			></iframe>
 		{/if}
 	</div>
 </section>

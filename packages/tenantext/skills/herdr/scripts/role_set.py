@@ -7,8 +7,12 @@ Usage: herdr-role-set --set '<json>' [--dry-run]
        herdr-role-set --coordinator-tokens
 
 Runs on the computer of the space with no HC_TERMINAL_ID, no HERDR_ENV and no init.py record.
-Takes the space only from --set JSON. --models prints the Copilot models of the live Pi listing
-(read-only: no pane, no file, no hc call). --coordinator-tokens prints the coordinator token count
+Takes the space only from --set JSON. --models prints the Copilot models of the live Pi listing and the model table
+of the owner (`table`: its rows, and the row that each fixed label follows), read-only: no pane, no file, no hc call.
+A role label can be a table label `table/<harness>/<name>`; a fixed label whose exact model at its level is in one row
+follows that row. Each launch of such a choice takes the active account of the row, and its texts name the row. A
+text in which the readers of the new coordinator do not read that name back as the row is not given (SPAWN.md, "Role
+set launch"). --coordinator-tokens prints the coordinator token count
 (or null) of every local space with live terminals in one read-only JSON line. --coordinator makes
 <tab> the coordinator tab of <space>:
 its newest agent terminal gets the coordinator label and record, and each other coordinator of the space
@@ -24,8 +28,11 @@ without `hc type` adds `method` "viewer" and a `detail`.
 
 A real --set run that stages no handoff for a live coordinator sends it one line with the task-role choices (the role
 models notice) when the coordinator is at its prompt, unless the record `notice-last.json` shows an equal send to the
-same coordinator session and no newer role models line in its transcript gives other inputs. The notice line has `action` "role_models"; `times` has `notice`. A dry run has `role_models` and
-`role_models_text`.
+same coordinator session and no newer role models line in its transcript gives another choice (choice_key: two rows
+differ, and a fixed account and a name that follows the active account differ, also with the same launch today). The
+notice line has `action` "role_models"; `times` has `notice`. A dry run has `role_models` and
+`role_models_text`, `table_roles` (the launch now of each table choice) and `start_refusal` (the text of a choice that
+Start cannot carry, or null). A real run with such a choice launches nothing (exit 1, `done` 0).
 
 Delivery is best effort by the owner's decision: pre-send checks lower the risk of acting on
 an occupied or changed terminal, but are not proof, and herdr-core performs no shell-prompt or
@@ -34,8 +41,9 @@ child records of its last read as conditions of `hc type` (stage_conditions).
 
 Exit codes (see contract.json, entry role_set):
   0  dry run printed, empty or unknown space, or all actions finished
-  1  an action, herdr-core call, or internal error failed
-  2  bad input (unknown label, unknown version, or missing/invalid space)
+  1  an action, herdr-core call, or internal error failed, or a choice of the run that Start cannot carry (the model
+     table refuses its launch, or no text reads back as it)
+  2  bad input (unknown label, unknown version, missing/invalid space, or a table label that cannot start)
 """
 import contextlib
 import io
@@ -44,6 +52,7 @@ import os
 import re
 import select
 import shlex
+import stat
 import struct
 import subprocess
 import sys
@@ -60,6 +69,8 @@ from _common import (CLOCK_SLACK, CORE_APP_HARNESS, PI_AGENTS, ROLES, core_coord
                      core_role_tab, exit_codes, hc, is_retired, make_name, move_coordinator_links, read_record,
                      remove_record, skill_json, write_record)
 import ask  # noqa: E402
+import handoff  # noqa: E402
+import model_table  # noqa: E402
 import spawn  # noqa: E402
 from init import name_role  # noqa: E402
 from role_models_text import COPY_NOTICE_PREFIX, EXTRA_SLOTS, REVIEWER_SLOTS, START_NOTICE_PREFIX  # noqa: E402
@@ -68,7 +79,7 @@ VERSION = 1
 EXIT = exit_codes("role_set")
 HANDOFF_TOKEN_LIMIT = 200_000
 # The harnesses of a live coordinator that take the handoff slash command (handoff_command).
-HANDOFF_HARNESSES = ("claude", *PI_AGENTS)
+HANDOFF_HARNESSES = ("claude", *PI_AGENTS, "agy")
 PREVIEW_MAX = 120
 RUN_LIMIT_SECONDS = 600
 # The tab menu of the app waits 30 s for --coordinator (herdr-app mods-local/_lib/role-set-runner.js,
@@ -80,6 +91,10 @@ SEND_LIMIT_SECONDS = 90
 # after a completed turn while it waits for background tasks; in a turn the message is the tool detail.
 AWAITED_SUFFIX = " still running"
 HC_STATUS_MISMATCH_EXIT = 10
+# An agy pane gets the first message of spawn.py (the role prompt file) after the other actions of the run. The
+# startups can overlap, so one shared wait covers them all; the run does not wait for the turn.
+AGY_READY_SECONDS = 90
+AGY_POLL_SECONDS = 1
 HC_BLOCKED_EXIT = 9
 # The role models notice send runs in a background terminal of herdr-core (this script in a hidden mode) that writes
 # its outcome to a result file.
@@ -92,7 +107,7 @@ STAGE_HELLO_MAX = 64 * 1024
 # After the typing, the stage reads the screen until the command shows in the input, at most this long.
 STAGE_ECHO_SECONDS = 5
 STAGE_POLL_SECONDS = 0.1
-# The input box of Claude Code and Pi is the lines between the last two rules of `─`; a screen with fewer than two
+# The input box of Claude Code, Pi and agy is the lines between the last two rules of `─`; a screen with fewer than two
 # rules has no input box. A rule has at least STAGE_RULE_MIN `─` characters. The Pi editor writes
 # `↑ <n> more` or `↓ <n> more` into a rule when rows of the input are out of view (editor.ts, createScrollBorder).
 STAGE_RULE_MIN = 10
@@ -116,10 +131,11 @@ NOTICE_RECORD = "notice-last.json"
 
 # Fixed model labels per role button (researcher covers scout).
 ROLE_MODELS = {
-    "coordinator": ("claude/opus", "claude/fable", "codex/sol", "codex/astra", "google/neon"),
-    "researcher": ("claude/sonnet", "claude/haiku", "codex/luna", "codex/terra"),
-    "worker": ("claude/opus", "claude/fable", "codex/sol", "codex/astra", "google/neon"),
-    "reviewer": ("claude/sonnet", "claude/opus", "codex/sol", "codex/astra", "codex/terra", "codex/luna", "google/neon"),
+    "coordinator": ("claude/opus", "claude/fable", "codex/sol", "codex/astra", "google/neon", "agy/neon", "agy/opus"),
+    "researcher": ("claude/sonnet", "claude/haiku", "codex/luna", "codex/terra", "agy/sonnet"),
+    "worker": ("claude/opus", "claude/fable", "codex/sol", "codex/astra", "google/neon", "agy/neon", "agy/opus"),
+    "reviewer": ("claude/sonnet", "claude/opus", "codex/sol", "codex/astra", "codex/terra", "codex/luna", "google/neon",
+                 "agy/neon", "agy/opus", "agy/sonnet"),
 }
 # The reviewer slots 2 to 4 (role_models_text.REVIEWER_SLOTS) take the labels of the reviewer. Start launches no pane
 # for them: they go only into the role models notice and the `roles=` value of the handoff.
@@ -127,13 +143,32 @@ ROLE_MODELS.update({slot: ROLE_MODELS["reviewer"] for slot in EXTRA_SLOTS})
 # The account slots of claude (spawn.py --account) that a reviewer slot can name with a claude label.
 ACCOUNTS = spawn.ACCOUNTS
 
-# Fixed thinking levels per provider prefix.
+# Fixed thinking levels per provider prefix, and per-model overrides where a model offers fewer levels.
 PROVIDER_THINKING = {
     "claude": ("low", "medium", "high", "xhigh", "max"),
     "codex": ("minimal", "low", "medium", "high", "xhigh", "max"),
     "copilot": ("minimal", "low", "medium", "high", "xhigh", "max"),
+    "agy": ("low", "medium", "high", "xhigh", "max"),
     # The thinkingLevelMap of google-ai-ultra/gemini-4-neon in Pi maps only these levels (off, minimal, max are null).
     "google": ("low", "medium", "high", "xhigh"),
+}
+
+# agy Claude slugs end at high (no xhigh or max).
+# gpt-6.3-astra refuses the efforts none and minimal: the Pi 1.10.0 catalog maps off to null and minimal to low,
+# so codex/astra offers no off and no minimal. The rail of the Herdr app (role-set-runner.js) keeps the same list for
+# the fixed labels. A row of the model table (a table label) takes each level that the row lists; the window offers
+# only its own display list of them (SPAWN.md, "Role set launch").
+MODEL_THINKING = {
+    "agy/opus": ("low", "medium", "high"),
+    "agy/sonnet": ("low", "medium", "high"),
+    "codex/astra": ("low", "medium", "high", "xhigh", "max"),
+}
+
+# agy/<name> labels -> (slug prefix, default effort when no thinking level is picked).
+AGY_MODELS = {
+    "agy/neon": ("gemini-4-neon", "high"),
+    "agy/opus": ("claude-opus-5-5", "medium"),
+    "agy/sonnet": ("claude-sonnet-5-5", "high"),
 }
 
 # Exact mapping from claude/<alias> labels to spawn.py model IDs.
@@ -146,7 +181,7 @@ CLAUDE_MODELS = {
 
 CODEX_MODELS = {
     "codex/sol": "openai-codex/gpt-6.2-sol",
-    "codex/astra": "openai-codex/gpt-6.2-astra",
+    "codex/astra": "openai-codex/gpt-6.3-astra",
     "codex/luna": "openai-codex/gpt-6-luna",
     "codex/terra": "openai-codex/gpt-6.1-terra",
 }
@@ -160,6 +195,8 @@ GOOGLE_MODELS = {
 COPILOT_PREFIX = "copilot/"
 COPILOT_PROVIDER = "github-copilot"
 COPILOT_LEFT_OUT = "claude-"
+# Older Astra versions that the kit hides; only gpt-6.3-astra stays (owner, 2026-12-11).
+RETIRED_MODEL_IDS = frozenset({"gpt-6-astra", "gpt-6.2-astra"})
 LIST_TIMEOUT_SECONDS = 20
 
 TASK_ROLES = tuple(r for r in ROLES if r != "coordinator")
@@ -172,11 +209,18 @@ SHELL_NAMES = frozenset({"bash", "zsh", "sh", "dash", "fish", "ksh"})
 #   foreground program.
 # - pi, pi-bolt: a live Pi terminal reports "pi". pi-bolt is the agent name of the retired Pi-Bolt runtime, whose
 #   release file was also named `pi`; old pane records still carry the name.
+# - agy: spawn.py starts the program `agy` (the Antigravity CLI); _proc_is_agy reads the same process name.
 FALLBACK_FOREGROUND = {
     "claude": frozenset({"claude"}),
     "pi": frozenset({"pi"}),
     "pi-bolt": frozenset({"pi"}),
+    "agy": frozenset({"agy"}),
 }
+AGY_HOME = os.path.join("~", ".gemini", "antigravity-cli")
+PROC_ROOT = "/proc"
+AGY_CONV_ID = re.compile(r"[A-Za-z0-9._-]+")
+PROC_MAX_DEPTH = 64
+PROC_DEADLINE_CHECK_MASK = 255
 
 
 class _DeadlineExceeded(Exception):
@@ -189,6 +233,11 @@ class _ActionError(Exception):
 
 class _ValidationError(_ActionError):
     """Explicitly validated configuration, catalog, or launch-builder error."""
+
+
+class _Unwritable(_ValidationError):
+    """A choice that a text cannot hold at all (a space, a comma or a colon in a field of `roles=`): the role models
+    notice skips it, as before the model table; a planned handoff refuses it."""
 
 
 def emit(obj):
@@ -210,10 +259,33 @@ def bad_input(message):
     sys.exit(EXIT["invalid"])
 
 
+# The agy panes whose launch line is not written yet. An entry leaves the list only after its line is written, so a
+# failure line follows the lines of all panes. "result" holds (sent, error) once the outcome is known: the cleanup
+# reports that outcome and never sends again.
+_agy_pending = []
+
+
+def emit_agy_launch(entry, sent, error=None):
+    line = {"version": VERSION, "action": "launch", "terminal": entry["terminal"], "ok": True,
+            "role_prompt": spawn.prompt_path(entry["name"]), "first_message": "sent" if sent else "not sent"}
+    if error:
+        line["first_message_error"] = error
+    emit(line)
+
+
+def flush_agy_entry(entry):
+    """Write the launch line of a pending agy entry, then remove the entry."""
+    sent, error = entry.get("result") or (False, "run stopped before the first message")
+    emit_agy_launch(entry, sent, error)
+    _agy_pending.remove(entry)
+
+
 # Step times of a real --set run (None in every other mode): closed steps in ms, open steps by start time.
 _times = None
 # The `handoff_command` of the answer: set after the plan, None before.
 _answer_command = None
+# The model table of this run, (table, fault): one snapshot (run_table) for the checks, the texts and each launch.
+_table = None
 _open_steps = {}
 _run_start = 0.0
 
@@ -253,6 +325,8 @@ def with_times(obj):
 
 
 def fail_run(message, done):
+    while _agy_pending:
+        flush_agy_entry(_agy_pending[0])
     emit(with_times({"version": VERSION, "ok": False, "done": done, "error": message}))
     sys.exit(EXIT["failed"])
 
@@ -358,22 +432,34 @@ def validate_payload(raw_set):
         if unknown_keys:
             bad_input(f"roles.{role} has unknown keys: {', '.join(sorted(unknown_keys))}")
         model = spec.get("model")
+        is_table = isinstance(model, str) and model.startswith(model_table.LABEL_PREFIX)
         if isinstance(model, str) and model.startswith(COPILOT_PREFIX) and len(model) > len(COPILOT_PREFIX):
             copilot_keys.append((role, model))
-        elif not isinstance(model, str) or model not in ROLE_MODELS[role]:
+        elif not is_table and (not isinstance(model, str) or model not in ROLE_MODELS[role]):
             bad_input(f"unknown model label for {role}: {model!r}")
         provider = model.split("/", 1)[0]
         entry = {"model": model}
         if "thinking" in spec:
             thinking = spec["thinking"]
-            if not isinstance(thinking, str) or thinking not in PROVIDER_THINKING[provider]:
+            if not isinstance(thinking, str) or (not is_table and thinking not in thinking_levels_for(model)):
                 bad_input(f"unknown thinking level for {model}: {thinking!r}")
             entry["thinking"] = thinking
         if "account" in spec:
+            if is_table:
+                bad_input(f"roles.{role}.account does not go with the table label {model}: the row gives the account "
+                          "(the root `active` of the model table)")
             if spec["account"] not in ACCOUNTS or provider != "claude":
                 bad_input(f"roles.{role}.account applies only to a claude/ label and must be one of: {', '.join(ACCOUNTS)}")
             entry["account"] = spec["account"]
+        if is_table:
+            entry["table"] = table_label_choice(role, entry)
         clean_roles[role] = entry
+    for entry in clean_roles.values():
+        # An old fixed label that follows a row of the model table (label_follow) launches as that row.
+        if "table" not in entry and not entry["model"].startswith(COPILOT_PREFIX):
+            choice = follow_choice(entry)
+            if choice is not None:
+                entry["table"] = choice
     if copilot_keys:
         # One listing for each run, only for a set with a copilot/ key. A failed listing raises
         # _ActionError: main() refuses the set with exit "failed" before anything starts.
@@ -388,7 +474,7 @@ def validate_payload(raw_set):
 
 
 def copilot_models():
-    """Return the copilot/<id> labels of the live Pi listing, in its order, without the claude- IDs.
+    """Return the copilot/<id> labels of the live Pi listing, in its order, without the claude- IDs and the retired Astra IDs.
 
     Uses the Pi launcher of spawn.py (launch.pi_executable) and the environment of this process,
     as spawn.resolve_pi_model does. Raises _ActionError when the listing fails.
@@ -411,7 +497,8 @@ def copilot_models():
     models = []
     for line in proc.stdout.splitlines():
         cols = line.split()
-        if len(cols) >= 2 and cols[0] == COPILOT_PROVIDER and not cols[1].startswith(COPILOT_LEFT_OUT):
+        if (len(cols) >= 2 and cols[0] == COPILOT_PROVIDER and not cols[1].startswith(COPILOT_LEFT_OUT)
+                and cols[1] not in RETIRED_MODEL_IDS):
             label = COPILOT_PREFIX + cols[1]
             if label not in models:
                 models.append(label)
@@ -419,14 +506,24 @@ def copilot_models():
 
 
 def list_models():
-    """--models: print one JSON line with the Copilot models and their thinking levels."""
+    """--models: print one JSON line with the Copilot models and their thinking levels, and the model table (`table`,
+    table_answer), also after a failed listing."""
+    table = table_answer()
     try:
         models = copilot_models()
     except _ActionError as exc:
-        emit({"version": VERSION, "ok": False, "error": str(exc)})
+        emit({"version": VERSION, "ok": False, "error": str(exc), "table": table})
         sys.exit(EXIT["failed"])
     emit({"version": VERSION, "ok": True,
-          "providers": {"copilot": {"models": models, "thinking": list(PROVIDER_THINKING["copilot"])}}})
+          "providers": {"copilot": {"models": models, "thinking": list(PROVIDER_THINKING["copilot"])}},
+          "table": table})
+
+
+def thinking_levels_for(model):
+    """Allowed thinking levels for a validated UI model label."""
+    if model in MODEL_THINKING:
+        return MODEL_THINKING[model]
+    return PROVIDER_THINKING[model.split("/", 1)[0]]
 
 
 def map_label(model, thinking=None):
@@ -439,7 +536,230 @@ def map_label(model, thinking=None):
         return "pi", GOOGLE_MODELS[model], thinking
     if model.startswith(COPILOT_PREFIX):
         return "pi", f"{COPILOT_PROVIDER}/{model[len(COPILOT_PREFIX):]}", thinking
+    if model in AGY_MODELS:
+        if thinking is not None and thinking not in thinking_levels_for(model):
+            raise _ValidationError(f"unknown thinking level for {model}: {thinking!r}")
+        base, default_effort = AGY_MODELS[model]
+        effort = thinking or default_effort
+        return "agy", f"{base}-{effort}", thinking
     raise _ValidationError(f"unknown model label: {model!r}")
+
+
+# ---------------------------------------------------------------------------
+# The model table of the owner in the window "Role models" (SPAWN.md, "Role set launch"). A table label
+# table/<harness>/<name> names a row. An old fixed label follows the row that has its exact model (label_follow). The
+# texts of such a choice carry the table name, and each launch takes the active account of the row.
+# ---------------------------------------------------------------------------
+TABLE_VERSION = 1
+TABLE_ERROR_MAX = 300
+FIXED_LABELS = tuple(dict.fromkeys(label for labels in ROLE_MODELS.values() for label in labels))
+
+
+def run_table():
+    """(table, fault): the model table of this run, read one time and kept in spawn.TABLE, as spawn.load_table does,
+    for the steps of spawn.py. No table file: (None, None). A table that is not valid: (None, the fault)."""
+    global _table
+    if _table is None:
+        try:
+            _table = (model_table.load(), None)
+        except model_table.TableError as exc:
+            _table = (None, str(exc))
+        spawn.TABLE = _table[0]
+    return _table
+
+
+def label_follow(table, label):
+    """{level: (row, cause)} of a fixed label (model_table.follow): the exact model ID of the label today with no level
+    (an agy label: with its default effort) and with each level that it offers."""
+    default = AGY_MODELS[label][1] if label in AGY_MODELS else None
+    return model_table.follow(table, map_label(label)[0],
+                              {level: map_label(label, level)[1] for level in (None, *thinking_levels_for(label))},
+                              default)
+
+
+def label_summary(table, per_level):
+    """(row, levels, cause) of the `labels` entry of a fixed label from label_follow: one row and the levels (not None)
+    at which the label follows it. The entry has room for one row: with two rows at other levels, the first row in
+    table order, and its levels only. No row at any level: the causes of the levels, each one time."""
+    rows = [row for row, cause in per_level.values() if row is not None and cause is None]
+    row = next((r for r in table["rows"] if any(r is x for x in rows)), None)
+    if row is None:
+        return None, [], "; ".join(dict.fromkeys(cause for _, cause in per_level.values() if cause))
+    return row, [lv for lv, (r, cause) in per_level.items() if lv is not None and r is row and cause is None], None
+
+
+def choice_of(row, saved, thinking, refusal=None):
+    """The table choice of a role: the row of the launch, the label in the payload and the level of the launch.
+    `refusal`: the label means this row, and no text can name it (model_table.follow): a Start with it refuses."""
+    return {"label": model_table.label_of(row), "saved": saved, "name": row["alias"], "harness": row["harness"],
+            "thinking": thinking, "row": row, "refusal": refusal}
+
+
+def follow_choice(entry):
+    """The table choice of an old fixed label that follows a row at its level, else None: the label keeps its exact
+    model. An entry with an account keeps its texts. With no table file or a table that is not valid, no label
+    follows a row."""
+    table, _ = run_table()
+    if table is None or "account" in entry:
+        return None
+    thinking = entry.get("thinking")
+    row, cause = label_follow(table, entry["model"])[thinking]
+    if row is None:
+        return None
+    if thinking is None and entry["model"] in AGY_MODELS:
+        thinking = AGY_MODELS[entry["model"]][1]  # the slug of the row carries the level: the default effort
+    refusal = None if cause is None else (
+        f"the label {entry['model']} follows the model table, and {cause} Start launches nothing with this choice.")
+    return choice_of(row, entry["model"], thinking, refusal)
+
+
+def table_label_choice(role, entry):
+    """The table choice of a table label; bad input (exit 2) when the label cannot start on this machine."""
+    label, thinking = entry["model"], entry.get("thinking")
+    table, fault = run_table()
+    if fault:
+        bad_input(f"the table label {label} for {role} needs a valid model table: {fault}")
+    if table is None:
+        bad_input(f"unknown model label for {role}: {label!r} (no model table on this machine)")
+    row = model_table.label_row(table, label)
+    if row is None:
+        bad_input(f"unknown model label for {role}: {label!r} (the model table has no row of this name and harness)")
+    if thinking is not None and thinking not in row["thinking"]:
+        bad_input(f"unknown thinking level for {label}: {thinking!r}. The row lists: {', '.join(row['thinking'])}")
+    if thinking is None and needs_level(table, row):
+        bad_input(f"the table label {label} for {role} needs a thinking level. The row lists: "
+                  f"{', '.join(row['thinking'])}")
+    return choice_of(row, label, thinking)
+
+
+def needs_level(table, row):
+    """True when a launch of the row needs a level: the model of its account now holds LEVEL_SLOT (agy)."""
+    return model_table.LEVEL_SLOT in model_table.row_launch(table, row)["pattern"]
+
+
+def text_inputs(spec):
+    """(harness, model, thinking) of a role choice for the texts: the table name of a table choice, else map_label."""
+    choice = spec.get("table")
+    if choice is not None:
+        return choice["harness"], choice["name"], choice["thinking"]
+    return map_label(spec["model"], spec.get("thinking"))
+
+
+def table_launch(choice):
+    """(launch, problem) of a table choice now: model_table.lookup with the table of the run, and the refusal text of
+    its account (model_table.account_problem) or None."""
+    table, _ = run_table()
+    hit = model_table.lookup(table, choice["name"], harness=choice["harness"], thinking=choice["thinking"])
+    return hit, model_table.account_problem(table, hit)
+
+
+def table_roles(roles):
+    """The `table_roles` field of a dry run: the launch now of each key with a table choice that has a label."""
+    out = {}
+    for key, spec in roles.items():
+        choice = spec.get("table")
+        if choice is not None and choice["label"] is not None:
+            hit, problem = table_launch(choice)
+            out[key] = {"label": choice["label"], "saved": choice["saved"], "name": choice["name"],
+                        "harness": choice["harness"], "account": hit["account"], "model": hit["model"],
+                        "thinking": choice["thinking"], "problem": problem}
+    return out
+
+
+def _spawn_refusal(step):
+    """The text of a refusal of a step of spawn.py (its `fail`: a line on stderr and an exit), else None."""
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            step()
+    except SystemExit as exc:
+        text = err.getvalue().strip()
+        return (text[len("error: "):] if text.startswith("error: ") else text) or f"spawn.py exit {exc.code}"
+    return None
+
+
+def table_check(choice):
+    """The refusal of the table steps of spawn.py for the launch of a table choice, or None: apply_table (the row and
+    the level), check_account_program (the program claude<N> of a Claude account) and check_table_account (no login
+    or no quota). The lookups of `pi --list-models` and `agy models` run only in the real run (resolve_launch)."""
+    def steps():
+        opts = spawn.apply_table({"harness": choice["harness"], "account": None, "model": choice["name"],
+                                  "thinking": choice["thinking"]})
+        spawn.check_account_program(opts.get("account"))
+        spawn.check_table_account({"table": opts.get("table")}, False)
+    return _spawn_refusal(steps)
+
+
+def start_refusal(plan, roles, notice=None):
+    """The `start_refusal` of a plan: the text of the first choice that Start would use and cannot carry, else None.
+    Start uses the choice of each launch of the plan. With a planned handoff, it also uses the coordinator choice (the
+    target of the handoff command) and each task role and reviewer slot (`roles=`). With the role models notice that
+    the run plans (`notice`, plan_notice), it uses each task role and reviewer slot of the notice. A notice that the
+    run skips uses no choice. It refuses a choice that follows a row with no label shape (model_table.follow), a text
+    that does not read back as the launch and the row (guarded_text), and a launch that the table refuses
+    (table_check). A table that is not valid refuses each Start, also with old labels only."""
+    table, fault = run_table()
+    if fault:
+        return f"the model table is not valid: {fault}. Start launches nothing until the owner fixes the table."
+    if table is None:
+        return None  # no table file: no choice follows a row, and the texts are those of before the table
+    launches = [item["role"] for item in plan["launch"]] + (["coordinator"] if plan["do_handoff"] else [])
+    texts = plan["do_handoff"] or bool(notice and "skip" not in notice)
+    keys = [*launches, *(role for role in HANDOFF_TASK_ROLES if role in roles and texts)]
+    for key in dict.fromkeys("researcher" if key == "scout" else key for key in keys):
+        refusal = (roles[key].get("table") or {}).get("refusal")
+        if refusal:
+            return f"{key}: {refusal}"
+    if notice and "refusal" in notice:
+        return f"{notice['refusal']}. Start launches nothing with this choice."
+    try:
+        if plan["do_handoff"]:
+            handoff_roles_value(roles)
+            handoff_target(roles["coordinator"])
+    except _ValidationError as exc:
+        return f"{exc}. Start launches nothing with this choice."
+    for key in dict.fromkeys("researcher" if key == "scout" else key for key in launches):
+        refusal = table_check(roles[key]["table"]) if roles[key].get("table") else None
+        if refusal:
+            return refusal
+    return None
+
+
+def table_answer():
+    """The `table` field of --models: the status of the model table, its rows and the row of each fixed label. Each
+    fault of the table goes into `status` and `error`; it never fails --models."""
+    table, fault = run_table()
+    out = {"version": TABLE_VERSION, "status": "ok", "error": None, "active": {}, "rows": [], "left_out": [],
+           "labels": {}}
+    if fault is not None:
+        error = " ".join(_sanitize_stderr_field(fault).split())
+        return dict(out, status="invalid", error=error[:TABLE_ERROR_MAX])
+    if table is None:
+        return dict(out, status="none")
+    for row in table["rows"]:
+        label = model_table.label_of(row)
+        if label is None:
+            out["left_out"].append({"name": row["alias"], "harness": row["harness"],
+                                    "cause": "the name or the harness has no label shape: a role label takes "
+                                             f"{model_table.LABEL_NAME.pattern} and {model_table.LABEL_HARNESS.pattern}"})
+            continue
+        # The problem of each row on its own: account_problem names the row and the other accounts of that row.
+        hit = model_table.row_launch(table, row)
+        out["rows"].append({"label": label, "name": row["alias"], "harness": row["harness"], "family": row["family"],
+                            "levels": list(row["thinking"]), "needs_level": model_table.LEVEL_SLOT in hit["pattern"],
+                            "account": hit["account"], "accounts": list(row["accounts"]), "model": hit["pattern"],
+                            "problem": model_table.account_problem(table, hit)})
+    for label in FIXED_LABELS:
+        harness, exact, _ = map_label(label)
+        row, levels, cause = label_summary(table, label_follow(table, label))
+        out["labels"][label] = {
+            "harness": harness,
+            "exact": f"{AGY_MODELS[label][0]}-{model_table.LEVEL_SLOT}" if label in AGY_MODELS else exact,
+            "row": model_table.label_of(row) if row else None,
+            "levels": [level for level in levels if level is not None],
+            "default_level": AGY_MODELS[label][1] if label in AGY_MODELS else None,
+            "cause": cause}
+    return dict(out, active=dict(table.get("active", {})))
 
 
 def _pos_int(value):
@@ -924,18 +1244,329 @@ def _input_usage(usage, keys):
     return total if seen else None
 
 
+def _proc_is_agy(pid):
+    """True when `PROC_ROOT/<pid>` is `agy`, False when not or gone, None when unreadable."""
+    pdir = os.path.join(PROC_ROOT, str(pid))
+    try:
+        with open(os.path.join(pdir, "comm"), encoding="utf-8", errors="replace") as f:
+            if _base_proc(f.read().strip()) == "agy":
+                return True
+    except (FileNotFoundError, ProcessLookupError):
+        pass
+    except OSError:
+        return None
+    try:
+        with open(os.path.join(pdir, "cmdline"), "rb") as f:
+            argv0 = f.read().split(b"\x00", 1)[0].decode("utf-8", errors="replace")
+            if _base_proc(argv0) == "agy":
+                return True
+    except (FileNotFoundError, ProcessLookupError):
+        pass
+    except OSError:
+        return None
+    return False
+
+
+def _parse_proc_stat(text, pid):
+    """Parse (ppid, starttime) from Linux `/proc/<pid>/stat` text, or None if invalid."""
+    if ")" not in text:
+        return None
+    head, tail = text.rsplit(")", 1)
+    if "(" not in head or head.split("(", 1)[0].strip() != str(pid):
+        return None
+    fields = tail.split()
+    if len(fields) < 2:
+        return None
+    try:
+        ppid = int(fields[1])
+    except ValueError:
+        return None
+    if ppid < 0:
+        return None
+    starttime = None
+    if len(fields) > 19:
+        try:
+            starttime = int(fields[19])
+        except ValueError:
+            return None
+    return ppid, starttime
+
+
+def _proc_stat(pid):
+    """Read (ppid, starttime) from `PROC_ROOT/<pid>/stat`, or None when unreadable or invalid."""
+    try:
+        with open(os.path.join(PROC_ROOT, str(pid), "stat"), encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return None
+    return _parse_proc_stat(text, pid)
+
+
+def _proc_owned_by(pid, tpid, *, deadline=None):
+    """Verify `pid` is `tpid` or a descendant of `tpid` via `PROC_ROOT/<p>/stat`.
+
+    Returns `(pid_stat, tpid_stat)` when ownership is established within `PROC_MAX_DEPTH`, else None.
+    """
+    if deadline is not None:
+        remaining_seconds(deadline)
+    if pid <= 0 or tpid <= 0:
+        return None
+    tpid_stat = _proc_stat(tpid)
+    if tpid_stat is None:
+        return None
+    if pid == tpid:
+        return tpid_stat, tpid_stat
+    pid_stat = _proc_stat(pid)
+    if pid_stat is None:
+        return None
+    cur_ppid = pid_stat[0]
+    visited = {pid}
+    for _ in range(PROC_MAX_DEPTH):
+        if cur_ppid == tpid:
+            return pid_stat, tpid_stat
+        if cur_ppid <= 0 or cur_ppid in visited:
+            return None
+        visited.add(cur_ppid)
+        st = _proc_stat(cur_ppid)
+        if st is None:
+            return None
+        cur_ppid = st[0]
+    return None
+
+
+def _proc_children(pid, *, deadline=None):
+    """Direct child PIDs of `pid` from PROC_ROOT (`task/*/children`, else `<p>/stat` ppid).
+
+    Returns None when the child listing cannot be read completely.
+    """
+    if deadline is not None:
+        remaining_seconds(deadline)
+    children = []
+    seen = set()
+    task_dir = os.path.join(PROC_ROOT, str(pid), "task")
+    tids = None
+    try:
+        tids = os.listdir(task_dir)
+    except FileNotFoundError:
+        tids = None
+    except OSError:
+        return None
+    if tids:
+        read_count = 0
+        for idx, tid in enumerate(tids):
+            if deadline is not None and (idx & PROC_DEADLINE_CHECK_MASK) == 0:
+                remaining_seconds(deadline)
+            try:
+                with open(os.path.join(task_dir, tid, "children"), encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return None
+            read_count += 1
+            for tok in text.split():
+                try:
+                    cpid = int(tok)
+                except ValueError:
+                    return None
+                if cpid <= 0:
+                    return None
+                if cpid not in seen:
+                    seen.add(cpid)
+                    children.append(cpid)
+        if read_count == len(tids):
+            return children
+        if read_count > 0:
+            return None
+    try:
+        entries = os.listdir(PROC_ROOT)
+    except OSError:
+        return None
+    for idx, name in enumerate(entries):
+        if deadline is not None and (idx & PROC_DEADLINE_CHECK_MASK) == 0:
+            remaining_seconds(deadline)
+        if not name.isdigit():
+            continue
+        cpid = int(name)
+        if cpid <= 0:
+            continue
+        try:
+            with open(os.path.join(PROC_ROOT, name, "stat"), encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except OSError:
+            return None
+        parsed = _parse_proc_stat(text, cpid)
+        if parsed is None:
+            return None
+        if parsed[0] == pid and cpid not in seen:
+            seen.add(cpid)
+            children.append(cpid)
+    return children
+
+
+def _agy_process_pid(terminal, *, deadline=None):
+    """Return `(pid, ident)` for the owned `agy` process in `terminal`, or `(None, None)`.
+
+    Prefers `foreground.pid` when it is an `agy` process owned by `terminal.pid` (same PID or
+    descendant via `PROC_ROOT/<pid>/stat`). Otherwise looks for a single owned `agy` child of
+    `terminal.pid` (or `terminal.pid` itself if it is `agy` with no `agy` children).
+    """
+    if deadline is not None:
+        remaining_seconds(deadline)
+    if not PROC_ROOT or not os.path.isdir(PROC_ROOT):
+        return None, None
+    tpid = _pos_int(terminal.get("pid"))
+    if tpid is None:
+        return None, None
+    fg_pid, _ = _foreground_identity(terminal)
+    if fg_pid is not None:
+        fg_agy = _proc_is_agy(fg_pid)
+        if fg_agy is None:
+            return None, None
+        if fg_agy:
+            ident = _proc_owned_by(fg_pid, tpid, deadline=deadline)
+            if ident is not None:
+                return fg_pid, ident
+            return None, None
+    children = _proc_children(tpid, deadline=deadline)
+    if children is None:
+        return None, None
+    agy_children = []
+    for idx, cpid in enumerate(children):
+        if deadline is not None and (idx & PROC_DEADLINE_CHECK_MASK) == 0:
+            remaining_seconds(deadline)
+        child_agy = _proc_is_agy(cpid)
+        if child_agy is None:
+            return None, None
+        if child_agy:
+            ident = _proc_owned_by(cpid, tpid, deadline=deadline)
+            if ident is None:
+                return None, None
+            agy_children.append((cpid, ident))
+    if len(agy_children) == 1:
+        return agy_children[0]
+    if len(agy_children) > 1:
+        return None, None
+    if tpid != fg_pid and _proc_is_agy(tpid) is True:
+        ident = _proc_owned_by(tpid, tpid, deadline=deadline)
+        if ident is not None:
+            return tpid, ident
+    return None, None
+
+
+def _agy_presence_id(pid, agy_home, *, deadline=None):
+    """Conversation ID from the single open regular presence lock of `pid` in PROC_ROOT, or None."""
+    if deadline is not None:
+        remaining_seconds(deadline)
+    fd_dir = os.path.join(PROC_ROOT, str(pid), "fd")
+    try:
+        fd_names = os.listdir(fd_dir)
+    except OSError:
+        return None
+    presence_dir = os.path.abspath(os.path.join(agy_home, "presence"))
+    try:
+        presence_st = os.stat(presence_dir)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(presence_st.st_mode):
+        return None
+    presence_roots = {os.path.normpath(presence_dir), os.path.realpath(presence_dir)}
+    locks = set()
+    for idx, name in enumerate(fd_names):
+        if deadline is not None and (idx & PROC_DEADLINE_CHECK_MASK) == 0:
+            remaining_seconds(deadline)
+        fd_path = os.path.join(fd_dir, name)
+        try:
+            target = os.readlink(fd_path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        if not os.path.isabs(target):
+            continue
+        parent, filename = os.path.split(os.path.normpath(target))
+        if not filename.endswith(".lock"):
+            continue
+        if parent not in presence_roots and os.path.realpath(parent) not in presence_roots:
+            continue
+        try:
+            fd_st = os.stat(fd_path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        if not stat.S_ISREG(fd_st.st_mode):
+            continue
+        entry_path = os.path.join(presence_dir, filename)
+        try:
+            entry_st = os.lstat(entry_path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return None
+        if not stat.S_ISREG(entry_st.st_mode):
+            continue
+        if (fd_st.st_dev, fd_st.st_ino) != (entry_st.st_dev, entry_st.st_ino):
+            continue
+        locks.add(filename[:-5])
+    if deadline is not None:
+        remaining_seconds(deadline)
+    if len(locks) != 1:
+        return None
+    conv_id = next(iter(locks))
+    if not conv_id or conv_id in (".", "..") or not AGY_CONV_ID.fullmatch(conv_id):
+        return None
+    return conv_id
+
+
+def agy_transcript(terminal, *, deadline=None):
+    """Resolve the transcript path of a live `agy` terminal via its single open presence lock, or None."""
+    if deadline is not None:
+        remaining_seconds(deadline)
+    if not AGY_HOME or not PROC_ROOT or not os.path.isdir(PROC_ROOT):
+        return None
+    agy_home = os.path.expanduser(os.fspath(AGY_HOME))
+    tpid = _pos_int(terminal.get("pid"))
+    if tpid is None:
+        return None
+    pid, ident = _agy_process_pid(terminal, deadline=deadline)
+    if pid is None:
+        return None
+    conv_id = _agy_presence_id(pid, agy_home, deadline=deadline)
+    if not conv_id:
+        return None
+    after = _proc_owned_by(pid, tpid, deadline=deadline)
+    if after != ident or _proc_is_agy(pid) is not True:
+        return None
+    brain_dir = os.path.join(agy_home, "brain")
+    transcript = os.path.join(brain_dir, conv_id, _common.AGY_TRANSCRIPT)
+    if os.path.islink(transcript) or not os.path.isfile(transcript):
+        return None
+    expected = os.path.join(os.path.realpath(brain_dir), conv_id, _common.AGY_TRANSCRIPT)
+    if os.path.realpath(transcript) != expected:
+        return None
+    if deadline is not None:
+        remaining_seconds(deadline)
+    return transcript
+
+
 def transcript_tokens(path, agent, *, deadline=None):
     """Input-side context token count of the last valid assistant message, or None.
 
     Claude Code: input_tokens + cache_read_input_tokens + cache_creation_input_tokens.
     Pi: input + cacheRead + cacheWrite.
+    agy: input_tokens + cache_read_tokens of the last PLANNER_RESPONSE row with status DONE.
     Preserves a measured zero; returns None when input-side usage is absent or invalid.
     Sidechain and API-error records are ignored before compaction boundaries apply.
     Checks the deadline before, periodically during, and after the scan (local file reads
     are not supervised by a separate thread or process).
     """
     last = None
-    if agent in PI_AGENTS:
+    if agent == "agy":
+        keys = ("input_tokens", "cache_read_tokens")
+    elif agent in PI_AGENTS:
         keys = ("input", "cacheRead", "cacheWrite")
     else:
         keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
@@ -951,6 +1582,11 @@ def transcript_tokens(path, agent, *, deadline=None):
                 except json.JSONDecodeError:
                     continue
                 if not isinstance(entry, dict):
+                    continue
+                if agent == "agy":
+                    if entry.get("type") != "PLANNER_RESPONSE" or entry.get("status") != "DONE":
+                        continue
+                    last = _input_usage(entry, keys)
                     continue
                 if entry.get("isSidechain") or entry.get("isApiErrorMessage"):
                     continue
@@ -976,7 +1612,7 @@ def transcript_tokens(path, agent, *, deadline=None):
 def coordinator_context(terminal, deadline):
     """Resolve coordinator transcript path and input-side token count: (path, tokens).
 
-    Claude Code and Pi use ask.core_transcript.
+    Claude Code and Pi use ask.core_transcript; agy resolves its single open presence lock under PROC_ROOT.
     """
     if not terminal:
         return None, None
@@ -984,13 +1620,17 @@ def coordinator_context(terminal, deadline):
     try:
         info = core_info(terminal)
         agent = info.get("agent") or terminal_agent(terminal)
-        path, _, _ = ask.core_transcript(info, None, 0, None, 0, 0)
-        remaining_seconds(deadline)
-        if not path and agent == "claude":
-            tpid = _pos_int(terminal.get("pid"))
-            if tpid is not None and tpid != info.get("pid"):
-                path, _, _ = ask.core_transcript(dict(info, pid=tpid), None, 0, None, 0, 0)
-                remaining_seconds(deadline)
+        if agent == "agy":
+            path = agy_transcript(terminal, deadline=deadline)
+            remaining_seconds(deadline)
+        else:
+            path, _, _ = ask.core_transcript(info, None, 0, None, 0, 0)
+            remaining_seconds(deadline)
+            if not path and agent == "claude":
+                tpid = _pos_int(terminal.get("pid"))
+                if tpid is not None and tpid != info.get("pid"):
+                    path, _, _ = ask.core_transcript(dict(info, pid=tpid), None, 0, None, 0, 0)
+                    remaining_seconds(deadline)
     except (OSError, UnicodeError):
         return None, None
     if not path:
@@ -1199,14 +1839,52 @@ def _validate_catalog():
                 raise _ValidationError(f"invalid {machine_path}: 'launch' must be an object")
 
 
-def build_shell_launch(terminal, item, cfg, seen_terminals, deadline):
-    """Build the shell command line for launching an agent using spawn.py's shared builder.
+def resolve_launch(item, spec, cfg, deadline, target=None):
+    """The resolved launch of a plan item with the steps of spawn.py main: apply_table (the table of the run,
+    spawn.TABLE) for a table choice, resolve, check_table_account. An exact label is never looked up in the table, as
+    before the table. `target`: the words `<harness> <model> [<thinking>]` of a handoff command for the new
+    coordinator (item role "coordinator"), resolved as spawn.py gets them from handoff.py, with apply_table. A refusal
+    raises _ValidationError; the run resolves each launch before the first launch."""
+    if target is None:
+        harness, model, thinking = text_inputs(spec)
+        account, table_step = item.get("account"), spec.get("table") is not None
+    else:
+        words = target.split()
+        account = handoff.ROLES_ACCOUNTS.get(words[0])
+        harness, model, thinking = "claude" if account else words[0], words[1], (words[2:] or [None])[0]
+        table_step = True
+    opts = {"harness": harness, "role": item["role"], "account": account, "model": model,
+            "thinking": thinking, "interactive": False, "strict": False}
+    _validate_catalog()  # a bad catalog keeps its own error, before the lookups of the model
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            if table_step:
+                opts = spawn.apply_table(opts)
+            # Compute model lookup budget right at the lookup call.
+            lookup_timeout = remaining_seconds(deadline, cap=60)
+            resolved = spawn.resolve(opts, cfg, lookup_timeout=lookup_timeout)
+            spawn.check_table_account(resolved, account is not None)
+            remaining_seconds(deadline)
+    except SystemExit as exc:
+        if time.monotonic() >= deadline:
+            raise _DeadlineExceeded() from None
+        msg = err.getvalue().strip() or (str(exc.code) if isinstance(exc.code, str) else f"spawn builder exit {exc.code}")
+        raise _ValidationError(msg) from None
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise _ValidationError(f"could not build launch command: {exc}") from None
+    return resolved
 
-    Sets item["harness"] and item["name"].
+
+def build_shell_launch(terminal, item, resolved, cfg, seen_terminals, deadline):
+    """Build the shell command line for launching the resolved agent `resolved` (resolve_launch) using spawn.py's
+    shared builder.
+
+    Sets item["harness"], item["name"], item["session"] and item["program"] (the executable that the command starts);
+    for agy, build_command writes the role prompt file of `name`.
     """
-    harness, model, thinking = map_label(item["model"], item.get("thinking"))
     name = make_name(core_project(terminal), item["role"], seen_terminals)
-    item["harness"], item["name"] = harness, name
+    item["harness"], item["name"] = resolved["harness"], name
     seen_terminals.append({"name": name})
     try:
         cwd = (terminal.get("foreground") or {}).get("cwd") or terminal.get("cwd") or os.getcwd()
@@ -1216,19 +1894,10 @@ def build_shell_launch(terminal, item, cfg, seen_terminals, deadline):
     err = io.StringIO()
     try:
         with contextlib.redirect_stderr(err):
-            # Compute model lookup budget right at the lookup call, after all setup work above.
-            lookup_timeout = remaining_seconds(deadline, cap=60)
-            resolved = spawn.resolve({
-                "harness": harness,
-                "role": item["role"],
-                "account": item.get("account"),
-                "model": model,
-                "thinking": thinking,
-                "interactive": False,
-                "strict": False,
-            }, cfg, lookup_timeout=lookup_timeout)
             remaining_seconds(deadline)
-            _, _, argv = spawn.build_command(resolved, cfg, name, cwd, write=True)
+            executable, _, argv = spawn.build_command(resolved, cfg, name, cwd, write=True)
+            item["session"] = resolved["session"]
+            item["program"] = executable
     except SystemExit as exc:
         if time.monotonic() >= deadline:
             raise _DeadlineExceeded() from None
@@ -1242,42 +1911,252 @@ def build_shell_launch(terminal, item, cfg, seen_terminals, deadline):
 HANDOFF_TASK_ROLES = ("researcher", "worker", *REVIEWER_SLOTS)
 
 
-def handoff_roles_value(roles):
-    """Return `<role>:<harness>:<model>[:<thinking>],...` for the task roles and reviewer slots of the payload, or None.
+# ---------------------------------------------------------------------------
+# The texts of the role choices: the role models line, the value of the notice record, the `roles=` value and the
+# target of the handoff command. Each choice has one form in a text: a table choice the name of its row, an exact choice
+# its exact launch. With a valid model table, the helper reads each text back with the reader of the new coordinator
+# (spawn.py, handoff.py) before it uses the text, and compares each choice (choice_key: the launch, the row and the
+# kind of account) and its row with those that it resolved from the saved choice itself.
+# ---------------------------------------------------------------------------
+def launch_row(table, launch):
+    """The name of the one row of `table` that gives the final launch `launch` (spawn.effective) on one of its accounts,
+    at one of its levels or with no level; None when no row or more than one row gives it. An exact ID that more than
+    one row gives names no row: the helper does not pick one of them."""
+    rows = set()
+    for row in (table or {}).get("rows", []):
+        if row["harness"] != launch[0]:
+            continue
+        for account in row["accounts"]:
+            hits = (model_table.row_launch(table, row, account=account, thinking=level)
+                    for level in (None, *row["thinking"]))
+            if any(spawn.effective(dict(hit, account=hit["claude_account"])) == launch for hit in hits):
+                rows.add(row["alias"])
+    return rows.pop() if len(rows) == 1 else None
+
+
+def choice_key(table, inputs, fixed):
+    """The key of a role choice: what the owner chose, not only the launch of today. The one compare of choices of the
+    helper: the equal-skip of the Start notice and the check that a recorded notice is still the newest source
+    (notice_still_newest), and the read-back of each text (guarded_text: the roles= value of a planned handoff, the
+    notice record, the role models line, the handoff target).
+
+    `inputs`: resolved role inputs (spawn.effective takes them; `table`: the launch of a row of the model `table`).
+    `fixed`: the choice names its account (an --account, or claude1 to claude3).
+    - ("follows", row, final launch): a name of a row with more than one account, with no account. Each launch takes
+      the active account of the row, so this choice never equals a fixed account with the same launch today.
+    - ("fixed", row, final launch): each other choice: an exact model ID, a name with its account, a name of a row with
+      one account. The row of a name is its row; the row of an exact ID is the one row that gives its launch
+      (launch_row), else None. So two rows with the same launch differ, and a name and its exact inputs stay equal
+      where one row gives the launch: `--account 2 --model opus5.5medium` and its exact inputs, `slughigh` and
+      `slug-model-high`. An exact ID that more than one row gives equals none of their names."""
+    hit = inputs.get("table")
+    launch = spawn.effective(inputs)
+    if hit is not None and not fixed and len(hit["accounts"]) > 1:
+        return "follows", hit["row"], launch
+    return "fixed", (hit["row"] if hit is not None else launch_row(table, launch)), launch
+
+
+def inputs_key(table, inputs):
+    """choice_key of role inputs as a reader of spawn.py gave them, resolved with `table` as the role models check of
+    spawn.py resolves them (model_table.normalize_inputs); ("unusable", text, cause) for inputs that do not resolve."""
+    resolved = model_table.normalize_inputs(table, inputs)
+    if resolved.get("unusable"):
+        return "unusable", resolved.get("model"), resolved["unusable"]
+    return choice_key(table, resolved, fixed=bool(inputs.get("account")))
+
+
+def _key_and_row(inputs, fixed):
+    """(choice_key, row) of resolved role inputs with the model table of the run: the row is (row name, account) of the
+    table row of the inputs (`table`), else None. A text keeps the name of a table choice also where choice_key gives
+    its exact ID the same key (one row gives the launch): only a name gets the checks of the row in spawn.py
+    (check_table_account: the login, the quota)."""
+    hit = inputs.get("table")
+    return choice_key(run_table()[0], inputs, fixed), ((hit["row"], hit["account"]) if hit else None)
+
+
+def launch_key(spec):
+    """(choice_key, row) of a role choice of the payload, from the saved choice itself: a table choice gives its row
+    on the active account (model_table.row_launch) with no account of its own, an exact choice gives map_label with
+    the account of the entry and no row."""
+    choice = spec.get("table")
+    if choice is not None:
+        hit = model_table.row_launch(run_table()[0], choice["row"], thinking=choice["thinking"])
+        return _key_and_row({"harness": hit["harness"], "account": hit["claude_account"], "model": hit["model"],
+                             "thinking": hit["thinking"], "table": hit}, fixed=False)
+    harness, model, thinking = map_label(spec["model"], spec.get("thinking"))
+    return _key_and_row({"harness": harness, "account": spec.get("account"), "model": model, "thinking": thinking},
+                        fixed=True)
+
+
+def text_form(spec):
+    """The form of a role choice in a text, (harness, account, model, thinking, named): the table name of a table
+    choice (None when its row has no label shape), else the exact model of map_label with the account of the entry.
+    A table choice never gets the exact launch of its row: that text would drop the checks of the row."""
+    choice = spec.get("table")
+    if choice is None:
+        harness, model, thinking = map_label(spec["model"], spec.get("thinking"))
+        return harness, spec.get("account"), model, thinking, False
+    return (choice["harness"], None, choice["name"], choice["thinking"], True) if choice["label"] else None
+
+
+def read_launch(inputs):
+    """(choice_key, row) of role inputs that a reader of spawn.py gave, normalized as the role models check of
+    spawn.py does (model_table.normalize_inputs); None for no inputs or inputs that do not resolve."""
+    if not inputs:
+        return None
+    resolved = model_table.normalize_inputs(run_table()[0], inputs)
+    return None if resolved.get("unusable") else _key_and_row(resolved, fixed=bool(inputs.get("account")))
+
+
+def _quiet(step):
+    """The value of `step()`, or None when it exits (the `fail` of spawn.py or handoff.py), with its output kept out."""
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            return step()
+    except SystemExit:
+        return None
+
+
+def guarded_text(roles, keys, part, join, read, what):
+    """The text that `join` makes of `part(key, text_form)` for each key of `keys`, checked with `read` (the reader of
+    the new coordinator: text -> {key: (choice_key, row) or None}).
+
+    `part` raises _Unwritable for a form that the text cannot hold; that comes first. Then each choice must read back
+    as the same choice and its row (launch_key: choice_key, so a fixed account stays fixed and a name that follows
+    the active account stays a name that follows); else, and for a table choice whose row has no label shape, this
+    raises _ValidationError, and there is no text. The guard changes no form: a choice that does not read back changes
+    no other choice. With no valid model table, each choice gives its exact model, as before the table, with no
+    read-back."""
+    table, _ = run_table()
+    forms = {key: text_form(roles[key]) for key in keys}
+    if table is None:
+        return join([part(key, forms[key]) for key in keys])
+    parts = {key: part(key, form) for key, form in forms.items() if form is not None}
+    for key in keys:
+        if forms[key] is None:
+            raise _ValidationError(f"the {key} choice {roles[key]['model']} cannot go into {what}: its row has a name "
+                                   "with no label shape")
+    text = join([parts[key] for key in keys])
+    back = read(text) or {}
+    for key in keys:
+        want = launch_key(roles[key])
+        if back.get(key) != want:
+            launch = spawn.shown_inputs(dict(zip(("harness", "account", "model", "thinking"), want[0][-1])))
+            cause = (f"the name of its row {want[1][0]} back as that row ({launch}), and its exact launch would drop "
+                     "the checks of the row" if want[1] else f"its exact launch back as that launch ({launch})")
+            raise _ValidationError(f"the {key} choice {roles[key]['model']} cannot go into {what}: the readers of the "
+                                   f"new coordinator do not read {cause}")
+    return text
+
+
+def read_record_value(value):
+    """{key: (choice_key, row)} of the value of the notice record as spawn.py reads it (spawn.value_roles, the reader
+    of notice_record_source)."""
+    return {key: read_launch(inputs) for key, inputs in (spawn.value_roles(value) or {}).items()}
+
+
+def _section_launches(parsed):
+    """{key: (choice_key, row)} of the section of the handoff file that handoff.py writes for `parsed`."""
+    return {key: read_launch(inputs) for key, inputs in (spawn.section_roles(handoff.roles_section(parsed)) or {}).items()}
+
+
+def read_handoff_value(value):
+    """{key: (choice_key, row) or None} of a `roles=` value as the new coordinator reads it after the handoff:
+    handoff.parse_roles, the section of the handoff file (handoff.roles_section), spawn.section_roles.
+
+    Where parse_roles refuses the whole value, each part is read on its own: a part that it refuses reads as None, and
+    each other part keeps its reading. Where each part reads on its own and the whole value does not, each key reads
+    as None: the value as a whole must read."""
+    parsed = _quiet(lambda: handoff.parse_roles(value))
+    if parsed is not None:
+        return _section_launches(parsed)
+    out = {}
+    for one in value.split(","):
+        parsed = _quiet(lambda one=one: handoff.parse_roles(one))
+        out.update(_section_launches(parsed) if parsed is not None else {one.split(":")[0]: None})
+    return out if None in out.values() else dict.fromkeys(out)
+
+
+def roles_value(roles, read, what):
+    """`<role>:<harness>:<model>[:<thinking>],...` for the task roles and reviewer slots of the payload (guarded_text
+    with `read`), or None with no such role.
 
     A reviewer slot is its key (reviewer2 to reviewer4); a claude choice with an account has the harness field claude1,
-    claude2 or claude3, as handoff.py --roles reads it."""
-    parts = []
-    for role in HANDOFF_TASK_ROLES:
-        spec = (roles or {}).get(role)
-        if spec is None:
-            continue
-        harness, model, thinking = map_label(spec["model"], spec.get("thinking"))
-        fields = [role, harness + spec.get("account", ""), *(f for f in (model, thinking) if f)]
+    claude2 or claude3, as handoff.py --roles and spawn.value_roles read it. A table choice gives the harness and the
+    name of its row, for example reviewer:pi:astra:medium."""
+    keys = [role for role in HANDOFF_TASK_ROLES if role in (roles or {})]
+    if not keys:
+        return None
+
+    def part(role, form):
+        harness, account, model, thinking, _ = form
+        fields = [role, harness + (account or ""), *(f for f in (model, thinking) if f)]
         for field in fields:
             if not field or any(ch in field for ch in " ,:\t\n"):
-                raise _ValidationError(f"cannot pass the {role} choice to the handoff: bad value {field!r}")
-        parts.append(":".join(fields))
-    return ",".join(parts) or None
+                raise _Unwritable(f"cannot pass the {role} choice to the handoff: bad value {field!r}")
+        return ":".join(fields)
+
+    return guarded_text(roles, keys, part, ",".join, read, what)
+
+
+def handoff_roles_value(roles):
+    """The `roles=` value of the handoff command (roles_value), read back as the new coordinator reads it after the
+    handoff (read_handoff_value), or None."""
+    return roles_value(roles, read_handoff_value, "the roles= value")
+
+
+def notice_value(roles):
+    """The value of the notice record of a role models notice (roles_value), read back as spawn.py reads the record
+    (read_record_value), or None."""
+    return roles_value(roles, read_record_value, "the notice record")
+
+
+def read_target(text):
+    """{"coordinator": (choice_key, row)} of the target `<harness> <model> [<thinking>]` of a handoff command as
+    spawn.py reads it from handoff.py: claude1 to claude3 give --account, then apply_table (the step of spawn.py main
+    for --model)."""
+    words = text.split()
+    if len(words) not in (2, 3):
+        return {}
+    account = handoff.ROLES_ACCOUNTS.get(words[0])
+    opts = _quiet(lambda: spawn.apply_table({"harness": "claude" if account else words[0], "account": account,
+                                             "model": words[1], "thinking": words[2] if len(words) == 3 else None}))
+    return {"coordinator": _key_and_row(opts, fixed=bool(account))} if opts is not None else {}
+
+
+def handoff_target(coord_spec):
+    """The target `<harness> <model> [<thinking>]` of the handoff command for the coordinator choice (guarded_text).
+
+    The agy slug of an exact model carries the effort (gemini-4-neon-<effort>), so the target gives no second level. A
+    table name gives its level as its own argument, also for agy (`agy neon high`): spawn.py builds the slug of the row
+    from the level."""
+    def part(_, form):
+        harness, account, model, thinking, named = form
+        words = [harness + (account or ""), model, *([thinking] if thinking and (harness != "agy" or named) else [])]
+        if (account and harness != "claude") or any(not w or any(ch.isspace() for ch in w) for w in words):
+            raise _Unwritable(f"cannot pass the coordinator choice to the handoff: bad value {' '.join(words)!r}")
+        return " ".join(words)
+
+    return guarded_text({"coordinator": coord_spec}, ["coordinator"], part, lambda parts: " ".join(parts),
+                        read_target, "the target of the handoff command")
 
 
 def handoff_command(coord_harness, coord_spec, roles=None):
     """Build the slash command matching handoff_coordinator.md: <prefix> <harness> <model> [<thinking>] [roles=...].
 
-    `roles` is the validated payload roles; the task-role choices go into one `roles=` argument."""
+    `roles` is the validated payload roles; the task-role choices go into one `roles=` argument (handoff_roles_value),
+    after the target (handoff_target)."""
     if coord_harness == "claude":
         prefix = CLAUDE_HANDOFF_PREFIX
-    elif coord_harness in PI_AGENTS:
+    elif coord_harness in (*PI_AGENTS, "agy"):
         prefix = PLAIN_HANDOFF_PREFIX
     else:
         raise _ValidationError(f"unsupported coordinator harness for handoff: {coord_harness or 'unknown'}")
-    target_harness, target_model, target_thinking = map_label(coord_spec["model"], coord_spec.get("thinking"))
-    parts = [prefix, target_harness, target_model]
-    if target_thinking:
-        parts.append(target_thinking)
-    roles_value = handoff_roles_value(roles)
-    if roles_value:
-        parts.append(f"roles={roles_value}")
+    parts = [prefix, handoff_target(coord_spec)]
+    value = handoff_roles_value(roles)
+    if value:
+        parts.append(f"roles={value}")
     return " ".join(parts)
 
 
@@ -1302,22 +2181,40 @@ SLOT_RULE = ("The reviewer is slot 1, the main reviewer with the merge gate; rev
              "reviewer slots 2 to 4, the members of a council.")
 
 
+def read_notice(line):
+    """{key: (choice_key, row)} of a role models line as spawn.py reads it (spawn.notice_roles)."""
+    return {key: read_launch(inputs) for key, inputs in (spawn.notice_roles(line) or {}).items()}
+
+
 def role_models_notice(roles, *, prefix=START_NOTICE_PREFIX):
-    """The one-line role models notice for the task roles of the payload, or None with no task role."""
-    parts = []
-    for role in HANDOFF_TASK_ROLES:
-        spec = (roles or {}).get(role)
-        if spec is None:
-            continue
-        harness, model, thinking = map_label(spec["model"], spec.get("thinking"))
-        inputs = (f"--harness {harness}" + (f" --account {spec['account']}" if spec.get("account") else "")
-                  + f" --model {model}" + (f" --thinking {thinking}" if thinking else ""))
-        parts.append(f"{'researcher (also scout)' if role == 'researcher' else role}: {inputs}")
-    if not parts:
+    """The one-line role models notice for the task roles of the payload, or None with no task role. A table choice
+    gives the name of its row; a line in which it does not read back raises _ValidationError (guarded_text)."""
+    keys = [role for role in HANDOFF_TASK_ROLES if role in (roles or {})]
+    if not keys:
         return None
-    slots = any(slot in (roles or {}) for slot in EXTRA_SLOTS)
-    return (f'{prefix} The owner chose these role models in the window "Role models": '
-            + "; ".join(parts) + ". " + NOTICE_RULES + (" " + SLOT_RULE if slots else ""))
+    slots = any(slot in roles for slot in EXTRA_SLOTS)
+
+    def part(role, form):
+        harness, account, model, thinking, _ = form
+        inputs = (f"--harness {harness}" + (f" --account {account}" if account else "") + f" --model {model}"
+                  + (f" --thinking {thinking}" if thinking else ""))
+        return f"{'researcher (also scout)' if role == 'researcher' else role}: {inputs}"
+
+    def join(parts):
+        return (f'{prefix} The owner chose these role models in the window "Role models": '
+                + "; ".join(parts) + ". " + NOTICE_RULES + (" " + SLOT_RULE if slots else ""))
+
+    return guarded_text(roles, keys, part, join, read_notice, "the role models line")
+
+
+def copy_text(roles):
+    """The `role_models_text` of a dry run (the Copy text), or None with no task role or a choice that cannot go into
+    the line. The Copy text and `start_refusal` are independent: start_refusal names such a choice only when the run
+    sends a text with it (plan_notice, a planned handoff)."""
+    try:
+        return role_models_notice(roles, prefix=COPY_NOTICE_PREFIX)
+    except _ValidationError:
+        return None
 
 
 def _notice_record_path():
@@ -1371,38 +2268,66 @@ def remove_notice_record(address, value, cpid, tpid):
 
 def notice_still_newest(plan, value):
     """True when the recorded notice `value` of the coordinator is still the role models source in force for
-    spawn.py: no newer role models line in the transcript of the coordinator gives other inputs.
+    spawn.py: no newer role models line in the transcript of the coordinator gives another choice (choices_key). A
+    pasted name that follows the active account is another choice than a fixed account with the same launch today,
+    and the reverse.
 
-    A coordinator whose transcript cannot be read gives False: a newer paste cannot be ruled out."""
+    spawn.py reads no agy transcript, so for agy the record stays the newest source. A Claude Code or Pi coordinator
+    whose transcript cannot be read gives False: a newer paste cannot be ruled out."""
     entry = read_notice_record().get(plan["coordinator"]["address"]) or {}
+    if (plan.get("coord_identity") or {}).get("harness") == "agy":
+        return True
     path = plan.get("coord_transcript")
-    lines = spawn.transcript_sources(path) if path else None
-    if lines is None:
-        return False
-    recorded = spawn.value_roles(value)
-    newest = spawn.newest_source([*lines, {"time": entry.get("time"), "roles": recorded}])
-    return newest["roles"] == recorded
+    # One snapshot of the model table for the parse and the comparison. A table that is not valid compares the
+    # inputs as written (spawn.py refuses each launch with it anyway).
+    try:
+        table = model_table.load()
+    except model_table.TableError:
+        table = None
+    saved, spawn.TABLE = spawn.TABLE, table
+    try:
+        lines = spawn.transcript_sources(path) if path else None
+        if lines is None:
+            return False
+        recorded = spawn.value_roles(value)
+        newest = spawn.newest_source([*lines, {"time": entry.get("time"), "roles": recorded}])
+    finally:
+        spawn.TABLE = saved
+    return choices_key(table, newest["roles"]) == choices_key(table, recorded)
+
+
+def choices_key(table, roles):
+    """{role: inputs_key} of the role inputs of a source, each name of the model table resolved with `table`."""
+    return {role: inputs_key(table, inputs) for role, inputs in (roles or {}).items()}
 
 
 def plan_notice(plan, roles):
-    """The role models notice of a plan: None, {"skip": reason}, or {"value": ..., "text": ...}.
+    """The role models notice of a plan: None, {"skip": reason}, {"refusal": reason} or {"value": ..., "text": ...}.
 
-    A notice needs a live coordinator, no handoff and one or more task roles. An equal entry in the record skips it
-    only while that notice is still the role models source in force (notice_still_newest): after a paste of other
-    role models, the same Start sends its notice again."""
+    A notice needs a live coordinator, no handoff and one or more task roles. A choice that the value of the notice
+    record cannot hold (_Unwritable) skips the notice, as before the model table. A value or a line that does not read
+    back gives the refusal (start_refusal): the run sends no notice that drops a row or reads as another launch. An
+    equal entry in the record skips the notice only while that notice is still the role models source in force
+    (notice_still_newest): after a paste of another choice, also one with the same launch today and the other kind of
+    account (fixed, or a name that follows the active account), the same Start sends its notice again."""
     coordinator = plan["coordinator"]
     if not coordinator or plan["do_handoff"]:
         return None
     try:
-        value = handoff_roles_value(roles)
-    except _ValidationError as exc:
+        value = notice_value(roles)
+    except _Unwritable as exc:
         return {"skip": f"role models notice not sent: {exc}"}
+    except _ValidationError as exc:
+        return {"refusal": str(exc)}
     if not value:
         return None
     ident = plan["coord_identity"]
     if notice_already_sent(coordinator["address"], value, ident["cpid"], ident["tpid"]) and notice_still_newest(plan, value):
         return None
-    return {"value": value, "text": role_models_notice(roles)}
+    try:
+        return {"value": value, "text": role_models_notice(roles)}
+    except _ValidationError as exc:
+        return {"refusal": str(exc)}
 
 
 def validate_launch_reread(state, fresh, space, orig_tab, orig_fg, role, raw_record):
@@ -1635,7 +2560,7 @@ def input_area(screen):
     """(input, hidden) of `screen` (the text of `terminal.read`): the chat input squashed (_squash), or None when the
     screen shows no input box; `hidden` is True when a rule of the box has a scroll marker (STAGE_SCROLL_MARK).
 
-    The input box is the lines between the last two rules: Claude Code and Pi draw it there, and the history and the
+    The input box is the lines between the last two rules: Claude Code, Pi and agy draw it there, and the history and the
     transcript are above it. Text outside the box never counts as the input. The core joins soft-wrapped rows; a
     harness wraps its input over more rows of the box, and the squash joins those rows again, so a wrapped command
     matches as one text.
@@ -2049,6 +2974,48 @@ def send_handoff_child(job):
     sys.exit(EXIT["ok"] if outcome == "ok" else EXIT["failed"])
 
 
+def send_agy_role_prompts(deadline):
+    """Send the first message of spawn.py (agy_first_message) to each pending agy pane, without waiting for its turn.
+
+    Waits at most AGY_READY_SECONDS in total for the ready status of the panes; each read is bounded by that shared
+    cutoff, and a pane that is not ready at the cutoff gets "not sent" (the run goes on). A send that starts keeps the
+    run deadline, so its outcome is known. Sends with `--if idle` for an idle pane. Emits one launch line for each
+    pane: first_message "sent" (delivered, the turn is not confirmed) or "not sent" with first_message_error.
+    """
+    start = time.monotonic()
+    ready_end = min(start + AGY_READY_SECONDS, deadline)
+    seen = {}
+    while _agy_pending:
+        for entry in list(_agy_pending):
+            if time.monotonic() >= ready_end:
+                break
+            try:
+                status, reason = spawn.agy_ready_state(*bounded_core_get(entry["terminal"], ready_end), entry["program"])
+            except _DeadlineExceeded:
+                break
+            if status == "wait":
+                seen[entry["terminal"]] = reason
+                continue
+            if status == "ready":
+                first_message = spawn.agy_first_message(entry["name"], entry["role"], entry["session"])
+                outcome, detail = run_hc_send(entry["terminal"], first_message,
+                                              if_idle=(reason == "idle"), deadline=deadline)
+                entry["result"] = (True, None) if outcome == "ok" else (False, detail)
+            else:
+                entry["result"] = (False, reason)
+            flush_agy_entry(entry)
+        if not _agy_pending:
+            break
+        if time.monotonic() + AGY_POLL_SECONDS >= ready_end:
+            waited = round(time.monotonic() - start)
+            for entry in list(_agy_pending):
+                last = seen.get(entry["terminal"]) or "the terminal was not read"
+                entry["result"] = (False, f"agy gave no ready status in {waited} seconds; {last}")
+                flush_agy_entry(entry)
+            break
+        time.sleep(AGY_POLL_SECONDS)
+
+
 def send_role_models_notice(coord_addr, notice, space, coord_identity, deadline, done):
     """Send the role models notice to the coordinator at its prompt; a skip goes to stderr and writes no record.
 
@@ -2089,9 +3056,21 @@ def send_role_models_notice(coord_addr, notice, space, coord_identity, deadline,
 
 
 def main(argv=None):
-    global _times, _run_start, _answer_command
+    global _table
+    saved_table = spawn.TABLE
+    try:
+        _run(argv)
+    finally:
+        # An in-process caller (a test) gets spawn.TABLE back, and the next run reads the table again.
+        _table, spawn.TABLE = None, saved_table
+
+
+def _run(argv=None):
+    global _times, _run_start, _answer_command, _table
+    _table = None
     _run_start = time.monotonic()
     deadline = _run_start + RUN_LIMIT_SECONDS
+    _agy_pending.clear()
     _times = None
     _answer_command = None
     _open_steps.clear()
@@ -2133,11 +3112,16 @@ def main(argv=None):
                     "handoff": False,
                     "handoff_command": None,
                     "role_models": False,
-                    "role_models_text": role_models_notice(roles, prefix=COPY_NOTICE_PREFIX),
+                    "role_models_text": copy_text(roles),
                     "launch": [],
                     "skip": [],
+                    "table_roles": table_roles(roles),
+                    "start_refusal": start_refusal({"launch": [], "do_handoff": False, "coordinator": None}, roles),
                 })
             else:
+                refusal = start_refusal({"launch": [], "do_handoff": False, "coordinator": None}, roles)
+                if refusal:
+                    fail_run(refusal, done)
                 emit(with_times({"version": VERSION, "ok": True, "done": 0}))
             return
 
@@ -2167,27 +3151,51 @@ def main(argv=None):
                 "handoff": do_handoff,
                 "handoff_command": _answer_command,
                 "role_models": bool(notice and "text" in notice),
-                "role_models_text": role_models_notice(roles, prefix=COPY_NOTICE_PREFIX),
+                "role_models_text": copy_text(roles),
                 "launch": launch,
                 "skip": skip,
+                "table_roles": table_roles(roles),
+                "start_refusal": start_refusal(plan, roles, notice),
             })
             return
 
         cfg = load_roles_config()
         seen_terminals = list(terminals)
+        # A choice that Start cannot carry refuses the whole run before the first launch, with no fallback to another
+        # account: the start refusal of the dry run (table_check, the read-back of the texts), then below each launch
+        # with the steps of spawn.py.
+        refusal = start_refusal(plan, roles, notice)
+        if refusal:
+            fail_run(refusal, done)
         # Build the handoff command before any launch: a choice that cannot go into it refuses the run first.
         handoff_cmd = handoff_command(coord_identity["harness"], roles["coordinator"], roles) if do_handoff else None
 
         # Report plan-time skips on stderr (one line per skipped terminal, excluding a coordinator
         # scheduled for handoff; a handoff skip reason is already combined into the plan entry).
-        handoff_target = coordinator["address"] if do_handoff and coordinator else None
+        handoff_terminal = coordinator["address"] if do_handoff and coordinator else None
         for entry in skip:
-            if entry["terminal"] == handoff_target:
+            if entry["terminal"] == handoff_terminal:
                 continue
             log_skip(entry["terminal"], entry["reason"])
 
         if launch:
             start_step("launch")
+        resolved = {}
+        for item in launch:
+            spec = roles["researcher" if item["role"] == "scout" else item["role"]]
+            try:
+                resolved[item["terminal"]] = resolve_launch(item, spec, cfg, deadline)
+            except (_ValidationError, OSError) as exc:
+                fail_run(f"could not build launch for {item['terminal']}: {exc}", done)
+        # The new coordinator of a planned handoff: with a model table, resolve the target of the handoff command as
+        # spawn.py gets it from handoff.py, with the same steps, so a target that spawn.py would refuse refuses the run
+        # before the first send. With no table file, the handoff is staged as before the table.
+        if do_handoff and run_table()[0] is not None:
+            try:
+                resolve_launch({"role": "coordinator"}, roles["coordinator"], cfg, deadline,
+                               target=handoff_target(roles["coordinator"]))
+            except (_ValidationError, OSError) as exc:
+                fail_run(f"could not build the launch of the new coordinator: {exc}", done)
         for item in launch:
             remaining_seconds(deadline)
             addr = item["terminal"]
@@ -2198,7 +3206,7 @@ def main(argv=None):
             # After `hc get`, validation reads no state file (pane record, job file, transcript), and `hc send`
             # follows directly.
             try:
-                cmd_line = build_shell_launch(orig_terminal, item, cfg, seen_terminals, deadline)
+                cmd_line = build_shell_launch(orig_terminal, item, resolved[addr], cfg, seen_terminals, deadline)
             except (_ValidationError, OSError) as exc:
                 fail_run(f"could not build launch for {addr}: {exc}", done)
             raw_record = _read_raw_record(addr)
@@ -2213,7 +3221,11 @@ def main(argv=None):
             if outcome != "ok":
                 fail_run(detail, done)
             done += 1
-            emit({"version": VERSION, "action": "launch", "terminal": addr, "ok": True})
+            if item.get("harness") == "agy":
+                _agy_pending.append({"terminal": addr, "name": item["name"], "program": item["program"],
+                                     "role": item["role"], "session": item["session"]})
+            else:
+                emit({"version": VERSION, "action": "launch", "terminal": addr, "ok": True})
         end_step("launch")
 
         if do_handoff:
@@ -2259,15 +3271,17 @@ def main(argv=None):
 
         if notice and "skip" in notice:
             log_skip(coordinator["address"], notice["skip"])
-        elif notice:
+        elif notice and "text" in notice:
             with timed("notice"):
                 send_role_models_notice(coordinator["address"], notice, space, coord_identity, deadline, done)
 
+        send_agy_role_prompts(deadline)
         remaining_seconds(deadline)
         emit(with_times({"version": VERSION, "ok": True, "done": done}))
     except _DeadlineExceeded:
         fail_run("run time limit exceeded", done)
-    except (_ActionError, _ValidationError) as exc:
+    except (_ActionError, _ValidationError, model_table.Refusal) as exc:
+        # A refusal of the model table is a refusal line of the helper, never a traceback.
         fail_run(str(exc), done)
     except Exception as exc:
         traceback.print_exc(file=sys.stderr)

@@ -1,6 +1,6 @@
 # After the install
 
-This page is for the time after [the install](INSTALL.md). Each task below is one change to the profile directory `<profile>`, or one command in the clone `<clone>`. Use the `PI_CODING_AGENT_DIR` of the profile for each `pi` command.
+This page is for the time after [the install](INSTALL.md). Each task below is one change to the profile directory `<profile>`, or one command in the clone `<clone>`. The examples use `main` as the [default profile](INSTALL.md#default-commands). A kit launcher overrides `PI_CODING_AGENT_DIR`. To select another profile, replace `pi` with its launcher name.
 
 ## Get a new version of the kit
 
@@ -37,9 +37,11 @@ diff "$HOME/tenant-pi/config/settings.example.json" "$HOME/.pi/profiles/main/set
 
 ## Add a second profile
 
-Run `./install.sh --new <name> --shell bash --with none --yes`, or answer its prompts. Choose `zsh` for Zsh. The name selects both `~/.pi/profiles/<name>` and its managed alias. Existing names are refused. Profiles share the clone, but not login or session files. A memory module can use shared storage.
+Run `./install.sh --new <name> --shell bash --with none --yes`, or answer its prompts. Choose `zsh` for Zsh. The name selects both `~/.pi/profiles/<name>` and its managed alias. A Bash or Zsh install also makes this profile the default for `pi`. Use `--shell none` to leave the commands alone. Existing names are refused. Profiles share the clone, but not login or session files. A memory module can use shared storage.
 
 ## Remove the kit
+
+For the last profile, remove the kit alias blocks from the startup file. Remove only the kit commands in `~/.local/bin`: the named launcher, `pi` link and `pi-core` wrapper. Remove the kit links in `~/.local/share/tenant-pi/profile-bin`. Leave the underlying Pi executable and `~/.pi/core` in place.
 
 1. Remove the links of the kit in `~/.claude/skills`. Each one points into `<clone>/packages/tenantext/skills`.
 2. Remove the Claude Code plugin of the kit: `claude plugin uninstall tenantext@tenantext --scope user`, then `claude plugin marketplace remove tenantext`.

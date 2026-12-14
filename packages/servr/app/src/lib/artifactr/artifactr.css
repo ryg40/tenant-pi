@@ -1,12 +1,6 @@
 /* The Artifactr app pages: the main list (table and gallery) and the archive. The rules follow the classic page
    (packages/servr/server/web/index.css); each rule sits below .artifactr, so the other app pages keep their look. */
 .artifactr {
-	/* A live preview is a frame of 1200px by 750px (16:10), scaled down: the card of the gallery and the peek of the
-	   table. */
-	--card-scale: 0.28;
-	--peek-w: 384px;
-	--peek-h: 240px;
-	--peek-scale: 0.32;
 	/* The size container of the narrow table (the @container rule below). It holds the table and the Sort select, so
 	   both change at one width. */
 	container: artifactr / inline-size;
@@ -79,6 +73,33 @@
 	font-weight: 700;
 }
 
+/* The button "New only": the look of a view button in its own frame. With no new row it is off and muted. */
+.artifactr .new-only {
+	padding: 5px 12px;
+	border: 1px solid var(--strong-border);
+	border-radius: 7px;
+	background: transparent;
+	color: var(--txt);
+	font: inherit;
+	font-variant-numeric: tabular-nums;
+	cursor: pointer;
+}
+
+.artifactr .new-only:hover:enabled {
+	background: var(--accent-soft);
+}
+
+.artifactr .new-only[aria-pressed='true'] {
+	background: var(--btn-bg);
+	color: var(--btn-fg);
+	font-weight: 700;
+}
+
+.artifactr .new-only:disabled {
+	color: var(--mute);
+	cursor: default;
+}
+
 .artifactr .sorter {
 	display: inline-flex;
 	align-items: center;
@@ -108,12 +129,6 @@
 	border-bottom: 1px solid var(--hair);
 	text-align: left;
 	vertical-align: middle;
-}
-
-/* The spacer rows of a long table (LongList.svelte) hold the place of the rows away from the window. */
-.artifactr td.spacer {
-	padding: 0;
-	border: 0;
 }
 
 .artifactr thead th {
@@ -170,8 +185,7 @@
 	white-space: nowrap;
 }
 
-/* The preview cell: a small static tile with the type. A live preview comes on demand: the peek of the table, the
-   cards of the gallery. */
+/* Keep the type tile under the stored picture until it loads. */
 .artifactr .thumb {
 	width: 4.4rem;
 	padding-right: 0;
@@ -202,52 +216,24 @@
 	text-transform: uppercase;
 }
 
-/* A live view of the artifact, scaled down, over the tile. The white of the frame is the paper of a page that sets
-   no background, as in a browser tab. */
-.artifactr .thumb iframe,
-.artifactr .peek iframe {
+.artifactr .thumb img {
 	position: absolute;
-	top: 0;
-	left: 0;
-	border: 0;
-	transform-origin: 0 0;
-	pointer-events: none;
-	background: white;
-	opacity: 0;
-	transition: opacity 0.15s ease-out;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
 }
 
-.artifactr .thumb iframe.ready,
-.artifactr .peek iframe.ready {
-	opacity: 1;
+.artifactr .pager {
+	display: flex;
+	align-items: center;
+	gap: 16px;
+	margin: 10px 0;
 }
 
-@media (prefers-reduced-motion: reduce) {
-	.artifactr .thumb iframe,
-	.artifactr .peek iframe {
-		transition: none;
-	}
-}
-
-.artifactr .peek {
-	position: fixed;
-	z-index: 5;
-	top: 0;
-	left: 0;
-	width: var(--peek-w);
-	height: var(--peek-h);
-	overflow: hidden;
-	border: 1px solid var(--strong-border);
-	border-radius: 9px;
-	background: var(--rail);
-	box-shadow: 0 8px 28px var(--shadow);
-	pointer-events: none;
-}
-
-.artifactr .peek iframe {
-	width: calc(var(--peek-w) / var(--peek-scale));
-	height: calc(var(--peek-h) / var(--peek-scale));
-	transform: scale(var(--peek-scale));
+.artifactr .pager button:disabled {
+	color: var(--mute);
+	cursor: default;
 }
 
 .artifactr a.title {
@@ -261,6 +247,20 @@
 
 .artifactr .name .title {
 	display: block;
+}
+
+/* The mark "New" of a row that the signed-in user has not opened: a word in the colors of the count badge of the band. */
+.artifactr .new-mark {
+	display: inline-block;
+	margin-left: 6px;
+	padding: 0 6px;
+	border-radius: 999px;
+	background: var(--brand);
+	color: var(--brand-ink);
+	font-size: 0.75em;
+	font-weight: 700;
+	line-height: 1.5;
+	vertical-align: 0.1em;
 }
 
 .artifactr .file:empty {
@@ -416,29 +416,6 @@
 	padding-bottom: 14px;
 }
 
-/* The browser skips the layout and paint of the content of a card away from the window; the find of the browser still
-   reaches its title. Before its first paint a card is 300px high inside its padding; then it keeps its last height.
-   The first 12 cards (a first screen of 4 columns by 3 rows) always paint, so the first screen waits for no check of
-   the distance to the window. */
-.artifactr .gallery > .card:nth-child(n + 13) {
-	content-visibility: auto;
-	contain-intrinsic-size: auto 300px;
-}
-
-/* The gallery of a long list (LongList.svelte): each virtual row is a grid of --cols cards. */
-.artifactr .gallery-row {
-	display: grid;
-	grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr));
-	gap: 14px;
-	padding-bottom: 14px;
-}
-
-/* No scroll anchoring in the list: while the long list measures its rows, the anchor moved the page back during a
-   touch scroll. */
-.artifactr .list {
-	overflow-anchor: none;
-}
-
 .artifactr .card {
 	position: relative;
 	display: flex;
@@ -493,20 +470,6 @@
 	text-align: center;
 }
 
-/* A large page gets its live preview only on demand: the tile of its card says how. */
-.artifactr .card.large .tile::after {
-	content: 'Large page, ' attr(data-size) '. Point at the card to load the preview.';
-	font: 400 var(--fs-11)/1.4 var(--sans);
-	letter-spacing: 0;
-	text-transform: none;
-}
-
-.artifactr .card .thumb iframe {
-	width: calc(100% / var(--card-scale));
-	height: calc(100% / var(--card-scale));
-	transform: scale(var(--card-scale));
-}
-
 /* A click on a card opens the viewer: the title link covers the card. The repo button, the actions and the
    download link stay above it. */
 .artifactr .card a.title::after {
@@ -526,16 +489,11 @@
 	outline: 0;
 }
 
-/* The ring stays inside the card: content-visibility (above) clips what a card paints outside its box. */
+/* The ring stays inside the card. */
 .artifactr .card a.title:focus-visible::after {
 	outline: 2px solid var(--focus);
 	outline-offset: -4px;
 	border-radius: 9px;
-}
-
-/* The Load preview button of a large card shows only on a screen with no hover (see below). */
-.artifactr button.load {
-	display: none;
 }
 
 /* A touch screen (a coarse pointer): each control is a target of at least 44px by 44px, and the buttons of a row stand
@@ -544,6 +502,7 @@
 	.artifactr .row-action,
 	.artifactr a.download,
 	.artifactr .views button,
+	.artifactr .new-only,
 	.artifactr button.repo,
 	.artifactr thead button,
 	.artifactr .filter,
@@ -582,26 +541,6 @@
 	}
 }
 
-/* A screen with no hover cannot point at a card: a large card asks for a tap on its Load preview button. */
-@media (hover: none) {
-	.artifactr .card.large .tile::after {
-		content: 'Large page, ' attr(data-size) '.';
-	}
-
-	.artifactr .card .thumb {
-		position: relative;
-	}
-
-	.artifactr .card button.load {
-		display: block;
-		position: absolute;
-		bottom: 12px;
-		left: 50%;
-		transform: translateX(-50%);
-		white-space: nowrap;
-	}
-}
-
 @media (max-width: 700px) {
 	.artifactr th,
 	.artifactr td {
@@ -614,7 +553,7 @@
    title and the actions (archive). Each cell with a data-label follows below, with its label before the value, and
    these cells wrap as the width allows. The header row is hidden: a screen reader reads the labels in place of the
    column headers, and the Sort select stands in for the sort buttons. The preview tile is hidden: the title opens the
-   viewer, and the Type cell names the type. The spacer rows of a long list (LongList.svelte) keep only their height. */
+   viewer, and the Type cell names the type. */
 @container artifactr (width < 600px) {
 	.artifactr table,
 	.artifactr tbody,

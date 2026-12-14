@@ -13,7 +13,7 @@ Use `hc` for short notes to a pane that is live now (a tag line, an ack). Use ag
 
 ## Asking the owner
 
-Ask with your harness question tool: `AskUserQuestion` in Claude Code, `ask_user_question` in Pi. When the session has no question tool, ask in plain text. Put the facts the owner needs into the question and the option descriptions. A dialog can hide the chat text before it. Put the recommended choice first.
+Ask with your harness question tool: `AskUserQuestion` in Claude Code, `ask_user_question` in Pi, `ask_question` in agy. When the session has no question tool, ask in plain text. Put the facts the owner needs into the question and the option descriptions. A dialog can hide the chat text before it. Put the recommended choice first.
 
 ## Send flow
 

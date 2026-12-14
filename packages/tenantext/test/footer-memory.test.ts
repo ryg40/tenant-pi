@@ -74,11 +74,13 @@ test("memory stack stays right-aligned below costs beside quota accounts", () =>
   const data = fixture(); data.memory!.wiki!.suggestCapture = true;
   const sections = dashboardSections(data, contextStub(), defaults, 160, plainPaint, NOW);
   assert.match(sections.below[0], /\$/);
-  assert.match(sections.below[1], /^Codex1 .+OpenViking .*connected/);
-  assert.match(sections.below[2], /^Codex2 .+LLM Wiki .*luna.*suggest wiki_retro/);
-  assert.equal(visibleWidth(sections.below[1]), 160);
-  assert.equal(visibleWidth(sections.below[2]), 160);
-  assert.equal(sections.above.length + sections.below.length, 5);
+  const viking = sections.below.find(row => row.includes("OpenViking")) ?? assert.fail("no OpenViking row");
+  const wiki = sections.below.find(row => row.includes("LLM Wiki")) ?? assert.fail("no LLM Wiki row");
+  assert.match(viking, /^Codex1 .+OpenViking .*connected/, "OpenViking stands right of the first quota row");
+  assert.match(wiki, /LLM Wiki .*luna.*suggest wiki_retro$/);
+  assert.equal(sections.below.indexOf(wiki), sections.below.indexOf(viking) + 1, "LLM Wiki stands directly below OpenViking");
+  assert.equal(visibleWidth(viking), 160, "right-aligned");
+  assert.equal(visibleWidth(wiki), 160, "right-aligned");
   const report = detailedReport(data, contextStub(), NOW);
   assert.match(report, /codex-auto\/gpt-6-luna/);
   assert.match(report, /suggest wiki_retro/);

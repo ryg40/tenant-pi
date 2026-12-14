@@ -22,6 +22,8 @@ The `artifactr` CLI stores a page in the artifactr store of this computer and pr
 | `artifactr retention [DAYS \| none]` | Prints the retention, or sets it. With no setting, the server deletes nothing. |
 | `artifactr doctor` | The store, the port, the server state, the retention and the scanner. The last line is `doctor: PASS` or `doctor: FAIL`. |
 
+The index shows 15 rows or 12 gallery cards per page. Search and sorting cover the whole list. The store host runs `server/artifactr_thumbnail.py` in the background when Bubblewrap and system PyQt6 are available. A type tile means no picture is ready. Do not repeat an upload to make a picture. Open the viewer for scripts and the full layout.
+
 ## Upload a file
 
 1. Write the page to a file with one of the four extensions. Run the upload from the directory of the repository that the page is about, or give `--repo NAME`.

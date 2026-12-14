@@ -2,11 +2,10 @@
 // packages/servr/server/web/chat-inbox.js, with the WebSocket and the page effects given by the caller (the tests give
 // a fake socket). At most one socket runs at a time: a priority serial queue, where an answer goes before the peeks
 // that still wait. A peek reads the open question of a waiting pane up to `session.ready` and closes. A send opens its
-// own short socket, checks at `session.ready` that the item of the card is still the open question, sends one
-// `question.answer`, shows the outcome of the bridge (accepted, refused, unconfirmed) and never tries again.
-import type { AnswerPayload, CardState } from './cards.ts';
-import { text } from './cards.ts';
-import { NEEDS } from './inbox.ts';
+// own short socket, checks the question or request again at session.ready, and sends one command without retrying.
+import type { AnswerPayload, CardState, QuestionRequest } from './cards.ts';
+import { isClaudeAgent, isPiAgent, isInboxQuestion, text } from './cards.ts';
+import { canAnswerCard, NEEDS } from './inbox.ts';
 
 export const PEEK_TIMEOUT_MS = 3000;
 export const PEEK_CLOSE_WAIT_MS = 2500;
@@ -29,14 +28,16 @@ export type SocketLike = {
 };
 export type OpenSocket = (url: string) => SocketLike;
 
-export type QuestionLine = { item: string; turn?: unknown; questions?: unknown; [key: string]: unknown };
+export type QuestionLine = { type: 'question.open'; item: string; turn?: unknown; questions?: unknown; [key: string]: unknown };
 export type Found = {
 	ok: true;
-	question: QuestionLine | null;
+	session: string | null;
+	question: QuestionLine | QuestionRequest | null;
 	kind: string | null;
 	state: string | null;
 	agent: string | null;
 	canSend: boolean;
+	reason: string | null;
 };
 export type PeekResult = Found | { ok: false };
 
@@ -59,48 +60,74 @@ const parse = (data: unknown): Line | null => {
 };
 const questionKey = (line: Line) => JSON.stringify([line.turn, line.item]);
 
+// Match chat-cards.js: sort object properties, never the questions or options in an array.
+const questionFormKey = (form: unknown) => JSON.stringify(form, (_, value: unknown) =>
+	value && typeof value === 'object' && !Array.isArray(value)
+		? Object.fromEntries(Object.keys(value).sort().map((key) => [key, (value as Line)[key]]))
+		: value);
+
+const sameOffer = (current: QuestionRequest | undefined, latest: Found['question'], questions = current?.questions) =>
+	current && latest?.type === 'request.open' && latest.id === current.id && latest.session === current.session
+	&& latest.item === current.item && latest.respond.free_text === current.respond.free_text
+	&& questionFormKey(latest.questions) === questionFormKey(questions);
+
 // The state of a session that the socket replays: the open questions, the state and the kind of its block.
 class Session {
 	open = new Map<string, QuestionLine>();
+	requests = new Map<string, QuestionRequest>();
 	answered = new Map<string, Line>();
+	id: string | null = null;
 	state: string | null = null;
 	kind: string | null = null;
 	agent: string | null = null;
 	canSend = false;
+	reason: string | null = null;
 
 	read(line: Line): void {
 		if (line.type === 'hello') {
 			this.agent = typeof line.agent === 'string' ? line.agent : null;
 			this.canSend = line.can_send === true;
+			this.reason = typeof line.read_only_reason === 'string' ? line.read_only_reason : null;
 		} else if (line.type === 'session.changed') {
 			this.open.clear();
+			this.requests.clear();
 			this.answered.clear();
+			this.id = null;
 			this.state = null;
 			this.kind = null;
 		} else if (line.type === 'session.snapshot' || line.type === 'session.state') {
+			if (line.type === 'session.snapshot') this.id = typeof line.session === 'string' ? line.session : null;
 			if (typeof line.state === 'string') {
 				this.state = line.state;
 				this.kind = line.state === 'blocked' ? (typeof line.kind === 'string' ? line.kind : null) : null;
 			} else if (typeof line.kind === 'string') {
 				this.kind = line.kind;
 			}
+		} else if (line.type === 'request.open' && typeof line.id === 'string') {
+			if (isInboxQuestion(line, this.agent)) this.requests.set(line.id, line);
+			else this.requests.delete(line.id);
+		} else if (line.type === 'request.closed' && typeof line.id === 'string') {
+			this.requests.delete(line.id);
 		} else if (line.type === 'question.open' && typeof line.item === 'string') {
 			this.open.set(questionKey(line), line as QuestionLine);
-		} else if (line.type === 'question.answered' && typeof line.item === 'string') {
+		} else if ((line.type === 'question.answered' || line.type === 'item.removed') && typeof line.item === 'string') {
 			this.open.delete(questionKey(line));
-			this.answered.set(line.item, line);
-		} else if (line.type === 'item.removed' && typeof line.item === 'string') {
-			this.open.delete(questionKey(line));
+			if (line.type === 'question.answered') this.answered.set(line.item, line);
+			for (const [id, req] of this.requests) if (req.item === line.item) this.requests.delete(id);
 		}
 	}
 
-	latest(): QuestionLine | null {
-		const items = [...this.open.values()];
-		return items.length ? items[items.length - 1] : null;
+	latest(): Found['question'] {
+		const question = [...this.open.values()].at(-1) ?? null;
+		const [req] = this.requests.values();
+		if (this.requests.size === 1 && (isClaudeAgent(this.agent) || isPiAgent(this.agent))
+			&& (!req.item || !question || req.item === question.item)) return req;
+		return question;
 	}
 
 	found(): Found {
-		return { ok: true, question: this.latest(), kind: this.kind, state: this.state, agent: this.agent, canSend: this.canSend };
+		return { ok: true, session: this.id, question: this.latest(), kind: this.kind, state: this.state,
+			agent: this.agent, canSend: this.canSend, reason: this.reason };
 	}
 }
 
@@ -124,8 +151,9 @@ const defaultNextId = () => {
 export class InboxSockets {
 	stopped = false;
 	private active: SocketLike | null = null;
-	private readonly high: (() => Promise<void>)[] = [];
-	private readonly normal: (() => Promise<void>)[] = [];
+	private readonly answers: (() => Promise<void>)[] = [];
+	private readonly localPeeks: (() => Promise<void>)[] = [];
+	private readonly remotePeeks: (() => Promise<void>)[] = [];
 	private busy = false;
 	private readonly open: OpenSocket;
 	private readonly url: (address: string) => string;
@@ -153,15 +181,17 @@ export class InboxSockets {
 
 	resume(): void {
 		this.stopped = false;
-		if (this.high.length > 0 || this.normal.length > 0) void this.pump();
+		void this.pump();
 	}
 
 	private async pump(): Promise<void> {
 		if (this.busy) return;
 		this.busy = true;
 		try {
-			while (!this.stopped && (this.high.length > 0 || this.normal.length > 0)) {
-				const run = this.high.length > 0 ? this.high.shift()! : this.normal.shift()!;
+			// A new local peek waits for at most the active remote attempt, not its retry.
+			while (!this.stopped) {
+				const run = this.answers.shift() ?? this.localPeeks.shift() ?? this.remotePeeks.shift();
+				if (!run) break;
 				await run();
 			}
 		} finally {
@@ -169,13 +199,13 @@ export class InboxSockets {
 		}
 	}
 
-	private slot<T>(fn: () => Promise<T>, highPriority: boolean, stoppedValue: T): Promise<T> {
+	private slot<T>(fn: () => Promise<T>, queue: (() => Promise<void>)[], stoppedValue: T): Promise<T> {
 		return new Promise<T>((resolve, reject) => {
 			if (this.stopped) {
 				resolve(stoppedValue);
 				return;
 			}
-			(highPriority ? this.high : this.normal).push(() => fn().then(resolve, reject));
+			queue.push(() => fn().then(resolve, reject));
 			void this.pump();
 		});
 	}
@@ -247,8 +277,7 @@ export class InboxSockets {
 								if (!line) return;
 								if (line.type === 'session.ready') end(session.found());
 								else if (fatal(line)) end(failed);
-								else if (line.type !== 'question.answered') session.read(line);
-								else if (typeof line.item === 'string') session.open.delete(questionKey(line));
+								else session.read(line);
 							});
 							socket.addEventListener('error', () => open && end(failed));
 							socket.addEventListener('close', () => {
@@ -256,7 +285,7 @@ export class InboxSockets {
 								clearTimeout(timer);
 							});
 						}),
-			false,
+			address.includes('/') ? this.remotePeeks : this.localPeeks,
 			failed
 		);
 	}
@@ -270,15 +299,12 @@ export class InboxSockets {
 		return this.peekOnce(address);
 	}
 
-	// Send one `question.answer` of an inline card. `replace` draws a new slot when the question is no longer the one
+	// Send one answer from an inline card. `replace` draws a new slot when the question is no longer the one
 	// of the card (another question, answered elsewhere, no longer blocked).
 	sendAnswer(address: string, payload: AnswerPayload, card: CardState, replace: (change: SlotChange) => void): Promise<void> {
 		return this.slot(
 			() => {
-				if (this.stopped || address.includes('/')) {
-					if (address.includes('/')) card.setOutcome('refused', 'the stream is read-only');
-					return Promise.resolve();
-				}
+				if (this.stopped) return Promise.resolve();
 				return this.run<void>(address, undefined, (socket, finish) => {
 					const session = new Session();
 					let frameBytes = 64 * 1024;
@@ -287,6 +313,8 @@ export class InboxSockets {
 					let cmdId: string | null = null;
 					let outcomeSeen = false;
 					let cardReplaced = false;
+					let current = card.request;
+					let currentAgent = card.agent;
 					let closed = false;
 					let waitTimer: ReturnType<typeof setTimeout> | undefined;
 					let settleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -298,26 +326,32 @@ export class InboxSockets {
 						finish(undefined);
 					};
 					const replaceFromSnapshot = () => {
+						const next = session.found();
+						const latest = next.question;
+						const answered = session.answered.get(current ? current.item ?? '' : card.item);
+						const asking = (session.state === null || session.state === 'blocked')
+							&& (session.kind === null || session.kind === 'question');
+						// This socket still owes the original result, but the row may hold a newer draft.
+						if (sent && !answered && asking && canAnswerCard(next) && currentAgent === session.agent && sameOffer(current, latest)) return;
+						current = undefined;
 						cardReplaced = true;
-						const answered = session.answered.get(payload.item);
 						if (answered) replace({ kind: 'answered', line: answered, state: session.state });
 						else if (session.state !== null && session.state !== 'blocked') replace({ kind: 'notBlocked', state: session.state });
 						else if (session.kind === 'permission' || session.kind === 'auth') replace({ kind: 'needs', words: NEEDS[session.kind] });
-						else {
-							const latest = session.latest();
-							if ((session.kind === null || session.kind === 'question') && latest && Array.isArray(latest.questions) && latest.questions.length > 0) {
-								replace({ kind: 'card', found: session.found() });
-							} else replace({ kind: 'plain' });
-						}
+						else if (asking && latest && Array.isArray(latest.questions) && latest.questions.length > 0) {
+							if (canAnswerCard(next) && latest.type === 'request.open') current = latest;
+							currentAgent = session.agent;
+							replace({ kind: 'card', found: next });
+						} else replace({ kind: 'plain' });
 					};
 					const failEnd = () => {
-						if (!outcomeSeen && !cardReplaced) {
+						if (!outcomeSeen) {
 							if (!sent) card.setOutcome('refused', 'could not connect to the terminal');
 							else card.setLost();
 						}
 					};
 					waitTimer = setTimeout(() => {
-						if (!outcomeSeen && !cardReplaced) card.setOutcome('refused', 'the terminal did not respond in time');
+						if (!outcomeSeen) card.setOutcome('refused', 'the terminal did not respond in time');
 						close();
 					}, SEND_CONNECT_TIMEOUT_MS);
 
@@ -330,38 +364,43 @@ export class InboxSockets {
 							if (typeof limits.command_bytes === 'number' && Number.isFinite(limits.command_bytes)) frameBytes = limits.command_bytes;
 						} else if (line.type === 'question.answered' && typeof line.item === 'string') {
 							session.read(line);
-							if (sent && line.item === payload.item && !cardReplaced) {
+							if (sent && line.item === card.item && !cardReplaced) {
+								current = undefined;
 								cardReplaced = true;
 								replace({ kind: 'answered', line, state: session.state });
 								if (outcomeSeen) close();
 							}
 						} else if (line.type === 'session.ready') {
 							if (readyOnce) {
-								// A new snapshot after the send: draw its state in place of the card.
+								// A later snapshot can confirm the current card or replace it.
 								replaceFromSnapshot();
 								if (outcomeSeen) close();
 								return;
 							}
 							readyOnce = true;
-							const latest = session.latest();
-							const stillOpen =
-								!session.answered.has(payload.item) &&
+							const next = session.found();
+							const latest = next.question;
+							const matches = payload.type === 'request.respond'
+								? latest?.type === 'request.open' && latest.id === payload.request_id && latest.session === payload.session
+									&& session.agent === card.agent && sameOffer(card.request, latest, card.list)
+								: latest?.type === 'question.open' && latest.item === payload.item
+									&& card.session === next.session
+									&& questionFormKey(latest.questions) === questionFormKey(card.list);
+							const stillOpen = matches && !session.answered.has(card.item) &&
 								(session.state === null || session.state === 'blocked') &&
-								(session.kind === null || session.kind === 'question') &&
-								latest !== null &&
-								latest.item === payload.item;
+								(session.kind === null || session.kind === 'question');
 							if (!stillOpen) {
 								replaceFromSnapshot();
 								close();
 								return;
 							}
-							if (!session.canSend || session.agent !== 'claude-code') {
+							if (!canAnswerCard(next) || (payload.type === 'question.answer' && !isClaudeAgent(session.agent))) {
 								card.setOutcome('refused', 'the stream is read-only');
 								close();
 								return;
 							}
 							cmdId = this.nextId();
-							const frame = JSON.stringify({ type: 'question.answer', id: cmdId, item: payload.item, answers: payload.answers });
+							const frame = JSON.stringify({ ...payload, id: cmdId });
 							const bytes = new TextEncoder().encode(frame).length;
 							const limit = Math.min(frameBytes, QUESTION_ANSWER_BYTES);
 							if (bytes > limit) {
@@ -372,25 +411,20 @@ export class InboxSockets {
 							sent = true;
 							clearTimeout(waitTimer);
 							waitTimer = setTimeout(() => {
-								if (!outcomeSeen && !cardReplaced) card.setLost();
+								if (!outcomeSeen) card.setLost();
 								close();
 							}, SEND_ANSWER_TIMEOUT_MS);
 							socket.send(frame);
 						} else if (line.type === 'command.result' && sent && line.id === cmdId) {
 							outcomeSeen = true;
 							clearTimeout(waitTimer);
-							if (line.result === 'accepted') {
-								if (cardReplaced) close();
-								else {
-									card.setOutcome('accepted', '');
-									settleTimer = setTimeout(close, SEND_ANSWERED_SETTLE_MS);
-								}
-							} else {
-								if (!cardReplaced) card.setOutcome(line.result === 'refused' ? 'refused' : 'unconfirmed', text(line.reason));
-								close();
-							}
+							// Always finish the original card. The inbox shows its result separately if it left the row.
+							card.setOutcome(text(line.result), text(line.reason));
+							if (line.result === 'accepted' && !cardReplaced) {
+								settleTimer = setTimeout(close, SEND_ANSWERED_SETTLE_MS);
+							} else close();
 						} else if (line.type === 'servr.error') {
-							if (sent && !outcomeSeen && !cardReplaced) {
+							if (sent && !outcomeSeen) {
 								outcomeSeen = true;
 								card.setOutcome('refused', 'servr refused the answer frame');
 							}
@@ -399,6 +433,7 @@ export class InboxSockets {
 							failEnd();
 							close();
 						} else {
+							if (line.type === 'session.changed') current = undefined;
 							session.read(line);
 						}
 					});
@@ -415,7 +450,7 @@ export class InboxSockets {
 					});
 				});
 			},
-			true,
+			this.answers,
 			undefined
 		);
 	}

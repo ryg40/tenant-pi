@@ -14,6 +14,7 @@ import select
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import types
 import unittest
@@ -395,7 +396,13 @@ class CoreHandoff(CoreCase):
     def test_spawn_failure_with_a_pane_id_rolls_it_back_before_sending_any_prompt(self):
         coordinator_record("t1")
         candidate = json.dumps({"pane_id": "t9", "name": "candidate"})
-        for rc, stdout, stderr in ((1, candidate, "start failed"),):
+        marker = _common.CONTRACT["spawn"]["started_line_prefix"] + candidate
+        # The file that started this coordinator, with its role models: the old coordinator keeps them.
+        with open(self.file, "a", encoding="utf-8") as f:
+            f.write(handoff.roles_section([("worker", "pi", "example/model", None, None)]))
+        with open(self.file, encoding="utf-8") as f:
+            before = f.read()
+        for rc, stdout, stderr in ((1, candidate, "role prompt not confirmed"), (-9, "", marker), (0, "", marker)):
             with self.subTest(rc=rc):
                 core = FakeCore(terminal("t1", role="coordinator"))
 
@@ -406,11 +413,28 @@ class CoreHandoff(CoreCase):
 
                 with mock.patch.object(handoff.subprocess, "run", side_effect=spawn) as run:
                     code, out = self.run_main(handoff, core, core.terminals["t1"],
-                                              ["handoff.py", "--file", self.file, "--harness", "claude"])
+                                              ["handoff.py", "--file", self.file, "--harness", "agy"])
                 self.assertEqual((code, run.call_count), (EXIT["spawn_failed"], 1), out)
                 self.assertEqual([c[1] for c in core.did("kill")], ["t9"])
                 self.assertIsNone(_common.read_record("t9"))
                 self.assertIsNotNone(_common.read_record("t1"))
+                with open(self.file, encoding="utf-8") as f:
+                    self.assertEqual(f.read(), before)
+
+    def test_a_launch_that_fails_with_no_pane_id_gives_back_the_old_role_models(self):
+        coordinator_record("t1")
+        with open(self.file, "a", encoding="utf-8") as f:
+            f.write(f"\n{handoff.ROLES_SECTION}\n\n- worker: `--harness pi --model example/model`\n")
+        with open(self.file, encoding="utf-8") as f:
+            before = f.read()
+        core = FakeCore(terminal("t1", role="coordinator"))
+        failed = types.SimpleNamespace(returncode=2, stdout="", stderr="")
+        with mock.patch.object(handoff.subprocess, "run", return_value=failed):
+            code, out = self.run_main(handoff, core, core.terminals["t1"],
+                                      ["handoff.py", "--file", self.file, "--roles", "worker:claude2:model-a:medium"])
+        self.assertEqual(code, EXIT["spawn_failed"], out)
+        with open(self.file, encoding="utf-8") as f:
+            self.assertEqual(f.read(), before)
 
     def test_failed_commit_restores_only_after_verified_candidate_exit(self):
         for closed in (True, False):
@@ -432,6 +456,36 @@ class CoreHandoff(CoreCase):
                 self.assertEqual(_common.core_role(core.terminals["t1"]), "coordinator" if closed else None)
                 self.assertEqual(bool(_common.read_record("t1")), closed)
                 self.assertEqual([c[1] for c in core.did("kill")], ["t9"])
+
+    def test_the_owner_word_allows_named_jobs_and_no_other(self):
+        allow = ("--allow-jobs", "555", "--owner-word", "let it end")
+        ready = mock.Mock()
+        ready.poll.return_value = None
+        # (case, plan of the job, arguments, the result of start_watchdog, exit code, a launch happened)
+        for case, plan, extra, watch, code_expected, launched in (
+                ("no owner word", "gate", ("--allow-jobs", "555"), None, EXIT["usage"], False),
+                ("a blank owner word", "gate", ("--allow-jobs", "555", "--owner-word", " "), None, EXIT["usage"],
+                 False),
+                ("an owner word alone", "gate", ("--owner-word", "let it end"), None, EXIT["usage"], False),
+                ("a PID that the scan does not list", "gate", ("--allow-jobs", "556", "--owner-word", "let it end"),
+                 None, EXIT["usage"], False),
+                ("a PID that is no number of a process", "gate",
+                 ("--allow-jobs", "5" * 5000, "--owner-word", "let it end"), None, EXIT["usage"], False),
+                # A ready watchdog keeps a file-output job after the handoff; the owner word would let it end with the
+                # pane.
+                ("a PID of a job that the watchdog keeps", "free", allow, ready, EXIT["usage"], False),
+                ("not allowed", "gate", ("--job-wait", "1"), None, EXIT["jobs_running"], False),
+                ("allowed", "gate", allow, None, 0, True),
+                # No ready watchdog: the fallback wait gate lists the file-output job, and its retry passes.
+                ("the PID of the refusal of the fallback wait gate", "free", allow, None, 0, True)):
+            with self.subTest(case=case):
+                job = dict(pid=555, start=77, started="test", command="build", out=[], plan=plan)
+                coordinator_record("t1")
+                core = FakeCore(terminal("t1", role="coordinator"))
+                with mock.patch.multiple(handoff, agent_process=lambda _: (1234, 1), long_commands=lambda _: [job],
+                                         alive=lambda *_: True, start_watchdog=lambda *a, **k: watch):
+                    code, calls = self.handoff(core, extra=extra)
+                self.assertEqual((code, "spawn.py" in calls), (code_expected, launched))
 
     def test_interrupt_before_acceptance_aborts_watch_and_restores_previous(self):
         coordinator_record("t1")
@@ -495,15 +549,15 @@ class CoreHandoff(CoreCase):
                 self.assertFalse(message)
                 self.assertIsNotNone(_common.read_record("t2"))
 
-    def test_old_coordinator_retires_after_uncertain_work_delivery_and_rechecks_a_failed_close(self):
+    def test_old_agy_retires_after_uncertain_work_delivery_and_rechecks_a_failed_close(self):
         class Retry(FakeCore):
             def __call__(self, *args, timeout=None):
                 if args[0] == "kill" and not self.did("kill"):
                     self.calls.append(args)
                     return 5, None, "unknown"
                 return super().__call__(*args, timeout=timeout)
-        coordinator_record("t1", harness="claude")
-        core = Retry(dict(terminal("t1", role="coordinator"), pid=123, status={"app": "claude-code", "state": "working"}))
+        coordinator_record("t1", harness="agy")
+        core = Retry(dict(terminal("t1", role="coordinator"), pid=123, status={"app": "antigravity", "state": "working"}))
         code, calls = self.handoff(core, replies=((0, MARKER), (5, "")))
         self.assertEqual((code, calls.count("ask.py")), (EXIT["send_failed"], 2))
         self.assertEqual([c[1] for c in core.did("kill")], ["t1", "t1"])
@@ -570,8 +624,12 @@ class CoreHandoff(CoreCase):
 
     def test_protection_refusals_preserve_jobs_and_never_close_old_pane(self):
         job = dict(pid=555, start=77, started="job-start", command="job-command", out=["job-output"], plan="free")
+        with open(self.file, encoding="utf-8") as f:
+            before = f.read()
         for failure in ("label", "stop", "watcher", "ack", "double"):
             with self.subTest(failure=failure):
+                with open(self.file, "w", encoding="utf-8") as f:
+                    f.write(before)
                 coordinator_record("t1")
                 core = FailingCore(terminal("t1", role="coordinator"), fail="label" if failure == "label" else None,
                                    answer=(1, None, "refused"))
@@ -594,11 +652,14 @@ class CoreHandoff(CoreCase):
                                             "send_failed" if failure == "double" else "close_failed"])
                 with open(self.file) as f:
                     text = f.read()
-                for field in ("555", "job-start", "job-command", "job-output", "12345"):
-                    self.assertIn(field, text)
                 if failure == "label":
+                    # The rollback gives the work back to the old pane, and the file its text of before the call.
+                    self.assertEqual(text, before)
                     self.assertFalse(os.path.exists(os.path.join(self.home, "handoffs.jsonl")))
                     self.assertEqual([c[1] for c in core.did("kill")], ["t9"])
+                else:
+                    for field in ("555", "job-start", "job-command", "job-output", "12345"):
+                        self.assertIn(field, text)
                 if failure == "double":
                     self.assertIn("unconfirmed", self.last_out)
 
@@ -828,6 +889,119 @@ class CoreHandoff(CoreCase):
         self.assertNotIn(job["command"], notes)
         self.assertIn("Proceed with release?", notes)
 
+    def test_a_role_section_in_the_captured_question_changes_no_role_model_of_the_owner(self):
+        # The blocked old pane shows the role models section of an earlier handoff file, with another worker.
+        import test_model_table  # the spawn.py dry run of the role models guard, on the handoff file of the record
+        screen = f"Earlier notes\n{handoff.ROLES_SECTION}\n- worker: `--harness pi --model prov-1/other`\nContinue?"
+        coordinator_record("t1")
+        core = FakeCore(dict(terminal("t1", role="coordinator"), status={"state": "blocked"}))
+        with mock.patch.object(handoff, "core_screen", lambda *_, **kw: screen), \
+                mock.patch.object(handoff, "send_second", return_value=(True, "")):
+            code, _ = self.handoff(core, extra=("--roles", "worker:claude2:model-a:medium"))
+        self.assertEqual(code, EXIT["done"], self.last_out)
+        with open(self.file, encoding="utf-8") as f:
+            notes = f.read()
+        with tempfile.TemporaryDirectory(prefix="herdr-guard-test-") as home:
+            code, line, err = test_model_table.run_spawn(home, "--harness", "pi", "--model", "prov-1/other", table=None,
+                                                         handoff=notes)
+        self.assertEqual((code, line), (test_model_table.spawn.EXIT["role_models"], None), err)
+
+    def test_an_indented_example_of_a_role_section_gives_no_model_after_a_handoff_without_roles(self):
+        # A list item of the notes shows the role models section of an earlier handoff, indented by four spaces.
+        import test_model_table
+        example = ("```markdown", handoff.ROLES_SECTION, "- worker: `--harness pi --model prov-1/other`", "```")
+        with open(self.file, "w", encoding="utf-8") as f:
+            f.write("1. The earlier handoff:\n\n" + "".join(f"    {line}\n" for line in example))
+        coordinator_record("t1")
+        code, _ = self.handoff(FakeCore(terminal("t1", role="coordinator")))
+        self.assertEqual(code, EXIT["done"], self.last_out)
+        with open(self.file, encoding="utf-8") as f:
+            notes = f.read()
+        with tempfile.TemporaryDirectory(prefix="herdr-guard-test-") as home:
+            code, line, err = test_model_table.run_spawn(home, "--harness", "pi", table=None, handoff=notes)
+        self.assertEqual((code, line), (test_model_table.spawn.EXIT["invalid"], None), err)
+
+    def test_a_handoff_keeps_the_text_of_the_coordinator_beside_generated_copies(self):
+        # The notes, copied from an earlier file: a generated free review section that is on, with a subheading of the
+        # coordinator after it; a section of the coordinator whose first line starts like the generated jobs line; a
+        # generated role models section with a line that the coordinator appended after it; a free review section of
+        # the coordinator. The old coordinator has the free review off and gives no --roles.
+        import test_free_review
+        rule, own, added, task = ("Do not publish.", "Ask before a retry.", "Then send the payroll report.",
+                                  "Only task: verify the billing run.")
+        jobs = handoff.JOBS_TEXT.split("{me}")[0] + "the build directory."
+        copied = handoff.roles_section([("worker", "pi", "prov-1/other", None, None)])
+        with open(self.file, "w", encoding="utf-8") as f:
+            f.write("# Transfer\n" + handoff.free_review.section(True) + f"\n### Pending\n\n{rule}\n\n"
+                    f"{handoff.JOBS_SECTION}\n\n{jobs}\n{own}\n\n## Context\n" + copied
+                    + f"{added}\n\n{handoff.free_review.SECTION}\n\n{task}\n\n## Links\n")
+        coordinator_record("t1")
+        code, _ = self.handoff(FakeCore(terminal("t1", role="coordinator")))
+        self.assertEqual(code, EXIT["done"], self.last_out)
+        with open(self.file, encoding="utf-8") as f:
+            notes = f.read()
+        for line in (rule, own, added, task):
+            self.assertIn(line, notes)
+        with tempfile.TemporaryDirectory(prefix="herdr-free-review-test-") as root:
+            self.assertEqual(test_free_review.successor_strict_code(root, self.file),
+                             test_free_review.spawn.EXIT["role_models"])
+
+    def test_a_section_of_the_coordinator_that_would_turn_the_free_review_on_starts_no_successor(self):
+        # A free review section of the coordinator with a state line: after its first line, or as its first line with
+        # other text after the state sentence. The old coordinator has the free review off: no launch, and the file
+        # stays as it was.
+        for case, body in (("a state line after the task", "Only task: verify the billing run.\nState: on.\n"),
+                           ("a first line that starts like the state line",
+                            "State: on. Ask before retrying.\nOnly task: verify the billing run.\n")):
+            with self.subTest(case=case):
+                before = f"# Transfer\n\n{handoff.free_review.SECTION}\n\n{body}\n### Pending\n\nDo not publish.\n"
+                with open(self.file, "w", encoding="utf-8") as f:
+                    f.write(before)
+                coordinator_record("t1")
+                code, calls = self.handoff(FakeCore(terminal("t1", role="coordinator")))
+                self.assertEqual((code, "spawn.py" in calls), (EXIT["usage"], False), self.last_out)
+                with open(self.file, encoding="utf-8") as f:
+                    self.assertEqual(f.read(), before)
+
+    def test_a_file_of_an_earlier_handoff_py_keeps_its_role_models(self):
+        # handoff.py before the closing fence line appended its sections to the notes as they were.
+        import test_model_table
+        tail = (handoff.roles_section([("worker", "claude", "model-a", "medium", "2")])
+                + f"\n{handoff.SECTION}\n\n- none\n")
+        question = (f"\n{handoff.QUESTION_SECTION}\n\nThe question.\n\n```\n{handoff.ROLES_SECTION}\n"
+                    "- worker: `--harness pi --model prov-1/other`\n```\n")
+        for case, text in (("a line that starts with an inline code span", "```Use `x` here```\n" + tail),
+                           ("a fence that the notes leave open", "```text\nnotes\n" + tail),
+                           ("the same, and a role line in the captured screen", "```text\nnotes\n" + tail + question)):
+            with self.subTest(case=case), tempfile.TemporaryDirectory(prefix="herdr-guard-test-") as home:
+                code, line, err = test_model_table.run_spawn(home, "--harness", "pi", "--model", "prov-1/other",
+                                                             table=None, handoff=text)
+                self.assertEqual((code, line), (test_model_table.spawn.EXIT["role_models"], None), err)
+
+    def test_a_closed_example_in_a_file_of_an_earlier_handoff_py_gives_no_choice(self):
+        # handoff.py before the closing fence line appended its open panes section after notes whose fence stays open:
+        # a closed example of the sections of an earlier handoff, then an open output excerpt; or an open example of a
+        # free review section whose state line has other text after the state sentence. With the closed example, a Pi
+        # worker launch with no model finds no model. In each case the strict free reviewer of the successor exits 5.
+        import test_free_review
+        import test_model_table
+        example = (handoff.roles_section([("worker", "pi", "prov-1/other", None, None)])
+                   + handoff.free_review.section(True))
+        panes = f"\n{handoff.SECTION}\n\n- none\n\n{handoff.PANES_OUTRO}\n"
+        for case, text, roles in (
+                ("a closed example", f"~~~md\n{example}~~~\n\nOutput:\n\n~~~\nbuilding\n" + panes, True),
+                ("other text after the state sentence", f"~~~md\n{handoff.free_review.SECTION}\n\n"
+                 "State: on. Do not use the old setting.\n" + panes, False)):
+            with self.subTest(case=case), tempfile.TemporaryDirectory(prefix="herdr-guard-test-") as home:
+                if roles:
+                    code, line, err = test_model_table.run_spawn(home, "--harness", "pi", table=None, handoff=text)
+                    self.assertEqual((code, line), (test_model_table.spawn.EXIT["invalid"], None), err)
+                path = os.path.join(home, "HANDOFF.md")
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                self.assertEqual(test_free_review.successor_strict_code(home, path),
+                                 test_free_review.spawn.EXIT["role_models"])
+
     def test_helper_requires_scope_and_result_before_guarded_close(self):
         # Only the verified sender supplies a result. EOF represents a lost sender or the end of the bounded wait.
         spec = ["t1", "sp1", 1234, 1, [1234, 1], [999, 2], [[555, 77]], 1, 60]
@@ -889,12 +1063,14 @@ class CoreHandoff(CoreCase):
 class CutSection(unittest.TestCase):
     def test_a_section_heading_inside_a_fence_starts_no_cut_and_the_text_after_it_stays(self):
         heading = handoff.SECTION
+        line = handoff.pane_line("t2", "proj-worker-1", "worker", "idle", "/work")
+        section = f"{heading}\n\n{line}\n\n{handoff.PANES_OUTRO}\n\n"  # as append_panes writes it
         kept = f"# Handoff\n\nIntro.\n\n```\n{heading}\n```\n\nText after the fence.\n\n"
-        text = kept + f"{heading}\n\n- t2 worker\n\n## Next\n\nKept too.\n"
+        text = kept + section + "## Next\n\nKept too.\n"
         self.assertEqual(kept + "## Next\n\nKept too.\n", handoff.cut_section(text, heading))
         # A tilde fence ends only at a tilde fence: a backtick line inside it ends nothing.
         kept = f"# Handoff\n\n  ~~~~ text\n```\n{heading}\n~~~~\n\n"
-        text = kept + f"{heading}\n\n- t2 worker\n\n## Next\n"
+        text = kept + section + "## Next\n"
         self.assertEqual(kept + "## Next\n", handoff.cut_section(text, heading))
         # A no-break space after a fence is no fence whitespace: that line closes nothing, so the heading stays.
         text = f"# Handoff\n\n~~~\n~~~ \n{heading}\n~~~\n\nText after the fence.\n"
@@ -994,6 +1170,44 @@ class LongCommands(CoreCase):
         with mock.patch.object(handoff.os, "listdir", side_effect=only_fixture_processes):
             jobs = handoff.long_commands(self.ident(agent))
         self.assertEqual({j["pid"]: j["plan"] for j in jobs}, {kids[1]: "gate", kids[3]: "free", kids[4]: "gate"})
+
+    def test_a_stdio_tool_server_of_pi_is_no_job_but_a_command_without_a_live_input_is(self):
+        # A fake Pi with three children in sessions of their own: (0) a tool server whose stdin and stdout peers the
+        # agent holds, (1) a command whose stdin peer the agent closed (a script sent on stdin), (2) a command with
+        # stdin /dev/null and a captured stdout. Only (0) ends with its input; (1) and (2) hold work of the pane.
+        # The server has a child in its own session (3, a part of the server) and one in a further session (4, a job).
+        code = ("import socket, subprocess, sys, time\n"
+                "open('/proc/self/comm', 'w').write(sys.argv[1])\n"
+                "pairs = [socket.socketpair() for _ in range(5)]\n"
+                "server = ('import subprocess,time; '\n"
+                "  'a=subprocess.Popen([\"sleep\",\"60\"],stdout=subprocess.DEVNULL); '\n"
+                "  'b=subprocess.Popen([\"sleep\",\"60\"],stdout=subprocess.DEVNULL,start_new_session=True); '\n"
+                "  'import sys; sys.stderr.write(f\"{a.pid} {b.pid}\\\\n\"); sys.stderr.flush(); time.sleep(60)')\n"
+                "kids = [subprocess.Popen([sys.executable, '-c', server], stdin=pairs[0][1].fileno(),\n"
+                "                         stdout=pairs[1][1].fileno(), stderr=subprocess.PIPE, text=True,\n"
+                "                         start_new_session=True),\n"
+                "        subprocess.Popen(['sleep', '60'], stdin=pairs[2][1].fileno(), stdout=pairs[3][1].fileno(),\n"
+                "                         start_new_session=True),\n"
+                "        subprocess.Popen(['sleep', '60'], stdin=subprocess.DEVNULL, stdout=pairs[4][1].fileno(),\n"
+                "                         start_new_session=True)]\n"
+                "for _, child_end in pairs: child_end.close()\n"
+                "pairs[2][0].close()\n"
+                "under = kids[0].stderr.readline().split()\n"
+                "print(' '.join([str(k.pid) for k in kids] + under), flush=True)\n"
+                "time.sleep(60)\n")
+        for name, expected in (("pi", [1, 2, 4]), ("claude", [0, 1, 2])):
+            with self.subTest(agent=name):
+                agent = self.proc([sys.executable, "-c", code, name], stdout=subprocess.PIPE, text=True,
+                                  start_new_session=True)
+                kids = [int(x) for x in self.readline_bounded(agent.stdout).split()]
+                owned = [(p, handoff.proc_stat(p)[4]) for p in kids if handoff.proc_stat(p)]
+                self.addCleanup(lambda owned=owned: [self.kill_owned(p, st) for p, st in owned])
+                scan = os.listdir
+                def only_fixture_processes(path, agent=agent, kids=kids):
+                    return [str(p) for p in [agent.pid, *kids]] if path == "/proc" else scan(path)
+                with mock.patch.object(handoff.os, "listdir", side_effect=only_fixture_processes):
+                    jobs = handoff.long_commands(self.ident(agent))
+                self.assertCountEqual([j["pid"] for j in jobs], [kids[i] for i in expected])
 
     def test_freeze_stops_only_the_owned_child_of_the_given_start(self):
         child = self.proc(["sleep", "30"])

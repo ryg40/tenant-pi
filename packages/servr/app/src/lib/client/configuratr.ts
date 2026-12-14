@@ -10,7 +10,7 @@ import { decoder } from './schema.ts';
 
 const Text = Schema.String;
 const MaybeText = Schema.NullOr(Schema.String);
-const Harness = Schema.Literals(['pi', 'claude']);
+const Harness = Schema.Literals(['pi', 'claude', 'agy']);
 const FileState = Schema.Literals(['ok', 'missing', 'not valid']);
 
 export const ConfiguratrHostLink = Schema.Struct({ name: Text, url: Text });
@@ -52,10 +52,11 @@ export const ConfiguratrSettingsFile = Schema.Struct({
 	controls: Schema.optionalKey(Schema.Array(ConfiguratrControl))
 });
 export type ConfiguratrSettingsFile = typeof ConfiguratrSettingsFile.Type;
-const HarnessFlags = Schema.Struct({ claude: Schema.Boolean, pi: Schema.Boolean });
+const HarnessFlags = Schema.Struct({ claude: Schema.Boolean, pi: Schema.Boolean, agy: Schema.Boolean });
 const HarnessNotes = Schema.Struct({
 	claude: Schema.optionalKey(MaybeText),
-	pi: Schema.optionalKey(MaybeText)
+	pi: Schema.optionalKey(MaybeText),
+	agy: Schema.optionalKey(MaybeText)
 });
 export const ConfiguratrSkill = Schema.Struct({
 	name: Text,
@@ -101,7 +102,7 @@ export const ConfiguratrInventory = Schema.Struct({
 	catalog: FileState,
 	inventoryError: MaybeText,
 	hosts: Schema.Array(Schema.Union([ConfiguratrHostSnapshot, ConfiguratrHostLink])),
-	harnessLabels: Schema.Struct({ pi: Text, claude: Text }),
+	harnessLabels: Schema.Struct({ pi: Text, claude: Text, agy: Text }),
 	groups: Schema.Array(ConfiguratrGroup),
 	settings: Schema.Array(ConfiguratrSettingsFile),
 	skills: Schema.Array(ConfiguratrSkill),

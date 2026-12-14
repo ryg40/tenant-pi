@@ -135,7 +135,9 @@ export function combinedLimits(data: DashboardSnapshot, now: number): LimitsSnap
 }
 /** A Codex account label is `Codex` or `Codex<N>`. The route and the Codex tail never go to another provider's row. */
 export const isCodexLabel = (label: string): boolean => /^Codex\d*\s*$/.test(label);
-const shortLabel = (label: string): string => label === "Copilot" ? "CP" : label === "Google" ? "GO" : label === "OpenRouter" ? "OR" : label.replace(/^Claude/, "CL").replace(/^Codex/, "C");
+/** The provider family of an account: its label without the slot number and the active mark (`Codex2` → `Codex`, `Claude1*` → `Claude`). */
+export const accountFamily = (label: string): string => label.trim().replace(/\d*\*?$/, "");
+const shortLabel = (label: string): string => label === "Copilot" ? "CP" : label === "Antigravity" ? "AG" : label === "OpenRouter" ? "OR" : label.replace(/^Claude/, "CL").replace(/^Codex/, "C");
 const windowName = (name: string): string => ({ weekly: "week", daily: "24h" })[name] ?? name;
 export function quotaView(limits: LimitsSnapshot, now: number, timeZone?: string): QuotaView {
   const alerts: Alert[] = [];

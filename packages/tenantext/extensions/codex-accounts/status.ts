@@ -1,5 +1,8 @@
 import { readStoredCredential, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
+import { agentDir } from "../../src/agent-dir.ts";
+import { CACHED_LIMITS_MS, codexSource, visibleCodexReading, type CodexCollection, type CodexReading } from "../../shared/codex-cache.mjs";
+import { codexMeterEnabled } from "../../shared/quota-meters.mjs";
 import type { CodexAccountConfig } from "./settings.ts";
 import { fetchCodexLimits, type CodexLimitsResult, type CodexPlan } from "./limits.ts";
 import { readSubscription, type CodexSubscription } from "./subscription.ts";
@@ -28,7 +31,7 @@ export const CREDENTIAL_ERRORS = new Set(["Token file unreadable or expired", "O
 /** The account is configured but nobody logged in. This is not a failure: the footer shows `no login` and no alert. */
 export const NO_LOGIN_ERROR = "No login";
 /** The longest time a last good reading stands in for a credential failure. */
-export const CACHED_LIMITS_MS = 24 * 60 * 60 * 1000;
+export { CACHED_LIMITS_MS };
 /**
  * A request inside this time gets the cached reading, so a burst of requests gives one fetch. It stays below the footer's
  * default poll time (60 seconds). A reading gets its time when the fetch ends, so a skip time equal to the poll time
@@ -73,29 +76,42 @@ export async function accountLimits(account: CodexAccountConfig, signal: AbortSi
 
 /** `explicit` keeps a listed account that has no credential, so the footer can show `no login` for it. */
 export const collectLimitsFor = (explicit: boolean): LimitsCollector => async (accounts, signal) => Promise.all(
-	presentAccounts(accounts, readStoredCredential, existsSync, explicit).map(async (account) => {
+	accounts.filter(account => (explicit && !account.tokenFile) || codexSource(account, agentDir()) !== false).map(async (account) => {
 		try {
 			// Read-only: the login owner refreshes. The footer never rotates OAuth tokens.
-			return { account, result: await accountLimits(account, signal) };
+			const result = await accountLimits(account, signal);
+			// The SDK also returns undefined for an unreadable auth file. Only a definite absence clears history.
+			if (!account.tokenFile && !result.success && result.error === NO_LOGIN_ERROR && codexSource(account, agentDir()) !== false) {
+				return { account, result: { success: false as const, error: "OAuth access token not found" } };
+			}
+			return { account, result };
 		} catch { return { account, result: { success: false as const, error: "Account limits unavailable" } }; }
-	}));
+	}),
+);
 export const collectLimits: LimitsCollector = collectLimitsFor(false);
 
 export function createCodexStatus(pi: ExtensionAPI, accounts: CodexAccountConfig[], collect: LimitsCollector = collectLimits,
-	readPeriod: typeof readSubscription = readSubscription) {
+	readPeriod: typeof readSubscription = readSubscription,
+	share?: (snapshot: CodexStatusSnapshot | undefined, collection: CodexCollection | { startedAt: number; polling: string[] }) => CodexReading | undefined) {
 	let ctx: ExtensionContext | undefined;
 	let stopped = false;
 	let requested = false;
 	let controller: AbortController | undefined;
 	let pending: Promise<AccountLimits> | undefined;
 	let cached: AccountLimits = [];
+	let lastAttempt = 0;
 	// Last successful plan and windows per provider. A gateway refreshes its token only on use, so an idle gateway's expired token
 	// shows the last reading (state unknown, no error chip) until a window resets or the reading is a day old.
 	const lastGood = new Map<string, { at: number; account: SnapshotAccount }>();
 	let snapshot: CodexStatusSnapshot = { checkedAt: 0, staleAfter: CODEX_STALE_AFTER_MS, accounts: [], routing: {
 		state: "unknown", summary: "Gateway status unavailable.",
 	} };
-	const publish = () => { if (!stopped) pi.events.emit(CODEX_STATUS_EVENT, structuredClone(snapshot)); };
+	const enabled = (account: { provider: string }) => codexMeterEnabled(account.provider);
+	const publish = () => {
+		const visible = { ...snapshot, accounts: snapshot.accounts.filter(enabled) };
+		const goodAt = Object.fromEntries([...lastGood].map(([id, good]) => [id, good.at]));
+		if (!stopped) pi.events.emit(CODEX_STATUS_EVENT, structuredClone(visibleCodexReading(visible, goodAt, Date.now())));
+	};
 	// The period end comes from the current file only. It never rides on a last good reading, and a no login row clears it.
 	const withPeriod = (entry: SnapshotAccount, now: number): SnapshotAccount => {
 		const { subscription: _previous, ...rest } = entry;
@@ -103,22 +119,28 @@ export function createCodexStatus(pi: ExtensionAPI, accounts: CodexAccountConfig
 		return tokenFile && entry.login !== false ? { ...rest, subscription: readPeriod(tokenFile, now) } : rest;
 	};
 	const refresh = (force = false): Promise<AccountLimits> => {
-		if (stopped || !ctx) return Promise.resolve([]);
+		if (stopped || !ctx || ctx.signal?.aborted) return Promise.resolve([]);
+		// Drop disabled rows before a throttle, timeout or in-flight request can keep them visible.
+		const shown = snapshot.accounts.filter(enabled);
+		if (shown.length !== snapshot.accounts.length) publish();
 		if (pending) return pending;
-		if (!force && snapshot.checkedAt && Date.now() - snapshot.checkedAt < CODEX_REFRESH_MIN_MS) {
+		if (!force && lastAttempt && Date.now() - lastAttempt < CODEX_REFRESH_MIN_MS) {
 			// A throttled request sends no quota request, but it reads the local period end again.
 			const now = Date.now();
-			snapshot = { ...snapshot, accounts: snapshot.accounts.map((entry) => withPeriod(entry, now)) };
+			snapshot = { ...snapshot, accounts: snapshot.accounts.map((entry) => enabled(entry) ? withPeriod(entry, now) : entry) };
 			publish();
-			return Promise.resolve(cached);
+			return Promise.resolve(cached.filter(({ account }) => enabled(account)));
 		}
+		const eligible = accounts.filter(enabled);
+		if (!eligible.length) { publish(); return Promise.resolve([]); }
 		controller = new AbortController();
 		const deadline = setTimeout(() => controller?.abort(), 16_000);
 		deadline.unref();
 		const signals = [controller.signal];
 		if (ctx.signal) signals.push(ctx.signal);
 		const signal = AbortSignal.any(signals);
-		pending = (async () => {
+		let done = false;
+		const task = (async () => {
 			let onAbort: () => void = () => {};
 			try {
 				const cancelled = new Promise<AccountLimits>((resolve) => {
@@ -126,13 +148,24 @@ export function createCodexStatus(pi: ExtensionAPI, accounts: CodexAccountConfig
 					if (signal.aborted) onAbort();
 					else signal.addEventListener("abort", onAbort, { once: true });
 				});
-				const results = await Promise.race([collect(accounts, signal), cancelled]);
+				const startedAt = performance.timeOrigin + performance.now();
+				// Register the pending start before the collector reads any credential so a concurrent logout observes it.
+				if (!stopped && !signal.aborted) share?.(undefined, { startedAt, polling: eligible.map((account) => account.provider) });
+				const collected = stopped || signal.aborted ? [] : await Promise.race([collect(eligible, signal), cancelled]);
+				const results = collected.filter(({ account }) => enabled(account));
 				if (stopped || signal.aborted) return [];
 				cached = results;
+				const removed: string[] = [];
+				for (const account of eligible) {
+					if (!collected.some(r => r.account.provider === account.provider && (r.result.success || r.result.error !== NO_LOGIN_ERROR))) {
+						removed.push(account.provider);
+						lastGood.delete(account.provider);
+					}
+				}
 				const now = Date.now();
+				lastAttempt = now;
 				snapshot = { ...snapshot, checkedAt: now, accounts: results.map(({ account, result }): SnapshotAccount => {
 					if (!result.success && result.error === NO_LOGIN_ERROR) {
-						lastGood.delete(account.provider);
 						return { provider: account.provider, label: account.provider === "openai-codex" ? "Codex 1" : `Codex ${account.provider.split("-").at(-1)}`,
 							state: "unknown" as const, login: false as const, windows: [] };
 					}
@@ -150,12 +183,37 @@ export function createCodexStatus(pi: ExtensionAPI, accounts: CodexAccountConfig
 					const reset = last?.account.windows.some((window) => window.resetsAt !== undefined && Date.parse(window.resetsAt) <= now);
 					return last && !reset && now - last.at < CACHED_LIMITS_MS ? { ...last.account, state: "unknown" as const } : current;
 				}).map((entry) => withPeriod(entry, now)) };
+				if (share) {
+					// Keep skipped slots and slots hidden during a request, but never a logout or an absent source.
+					const hidden = accounts.filter(a => !eligible.includes(a)).map(a => a.provider);
+					for (const row of collected) {
+						if (!results.includes(row) && (row.result.success || row.result.error !== NO_LOGIN_ERROR)) hidden.push(row.account.provider);
+					}
+					const credentialErrors = results.filter(r => !r.result.success && CREDENTIAL_ERRORS.has(r.result.error)).map(r => r.account.provider);
+					const reading = share(snapshot, { startedAt, hidden, credentialErrors, removed });
+					if (reading?.snapshot) {
+						// The locked merge can supersede a local result, including its fallback for the next poll.
+						snapshot = { ...snapshot, ...reading.snapshot };
+						// Omit providers superseded by a newer reading or logout, keeping unaffected local results.
+						cached = results.filter(({ account, result }) => {
+							const winnerStart = reading.starts?.[account.provider] ?? reading.startedAt;
+							if (typeof winnerStart === "number" && winnerStart > startedAt) return false;
+							return !result.success || snapshot.accounts.some(row => row.provider === account.provider && row.login !== false);
+						});
+						lastGood.clear();
+						for (const account of snapshot.accounts) {
+							const at = reading.goodAt[account.provider];
+							if (at) lastGood.set(account.provider, { at, account });
+						}
+					}
+				}
 				publish();
-				return results;
+				return cached;
 			} catch { return []; }
-			finally { clearTimeout(deadline); signal.removeEventListener("abort", onAbort); pending = undefined; controller = undefined; }
+			finally { done = true; clearTimeout(deadline); signal.removeEventListener("abort", onAbort); pending = undefined; controller = undefined; }
 		})();
-		return pending;
+		if (!done) pending = task;
+		return task;
 	};
 	const unsubscribe = pi.events.on(CODEX_REFRESH_EVENT, () => {
 		if (!ctx) requested = true;

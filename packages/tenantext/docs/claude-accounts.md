@@ -19,19 +19,21 @@ The store exists when `state.json` names a slot. Without it, every meter works a
 
 ## Commands
 
-Install the command link once, from the kit root:
+Install the account command links from the kit root:
 
 ```sh
 node packages/tenantext/claude-code/install-launcher.mjs --account
 ```
 
-This links `~/.local/bin/claude-account`. It keeps an unrelated entry of that name and reports a conflict.
+This links `claude-account` and `codex-account` in `~/.local/bin`. The installer checks both names before it creates either link. It keeps unrelated entries and reports a conflict.
 
 | Command | Effect |
 | --- | --- |
 | `claude-account adopt <slot>` | Save the live login into the slot and mark it active. Use it for the account that is logged in now |
 | `claude-account login <slot>` | Run `claude auth login` with `CLAUDE_CONFIG_DIR` set to the slot folder. You do the browser step. The live login does not change |
-| `claude-account use <slot>` | Save the live login back to its slot, because Claude Code can have renewed it. Then write the slot login into the live files |
+| `claude-account use <slot>` | Save the live login back to its slot, because Claude Code can have renewed it. Then select the slot and enable its meter, even if the slot was already live |
+| `claude-account activate <slot>` | Enable the meter without changing any login |
+| `claude-account deactivate <slot>` | Hide the meter and stop its quota polls without changing any login |
 | `claude-account status` | Show the slots, the active slot, the plan, the token state, and the not-shared entries (real files or folders that also exist in `~/.claude`) of every slot except the live slot. A session that runs with `CLAUDE_CONFIG_DIR` set to a slot folder also lists that slot. It shows no token or file content. `--email` also shows the account email |
 | `claude-account help` | Show the help |
 
@@ -121,17 +123,35 @@ A kit upgrade writes the live files in `~/.claude` and `~/.claude.json`, so the 
 
 ## Meters
 
-With a store, the Pi operations footer and the Claude Code status line show one row per logged-in slot: `Claude1`, `Claude2` and `Claude3` (short forms `CL1`, `CL2`, `CL3`) after the Codex accounts and before Copilot. A `*` marks the slot of the live login.
+Both commands accept slots `1`, `2` and `3`. The meter preferences apply to Pi and the kit status lines for this user on this machine.
+`activate` permits normal collection for a configured source. It does not add a source or guarantee a reading.
+`deactivate` also hides cached readings on the next refresh. Other slots and the unnumbered Claude meter keep their settings.
+`codex-account use` means `codex-account activate`. Only `claude-account use` switches the live login.
+
+| Exit code from `claude-account use` | Result |
+| --- | --- |
+| 0 | The requested login is live and its meter is enabled. |
+| 2 | The switch did not finish. The command did not try to change the meter. |
+| 3 | The requested login is live, but the meter update failed. The command kept the old preference. |
+
+After exit 3, correct the preference and run `claude-account activate <slot>`. No second login switch is necessary.
+
+Each preference is a private file such as `~/.local/state/tenant-pi/quota-meters/claude-2.json`. This path ignores `XDG_STATE_HOME`.
+The file contains `{"enabled":true}` or `{"enabled":false}`. A missing file means the previous behavior.
+An invalid file hides the meter. Check the JSON, file ownership, mode `0600` and parent folders before retrying.
+The commands refuse links and folders that other users can write.
+
+With a store, the Pi operations footer and the Claude Code status line show each logged-in slot on the one Claude row: `Claude1`, `Claude2` and `Claude3` (short forms `CL1`, `CL2`, `CL3`) after the Codex row and before Copilot. A `*` marks the slot of the live login. A Claude row that is too wide for the terminal continues on the next row; see [Quota rows](ops-footer.md#quota-rows).
 
 - The live slot reads the live login, as the meter does with no store.
 - Each non-active slot reads its slot folder.
-- Each slot has its own shared reading, `~/.cache/claude-pi-footer/usage-<slot>.json`, with the claim rule of the [shared reading](anthropic-usage.md#shared-reading). So a reading of one account never shows on the row of another.
+- Each slot has its own shared reading, `~/.cache/claude-pi-footer/usage-<slot>.json`, with the claim rule of the [shared reading](anthropic-usage.md#shared-reading). So a reading of one account never shows under the label of another.
 - The file of a slot keeps `account`, a short hash of the account id of the reading. A reading with another hash is not used. So after `login` of another account into a slot, the old reading does not show.
 - The kit sends no OAuth refresh request. When the token of a non-active slot is past expiry, the meter starts `CLAUDE_CONFIG_DIR=<slot folder> claude auth status` and does not wait for it. The next refresh reads the new token. The program gets SIGTERM after 20 seconds and SIGKILL 2 seconds later.
 - The renewal runs at most once per hour of the clock for each slot, for every client. The claim is the exclusive create of `~/.cache/claude-pi-footer/renew-<slot>-<period>.json`. The claim of an earlier period is removed.
 - The meter never renews the slot that the state names active: that would rotate the refresh token of the live login.
 - When the token stays expired, the row shows the last reading as `unknown`, up to one day. The quota group shows the oldest reading as stale.
-- In the status line, the `5h` and `7d` chips of the running session go on the row of the live slot only when the session started at or after `switchedAt`. The start is the time now minus `cost.total_duration_ms` of the status line JSON.
+- In the status line, the `7d` chip of the running session goes on the row of the live slot only when the session started at or after `switchedAt`. The start is the time now minus `cost.total_duration_ms` of the status line JSON.
 - A session that started before the last switch can still use the old account. Then the live row shows the slot's own reading, as the other slot does, and the chips of that session are not cached. With no `cost.total_duration_ms`, every row uses the slot's own reading.
 
 The meter in Pi uses only the Claude Code login with a store. The Pi `anthropic` login is not a slot.
@@ -145,7 +165,7 @@ The meter in Pi uses only the Claude Code login with a store. The Pi `anthropic`
 | `use` refuses with no write when the live files name different accounts | Verified with a fixture test |
 | `adopt` refuses over a slot, active or not, that holds another account | Verified with a fixture test |
 | `cost.total_duration_ms` counts from the start of the process, also for a resumed session | Not verified |
-| The reading of one account stays on its own row after a switch | Verified with a fixture test and an injected fetch |
+| The reading of one account stays under its own label after a switch | Verified with a fixture test and an injected fetch |
 | A live swap in a running Claude Code session | Not verified |
 | `claude auth status` renews an expired token in a slot folder | Not verified |
 | `claude auth login` in an empty slot folder | Not verified |

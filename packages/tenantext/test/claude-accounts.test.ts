@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { meterState, setMeter } from "../shared/quota-meters.mjs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountsRoot, AccountError, adopt, status, use } from "../claude-code/scripts/claude-accounts.mjs";
+import { accountsRoot, AccountError, adopt, status, use } from "../shared/claude-accounts.mjs";
 import { createAnthropicMeter } from "../extensions/anthropic-usage/accounts.ts";
 import { parseAnthropicSettings } from "../extensions/anthropic-usage/settings.ts";
 import { fileSharedStore, sharedReadingPath } from "../extensions/anthropic-usage/shared.ts";
@@ -170,7 +172,7 @@ test("the usage reading of one account never shows on the row of the other after
 		let fail = false;
 		const fetcher = async (credential: AnthropicCredential) => {
 			if (fail) return { success: false as const, error: "HTTP 429", auth: false };
-			return { success: true as const, usage: { windows: [{ label: "5h", remainingPercent: 100 - used[credential.token] }] } };
+			return { success: true as const, usage: { windows: [{ label: "7d", remainingPercent: 100 - used[credential.token] }] } };
 		};
 		let now = NOW;
 		const meter = () => createAnthropicMeter({
@@ -231,4 +233,96 @@ test("status reports real slot entries that also exist in ~/.claude as unshared,
 		assert.equal(serialized.includes("shared-secret-marker"), false);
 		assert.equal(serialized.includes("own-content-never-printed"), false);
 	} finally { f.done(); }
+});
+
+test("account links control only the requested meter; Claude use enables it only after success", t => {
+	const f = fixtureHome();
+	t.after(f.done);
+	const env = { ...f.env, PATH: process.env.PATH, XDG_STATE_HOME: join(f.home, "elsewhere") };
+	const installer = join(import.meta.dirname, "..", "claude-code", "install-launcher.mjs");
+	const bin = join(f.home, ".local", "bin");
+	const run = (name: string, ...args: string[]) => spawnSync(join(bin, name + "-account"), args, { env, encoding: "utf8", timeout: 5000 });
+	for (let i = 0; i < 2; i++) assert.equal(spawnSync(process.execPath, [installer, "--account"], { env }).status, 0);
+	const state = (provider: "codex" | "claude", slot: string) => meterState(provider, slot, f.home);
+	f.write(f.credentials, { claudeAiOauth: oauth("one") });
+	f.write(f.claudeJson, { oauthAccount: account("one") });
+	const before = snapshot([f.credentials, f.claudeJson]);
+	assert.equal(run("codex", "use", "2").status, 0);
+	assert.equal(run("claude", "activate", "1").status, 0);
+	assert.equal(run("claude", "deactivate", "2").status, 0);
+	assert.equal(run("claude", "use", "2").status, 2, "slot 2 is empty");
+	assert.equal(run("codex", "deactivate", "2", "3").status, 2);
+	assert.equal(run("claude", "activate", "../2").status, 2);
+	assert.deepEqual(snapshot([f.credentials, f.claudeJson]), before);
+	assert.deepEqual(["1", "2", "3"].map(n => state("codex", n)), ["default", "enabled", "default"]);
+	assert.deepEqual(["1", "2", "3"].map(n => state("claude", n)), ["enabled", "disabled", "default"]);
+	assert.equal(statSync(join(f.home, ".local/state/tenant-pi/quota-meters/codex-2.json")).mode & 0o777, 0o600);
+	assert.equal(run("claude", "adopt", "1").status, 0);
+	const target = join(accountsRoot(env, f.home), "2");
+	f.write(join(target, ".credentials.json"), { claudeAiOauth: oauth("two") });
+	f.write(join(target, ".claude.json"), { oauthAccount: account("two") });
+	for (let i = 0; i < 2; i++) {
+		assert.equal(run("claude", "deactivate", "2").status, 0);
+		assert.equal(run("claude", "use", "2").status, 0);
+		assert.equal(state("claude", "2"), "enabled", "switch and already selected");
+		assert.deepEqual(f.read(f.claudeJson).oauthAccount, account("two"));
+	}
+	assert.doesNotMatch(run("claude", "status").stdout, /fixture-two/);
+	assert.match(run("claude", "status", "--email").stdout, /fixture-two/);
+	const pref = join(f.home, ".local/state/tenant-pi/quota-meters/claude-1.json");
+	f.write(pref, { enabled: "invalid" });
+	const partial = run("claude", "use", "1");
+	assert.equal(partial.status, 3);
+	assert.match(partial.stderr, /\S/);
+	assert.deepEqual(f.read(f.claudeJson).oauthAccount, account("one"));
+	assert.deepEqual(f.read(pref), { enabled: "invalid" });
+});
+
+test("unsafe parents, links and malformed preferences stay untouched and fail closed", t => {
+	const f = fixtureHome();
+	t.after(f.done);
+	const parent = join(f.home, ".local"), base = join(parent, "state/tenant-pi/quota-meters");
+	symlinkSync(join(f.home, ".claude"), parent);
+	assert.throws(() => setMeter("codex", "1", true, f.home));
+	assert.equal(meterState("codex", "1", f.home), "invalid");
+	assert.deepEqual(listFiles(join(f.home, ".claude")), []);
+	rmSync(parent);
+	mkdirSync(base, { recursive: true });
+	const pref = (n: number) => join(base, `codex-${n}.json`);
+	writeFileSync(pref(1), '{"enabled":true,"enabled":false}', { mode: 0o600 });
+	symlinkSync(pref(1), pref(2));
+	writeFileSync(pref(3), '{"enabled":true}');
+	chmodSync(pref(3), 0o644); // Set the unsafe mode even under umask 077.
+	const before = snapshot([pref(1), pref(3)]);
+	for (const slot of ["1", "2", "3"]) {
+		assert.equal(meterState("codex", slot, f.home), "invalid");
+		assert.throws(() => setMeter("codex", slot, false, f.home));
+	}
+	assert.deepEqual(snapshot([pref(1), pref(3)]), before);
+	assert.equal(readlinkSync(pref(2)), pref(1));
+});
+
+test("a disabled Claude slot gets no poll, renewal or cached row, even with every slot hidden", async t => {
+	const f = fixtureHome();
+	t.after(f.done);
+	f.write(f.credentials, { claudeAiOauth: oauth("one") });
+	f.write(f.claudeJson, { oauthAccount: account("one") });
+	adopt("1", { env: f.env, home: f.home, now: NOW });
+	f.write(f.slot("2", ".credentials.json"), { claudeAiOauth: { ...oauth("two"), expiresAt: NOW - 1 } });
+	let polls = 0, renewals = 0;
+	const meter = createAnthropicMeter({
+		settings: () => parseAnthropicSettings({}), detect: () => ({ env: f.env, home: f.home }), emit: () => {}, clock: () => NOW,
+		fetcher: async () => { polls++; return { success: true, usage: { windows: [{ label: "7d", remainingPercent: 50 }] } }; },
+		claimRenew: () => true, renew: async () => { renewals++; },
+	});
+	setMeter("claude", "2", false, f.home);
+	assert.deepEqual(anthropicStatus(await meter.refresh(), NOW)?.accounts.map(a => a.label), ["Claude1*"]);
+	for (const slot of ["1", "3"]) setMeter("claude", slot, false, f.home);
+	assert.deepEqual((await meter.refresh(true)).accounts, []);
+	assert.equal(anthropicStatus(meter.snapshot(), NOW), undefined);
+	assert.deepEqual([polls, renewals], [1, 0]);
+	setMeter("claude", "2", true, f.home);
+	await meter.refresh();
+	assert.equal(renewals, 1);
+	meter.stop();
 });

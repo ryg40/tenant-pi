@@ -144,6 +144,12 @@
   color: var(--chat-muted-foreground);
   text-align: center;
 }
+.chat .q-other { display: block; box-sizing: border-box; width: calc(100% - 16px); min-height: 52px; margin: 0 8px 8px;
+  padding: 9px 11px; resize: vertical; border: 1.5px solid var(--chat-border); border-radius: 11px;
+  background: var(--chat-surface); color: var(--chat-foreground); font: var(--t-md)/1.45 var(--sans); text-align: left; }
+.chat .q-other::placeholder { color: var(--chat-faint); opacity: 1; }
+.chat .q-other:read-only { opacity: 0.72; }
+.chat .q-other.q-other-off { opacity: 0.45; text-decoration: line-through; }
 .chat .q-foot {
   display: flex;
   flex-wrap: wrap;

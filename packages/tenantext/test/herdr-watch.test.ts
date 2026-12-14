@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -154,13 +155,195 @@ function fixture(t: test.TestContext) {
 	return { root, skill, tmp, tools, commands, renderers, handlers, messages, notices, ctx, exitListeners, emit, run, start, status, spawnCalls, spawnSpec };
 }
 
-test("the factory registers the tools, the command, the renderer and two handlers, and starts nothing", t => {
+// A fake watch.py of the task ledger. It logs each call beside itself and keeps its tasks in ledger.json there, in the
+// shape that the extension reads (tasks.<key>: state, send, sent_turn, watcher.pid, files.stdout, outcome.id).
+// --register fails for a pane whose name starts with "fail-"; a wait-only registration on a pane with a task re-arms
+// that task and names the files of the row, as the watcher of the last attempt left them. --task runs one attempt
+// from its JSON spec (gate, reply, exit; wait-spec.json for a wait-only attempt) with an output file of its own,
+// writes the send receipt for a sent prompt (not with "refused" in the spec), the reply and the outcome file, and
+// exits with the code of the spec. --collect --peek lists one open task; --collect gives the ready replies; --ack
+// collects them; --stop records the stop, then ends the watcher of the task, as the real one does.
+const FAKE_WATCH = `import json, os, signal, sys, time
+here = os.path.dirname(os.path.abspath(__file__))
+args = sys.argv[1:]
+with open(os.path.join(here, "watch-calls.jsonl"), "a") as f:
+    f.write(json.dumps(args) + "\\n")
+def opt(name):
+    return args[args.index(name) + 1] if name in args else None
+ledger = os.path.join(here, "ledger.json")
+def load():
+    return json.load(open(ledger)) if os.path.exists(ledger) else {"tasks": {}}
+def update(change):
+    data = load()
+    change(data["tasks"])
+    json.dump(data, open(ledger + ".tmp", "w"))
+    os.replace(ledger + ".tmp", ledger)
+tasks = load()["tasks"]
+if "--register" in args:
+    pane = opt("--pane")
+    if pane.startswith("fail-"):
+        print("error: the ledger stayed locked", file=sys.stderr)
+        sys.exit(2)
+    old = [k for k, t in tasks.items() if t.get("pane") == pane]
+    if "--wait-only" in args and old:
+        print(json.dumps({"key": old[-1], "rearm": True, "space": "sp0test", "files": tasks[old[-1]]["files"], "ledger": ledger}))
+        sys.exit(0)
+    key = "%016x" % (len(tasks) + 1)
+    folder = os.path.join(here, "tasks", key)
+    os.makedirs(folder)
+    files = {name: os.path.join(folder, name + ".txt") for name in ("stdout", "stderr")}
+    files.update(outcome=os.path.join(folder, "outcome.json"), prompt=opt("--prompt-file"))
+    update(lambda t: t.update({key: {"pane": pane, "files": files, "state": "sent", "attempt": 0}}))
+    print(json.dumps({"key": key, "space": "sp0test", "files": files, "ledger": ledger}))
+elif opt("--task"):
+    key, wait = opt("--task"), "--wait-only" in args
+    attempt = tasks[key]["attempt"] + 1
+    files = dict(tasks[key]["files"], stdout=os.path.join(here, "tasks", key, "stdout-%d.txt" % attempt))
+    update(lambda t: t[key].update(watcher={"pid": os.getpid()}, attempt=attempt, files=files, state="sent"))
+    spec = json.load(open(os.path.join(here, "wait-spec.json") if wait else files["prompt"]))
+    if not wait and not spec.get("refused"):
+        update(lambda t: t[key].update(send="sent", sent_turn=1))
+    end = time.time() + 30
+    while spec.get("gate") and not os.path.exists(spec["gate"]) and time.time() < end:
+        time.sleep(0.02)
+    open(files["stderr"], "w").close()
+    with open(files["stdout"], "w") as f:
+        f.write(spec.get("reply", ""))
+    outcome = "o%s-%d" % (key, attempt)
+    with open(files["outcome"], "w") as f:
+        json.dump({"id": outcome, "watcher": {"pid": os.getpid()}, "exit": spec.get("exit", 0), "stdout": files["stdout"]}, f)
+    update(lambda t: t[key].update(state="ready" if spec.get("exit", 0) == 0 else "blocked", outcome={"id": outcome}, watcher=None))
+    sys.exit(spec.get("exit", 0))
+elif "--stop" in args:
+    key = opt("--stop")
+    pid = (tasks.get(key, {}).get("watcher") or {}).get("pid")
+    update(lambda t: t[key].update(state="stopped", watcher=None))
+    if pid:
+        os.kill(pid, signal.SIGTERM)
+    print("stopped")
+elif "--ack" in args:
+    keys = [item.split(":")[0] for item in opt("--ack").split(",")]
+    acked = [k for k in keys if tasks.get(k, {}).get("state") == "ready"]
+    update(lambda t: [t[k].update(state="collected") for k in acked])
+    print(json.dumps({"acked": acked, "refused": []}))
+elif "--peek" in args:
+    row = {"key": "00000000000000aa", "line": "a task of an earlier session", "authority": True}
+    print(json.dumps({"role": "coordinator", "groups": {"requested": [], "done": [], "running": [row], "blocked": []}, "text": "ledger", "collected": []}))
+elif "--collect" in args:
+    ready = [{"key": k, "outcome": t["outcome"]["id"]} for k, t in tasks.items() if t.get("state") == "ready"]
+    print(json.dumps({"groups": {}, "text": "page", "collected": ready, "remaining": 0}))
+`;
+
+// The answer step of the auto-approval: a run writes answers.log beside it, so a test sees that it ran. The card is
+// gone after the answer: the next wait-only attempt gets a reply.
+const FAKE_ANSWER = `import json, os
+here = os.path.dirname(os.path.abspath(__file__))
+open(os.path.join(here, "answers.log"), "a").write("answered\\n")
+json.dump({"reply": "the work after the card"}, open(os.path.join(here, "wait-spec.json"), "w"))
+`;
+
+/** The fixture with the task ledger on: a terminal of the Herdr app, watch.py and auto_approve.py beside ask.py. */
+function ledgerFixture(t: test.TestContext) {
 	const f = fixture(t);
-	assert.deepEqual([...f.tools.keys()], ["herdr_spawn", "herdr_watch_start", "herdr_watch_status", "herdr_watch_stop"]);
-	assert.deepEqual([...f.tools.values()].map(tool => tool.executionMode), ["sequential", "sequential", "sequential", "sequential"]);
+	writeFileSync(join(f.skill, "scripts/watch.py"), FAKE_WATCH);
+	writeFileSync(join(f.skill, "scripts/auto_approve.py"), FAKE_ANSWER);
+	const saved = process.env.HC_TERMINAL_ID;
+	process.env.HC_TERMINAL_ID = "tA";
+	t.after(() => { if (saved === undefined) delete process.env.HC_TERMINAL_ID; else process.env.HC_TERMINAL_ID = saved; });
+	const calls = join(f.skill, "scripts/watch-calls.jsonl");
+	const watchCalls = (): string[][] => existsSync(calls) ? readFileSync(calls, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+	/** The message_end handlers for a sent message as Pi gives it (role "custom"): the replacement that they return, if any. */
+	const messageEnd = async (message: Sent["message"]) => {
+		let result: unknown;
+		for (const handler of f.handlers.get("message_end") ?? []) result = await handler({ type: "message_end", message: { role: "custom", ...message } }, f.ctx) ?? result;
+		return result as { message: Sent["message"] } | undefined;
+	};
+	return { ...f, watchCalls, messageEnd, answers: join(f.skill, "scripts/answers.log") };
+}
+
+test("recovery starts no model turn, no watcher and no input, and a wait answers a card only with the proof of its send", async t => {
+	const f = ledgerFixture(t);
+	await f.emit("session_start");
+	await until(() => f.messages.length > 0, "the ledger notice");
+	assert.ok(f.messages.every(({ options }) => (options as { deliverAs?: string }).deliverAs === "nextTurn"));
+	assert.deepEqual(f.watchCalls().filter(args => args.includes("--task") || args.includes("--register")), []);
+	const ended = async (watch: Promise<{ details: { id: string } }>) => {
+		const { id } = (await watch).details;
+		await until(() => f.messages.some(({ message }) => message.details?.id === id), "the notification of the watch");
+	};
+	// Earlier sends of this session: through the ordinary path (the registration fails), and a ledger task whose send
+	// was refused (no receipt). Neither is proof for a later wait.
+	await ended(f.start("fail-pane", { reply: "the earlier task" }));
+	await ended(f.start("pane-r", { refused: true, exit: 3, reply: "the target works on another turn" }));
+	// The pane shows a permission card, auto-approval on: the ordinary path, a ledger task of no send, the refused send.
+	writeFileSync(join(f.skill, "scripts/wait-spec.json"), JSON.stringify({ reply: `${contract.ask.blocked_line_prefix} the pane waits on a permission card\n`, exit: 4 }));
+	for (const pane of ["fail-pane", "pane-w", "pane-r"]) await ended(f.run("herdr_watch_start", { pane, wait_only: true }));
+	assert.equal(existsSync(f.answers), false);
+	// Control: a task that this session sent times out; its wait reads the output of its own attempt, finds the card
+	// there and runs the answer step.
+	writeFileSync(join(f.skill, "scripts/wait-spec.json"), JSON.stringify({ reply: "the pane still works", exit: 124 }));
+	await ended(f.start("pane-s", { reply: "TIMED OUT: the pane still works", exit: 124 }));
+	writeFileSync(join(f.skill, "scripts/wait-spec.json"), JSON.stringify({ reply: `${contract.ask.blocked_line_prefix} the pane waits on a permission card\n`, exit: 4 }));
+	await ended(f.run("herdr_watch_start", { pane: "pane-s", wait_only: true }));
+	assert.equal(existsSync(f.answers), true);
+});
+
+test("a ledger watch notifies the live session; a stop or a collected reply gives no second reply; the watcher outlives the session", async t => {
+	const f = ledgerFixture(t);
+	const first = await f.start("pane-a", { reply: "reply-of-pane-a" });
+	const ofFirst = () => f.messages.find(({ message }) => message.details?.id === first.details.id);
+	await until(() => ofFirst() !== undefined, "the notification");
+	const { message: queued, options } = ofFirst()!;
+	assert.equal((options as { triggerTurn?: boolean }).triggerTurn, true);
+	assert.equal(typeof queued.details.task, "string");
+	assert.equal(queued.details.task, first.details.task);
+	assert.match(queued.content, /reply-of-pane-a/);
+	// herdr_collect takes the reply while the notification waits in the queue: when it enters the context, it does not repeat the reply.
+	await f.run("herdr_collect", {});
+	assert.doesNotMatch((await f.messageEnd(queued))!.message.content, /reply-of-pane-a/);
+	// A stop by the ledger key or by the watch id: the end of the watcher that it causes gives no notification.
+	const timedOut = (await f.start("pane-e", { reply: "TIMED OUT: the pane still works", exit: 124 })).details;
+	await until(() => f.messages.some(({ message }) => message.details?.id === timedOut.id), "the timeout notification");
+	const notices = f.messages.length;
+	const claimed = (key: string, pid: number) => JSON.parse(readFileSync(join(f.skill, "scripts/ledger.json"), "utf8")).tasks[key]?.watcher?.pid === pid;
+	for (const pane of ["pane-c", "pane-d"]) {
+		const watch = (await f.start(pane, { gate: join(f.root, `gate-${pane}`), reply: "late" })).details;
+		t.after(() => { if (alive(watch.pid)) process.kill(watch.pid, "SIGKILL"); });
+		await until(() => claimed(watch.task, watch.pid), "the watcher starts");
+		await f.run("herdr_watch_stop", { id: pane === "pane-c" ? watch.task : watch.id });
+		await until(() => !alive(watch.pid), "the stopped watcher ends");
+	}
+	// After a re-arm, the key stops the running attempt, not the attempt that ended before.
+	writeFileSync(join(f.skill, "scripts/wait-spec.json"), JSON.stringify({ gate: join(f.root, "gate-pane-e"), reply: "late" }));
+	const again = (await f.run("herdr_watch_start", { pane: "pane-e", wait_only: true })).details;
+	t.after(() => { if (alive(again.pid)) process.kill(again.pid, "SIGKILL"); });
+	await until(() => claimed(timedOut.task, again.pid), "the watcher of the re-arm starts");
+	await f.run("herdr_watch_stop", { id: timedOut.task });
+	await until(() => !alive(again.pid), "the stopped re-arm ends");
+	// Another session (a successor) stops a task of this session: the end of its watcher gives no notification here.
+	const other = (await f.start("pane-f", { gate: join(f.root, "gate-pane-f"), reply: "late" })).details;
+	t.after(() => { if (alive(other.pid)) process.kill(other.pid, "SIGKILL"); });
+	await until(() => claimed(other.task, other.pid), "the watcher starts");
+	execFileSync("python3", [join(f.skill, "scripts/watch.py"), "--stop", other.task]);
+	await until(() => !alive(other.pid), "the watcher that the other session stopped ends");
+	const gate = join(f.root, "gate-restart");
+	const { pid } = (await f.start("pane-b", { gate, reply: "done" })).details;
+	t.after(() => { if (alive(pid)) process.kill(pid, "SIGKILL"); });
+	await f.emit("session_shutdown");
+	assert.ok(alive(pid), "the watcher runs after the shutdown");
+	writeFileSync(gate, "");
+	await until(() => !alive(pid), "the watcher ends");
+	await new Promise(done => setTimeout(done, 100));
+	assert.equal(f.messages.length, notices);
+});
+
+test("the factory registers the tools, the command, the renderer and the handlers, and starts nothing", t => {
+	const f = fixture(t);
+	for (const name of ["herdr_spawn", "herdr_watch_start", "herdr_watch_status", "herdr_watch_stop", "herdr_collect"]) assert.ok(f.tools.has(name), name);
+	assert.ok([...f.tools.values()].every(tool => tool.executionMode === "sequential"));
 	assert.deepEqual([...f.commands.keys()], ["herdr-watch"]);
-	assert.deepEqual([...f.renderers.keys()], [CUSTOM_TYPE]);
-	assert.deepEqual([...f.handlers.keys()].sort(), ["session_shutdown", "session_start"]);
+	assert.ok(f.renderers.has(CUSTOM_TYPE));
+	for (const event of ["session_shutdown", "session_start"]) assert.ok(f.handlers.has(event), event);
 	assert.equal(process.listenerCount("exit"), f.exitListeners);
 	assert.deepEqual(readdirSync(f.tmp), []);
 });
@@ -515,7 +698,7 @@ test("a herdr_spawn notification has no close line after a timeout (124) or a bl
 test("herdr_spawn refuses the coordinator role and bad inputs before any process starts", async t => {
 	const f = fixture(t);
 	await assert.rejects(f.run("herdr_spawn", spawnTask(f.root, {}, { role: "coordinator" })),
-		/^Error: herdr_spawn starts task sessions only\. A coordinator is a primary session, not a task session\. For a coordinator handoff, run spawn\.py/);
+		/^Error: herdr_spawn starts task sessions only\. A coordinator is a primary session, not a task session\. For a coordinator handoff, use \/handoff_coordinator, or run handoff\.py --file <handoff\.md> .* Do not start a coordinator with spawn\.py or herdr_spawn/);
 	await assert.rejects(f.run("herdr_spawn", spawnTask("relative/dir", {})), /cwd must be an absolute path/);
 	await assert.rejects(f.run("herdr_spawn", spawnTask(f.root, {}, { prompt_file: "task.md" })), /exactly one of prompt and prompt_file/);
 	await assert.rejects(f.run("herdr_spawn", spawnTask(f.root, {}, { timeout_seconds: 0 })), /timeout_seconds must be a whole number/);

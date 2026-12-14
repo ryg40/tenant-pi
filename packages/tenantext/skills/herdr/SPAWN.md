@@ -147,8 +147,8 @@ The source of truth is `roles.json`, `roles/<role>.md` and `resources.json` in t
 
 Optional `~/.config/herdr-skill/models.json` has the shape `{"roles":{"<role>":{"<harness>":{"model":"<name>","thinking":"<level>"}}}}`. The reviewer also takes `slots` (section "Reviewer slots" below).
 Each key is optional; `XDG_CONFIG_HOME` replaces `~/.config` when set. For `spawn.py`, the order is its arguments, then the role models in force, then the file. The coordinator chooses the arguments: a role models choice of the owner (`SKILL.md`, section B) comes before the file.
-With no model from any of them, `spawn.py` starts no pane and exits with 2. With no `--thinking`, the role models in force give their level for the same harness and account, also with an explicit model. Else `models.json` gives a level when no model is named, else the harness chooses.
-A named model skips the file; a requested thinking level wins. The launch harness selects its entry.
+With no model from any of them, `spawn.py` starts no pane and exits with 2; `agy` is the exception (section 3b). With no `--thinking`, the role models in force give their level for the same harness and account, also with an explicit model; an `agy` slug that carries an effort (for example `-low`) keeps that effort. Else `models.json` gives a level when no model is named, else the harness chooses.
+An exact model ID in the request skips the file, except for the level: with no level, a table name in the request takes the level of the file, and so does an exact ID when the role models in force name a table name with no level (section "Model table"). A requested thinking level wins. The launch harness selects its entry.
 The skill ships no model choice. Invalid files stop the launch with their path and reason.
 
 - `--interactive` is for a session that the user works in. It gets no task session result format.
@@ -170,7 +170,7 @@ In `models.json`, the slots go in `roles.reviewer.slots`, with the keys `"1"` to
   "pi": {"model": "<provider>/<model>", "thinking": "high"},
   "slots": {
     "1": {"harness": "pi", "model": "<provider>/<model>", "thinking": "high"},
-    "2": {"harness": "pi", "model": "google-ai-ultra/gemini-4-neon", "thinking": "medium"},
+    "2": {"harness": "agy", "model": "gemini-4-neon-medium", "thinking": "medium"},
     "3": {"harness": "claude", "account": "2", "model": "<model ID>", "thinking": "high"}
   }}}}
 ```
@@ -178,7 +178,7 @@ In `models.json`, the slots go in `roles.reviewer.slots`, with the keys `"1"` to
 - A slot needs `harness` and `model`. `account` is `1` or `2` and applies only to `claude`.
 - A file without `slots` reads as before: its reviewer entry is slot 1 only.
 - Slot 1 of the file gives the model and the thinking level of a reviewer on its harness and account. It comes before the entry of that harness.
-- The role models line, the `roles=` value of the handoff command and the section "Role models of the owner" name slot 1 `reviewer` and slots 2 to 4 `reviewer2` to `reviewer4`. Examples: `reviewer2: --harness pi --model google-ai-ultra/gemini-4-neon --thinking medium` in a line, `reviewer2:pi:google-ai-ultra/gemini-4-neon:medium` in a `roles=` value. A text without these keys parses as before.
+- The role models line, the `roles=` value of the handoff command and the section "Role models of the owner" name slot 1 `reviewer` and slots 2 to 4 `reviewer2` to `reviewer4`. Examples: `reviewer2: --harness agy --model gemini-4-neon-medium --thinking medium` in a line, `reviewer2:agy:gemini-4-neon-medium:medium` in a `roles=` value. A text without these keys parses as before.
 - `spawn.py` accepts a reviewer pane whose inputs match a slot that the role models in force name. When the role models in force name a reviewer slot (`reviewer`, `reviewer2`, `reviewer3` or `reviewer4`), only the slots that they name pass the check of `spawn.py`, and the slots of `models.json` add no slot. When no role models are in force, or they name no reviewer slot, `spawn.py` does not check the reviewer, and the slots of `models.json` give defaults only. A council takes its default members from the reviewer slots in force: the slots of the role models in force, else the slots of `models.json`. Slot 1 and slots 2 to 4 come from the same source.
 - Each other check stays: other inputs exit with 5, and `--owner-word` still lets the pane start. Without `--model`, the first slot with the same harness and account gives the model. The field `role_models` of the output names the `slot`.
 
@@ -188,10 +188,10 @@ The free review is an advisory reviewer pane beside the main reviewer, for examp
 
 - Config: the host file `<XDG_CONFIG_HOME or ~/.config>/herdr-skill/free-review.json` gives `model` (provider/model, as the Pi list names it) and `thinking`. `free-review.example.json` of the skill shows the form. The skill stores no model ID.
 - State: per coordinator session, off at start. `free_review.py on` needs a coordinator record, the config file and a model that the Pi list names; else it exits with 1 and the state stays off. The state is a field of the coordinator record, bound to the agent process of the pane: a new agent in the same pane starts with it off. `on` and `off` with `--notes <NOTES.md>` append one state line to the session notes.
-- Handoff: while the state is on, `handoff.py` writes the section "Free review" with `State: on.` into the handoff file, and `spawn.py --handoff-file` puts the state into the record of the new coordinator. An earlier copy of the section in the file is removed first, so a copied handoff file cannot turn it on.
+- Handoff: while the state is on, `handoff.py` writes the section "Free review" with a line that starts with `State: on.` into the handoff file, and `spawn.py --handoff-file` puts the state into the record of the new coordinator. First `handoff.py` removes each copy of the section that it wrote earlier: the heading and its whole lines. So a copied handoff file cannot turn it on. A section "Free review" of your own stays, and so does text after a removed copy. When your section would give the new coordinator another state, `handoff.py` exits 2 and changes nothing (section "Coordinator handoff").
 - The pane: harness `pi`, role `reviewer`, `--strict` (no `edit` and `write` tools), the model and thinking level of the config. While the state is on, `spawn.py` passes exactly these inputs also when the role models in force name other reviewer inputs. Each other check stays: a native model argument after `--` and other inputs exit with 5, and with the state off these inputs exit with 5 too.
 - The task: a derived copy of the main review task. It differs only in its own result path: each mention of the main result path is replaced by the free result path. A task that does not name the main result path gives a skip. The free reviewer never gets the main result path.
-- Claude Code: start the main reviewer with `delegate.py` first, then one more background call:
+- Claude Code and `agy`: start the main reviewer with `delegate.py` first, then one more background call:
 
 ```bash
 python3 $S/free_review.py run --task <main task> --main-result <main result> --result <free result> \
@@ -203,6 +203,91 @@ python3 $S/free_review.py run --task <main task> --main-result <main result> --r
 - Ledger: one file for each host, `<state folder>/free-review/ledger.jsonl`, one JSON line for each review run: `time`, `repo`, `subject`, `findings`, `confirmed`, `dropped`, `missed_by_main` (confirmed findings that the main reviewer missed), `minutes` and `skip` (the cause, or `null`). After a result, confirm or drop each finding of the free reviewer, write the reason in the notes, then run `free_review.py record --subject <text> --findings N --confirmed N --dropped N --missed-by-main N --minutes N`. A run with no result: `record --subject <text> --skip <cause>` (the skips of `run` and `task` are in the ledger already).
 - Report: a run counts only with a result (`skip` is `null`). At each tenth run, `record` prints that the report is due. `free_review.py report` prints the sums and the number of skips; give them to the owner.
 - Limits: a council starts no free reviewer. The free review is no part of the merge gate: each exit of `run`, `task` and `record` except a usage error is 0.
+
+### Model table
+
+The model table of the owner maps short names to launches:
+`<XDG_CONFIG_HOME or ~/.config>/herdr-skill/model-table.json`, in the shape of `model-table.example.json`.
+`scripts/model_table.py` reads it; `spawn.py`, `delegate.py`, `handoff.py`, `role_set.py` and `herdr_spawn` use it
+or pass the name to `spawn.py`. With no table file, each script works as before. A table file that is not valid stops
+the launch with exit 2, and the message names the file and the fault: also a name, a family, an account or a model ID
+with a control character or a lone surrogate, and the constants `NaN` and `Infinity`.
+
+- Name: `--model` takes the `alias` or a name of the `also` list of a row, with no regard to case. A whole name wins:
+  `local-x-medium` is a name before it is `local-x` plus a level. Else the longest level word at the end is the level
+  (`low`, `medium`, `high`, `xhigh`, `max`; `off` and `minimal` for Pi), with or without a separator: `opus5.5xhigh`,
+  `opus5.5 xhigh`, `opus5.5-xhigh` and `--model opus5.5 --thinking xhigh` are equal.
+- Row: it gives the harness, the account and the exact model ID, so `--harness` and `--account` are optional. A
+  `--harness` or a `--thinking` that contradicts the name, and a level that the row does not list, exit with 2. An
+  agy row puts the level into the slug (`<model>-<level>`).
+- Exact ID: a text with `/`, or a `model` of an account of the table (for an agy row: the slug with each listed
+  level), is an exact model ID. It skips name resolution and never changes: `openai-codex/<model>` is always
+  Codex account 1. A table whose name is an exact ID, also as an exact ID plus a level, is not valid. Another text that
+  is no table name works as before. The table wins over a native short name of a harness.
+- Pi token limits: add `"limits": {"worker": {"contextWindow": 350000, "compactAtTokens": 325000}}` to a Pi row
+  in `model-table.json`. Use the role name as the key. The limits apply to every account of that row.
+  `spawn.py` matches the final `provider/model`, even for an exact ID. Use the same limits on rows that share a role and model.
+  Each value is optional. Use positive integers in tokens. If you set both, keep `compactAtTokens` at or below
+  `contextWindow`. A missing value keeps the usual setting.
+  - Use a role from `roles.json`. Put the model and provider in `--model` before `--`.
+    Native `--model` or `--provider` overrides exit with 2 if either model has limits for this role or the match is unclear.
+    The role models check runs first and can refuse the override with exit 5.
+  - `TENANTEXT_LIMITS_MODEL` names the selected `provider/model`. Switching away restores the other model's configured window
+    and the launcher's compaction setting. Switching back restores the pane limits. Reload and resume check the active model.
+  - `contextWindow` sets `TENANTEXT_CONTEXT_WINDOW`. The `context-window` extension only lowers a window.
+  - `compactAtTokens` sets `TENANTEXT_PANE_COMPACT_AT_TOKENS`. At 325,000 tokens or more in this example,
+    `settled-compact` summarizes with the kit instructions after a completed turn and its tools, before the next turn.
+    It skips aborted, failed and truncated responses. Pi checks its own threshold after this step.
+    With the default reserve, Pi checks for more than 350,000 − 16,384 = 333,616 tokens.
+    Pi also checks before new prompts and handles overflow. A larger reserve can put its threshold below the pane limit.
+    Without a pane threshold, the launcher setting applies after the run settles (default: 400,000).
+  - Without `contextWindow`, `spawn.py` refuses a threshold that exceeds the window shown by `pi --list-models`
+    when the listing proves the excess. A threshold above the real window has no effect if the listing omits or rounds it.
+  - Check `session_env` in the output of `spawn.py --dry-run` before you start a pane.
+- No level: the role models in force give the level (same harness and account), else `models.json` for the role and
+  the harness (its `thinking`, else the level at the end of its table name when that name names the same row), else
+  the harness chooses. An exact ID with no level takes the level of `models.json` the same way when the role models in
+  force name a table name with no level. An agy row with no level exits with 2.
+- Active account: the root value `active` gives one account per account family, for example
+  `{"claude": "2", "codex": "2"}`. A row with one account needs no entry. Only the owner changes it, by hand or with
+  `python3 $S/model_table.py active <family> <account>`; `python3 $S/model_table.py active` shows it. The command
+  changes only that value. No program switches the account by itself.
+- `--account N` selects account N of the row for one launch, also with no `--model` when the role models in force or
+  `models.json` name a table name, and for Pi. A role slot whose row has no account N is no match. An empty
+  `--account` exits with 2.
+- Bad account: the check applies to the row of a table name in the request or in `models.json`, and to the row of
+  each role choice in force whose final launch equals the launch (each reviewer slot, in each slot order, also with
+  `--owner-word`). A launch that differs from each role choice gets the check of its own row only; an exact ID with no
+  such row is not checked. The account is bad when it has no login (the
+  mark `"login": false` in the table, or `login: false` in the shared Codex reading), or when the shared meter cache of
+  the footer (`<XDG_CACHE_HOME or ~/.cache>/claude-pi-footer/`) shows 0% left in an open window. Codex: the reading of
+  the footer profile (`codex-usage.json`, or `codex-usage-<key>.json` of another profile); each refusal needs a fresh
+  `checkedAt`, also `login: false`, and a cached row a fresh `goodAt` too. Claude: `usage-<N>.json` with an account
+  key that no newer reading of another slot holds; `rate-limits-<N>.json` has no account key, so it never refuses and
+  never counts as quota. A strictly newer reading of the same window with quota lifts a 0%. When a 0% or the missing
+  login remains, `spawn.py` starts no pane and exits with 2. The message names the account, the cause, the other accounts of the row with
+  verified quota and with no reading, and the command that changes `active`. There is no fallback. Only `--account N`
+  on the command line starts the launch, with a warning. A missing, old, unverified or malformed reading, and a value
+  that does not convert, is no refusal.
+- Role models and `models.json`: they can hold table names. A role part that names no table name reads as before
+  the table, also with a table file: it starts with `--harness`, one such part that does not read voids the line, and
+  a part that starts with `--model` is no part. A part whose `--model` value names a table name (also in matching
+  quotes, which never stay in the model ID) takes `--model quickhigh`, `--model quick-high`, `--model quick high` and
+  `--model quick --thinking high`, and `--harness` can stay out. Such a part that does not read stays in force and
+  matches no launch (exit 5, unless `--owner-word`), also in the section of the handoff file; the other roles keep
+  their choices. The role models check of `spawn.py` resolves both sides to the final launch (the harness, the
+  account, the model ID and the level in force) with one resolution and compares them; each other difference exits
+  with 5. A word of the owner (`--owner-word`) permits a launch that differs from the role models; the request
+  resolves the same way. A table role gives its row and its account to a request with no `--model`; an `--account`
+  or a `--thinking` of the request changes only that value (agy: the level in the slug). With `--owner-word` and no
+  `--model`, an `--account` that this row lacks exits with 2, and `models.json` gives no other model. A slot with an
+  exact ID matches only the same account, as before the table.
+- Snapshot: `spawn.py` loads the table one time per launch, before the resolution; a table that is not valid stops
+  each launch, also one with no model. The `active` command waits at most 10 seconds for a lock file beside the
+  table, refuses a file that changed while it ran or that has a duplicate key, and keeps the line endings. The lock
+  keeps `active` commands apart; an editor does not take it, so an editor save in the same moment can be displaced.
+  Directly before the replace, `model-table.json.prev` gets the file from before the command.
+- Output: the JSON line and the pane record carry the field `table` (the name, the row, the account and the level).
 
 ## 3. Start
 
@@ -221,13 +306,19 @@ python3 $S/spawn.py --harness claude --account 2 --role worker --model haiku --t
 ```
 
 `--account 1`, `2` or `3` starts the program `claude1`, `claude2` or `claude3` in place of `claude`, with the login of that
-account slot (`docs/claude-accounts.md`, section "claude1, claude2 and claude3"). It applies only to `--harness claude`.
-The flags, the role prompt and the session variables stay the same. The output gets `account`, and the pane label
-shows the program, for example `claude2:haiku/low`. When the program is not on `PATH`, `spawn.py` starts no pane and
-exits with 2; install it with `node packages/tenantext/claude-code/install-launcher.mjs --slots`.
+account slot (`docs/claude-accounts.md`, section "claude1, claude2 and claude3"). The flags, the role prompt and the
+session variables stay the same. The output gets `account`, and the pane label shows the program, for example
+`claude2:haiku/low`. When the program is not on `PATH`, `spawn.py` starts no pane and exits with 2; install it with
+`node packages/tenantext/claude-code/install-launcher.mjs --slots`.
+
+With a name of the model table, `--account` selects that account of its row, also for Pi (section "Model table"). Pi
+has no account-specific launcher: its output names the account only in `table.account`, with no top-level `account`,
+and its pane label shows `pi`.
 
 The output is one JSON line with `name`, `model`, `model_source` and `thinking`.
-`model_source` is `request`, `role models, <source>` or `models.json`, including with `--dry-run`.
+`model_source` is `request`, `role models, <source>` or `models.json`, including with `--dry-run`. For a name of the
+model table it is `model table name <name>` (a request), or the source and `, model table name <name>`. For `agy` with
+no model from any source it is `harness default`: agy starts with its own default model.
 A live launch also reports `pane_id` and `placement`; a dry run reports `command` instead.
 Standard error reports `model: <name> (from <model_source>)`, for example `(from request)` or `(from role models, [Herdr app Start] line)`.
 The name is the handle for `ask.py` and `close.py`. Tell the user
@@ -281,7 +372,8 @@ are the same. These points differ:
   puts the pane to the right of the last pane.
 - A launch with a model gives the label `agent.model=<model>` (the resolved
   model ID, for example `claude-opus-5-5`), and `agent.thinking=<level>`
-  when a thinking level is in force. herdr-core puts
+  when a thinking level is in force. For agy the level is its effort; a slug
+  that carries the effort (`-high`) gets no `agent.thinking`. herdr-core puts
   both into its note to the parent: `<hc>t7 proj-worker-1 (claude-opus-5-5
   medium) is blocked (permission). See: hc read t7</hc>`. An older core
   ignores them. A launch with the default model of the harness gets neither
@@ -303,7 +395,8 @@ are the same. These points differ:
   sections 4 and 5 say; `handoff.py` works as the section "Coordinator
   handoff" says.
 - These scripts act only on a local, live terminal (no address with `/`).
-  `ask.py` sends each prompt once with `hc send --wait`. A message to you
+  `ask.py` sends each prompt once. For `agy`, it uses `hc send` and follows the transcript.
+  For other agents, it uses `hc send --wait`. A message to you
   ends that wait early: `ask.py` prints one line on stderr and waits again
   with `hc wait`, never with a second send. The hint after a timeout is
   `ask.py <address> --wait-only`.
@@ -352,29 +445,30 @@ An overview for people, with a picture of the Herdr app, is in
   transcript is read between the final `hc get` and `hc send`), and `hc send`
   follows directly. If the space, role
   tab, foreground, or agent state changed, the terminal is skipped.
-- When the coordinator role is set and a live Claude Code or Pi coordinator's
-  input-side transcript context size (from the transcript lookup of `ask.py`) is
-  above 200000 tokens, `herdr-role-set` stages the handoff command in
+- When the coordinator role is set and a live Claude Code, Pi or `agy` coordinator's
+  input-side transcript context size (from the transcript lookup of `ask.py` for
+  Claude Code and Pi, or the single open presence lock on `/proc` on Linux for
+  `agy`) is above 200000 tokens, `herdr-role-set` stages the handoff command in
   the chat input of the coordinator and presses no Enter: the owner adds text at
   the end and submits it. The command is
   `/tenantext:handoff_coordinator <harness> <model> [<thinking>] [roles=...]`
   for Claude Code and `/handoff_coordinator <harness> <model> [<thinking>]
-  [roles=...]` for Pi, with one space at the end. A Pi profile of
+  [roles=...]` for Pi and `agy`, with one space at the end. A Pi profile of
   the kit has both names. The staging keeps the plain name for a session that
-  has only that name. The coordinator is the live agent
+  has only that name, for example an `agy` session. The coordinator is the live agent
   with the coordinator record or label (newest if more than one). A space with
   no explicit coordinator uses a fallback coordinator: a live agent whose live
   `hc` agent metadata (`status.app` or top-level `agent`) gives a supported
-  harness (`claude`, `pi` or `pi-bolt`) and whose foreground program is
+  harness (`claude`, `pi`, `pi-bolt` or `agy`) and whose foreground program is
   one that this harness runs under (`FALLBACK_FOREGROUND`: `claude` for Claude
-  Code, `pi` for `pi` and the old agent name `pi-bolt`), with no `skill.role` label,
+  Code, `pi` for `pi` and the old agent name `pi-bolt`, `agy` for `agy`), with no `skill.role` label,
   no valid record (even a roleless record) and no task role, outside the
   task-role tabs, whose `where` label ends in ` / 1` or ` / coordinator`. An
   unknown harness, an empty foreground name, or a foreground that does not match
   the app (for example a shell or `vim` under stale `claude-code` metadata) is
   no fallback coordinator. Its harness comes only from live `hc` agent
   metadata, never from a saved record. Two or more fallback candidates
-  of any harness (Claude Code, Pi, or mixed) suppress both the handoff
+  of any harness (Claude Code, Pi, `agy`, or mixed) suppress both the handoff
   and the role-models notice; the newest candidate still supplies the token
   count, and above 200000 tokens with a coordinator choice the reason is
   `more than one possible coordinator`. A Pi session with no saved record has
@@ -387,7 +481,17 @@ An overview for people, with a picture of the Herdr app, is in
   role that is not on Any, then the filled reviewer slots `reviewer2` to
   `reviewer4` (section "Reviewer slots"). A `claude` slot with an account has
   the harness field `claude1`, `claude2` or `claude3`. A value with a space, a comma or a colon refuses the
-  run before any launch.
+  run before any launch. A coordinator choice with the `agy` harness hands off
+  to an `agy` coordinator: the command carries `agy` and the slug of the choice,
+  for example `gemini-4-neon-xhigh`, and no thinking level, because the slug
+  holds the effort. A table choice (the item "Model table labels" below) gives
+  the harness and the name of its row instead, and its level as its own
+  argument, also for `agy` (`agy neon high`): `spawn.py` builds the slug of the
+  row from the level. A live `agy` coordinator gets a token count (from its single
+  open presence lock on `/proc` on Linux) and stages `/handoff_coordinator`
+  above 200000 tokens, using the `agy` command skill that the `agy` module
+  links. On platforms without `/proc` (such as macOS) or without a unique
+  presence lock, its token count is `null` and no handoff is staged.
   Unknown tokens give `null` and no handoff. Before the stage, the helper
   finishes the command build, transcript lookup, token count, space-wide
   sole-fallback check (for fallback targets: still no explicit coordinator and
@@ -451,7 +555,7 @@ An overview for people, with a picture of the Herdr app, is in
   for a person. The handoff line then has `"method": "viewer"` and a `detail`
   that says why, and each error line of that stage starts with the same fact.
 - The input on the screen: the lines between the last two rules of `─` (the
-  input box of Claude Code and Pi). Text outside the box, for example the
+  input box of Claude Code, Pi and `agy`). Text outside the box, for example the
   history above it, never counts. The compare ignores whitespace and box
   characters, so a command that wraps over more rows matches.
 - The stage types only when the read proves that the input holds no handoff
@@ -493,7 +597,8 @@ An overview for people, with a picture of the Herdr app, is in
   command and presses Enter, and the handoff starts with that text in its
   arguments. Finish the command soon after Start, or clear it.
 - A real run that plans no handoff (for example tokens at or below 200000,
-  unknown tokens such as a Pi session with no saved record, or no coordinator choice) and has a single live coordinator plans
+  unknown tokens such as a Pi session with no saved record or an `agy` session
+  without a unique presence lock, or no coordinator choice) and has a single live coordinator plans
   one line, the role models notice, when one or more task roles are set. The
   notice is an alternative plan when no handoff is planned, not a fallback after
   a planned handoff fails its pre-send recheck, and two or more fallback
@@ -521,8 +626,21 @@ An overview for people, with a picture of the Herdr app, is in
   terminal PID; a later Start with the same four values sends no notice while
   that entry is still the newest role models source of the coordinator. When a
   later role models line in the transcript of a Claude Code or Pi coordinator
-  gives other inputs, or its transcript cannot be read, the same Start sends
-  the notice again and writes the entry again. The
+  gives another choice, or its transcript cannot be read, the same Start sends
+  the notice again and writes the entry again. The compare takes what the
+  owner chose, not only the launch of today: the launch, the row and the kind
+  of account. A name of a row with more than one account, given with no
+  account, follows the active account. An exact ID, a name with `--account` (or
+  `claude1` to `claude3`) and a name of a row with one account are fixed. The
+  row of a name is its row. The row of an exact ID is the one row that gives
+  its launch; an exact ID that more than one row gives has no row. So a pasted
+  `--model opus5.5medium` is another choice than a Start card with Claude
+  account 2, also while account 2 is active, and the reverse. Two rows with
+  the same launch are two choices, and an exact ID that both rows give is a
+  third choice. Two spellings of one choice of the same kind stay equal, for
+  example `slughigh` and `slug-model-high`, two forms of the same fixed
+  account, or a name with `--account 2` and its exact ID when one row gives
+  that launch. The
   parent writes the entry before it starts the background send, and the job
   carries the value and both PIDs. When the child ends with a known
   `not_delivered` outcome (a refused recheck, or `hc send` reports
@@ -552,7 +670,19 @@ An overview for people, with a picture of the Herdr app, is in
     `PI_SESSION_FILE` (the bash tool of Pi and `herdr_spawn` set it). The line
     starts a line of a message of the owner or of `herdr-role-set`, outside a
     fenced code block and a block quote. A message of another agent pane
-    (`<hc from=...>`), a tool result, a hook or SDK prompt does not count.
+    (`<hc from=...>`), a tool result, a hook or SDK prompt does not count. A
+    forwarded block inside a message of the owner, for example after a draft,
+    does not count either. A forwarded block starts at an opener that
+    herdr-core types: `<hc from="...">`, or `<hc>` and the address of a child
+    pane (`<hc>t7 worker exited ...`). It ends at its `</hc>` in the same
+    message. Each other `<hc>` or `<hc ...>` is text. Only the tags give the
+    end of a block: each opener inside a block needs its own `</hc>` first,
+    also in an example. An opener with no end is text. An opener inside a
+    fence, a block quote or an inline code span of the owner is text too. An
+    inline code span counts only when its opening and closing backticks are
+    on the line of the opener. The lines after such text count as usual. Each
+    line end of Python ends a line (also U+2028), and `ask.py` quotes a role
+    models line at each of them.
   - The section "Role models of the owner" of the handoff file in the record of
     the caller, at the time of the record. `handoff.py` gives the file to
     `spawn.py` as `--handoff-file` when it starts the new coordinator. The text
@@ -565,9 +695,11 @@ An overview for people, with a picture of the Herdr app, is in
   the role models give the model and the thinking level before `models.json`.
   The check compares the exact model ID after the usual resolution (harness,
   account, model, thinking level): pass the ID of the role models or no
-  `--model`. `spawn.py` maps no Claude alias, so `opus` differs from
-  `claude-opus-5-5`; a Pi short name that `pi --list-models` resolves to the
-  same ID is the same. A reviewer passes with the inputs of a reviewer slot that the
+  `--model`. `spawn.py` maps a Claude alias only through the model table: with
+  a table row that has `opus`, `opus` is that row; else `opus` differs from
+  `claude-opus-5-5`. A Pi short name that `pi --list-models` resolves to the
+  same ID is the same. For `agy`, the thinking level is the effort of the slug
+  or `--effort`. A reviewer passes with the inputs of a reviewer slot that the
   role models in force name (section "Reviewer slots"). Inputs that differ start nothing:
   exit 5. A native model,
   provider, thinking or effort argument after `--` (also in `extra_args` of
@@ -581,7 +713,9 @@ An overview for people, with a picture of the Herdr app, is in
 - `ask.py` puts `> ` before each line of a prompt that starts with a role
   models prefix, so a prompt of another agent does not set the role models of
   its target.
-- Limit of the check. On Herdr 1,
+- Limits of the check. An `agy` coordinator has no transcript that `spawn.py`
+  can read: a `[Herdr app Role models]` line that the owner pastes does not
+  count for it, so the owner uses Start or Copy All for an `agy` coordinator. On Herdr 1,
   a line that another pane sends by a path other than `ask.py` has no mark of
   its origin and counts like a line of the owner.
 - Delivery is best effort by the owner's decision (the owner presses Start and
@@ -600,6 +734,22 @@ An overview for people, with a picture of the Herdr app, is in
   The stage of the handoff does not wait for a draft: `hc type` waits only
   for a pause of about 3 seconds in the typing of a person, and the viewer
   method types at once.
+- An `agy` pane gets the role prompt file and the first message of
+  `spawn.py` (`agy_first_message`), after the other launches and the
+  staged handoff. The startups of the panes can overlap; the helper waits at most
+  90 seconds in total for their ready status: `status.app` is the `agy` app
+  of `herdr-core` (`antigravity`), the `foreground` program is `agy`, and
+  the state is `idle` or `done`. Then the helper tries to deliver the
+  message with `hc send` (`--if idle` for `idle`) and does not wait for the
+  turn. The launch line of an `agy` pane reports the outcome and has two
+  more keys: `role_prompt` (the file, as in `spawn.py`) and
+  `first_message` (`"sent"`: delivered, the turn is not confirmed; or `"not
+  sent"`). A `"not sent"` line also has `first_message_error` (for example a
+  startup question, no ready status in 90 seconds with what the terminal
+  runs, a failed send, or a run that stopped first). The line keeps
+  `ok: true` and the terminal address, and the run goes on. Check
+  `first_message` before a task goes to the pane: for `"not sent"`, read
+  the terminal and send the first message by hand if it is needed.
 - Dry run prints one preview JSON line on stdout (including `launch` and
   `skip`). A real run writes only finished `launch`/`handoff_staged`/`role_models` action lines
   (`ok: true`) and the final summary line on stdout, with one plain line on
@@ -624,16 +774,105 @@ An overview for people, with a picture of the Herdr app, is in
   at once, so the stage ends within its 15 seconds.
   Exit codes are in `contract.json` (`role_set`: `0` ok, `1` action or internal
   error, `2` bad input).
-- The fixed model keys are `claude/<alias>`, `codex/<name>` and
-  `google/neon` (Pi, `google-ai-ultra/gemini-4-neon`). The thinking levels are
-  `low` to `max` for `claude`, `low` to `xhigh` for `google`, and
-  `minimal` to `max` for `codex` and `copilot`.
+- The fixed model keys are `claude/<alias>`, `codex/<name>`, `google/neon`
+  (Pi, `google-ai-ultra/gemini-4-neon`), `agy/neon` (the harness `agy`,
+  model `gemini-4-neon-<thinking level>`, default `high`), `agy/opus`
+  (`claude-opus-5-5-<thinking level>`, default `medium`), and `agy/sonnet`
+  (`claude-sonnet-5-5-<thinking level>`, default `high`). The thinking levels
+  are `low` to `max` for `claude` and `agy/neon`, `low` to `high` for
+  `agy/opus` and `agy/sonnet`, `low` to `xhigh` for `google`, and
+  `minimal` to `max` for `codex` (`low` to `max` for `codex/astra`) and
+  `copilot`.
+- Model table labels. With the model table of the owner (section "Model
+  table"), a role takes a table label `table/<harness>/<name>`, for example
+  `table/pi/astra`: the `alias` of a row and its harness. It takes each level
+  that the row lists; the window offers its own display list of them. The run
+  reads the table one time (`spawn.TABLE`) for its checks, its texts and each
+  launch; the check of the notice record reads the table again.
+  - Refusals (exit `2`, `{"version":1,"ok":false,"error":"<cause>"}`, before
+    anything starts): no table file, a table that is not valid (the fault), no
+    row with that name and harness, a level that the row does not list, no level
+    for a row whose slug carries the level (`agy`), and an `account` key
+    together with a table label. A row whose alias does not match
+    `[A-Za-z0-9._-]{1,64}` cannot be a label.
+  - An old fixed label follows the table at each of its levels
+    (`model_table.follow`, one place for `role_set.py` and the app). At one
+    level, the candidates are the rows of the same harness with an account
+    whose model is the exact model of the label at that level today. A model
+    with `<level>` counts with each level that the row lists; a literal slug
+    counts as it is. With exactly one row that lists the level, the label means
+    that row at this level. An `agy` label with no level takes its default
+    effort, and the row must list that effort. No row, more than one row, a
+    level that the row does not list, an `account` key, no table file or a
+    table that is not valid: the label keeps its exact model, as before. An
+    exact ID that a request names stays exact: `openai-codex/<model>` is still
+    Codex account 1.
+  - A label whose one row at a level has a name with no label shape fails
+    closed at that level. The label means that row, and no text can name the
+    row; its exact ID would drop the checks of the row. A Start that launches
+    the choice or sends it in a text refuses. `labels.<label>.cause` names the
+    row only when no level of the label follows a row with a label shape.
+  - A launch of a table label or of a label that follows a row takes the
+    active account of the row (the root `active`), not the account whose model
+    matched. So `codex/astra` starts on the active Codex account, and a Claude
+    label starts `claude<active>` (for example `claude2`) for a task pane, and
+    for the new coordinator of a handoff. With no level, `models.json` gives
+    the level for the role, else the harness chooses.
+  - The texts name the row: `reviewer: --harness pi --model astra --thinking
+    medium` in the role models line, `reviewer:pi:astra:medium` in `roles=`
+    and in the notice record, and `claude opus5.5 xhigh` or `agy neon high` as
+    the target of the handoff command. A label that follows no row gives its
+    exact ID. With no valid table, the texts are those of before the table.
+  - Before it uses a text, the helper reads the text back as the new
+    coordinator reads it. Each choice must read back as the same launch, and a
+    table choice as the same row on the same account. So the reader of the
+    text applies the checks of the row: the account, the login, the quota and
+    the level. The helper never writes the exact ID of a row in place of its
+    name. The read-back uses the compare of the notice record: a fixed account
+    stays fixed, and a name that follows the active account stays a name that
+    follows, also in the `roles=` value of a planned handoff.
+  - A text in which a choice does not read back is not given: the dry run
+    gives `role_models_text` or `handoff_command` as `null`. The check is per
+    choice: a part that a reader refuses changes no other choice.
+  - The Copy text and `start_refusal` are independent. `start_refusal` names a
+    text that does not read back only when the run sends that text: the role
+    models notice that the run plans, or the handoff command of a planned
+    handoff. A choice that `roles=` cannot hold (a space, a comma or a colon,
+    for example a Copilot ID with a colon) skips the notice, as before the
+    table. With a planned handoff, the Start refuses it. The first Start after
+    a change of the value sends the notice again (the record compares the
+    value).
+  - The dry run has `table_roles`: for each key with a table choice whose row
+    has a label shape, the table lookup now: `{"label","saved","name",
+    "harness","account","model","thinking","problem"}` (`saved`: the label of
+    the payload; `problem`: the text of `model_table.account_problem`, or
+    `null`). It is not the whole launch: a `thinking` of `null` takes the level
+    of `models.json` or of the harness. It is `{}` with no such key. It has
+    `start_refusal`: the text of the first choice that Start would use and
+    cannot carry, else `null`. Start uses the choice of each launch of the
+    plan, each choice of a text that it sends, and the coordinator choice with
+    a planned handoff. It refuses a label that fails closed, a text that does
+    not read back, and a launch that the table refuses: the row, the level, a
+    bad account, or no program `claude<N>`. The dry run looks up no model in
+    the listing of Pi or agy; only a `copilot/<id>` label reads the Pi listing.
+    A table that is not valid gives its fault in `start_refusal` for each
+    Start, also with no launch.
+  - The real run resolves each launch before the first launch, with the steps
+    of `spawn.py` `main`: `apply_table` for a table choice, `resolve` (with the
+    listing of Pi or agy), `check_table_account`. With a model table, it also
+    resolves the target of a planned handoff command with these steps, as
+    `spawn.py` gets it from `handoff.py`; with no table file, the handoff is
+    staged as before the table. The start refusal, or a launch that these steps
+    refuse, refuses the whole run: exit `1`,
+    `{"version":1,"ok":false,"done":0,"error":"<text>"}` with `times` and
+    `handoff_command`. There is no fallback to another account.
 - `herdr-role-set --models` is read-only. It starts no pane, writes no file and
   calls no `hc` command. It runs `--list-models` with the Pi launcher of
-  `spawn.py` (`launch.pi_executable`, else `pi`) and prints one JSON line:
+  `spawn.py` (`launch.pi_executable`, else `pi`), reads the model table and the
+  meter cache, and prints one JSON line:
 
   ```json
-  {"version":1,"ok":true,"providers":{"copilot":{"models":["copilot/<id>"],"thinking":["minimal","low","medium","high","xhigh","max"]}}}
+  {"version":1,"ok":true,"providers":{"copilot":{"models":["copilot/<id>"],"thinking":["minimal","low","medium","high","xhigh","max"]}},"table":{"version":1,"status":"ok","error":null,"active":{},"rows":[],"left_out":[],"labels":{}}}
   ```
 
   `models` holds each `github-copilot` model of the listing as `copilot/<id>`,
@@ -641,7 +880,26 @@ An overview for people, with a picture of the Herdr app, is in
   with `claude-`) are left out. A listing with no `github-copilot` line gives
   `"models":[]` and exit `0`. A failed listing (no Pi, a non-zero exit, or no
   result in 20 seconds) prints `{"version":1,"ok":false,"error":"<cause>"}`
-  and exits `1`.
+  with `table` and exits `1`. The table never makes `--models` fail:
+  - `table.status` is `ok`, `none` (no table file) or `invalid` (`error`: the
+    fault, one line of at most 300 characters). With `none` and `invalid`,
+    `active`, `rows`, `left_out` and `labels` are empty. A helper with `table`
+    accepts table labels and follows old labels.
+  - `active` is the root `active` of the table. `rows` has one object per row
+    with a label shape, in table order: `{"label","name","harness","family",
+    "levels","needs_level","account","accounts","model","problem"}`. `levels`
+    is the whole `thinking` list of the row; `needs_level` is `true` when the
+    slug carries the level; `account` is the account of a launch now;
+    `model` is the model of that account (with `<level>` for `agy`);
+    `problem` is the text of `model_table.account_problem` or `null`. A row
+    with no label shape goes to `left_out` as `{"name","harness","cause"}`.
+  - `labels` has one entry per fixed label: `{"harness","exact","row",
+    "levels","default_level","cause"}`. `exact` is its model today (`agy`:
+    with `<level>`); `row` is the label of the row that it follows, or `null`;
+    `levels` are the levels with which it follows the row; `default_level` is
+    the default effort of an `agy` label; `cause` says why `row` is `null`.
+    The entry has room for one row. A label that follows two rows at other
+    levels gives the first of them in table order, with its levels only.
 - `herdr-role-set --coordinator-tokens` is read-only. In one call (bounded by a
   20-second deadline) it lists live local terminals across all spaces, picks
   each space's coordinator (an explicit coordinator wins; otherwise the newest
@@ -654,7 +912,14 @@ An overview for people, with a picture of the Herdr app, is in
   {"version":1,"ok":true,"spaces":{"<space id>":128000,"<other space id>":null}}
   ```
 
-  It counts Claude Code and Pi via `ask.py`. A missing transcript gives `null`.
+  It counts Claude Code and Pi via `ask.py`, and on Linux counts `agy` via the
+  single open regular `~/.gemini/antigravity-cli/presence/<id>.lock` descriptor
+  of an `agy` process owned by the terminal PID (`foreground.pid`, else the
+  single `agy` child of the terminal PID) and the last `DONE`
+  `PLANNER_RESPONSE` (`input_tokens` + `cache_read_tokens`) in its transcript.
+  Unverified ownership, unreadable descriptors or child listings, zero or
+  multiple presence locks, a missing transcript, or no `/proc` (such as macOS)
+  gives `null`.
   `--set` and its `--dry-run` use the same coordinator fallback rule for
   `coordinator_tokens`, and require a single fallback candidate for handoff and
   role-models notice (two or more fallback candidates of any harness suppress
@@ -726,33 +991,47 @@ An overview for people, with a picture of the Herdr app, is in
 
 ### Coordinator handoff
 
-A handoff transfers coordinator ownership only and closes the old pane after a confirmed handoff; use a worker pane for delegated edits and a reviewer pane for review. To hand your work to the next coordinator session, write the handoff file (state of the work, open items, files, decisions) at a path agreed with the user, then run one command:
+A handoff transfers coordinator ownership only and closes the old pane after a confirmed handoff; use a worker pane for delegated edits and a reviewer pane for review. To hand your work to the next coordinator session, use the command `/handoff_coordinator`, or do these steps in this order:
+
+1. Run `python3 $S/handoff.py --check-caller` before all other preparation. It checks the role of the calling pane on both backends, prints `role=...`, and starts or writes nothing. On exit 0 (`role=coordinator`), continue. On exit 2 with `role=none` (no coordinator record yet), continue; step 3 runs `init.py`. On exit 10 (a task role), stop at once: write no file and close no pane. On any other exit, stop and report its line.
+2. Write the handoff file (state of the work, open items, files, decisions) at a path agreed with the user.
+3. Run `python3 $S/init.py` only when your pane has no coordinator record (`role=none`).
+4. Run the transfer one time:
 
 ```bash
-python3 $S/handoff.py --file <handoff.md> [--harness claude|pi] [--account 1|2|3] [--model m] [--thinking t] [--timeout 900] [--roles <value>] [--job-wait 600] [--job-limit 86400]
-python3 $S/handoff.py --check-caller
+python3 $S/handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2|3] [--model m] [--thinking t] [--timeout 900] [--roles <value>] [--job-wait 10] [--job-limit 86400] [--allow-jobs <pid,...> --owner-word "<words>"]
 ```
 
-`--check-caller` checks the role of the calling pane on both backends, prints `role=...`, and starts or writes nothing.
+In Pi, run it in `bash`, in the foreground. Give the bash tool no `timeout` argument, and do not abort the call: an abort or a tool timeout kills `handoff.py` before its cleanup. The `--timeout` of the script is a different setting. In Claude Code, run it with `run_in_background: true`, because the wait can pass the 10-minute limit of a foreground call. In `agy`, run it as one plain background command with `BypassSandbox` set to true and no shell variable, as `tenant-kit.md` says.
 
-`--account 1`, `2` or `3` starts the new coordinator with the program `claude1`, `claude2` or `claude3`, as `spawn.py --account` does. The user says `claude1`, `claude2` or `claude3` in place of `claude`, before the model: give `--harness claude --account 1`, `2` or `3`. With another harness, `handoff.py` exits 2 and starts nothing.
+Never run `spawn.py --role coordinator`, `ask.py` or a second `handoff.py` by hand for a handoff. `handoff.py` starts the new pane and sends both prompts itself.
 
-`--roles` takes the value of the `roles=` argument of the handoff command unchanged: `<role>:<harness>:<model>[:<thinking>]`, joined by commas. The roles are researcher, scout, worker and reviewer, and the reviewer slots `reviewer2` to `reviewer4` (section "Reviewer slots"); the new coordinator gets the same slots in force. The harness is `pi` or `claude`, or `claude1`, `claude2` or `claude3` for an account of `claude`, which the section "Role models of the owner" writes as `--harness claude --account 1`, `2` or `3`. A bad value exits 2 and starts nothing. Without a handoff, the dry-run field `role_models_text` of `herdr-role-set` gives the same task-role choices as one copyable `[Herdr app Role models]` line for a live coordinator.
+`--account 1`, `2` or `3` starts the new coordinator with the program `claude1`, `claude2` or `claude3`, as `spawn.py --account` does. The user says `claude1`, `claude2` or `claude3` in place of `claude`, before the model: give `--harness claude --account 1`, `2` or `3`. `--model` also takes a name of the model table (section "Model table"): then the row gives the harness, and `--account` selects an account of the row. With another harness and no table name, `handoff.py` exits 2 and starts nothing.
+
+`--roles` takes the value of the `roles=` argument of the handoff command unchanged: `<role>:<harness>:<model>[:<thinking>]`, joined by commas. The roles are researcher, scout, worker and reviewer, and the reviewer slots `reviewer2` to `reviewer4` (section "Reviewer slots"); the new coordinator gets the same slots in force. The harness is `pi`, `claude` or `agy`, or `claude1`, `claude2` or `claude3` for an account of `claude`, which the section "Role models of the owner" writes as `--harness claude --account 1`, `2` or `3`.
+
+A bad `--roles` value exits 2 and starts nothing. This includes a backtick, a fourth field that is no thinking level, and a role that does not read back from its section with the same launch. For a model ID with a colon, give its name of the model table. A model table that is not valid also exits 2 and starts nothing, also with no `--roles` and no `--model`.
+
+A handoff with no `--roles` carries no role models to the new coordinator. Use a new handoff file for each handoff. The readers take a section and its lines only at column 0 and outside a code fence, where `handoff.py` writes them. So a role line in the fenced copy of a screen that `handoff.py` writes, in a code block or in an indented example is no choice. Without a handoff, the dry-run field `role_models_text` of `herdr-role-set` gives the same task-role choices as one copyable `[Herdr app Role models]` line for a live coordinator.
+
+`handoff.py` removes only the copies of its sections that it wrote earlier. Such a copy is the heading and the lines that `handoff.py` writes under it, in their order, each line whole. Text after a copy, before the next heading, stays in place. A section of your own under the same heading stays whole, with its subheadings, also when its first line starts like a line of `handoff.py`. Sometimes the new coordinator would read other role models or another free review state from such a section. Then `handoff.py` exits 2 before it changes the file, and starts nothing. The message names the heading: rename it or move its text.
+
+A file of an earlier `handoff.py` can leave a code fence of the notes open to its end. In such a file, the readers read only the generated tail. The tail starts at the last heading "Open panes at the handoff" after which each fence closes. The sections "Role models of the owner" and "Free review" count only directly before that heading, with the whole lines of that writer. A closed example in the notes never counts. Neither does a section with other text, for example a state line with more text after `State: on.`. An example with exactly the lines of that writer, directly before that heading, counts: its text is the same as generated text. Without such a heading, the open fence hides each section.
+
+On herdr-core (Linux), `handoff.py` first scans your pane for long commands. A long command whose output the pane holds makes it wait `--job-wait` seconds (default 10). Then it exits 9, names each command with its PID and starts nothing. To wait for a build, give a larger `--job-wait`. A stdio tool server of Pi (an MCP server) is no long command: Pi holds the other end of its stdin and its stdout, and it ends with Pi. Pass `--allow-jobs <pid,...>` with `--owner-word "<words>"` only when the owner said, after that refusal, that the named commands can end with the pane. A PID that the job scan of the retry does not list exits 2. So does the PID of a file-output job that a ready watchdog keeps after the handoff: it does not end with the pane. The handoff can wait for the other commands before it learns this.
 
 Before the run, check that your pane runs no long command: a long command belongs in a worker pane (coordinator role, rule 2). Put each open question for the owner into the handoff file, in a section for the new coordinator, and open no question dialog in your last message before the run: the new coordinator gets the questions, not the owner.
 
 Stop directing workers when the command starts. Do not run another handoff while it works.
 
-In Claude Code, run it with `run_in_background: true`, because the wait can pass the 10-minute limit of a foreground call. In Pi, run it in `bash`.
-
 | Step | What `handoff.py` does |
 | --- | --- |
 | Checks | Inside Herdr, your pane is a coordinator, the file exists and is not empty. A failed check starts nothing. |
-| Panes | It appends the section "Open panes at the handoff" to the file: each open task pane of the workspace. A rerun replaces the section. With `--roles` it also writes the section "Role models of the owner": the `spawn.py` inputs of each role, which the new coordinator uses for each pane of these roles. Without `--roles` it removes that section. |
-| Start | `spawn.py --role coordinator` with your inputs (and `--account` when given), else `models.json`. The harness defaults to yours. The new pane appears below yours with the next number. |
+| Panes | It appends the section "Open panes at the handoff" to the file: each open task pane of the workspace. With `--roles` it also writes the section "Role models of the owner": the `spawn.py` inputs of each role, which the new coordinator uses for each pane of these roles. First it removes each earlier copy of these sections that `handoff.py` wrote. A code fence that the file leaves open gets its closing line before these sections. |
+| Start | `spawn.py --role coordinator` with your inputs (and `--account` when given), else `models.json`. The harness defaults to the harness of the row for a name of the model table in `--model`, else to yours. The new pane appears below yours with the next number. |
 | Confirm | `ask.py` sends the start prompt and waits for a reply line that starts with `HANDOFF-ACCEPTED` (the marker of `contract.json`). |
 | Success | The script records acceptance in `handoffs.jsonl`, then sends the work prompt once with `ask.py --timeout 45`. Exit 124, a fresh reply, or a fresh `BLOCKED:` result confirms delivery. An API error note does not. |
-| Before the record | Failure closes only the verified new pane. If ownership or closure is uncertain, stop and inspect both panes. No work prompt goes out. |
+| Before the record | Failure closes only the verified new pane. If ownership or closure is uncertain, stop and inspect both panes. No work prompt goes out. When no new pane stays, the handoff file gets its text of before the call back. |
 | After the record | Only the new pane owns the work. Only confirmed work delivery or a successful `failed` delivery entry permits closure. Acceptance alone does not. If neither exists, leave the pane retired. Inspect the successor and the journal before any input or manual close. |
 
 On herdr-core (a pane of the Herdr app) the steps and the exits are the same, with these points:
@@ -765,7 +1044,7 @@ On herdr-core (a pane of the Herdr app) the steps and the exits are the same, wi
 - Exclusion: before recording acceptance, the script checks your terminal identity, sets and verifies `skill.role=retired-coordinator`, then removes your local coordinator record. A retirement failure sends no work. If the journal append fails, the script attempts to close the verified candidate. It restores the old role only after confirming candidate closure and old identity. If either check fails, inspect both panes and the journal before taking action.
 - Task panes: directly after the recorded acceptance, the task panes of your terminal move to the new coordinator: `hc label <t> skill.coordinator=<new>` (`LAYOUT.md`, "Coordinator link"). Before the acceptance and in a rollback no link changes. A failed move prints one warning and changes neither the exit code, the journal nor the next step.
 - Questions: the successor owns any unanswered question. A blocked screen needs a successful, nonempty capture in the handoff file. If status, capture, or writing fails, the script keeps the original pane and directs the successor there. It does not send the question to the owner.
-- Long commands (Linux): the scan checks visible detached jobs under the verified terminal agent. An unreadable scan refuses before spawn. A socket does not identify a helper. An interactive shell parent or a job with unverified output needs the bounded wait before spawn. Only existing regular-file or `/dev/null` outputs with `/dev/null` input qualify for retention. The script does not capture output. The scan excludes skill commands and in-session pipe-input helper trees. It does not cover later starts, same-session jobs, or jobs outside the visible ancestry.
+- Long commands (Linux): the scan checks visible detached jobs under the verified terminal agent. An unreadable scan refuses before spawn. The script treats a process as a stdio tool server of Pi, and no job, when it is a direct child of Pi in a session of its own, and its stdin and stdout are two sockets whose other ends Pi holds. The processes in its session count as part of it. The script does not check what the server does. An interactive shell parent or a job with unverified output needs the bounded wait before spawn. Only existing regular-file or `/dev/null` outputs with `/dev/null` input qualify for retention. The script does not capture output. The scan excludes skill commands and in-session pipe-input helper trees. It does not cover later starts, same-session jobs, or jobs outside the visible ancestry.
 - Platform limit: the core handoff refuses an unsupported job scan, including native macOS without Linux `/proc`. This is not a verified empty scan. Herdr 1 uses its own pane protocol without this job check.
 - File-output jobs: a child checks the sender and terminal before confirming readiness. If preparation fails, jobs wait before spawn. A dead watcher with remaining jobs before commitment triggers candidate rollback. After commitment, the script stops only a verified terminal-root agent for retention. Failed protection keeps the job details and withholds automatic closure. The child waits for the handoff timeout plus bounded overhead, at most one day. No delivery result means no closure. With a result, it checks retirement before acknowledging. It requests closure at job end or after `--job-limit` seconds. An acknowledgment does not prove eventual closure.
 - Ordinary closure lets the running agent use its exit hooks. A failed kill permits another attempt only after a fresh identity check. A verified retry helper with no jobs waits up to 60 seconds for the sender to exit. If it cannot verify exit, it does not kill. Live harness cleanup may end the helper.
@@ -791,10 +1070,10 @@ The exits of `spawn.py`:
 | Exit | Meaning | What to do |
 | --- | --- | --- |
 | 0 | The agent is ready | Send the task. |
-| 2 | An input is not valid, for example no model from the request or `models.json` (for `pi` and `claude`), or the retired harness `agy`. Nothing was started | Read the message. Correct the input: for a missing model, ask the user for one. |
+| 2 | An input is not valid, for example no model from the request or `models.json` (for `pi` and `claude`), or `agy` is not in `PATH`. Nothing was started | Read the message. Correct the input: for a missing model, ask the user for one. |
 | 5 | The inputs, or a native model, provider, thinking or effort argument after `--` (for Claude also `--settings`), differ from the role models of the owner in force for the calling coordinator (section 3a, "Role set launch"). The one error line names the exact inputs in force and their source. Nothing was started | Start the pane with those exact inputs, or leave `--model` and `--thinking` out. Only when the owner chose other inputs for this task or this role, run it again with `--owner-word "<the words of the owner>"`. |
 | 4 | The agent stopped at a startup question, for example folder trust. The standard error ends with the screen of the new pane, at most 1500 characters, under a line that names the read command | Show the question to the user. Wait for the decision. When the screen text is missing, read it with `herdr agent read <pane-id> --source visible`, in the Herdr app `hc read <address>`. |
-| 1 | The start failed | Read the error. |
+| 1 | The start failed. An unconfirmed `agy` role turn can leave a pane ID in the result | Read the error. |
 
 `herdr_spawn` gives the same exit codes. On exit 1, 2, 4 or 5 it returns an error
 result with the exit code, its meaning, and the last lines of the standard error
@@ -814,6 +1093,146 @@ entry, a Claude researcher under `--strict` has no web tool, because
 `WebSearch` and `WebFetch` are also disallowed. For pi it is
 the file in `launch.pi_mcp_config_strict`; with none, pi keeps its MCP
 servers. Use `--strict` only when the user asks for hard limits.
+
+## 3b. The agy harness
+
+`agy` is the Antigravity CLI of Google. herdr-core reports an `agy` pane with
+the agent name `antigravity`; the scripts call it `agy`. Herdr 1 starts it
+with `herdr agent start --kind agy`.
+
+### Start
+
+```bash
+python3 $S/spawn.py --harness agy --role worker --cwd "$PWD"                                   # the default model of agy
+python3 $S/spawn.py --harness agy --role worker --model gemini-4-neon-xhigh --cwd "$PWD"       # a slug of `agy models`
+python3 $S/spawn.py --harness agy --role worker --thinking high --cwd "$PWD"                   # agy --effort high
+```
+
+- `spawn.py` starts `agy` in `--cwd` through the same shell start as the
+  other harnesses. The tab, the name, the labels and the record follow
+  `LAYOUT.md`. The output line has `"harness": "agy"` and the field
+  `effort`, the value of `--effort` or `null`.
+- An `agy` pane that `spawn.py` (or `herdr_spawn`) starts gets its role
+  prompt (and, for a task session, its result format), as the other harnesses
+  do. A role-set launch (`herdr-role-set`) tries to deliver the same first
+  message without a wait for the turn, and its launch line reports the
+  outcome in `first_message` ("Role set launch"). `agy` has no
+  system-prompt flag, so `spawn.py` writes the role prompt to the same kind
+  of file as for `claude` and `pi`. When the pane is ready, `spawn.py` sends
+  one role-specific first message through `ask.py` that names the role prompt
+  file and states whether the session is a primary coordinator session, an
+  interactive primary session or a scoped task session; the agent replies
+  with only its role name and waits for the next message. The pane counts as
+  ready after that turn ends. The output line then has the fields `role_prompt`
+  (the file) and `first_reply`; `--dry-run` shows the message in
+  `first_message` and writes no file. A question in that turn gives exit 4;
+  another failure of the turn gives exit 1, and the pane stays open. Before
+  that wait, `spawn.py` prints one flushed stderr line
+  `spawn.py started pane: {"pane_id": ..., "name": ...}` (prefix
+  `spawn.started_line_prefix` of `contract.json`); the last stdout line stays
+  the one JSON result. `herdr_spawn` reads that stderr line when it stops
+  `spawn.py` at its limit (600 seconds for `agy`) or on a cancel, and names
+  the pane and its close command.
+- `spawn.py` gives no `--dangerously-skip-permissions` and no `--mode`. Native arguments after
+  `--` go to `agy`, for example `-- --mode plan`. `spawn.py` refuses `-p`,
+  `--print`, `--prompt`, `-i`, `--prompt-interactive` and `acp`, also after
+  `--`: exit 2. It refuses these modes in each spelling (for example
+  `-print`, `--print=x` or `-prompt=x`) and in each position, and it does
+  not check other native arguments.
+- `--strict` gives exit 2, because the skill sets no tool limit for `agy`.
+  `--unattended` stays a `claude` option.
+- `spawn.py` waits for the ready status of the pane as for the other
+  harnesses. A startup question (folder trust, a login) gives exit 4: show
+  it to the user and answer nothing.
+- An `agy` worker that edits a worktree outside `--cwd` needs
+  `-- --add-dir <worktree>`; else each edit stops on an "outside
+  workspace" question.
+
+### Model and effort
+
+| Input | Rule |
+| --- | --- |
+| No model | `agy` starts with its own default model. This is no error, unlike `pi` and `claude`. |
+| `--model <slug>` | The slug must be in the first column of `agy models`, a line `slug<TAB>name`. An unknown slug gives exit 2 and the list. When `agy models` fails (for example before the sign-in), exit 2. |
+| `--thinking` | `low`, `medium`, `high`, `xhigh` or `max` (the values of `agy --effort`) becomes `--effort <level>`. `off` or `minimal` gives exit 2. |
+| A slug with an effort part, for example `-xhigh` | The slug carries the effort, so `spawn.py` adds no `--effort`. A thinking level that names another effort gives exit 2: give the slug with the effort that you want, or leave the thinking level out. |
+| `agy` not in `PATH` | Exit 2 with a message that names `agy`. |
+
+`models.json` takes an `agy` entry in a role, as `models.example.json` shows.
+
+### The reply
+
+On both backends, `ask.py` searches for the sent prompt in
+`~/.gemini/antigravity-cli/brain/<conversation id>/.system_generated/logs/transcript.jsonl`.
+A single matching `USER_INPUT` identifies the turn. A working status alone cannot identify the reply.
+After an uncertain core send, the script observes the same prompt without typing it again.
+It checks for a late input for up to 60 seconds when the pane is not working.
+After a match, it waits for the final response within the original timeout.
+The role and handoff messages include a unique request ID.
+
+The reply is the `content` of the last `PLANNER_RESPONSE` after that entry
+and before the next `USER_INPUT`, when that step is done and calls no tool. A reply that the file cuts (its
+`truncated_fields` names `content`) ends with a line that says so. When the
+task names a result file, read that file before you close the pane or accept
+the result. Read the rest on the screen only when the task asked for no file.
+The line `note: the reply below is from the agy transcript on disk: <path>` comes before the
+reply. Without exactly one file, or when the file has a shape that the
+reader does not know, `ask.py` prints `NO TRANSCRIPT PATH` and the screen
+tail. `ask.py --wait-only` and `last-reply.py` keep no file for an
+`agy` pane: they show the screen tail.
+
+A task session of `agy` ends its reply with the result block, as the other
+harnesses do, and `ask.py` prints the "no result block" note when it is
+missing. Send the task in the same form as to a `claude` or `pi` pane
+(section 4). `close.py` ends an `agy` pane that `spawn.py` recorded, as for
+the other harnesses. `handoff.py` starts an `agy` coordinator with
+`--harness agy`, or by default from an `agy` coordinator. `--account` with
+`agy` gives exit 2.
+herdr-core puts the sender line `<hc from=...>` around each prompt, so the
+transcript shows that an agent sent it.
+
+### Permission cards
+
+A tool call that agy does not clear by itself stops the pane on a card: the status is `blocked` with the kind
+`permission`, and the screen ends with a header (`MCP`, `Command`), the request, a question (`Allow calling this
+tool?`, `Run this command?`), numbered answers and the hint line `↑/↓ Navigate · tab Amend`. Answer 1 allows this call,
+answer 2 allows it for the conversation, answer 3 writes a permanent rule to `~/.gemini/antigravity-cli/settings.json`.
+The key `1` answers the card at once. In its default Auto mode, agy runs file reads and writes and the commands that
+its safety check clears with no card. The folder-trust question at the start also has the kind `permission`, but it
+is no card. In a space with auto-approval on, the watcher answers each card with answer 1 (`SKILL.md`, "Auto-approval
+of agy permission cards").
+
+### The limits of the Antigravity terms
+
+- Start only the official `agy` program, with its own sign-in.
+- The skill never reads, copies or reuses the Antigravity login. The only
+  file under `~/.gemini/` that a script opens is the transcript above: no
+  credential file, no token, no settings file.
+- No script of the skill puts `agy -p` (`--print`) or `agy acp` behind a
+  model endpoint or uses them at all.
+- The provider does not confirm in words that another agent may type
+  prompts into `agy`. Decide with that fact before you use this harness.
+
+### Not proven
+
+- On herdr-core, the ready status and the first message have a live proof:
+  a pane started from a trusted folder read the role prompt file and
+  answered with its role. A pane in an untrusted folder stops at the
+  folder-trust question with exit 4. Exit 4 at a sign-in question is not
+  tested live.
+- The transcript schema is not documented. The fields above come from real
+  files of `agy` 1.5.15. A sent prompt in a `USER_INPUT` entry was seen
+  wrapped as `<USER_REQUEST>`, then `<hc from=...>`.
+- `--model` together with `--effort` is not tested with `agy`.
+- Trust covers only the exact folder: start `agy` from a trusted folder and
+  give the work folder with `-- --add-dir <folder>`.
+- On Herdr 1, the CLI supports `--kind agy`. The transcript check has no live handoff proof on this backend.
+- The cards of an MCP tool call and of a command, and their answer with the key `1`, have a live proof on herdr-core
+  (`agy` 1.5.26, Linux). A file card did not appear in Auto mode, so the watcher answers no file card. On Herdr 1, the
+  auto-approval is not tested live.
+- On herdr-core, a handoff from a `claude` coordinator to an `agy` coordinator and back has a live proof
+  (`agy` 1.5.18, Linux): each new coordinator accepted, and each old pane closed. A handoff with `agy` on Herdr 1
+  and a handoff between `pi` and `agy` are not proven.
 
 ## 4. Give the task and collect the result
 

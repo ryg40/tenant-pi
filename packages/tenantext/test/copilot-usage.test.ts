@@ -13,7 +13,7 @@ import { copilotStatus } from "../extensions/ops-footer/adapters.ts";
 import { dashboardRows, dashboardSections, detailedReport } from "../extensions/ops-footer/render.ts";
 import { defaults } from "../extensions/ops-footer/settings.ts";
 import { buildView } from "../extensions/ops-footer/view.ts";
-import { contextStub, healthy, NOW } from "./footer-fixtures.ts";
+import { accountText, contextStub, healthy, NOW } from "./footer-fixtures.ts";
 
 const TOKEN_A = `gho_${"a".repeat(36)}`, TOKEN_B = `ghu_${"b".repeat(36)}`;
 const PAID = {
@@ -128,7 +128,7 @@ test("footer shows a Copilot chip after the Codex accounts and hides it when abs
 	assert.deepEqual(view.quota?.accounts.map(a => a.label), ["Codex1", "Codex2", "Copilot"]);
 	const rows = dashboardRows(data, contextStub(), defaults, 200, undefined, NOW).map(stripTerminalSequences).join("\n");
 	assert.match(rows, /Copilot \[premium 84%\]/);
-	assert.match(rows, /^Codex2 .*◂ routed$/m, "the route marks the Codex row it names");
+	assert.match(accountText(rows.split("\n"), "Codex2"), /◂ routed$/, "the route follows the Codex account it names");
 	assert.doesNotMatch(rows, /^Copilot .*(routed|→)/m, "the Copilot row never carries the Codex route");
 	assert.match(detailedReport(data, contextStub(), NOW), /Copilot: ok; premium 84% \(50\/300 used\)/);
 	assert.equal(copilotStatus({ ...snapshot, state: "absent", windows: [] }, NOW), undefined);

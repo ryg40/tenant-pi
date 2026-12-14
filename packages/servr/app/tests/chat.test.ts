@@ -49,7 +49,7 @@ type Line = Record<string, unknown>;
 const session = (items: { item: string; turn?: number }[], state = 'blocked', kind: string | null = 'question'): Line[] => [
 	{ type: 'servr.hello', limits: { command_bytes: 65536 } },
 	{ type: 'hello', agent: 'claude-code', can_send: true },
-	{ type: 'session.snapshot', state, kind },
+	{ type: 'session.snapshot', session: 'session1', state, kind },
 	...items.map(({ item, turn = 1 }) => ({ type: 'question.open', item, turn, questions: QUESTIONS })),
 	{ type: 'session.ready' }
 ];
@@ -121,6 +121,169 @@ const cardOf = (inbox: Inbox, address: string): CardState => {
 };
 
 describe('answers of the inbox cards', () => {
+	const withRequest = (method: string, free_text?: boolean) => {
+		const lines = session([{ item: 'one' }]);
+		if (method === 'hook') lines[1].agent = 'pi';
+		lines.splice(-1, 0, {
+			type: 'request.open', v: 1, id: 'req1', session: 'session1', method, status: 'pending', kind: 'question',
+			...(method === 'hook' ? { item: 'one' } : {}),
+			questions: [...QUESTIONS, { ...QUESTIONS[0], multi_select: true }, ...QUESTIONS],
+			respond: { decisions: ['accept'], free_text }
+		});
+		return lines;
+	};
+
+	it.each([
+		{ agent: 'claude-code', can_send: true, expected: 'question.answer' },
+		{ agent: 'pi', can_send: false, expected: 'request.respond' },
+		{ agent: 'claude-code', can_send: false, expected: null }
+	])('remote $agent with can_send=$can_send sends $expected', async ({ agent, can_send, expected }) => {
+		const address = 'fedora/t9';
+		const bridge = new Bridge(() => {
+			const lines = agent === 'pi' ? withRequest('hook', true) : session([{ item: 'one' }]);
+			Object.assign(lines[1], { agent, can_send, read_only_reason: can_send ? null : 'other_machine' });
+			return lines;
+		});
+		const { inbox } = inboxWith(bridge, [row(address, { machine: 'fedora' })]);
+		await inbox.hydrateAll();
+		const card = cardOf(inbox, address);
+		expect(card.interactive).toBe(expected !== null);
+		card.list.forEach((_, index) => card.pick(index, 0));
+		expect(card.send()).toBe(expected !== null);
+		await settle();
+		expect(bridge.frames.map((frame) => frame.type)).toEqual(expected ? [expected] : []);
+	});
+
+	it.each(['form', 'session', 'no session', 'can_send', 'free_text'])('rechecks a remote answer before Send: %s', async (change) => {
+		const revised = 'Which one should we skip?';
+		const address = 'fedora/t9';
+		const bridge = new Bridge((index) => {
+			const peek = index === 0;
+			if (change === 'free_text') {
+				const lines = withRequest('hook', peek);
+				Object.assign(lines[1], { can_send: false, read_only_reason: 'other_machine' });
+				return lines;
+			}
+			const lines = session([{ item: 'one' }]);
+			if (!peek && change === 'form') lines[3].questions = [{ ...QUESTIONS[0], question: revised }];
+			if (!peek && change === 'session') lines[2].session = 'session2';
+			if (change === 'no session') lines[2].session = peek ? null : undefined;
+			if (!peek && change === 'can_send') Object.assign(lines[1], { can_send: false, read_only_reason: 'other_machine' });
+			return lines;
+		});
+		const { inbox } = inboxWith(bridge, [row(address, { machine: 'fedora' })]);
+		await inbox.hydrateAll();
+		const card = cardOf(inbox, address);
+		card.list.forEach((_, index) => card.pick(index, 0));
+		if (change === 'free_text') card.setText(0, 'draft');
+		expect(card.send()).toBe(true);
+		if (change === 'no session') {
+			await vi.waitFor(() => expect(bridge.frames[0]?.type).toBe('question.answer'));
+			return;
+		}
+		await vi.waitFor(() => {
+			const current = cardOf(inbox, address);
+			if (change === 'can_send') expect(current.phase).toBe('refused');
+			if (change === 'form') expect(current.list[0].question).toBe(revised);
+			if (change === 'session') expect(current.isComplete()).toBe(false);
+			if (change === 'free_text') expect(current.offersText).toBe(false);
+		});
+		expect(bridge.frames).toEqual([]);
+	});
+
+	it.each(['keys', 'hook'])('offers Other on a %s request and sends text, labels or both', async (method) => {
+		const bridge = new Bridge(() => withRequest(method, true));
+		const { inbox } = inboxWith(bridge, [row('t3')]);
+		await inbox.hydrateAll();
+		const card = cardOf(inbox, 't3');
+		expect(card.offersText).toBe(true);
+		card.setText(0, 'draft');
+		expect(inbox.hasUnsentChoice()).toBe(true);
+		card.pick(0, 0);
+		card.pick(1, 0);
+		card.setText(1, 'also');
+		card.setText(2, 'instead');
+		card.pick(2, 1);
+		for (const bad of ['x'.repeat(2001), 'x\x1b', 'x\ud800', ' \n\t']) {
+			card.setText(0, bad);
+			expect(card.sendDisabled()).toBe(true);
+		}
+		const typed = '\t\n' + '\u{10000}'.repeat(1998);
+		card.setText(0, typed);
+		expect(card.send()).toBe(true);
+		await settle();
+		expect(bridge.frames[0]).toMatchObject({
+			type: 'request.respond', v: 1, request_id: 'req1', session: 'session1', decision: 'accept',
+			answers: [
+				{ question_index: 0, selected: [], custom_text: typed },
+				{ question_index: 1, selected: ['Alpha'], custom_text: 'also' },
+				{ question_index: 2, selected: ['Beta'], custom_text: null }
+			]
+		});
+	});
+
+	it('keeps the text offer if Claude Code switches to hook and shows the refusal reason', async () => {
+		const bridge = new Bridge((index) => {
+			const lines = withRequest('keys', true);
+			if (index > 0) {
+				const request = lines.find((line) => line.type === 'request.open')!;
+				request.method = 'hook';
+				request.questions = (request.questions as Line[]).map((q) => Object.fromEntries(Object.entries(q).reverse()));
+			}
+			return lines;
+		}, () => []);
+		const { inbox } = inboxWith(bridge, [row('t3')]);
+		await inbox.hydrateAll();
+		const card = cardOf(inbox, 't3');
+		card.setText(0, 'first\nsecond');
+		card.setText(1, 'also');
+		card.pick(2, 1);
+		expect(card.send()).toBe(true);
+		await vi.waitFor(() => expect(bridge.frames[0]).toBeDefined());
+		const sent = bridge.frames[0];
+		expect(sent).toMatchObject({ type: 'request.respond', answers: [
+			{ custom_text: 'first\nsecond' }, { custom_text: 'also' }, { selected: ['Beta'] }
+		] });
+		const feed = (line: Line) => bridge.sockets.at(-1)!.emit('message', { data: JSON.stringify(line) });
+		const next = withRequest('keys', true);
+		Object.assign(next.find((line) => line.type === 'request.open')!, { id: 'next', session: 'new' });
+		feed({ type: 'session.changed' });
+		next.forEach(feed);
+		cardOf(inbox, 't3').setText(0, 'new draft');
+		next.forEach(feed);
+		feed({ type: 'command.result', id: sent.id, result: 'refused', reason: 'line-break-marker' });
+		expect(card.status).toContain('line-break-marker');
+		await vi.waitFor(() => expect(inbox.view(row('t3')).notices.some((notice) => notice.words.includes('line-break-marker'))).toBe(true));
+		expect(cardOf(inbox, 't3').typed[0]).toBe('new draft');
+	});
+
+	it.each([false, undefined])('keeps the ordinary Claude Code card when free_text is %s', async (flag) => {
+		const bridge = new Bridge(() => withRequest('keys', flag));
+		const { inbox } = inboxWith(bridge, [row('t3')]);
+		await inbox.hydrateAll();
+		const card = cardOf(inbox, 't3');
+		expect(card.offersText).toBe(false);
+		card.pick(0, 0);
+		card.send();
+		await settle();
+		expect(bridge.frames[0]).toMatchObject({ type: 'question.answer', item: 'one' });
+		expect(bridge.frames[0].answers).toEqual([{ question_index: 0, selected: ['Alpha'] }]);
+	});
+
+	it('does not send a draft after the bridge withdraws the offer on the answer socket', async () => {
+		const bridge = new Bridge((index) => withRequest('keys', index === 0));
+		const { inbox } = inboxWith(bridge, [row('t3')]);
+		await inbox.hydrateAll();
+		const card = cardOf(inbox, 't3');
+		card.setText(0, 'draft');
+		card.setText(1, 'second');
+		card.pick(2, 0);
+		expect(card.send()).toBe(true);
+		await settle();
+		expect(bridge.frames).toEqual([]);
+		expect(cardOf(inbox, 't3').offersText).toBe(false);
+	});
+
 	it('one tap on Send sends one question.answer, and a second tap sends nothing', async () => {
 		const bridge = new Bridge(() => session([{ item: 'item-1' }]));
 		const { inbox } = inboxWith(bridge, [row('t3')]);

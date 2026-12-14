@@ -54,6 +54,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import _common  # noqa: E402
 from _common import STATE_DIR, descends_from, exit_codes, herdr, read_record, write_record  # noqa: E402
+import handoff_text  # noqa: E402
 
 EXIT = exit_codes("free_review")
 DELEGATE = os.path.join(HERE, "delegate.py")
@@ -61,9 +62,8 @@ GRACE = 600  # the seconds that the free reviewer gets after the main result fil
 POLL = 5
 STOP_WAIT = 60  # the seconds that delegate.py gets to stop after SIGTERM
 REPORT_EVERY = 10
-SECTION = "## Free review"
+SECTION = handoff_text.FREE_REVIEW_SECTION
 THINKING = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
-FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
 COUNTS = ("findings", "confirmed", "dropped", "missed_by_main")
 
 
@@ -154,31 +154,14 @@ def section(on):
     """The section SECTION of a handoff file for the state `on`, or "" when it is off."""
     if not on:
         return ""
-    return (f"\n{SECTION}\n\nState: on. The free review was on for the previous coordinator, and it stays on for you. "
-            "While it is on, each review run except a council also starts the free reviewer (rule 16 of the "
-            "coordinator role). `/free-review status` shows it; `/free-review off` turns it off.\n")
+    return f"\n{SECTION}\n\n{handoff_text.STATE_LINE}\n"
 
 
 def section_on(text):
-    """True when the handoff text has the section SECTION, outside a fence, with the line `State: on.`"""
-    inside, fence, on = False, None, False
-    for line in text.splitlines():
-        run = FENCE.match(line)
-        if run:
-            if fence is None:
-                fence = run[1]
-            elif run[1][0] == fence[0] and len(run[1]) >= len(fence):
-                fence = None
-            continue
-        if fence:
-            continue
-        if line.rstrip() == SECTION:
-            inside, on = True, False
-        elif inside and line.startswith("#"):
-            inside = False
-        elif inside and line.strip().startswith("State: on"):
-            on = True
-    return on
+    """True when the section SECTION of the handoff text has the line `State: on.` (handoff_text.state_on: then a space
+    or the end of the line). The section and the line count only where handoff.py writes them
+    (handoff_text.section_lines): at column 0 and outside a fence."""
+    return any(handoff_text.state_on(line) for line in handoff_text.section_lines(text, SECTION) or ())
 
 
 def caller():

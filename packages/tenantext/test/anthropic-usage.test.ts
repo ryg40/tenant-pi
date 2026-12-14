@@ -16,7 +16,7 @@ import { buildView } from "../extensions/ops-footer/view.ts";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { anthropic, codexNoLogin, contextStub, copilot, fixtures, healthy, integration, NOW } from "./footer-fixtures.ts";
+import { accountText, anthropic, codexNoLogin, contextStub, copilot, fixtures, healthy, integration, NOW } from "./footer-fixtures.ts";
 
 // Sentinel values, built in parts. They are not credentials. No test may show them in a snapshot, a report or a row.
 const SENTINEL = ["sk", "ant", "oat01", "SENTINEL".repeat(4)].join("-"), SENTINEL_PI = ["sk", "ant", "oat01", "PISENTINEL".repeat(3)].join("-");
@@ -237,12 +237,12 @@ test("the adapter whitelists every field of the Anthropic snapshot", () => {
 		windows: [{ label: "5h", remainingPercent: 72, resetsAt: "2026-09-22T10:12:00.123Z", note: "private text" }, { label: "7d", remainingPercent: 5 },
 			{ label: "private window", remainingPercent: 50 }, { label: "opus", remainingPercent: "50" }] }, NOW)!;
 	assert.deepEqual(snapshot.accounts, [{ label: "Claude", order: 900, state: "ok", plan: "max", windows: [
-		{ name: "5h", percent: 72, unavailable: false, resetsAt: Date.parse("2026-09-22T10:12:00.123Z") }, { name: "7d", percent: 5, unavailable: false, resetsAt: undefined }] }]);
+		{ name: "7d", percent: 5, unavailable: false, resetsAt: undefined }] }], "the 5h window never crosses");
 	assert.equal(snapshot.state, "warning");
 	assert.ok(!JSON.stringify(snapshot).includes("private") && !JSON.stringify(snapshot).includes("SENTINEL"));
-	const odd = anthropicStatus({ checkedAt: NOW, staleAfter: 1, state: "ok", source: "/home/fixture/.claude/.credentials.json", plan: "max_20x private", windows: [{ label: "5h", remainingPercent: 50 }] }, NOW)!;
+	const odd = anthropicStatus({ checkedAt: NOW, staleAfter: 1, state: "ok", source: "/home/fixture/.claude/.credentials.json", plan: "max_20x private", windows: [{ label: "7d", remainingPercent: 50 }] }, NOW)!;
 	assert.deepEqual([odd.source, odd.plan, odd.accounts[0].plan], [undefined, undefined, undefined]);
-	for (const plan of ["free", "pro", "max", "team", "enterprise"]) assert.equal(anthropicStatus({ state: "ok", plan, windows: [{ label: "5h", remainingPercent: 50 }] }, NOW)?.plan, plan);
+	for (const plan of ["free", "pro", "max", "team", "enterprise"]) assert.equal(anthropicStatus({ state: "ok", plan, windows: [{ label: "7d", remainingPercent: 50 }] }, NOW)?.plan, plan);
 	for (const bad of [undefined, null, "text", {}, { state: "absent", windows: [] }, { state: "ok", windows: [] }, { state: "ok", windows: [{ label: "private", remainingPercent: 1 }] }, { state: "ok", windows: "5h" }]) {
 		assert.equal(anthropicStatus(bad, NOW), undefined, JSON.stringify(bad));
 	}
@@ -265,16 +265,16 @@ test("three Codex accounts render in order, a no-login account says no login, an
 	assert.deepEqual(view.quota?.accounts.map(a => [a.label, a.short]), [["Codex1", "C1"], ["Codex2", "C2"], ["Codex3", "C3"], ["Claude", "CL"], ["Copilot", "CP"]]);
 	assert.deepEqual(view.alerts.filter(a => a.key.startsWith("quota:")), [], "no login raises no alert");
 	const rows = rowsOf(data);
-	const quota = rows.filter(r => /^(?:Codex\d|Claude|Copilot) /.test(r));
-	assert.deepEqual(quota.map(r => r.split(" ")[0]), ["Codex1", "Codex2", "Codex3", "Claude", "Copilot"]);
-	assert.match(quota[0], /^Codex1  \[5h 80%\] +\[7d 80%\]$/);
-	assert.match(quota[2], /^Codex3  no login$/);
-	assert.match(quota[3], /^Claude  \[5h 72%\] ↺ 3h 12m +\[7d 41%\] .*\[opus 55%\].*\[fable 44%\]/);
-	assert.match(quota[4], /^Copilot \[premium 83%\]/);
+	const text = rows.join("\n"), labels = ["Codex1", "Codex2", "Codex3", "Claude", "Copilot"];
+	assert.ok(labels.every((label, i) => accountText(rows, label) !== "" && (i === 0 || text.indexOf(`${label} `) > text.indexOf(`${labels[i - 1]} `))), "every account in identity order");
+	assert.match(accountText(rows, "Codex1"), /^Codex1 +\[7d 80%\]$/);
+	assert.equal(accountText(rows, "Codex3"), "Codex3 no login");
+	assert.match(accountText(rows, "Claude"), /^Claude +\[7d 41%\] .*\[opus 55%\].*\[fable 44%\]/);
+	assert.match(accountText(rows, "Copilot"), /^Copilot \[premium 83%\]/);
 	assert.doesNotMatch(rows.join("\n"), /✗/);
 	const report = detailedReport(data, contextStub(), NOW);
 	assert.match(report, /^Codex3: no login$/m);
-	assert.match(report, /^ANTHROPIC: ok; .*\nsource:claude-code; plan:max\nClaude: ok; 5h 72% resets 2026-09-22T10:12:00\.123Z/m);
+	assert.match(report, /^ANTHROPIC: ok; .*\nsource:claude-code; plan:max\nClaude: ok; 7d 41% resets 2026-09-26T07:00:00\.000Z/m);
 	assert.ok(report.indexOf("ANTHROPIC") < report.indexOf("COPILOT"));
 });
 
@@ -284,8 +284,9 @@ test("the Codex route and the stale mark never go to the Claude row or to a no-l
 	data.limits!.route = { state: "unknown", selected: "codex9" };
 	data.anthropic = anthropic(); data.copilot = copilot();
 	const rows = rowsOf(data);
-	assert.match(rows.find(r => r.startsWith("Codex2"))!, /→ codex9$/, "the tail stays on the last Codex row that has a login");
-	assert.doesNotMatch(rows.filter(r => /^(?:Codex3|Claude|Copilot)/.test(r)).join("\n"), /→|routed|stale/);
+	assert.match(accountText(rows, "Codex2"), /  → codex9$/, "the tail follows the last Codex account that has a login");
+	assert.equal(accountText(rows, "Codex3"), "Codex3 no login");
+	assert.doesNotMatch(rows.filter(r => /^(?:Claude|Copilot)/.test(r)).join("\n"), /→|routed|stale/);
 	// A machine with only a Claude login: one Claude row, no Codex text.
 	data.limits = undefined; data.copilot = undefined;
 	const alone = rowsOf(data, 120).join("\n");
@@ -332,31 +333,31 @@ const five = () => structuredClone(fixtures.find(f => f.name === "three codex, c
 const quotaLines = (data: ReturnType<typeof healthy>, maximumRows: number, width = 160) =>
 	dashboardRows(data, contextStub(), { ...defaults, maximumRows }, width, undefined, NOW).map(stripTerminalSequences).filter(r => /^(?:Codex\d|Claude|Copilot) /.test(r));
 
-test("the default row budget of 8 shows five accounts in identity order with no hint", () => {
+test("the default row budget of 8 shows five accounts in three family rows in identity order with no hint", () => {
 	assert.equal(defaults.maximumRows, 8);
 	const rows = dashboardRows(five(), contextStub(), defaults, 160, undefined, NOW).map(stripTerminalSequences);
-	assert.equal(rows.length, 8);
-	assert.deepEqual(rows.slice(3).map(r => r.split(" ")[0]), ["Codex1", "Codex2", "Codex3", "Claude", "Copilot"]);
-	assert.doesNotMatch(rows.join("\n"), /\+\d/);
+	const text = rows.join("\n"), labels = ["Codex1", "Codex2", "Codex3", "Claude", "Copilot"];
+	assert.ok(labels.every((label, i) => accountText(rows, label) !== "" && (i === 0 || text.indexOf(`${label} `) > text.indexOf(`${labels[i - 1]} `))), "every account in identity order");
+	assert.doesNotMatch(text, /\+\d/);
 	assert.deepEqual(droppedQuotaAccounts(five(), contextStub(), defaults, 160, NOW), []);
 	assert.doesNotMatch(detailedReport(five(), contextStub(), NOW, { settings: defaults, width: 160 }), /Quota rows not shown/);
 });
 
-test("a budget of 6 rows drops the no-login row first, keeps identity order, and marks the last quota row", () => {
-	const six = { ...defaults, maximumRows: 6 };
-	const rows = quotaLines(five(), 6);
-	assert.deepEqual(rows.map(r => r.split(" ")[0]), ["Codex1", "Codex2", "Claude"]);
-	assert.match(rows[2], /^Claude .*\[sonnet 90%\].*  \+2$/, "the last quota row counts the dropped accounts");
-	assert.doesNotMatch(rows.slice(0, 2).join("\n"), /\+\d/);
-	assert.deepEqual(droppedQuotaAccounts(five(), contextStub(), six, 160, NOW), ["Codex3", "Copilot"]);
-	assert.match(detailedReport(five(), contextStub(), NOW, { settings: six, width: 160 }), /^Quota rows not shown: Codex3, Copilot\. The row budget is maximumRows:6 in the ops-footer settings; a larger value shows them\.$/m);
+test("a budget of 5 rows drops the no-login account first, keeps identity order, and marks the last quota row", () => {
+	const budget = { ...defaults, maximumRows: 5 };
+	const rows = quotaLines(five(), 5);
+	assert.deepEqual(["Codex1", "Codex2", "Codex3", "Claude", "Copilot"].filter(label => accountText(rows, label) !== ""), ["Codex1", "Codex2", "Claude"]);
+	assert.match(accountText(rows, "Claude"), /\[sonnet 90%\].*  \+2$/, "the last quota row counts the dropped accounts");
+	assert.deepEqual(droppedQuotaAccounts(five(), contextStub(), budget, 160, NOW), ["Codex3", "Copilot"]);
+	assert.match(detailedReport(five(), contextStub(), NOW, { settings: budget, width: 160 }), /^Quota rows not shown: Codex3, Copilot\. The row budget is maximumRows:5 in the ops-footer settings; a larger value shows them\.$/m);
 	// The hint is dim text, not an alert.
-	const color = dashboardRows(five(), contextStub(), six, 160, ansiPaint, NOW).at(-1)!;
+	const color = dashboardRows(five(), contextStub(), budget, 160, ansiPaint, NOW).at(-1)!;
 	assert.ok(color.endsWith("\x1b[38;2;104;114;130m+2\x1b[39m"));
-	// Seven rows: the no-login row still goes first, so Copilot shows and the hint is +1.
-	assert.deepEqual(quotaLines(five(), 7).map(r => r.split(" ")[0]), ["Codex1", "Codex2", "Claude", "Copilot"]);
-	assert.match(quotaLines(five(), 7).at(-1)!, /^Copilot \[premium 83%\].*  \+1$/);
-	assert.deepEqual(droppedQuotaAccounts(five(), contextStub(), { ...defaults, maximumRows: 7 }, 160, NOW), ["Codex3"]);
+	// One account more than the rows hold: the no-login account drops, not the last account. At 100 columns Codex3 takes a row of its own.
+	assert.match(quotaLines(five(), 12, 100).find(r => r.startsWith("Codex3")) ?? "", /^Codex3 +no login$/, "precondition: the Codex row wraps before Codex3");
+	assert.equal(accountText(quotaLines(five(), 6, 100), "Codex3"), "");
+	assert.match(accountText(quotaLines(five(), 6, 100), "Copilot"), /^Copilot \[premium 83%\].*  \+1$/);
+	assert.deepEqual(droppedQuotaAccounts(five(), contextStub(), { ...defaults, maximumRows: 6 }, 100, NOW), ["Codex3"]);
 	for (const width of [40, 60, 80, 100, 138, 200]) for (const maximumRows of [3, 4, 5, 6, 7, 8]) {
 		const all = dashboardRows(five(), contextStub(), { ...defaults, maximumRows }, width, undefined, NOW);
 		assert.ok(all.length <= maximumRows, `${width} ${maximumRows}`);
@@ -367,14 +368,14 @@ test("an alert row keeps priority over quiet rows when rows are short", () => {
 	const data = five();
 	data.copilot = copilot(5);
 	const rows = quotaLines(data, 5);
-	assert.deepEqual(rows.map(r => r.split(" ")[0]), ["Codex1", "Copilot"], "the alert account stays; the others keep identity order");
-	assert.match(rows[1], /\+3$/);
-	assert.deepEqual(droppedQuotaAccounts(data, contextStub(), { ...defaults, maximumRows: 5 }, 160, NOW), ["Codex2", "Codex3", "Claude"]);
+	assert.match(accountText(rows, "Copilot"), /^Copilot \[✗ premium 5%\].*  \+2$/, "the alert account stays and counts the dropped accounts");
+	assert.notEqual(accountText(rows, "Codex1"), "", "the others keep identity order");
+	assert.deepEqual(droppedQuotaAccounts(data, contextStub(), { ...defaults, maximumRows: 5 }, 160, NOW), ["Codex3", "Claude"]);
 	// A services alert row takes a slot before any quiet quota row.
 	const busy = five();
 	busy.integrations = [integration("OV", { state: "error", summary: "unavailable" })];
-	assert.deepEqual(quotaLines(busy, 6).map(r => r.split(" ")[0]), ["Codex1", "Codex2"]);
-	assert.deepEqual(droppedQuotaAccounts(busy, contextStub(), { ...defaults, maximumRows: 6 }, 160, NOW), ["Codex3", "Claude", "Copilot"]);
+	assert.match(dashboardRows(busy, contextStub(), { ...defaults, maximumRows: 5 }, 160, undefined, NOW).at(-1)!, /^OV ✗ unavailable$/);
+	assert.deepEqual(droppedQuotaAccounts(busy, contextStub(), { ...defaults, maximumRows: 5 }, 160, NOW), ["Codex3", "Claude", "Copilot"]);
 });
 
 test("one failed poll in auto mode keeps the last good reading until a window resets or a day passes", async () => {
@@ -395,7 +396,7 @@ test("one failed poll in auto mode keeps the last good reading until a window re
 	const data = healthy(); data.anthropic = anthropicStatus(events.at(-1), now);
 	assert.deepEqual([data.anthropic?.state, data.anthropic?.accounts[0].state], ["unknown", "unknown"]);
 	const rows = dashboardRows(data, contextStub(), all, 200, undefined, now).map(stripTerminalSequences).join("\n");
-	assert.match(rows, /^Claude +\[5h 72%\]/m, "the row stays");
+	assert.match(rows, /^Claude +\[7d 41%\]/m, "the row stays");
 	assert.doesNotMatch(rows.split("\n").find(r => r.startsWith("Claude"))!, /✗|error|stale/, "no error chip");
 	assert.match(status.report(), /State: unknown \(HTTP 500\)\. The windows are the last good reading\./);
 	assert.ok(!JSON.stringify(events).includes("private"));

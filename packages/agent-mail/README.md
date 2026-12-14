@@ -25,6 +25,7 @@ The command reads the repository API base from `TRACKER_API`, else `git config -
 - `~/.local/share/tenant-pi/agent-mail/` gets a copy of `agent_mail.py` and of the kit `.gitleaks.toml`. The secret guard reads `.gitleaks.toml` beside its own file, so Betterleaks uses the pinned kit rules. A pull of the kit does not change the copy; the next run of the installer with the module writes it again.
 - `~/.local/bin/agent_mail.py` links to that copy.
 - With `~/.claude`, the skill link, and with the `claude` command, the plugin `agent-mail@agent-mail` from the folder marketplace of this package.
+- With the `agy` module, the skill, the rule `agy-rules/agent-mail.md` and the allow rule `command(python3 <home>/.local/share/tenant-pi/agent-mail/agent_mail.py check)`. The rule tells agy to run the check with `BypassSandbox` set to true.
 
 See [agent-mail](../../docs/guides/modules.md#agent-mail) in the module guide.
 
@@ -38,8 +39,9 @@ The hooks check only trusted tracker hosts. With `TRACKER_API` set, the check us
 | --- | --- | --- |
 | Claude Code | `claude-code/hooks/hooks.json`, `claude-code/scripts/check-hook.mjs` | `SessionStart` and `UserPromptSubmit` |
 | Pi | `extensions/agent-mail/index.ts` | `before_agent_start`: the first prompt and each later prompt |
+| agy | `agy-rules/agent-mail.md` | The agent runs the check at the start of a session and before each new prompt; agy has no hook of these kinds |
 
-The Claude Code hook and the Pi extension share `claude-code/scripts/mail-line.mjs`. It passes `--role` from `AGENT_MAIL_ROLE`, else `HERDR_ROLE`, else the `role` of the herdr skill record of the pane (`<HERDR_SKILL_STATE_DIR, else $XDG_STATE_HOME/herdr-skill, else ~/.local/state/herdr-skill>/panes/<HC_TERMINAL_ID or HERDR_PANE_ID>.json`). With no role, the check runs without `--role`.
+The Pi extension imports `shared/mail-line.mjs`. The Claude Code hook imports its copy `claude-code/scripts/mail-line.mjs`, because the plugin cache of Claude Code holds only the `claude-code/` folder; a test asserts that the two are identical. The module passes `--role` from `AGENT_MAIL_ROLE`, else `HERDR_ROLE`, else the `role` of the herdr skill record of the pane (`<HERDR_SKILL_STATE_DIR, else $XDG_STATE_HOME/herdr-skill, else ~/.local/state/herdr-skill>/panes/<HC_TERMINAL_ID or HERDR_PANE_ID>.json`). With no role, the check runs without `--role`.
 
 ## Tests
 

@@ -1,5 +1,5 @@
 import type { AnthropicStatusSnapshot } from "../anthropic-usage/status.ts";
-import { SLOTS as CLAUDE_ACCOUNT_SLOTS } from "../../claude-code/scripts/claude-accounts.mjs";
+import { SLOTS as CLAUDE_ACCOUNT_SLOTS } from "../../shared/claude-accounts.mjs";
 import type { CodexStatusSnapshot } from "../codex-accounts/status.ts";
 import type { CopilotStatusSnapshot } from "../copilot-usage/status.ts";
 import { CLOCK_SKEW_MS, parseZonedTimestamp } from "../../src/period-end.ts";
@@ -138,6 +138,8 @@ export function codexStatus(value: unknown, now = Date.now(), lifetimeFloor = 0)
       const percent = number(w.remainingPercent, 100);
       // Duration labels (`5h`, `7d`, `90m`) or fixed names. Slot names such as `primary` do not state a duration and become `window`.
       const name = typeof w.label === "string" && /^(?:[1-9]\d{0,2}[mhd]|week|weekly|daily)$/i.test(w.label) ? w.label.toLowerCase() : "window";
+      // The footer shows no 5h window: no chip, no alert, no severity.
+      if (name === "5h") continue;
       if (w.unavailable === true || percent === undefined) { windows.push({ name, unavailable: true }); if (severity === "ok") severity = "unknown"; }
       else { windows.push({ name, percent, unavailable: false, resetsAt: resetEpoch(w.resetsAt) }); if (percent <= 10 && severity !== "error") severity = "warning"; }
     }
@@ -179,8 +181,8 @@ export function copilotStatus(value: unknown, now = Date.now(), lifetimeFloor = 
 }
 /** Mirrors the plan values of the Anthropic extension. Any other value never crosses the boundary. */
 const ANTHROPIC_PLANS = new Set(["free", "pro", "max", "team", "enterprise"]);
-/** The fixed windows and the known model-scoped weekly windows. Any other label never crosses the boundary. */
-const ANTHROPIC_WINDOWS = new Set(["5h", "7d", "opus", "sonnet", "fable"]);
+/** The `7d` window and the known model-scoped weekly windows. Any other label, `5h` too, never crosses the boundary. */
+const ANTHROPIC_WINDOWS = new Set(["7d", "opus", "sonnet", "fable"]);
 const ANTHROPIC_SOURCES = new Set(["claude-code", "pi"]);
 /** The slots of the account store (`claude-account`). Any other slot never crosses the boundary. */
 const ANTHROPIC_SLOTS = new Set<string>(CLAUDE_ACCOUNT_SLOTS);
@@ -239,14 +241,23 @@ export function anthropicStatus(value: unknown, now = Date.now(), lifetimeFloor 
     route: { state: "unknown" }, source, plan, ...times(v, now, MAX_QUOTA_LIFETIME_MS, lifetimeFloor) };
 }
 /**
- * The Antigravity reading as one `Google` account after Copilot (the visible label; the reading keeps its file and setting names). A reading with no Gemini window has nothing to meter.
+ * The `7d` window of one pool, with the pool name in front of the window name: `Gemini 7d`, `Claude 7d`. Alert keys and texts
+ * stay distinct per pool. A `5h` window of a caller or an old cache is left out.
+ */
+const poolWindows = (pool: string, windows: LimitsWindow[]): LimitsWindow[] => windows.filter(w => w.name === "7d").map(w => ({ ...w, name: `${pool} ${w.name}` }));
+/**
+ * The Antigravity reading as one `Antigravity` account after Copilot: the Gemini pool, then the first group whose name starts
+ * with Claude ("Claude and GPT models"). A reading with no window in either pool has nothing to meter.
  * The lifetime is three poll periods, so one skipped or failed poll shows no `stale`.
  */
 export function antigravityStatus(result: AntigravityResult, lifetimeFloor = 0): DashboardSnapshot["antigravity"] {
-  if (result.kind !== "reading" || !result.reading.windows.length) return;
+  if (result.kind !== "reading") return;
+  const claude = result.reading.other.find(g => /^Claude\b/i.test(g.name));
+  const windows = [...poolWindows("Gemini", result.reading.windows), ...poolWindows("Claude", claude?.windows ?? [])];
+  if (!windows.length) return;
   let severity: StatusState = "ok";
-  for (const w of result.reading.windows) if ((w.percent ?? 100) <= 10) severity = "warning";
-  return { state: severity, summary: severity, accounts: [{ label: "Google", order: 1100, state: "ok", windows: result.reading.windows }],
+  for (const w of windows) if ((w.percent ?? 100) <= 10) severity = "warning";
+  return { state: severity, summary: severity, accounts: [{ label: "Antigravity", order: 1100, state: "ok", windows }],
     route: { state: "unknown" }, other: result.reading.other, checkedAt: result.at, staleAfter: Math.max(3 * ANTIGRAVITY_POLL_MS, lifetimeFloor) };
 }
 

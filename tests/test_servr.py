@@ -2,8 +2,10 @@
 replace; the local server admits only loopback Host names, guards archive writes, sends the sandbox policy, escapes the facts, reads nothing outside
 the store and gives out no field of the Walkr record (port, PID, agent token); the retention sweep; start twice, off, and a decoy PID; the remote
 store over ssh."""
+import base64
 import datetime
 import email.message
+import fcntl
 import gzip
 from html.parser import HTMLParser
 import http.client
@@ -13,10 +15,10 @@ import secrets
 import os
 import re
 from pathlib import Path
-import re
 import shlex
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -25,6 +27,7 @@ import time
 import unittest
 from unittest import mock
 from urllib.parse import unquote
+import zlib
 
 from packages.servr.server.walkr_front import PROTOCOL
 
@@ -210,7 +213,14 @@ class Scratch:
         return line.split(':', 1)[1].strip()
 
     def files(self, slug):
-        return {path.name: path.read_bytes() for path in (self.store / slug).iterdir()}
+        # Wait for an active publication. Ignore only pictures, not a forgotten scratch file.
+        folder = os.open(self.store / slug, os.O_DIRECTORY)
+        try:
+            fcntl.flock(folder, fcntl.LOCK_SH)
+            return {path.name: path.read_bytes() for path in (self.store / slug).iterdir()
+                    if not re.fullmatch(r'thumb-[0-9a-f]{24}\.jpg', path.name)}
+        finally:
+            os.close(folder)
 
     def kill_server(self):
         # Also on a failed test: the server of this scratch port stops.
@@ -220,6 +230,47 @@ class Scratch:
 
 
 class UploadTests(unittest.TestCase):
+    def test_thumbnail_failure_preserves_each_upload_and_isolates_the_child(self):
+        from tests.test_servr_walkr import server_modules
+        store = server_modules()[0].store_lib
+        scratch = Scratch(self)
+        for error in (FileNotFoundError(), subprocess.TimeoutExpired('render', 5),
+                      subprocess.CalledProcessError(1, 'render')):
+            with self.subTest(error=type(error)), mock.patch.dict(os.environ, {'COOKIE': MARKER, 'SESSION': MARKER}), \
+                    mock.patch.object(store.subprocess, 'run', side_effect=error) as run:
+                meta = store.add_artifact(scratch.store, b'first', 'test.md', 'text/markdown', 'test', None)
+                slug = meta['slug']
+                for source in (b'first', b'second'):
+                    if source == b'second':
+                        meta = store.replace_artifact(scratch.store, slug, source, 'test.md', 'text/markdown')
+                    store.make_thumbnail(scratch.store, meta)
+                    self.assertEqual(source, store.read_member(scratch.store, slug, store.SOURCE))
+                    self.assertEqual(meta, store.read_meta(scratch.store, slug))
+                    self.assertFalse(store.thumbnail_exists(scratch.store, meta))
+                    self.assertEqual(source, run.call_args.kwargs['input'])
+                for call in run.call_args_list:
+                    self.assertTrue({'COOKIE', 'SESSION', 'HOME', 'XDG_CONFIG_HOME'}.isdisjoint(call.kwargs['env']))
+                    self.assertNotIn(str(scratch.store), repr(call))
+                    self.assertNotIn(MARKER, repr(call))
+
+    def test_thumbnail_renders_an_inline_screenshot(self):
+        from tests.test_servr_walkr import server_modules
+        if not os.access('/usr/bin/bwrap', os.X_OK) or not os.access('/usr/bin/python3', os.X_OK):
+            self.skipTest('the isolated renderer needs Bubblewrap and system Python')
+        if subprocess.run(['/usr/bin/python3', '-I', '-B', '-c', 'import PyQt6.QtGui'], capture_output=True).returncode:
+            self.skipTest('the isolated renderer needs PyQt6')
+
+        def chunk(name, data):
+            return struct.pack('>I', len(data)) + name + data + struct.pack('>I', zlib.crc32(name + data))
+
+        header = struct.pack('>IIBBBBB', 1200, 800, 8, 2, 0, 0, 0)
+        pixels = (b'\0' + b'\x10\x80\xff' * 1200) * 800
+        png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(pixels))
+               + chunk(b'IEND', b''))
+        source = b'<img src="data:image/png;base64,' + base64.b64encode(png) + b'">'
+        picture = server_modules()[0].store_lib.render_thumbnail('text/html', source)
+        self.assertTrue(picture and picture.startswith(b'\xff\xd8') and picture.endswith(b'\xff\xd9'))
+
     def test_a_scan_finding_stops_the_upload_and_stores_nothing(self):
         scratch = Scratch(self)
         page = scratch.base / 'report.html'
@@ -486,6 +537,48 @@ class ServerTests(unittest.TestCase):
         for host in (f'127.0.0.1:{self.port}', 'localhost:1', '[::1]:8080', 'localhost'):
             self.assertEqual(200, request(self.port, '/healthz', host)[0], host)
 
+    def test_thumbnail_needs_access_and_the_live_version_and_leaves_with_the_artifact(self):
+        from tests.test_servr_walkr import server_modules
+        store = server_modules()[0].store_lib
+        root, slug = self.scratch.store, self.html
+
+        def picture():
+            meta = store.read_meta(root, slug)
+            key = store.thumbnail_key(meta)
+            # The access rule holds also on hosts without the optional renderer.
+            with mock.patch.object(store, 'render_thumbnail', return_value=b'picture'):
+                store.make_thumbnail(root, meta)
+            return f'/a/{slug}?thumb={key}', root / slug / store.thumbnail_name(key)
+
+        url, old = picture()
+        self.assertTrue(old.is_file())
+        status, headers, _ = request(self.port, url)
+        self.assertEqual(200, status)
+        cached = {'If-None-Match': headers['etag']}
+        self.assertEqual(401, request(self.port, url, headers=cached, token=False)[0])
+        replace = os.replace
+
+        def interrupt(src, dst, **kwargs):
+            if dst == store.META:
+                raise OSError('interrupted metadata rename')
+            replace(src, dst, **kwargs)
+
+        with mock.patch.object(store.os, 'replace', interrupt), self.assertRaises(OSError):
+            store.replace_artifact(root, slug, b'partial', 'new.html', 'text/html')
+        self.assertEqual(b'partial', store.read_member(root, slug, store.SOURCE))
+        self.assertEqual(404, request(self.port, url, headers=cached)[0])
+        picture()
+        store.replace_artifact(root, slug, b'new', 'new.html', 'text/html')
+        self.assertFalse(old.exists())
+        current, path = picture()
+        self.assertEqual(404, request(self.port, url, headers=cached)[0])
+        self.assertEqual(200, request(self.port, current)[0])
+        store.archive_artifact(root, slug)
+        self.assertEqual(404, request(self.port, current)[0])
+        store.delete_artifacts(root, [slug])
+        self.assertFalse(path.exists())
+        self.assertEqual(404, request(self.port, current)[0])
+
     def test_an_artifact_view_has_the_sandbox_policy_without_same_origin(self):
         # `?thumb` is the address of a preview frame of the index, with the theme of the page for a Markdown view:
         # it has the same policy.
@@ -519,6 +612,37 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(5, done.returncode)
         self.assertEqual(stored, self.scratch.files(self.html))
 
+    def test_the_index_cuts_only_after_filtering_and_sorting_the_whole_list(self):
+        from tests.test_servr_walkr import server_modules
+        store = server_modules()[0].store_lib
+
+        class Rows(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                slug = dict(attrs).get('data-slug')
+                if slug:
+                    rows.append(slug)
+
+        expected = []
+        for number in range(40):
+            repo = 'another' if number % 4 == 0 else 'my repo'
+            title = f'Plan {number:02}' if number >= 10 else 'Other'
+            meta = store.add_artifact(self.scratch.store, b'text', 'report.md', 'text/markdown', title, repo)
+            if repo == 'my repo' and number >= 10:
+                expected.append(meta['slug'])
+        for view, limit in (('table', 15), ('gallery', 12)):
+            for start in range(0, len(expected), limit):
+                page = 1 + start // limit
+                query = (f'?page={page}&view={view}&sort=name&dir=asc&repo=my+repo'
+                         '&filter=plan+repo%3A%22my+repo%22')
+                data = json.loads(request(self.port, '/api/v1/artifactr/items' + query)[2])
+                self.assertEqual(len(expected), data['total'])
+                self.assertEqual(page, data['page'])
+                slugs = [item['slug'] for item in data['items']]
+                self.assertEqual(expected[start:start + limit], slugs)
+                rows = []
+                Rows().feed(request(self.port, '/artifactr' + query)[2].decode())
+                self.assertEqual(slugs, rows)
+
     def test_the_index_sorts_an_edited_artifact_by_its_updated_time(self):
         # The edited artifact is the oldest by its created time and the newest by its last change.
         times = {self.html: {'createdAt': '2026-01-01T00:00:00Z', 'updatedAt': '2026-03-01T00:00:00Z'},
@@ -545,6 +669,54 @@ class ServerTests(unittest.TestCase):
             for mark in marks:
                 self.assertNotIn(markup[mark].encode(), body, (path, mark))
                 self.assertIn(('&lt;' + f'b data-mark=&quot;{mark}&quot;&gt;').encode(), body, (path, mark))
+
+    def test_html_viewer_header_keeps_the_links_theme_picker_and_facts(self):
+        class Header(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.inside = self.in_picker = self.has_theme = False
+                self.text = ''
+                self.links = {}
+
+            def handle_starttag(self, tag, attrs):
+                if tag == 'header':
+                    self.inside = True
+                elif self.inside and tag == 'a':
+                    self.href = dict(attrs).get('href')
+                    self.link_start = len(self.text)
+                elif self.inside and tag == 'select':
+                    self.in_picker = 'data-theme-picker' in dict(attrs)
+                elif self.in_picker and tag == 'option':
+                    self.has_theme = True
+
+            def handle_data(self, data):
+                if self.inside:
+                    self.text += data
+
+            def handle_endtag(self, tag):
+                if tag == 'header':
+                    self.inside = False
+                elif self.inside and tag == 'a':
+                    label = ' '.join(self.text[self.link_start:].split())
+                    self.links[label] = self.href
+                elif tag == 'select':
+                    self.in_picker = False
+
+        slug = self.scratch.upload('trail.html', '<p>Trail</p>', '--title', 'Trail', '--repo', 'field-notes')
+        # Uploads in one second can sort in any order. Give the viewer both neighbors.
+        for day, item in enumerate((self.html, slug, self.markdown), 1):
+            path = self.scratch.store / item / 'meta.json'
+            path.write_text(json.dumps(json.loads(path.read_text()) | {'createdAt': f'2026-01-0{day}T00:00:00Z'}))
+        _, _, body = request(self.port, '/v/' + slug)
+        header = Header()
+        header.feed(body.decode())
+        expected = {'Artifactr': '/artifactr', 'Newer': '/v/' + self.markdown, 'Older': '/v/' + self.html,
+                    'Download': '/d/' + slug, 'Open alone': '/a/' + slug, 'Log out': '/logout'}
+        for label, href in expected.items():
+            self.assertEqual(href, header.links.get(label), label)
+        self.assertTrue(header.has_theme)
+        for fact in ('HTML', 'trail.html', 'field-notes', '2026-01-02T00:00:00Z'):
+            self.assertIn(fact, header.text)
 
     def test_the_theme_of_a_markdown_view_is_one_fixed_name_and_no_other_query_text(self):
         class Root(HTMLParser):

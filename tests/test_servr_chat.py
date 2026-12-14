@@ -311,21 +311,24 @@ class ChatSocketTests(unittest.TestCase):
 
         def typed(value, selected=()):
             return {**base, 'answers': [{'question_index': 0, 'selected': list(selected), 'custom_text': value}]}
-        for bad in (typed('x' * 2001), typed('red \x1b[31m text'), typed(None, ['B\x9b'])):
+        for bad in (typed(''), typed('\t\n \ufeff'), typed('x' * 2001), typed('x\x7f'), typed('x\ud800'),
+                    typed('red \x1b[31m text'), typed(None, ['B\x9b'])):
             with self.subTest(answers=bad['answers']):
                 tail.send(json.dumps(bad, separators=(',', ':')).encode('utf-8'))
                 err = self.read_error(tail)
                 self.assertEqual(('servr.error', 'not_a_command'), (err['type'], err.get('reason')))
         self.assertEqual([], self.lines())
+        boundary = json.dumps(typed('a' * 1997 + '\t\n\U00010000')).encode()
         tail.send(good)
-        self.wait(self.lines)
-        self.assertEqual([good], self.lines())
+        tail.send(boundary)
+        self.wait(lambda: boundary in self.lines())
+        self.assertEqual([good, boundary], self.lines())
         pub = self.client('t1', self.session, ('Origin', 'https://' + self.public_name), host=self.public_name)
         self.assertEqual(101, pub.status)
         pub.send(good)
         pub_err = self.read_error(pub)
         self.assertEqual(('servr.error', 'not_a_command'), (pub_err['type'], pub_err.get('reason')))
-        self.assertEqual([good], self.lines())
+        self.assertEqual([good, boundary], self.lines())
 
     def test_a_file_that_is_not_a_socket_at_the_socket_path_stays_and_tcp_serves(self):
         self.scratch.socket.write_text('keep')
@@ -1413,6 +1416,7 @@ class ChatInboxReadTests(unittest.TestCase):
                           'link': {'href': '/chat/t/t4', 'words': 'Open thread'}}, by['t4']['slot'])
         self.assertEqual(('/chat/s/t5', '/chat/s/t5', 'Waiting in terminal'),
                          (by['t5']['nameHref'], by['t5']['screenHref'], by['t5']['slot']['badge']))
+        self.assertTrue(by['fedora/t9']['slot']['peek'])
         self.assertEqual(('fedora', [{'tone': 'waiting', 'label': 'Waiting'}]),
                          (by['fedora/t9']['machine'], by['fedora/t9']['pills']))
         self.assertEqual(r'<span class="state-pill waiting">Waiting</span>', re.search(
@@ -3092,7 +3096,7 @@ class RemoteCoordinatorTests(unittest.TestCase):
 
 
 class RequestCardTests(unittest.TestCase):
-    """Security tests for read-only request cards in the thread page and inbox."""
+    """Request card controls and the commands they send."""
 
     FIXTURE_DIR = Path(__file__).with_name('fixtures') / 'chat-requests'
     CARD_CHECK = r"""
@@ -3102,17 +3106,34 @@ import { pathToFileURL } from "node:url";
 
 const [web, dir, mode] = process.argv.slice(1);
 let htmlWrites = 0, listeners = 0;
-class NodeStub {
-  constructor(tag) { this.tag = tag.toLowerCase(); this.children = []; this.attrs = {}; this.dataset = {}; this._text = ""; this._ev = {}; }
+class NodeStub extends EventTarget {
+  value = "";
+  classList = { toggle() {} };
+  get childElementCount() { return this.children.length; }
+  get isConnected() { return this.root || this.parentNode?.isConnected || false; }
+  constructor(tag) { super(); this.tag = tag.toLowerCase(); this.children = []; this.attrs = {}; this.dataset = {}; this._text = ""; }
   get textContent() { return this._text; }
   set textContent(v) { this._text = String(v); this.children = []; }
   get innerHTML() { return ""; }
   set innerHTML(_v) { htmlWrites += 1; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
-  addEventListener(type, fn) { listeners += 1; (this._ev[type] ||= []).push(fn); }
-  click() { for (const fn of this._ev.click || []) fn(); }
-  append(...items) { this.children.push(...items); }
-  replaceChildren(...items) { this.children = [...items]; this._text = ""; }
+  addEventListener(type, fn) { listeners += 1; super.addEventListener(type, fn); }
+  click() { this.dispatchEvent(new Event("click")); }
+  hasAttribute(k) { return k in this.attrs; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  querySelector(selector) { return selector === '[role="status"]' ? statusRow(this) : null; }
+  append(...items) {
+    for (const item of items) {
+      if (item.tag === "fragment") { this.append(...item.children); continue; }
+      if (typeof item !== "string") item.parentNode = this;
+      this.children.push(item);
+    }
+  }
+  replaceChildren(...items) {
+    for (const child of this.children) if (typeof child !== "string") child.parentNode = null;
+    this.children = []; this._text = ""; this.append(...items);
+  }
+  replaceWith(next) { this.parentNode.replaceChildren(...this.parentNode.children.map((c) => c === this ? next : c)); }
 }
 globalThis.document = { createElement: (t) => new NodeStub(t), createElementNS: (_n, t) => new NodeStub(t) };
 const walk = (n, out = { tags: [], texts: [], nodes: [] }) => {
@@ -3125,6 +3146,10 @@ const walk = (n, out = { tags: [], texts: [], nodes: [] }) => {
 const shownText = (n) => (typeof n === "string" ? n
   : n.hidden === true ? "" : n._text + n.children.map(shownText).join(""));
 const buttons = (card) => walk(card).nodes.filter((n) => n.tag === "button");
+const sendButton = (card) => only(buttons(card).filter((b) => (b.attrs.role ?? "button") === "button" && shownText(b) === "Send answer"));
+const typeAnswer = (field, value) => { field.value = value; field.dispatchEvent(new Event("input")); };
+const script = (name) => readFileSync(`${web}/${name}`, "utf8").replaceAll('"/static/', '"' + pathToFileURL(web + "/").href);
+const asModule = (source) => "data:text/javascript;base64," + Buffer.from(source).toString("base64");
 const tapEach = (card) => { for (const b of buttons(card)) b.click(); };
 // The one button that the owner reads as `name`, and the one status row of a card.
 const only = (found) => { assert.equal(found.length, 1); return found[0]; };
@@ -3154,6 +3179,227 @@ if (mode === "markup") {
     for (const ctrl of ["button", "input", "select", "textarea", "form", "a"]) assert.ok(!tags.includes(ctrl));
   }
   assert.equal(listeners, 0);
+} else if (mode === "thread-draft" || mode === "thread-result") {
+  const roots = new Map();
+  const byId = (id) => {
+    if (!roots.has(id)) roots.set(id, Object.assign(new NodeStub("div"), { root: true }));
+    return roots.get(id);
+  };
+  byId("chat").dataset.address = "t3";
+  Object.assign(document, {
+    documentElement: { toggleAttribute() {} }, getElementById: byId, addEventListener() {},
+    createDocumentFragment: () => new NodeStub("fragment"),
+  });
+  globalThis.ResizeObserver = class { observe() {} };
+  globalThis.requestAnimationFrame = (fn) => fn();
+  globalThis.location = { protocol: "https:", host: "test" };
+  const frames = [];
+  let socket, reconnected;
+  globalThis.fetch = async () => ({ status: 200 });
+  globalThis.WebSocket = class extends EventTarget {
+    static OPEN = 1;
+    readyState = 1;
+    constructor() { super(); socket = this; reconnected?.(); }
+    send(frame) { frames.push(JSON.parse(frame)); }
+  };
+  const feed = (line) => socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(line) }));
+  const screen = pathToFileURL(web + "/chat-screen.js").href;
+  await import(asModule(script("chat.js").replace(screen, asModule(script("chat-screen.js")))));
+  const base = load("request-open-question.json");
+  const offer = { ...base, respond: { ...base.respond, free_text: true },
+    questions: [{ ...base.questions[0], multi_select: true }] };
+  const snapshot = (request) => [
+    { type: "hello", agent: "claude-code", can_send: true },
+    { type: "session.snapshot", state: "blocked", kind: "question" }, request, { type: "session.ready" },
+  ].forEach(feed);
+  const cards = byId("requests");
+  const field = () => walk(cards).nodes.find((n) => n.tag === "textarea");
+  const label = offer.questions[0].options[0].label;
+  const option = () => buttons(cards).find((b) => b.attrs.role === "checkbox" && walk(b).texts.includes(label));
+  snapshot(offer);
+  typeAnswer(field(), "draft");
+  option().click();
+  if (mode === "thread-draft") {
+    const reordered = offer.questions.map((q) => ({
+      ...Object.fromEntries(Object.entries(q).reverse()),
+      options: q.options.map((option) => Object.fromEntries(Object.entries(option).reverse())),
+    }));
+    feed({ ...offer, method: "hook", questions: reordered });
+    assert.equal(field().value, "draft");
+    assert.equal(option().attrs["aria-checked"], "true");
+    await new Promise((resolve) => {
+      reconnected = resolve;
+      socket.dispatchEvent(new Event("close"));
+    });
+    snapshot(offer);
+    assert.equal(field().value, "draft");
+    assert.equal(option().attrs["aria-checked"], "true");
+    assert.deepEqual(frames, []);
+    sendButton(cards).click();
+    assert.deepEqual(frames[0].answers, [{ question_index: 0, selected: [label], custom_text: "draft" }]);
+    feed({ type: "command.result", id: frames[0].id, result: "accepted" });
+    snapshot({ ...offer, id: "second" });
+    typeAnswer(field(), "unsent");
+    option().click();
+    snapshot({ ...offer, id: "different" });
+    assert.equal(field().value, "");
+    assert.equal(option().attrs["aria-checked"], "false");
+    assert.deepEqual(frames.map((frame) => frame.request_id), [offer.id]);
+  } else {
+    for (const order of ["replace-first", "refuse-first"]) {
+      sendButton(cards).click();
+      const sent = frames.at(-1);
+      const next = { ...offer, questions: [{ ...offer.questions[0], question: order }] };
+      const refusal = { type: "command.result", id: sent.id, result: "refused", reason: order + "-marker" };
+      (order === "replace-first" ? [next, refusal] : [refusal, next]).forEach(feed);
+      assert.ok([...roots.values()].some((root) => shownText(root).includes(refusal.reason)));
+      const replacement = walk(cards).nodes.find((n) => n.dataset.reqId === next.id);
+      assert.ok(!shownText(replacement).includes(refusal.reason));
+      assert.equal(field().value, "");
+      assert.ok(!field().readOnly);
+      if (order === "replace-first") typeAnswer(field(), "second");
+    }
+  }
+} else if (mode === "question-text" || mode === "queued-reload" || mode === "remote-answer" || mode === "remote-recheck") {
+  // Replay both inbox sockets: the peek and the fresh snapshot before Send.
+  globalThis.window = { addEventListener() {} };
+  globalThis.navigator ??= {};
+  let reloaded = false;
+  globalThis.location = { protocol: "https:", host: "test", reload() { reloaded = true; } };
+  navigator.serviceWorker = new EventTarget();
+  Object.assign(document, {
+    documentElement: { toggleAttribute() {} }, getElementById: () => null, addEventListener() {}, querySelector: () => null,
+  });
+  const source = script("chat-inbox.js");
+  const base = load("request-open-question.json");
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const remote = mode === "remote-answer" || mode === "remote-recheck";
+  const revised = "Which check should we skip?";
+  const cases = mode === "remote-recheck" ? [
+    { method: "keys", flag: false, change: "form" },
+    { method: "keys", flag: false, change: "session" },
+    { method: "keys", flag: false, change: "no session", expected: "question.answer" },
+    { method: "keys", flag: false, change: "can_send" },
+    { method: "hook", flag: true, agent: "pi", can_send: false, change: "free_text" },
+  ] : remote ? [
+    { method: "keys", flag: false, can_send: true, expected: "question.answer" },
+    { method: "hook", flag: true, agent: "pi", can_send: false, expected: "request.respond" },
+    { method: "terminal", flag: false, can_send: false, expected: null },
+  ] : ["keys", "hook"].flatMap((method) => [true, false, undefined].map((flag) => ({ method, flag })));
+  for (const { method, flag, agent = "claude-code", can_send = true, expected, change } of cases) {
+    if (mode === "queued-reload" && (method !== "keys" || !flag)) continue;
+    const slot = new NodeStub("div");
+    slot.root = true;
+    slot.dataset.qSlot = remote ? "fedora/t9" : "t3";
+    slot.closest = () => null;
+    document.querySelectorAll = () => [slot];
+    const request = { ...base, method, respond: { ...base.respond, free_text: flag } };
+    let sending = false;
+    const frames = [];
+    globalThis.WebSocket = class extends EventTarget {
+      static OPEN = 1;
+      static CLOSED = 3;
+      readyState = 1;
+      constructor() {
+        super();
+        queueMicrotask(() => {
+          const writable = can_send && !(sending && change === "can_send");
+          const questions = sending && change === "form"
+            ? [{ ...request.questions[0], question: revised }] : request.questions;
+          let session = request.session;
+          if (sending && change === "session") session = "session2";
+          if (change === "no session") session = sending ? undefined : null;
+          if (sending && change === "free_text") request.respond.free_text = false;
+          for (const line of [
+            { type: "hello", agent, can_send: writable, read_only_reason: writable ? null : "other_machine" },
+            { type: "session.snapshot", session, state: "blocked", kind: "question" },
+            { type: "question.open", item: "one", questions },
+            request, { type: "session.ready" },
+          ]) this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(line) }));
+        });
+      }
+      send(frame) {
+        const command = JSON.parse(frame);
+        frames.push(command);
+        const reply = { type: "command.result", id: command.id, result: "refused", reason: "line-break-marker" };
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(reply) })));
+      }
+      close() { this.readyState = 3; queueMicrotask(() => this.dispatchEvent(new Event("close"))); }
+    };
+    await import(asModule(source) + "#" + method + flag + change);
+    await flush();
+    if (remote) {
+      if (expected || change) {
+        const firstOption = () => buttons(slot).find((b) => b.attrs.role === "radio");
+        if (change === "free_text") typeAnswer(walk(slot).nodes.find((n) => n.tag === "textarea"), "draft");
+        else firstOption().click();
+        const send = sendButton(slot);
+        assert.ok(!send.disabled);
+        sending = true;
+        send.click();
+        await flush();
+        if (change === "form") assert.ok(shownText(slot).includes(revised));
+        if (change === "session") assert.equal(firstOption().attrs["aria-checked"], "false");
+        if (change === "free_text") assert.ok(!walk(slot).nodes.some((n) => n.tag === "textarea"));
+      } else {
+        assert.ok(walk(slot).nodes.some((n) => n.dataset.qReadonly === "true"));
+        tapEach(slot);
+        await flush();
+      }
+      assert.deepEqual(frames.map((frame) => frame.type), expected ? [expected] : [], change);
+      continue;
+    }
+    const field = walk(slot).nodes.find((n) => n.tag === "textarea");
+    assert.equal(Boolean(field), flag === true);
+    const send = sendButton(slot);
+    if (mode === "queued-reload") {
+      typeAnswer(field, "draft");
+      const push = () => navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { type: "chat.oldest" } }));
+      push();
+      // Wait for the list to update its hold after the refusal, then give it a fresh chance to reload.
+      const settled = new Promise((resolve) => {
+        document.documentElement.toggleAttribute = () => {
+          if (shownText(slot).includes("line-break-marker")) resolve();
+        };
+      });
+      send.click();
+      await settled;
+      push();
+      assert.equal(frames[0].answers[0].custom_text, "draft");
+      assert.ok(!reloaded);
+      assert.ok(shownText(slot).includes("line-break-marker"));
+      assert.equal(field.value, "draft");
+      assert.ok(!field.readOnly);
+      typeAnswer(field, "corrected");
+      await flush();
+      assert.deepEqual(frames.map((f) => f.answers[0].custom_text), ["draft"]);
+      send.click();
+      await flush();
+      assert.deepEqual(frames.map((f) => f.answers[0].custom_text), ["draft", "corrected"]);
+      continue;
+    }
+    buttons(slot).find((b) => b.attrs.role === "radio" && walk(b).texts.includes(base.questions[0].options[0].label)).click();
+    if (flag) {
+      typeAnswer(field, "x".repeat(2001));
+      assert.ok(send.disabled);
+      typeAnswer(field, "new\nanswer");
+    }
+    assert.ok(!send.disabled);
+    send.click();
+    await flush();
+    const [frame] = frames;
+    if (flag) {
+      assert.ok(shownText(slot).includes("line-break-marker"));
+      assert.equal(frame.type, "request.respond");
+      assert.equal(frame.request_id, request.id);
+      assert.equal(frame.session, request.session);
+      assert.deepEqual(frame.answers, [{ question_index: 0, selected: [], custom_text: "new\nanswer" }]);
+    } else {
+      assert.equal(frame.type, "question.answer");
+      assert.equal(frame.item, "one");
+      assert.deepEqual(frame.answers, [{ question_index: 0, selected: [base.questions[0].options[0].label] }]);
+    }
+  }
 } else if (mode === "non-sendable") {
   const base = hookLine();
   let sent = 0;
@@ -3291,6 +3537,24 @@ if (mode === "markup") {
         self.assertIn(tool, ''.join(badge_text))
         self.assertNotIn(tool, page)
         self.assertNotIn('secret-arg-marker', page)
+
+    def test_remote_inbox_answers_only_on_a_writable_stream_or_a_pi_hook(self):
+        self._run_card_check('remote-answer')
+
+    def test_remote_inbox_rechecks_the_form_and_send_right_and_text_offer_before_send(self):
+        self._run_card_check('remote-recheck')
+
+    def test_inbox_offers_text_and_sends_it_only_when_claude_request_accepts_it(self):
+        self._run_card_check('question-text')
+
+    def test_thread_keeps_text_and_picks_only_for_the_same_offer_across_method_change_and_reconnect(self):
+        self._run_card_check('thread-draft')
+
+    def test_thread_shows_a_late_refusal_apart_from_the_replacement_question(self):
+        self._run_card_check('thread-result')
+
+    def test_queued_inbox_reload_waits_for_a_refused_text_answer(self):
+        self._run_card_check('queued-reload')
 
     def test_request_cards_hold_no_control_that_sends_a_frame(self):
         self._run_card_check('no-controls')

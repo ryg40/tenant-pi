@@ -43,6 +43,35 @@ export function anthropic(fiveHour = 72): NonNullable<DashboardSnapshot["anthrop
 }
 /** The third Codex account is configured and has no login. */
 export const codexNoLogin = (): LimitsSnapshot["accounts"][number] => ({ label: "Codex3", order: 3, state: "unknown", windows: [], login: false });
+/**
+ * Three Codex accounts and three Claude slots with weekly windows only, as the owner's machines show them, plus Copilot and the memory stack.
+ * Codex1 has a saved period end; Claude3 is low.
+ */
+export function families(data: DashboardSnapshot): void {
+  const week = (percent: number, days: number) => ({ name: "7d", percent, unavailable: false, resetsAt: NOW + days * 24 * HOUR + 5 * HOUR });
+  data.limits = limits({ accounts: [
+    { label: "Codex1", order: 1, state: "ok", windows: [week(80, 6)], period: { source: "token-file", endsAt: Date.parse("2026-10-05T12:00:00Z"), providerCheckedAt: NOW - 2 * HOUR } },
+    { label: "Codex2", order: 2, state: "ok", windows: [week(60, 5)] },
+    { label: "Codex3", order: 3, state: "ok", windows: [week(45, 2)] },
+  ] });
+  const claude = (slot: number, active: boolean, percent: number, fable: number) => ({ label: `Claude${slot}${active ? "*" : ""}`, order: 900 + slot, state: "ok" as const,
+    windows: [week(percent, 4), { name: "fable", percent: fable, unavailable: false, resetsAt: NOW + 4 * 24 * HOUR + 5 * HOUR }] });
+  data.anthropic = { ...anthropic(), accounts: [claude(1, true, 41, 78), claude(2, false, 70, 90), claude(3, false, 20, 50)] };
+  data.copilot = copilot();
+  data.memory = { ov: { running: [], added: 3 }, ok: { running: [], state: "connected" }, servr: { state: "running" } };
+}
+/**
+ * The text of one quota account in plain footer rows: from its label to the next account of its family row (` · `), or to
+ * the end of the row. Empty when no row shows the account. A test reads an account by this search, not by a row index.
+ */
+export function accountText(rows: readonly string[], label: string): string {
+  const start = new RegExp(`(?:^|· )${label.replace(/\*/g, "\\*")} `);
+  const row = rows.find(r => start.test(r));
+  if (row === undefined) return "";
+  const text = row.slice(row.search(start)).replace(/^· /, "");
+  const end = text.indexOf(" · ");
+  return (end >= 0 ? text.slice(0, end) : text).trimEnd();
+}
 export function integration(source: IntegrationSnapshot["source"], overrides: Partial<IntegrationSnapshot> = {}): IntegrationSnapshot {
   return { source, state: "ok", summary: "ok", checkedAt: NOW - 5_000, staleAfter: 60_000, ...overrides };
 }
@@ -76,6 +105,7 @@ export const fixtures: Fixture[] = [
   change("copilot only", d => { d.limits = undefined; d.session.provider = "github-copilot"; d.session.model = "claude-sonnet-5"; d.copilot = copilot(); }),
   change("copilot low premium", d => { d.limits = undefined; d.session.provider = "github-copilot"; d.session.model = "claude-sonnet-5"; d.copilot = copilot(18); }),
   change("three codex, claude, copilot", d => { d.limits!.accounts.push(codexNoLogin()); d.anthropic = anthropic(); d.copilot = copilot(); }),
+  change("three codex, three claude", families),
   change("claude only", d => { d.limits = undefined; d.session.provider = "anthropic"; d.session.model = "claude-opus-5-5"; d.anthropic = anthropic(); }),
   change("dirty repo", d => { Object.assign(d.git, { staged: 2, unstaged: 4, untracked: 1, ahead: 3, behind: 2 }); }),
   change("extra worktrees", d => { d.git.worktrees = 3; }),

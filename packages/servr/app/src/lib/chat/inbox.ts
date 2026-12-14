@@ -16,6 +16,11 @@ export const NEEDS: Record<string, string> = {
 	auth: 'Needs login in terminal'
 };
 
+// Match the thread's canAnswerCard: a remote Pi stream can answer its hook, not the underlying question.open.
+export const canAnswerCard = ({ canSend, agent, reason, question }: Found) => canSend
+	|| (agent === 'pi' && reason === 'other_machine' && question?.type === 'request.open'
+		&& question.kind === 'question' && question.method === 'hook');
+
 const words = (value: unknown): string => (typeof value === 'string' ? value : '');
 
 // The words of a question that was answered or cancelled while the card was open.
@@ -38,6 +43,8 @@ export type Slot =
 	| { kind: 'answered'; words: string; href: string }
 	| { kind: 'none' };
 
+type AnswerNotice = { words: string; tone: CardState['tone'] };
+
 export type RowView = {
 	row: ChatRow;
 	state: string;
@@ -45,6 +52,7 @@ export type RowView = {
 	expanded: boolean;
 	pills: ChatPill[];
 	slot: Slot;
+	notices: AnswerNotice[];
 };
 export type BlockView = { key: string; label: string; machine: string | null; meta: string; rows: RowView[] };
 
@@ -72,6 +80,7 @@ export class Inbox {
 	data: ChatTerminals;
 	sendsInFlight = 0;
 	private readonly slots = new Map<string, Slot>();
+	private readonly notices = new Map<string, AnswerNotice[]>();
 	private readonly states = new Map<string, string>();
 	private readonly listeners = new Set<() => void>();
 	private readonly options: InboxOptions;
@@ -114,22 +123,29 @@ export class Inbox {
 	}
 
 	// The hold rule of chat-inbox.js (hasUnsentChoice): a send in flight, an owner-rail draft, a focused input, or a
-	// card with a pick that is not sent.
+	// card with an unsent pick or typed answer.
 	hasUnsentChoice(): boolean {
 		if (this.sendsInFlight > 0) return true;
 		if (this.options.railDraft?.()) return true;
 		if (this.options.focused?.()) return true;
-		return this.cards().some((card) => card.holdsChoice());
+		if (this.cards().some((card) => card.holdsChoice())) return true;
+		return this.rows().some((row) => this.notices.get(row.address)?.some((notice) => notice.tone !== 'ok'));
+	}
+
+	dismiss(address: string, index: number): void {
+		this.notices.get(address)?.splice(index, 1);
+		this.changed();
 	}
 
 	view(row: ChatRow): RowView {
+		const notices = this.notices.get(row.address) ?? [];
 		const slot = this.slot(row.address);
 		const override = this.states.get(row.address);
 		if (override === undefined) {
-			return { row, state: row.state, waiting: row.waiting, expanded: slot.kind === 'card', pills: row.pills, slot };
+			return { row, state: row.state, waiting: row.waiting, expanded: slot.kind === 'card', pills: row.pills, slot, notices };
 		}
 		const [tone, label] = STATE_PILLS[override] ?? ['idle', 'Idle'];
-		return { row, state: override, waiting: false, expanded: false, pills: [{ tone, label }], slot };
+		return { row, state: override, waiting: false, expanded: false, pills: [{ tone, label }], slot, notices };
 	}
 
 	blocks(): BlockView[] {
@@ -191,7 +207,7 @@ export class Inbox {
 	pending(): ChatRow[] {
 		return this.rows().filter((row) => {
 			const slot = this.slots.get(row.address);
-			return row.slot?.peek && !row.address.includes('/') && slot?.kind === 'fallback';
+			return row.slot?.peek && slot?.kind === 'fallback';
 		});
 	}
 
@@ -201,8 +217,9 @@ export class Inbox {
 		const live = this.live;
 		if (!live) return;
 		const before = this.slots.get(row.address);
+		if (before?.kind !== 'fallback' || !before.peek) return;
 		const found = await live.sockets.peek(row.address);
-		if (live.sockets.stopped || this.slots.get(row.address) !== before || before?.kind !== 'fallback') return;
+		if (live.sockets.stopped || this.slots.get(row.address) !== before) return;
 		const href = threadHrefOf(row);
 		if (!found.ok) this.slots.set(row.address, { kind: 'plain', href });
 		else if (found.state !== null && found.state !== 'blocked') this.notBlocked(row.address, found.state);
@@ -215,7 +232,9 @@ export class Inbox {
 	}
 
 	async hydrateAll(): Promise<void> {
-		for (const row of this.pending()) {
+		// putRow can prepend a new remote row before the local rows.
+		const remote = (row: ChatRow) => Number(row.address.includes('/'));
+		for (const row of this.pending().sort((a, b) => remote(a) - remote(b))) {
 			if (!this.live || this.live.sockets.stopped) break;
 			await this.hydrate(row);
 		}
@@ -230,16 +249,18 @@ export class Inbox {
 		const live = this.live;
 		if (!live) return null;
 		const remoteMachine = row.address.includes('/') ? row.address.split('/', 1)[0] : '';
-		const canReply = !remoteMachine && this.options.allowQuestionAnswer;
+		const canReply = this.options.allowQuestionAnswer && canAnswerCard(found);
 		const href = threadHrefOf(row);
 		const card = new live.CardState(found.question?.questions, {
 			address: row.address,
 			item: found.question?.item,
+			session: found.session,
+			request: found.question?.type === 'request.open' ? found.question : undefined,
 			turn: found.question?.turn,
 			threadHref: href,
 			agent: found.agent,
 			remoteMachine,
-			canSend: canReply && found.canSend,
+			canSend: canReply,
 			onSend: canReply
 				? (payload, controller) => {
 						this.sendsInFlight += 1;
@@ -247,6 +268,13 @@ export class Inbox {
 						void live.sockets
 							.sendAnswer(row.address, payload, controller, (change) => this.apply(row, change))
 							.finally(() => {
+								// A fresh snapshot or question.answered can replace the card before command.result.
+								// A mismatch before send leaves the old card in 'sending' with no result to show.
+								const current = this.slot(row.address);
+								if (controller.phase !== 'sending' && (current.kind !== 'card' || current.card !== controller)) {
+									const prior = this.notices.get(row.address) ?? [];
+									this.notices.set(row.address, [...prior, { words: controller.status, tone: controller.tone }]);
+								}
 								this.sendsInFlight -= 1;
 								this.changed();
 							});

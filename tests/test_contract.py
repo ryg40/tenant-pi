@@ -282,9 +282,10 @@ class ContractTests(unittest.TestCase):
         data = kit_manifest()
         package = json.loads((ROOT / "packages/tenantext/package.json").read_text(encoding="utf-8"))
         declared = {entry[2:] for entry in package["pi"]["extensions"]}
-        in_manifest = {c["resources"]["extensions"][0] for cid, c in data["components"].items()
+        in_manifest = {cid: c["resources"]["extensions"][0] for cid, c in data["components"].items()
                        if c["source"] == {"kind": "tree", "path": "packages/tenantext"} and c["resources"]["extensions"]}
-        self.assertEqual(declared, in_manifest)
+        self.assertEqual(declared, set(in_manifest.values()))
+        self.assertIn("end-turn-dialog", in_manifest)
         package_dir = "packages/tenantext"
         # A skill directory holds `SKILL.md`; a directory without it is a component of several skills.
         skills = {"skills/" + s.relative_to(ROOT / package_dir / "skills").as_posix()
@@ -309,9 +310,10 @@ class ContractTests(unittest.TestCase):
             self.assertTrue(component["gaps"], cid)
             self.assertEqual(items, component["resources"][kind])
             # Only a skill component of several skills names more than one resource. Walkr installs its
-            # six skills and its six prompts as one set, through its own setup.
+            # six skills and its six prompts as one set, through its own setup. The agy installer of the full edition links the rule
+            # files of agy as one set.
             self.assertTrue(len(items) == 1 or (kind == "skills" and cid in ("coordinator-skills", "knowledge-skills", "walkr"))
-                            or (kind == "prompts" and cid == "walkr-prompts"), cid)
+                            or (kind == "prompts" and cid == "walkr-prompts") or (kind == "rules" and cid == "agy"), cid)
         self.assertEqual(["TENANTEXT_LITELLM_BASE_URL", "TENANTEXT_LITELLM_API_KEY"], data["components"]["codex-accounts"]["env"])
 
     def test_an_absent_tree_folder_is_no_finding_and_a_partial_folder_is(self):

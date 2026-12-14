@@ -1,5 +1,5 @@
 // The rules of bash-mode, shared by the Claude Code hook (bash-mode.mjs), the Pi extension
-// (extensions/command-rules/bash-mode.ts).
+// (extensions/command-rules/bash-mode.ts) and the agy hook of the full edition, when present.
 // While bash-mode is on for a session, the built-in file, search and web tools are off, the shell
 // tool stays, and the read tool reads only image files. Skills, subagents and MCP tools stay.
 // The script rule tells the agent when a reusable Python script is the right form and where it lives.
@@ -17,6 +17,13 @@ export const HARNESS_TOOLS = {
 		removed: ["Edit", "MultiEdit", "Write", "NotebookEdit", "Glob", "Grep", "LS", "WebFetch", "WebSearch"],
 	},
 	pi: { read: "read", pathKey: "path", removed: ["edit", "write", "grep", "find", "ls"] },
+	// write_file, edit_file and search_web are declared in an agy session (2026-12-08); grep_search, list_dir and
+	// read_url_content are tool names in the agy binary that such a session did not declare.
+	agy: {
+		read: "read_file",
+		pathKey: "Path",
+		removed: ["write_file", "edit_file", "search_web", "grep_search", "list_dir", "read_url_content"],
+	},
 };
 
 export function isImagePath(path) {
@@ -34,6 +41,13 @@ export function refusal(harness, toolName, input) {
 		return `bash-mode is on: ${toolName} reads only image files (png, jpg, jpeg, gif, webp). Read other files with the shell tool.`;
 	}
 	return undefined;
+}
+
+/** The state folder of agy: AGY_BASH_MODE_DIR, else <XDG_STATE_HOME or ~/.local/state>/agy-bash-mode. */
+export function agyStateDir(env = process.env, home = homedir()) {
+	if (env.AGY_BASH_MODE_DIR) return env.AGY_BASH_MODE_DIR;
+	const state = env.XDG_STATE_HOME && isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : join(home, ".local", "state");
+	return join(state, "agy-bash-mode");
 }
 
 /**

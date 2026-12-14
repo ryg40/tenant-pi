@@ -82,6 +82,18 @@
 					{/if}
 				{/each}
 			</ol>
+			{#if card.offersText}
+				<textarea
+					class="q-other"
+					class:q-other-off={now(() => typeof card.picks[qIndex] === 'number')}
+					rows="2"
+					placeholder={multi(q) ? 'Other (optional)' : 'Other'}
+					aria-label={questions.length > 1 ? `Other answer to question ${qIndex + 1}` : 'Other answer'}
+					readonly={now(() => card.optionDisabled())}
+					value={now(() => card.typed[qIndex])}
+					oninput={(event) => card.setText(qIndex, event.currentTarget.value)}
+				></textarea>
+			{/if}
 		{:else}
 			<ol class="opts opts-ro">
 				{#each optionsOf(q) as option, place (place)}

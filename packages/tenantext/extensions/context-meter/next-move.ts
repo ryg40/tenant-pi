@@ -23,7 +23,7 @@ export const question = {
   criteria: {
     continue: "Context is below 60 percent and the work is going well; keep working",
     compact: "Context is above 75 percent and the current task continues; summarise the session before continuing",
-    handoff: "Context is above 85 percent with several open tasks, or the session is stuck; write a handoff and start a fresh session",
+    handoff: "Context is above 85 percent with several open tasks, or the session is stuck; a coordinator uses /handoff_coordinator; any other session writes a handoff and starts a fresh session",
     commit: "A unit of work is complete and checked; commit now",
     validate: "Code changed or a tool failed; run tests or checks before going on",
   },

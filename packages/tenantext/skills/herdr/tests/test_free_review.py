@@ -125,18 +125,21 @@ class FreeReview(unittest.TestCase):
         self.assertIn(self.free_result, text)
         self.assertNotEqual(os.path.realpath(derived), os.path.realpath(self.task))
 
-    def test_a_handoff_carries_the_state_on_and_a_copied_section_does_not(self):
+    def test_the_strict_free_reviewer_of_the_successor_follows_the_old_coordinator_and_no_copy_in_the_notes(self):
+        # The notes of the old coordinator: two generated copies of an earlier file and a fenced example of the section
+        # whose inner line has an info string, with the state off (no copy may turn it on); examples whose inner fence
+        # has an info string, closed and left open, with the state on (no fence may hide the generated section).
+        rows = (("two copies", "# Handoff\n\nNext steps.\n" + free_review.section(True) * 2, False),
+                ("nested example", f"```text\n```markdown\n{free_review.SECTION}\nState: on.\n```\n", False),
+                ("inner info string", "```text\n```python\nprint(1)\n```\n", True),
+                ("left open", "```text\n```python\nprint(1)\n", True))
         path = os.path.join(self.root, "HANDOFF.md")
-        for on in (True, False):
-            with self.subTest(on=on):
+        for name, text, on in rows:
+            with self.subTest(notes=name, on=on):
                 with open(path, "w", encoding="utf-8") as f:
-                    f.write("# Handoff\n\nNext steps.\n" + free_review.section(True))  # a copy of an earlier file
-                with open(path, encoding="utf-8") as f:
-                    handoff.append_panes(path, f.read(), [], free=on)
-                line = spawn_dry_run(self.root, "--harness", "claude", "--role", "coordinator", "--model", "m",
-                                     "--handoff-file", path)[1]
-                successor = {"role": "coordinator", **({"free_review": line["free_review"]} if "free_review" in line else {})}
-                self.assertEqual(free_review.state_on(successor, bind=False), on)
+                    f.write(text)
+                handoff.append_panes(path, text, [], free=on)
+                self.assertEqual(successor_strict_code(self.root, path), 0 if on else spawn.EXIT["role_models"])
 
 
 class RoleModelsInForce(unittest.TestCase):
@@ -158,6 +161,22 @@ class RoleModelsInForce(unittest.TestCase):
                     code, line = spawn_dry_run(root, *argv, entries=[entry], record=record)
                     self.assertEqual(code, expected)
                     self.assertEqual(line is not None, expected == 0)
+
+
+def successor_strict_code(root, path):
+    """The exit code of a strict free reviewer launch (the free review inputs, while the role models in force name
+    another reviewer) of the new coordinator that spawn.py --handoff-file `path` starts: 0 when the handoff file
+    carries the free review on, 5 when it does not."""
+    line = spawn_dry_run(root, "--harness", "claude", "--role", "coordinator", "--model", "m", "--handoff-file", path)[1]
+    successor = {"pane_id": "p1", "role": "coordinator",
+                 **({"free_review": line["free_review"]} if "free_review" in line else {})}
+    entry = {"type": "user", "promptSource": "typed", "timestamp": "2026-12-05T10:00:00Z",
+             "message": {"role": "user", "content": RoleModelsInForce.LINE}}
+    argv = ("--harness", "pi", "--role", "reviewer", "--model", CONFIG["model"], "--thinking", CONFIG["thinking"],
+            "--strict")
+    with mock.patch.object(free_review, "read_config", lambda: (dict(CONFIG), None)), \
+            mock.patch.object(spawn, "resolve_pi_model", lambda asked, timeout=60: asked):
+        return spawn_dry_run(root, *argv, entries=[entry], record=successor)[0]
 
 
 def spawn_dry_run(root, *argv, entries=(), record=None):

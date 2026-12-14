@@ -14,14 +14,14 @@ import { collectSession } from "../extensions/ops-footer/collector.ts";
 import { GitAdapter, parseStatus, parseWorktrees } from "../extensions/ops-footer/git.ts";
 import { MemoryTracker } from "../extensions/ops-footer/memory.ts";
 import { ansiPaint, plainPaint, themePaint } from "../extensions/ops-footer/paint.ts";
-import { ALERT_DECAY_MS, dashboardRows, dashboardSections, detailedReport, FooterRenderer } from "../extensions/ops-footer/render.ts";
+import { ALERT_DECAY_MS, dashboardRows, dashboardSections, detailedReport, droppedQuotaAccounts, FooterRenderer } from "../extensions/ops-footer/render.ts";
 import { defaultLayout, layoutNames, layouts } from "../extensions/ops-footer/layouts/index.ts";
 import { installOpsFooter, quotaLifetimeFloor } from "../extensions/ops-footer/runtime.ts";
 import { defaults, ensureSettings, healthUrl, loadLocalSettings, loadSettings, parseSettings, saveSettings, type Settings } from "../extensions/ops-footer/settings.ts";
 import { ANTHROPIC_STATUS, CODEX_REFRESH, CODEX_STATUS, COPILOT_STATUS, INTEGRATION_STATUS, OWNERSHIP, OWNERSHIP_QUERY, type ContextService, type DashboardSnapshot, type GitSnapshot } from "../extensions/ops-footer/types.ts";
-import { cwdLabel, formatRelative, formatWhen, gitFacts, memoryGroups, serviceGroups } from "../extensions/ops-footer/view.ts";
+import { cwdLabel, formatRelative, formatWhen, gitFacts, memoryGroups, quotaView, serviceGroups } from "../extensions/ops-footer/view.ts";
 import { quotaChip } from "../extensions/ops-footer/widgets.ts";
-import { contextStub, contextUnknown, copilot, fixtures, healthy, HOUR, integration, limits, NOW } from "./footer-fixtures.ts";
+import { accountText, anthropic, contextStub, contextUnknown, copilot, families, fixtures, healthy, HOUR, integration, limits, NOW } from "./footer-fixtures.ts";
 
 const widths = [8, 12, 20, 30, 40, 50, 80, 120, 138, 160, 200];
 const settings = { ...defaults, healthUrls: {} };
@@ -30,6 +30,8 @@ const render = (data: DashboardSnapshot, context: ContextService, width: number,
   dashboardRows(data, context, { ...settings, ...extra }, width, paint, NOW);
 /** v3 shows the location row above the bar from 40 columns up. */
 const barIndex = (width: number) => width >= 40 ? 1 : 0;
+/** The directory row ends with the report hint `/ops-footer report` or its short cue `report`. */
+const hinted = (row: string) => /(?:^|\s)(?:\/ops-footer )?report$/.test(row);
 
 test("every fixture stays inside every width with color on and off, and never wraps", () => {
   for (const fixture of fixtures) for (const paint of [plainPaint, ansiPaint]) for (const width of widths) {
@@ -52,15 +54,16 @@ test("every fixture stays inside every width with color on and off, and never wr
     }
   }
 });
-test("layout v4 is the default name and puts every row below the editor: model, directory, bar, Codex1, Codex2", () => {
+test("layout v4 is the default name and puts every row below the editor: model, directory, bar, then the quota rows", () => {
   assert.deepEqual(layoutNames, ["v4", "v3"]); assert.equal(defaultLayout, "v4");
   const { above, below } = layouts.v4(healthy(), contextStub(), settings, 138, plainPaint, NOW);
   assert.deepEqual(above, [], "no row above the editor");
-  assert.equal(below.length, 5);
   assert.match(below[0], /^openai-codex\/gpt-5\.6-sol · high\s+↑72\.5k ↓5\.8k R228k \$0\.478$/, "model identity and thinking left, usage and costs right");
   assert.match(below[1], /^tenantext main · pwd \/home\/dev\/tenantext\s+idle · 27m$/, "directory left, agent facts right");
   assert.match(below[2], /72\.5k\/272k 27%$/); assert.equal(visibleWidth(below[2]), 138, "the bar is full width");
-  assert.match(below[3], /^Codex1 \[5h 80%\]/); assert.match(below[4], /^Codex2 \[5h 60%\].*  ◂ routed$/);
+  const quota = below.slice(3);
+  assert.match(accountText(quota, "Codex1"), /^Codex1 \[5h 80%\]/, "the quota rows follow the bar");
+  assert.match(accountText(quota, "Codex2"), /^Codex2 \[5h 60%\].*  ◂ routed$/);
 });
 test("layout v4 holds the rows of v3 with the same text at every width, row budget and paint; only the order and the place change", () => {
   for (const fixture of fixtures) for (const paint of [plainPaint, ansiPaint]) for (const width of widths) for (const maximumRows of [3, 4, 6, 8]) {
@@ -74,17 +77,58 @@ test("layout v4 holds the rows of v3 with the same text at every width, row budg
   const padded = layouts.v4(healthy(), contextStub(), { ...settings, minimumRows: 4 }, 15, plainPaint, NOW);
   assert.deepEqual([padded.above.length, padded.below.length, visibleWidth(padded.below[0]), ...padded.below.slice(1)], [0, 4, 15, "", "", ""]);
 });
-test("layout v4 row budget: maximumRows 3 keeps the model row, the directory row and the bar; 6 rows with five accounts show three quota rows and +2", () => {
+test("layout v4 row budget: maximumRows 3 keeps the model row, the directory row and the bar; a smaller budget drops the no-login account, then the last accounts, and shows +N", () => {
   const five = structuredClone(fixtures.find(f => f.name === "three codex, claude, copilot")!.data);
   const rows = (maximumRows: number) => layouts.v4(five, contextStub(), { ...settings, maximumRows }, 160, plainPaint, NOW).below;
   const three = rows(3);
   assert.equal(three.length, 3);
   assert.match(three[0], /^openai-codex\/gpt-5\.6-sol/); assert.match(three[1], /^tenantext main/); assert.equal(visibleWidth(three[2]), 160);
-  const six = rows(6);
-  assert.equal(six.length, 6);
-  assert.deepEqual(six.slice(3).map(r => r.split(" ")[0]), ["Codex1", "Codex2", "Claude"]);
-  assert.match(six[5], /  \+2$/); assert.doesNotMatch(six.slice(0, 5).join("\n"), /\+\d/);
-  assert.deepEqual(six.slice(3), layouts.v3(five, contextStub(), { ...settings, maximumRows: 6 }, 160, plainPaint, NOW).below.slice(1), "as in v3");
+  const labels = ["Codex1", "Codex2", "Codex3", "Claude", "Copilot"];
+  // A family row counts as one row: three rows hold the five accounts of three families.
+  for (const label of labels) assert.notEqual(accountText(rows(6), label), "", `${label} shows with maximumRows 6`);
+  // Two quota rows for three families: the `no login` account drops first, then the last account in identity order.
+  const small = rows(5);
+  assert.ok(small.length <= 5);
+  assert.deepEqual(labels.filter(label => accountText(small, label) !== ""), ["Codex1", "Codex2", "Claude"]);
+  assert.match(small.at(-1)!, /  \+2$/, "the last quota row counts the dropped accounts");
+  assert.equal(small.join("\n").match(/\+\d/g)?.length, 1, "only the last quota row has +N");
+  assert.deepEqual(small.slice(3), layouts.v3(five, contextStub(), { ...settings, maximumRows: 5 }, 160, plainPaint, NOW).below.slice(1), "as in v3");
+});
+test("family rows: three Codex and three Claude accounts share one row per family at a wide width; a narrow width wraps between accounts, keeps every account and chip, and lines up the first chips", () => {
+  const data = structuredClone(fixtures.find(f => f.name === "three codex, three claude")!.data);
+  data.memory = undefined;
+  const quota = (width: number) => layouts.v4(data, contextStub(), { ...settings, maximumRows: 12 }, width, plainPaint, NOW).below.slice(3);
+  const labels = ["Codex1", "Codex2", "Codex3", "Claude1*", "Claude2", "Claude3", "Copilot"];
+  const chips = ["[7d 80%]", "[7d 60%]", "[7d 45%]", "[7d 41%]", "[fable 78%]", "[7d 70%]", "[fable 90%]", "[⚠ 7d 20%]", "[fable 50%]", "[premium 83%]"];
+  // Every account of the old one-account rows, with every chip, reset, period end and mark, in identity order.
+  const complete = (rows: string[], width: number) => {
+    const text = rows.join("\n");
+    assert.deepEqual(text.match(/\[[^\]]*\]/g), chips, `${width}: every chip whole, in identity order`);
+    assert.equal(text.match(/↺/g)?.length, chips.length, `${width}: every reset`);
+    assert.deepEqual(labels.map(label => text.indexOf(label)).every((at, i, all) => at >= 0 && (i === 0 || at > all[i - 1])), true, `${width}: every label in order`);
+    // The period end is short on a row with two or more accounts; an account alone on its row keeps the full text.
+    const alone = !rows.find(row => row.startsWith("Codex1"))!.includes(" · ");
+    assert.match(accountText(rows, "Codex1"), alone ? /  period end 2026-10-05 \(cached\)$/ : /  end 10-05$/, `${width}: the period end of Codex1`);
+    assert.match(accountText(rows, "Codex2"), /  ◂ routed$/, `${width}: the route mark stays with Codex2`);
+    for (const row of rows) {
+      assert.ok(visibleWidth(row) <= width, `${width}: ${row}`);
+      // A row starts with an account and holds one family only.
+      assert.match(row, /^(Codex|Claude|Copilot)\d?\*? /);
+      assert.equal(new Set(row.match(/\b(Codex|Claude|Copilot)(?=\d|\*| )/g)).size, 1, `${width}: ${row}`);
+    }
+    // The first chip of each row of one family starts at the same column.
+    for (const family of ["Codex", "Claude"]) {
+      assert.equal(new Set(rows.filter(row => row.startsWith(family)).map(row => row.indexOf("["))).size, 1, `${width}: the first chips of the ${family} rows line up`);
+    }
+  };
+  const wide = quota(240);
+  assert.deepEqual(wide.map(row => row.split(" ")[0]), ["Codex1", "Claude1*", "Copilot"], "one row per family");
+  complete(wide, 240);
+  for (const width of [80, 60]) {
+    const narrow = quota(width);
+    assert.ok(narrow.filter(row => row.startsWith("Codex")).length > 1 && narrow.filter(row => row.startsWith("Claude")).length > 1, `${width}: the Codex and Claude rows wrap`);
+    complete(narrow, width);
+  }
 });
 test("a narrow quota row fades an aged alert chip like the wider rows", () => {
   const data = healthy(); data.limits = undefined; data.copilot = copilot(5);
@@ -106,9 +150,9 @@ test("layout v4 narrow terminals: width 30 gives the compact row then the bar; w
 test("healthy state: directory and bar above the editor, then model and quota rows below it", () => {
   for (const width of [80, 120, 138, 160, 200]) {
     const rows = render(healthy(), contextStub(), width);
-    assert.equal(rows.length, 5, `${width}`);
     const { above, below } = dashboardSections(healthy(), contextStub(), settings, width, plainPaint, NOW);
-    assert.deepEqual([above.length, below.length], [2, 3], `${width}: two rows above the editor, three below`);
+    assert.equal(above.length, 2, `${width}: the directory row and the bar above the editor`);
+    assert.ok(below.length > 1 && below.slice(1).every(row => /^Codex\d /.test(row)), `${width}: the model row, then only quota rows below the editor`);
     const text = rows.join("\n");
     for (const noise of ["-----", "!1", "WARN", "PLAN", "CRIT", "ticks", "prompts:none", "TOOLS", "statuses:", "+0", "ahead:0", "host:", "session:", "QUEUE", "OV ok", "OK ok", "STE", "worktrees:1", "route:"]) {
       assert.ok(!text.includes(noise), `${width}: contains ${noise}`);
@@ -118,10 +162,9 @@ test("healthy state: directory and bar above the editor, then model and quota ro
     assert.match(rows[0], /^tenantext main · pwd \/home\/dev\/tenantext\s+idle · 27m$/, "directory left, original agent facts right");
     assert.match(rows[1], /72\.5k\/272k 27%$/);
     assert.match(rows[2], /^openai-codex\/gpt-5\.6-sol · high/);
-    assert.match(rows[3], /^Codex1 \[5h 80%\] ↺ 2h 47m +\[7d 80%\]/);
-    assert.equal(rows[3].indexOf("[7d"), rows[4].indexOf("[7d"), "second chips line up in a column");
-    assert.ok(!rows[3].includes("Codex2") && !rows[3].includes("→"), "one account per row; the route sits on the last quota row");
-    assert.match(rows[4], /^Codex2 \[5h 60%\] ↺ 35m +\[7d 60%\].*  ◂ routed$/, "the routed account's row carries the route mark");
+    assert.match(accountText(rows, "Codex1"), /^Codex1 \[5h 80%\] ↺ 2h 47m +\[7d 80%\]/);
+    assert.ok(!rows.join("\n").includes("→"), "the routed account is shown, so no route arrow");
+    assert.match(accountText(rows, "Codex2"), /^Codex2 \[5h 60%\] ↺ 35m +\[7d 60%\].*  ◂ routed$/, "the routed account carries the route mark");
     if (width >= 120) assert.match(rows[2], /↑72\.5k ↓5\.8k R228k \$0\.478$/, "usage right-aligned at 120 columns or more");
     else assert.ok(!rows[2].includes("↑"), "no usage below 120 columns");
   }
@@ -129,7 +172,7 @@ test("healthy state: directory and bar above the editor, then model and quota ro
   assert.ok(!medium[2].includes("↑") && !medium[2].includes("openai-codex/") === false, "80–119 drops usage but keeps the provider prefix");
   assert.match(render(healthy(), contextStub(), 79)[2], /^gpt-5\.6-sol · high/, "below 80 the model stands alone");
 });
-test("v3: model below editor, inline alerts only, percent chips, five healthy rows at 138", () => {
+test("v3: model below editor, inline alerts only, percent chips; below 40 columns the compact row and the bar", () => {
   for (const fixture of fixtures) for (const width of [40, 50, 80, 120, 138, 160, 200]) {
     const rows = plain(render(fixture.data, fixture.context, width));
     const { provider, model } = fixture.data.session;
@@ -137,7 +180,6 @@ test("v3: model below editor, inline alerts only, percent chips, five healthy ro
     for (const row of rows) assert.ok(!/^(⚠|✗|⌨|⛔|⏳)? ?(QUOTA|INPUT|MODEL|BLOCKED|PROMPTS|ERROR|ROUTE|GIT|FOOTER)\b/.test(row), `${fixture.name} ${width}: no alert word at a row start: ${row}`);
     if (width >= 80) for (const chip of rows.join("\n").match(/\[[^\]]*\]/g) ?? []) assert.ok(chip.includes("%") || chip.includes("n/a"), `${fixture.name} ${width}: chip ${chip} carries its percent`);
   }
-  assert.equal(render(healthy(), contextStub(), 138).length, 5);
   const color = render(healthy(), contextStub(), 138, ansiPaint);
   assert.ok(color[2].startsWith("\x1b[38;2;150;162;180mopenai-codex/\x1b[39m\x1b[38;2;205;214;228mgpt-5.6-sol"), "provider muted, model in text weight");
   assert.ok(color[2].includes("\x1b[1m\x1b[38;2;255;196;96mhigh"), "high thinking is bold warning");
@@ -145,7 +187,7 @@ test("v3: model below editor, inline alerts only, percent chips, five healthy ro
   assert.ok(render(medium, contextStub(), 138, ansiPaint)[2].includes("\x1b[1m\x1b[38;2;138;180;255mmedium"), "other levels are bold accent");
   const off = healthy(); off.session.thinking = "off";
   assert.match(render(off, contextStub(), 138)[2], /^openai-codex\/gpt-5\.6-sol\s+↑/);
-  for (const [width, rows] of [[138, 5], [120, 5], [80, 5], [40, 5], [30, 2], [12, 1]] as const) assert.equal(render(healthy(), contextStub(), width).length, rows, `${width}`);
+  for (const [width, rows] of [[30, 2], [12, 1]] as const) assert.equal(render(healthy(), contextStub(), width).length, rows, `${width}`);
   const failed = healthy(); failed.integrations = [integration("OV", { state: "error" })];
   assert.match(render(failed, contextStub(), 138).at(-1)!, /^OV ✗ unavailable$/, "services take the last row only when present");
 });
@@ -270,25 +312,27 @@ test("agent states are words with glyphs; queued shows only when pending", () =>
 });
 test("accounts keep identity order; low quota changes styling but never order", () => {
   const snapshot = codexStatus({ checkedAt: NOW, staleAfter: 60000, accounts: [
-    { provider: "openai-codex-2", label: "Codex 2", state: "ok", windows: [{ label: "5h", remainingPercent: 0, resetsAt: "2026-09-22T09:46:00Z" }, { label: "week", remainingPercent: 60 }] },
-    { provider: "openai-codex", label: "Codex 1", state: "ok", windows: [{ label: "5h", remainingPercent: 99 }] },
+    { provider: "openai-codex-2", label: "Codex 2", state: "ok", windows: [{ label: "7d", remainingPercent: 0, resetsAt: "2026-09-22T09:46:00Z" }, { label: "week", remainingPercent: 60 }] },
+    { provider: "openai-codex", label: "Codex 1", state: "ok", windows: [{ label: "7d", remainingPercent: 99 }] },
   ], routing: { state: "ok", selectedAccount: "codex1" } }, NOW)!;
   assert.deepEqual(snapshot.accounts.map(a => a.label), ["Codex1", "Codex2"]);
   assert.equal(snapshot.state, "warning");
   const data = healthy(); data.limits = snapshot;
   const rows = render(data, contextStub(), 160);
-  assert.match(rows[3], /^Codex1 \[5h 99%\]  ◂ routed$/, "the route marks Codex1, not the last row");
-  assert.match(rows[4], /^Codex2 \[✗ 5h 0%\] ↺ 2h 46m +\[week 60%\]$/, "a reset under 24 hours stays relative");
+  const quota = rows.slice(3).join("\n");
+  assert.ok(quota.indexOf("Codex1") >= 0 && quota.indexOf("Codex1") < quota.indexOf("Codex2"), "identity order");
+  assert.match(accountText(rows, "Codex1"), /^Codex1 \[7d 99%\]  ◂ routed$/, "the route marks Codex1, not the last account");
+  assert.match(accountText(rows, "Codex2"), /^Codex2 \[✗ 7d 0%\] ↺ 2h 46m +\[week 60%\]$/, "a reset under 24 hours stays relative");
   const normal = quotaChip({ name: "5h", percent: 80, level: "normal" }, ansiPaint);
   assert.ok(normal.includes("70;118;136") && !normal.includes("196;64;64"));
-  const v3color = render(data, contextStub(), 160, ansiPaint).slice(3, 5).join("\n");
+  const v3color = render(data, contextStub(), 160, ansiPaint).slice(3).join("\n");
   assert.ok(v3color.indexOf("Codex1") < v3color.indexOf("Codex2"));
-  assert.ok(v3color.includes("\x1b[38;2;255;122;122m ✗ 5h 0%"), "exhausted text stays bright on the quota row");
+  assert.ok(v3color.includes("\x1b[38;2;255;122;122m ✗ 7d 0%"), "exhausted text stays bright on the quota row");
   assert.equal((normal.match(/\x1b\[48;2;70;118;136m/g) ?? []).length, 1);
   assert.equal(quotaChip({ name: "5h", percent: 2, level: "exhausted" }, plainPaint), "[✗ 5h 2%]");
   assert.equal(quotaChip({ name: "7d", level: "unavailable" }, plainPaint), "[7d n/a]");
 });
-test("reset times are relative or friendly absolute, never ISO, in any timezone", () => {
+test("footer resets are relative only, report times friendly absolute, never ISO, in any timezone", () => {
   assert.equal(formatRelative(35 * 60_000), "35m");
   assert.equal(formatRelative(2 * HOUR + 47 * 60_000), "2h 47m");
   assert.equal(formatRelative(5 * 24 * HOUR + 7 * HOUR), "5d 7h");
@@ -302,16 +346,16 @@ test("reset times are relative or friendly absolute, never ISO, in any timezone"
     assert.ok(!/\d{2}T\d{2}:\d{2}/.test(text) && !/\d:\d{2}Z/.test(text), `${fixture.name} ${width}: ${text}`);
   }
   const low = healthy(); low.limits!.accounts[1].windows[0].percent = 20;
-  assert.match(render(low, contextStub(), 120)[4], /^Codex2 \[⚠ 5h 20%\] ↺ 35m +\[7d 60%\]/, "a low 5h window keeps a relative reset");
+  assert.match(accountText(render(low, contextStub(), 120), "Codex2"), /^Codex2 \[⚠ 5h 20%\] ↺ 35m +\[7d 60%\]/, "a low 5h window keeps a relative reset");
   const far = healthy(); far.limits!.accounts[1].windows[1].percent = 20;
-  assert.match(render(far, contextStub(), 120)[4], /\[⚠ 7d 20%\] ↺ 5d 7h · \w{3} /, "a low window with a far reset adds the absolute form");
-  assert.ok(!render(far, contextStub(), 60)[4].includes(" · "), "the absolute form drops first on a narrow row");
-  assert.match(render(healthy(), contextStub(), 80)[3], /\[5h 80%\] ↺ 2h 47m/, "a stacked row has room for normal resets");
+  assert.match(accountText(render(far, contextStub(), 120), "Codex2"), /\[⚠ 7d 20%\] ↺ 5d 7h  ◂ routed$/, "a low window with a far reset shows only the relative time");
+  for (const width of [60, 120, 200]) assert.ok(!/ · \w{3} \d/.test(render(far, contextStub(), width).slice(3).join("\n")), `no reset date at width ${width}`);
+  assert.match(accountText(render(healthy(), contextStub(), 80), "Codex1"), /\[5h 80%\] ↺ 2h 47m/, "a stacked row has room for normal resets");
   const weekly = healthy(); weekly.limits!.accounts[0].windows = [{ name: "7d", percent: 81, unavailable: false, resetsAt: NOW + 4 * 24 * HOUR + 18 * HOUR }];
-  assert.match(render(weekly, contextStub(), 120)[3], /^Codex1 \[7d 81%\] ↺ 4d 18h · \w{3} \d{1,2}\/\d{1,2} · \d{2}:\d{2} \S+/, "a normal window with a far reset adds the absolute form on a stacked row");
-  assert.match(render(weekly, contextStub(), 40)[3], /\[7d 81%\] ↺ 4d 18h$/, "a narrow stacked row keeps the relative reset of a normal window");
+  assert.match(accountText(render(weekly, contextStub(), 200), "Codex1"), /^Codex1 \[7d 81%\] ↺ 4d 18h$/, "a normal window with a far reset shows only the relative time on a wide row");
+  assert.ok(render(weekly, contextStub(), 40).some(row => /\[7d 81%\] ↺ 4d 18h$/.test(row)), "a narrow stacked row keeps the relative reset of a normal window");
   const stale = healthy(); stale.limits!.checkedAt = NOW - 10 * 60_000;
-  assert.match(render(stale, contextStub(), 120)[4], /◂ routed  stale$/);
+  assert.match(accountText(render(stale, contextStub(), 120), "Codex2"), /◂ routed  stale$/);
   const error = healthy(); error.limits = limits({ accounts: [{ label: "Codex1", order: 1, state: "error", windows: [] }], route: { state: "error" } });
   assert.match(render(error, contextStub(), 120)[3], /^Codex1 ✗ error  route ✗$/);
   const empty = healthy(); empty.limits!.accounts[0] = { label: "Codex1", order: 1, state: "unknown", windows: [] };
@@ -322,25 +366,25 @@ test("reset times are relative or friendly absolute, never ISO, in any timezone"
   assert.ok(!render(hidden, contextStub(), 120).join("\n").includes("→"));
 });
 test("services row shows only actionable groups and hides healthy noise by default", () => {
-  assert.equal(render(healthy(), contextStub(), 160).length, 5);
+  assert.match(render(healthy(), contextStub(), 160).at(-1)!, /^Codex\d /, "healthy services add no row: the last row is a quota row");
   const data = healthy();
   data.integrations = [
     integration("OV", { state: "error" }), integration("OK", { checkedAt: NOW - HOUR }), integration("MCP", { active: 6, configured: 7, failed: 1, failedNames: ["example-server"] }),
     integration("work", { prompts: 2, blocked: 1, background: 1, review: true, done: 9 }), integration("Wiki", { index: "building" }),
   ];
   data.languageStatus = "STE on guard armed 2 flagged"; data.conflict = true;
-  const row = render(data, contextStub(), 200)[5];
+  const row = render(data, contextStub(), 200).at(-1)!;
   assert.equal(row, "⛔ 1 blocked  OV ✗ unavailable  MCP 6/7 ✗ example-server  ⏳ 2 prompts  ⚠ 1 background  ⚑ REVIEW  OK ⚠ stale  STE 2 flagged  ⚠ footer conflict  Wiki index building");
   assert.ok(!row.includes("done"));
-  assert.match(render(data, contextStub(), 80)[5], /^⛔ 1  OV ✗  MCP ✗  ⏳ 2/);
-  assert.match(render(data, contextStub(), 50)[5], /^⛔ ✗ ✗ ⏳/);
+  assert.match(render(data, contextStub(), 80).at(-1)!, /^⛔ 1  OV ✗  MCP ✗  ⏳ 2/);
+  assert.match(render(data, contextStub(), 50).at(-1)!, /^⛔ ✗ ✗ ⏳/);
   const groups = serviceGroups({ ...healthy(), integrations: [integration("MCP", { active: 5, configured: 7, failed: 0 })] }, settings, NOW);
   assert.deepEqual(groups.map(g => g.text), ["MCP 5/7 connecting"]);
   const shown = render(healthy(), contextStub(), 200, plainPaint, { showHealthyServices: true });
-  assert.equal(shown[5], "OK ✓  OV ✓  MCP 7/7 ✓");
+  assert.equal(shown.at(-1), "OK ✓  OV ✓  MCP 7/7 ✓");
   const optional = healthy(); optional.integrations = [{ ...unknown(), source: "Hermes" }];
-  assert.equal(render(optional, contextStub(), 200, plainPaint, { showUnavailableOptionalSources: true })[5], "Hermes · n/a");
-  assert.equal(render(optional, contextStub(), 200).length, 5);
+  assert.equal(render(optional, contextStub(), 200, plainPaint, { showUnavailableOptionalSources: true }).at(-1), "Hermes · n/a");
+  assert.ok(!render(optional, contextStub(), 200).join("\n").includes("Hermes"), "an unavailable optional source stays hidden by default");
 });
 test("alerts decay to the muted variant after ten minutes but keep their glyph and word", () => {
   const data = healthy(); data.session.state = "waiting";
@@ -361,21 +405,138 @@ test("row budget keeps model, bar, and location, prefers alert rows, and points 
   const data = healthy();
   data.limits!.accounts[1].windows[0].percent = 2;
   data.integrations = [integration("OV", { state: "error" })];
-  const three = render(data, contextStub(), 120, plainPaint, { maximumRows: 3 });
+  // The accounts must take two rows, so that one of them can drop: at 80 columns the Codex row wraps before Codex2.
+  assert.equal(render(data, contextStub(), 80, plainPaint, { maximumRows: 12 }).filter(row => /^Codex\d /.test(row)).length, 2, "precondition: the Codex row wraps at 80 columns");
+  const three = render(data, contextStub(), 80, plainPaint, { maximumRows: 3 });
   assert.equal(three.length, 3);
   assert.match(three[0], /\/ops-footer report$/, "v3 keeps model, bar, and directory; the hint stays on the upper row");
   assert.match(three[0], /pwd \/home\/dev\/tenantext/);
-  const v3four = render(data, contextStub(), 120, plainPaint, { maximumRows: 4 });
+  const v3four = render(data, contextStub(), 80, plainPaint, { maximumRows: 4 });
   assert.equal(v3four.length, 4); assert.match(v3four[0], /\/ops-footer report$/);
-  assert.match(v3four[3], /^Codex2 \[✗ 5h 2%\]/, "an alert row outranks the quiet Codex1 row");
-  const v3five = render(data, contextStub(), 120, plainPaint, { maximumRows: 5 });
-  assert.equal(v3five.length, 5); assert.ok(!v3five[0].includes("report"), "only the quiet Codex1 row drops");
-  assert.match(v3five[3], /^Codex2 \[✗ 5h 2%\]/); assert.match(v3five[4], /^OV ✗ unavailable$/, "kept rows stay in display order");
-  const v3six = render(data, contextStub(), 120, plainPaint, { maximumRows: 6 });
-  assert.equal(v3six.length, 6); assert.ok(!v3six[0].includes("report")); assert.match(v3six[5], /^OV ✗ unavailable$/);
+  assert.match(accountText(v3four, "Codex2"), /^Codex2 \[✗ 5h 2%\].*  \+1$/, "an account with an alert outranks the quiet Codex1");
+  assert.equal(accountText(v3four, "Codex1"), "");
+  const v3five = render(data, contextStub(), 80, plainPaint, { maximumRows: 5 });
+  assert.equal(v3five.length, 5); assert.ok(!v3five[0].includes("report"), "only the quiet Codex1 drops");
+  assert.equal(accountText(v3five, "Codex1"), ""); assert.match(accountText(v3five, "Codex2"), /^Codex2 \[✗ 5h 2%\].*  \+1$/);
+  assert.ok(v3five.findIndex(row => row.includes("Codex2")) < v3five.indexOf("OV ✗ unavailable"), "kept rows stay in display order");
+  const v3six = render(data, contextStub(), 80, plainPaint, { maximumRows: 6 });
+  assert.equal(v3six.length, 6); assert.ok(!v3six[0].includes("report")); assert.match(v3six.at(-1)!, /^OV ✗ unavailable$/);
+  assert.notEqual(accountText(v3six, "Codex1"), ""); assert.notEqual(accountText(v3six, "Codex2"), "");
   const padded = render(healthy(), contextStub(), 120, plainPaint, { minimumRows: 6 });
   assert.equal(padded.length, 6); assert.equal(padded[5], "");
-  assert.equal(render(healthy(), contextStub(), 120).length, 5, "minimumRows 1 never pads");
+  assert.ok(!render(healthy(), contextStub(), 120).includes(""), "minimumRows 1 never pads");
+});
+test("the Codex route stands only on a Codex account, and the Codex account with route ✗ outranks quiet accounts", () => {
+  // Two weekly Codex accounts, a route error and Copilot at 5 %, one quota row: the account that carries the route error stays.
+  const error = healthy(); error.limits!.route = { state: "error" }; error.copilot = copilot(5);
+  for (const account of error.limits!.accounts) account.windows.shift();
+  const rows = render(error, contextStub(), 160, plainPaint, { maximumRows: 4 });
+  assert.match(accountText(rows, "Codex2"), /  route ✗( |$)/, "the last Codex account carries the route error");
+  assert.equal(accountText(rows, "Codex1"), "", "the quiet Codex1 drops first");
+  // The budget drops every Codex account: no other provider takes the route, and `+N` tells of the dropped accounts.
+  const routed = healthy(); families(routed); routed.memory = undefined;
+  const claude = render(routed, contextStub(), 160, plainPaint, { maximumRows: 4 });
+  assert.ok(["Codex1", "Codex2", "Codex3"].every(label => accountText(claude, label) === ""), "precondition: every Codex account drops");
+  assert.doesNotMatch(claude.slice(3).join("\n"), /→|routed|route ✗/, "no Claude or Copilot account carries the route");
+  assert.match(claude.at(-1)!, /  \+\d+$/);
+  // A route error with no Codex account to show: no other provider takes it, and the report hint tells of it.
+  const empty = healthy(); families(empty); empty.memory = undefined; empty.limits!.route = { state: "error" };
+  for (const account of empty.limits!.accounts) { account.windows = []; delete account.period; }
+  const shown = render(empty, contextStub(), 160, plainPaint, { maximumRows: 12 });
+  assert.doesNotMatch(shown.slice(3).join("\n"), /route ✗/);
+  assert.match(shown[0], /\/ops-footer report$/);
+});
+test("a memory row outranks quiet accounts: quiet accounts drop before the memory row drops", () => {
+  // One quota row is left. Codex2 has an alert; OpenViking pairs with the first quota row.
+  const data = healthy(); families(data); data.anthropic = undefined; data.copilot = undefined;
+  data.memory = { ov: { running: [], added: 3 } }; data.limits!.accounts[1].windows[0].percent = 5;
+  for (const width of [100, 110, 125]) {
+    const rows = render(data, contextStub(), width, plainPaint, { maximumRows: 4 });
+    assert.ok(rows.some(row => /(OpenViking|OV) ✓/.test(row)), `${width}: the memory row stays`);
+    assert.match(accountText(rows, "Codex2"), /^Codex2 \[✗ 7d 5%\]/, `${width}: the account with the alert stays`);
+  }
+});
+test("a dropped account always shows as +N, as the report hint or as its cue", () => {
+  // An alert service row takes the last slot and no memory row is set: every quiet account drops and no quota row is left for `+N`.
+  const busy = healthy(); busy.integrations = [integration("OV", { state: "error", summary: "unavailable" })];
+  const rows = render(busy, contextStub(), 160, plainPaint, { maximumRows: 4 });
+  assert.match(rows.at(-1)!, /^OV ✗ unavailable$/); assert.match(rows[0], /\/ops-footer report$/);
+  for (const { name, data, context } of [{ name: "service alert", data: busy, context: contextStub() }, ...fixtures]) {
+    for (const width of [40, 45, 50, 60, 80, 100, 120, 160, 200]) for (const maximumRows of [3, 4, 5, 6, 8]) {
+      const dropped = droppedQuotaAccounts(data, context, { ...settings, maximumRows }, width, NOW);
+      if (!dropped.length) continue;
+      const shown = render(data, context, width, plainPaint, { maximumRows });
+      assert.ok(shown.some(row => new RegExp(`\\+${dropped.length}( |$)`).test(row)) || hinted(shown[0]), `${name} ${width} ${maximumRows}: ${dropped.join(", ")}`);
+    }
+  }
+});
+test("a memory row pairs with a quota row only when each alert window still shows; else the memory rows go below, or the report hint shows", () => {
+  // Two Codex accounts, Claude with three windows at 10 %, Copilot, OpenViking, and an LLM Wiki row with a long model and a capture reminder.
+  const data = healthy(); families(data); data.limits!.accounts.pop();
+  data.anthropic = anthropic();
+  const claude = data.anthropic.accounts[0];
+  claude.windows = [...claude.windows.filter(w => w.name === "7d" || w.name === "sonnet"), { ...claude.windows[0], name: "fable" }].map(w => ({ ...w, percent: 10 }));
+  data.memory = { ov: { running: [], added: 3 }, wiki: { running: [], state: "ok", model: "anthropic/claude-sonnet-4-5-20250929", suggestCapture: true } };
+  const chips = ["[✗ 7d 10%]", "[✗ sonnet 10%]", "[✗ fable 10%]"];
+  const shown = (rows: string[]) => accountText(rows, "Claude") || accountText(rows, "CL");
+  for (let width = 100; width <= 160; width += 2) {
+    // The default budget has a spare row: every alert window shows.
+    const roomy = shown(render(data, contextStub(), width, plainPaint));
+    assert.ok(chips.every(chip => roomy.includes(chip)), `${width}: ${roomy}`);
+    // A smaller budget: each alert window of a shown account shows, or the report hint shows. The test above checks a dropped account.
+    for (const maximumRows of [3, 4, 5, 6, 7]) {
+      const rows = render(data, contextStub(), width, plainPaint, { maximumRows }), text = shown(rows);
+      if (text) assert.ok(chips.every(chip => text.includes(chip)) || hinted(rows[0]), `${width} ${maximumRows}: ${text}`);
+    }
+  }
+});
+test("a narrow directory row keeps the agent state and shortens the report hint to its cue; a route error shows or gives the hint", () => {
+  // The pending prompt fills the last slot or no slot is left: no quota row shows `+N`.
+  const waiting = fixtures.find(f => f.name === "pending prompt")!;
+  for (const maximumRows of [3, 4]) assert.match(render(waiting.data, waiting.context, 40, plainPaint, { maximumRows })[0], /⌨ input needed · report$/, `${maximumRows}`);
+  // A route error with no Codex account: no row carries `route ✗`, and the cue tells of it beside the agent state.
+  const lost = healthy(); lost.limits!.route = { state: "error" }; lost.limits!.accounts = []; lost.copilot = copilot(); lost.session.state = "waiting";
+  const rows = render(lost, contextStub(), 40, plainPaint);
+  assert.doesNotMatch(rows.slice(1).join("\n"), /route ✗/);
+  assert.match(rows[0], /⌨ input needed · report$/);
+  // Once the changed cwd drops, the full hint fits beside the Git error.
+  lost.session.cwd = "/different/" + "x".repeat(170); lost.git.state = "error"; lost.git.summary = "timeout";
+  assert.match(render(lost, contextStub(), 120)[0], /\/ops-footer report$/);
+  // The short form of a Codex account can leave out `route ✗`: then the hint tells of it.
+  const short = healthy(); short.limits!.route = { state: "error" }; for (const window of short.limits!.accounts[1].windows) window.percent = 10;
+  for (let width = 40; width <= 60; width++) for (const maximumRows of [3, 4, 8]) {
+    const shown = render(short, contextStub(), width, plainPaint, { maximumRows });
+    assert.ok(shown.slice(1).some(row => row.includes("route ✗")) || hinted(shown[0]), `${width} ${maximumRows}`);
+  }
+  // Each width keeps the state and the hint in one of its two forms.
+  for (let width = 40; width <= 60; width++) {
+    const row = render(waiting.data, waiting.context, width, plainPaint, { maximumRows: 3 })[0];
+    assert.ok(row.includes("⌨ input needed") && hinted(row), `${width}: ${row}`);
+  }
+});
+test("a narrow directory row keeps the Git alert: the path gives way first, then the Git summary", () => {
+  // The services alert takes the one slot, so the report hint shows; the Git timeout stays beside it.
+  const data = healthy(); data.git.state = "error"; data.git.summary = "timeout"; data.integrations = [integration("OV", { state: "error" })];
+  for (let width = 40; width <= 60; width++) {
+    const row = render(data, contextStub(), width, plainPaint, { maximumRows: 4 })[0];
+    assert.ok(row.includes("git ✗ timeout") && /idle/.test(row) && hinted(row), `${width}: ${row}`);
+  }
+  // A pending prompt and a route error as well: the Git alert keeps its short form beside the state and the cue.
+  const crowded = structuredClone(data); crowded.session.state = "waiting"; crowded.limits!.route = { state: "error" }; crowded.limits!.accounts = [];
+  const row = render(crowded, contextStub(), 40, plainPaint)[0];
+  assert.ok(row.includes("git ✗") && row.includes("⌨ input needed") && hinted(row), row);
+});
+test("a longer label of another family never costs a reset: the unpadded form comes before a form without resets", () => {
+  // Two weekly Codex accounts, Claude with four windows, Copilot; then Antigravity, whose longer label pads the first account of each row.
+  const data = healthy(); families(data); data.memory = undefined; data.limits!.accounts.pop(); delete data.limits!.accounts[0].period;
+  data.anthropic = anthropic(); data.anthropic.accounts[0].windows[0].name = "fable"; data.anthropic.accounts[0].windows.push(data.anthropic.accounts[0].windows.shift()!);
+  const withLabel = structuredClone(data);
+  const gemini = copilot().accounts[0];
+  withLabel.antigravity = { ...copilot(), other: [], accounts: [{ ...gemini, label: "Antigravity", order: 1100, windows: [{ ...gemini.windows[0], name: "Gemini 7d" }] }] };
+  for (let width = 85; width <= 110; width++) {
+    const resets = (d: DashboardSnapshot) => accountText(render(d, contextStub(), width, plainPaint, { maximumRows: 12 }), "Claude").match(/↺/g)?.length ?? 0;
+    assert.ok(resets(withLabel) >= resets(data), `${width}: the Claude resets with the Antigravity label`);
+  }
 });
 test("the report keeps every value the footer hides", () => {
   const data = healthy(); data.session.session = "review";
@@ -640,11 +801,12 @@ test("runtime: a new session uses layout v4 with no row above the editor; layout
   // A layout choice lasts for the session: v3, off, on gives the widget again.
   await h.command("layout v3"); await h.command("off"); assert.equal(h.top, undefined); await h.command("on"); assert.ok(h.top);
   await h.command("layout v4");
-  // The report names the dropped quota rows in v4 as in v3. maximumRows 4 leaves one quota row for two accounts.
+  // The report names the dropped quota accounts in v4 as in v3. maximumRows 4 leaves one quota row: the Codex family row, not the Claude row.
   h.pi.events.emit(CODEX_STATUS, { accounts: [{ provider: "openai-codex", state: "ok", windows: [{ label: "week", remainingPercent: 50 }] }, { provider: "openai-codex-2", state: "ok", windows: [{ label: "week", remainingPercent: 40 }] }], routing: { selectedAccount: "codex1", state: "ok" } });
-  const rows = h.footer(200).split("\n"); assert.equal(rows.length, 4); assert.match(rows[3], /^Codex1 .*  \+1( |$)/);
-  await h.command("report"); assert.match(h.notices.at(-1)!, /^Quota rows not shown: Codex2\. The row budget is maximumRows:4/m);
-  await h.command("layout v3"); h.footer(200); await h.command("report"); assert.match(h.notices.at(-1)!, /^Quota rows not shown: Codex2\./m);
+  h.pi.events.emit(ANTHROPIC_STATUS, { state: "ok", windows: [{ label: "7d", remainingPercent: 70 }] });
+  const rows = h.footer(200).split("\n"); assert.equal(rows.length, 4); assert.ok(rows.some(row => /  \+1( |$)/.test(row)), "the quota row counts the dropped account");
+  await h.command("report"); assert.match(h.notices.at(-1)!, /^Quota rows not shown: Claude\. The row budget is maximumRows:4/m);
+  await h.command("layout v3"); h.footer(200); await h.command("report"); assert.match(h.notices.at(-1)!, /^Quota rows not shown: Claude\./m);
   await h.command("help"); assert.match(h.notices.at(-1)!, /layout v4\|v3\|help/);
   await h.emit("session_shutdown"); assert.equal(h.top, undefined);
 });
@@ -975,8 +1137,8 @@ test("two weekly-only Pro accounts render one 7d chip each, with no short window
   assert.deepEqual(snapshot.accounts.map(a => [a.label, a.plan, a.windows.map(w => w.name)]), [["Codex1", "pro_lite", ["7d"]], ["Codex2", "pro", ["7d"]]]);
   const data = healthy(); data.limits = snapshot;
   const rows = render(data, contextStub(), 160);
-  assert.match(rows[3], /^Codex1 \[✗ 7d 0%\] ↺ .+$/);
-  assert.match(rows[4], /^Codex2 \[7d 80%\] ↺ .+  ◂ routed$/);
+  assert.match(accountText(rows, "Codex1"), /^Codex1 \[✗ 7d 0%\] ↺ .+$/);
+  assert.match(accountText(rows, "Codex2"), /^Codex2 \[7d 80%\] ↺ .+  ◂ routed$/);
   for (const width of widths) {
     for (const line of plain(render(data, contextStub(), width))) {
       assert.ok(visibleWidth(line) <= width, `${width}: ${line}`);
@@ -987,15 +1149,16 @@ test("two weekly-only Pro accounts render one 7d chip each, with no short window
   assert.match(report, /Codex1: ok; 7d 0% resets .*; plan:pro_lite/);
   assert.match(report, /Codex2: ok; 7d 80% resets .*; plan:pro/);
 });
-test("mixed Plus and Pro accounts keep their own reported windows in identity order", () => {
+test("mixed Plus and Pro accounts keep their own reported windows in identity order; a 5h window never crosses", () => {
   const snapshot = codexStatus({ checkedAt: NOW, staleAfter: 60000, accounts: [
     { provider: "openai-codex-2", label: "Codex 2", state: "ok", plan: "plus", windows: [{ label: "5h", remainingPercent: 90 }, { label: "7d", remainingPercent: 70 }] },
     { provider: "openai-codex", label: "Codex 1", state: "ok", plan: "pro", windows: [{ label: "7d", remainingPercent: 50 }] },
   ], routing: { state: "unknown" } }, NOW)!;
   const data = healthy(); data.limits = snapshot;
   const rows = render(data, contextStub(), 160);
-  assert.match(rows[3], /^Codex1 \[7d 50%\]$/);
-  assert.match(rows[4], /^Codex2 \[5h 90%\] +\[7d 70%\]$/);
+  assert.equal(accountText(rows, "Codex1"), "Codex1 [7d 50%]");
+  assert.equal(accountText(rows, "Codex2"), "Codex2 [7d 70%]");
+  assert.ok(rows.join("\n").indexOf("Codex1") < rows.join("\n").indexOf("Codex2"), "identity order");
 });
 test("Codex adapter allowlists plans and duration labels; slot names never imply a duration", () => {
   const snapshot = codexStatus({ checkedAt: NOW, staleAfter: 60000, accounts: [
@@ -1032,17 +1195,35 @@ const agyUsage = { status: "SUCCESS", num_turns: 0, command: { name: "usage", da
   { name: "Claude and GPT models", buckets: [
     { id: "3p-weekly", window: "weekly", remaining_fraction: 1, reset_time: "2026-12-01T01:58:16Z" },
     { id: "3p-5h", window: "5h", remaining_fraction: 1, reset_time: "2026-11-24T06:58:16Z" }] }] } } };
-test("antigravity: the Gemini group gives the 5h and 7d windows of the row after Copilot; the other group is only in the report", () => {
-  const reading = parseAntigravityUsage(agyUsage)!;
-  assert.deepEqual(reading.windows.map(w => [w.name, w.percent, w.resetsAt]), [
-    ["5h", 0.9800644516944885 * 100, Date.parse("2026-11-24T06:16:36Z")], ["7d", 0.9875161647796631 * 100, Date.parse("2026-12-01T01:16:36Z")]]);
+/** The live shape of 2026-12-11: Gemini 5h 93%, weekly 37%; Claude and GPT 5h 99%, weekly 99.5%. */
+const agyTwoPools = { status: "SUCCESS", num_turns: 0, command: { name: "usage", data: { groups: [
+  { name: "Gemini Models", buckets: [
+    { id: "gemini-5h", window: "5h", remaining_fraction: 0.93, reset_time: "2026-09-22T09:00:00Z" },
+    { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.37, reset_time: "2026-09-23T07:00:00Z" }] },
+  { name: "Claude and GPT models", buckets: [
+    { id: "3p-5h", window: "5h", remaining_fraction: 0.99, reset_time: "2026-09-22T09:30:00Z" },
+    { id: "3p-weekly", window: "weekly", remaining_fraction: 0.995, reset_time: "2026-09-28T07:00:00Z" }] }] } } };
+test("antigravity: the row after Copilot has the Gemini 7d and Claude 7d pools and no 5h window; a low pool has its own alert", () => {
+  const reading = parseAntigravityUsage(agyTwoPools)!;
   const data = { ...healthy(), copilot: copilot(), antigravity: antigravityStatus({ kind: "reading", at: NOW - 30_000, reading }) };
   const rows = render(data, contextStub(), 200, plainPaint, { maximumRows: 12 });
-  const copilotRow = rows.findIndex(r => /^Copilot\b/.test(r)), row = rows.findIndex(r => /^Google\b/.test(r));
+  const copilotRow = rows.findIndex(r => /^Copilot\b/.test(r)), row = rows.findIndex(r => /^Antigravity\b/.test(r));
   assert.ok(copilotRow >= 0 && row > copilotRow, "the row comes after Copilot");
-  assert.match(rows[row], /5h 98%/); assert.match(rows[row], /7d 99%/);
-  assert.ok(!rows.join("\n").includes("Claude and GPT"), "the other group is not in the footer");
-  assert.ok(detailedReport(data, contextStub(), NOW).includes("Claude and GPT models"), "the report has the other group");
+  assert.match(rows[row], /^Antigravity +\[Gemini 7d 37%\] .*\[Claude 7d 100%\]/);
+  assert.deepEqual(data.antigravity!.accounts[0].windows.map(w => w.name), ["Gemini 7d", "Claude 7d"]);
+  assert.deepEqual(rows[row].match(/\[[^\]]+\]/g), ["[Gemini 7d 37%]", "[Claude 7d 100%]"]);
+  // An unknown bucket name (including inherited Object.prototype keys like `constructor`) is rejected.
+  const unknownBucket = parseAntigravityUsage({ command: { data: { groups: [
+    { name: "Gemini Models", buckets: [{ window: "constructor", remaining_fraction: 0.5 }] }] } } })!;
+  assert.deepEqual(unknownBucket.windows, []);
+  const low = parseAntigravityUsage({ command: { data: { groups: [agyTwoPools.command.data.groups[0],
+    { name: "Claude and GPT models", buckets: [{ window: "weekly", remaining_fraction: 0.2, reset_time: "2026-09-28T07:00:00Z" }] }] } } })!;
+  const alerts = quotaView(antigravityStatus({ kind: "reading", at: NOW, reading: low })!, NOW).alerts;
+  assert.deepEqual(alerts.map(a => [a.key, a.text]), [["quota:Antigravity:Claude 7d:low", "Antigravity Claude 7d 20%"]]);
+  // A cache or a status line script that still holds 5h entries gives no 5h chip.
+  const five = { name: "5h", percent: 50, unavailable: false }, week = { name: "7d", percent: 40, unavailable: false };
+  const cached = antigravityStatus({ kind: "reading", at: NOW, reading: { windows: [five, week], other: [{ name: "Claude and GPT models", windows: [five, week] }] } })!;
+  assert.deepEqual(cached.accounts[0].windows.map(w => w.name), ["Gemini 7d", "Claude 7d"]);
 });
 /** A fake `agy` in its own folder of `dir`: it adds one line to `runs`, then runs the shell text `body`. */
 async function fakeAgy(dir: string, name: string, runs: string, body: string): Promise<string> {
@@ -1080,9 +1261,9 @@ test("antigravity runtime: off starts no agy; no agy on PATH or exit code 2 give
       const footer = h.footer(200); await h.emit("session_shutdown");
       return { footer, calls };
     };
-    const noRow = (footer: string, why: string) => assert.doesNotMatch(footer, /Google|\bGO\b/, why);
+    const noRow = (footer: string, why: string) => assert.doesNotMatch(footer, /Antigravity|\bAG\b/, why);
     const on = await session("on", good, "auto");
-    assert.ok(await countRuns(join(dir, "good.runs")) >= 1, "control: the fake agy ran"); assert.match(on.footer, /^Google\b/m, "control: the fake agy gives a row");
+    assert.ok(await countRuns(join(dir, "good.runs")) >= 1, "control: the fake agy ran"); assert.match(on.footer, /^Antigravity\b/m, "control: the fake agy gives a row");
     const before = await countRuns(join(dir, "good.runs"));
     const off = await session("off", good, "off");
     assert.equal(off.calls, 0, "off asks for no reading"); assert.equal(await countRuns(join(dir, "good.runs")), before, "off starts no agy process"); noRow(off.footer, "off: no row");
@@ -1174,13 +1355,15 @@ test("openrouter: a key reading of effective_budget gives the money left on the 
     assert.ok(!shared.includes(marker), "the shared reading holds no key and no other text of the payload");
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
-test("timeZone: an unknown zone falls back to the system zone and the footer renders; a valid zone changes the shown reset time", () => {
+test("timeZone: an unknown zone falls back to the system zone and the footer renders; a valid zone changes the report reset time, not the footer", () => {
   assert.equal(parseSettings({ timeZone: "Nowhere/Zone" }).timeZone, undefined);
   const reading = { limit: 40, spent: 10, interval: "monthly", resetsAt: NOW + 10 * 24 * HOUR + 3 * HOUR };
   const data = { ...healthy(), openrouter: openrouterStatus({ kind: "reading", at: NOW - 30_000, reading })! };
   const rows = (timeZone?: string) => plain(render(data, contextStub(), 200, plainPaint, { maximumRows: 12, timeZone })).join("\n");
   const system = rows();
   assert.equal(rows("Nowhere/Zone"), system, "an unknown zone renders as the system zone");
-  assert.notEqual(rows("Pacific/Kiritimati"), rows("Pacific/Pago_Pago"), "two zones a day apart show different reset times");
+  assert.equal(rows("Pacific/Kiritimati"), rows("Pacific/Pago_Pago"), "the footer shows no reset date, so the zone does not change it");
+  const report = (timeZone: string) => detailedReport(data, contextStub(), NOW, undefined, timeZone);
+  assert.notEqual(report("Pacific/Kiritimati"), report("Pacific/Pago_Pago"), "two zones a day apart show different reset times in the report");
   assert.match(detailedReport(data, contextStub(), NOW, undefined, "Nowhere/Zone"), /OPENROUTER/, "the report also renders");
 });

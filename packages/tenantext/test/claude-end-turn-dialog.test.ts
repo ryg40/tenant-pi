@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { coordinator, detailed } from "./end-turn-dialog-fixture.ts";
+
+const source = join(import.meta.dirname, "../claude-code");
+const command = JSON.parse(readFileSync(join(source, "hooks/hooks.json"), "utf8")).hooks.Stop[0].hooks[0].command;
+
+const dismissal = [
+  { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name: "AskUserQuestion" }] } },
+  { type: "user", message: { role: "user", content: [{ type: "tool_result", is_error: true }] } },
+];
+
+function fixture(t: TestContext, cached = false) {
+  const env = { ...coordinator(t), NODE_OPTIONS: process.env.NODE_OPTIONS };
+  const root = cached ? env.HOME : source;
+  if (cached) {
+    mkdirSync(join(root, "scripts"));
+    for (const file of ["end-turn-dialog.mjs", "owner-popup-hook.mjs"]) {
+      copyFileSync(join(source, "scripts", file), join(root, "scripts", file));
+    }
+    execFileSync("python3", [join(source, "build-skills.py"), join(root, "skills")], { env });
+  }
+  const transcript = join(env.HOME, "session.jsonl");
+  const append = (...entries: object[]) => appendFileSync(transcript, entries.map(e => JSON.stringify(e) + "\n").join(""));
+  const reply = { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: detailed }] } };
+  append({ type: "user", message: { role: "user", content: "Report." } });
+  const stop = (fields = {}, overrides = {}) => execFileSync("sh", ["-c", command], {
+    env: { ...env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_CONFIG_DIR: env.HOME, ...overrides },
+    encoding: "utf8", timeout: 5000, input: JSON.stringify({
+      hook_event_name: "Stop", transcript_path: transcript, stop_hook_active: false, last_assistant_message: detailed, ...fields,
+    }),
+  });
+  return { env, append, reply, stop, transcript };
+}
+
+test("the cached Stop hook blocks once with the report labels and respects an earlier question", t => {
+  const { append, reply, stop } = fixture(t, true);
+  append(reply);
+  const first = JSON.parse(stop());
+  assert.equal(first.decision, "block");
+  for (const label of ["[A]", "[B]", "[D]", "[E]"]) assert.ok(first.reason.includes(label));
+  assert.ok(!first.reason.includes("[C]"));
+  assert.equal(stop({ stop_hook_active: true }), "");
+  append(...dismissal, reply);
+  assert.equal(stop(), "");
+});
+
+test("task roles, named agents and disabled reminders override the first tab", t => {
+  const { env, append, reply, stop } = fixture(t);
+  append(reply);
+  writeFileSync(join(env.HOME, "hc"), `#!/bin/sh\necho "$PANE"\n`);
+  const firstTab = { PANE: JSON.stringify({ labels: { where: "project / 1" } }) };
+  assert.equal(JSON.parse(stop({}, firstTab)).decision, "block");
+  for (const [name, role, fields, state, setting] of [
+    ...["worker", "reviewer", "researcher", "scout", "unknown"].map(role => [role, role, {}, "on", "on"] as const),
+    ["named task", undefined, { agent_type: "security-reviewer" }, "on", "on"],
+    ["dummies off", undefined, {}, "off", "on"],
+    ["switch off", undefined, {}, "on", " Off "],
+  ] as const) {
+    writeFileSync(join(env.HOME, "dummies-skill/state.json"), JSON.stringify({ claude: state }));
+    const PANE = JSON.stringify({ labels: { where: "project / 1", "skill.role": role } });
+    assert.equal(stop(fields, { PANE, TENANTEXT_END_TURN_DIALOG: setting }), "", name);
+  }
+});
+
+test("a transcript that still lacks the final reply cannot rule out a dismissal", t => {
+  const { stop } = fixture(t);
+  assert.equal(stop(), "");
+});
+
+test("an identical earlier report does not hide a dismissal that reaches the transcript during the wait", t => {
+  const { env, append, reply, stop, transcript } = fixture(t);
+  append(reply);
+  const late = [...dismissal, reply].map(row => JSON.stringify(row)).join("\n");
+  writeFileSync(join(env.HOME, "hc"), `#!/bin/sh
+(sleep 0.01; printf '%s\\n' "$LATE" >> "$TRANSCRIPT") </dev/null >/dev/null 2>&1 &
+echo '{"labels":{"skill.role":"coordinator"}}'
+`);
+  assert.equal(stop({}, { LATE: late, TRANSCRIPT: transcript }), "");
+  assert.ok(readFileSync(transcript, "utf8").includes(late));
+});
+
+function railFixture(t: TestContext, cached = false) {
+  const { env, append, reply, stop } = fixture(t, cached);
+  append(reply);
+  const dir = join(env.HOME, "packages/tenantext/owner-popup");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(dir, "producer.ts"), "", { mode: 0o600 }); // Leave the producer's input in the event directory.
+  const settings = join(env.HOME, "settings.json");
+  writeFileSync(settings, JSON.stringify({ enabled: true, kitRoot: env.HOME }), { mode: 0o600 });
+  const rail = { OWNER_POPUP_SETTINGS: settings, OWNER_POPUP_STATE_DIR: env.HOME };
+  const events = join(env.HOME, "events");
+  const reports = () => readdirSync(events).map(file => JSON.parse(readFileSync(join(events, file), "utf8")).reportText);
+  return { env, stop: (fields = {}) => stop(fields, rail), reports };
+}
+
+test("the rail receives only the report after the blocked stop", t => {
+  const { stop, reports } = railFixture(t);
+  assert.equal(JSON.parse(stop()).decision, "block");
+  const updated = "The owner chose to wait.\n\n---\n\n## Next\n\nNone. No work is left.";
+  assert.equal(stop({ stop_hook_active: true, last_assistant_message: updated }), "");
+  const received = reports();
+  assert.ok(received.includes(updated));
+  assert.ok(!received.includes(detailed));
+});
+
+test("a dialog load failure allows the stop and delivers the report", t => {
+  const { env, stop, reports } = railFixture(t, true);
+  writeFileSync(join(env.HOME, "scripts/end-turn-dialog.mjs"), 'throw Error("load");');
+  assert.equal(stop(), "");
+  assert.ok(reports().includes(detailed));
+});
+
+test("a lookup that ignores SIGTERM cannot hold the rail past the deadline", t => {
+  const { env, stop, reports } = railFixture(t);
+  writeFileSync(join(env.HOME, "hc"), "#!/bin/sh\ntrap '' TERM\nexec sleep 30\n");
+  assert.equal(stop(), "");
+  assert.ok(reports().includes(detailed));
+});

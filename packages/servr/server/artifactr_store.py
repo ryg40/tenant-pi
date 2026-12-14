@@ -16,6 +16,7 @@ import re
 import secrets
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unicodedata
@@ -492,7 +493,7 @@ def read_member(store, slug, name, limit=MAX_BYTES):
     try:
         folder = os.open(path, NOFOLLOW | os.O_DIRECTORY)
         try:
-            fd = os.open(name, NOFOLLOW, dir_fd=folder)
+            fd = os.open(name, NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
         finally:
             os.close(folder)
         with os.fdopen(fd, 'rb') as handle:
@@ -549,8 +550,9 @@ def archived(meta):
 
 def state(items, retention=''):
     """One value that changes when the list of artifacts, one artifact or the retention text changes: a hash of the
-    slugs, their created times, their versions, their archive status and the retention text."""
-    facts = sorted((meta['slug'], meta['createdAt'], version(meta), archived(meta)) for meta in items)
+    slugs, their created times, versions, archive status, thumbnail keys and the retention text."""
+    facts = sorted((meta['slug'], meta['createdAt'], version(meta), archived(meta), meta.get('_thumbnail'))
+                   for meta in items)
     return hashlib.sha256(json.dumps([retention, facts]).encode('utf-8')).hexdigest()[:24]
 
 
@@ -915,6 +917,150 @@ def stage(folder, data, mode=0o600):
     return scratch
 
 
+# The store directory is the durable queue. An insert renames a directory into it. A replace or restore touches it.
+# Only servr renders, so uploads (also over SSH and while servr is off) never wait.
+THUMBNAIL_LIMIT = 128 * 1024
+
+
+def notify_thumbnail_worker(store):
+    try:
+        os.utime(store, None)
+    except OSError:
+        pass  # A missed notification must not fail a committed write. Startup also checks for missing pictures.
+
+
+def thumbnail_key(meta):
+    return hashlib.sha256(version(meta).encode()).hexdigest()[:24]
+
+
+def thumbnail_name(key):
+    return f'thumb-{key}.jpg'
+
+
+def thumbnail_exists(store, meta):
+    try:
+        folder = os.open(artifact_dir(store, meta['slug']), NOFOLLOW | os.O_DIRECTORY)
+        try:
+            info = os.stat(thumbnail_name(thumbnail_key(meta)), dir_fd=folder, follow_symlinks=False)
+            return stat.S_ISREG(info.st_mode) and 0 < info.st_size <= THUMBNAIL_LIMIT
+        finally:
+            os.close(folder)
+    except OSError:
+        return False
+
+
+def read_thumbnail(store, slug, key):
+    """Read only a current thumbnail of an unarchived artifact with a readable regular source."""
+    path = artifact_dir(store, slug)
+    if path is None:
+        return None
+    try:
+        folder = os.open(path, NOFOLLOW | os.O_DIRECTORY)
+        try:
+            fcntl.flock(folder, fcntl.LOCK_SH)
+            meta = read_meta(store, slug)
+            if (not meta or archived(meta) or meta.get('contentType') not in ('text/html', 'text/markdown')
+                    or key != thumbnail_key(meta)):
+                return None
+            fd = os.open(SOURCE, NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
+                    return None
+            finally:
+                os.close(fd)
+            return read_member(store, slug, thumbnail_name(key), THUMBNAIL_LIMIT)
+        finally:
+            os.close(folder)
+    except OSError:
+        return None
+
+
+def render_thumbnail(kind, source):
+    """The only render path. No shell, inherited environment, host network, home, store, or fallback outside bwrap."""
+    script = Path(__file__).resolve().with_name('artifactr_thumbnail.py')
+    cmd = ['/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session']
+    for lib in ('/usr/lib', '/usr/lib64', '/usr/bin/python3', '/etc/fonts', '/usr/share/fonts'):
+        cmd.extend(('--ro-bind', lib, lib))
+    cmd.extend(('--symlink', 'usr/lib64', '/lib64', '--symlink', 'usr/lib', '/lib', '--dev', '/dev',
+                '--tmpfs', '/tmp', '--ro-bind', str(script), '/render.py', '--',
+                '/usr/bin/python3', '-I', '-B', '/render.py', kind))
+    env = {'QT_QPA_PLATFORM': 'offscreen', 'LC_ALL': 'C.UTF-8', 'MALLOC_ARENA_MAX': '1'}
+    done = subprocess.run(cmd, cwd='/', env=env,
+                          input=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=True)
+    data = done.stdout
+    if len(data) > THUMBNAIL_LIMIT or not data.startswith(b'\xff\xd8') or not data.endswith(b'\xff\xd9'):
+        return None
+    return data
+
+
+def make_thumbnail(store, meta):
+    """Return true for a cached picture or a render attempt. A skipped archive can still render on restore."""
+    slug, kind = meta['slug'], meta.get('contentType')
+    if archived(meta) or kind not in ('text/html', 'text/markdown'):
+        return False
+    if thumbnail_exists(store, meta):
+        return True
+    attempted = False
+    key = thumbnail_key(meta)
+    try:
+        folder = os.open(artifact_dir(store, slug), NOFOLLOW | os.O_DIRECTORY)
+        try:
+            fcntl.flock(folder, fcntl.LOCK_SH)
+            current = read_meta(store, slug)
+            if not current or archived(current) or thumbnail_key(current) != key:
+                return False
+            original = os.stat(SOURCE, dir_fd=folder, follow_symlinks=False)
+            source = read_member(store, slug, SOURCE)
+            fcntl.flock(folder, fcntl.LOCK_UN)
+            if source is None:
+                return False
+            attempted = True
+            data = render_thumbnail(kind, source)
+            if not data:
+                return True
+            fcntl.flock(folder, fcntl.LOCK_EX)
+            current = read_meta(store, slug)
+            if not current or archived(current) or thumbnail_key(current) != key:
+                return False
+            # A failed metadata rename can leave a new source with the old version.
+            latest = os.stat(SOURCE, dir_fd=folder, follow_symlinks=False)
+            if os.path.samestat(original, latest):
+                scratch = stage(folder, data)
+                try:
+                    os.replace(scratch, thumbnail_name(key), src_dir_fd=folder, dst_dir_fd=folder)
+                except OSError:
+                    os.unlink(scratch, dir_fd=folder)
+                    raise
+        finally:
+            os.close(folder)
+    except (OSError, subprocess.SubprocessError):
+        # A missing tool, a timeout, a failed render or a store error leaves the tile in place.
+        pass
+    return attempted
+
+
+def thumbnail_worker(store, stop):
+    """One startup pass and one pass per batch of changes. Try a failed version only once per server run."""
+    stamp, tried = None, {}
+    while not stop.is_set():
+        try:
+            changed = os.stat(store).st_mtime_ns
+            if changed != stamp:
+                stamp = changed
+                items = [meta for meta in artifacts(store) if not archived(meta)]
+                for meta in sorted(items, key=last_change, reverse=True):
+                    if stop.is_set() or os.stat(store).st_mtime_ns != stamp:
+                        break
+                    slug = meta['slug']
+                    if tried.get(slug) != version(meta) and make_thumbnail(store, meta):
+                        tried[slug] = version(meta)
+                tried = {m['slug']: tried[m['slug']] for m in items if m['slug'] in tried}
+        except OSError:
+            stamp = None
+        stop.wait(1)
+
+
 def set_archived(store, slug, target):
     path = artifact_dir(store, slug)
     if path is None or artifact_meta(store, slug) is None:
@@ -932,6 +1078,8 @@ def set_archived(store, slug, target):
         else:
             del meta['archivedAt']
         write_meta(folder, meta)
+        if not target:
+            notify_thumbnail_worker(store)
     finally:
         os.close(folder)
 
@@ -1023,9 +1171,15 @@ def replace_artifact(store, slug, raw, file_name, content_type, title=None, repo
             meta['archivedAt'] = old['archivedAt']
         for name, data in ((SOURCE, raw), (META, meta_bytes(meta))):
             scratches[name] = stage(folder, data)
+        # Invalidate first: even if only the source rename succeeds, the old picture must not be readable.
+        try:
+            os.unlink(thumbnail_name(thumbnail_key(old)), dir_fd=folder)
+        except FileNotFoundError:
+            pass
         for name in (SOURCE, META):
             os.replace(scratches[name], name, src_dir_fd=folder, dst_dir_fd=folder)
             del scratches[name]
+        notify_thumbnail_worker(store)
     finally:
         for scratch in scratches.values():
             try:

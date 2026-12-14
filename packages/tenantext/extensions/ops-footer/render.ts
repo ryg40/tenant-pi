@@ -5,7 +5,7 @@ import { plainPaint, type Paint } from "./paint.ts";
 import type { Settings } from "./settings.ts";
 import type { ContextService, DashboardSnapshot, IntegrationSnapshot, StatusSnapshot } from "./types.ts";
 import { periodState } from "../../src/period-end.ts";
-import { buildView, formatDay, formatLocalTime, formatRelative, formatWhen, isCodexLabel, memoryGroups, type Alert, type QuotaView, type View } from "./view.ts";
+import { accountFamily, buildView, formatDay, formatLocalTime, formatRelative, formatWhen, isCodexLabel, memoryGroups, type Alert, type QuotaView, type View } from "./view.ts";
 import { fit, hyperlink, join as joinParts, justify, pick, quotaChip, width as visibleWidth, type Candidate } from "./widgets.ts";
 
 export { fit } from "./widgets.ts";
@@ -32,26 +32,30 @@ export function contextRow(ctx: ContextState, view: View, width: number, paint: 
 }
 /**
  * Quota chip groups from verbose to terse: full account names with resets, full names, short names, only the low windows, then bare alerts.
- * A reset at least a day away shows its date: for a low window in every row, for a normal window only in a stacked row.
+ * A reset shows only its relative time (`↺ 1d 3h`), never its date. `/ops-footer report` keeps the full reset times.
  * Accounts stay in identity order at every level.
  * A stacked row adds the saved period end of its own account. It is optional and never an alert: it drops before any relative reset.
  */
-export function quotaCandidates(quota: QuotaView, paint: Paint, aged: Aged, now: number, stacked = false): { candidates: (Candidate | undefined)[]; compact?: Candidate; alert: boolean } {
+export function quotaCandidates(quota: QuotaView, paint: Paint, aged: Aged, now: number, stacked = false, padResets = stacked, joined = false): { candidates: (QuotaCandidate | undefined)[]; compact?: QuotaCandidate; alert: boolean } {
   const alert = quota.alerts.length > 0;
-  // A stacked row pads a relative reset before a later chip, so the next chips line up in a column across rows.
+  // The alert keys that a form of the account shows: the account error, else the alert of each window that it shows.
+  const keys = (a: QuotaView["accounts"][number]) => a.alert ? [a.alert.key] : a.login === false ? [] : a.windows.flatMap(w => w.alert ? [w.alert.key] : []);
+  // The first account of a stacked row pads a relative reset before a later chip, so the next chips line up in a column across rows.
   const reset = (at: number | undefined, level: ResetForm, pad: boolean) => {
     if (level === "none") return "";
     if (at === undefined) return pad ? " ".repeat(RESET_WIDTH + 1) : "";
     const relative = `↺ ${formatRelative(at - now)}`;
-    // The absolute form helps only for a far reset (7d, premium); a 5h reset stays relative.
-    const text = level === "absolute" && (!stacked || at - now >= DAY_MS) ? `${relative} · ${formatWhen(at, quota.timeZone)}` : pad ? relative.padEnd(RESET_WIDTH) : relative;
+    const text = pad ? relative.padEnd(RESET_WIDTH) : relative;
     return " " + paint.fg("dim", text);
   };
   // The qualifier always stays with the date: a cached period end is never a billing date, and a past one is never upcoming.
   const period = (a: QuotaView["accounts"][number], form: PeriodForm) => {
     if (!a.period || form === "none") return undefined;
+    const day = formatDay(a.period.endsAt, quota.timeZone);
+    // `joined`: the account shares its row with another account. The date is short (`end 10-05`); a stale or past date keeps its word.
+    if (joined) return paint.fg("muted", `end ${day.slice(5)}${a.period.state === "cached" ? "" : ` (${a.period.state})`}`);
     const qualifier = a.period.state === "cached" ? "cached" : `cached, ${a.period.state}`;
-    return paint.fg("muted", `${form === "full" ? "period end" : "end"} ${formatDay(a.period.endsAt, quota.timeZone)} (${qualifier})`);
+    return paint.fg("muted", `${form === "full" ? "period end" : "end"} ${day} (${qualifier})`);
   };
   // The note of an account (the source of the OpenRouter money left) goes with the period end: optional, never an alert, dropped before a relative reset.
   const note = (a: QuotaView["accounts"][number], form: PeriodForm) => a.note && form !== "none" ? paint.fg("muted", form === "full" ? a.note.full : a.note.short) : undefined;
@@ -62,76 +66,128 @@ export function quotaCandidates(quota: QuotaView, paint: Paint, aged: Aged, now:
     if (a.login === false) return onlyLow ? undefined : `${name} ${paint.fg("dim", NO_LOGIN)}`;
     const windows = a.windows.filter(w => !onlyLow || w.alert);
     if (!windows.length) return undefined;
-    const chips = windows.map((w, i) => quotaChip(w, paint, { width: chip, aged: w.alert ? aged(w.alert.key) : false }) + reset(w.resetsAt, w.alert ? low : normal, stacked && i < windows.length - 1));
+    const chips = windows.map((w, i) => quotaChip(w, paint, { width: chip, aged: w.alert ? aged(w.alert.key) : false }) + reset(w.resetsAt, w.alert ? low : normal, padResets && i < windows.length - 1));
     return `${name} ${chips.join(" ")}`;
   };
   const tail = (route: boolean) => [route && quota.route ? (quota.route.alert ? paintAlert(paint, quota.route.alert, aged) : paint.fg(quota.route.kind, quota.route.text)) : undefined, quota.stale ? paint.fg("dim", "stale") : undefined,
     quota.more ? paint.fg("dim", `+${quota.more}`) : undefined];
-  const level = (short: boolean, chip: number, low: ResetForm, normal: ResetForm, onlyLow: boolean, route: boolean, minWidth = 0, form: PeriodForm = "none"): Candidate | undefined => {
-    const groups = quota.accounts.map(a => { const text = account(a, short, chip, low, normal, onlyLow); return text && joinParts([text, period(a, form), note(a, form)], "  "); }).filter(Boolean);
-    if (!groups.length) return undefined;
+  const level = (short: boolean, chip: number, low: ResetForm, normal: ResetForm, onlyLow: boolean, route: boolean, minWidth = 0, form: PeriodForm = "none"): QuotaCandidate | undefined => {
+    const shown = quota.accounts.flatMap(a => { const text = account(a, short, chip, low, normal, onlyLow); return text ? [{ a, text: joinParts([text, period(a, form), note(a, form)], "  ") }] : []; });
+    if (!shown.length) return undefined;
+    // Every level that names its accounts shows each alert window: the low-only level drops only the quiet windows.
+    const alerts = [...shown.flatMap(({ a }) => keys(a)), ...(route && quota.route?.alert ? [quota.route.alert.key] : [])];
     // A stacked row holds one account, so reset times fit without the wide-terminal minimum.
-    return { text: joinParts([...groups, ...tail(route)], "  "), minWidth: stacked ? 0 : minWidth };
+    return { text: joinParts([...shown.map(s => s.text), ...tail(route)], "  "), minWidth: stacked ? 0 : minWidth, alerts, more: Boolean(quota.more) };
   };
-  const compact = alert ? { text: quota.alerts.map(a => paintAlert(paint, a, aged, `${a.glyph} ${a.compact}`)).join("  ") } : undefined;
-  // Below full-chip width, keep one representative window per account in identity order.
+  const compact = alert ? { text: quota.alerts.map(a => paintAlert(paint, a, aged, `${a.glyph} ${a.compact}`)).join("  "), alerts: quota.alerts.map(a => a.key), more: false } : undefined;
+  // Below full-chip width, keep one representative window per account in identity order. It has no route and no `+N`.
   // The account renderer of the wider levels paints it, so an aged alert chip fades here too.
-  const narrow = { text: joinParts(quota.accounts.map(a => {
-    const window = a.windows.find(w => w.alert) ?? a.windows[0];
-    return account({ ...a, windows: window ? [window] : [] }, true, 10, "none", "none", false);
-  }), "  ") };
+  const single = quota.accounts.map(a => { const window = a.windows.find(w => w.alert) ?? a.windows[0]; return { ...a, windows: window ? [window] : [] }; });
+  const narrow = { text: joinParts(single.map(a => account(a, true, 10, "none", "none", false)), "  "), alerts: single.flatMap(keys), more: false };
   const candidates = [
-    // A stacked row has room for the date of a far reset on a normal window too. It keeps every relative reset before it drops the normal ones.
-    // The period end goes before a reset date that repeats a relative reset, and drops before any relative reset.
-    stacked ? level(false, 10, "absolute", "absolute", false, true, 0, "full") : undefined, stacked ? level(false, 10, "absolute", "absolute", false, true, 0, "short") : undefined,
-    stacked ? level(false, 10, "relative", "relative", false, true, 0, "short") : undefined, stacked ? level(false, 10, "absolute", "absolute", false, true) : undefined,
-    level(false, 10, "absolute", "relative", false, true, 160), stacked ? level(false, 10, "relative", "relative", false, true) : undefined, level(false, 10, "absolute", "none", false, true, 120), level(false, 10, "relative", "none", false, true),
+    // A stacked row keeps every relative reset before it drops the normal ones. The period end drops before any relative reset.
+    stacked ? level(false, 10, "relative", "relative", false, true, 0, "full") : undefined, stacked ? level(false, 10, "relative", "relative", false, true, 0, "short") : undefined,
+    level(false, 10, "relative", "relative", false, true, 160), level(false, 10, "relative", "none", false, true),
     level(false, 10, "none", "none", false, true), level(true, 8, "none", "none", false, false), alert ? level(true, 8, "none", "none", true, false) : undefined, narrow, compact,
   ];
   return { candidates, compact, alert };
 }
-type ResetForm = "none" | "relative" | "absolute";
+/** A form of quota accounts and what it shows besides its text: the keys of its alerts, and whether it shows the `+N` count. */
+export interface QuotaCandidate extends Candidate { alerts: string[]; more: boolean }
+type ResetForm = "none" | "relative";
 type PeriodForm = "none" | "short" | "full";
 const RESET_WIDTH = "↺ 23h 59m".length;
 const NO_LOGIN = "no login";
-const DAY_MS = 24 * 60 * 60 * 1000;
-/** Quota row: accounts in identity order; each window is a chip whose fill width is the remaining quota. */
-export function quotaRow(quota: QuotaView, width: number, paint: Paint, aged: Aged, now: number, stacked = false): { text: string; alert: boolean } | undefined {
-  const { candidates, compact, alert } = quotaCandidates(quota, paint, aged, now, stacked);
-  const text = pick(candidates, width) ?? (alert && compact ? fit(compact.text, width) : undefined);
-  return text === undefined ? undefined : { text, alert };
-}
-/** `account` names the quota account of a row. `quiet` marks a `no login` row: the row budget drops it first. */
-export interface QuotaRow { text: string; alert: boolean; account?: string; quiet?: boolean; memory?: boolean }
 /**
- * One quota row per account, stacked in identity order (Codex1, Codex2, ..., Claude, Copilot). Only configured providers have accounts,
- * so a Copilot-only machine gets one row. Labels pad to one width so the chips line up. Route and staleness go on the last Codex row.
+ * `accounts` names the quota accounts of a row, in display order. `alerts` holds the keys of the alerts that the row shows,
+ * `hidden` the keys that the fullest form of its accounts shows and this row does not. `more`: the row shows `+N`.
  */
-export function quotaRows(quota: QuotaView, width: number, paint: Paint, aged: Aged, now: number): QuotaRow[] {
-  // An account with no windows, no error and a login has nothing to show and takes no row.
-  const accounts = quota.accounts.filter(a => a.alert || a.windows.length || a.login === false);
+export interface QuotaRow { text: string; alert: boolean; accounts?: string[]; memory?: boolean; alerts?: string[]; hidden?: string[]; more?: boolean }
+/** The gap between two accounts on one quota row. */
+const ACCOUNT_GAP = " · ";
+const fits = (candidate: Candidate | undefined, max: number) => candidate !== undefined && (candidate.minWidth ?? 0) <= max && visibleWidth(candidate.text) <= max;
+/** An account with no windows, no error and a login has nothing to show and takes no place. */
+const placedAccounts = (quota: QuotaView) => quota.accounts.filter(a => a.alert || a.windows.length || a.login === false);
+/**
+ * The index of the account that carries the Codex route: the routed account, else the last Codex account with a login,
+ * else the last Codex account. -1 when no Codex account is in the list: the route never goes to another provider.
+ */
+function routeHome(quota: QuotaView, accounts: QuotaView["accounts"]): number {
+  const routed = accounts.findIndex(a => quota.route?.selected === a.label.toLowerCase());
+  if (routed >= 0) return routed;
+  // Claude and Copilot are not Codex. A Codex account with a login is the better place for the route than a `no login` account.
+  const loggedIn = accounts.map(a => isCodexLabel(a.label) && a.login !== false).lastIndexOf(true);
+  return loggedIn >= 0 ? loggedIn : accounts.map(a => isCodexLabel(a.label)).lastIndexOf(true);
+}
+/**
+ * One quota row per provider family, in identity order: all Codex accounts on one row, then all Claude accounts, then Copilot,
+ * Antigravity and OpenRouter. Only configured providers have accounts, so a Copilot-only machine gets one row.
+ * The accounts of a family share their row in identity order, ` · ` apart. Each account has the level of form that it has alone
+ * on a row of that width. A family that does not fit wraps at an account boundary to a next row, so no account and no chip is cut.
+ * On a row with two or more accounts the period end is short (`end 10-05`); an account alone on its row keeps the full text.
+ * The first account of each row pads its label and its resets to one width, so the first chips line up in a column across rows.
+ * It drops the padding before it drops a reset.
+ * The route goes after the routed account, else after the last Codex account with a login, and never after another provider.
+ * `stale` goes to the same account, else to the last account. `+N` ends the last row.
+ * `width` can give each row its own width by the row index: the rows beside the memory stack are narrower.
+ */
+export function quotaRows(quota: QuotaView, width: number | ((row: number) => number), paint: Paint, aged: Aged, now: number): QuotaRow[] {
+  const widthAt = typeof width === "number" ? () => width : width;
+  const accounts = placedAccounts(quota);
   const labelWidth = Math.max(...accounts.map(a => a.label.length));
   const shortWidth = Math.max(...accounts.map(a => a.short.length));
-  // The route belongs to Codex: it marks the routed account's row, or the last Codex row for a route error or staleness.
-  const routed = accounts.findIndex(a => quota.route?.selected === a.label.toLowerCase());
-  // Claude and Copilot are not Codex. A Codex row with a login is the better place for the route than a `no login` row.
-  const loggedIn = accounts.map(a => isCodexLabel(a.label) && a.login !== false).lastIndexOf(true);
-  const lastCodex = loggedIn >= 0 ? loggedIn : accounts.map(a => isCodexLabel(a.label)).lastIndexOf(true);
-  const home = routed >= 0 ? routed : lastCodex;
-  return accounts.flatMap((account, index) => {
+  const home = routeHome(quota, accounts);
+  const gap = paint.fg("dim", ACCOUNT_GAP);
+  // `form(joined)`: the form of the account on its row; `joined` is true when the row holds two or more accounts.
+  // `full`: the alert keys that the fullest form of the account shows.
+  interface Entry { label: string; alert: boolean; full: string[]; form: (joined: boolean) => QuotaCandidate }
+  const rows: { family: string; entries: Entry[] }[] = [];
+  const rowText = (entries: Entry[]) => entries.map(entry => entry.form(entries.length > 1).text).join(gap);
+  accounts.forEach((account, index) => {
     const own = (alert: Alert) => alert.key.startsWith(`quota:${account.label}:`);
-    const tail = index === (home >= 0 ? home : accounts.length - 1);
-    const route = tail && quota.route ? (index === routed ? { ...quota.route, text: "◂ routed" } : quota.route) : undefined;
-    const single: QuotaView = {
-      ...(quota.timeZone ? { timeZone: quota.timeZone } : {}),
-      accounts: [{ ...account, label: account.label.padEnd(labelWidth), short: account.short.padEnd(shortWidth) }],
-      route, stale: tail && quota.stale,
-      alerts: quota.alerts.filter(a => own(a) || (tail && a.key === quota.route?.alert?.key)),
-      // The count of dropped accounts goes on the last quota row.
-      more: index === accounts.length - 1 ? quota.more : undefined,
+    // Staleness spans every provider, so without a Codex account it goes to the last account. The route does not.
+    const routeHere = index === home, tail = index === (home >= 0 ? home : accounts.length - 1);
+    const route = routeHere && quota.route ? (quota.route.selected === account.label.toLowerCase() ? { ...quota.route, text: "◂ routed" } : quota.route) : undefined;
+    const cache = new Map<string, ReturnType<typeof quotaCandidates>>();
+    // `lead`: the form as the first account of a row, padded. `joined`: the form on a row with two or more accounts.
+    const forms = (lead: boolean, joined: boolean) => {
+      const key = `${lead} ${joined}`;
+      const cached = cache.get(key);
+      if (cached) return cached;
+      const made = quotaCandidates({
+        ...(quota.timeZone ? { timeZone: quota.timeZone } : {}),
+        accounts: [lead ? { ...account, label: account.label.padEnd(labelWidth), short: account.short.padEnd(shortWidth) } : account],
+        route, stale: tail && quota.stale,
+        alerts: quota.alerts.filter(a => own(a) || (routeHere && a.key === quota.route?.alert?.key)),
+        // The count of dropped accounts ends the last quota row.
+        more: index === accounts.length - 1 ? quota.more : undefined,
+      }, paint, aged, now, true, lead, joined);
+      cache.set(key, made);
+      return made;
     };
-    const row = quotaRow(single, width, paint, aged, now, true);
-    return row?.text ? [{ ...row, account: account.label, quiet: account.login === false }] : [];
+    const alone = forms(true, false), inner = forms(false, false);
+    const full = alone.candidates.find(candidate => candidate !== undefined)?.alerts ?? [];
+    // The level of the account alone on a row of this width: the first level where the padded or the unpadded form fits.
+    const levelAt = (max: number) => alone.candidates.findIndex((candidate, i) => fits(candidate, max) || fits(inner.candidates[i], max));
+    const family = accountFamily(account.label), last = rows.at(-1);
+    if (last?.family === family) {
+      // Join the row of the family at the level that the account has alone on a row of this width; never at a terser level.
+      const max = widthAt(rows.length - 1), level = levelAt(max);
+      const entry: Entry = { label: account.label, alert: alone.alert, full, form: joined => forms(false, joined).candidates[level]! };
+      if (level >= 0 && visibleWidth(rowText([...last.entries, entry])) <= max) { last.entries.push(entry); return; }
+    }
+    const max = widthAt(rows.length), level = levelAt(max);
+    const pad = level >= 0 && fits(alone.candidates[level], max);
+    // The bare alerts, cut to the row: a cut form counts as showing none of its alerts.
+    const bare = alone.compact;
+    const compact: QuotaCandidate | undefined = level < 0 && alone.alert && bare ? { text: fit(bare.text, max), alerts: visibleWidth(bare.text) <= max ? bare.alerts : [], more: false } : undefined;
+    if (level >= 0 || compact) rows.push({ family, entries: [{ label: account.label, alert: alone.alert, full, form: joined => compact ?? forms(pad, joined).candidates[level]! }] });
+  });
+  return rows.map(row => {
+    const shown = row.entries.map(entry => ({ entry, form: entry.form(row.entries.length > 1) }));
+    return { text: rowText(row.entries), alert: row.entries.some(entry => entry.alert), accounts: row.entries.map(entry => entry.label),
+      alerts: shown.flatMap(({ form }) => form.alerts), hidden: shown.flatMap(({ entry, form }) => entry.full.filter(key => !form.alerts.includes(key))),
+      more: shown.some(({ form }) => form.more) };
   });
 }
 /** Services row: small colored groups, two spaces apart. Only present when it has content. */
@@ -186,13 +242,28 @@ export function locationRow(view: View, width: number, paint: Paint, aged: Aged,
     const text = justify(left, right, width);
     if (text !== undefined) return text;
   }
-  const right = pick([rights.at(-1)], Math.max(0, width - 6)) ?? "";
-  const remaining = width - visibleWidth(right) - (right ? 2 : 0);
-  const error = view.repo.error ? paintAlert(paint, view.repo.error, aged) : undefined;
-  const tail = pick([join([dim(view.repo.cwd), error]), error], Math.max(0, remaining - 6)) ?? "";
-  const path = fit(lefts.at(-1)!, Math.max(0, remaining - visibleWidth(tail) - (tail ? 3 : 0)));
+  // No form fits whole. Shorten the path first, down to `pwd /h`. Try the full hint, then the cue, with the changed cwd.
+  // If neither fits, drop the cwd and retry both in the same order. Then drop the Git summary, then the rest of the path.
+  // From 40 columns up, keep the agent state, at least `git ✗` for a Git alert and at least `report` for a hint.
+  const repoError = view.repo.error;
+  const error = repoError ? paintAlert(paint, repoError, aged) : undefined;
+  const gitShort = repoError ? paintAlert(paint, repoError, aged, repoError.compact) : undefined;
+  const cue = hint ? paint.fg("warning", REPORT_CUE) : undefined;
+  const cwd = dim(view.repo.cwd);
+  const forms: [string, string | undefined][] = [
+    [join([state, report]), join([cwd, error])], [join([state, cue]), join([cwd, error])],
+    [join([state, report]), error], [join([state, cue]), error], [join([state, cue]), gitShort],
+  ];
+  const tailWidth = (tail?: string) => tail ? visibleWidth(tail) + 3 : 0;
+  // The path keeps at least `pwd /h` while a form of the list fits; else the last form stays and the path gives way.
+  const [right, tail] = forms.find(([right, tail]) => visibleWidth(right) + 2 + tailWidth(tail) + PATH_MIN <= width) ?? forms.at(-1)!;
+  const path = fit(lefts.at(-1)!, Math.max(0, width - visibleWidth(right) - 2 - tailWidth(tail)));
   return justify(join([path, tail]), right, width) ?? fit(join([path, tail]), width);
 }
+/** The short cue of the report hint on a narrow directory row. `/ops-footer` with no argument shows the same report. */
+const REPORT_CUE = "report";
+/** The fewest cells of the path on a narrow directory row before the hint and the Git summary shorten. */
+const PATH_MIN = "pwd /h".length;
 /** Repository candidates keep the opening directory ahead of optional Git facts. */
 function repoCandidates(view: View, paint: Paint, aged: Aged): string[] {
   const r = view.repo;
@@ -230,28 +301,42 @@ export function modelUsageRow(view: View, width: number, paint: Paint): string {
   }
   return fit(lefts.at(-1)!, width);
 }
-/** Pair the memory stack with quota rows. On narrow terminals keep separate rows, not overlapping columns. */
-function quotaMemoryRows(view: View, width: number, paint: Paint, aged: Aged, now: number): QuotaRow[] {
+/**
+ * Pair the memory stack with quota rows. On narrow terminals keep separate rows, not overlapping columns.
+ * Beside the stack, the quota rows wrap in the space that the shortest form of each memory row leaves. When that takes
+ * as many rows as the quota rows and the memory rows one below the other, the memory rows give way and go below the quota rows.
+ * When the paired rows show fewer alerts or no `+N` where the rows at full width show them, `apart` holds the rows one below
+ * the other; the row budget takes them when they cost no account, no memory row and no services alert.
+ */
+function quotaMemoryRows(view: View, width: number, paint: Paint, aged: Aged, now: number): { rows: QuotaRow[]; apart?: QuotaRow[] } {
   const quotas = view.quota ? quotaRows(view.quota, width, paint, aged, now) : [];
   const memory = view.memory.map(g => ({ group: g, candidates: [g.text, g.compact, g.minimal]
     .map(text => hyperlink(paint, g.url, g.alert ? paintAlert(paint, g, aged, text) : paint.fg("muted", text))) }));
-  if (!memory.length) return quotas;
+  if (!memory.length) return { rows: quotas };
+  const apart = [...quotas, ...memory.map(m => ({ text: justify("", pick(m.candidates, width) ?? fit(m.candidates[2], width), width)!, alert: m.group.alert, memory: true }))];
   if (width >= 100) {
-    // Reserve the minimum memory width first; try richer forms in the remaining space.
-    const reserve = Math.max(...memory.map(m => visibleWidth(m.candidates[2])));
-    const leftWidth = width - reserve - 2;
-    const lefts = view.quota && leftWidth >= 25 ? quotaRows(view.quota, leftWidth, paint, aged, now) : [];
-    if (!quotas.length || lefts.length === quotas.length) {
+    // Reserve the minimum width of the memory row beside each quota row first; try richer forms in the remaining space.
+    const leftWidth = (row: number) => row < memory.length ? width - visibleWidth(memory[row].candidates[2]) - 2 : width;
+    const roomy = memory.every((_, row) => leftWidth(row) >= 25);
+    const lefts = view.quota && roomy ? quotaRows(view.quota, leftWidth, paint, aged, now) : [];
+    const shown = (rows: QuotaRow[]) => rows.flatMap(row => row.accounts ?? []).join("\n");
+    if (!quotas.length || (shown(lefts) === shown(quotas) && Math.max(lefts.length, memory.length) < quotas.length + memory.length)) {
       const paired = Array.from({ length: Math.max(lefts.length, memory.length) }, (_, i) => {
         const left = lefts[i], right = memory[i];
-        if (!right) return quotas[i];
+        if (!right) return left;
         const text = right.candidates.map(candidate => justify(left?.text ?? "", candidate, width)).find(s => s !== undefined);
-        return text === undefined ? undefined : { text, alert: Boolean(left?.alert || right.group.alert), memory: true, account: left?.account, quiet: left?.quiet };
+        return text === undefined ? undefined : { ...left, text, alert: Boolean(left?.alert || right.group.alert), memory: true };
       });
-      if (paired.every(row => row !== undefined)) return paired as QuotaRow[];
+      if (paired.every(row => row !== undefined)) {
+        // Decide by what the quota forms show, not by the row text: the alert keys and the `+N` count.
+        const alerts = (rows: QuotaRow[]) => new Set(rows.flatMap(row => row.alerts ?? []));
+        const beside = alerts(lefts), more = (rows: QuotaRow[]) => rows.some(row => row.more);
+        const hides = [...alerts(quotas)].some(key => !beside.has(key)) || (more(quotas) && !more(lefts));
+        return hides ? { rows: paired as QuotaRow[], apart } : { rows: paired as QuotaRow[] };
+      }
     }
   }
-  return [...quotas, ...memory.map(m => ({ text: justify("", pick(m.candidates, width) ?? fit(m.candidates[2], width), width)!, alert: m.group.alert, memory: true }))];
+  return { rows: apart };
 }
 /** Rows above the editor (location, bar) and rows below it (model, quotas, memory, services). */
 export interface Sections { above: string[]; below: string[] }
@@ -260,32 +345,75 @@ const FIXED_ROWS = 3;
 interface Budget { kept: QuotaRow[]; hint: boolean; dropped: string[] }
 /**
  * Fit the optional rows into the row budget. Alert rows keep priority, then memory rows, then quiet rows in display order.
- * When quota rows do not fit, `no login` accounts drop first and the other accounts keep identity order.
- * The last quota row that stays shows `+N` for the N dropped accounts. `dropped` holds their labels for the report.
+ * A family row counts as one row; a family row that wraps counts as one row for each line.
+ * When quota rows do not fit, accounts drop until the rows of the others fit: `no login` accounts first, then the last
+ * accounts in identity order; accounts with an alert drop last. The Codex account that carries `route ✗` has an alert.
+ * Quiet accounts also drop before a memory row or a services alert drops. The accounts that stay keep identity order.
+ * The last quota row that stays shows `+N` for the N dropped accounts. When no row shows `+N` (no quota row is left, or the
+ * last account has its narrow form), the report hint shows.
+ * A kept account whose form hides one of its alerts, and a route error that no kept row shows, also give the report hint.
+ * A quota row pairs with a memory row at the cost of an alert only when the rows one below the other do not fit.
+ * `dropped` holds the labels of the dropped accounts for the report.
  */
 function budgetRows(view: View, settings: Settings, width: number, paint: Paint, aged: Aged, now: number): Budget {
   const slots = Math.max(0, settings.maximumRows - FIXED_ROWS);
   const services = servicesRow(view, width, paint, aged, false);
-  const select = (current: View) => {
-    const quotas = quotaMemoryRows(current, width, paint, aged, now);
+  const rank = (current: View, quotas: QuotaRow[]) => {
     const optional: QuotaRow[] = [...quotas, ...(services ? [services] : [])];
     // Keep alerts first, then the memory stack, then quiet quota and service rows.
     const ranked = optional.map((row, i) => ({ row, i })).sort((a, b) => Number(b.row.alert) - Number(a.row.alert) || Number(Boolean(b.row.memory)) - Number(Boolean(a.row.memory)) || a.i - b.i);
     const keep = new Set(ranked.slice(0, slots).map(r => r.i));
     const hint = optional.some((row, i) => !keep.has(i) && (row.alert || row.memory || (current.memory.length > 0 && i < quotas.length)));
-    return { optional, keep, hint };
+    const complete = optional.every((row, i) => !row.accounts || keep.has(i));
+    const kept = optional.filter((_, i) => keep.has(i));
+    // What the rows show besides the accounts, in the order of priority: the services alert, then the memory rows.
+    const score = [Number(Boolean(services?.alert && kept.includes(services))), kept.filter(row => row.memory).length];
+    return { optional, hint, complete, kept, score };
   };
+  const compare = (a: number[], b: number[]) => a[0] - b[0] || a[1] - b[1];
+  const select = (current: View) => {
+    const { rows, apart } = quotaMemoryRows(current, width, paint, aged, now);
+    const paired = rank(current, rows);
+    if (!apart) return paired;
+    // The memory rows pair only when that hides no alert, or when the rows one below the other would cost an account,
+    // a memory row or the services alert. Then the report hint tells of the hidden alert.
+    const separate = rank(current, apart);
+    return separate.complete && compare(separate.score, paired.score) >= 0 ? separate : paired;
+  };
+  type Selection = ReturnType<typeof select>;
+  // The best score that the slots allow: a kept memory row takes a slot, alone or beside a quota row.
+  const alertSlot = Number(Boolean(services?.alert) && slots > 0);
+  const most = [alertSlot, Math.min(view.memory.length, slots - alertSlot)];
+  const whole = (s: Selection) => s.complete && compare(s.score, most) === 0;
   const first = select(view);
-  const rows = first.optional.filter(row => row.account !== undefined);
-  const room = first.optional.filter((row, i) => row.account !== undefined && first.keep.has(i)).length;
-  if (!view.quota || room >= rows.length) return { kept: first.optional.filter((_, i) => first.keep.has(i)), hint: first.hint, dropped: [] };
-  // Choose the accounts for the rows that stay: alerts, then accounts with a login, then `no login`; identity order inside each group.
-  const order = rows.map((row, i) => ({ row, i })).sort((a, b) => Number(b.row.alert) - Number(a.row.alert) || Number(Boolean(a.row.quiet)) - Number(Boolean(b.row.quiet)) || a.i - b.i);
-  const stay = new Set(order.slice(0, room).map(r => r.row.account!.trim()));
-  const dropped = rows.map(row => row.account!.trim()).filter(label => !stay.has(label));
-  const quota = { ...view.quota, accounts: view.quota.accounts.filter(a => stay.has(a.label)), more: dropped.length };
-  const second = select({ ...view, quota });
-  return { kept: second.optional.filter((_, i) => second.keep.has(i)), hint: first.hint || second.hint, dropped };
+  // What the kept rows leave out with no sign of their own: an alert of a shown account that its form hides, or the route error,
+  // which shows only on a Codex account. The report hint tells of both.
+  const routeKey = view.quota?.route?.alert?.key;
+  const unseen = (kept: QuotaRow[]) => kept.some(row => row.hidden?.length) || (routeKey !== undefined && !kept.some(row => row.alerts?.includes(routeKey)));
+  if (!view.quota || whole(first)) return { kept: first.kept, hint: first.hint || unseen(first.kept), dropped: [] };
+  const quota = view.quota;
+  const shown = quota.accounts.filter(a => first.optional.some(row => row.accounts?.includes(a.label)));
+  const placed = placedAccounts(quota), home = placed[routeHome(quota, placed)]?.label;
+  const alert = (label: string) => quota.alerts.some(a => a.key.startsWith(`quota:${label}:`)) || (label === home && quota.route?.alert !== undefined);
+  // The order in which accounts stay: alerts, then accounts with a login, then `no login`; identity order inside each group.
+  const order = shown.map((a, i) => ({ a, i })).sort((x, y) => Number(alert(y.a.label)) - Number(alert(x.a.label))
+    || Number(x.a.login === false) - Number(y.a.login === false) || x.i - y.i).map(x => x.a.label);
+  const alerts = order.filter(alert).length;
+  // Try fewer accounts. Among the sets whose accounts all show, keep the one that shows the most alerts and memory rows,
+  // then the most accounts. Accounts with an alert drop only when no set that holds all of them shows all its accounts.
+  let best: (Selection & { dropped: string[] }) | undefined = first.complete ? { ...first, dropped: [] } : undefined;
+  for (let room = order.length - 1; room >= 0 && !(best && (room < alerts || whole(best))); room--) {
+    const stay = new Set(order.slice(0, room));
+    const dropped = shown.map(a => a.label).filter(label => !stay.has(label));
+    const next = select({ ...view, quota: { ...quota, accounts: quota.accounts.filter(a => stay.has(a.label)), more: dropped.length } });
+    if (next.complete && (!best || compare(next.score, best.score) > 0)) best = { ...next, dropped };
+  }
+  // With no account left every set is complete, so the loop always finds one.
+  const chosen = best!;
+  // A dropped account always shows: `+N` on the last quota row, else the report hint. The narrow and the compact form of
+  // an account have no `+N`, so the form of the kept quota rows decides.
+  const counted = chosen.dropped.length === 0 || chosen.kept.some(row => row.more);
+  return { kept: chosen.kept, hint: first.hint || chosen.hint || !counted || unseen(chosen.kept), dropped: chosen.dropped };
 }
 /** Labels of the quota accounts that the row budget drops at this width. The report uses this. */
 export function droppedQuotaAccounts(data: DashboardSnapshot, context: ContextService, settings: Settings, width: number, now = Date.now()): string[] {
@@ -354,7 +482,7 @@ function serviceText(s: IntegrationSnapshot, now: number): string {
   return `${s.source} ${status}${s.index ? ` index:${s.index}` : ""}`;
 }
 /** Every value the footer hides stays here: tokens, cache, cost, host, session, paths, worktrees, all windows with absolute resets, counts, routing, freshness. */
-/** The report line for a missing `Google` row. It holds the reason only, never text of the `agy` payload. */
+/** The report line for a missing `Antigravity` row. It holds the reason only, never text of the `agy` payload. */
 function antigravityAbsentLine(absent: DashboardSnapshot["antigravityAbsent"], timeZone?: string): string {
   if (!absent) return "";
   const reason = absent.reason === "no-agy" ? "agy is not on the PATH"
@@ -362,7 +490,7 @@ function antigravityAbsentLine(absent: DashboardSnapshot["antigravityAbsent"], t
     : absent.reason === "back-off" ? `agy asked for a sign-in or did not answer in time; no run until ${new Date(absent.until).toISOString()} (local ${formatLocalTime(absent.until, timeZone)})`
     : absent.reason === "api-key" ? "agy has an API-key sign-in, which has no account quota"
     : `antigravityUsage is "off"`;
-  return `GOOGLE not shown: ${reason}`;
+  return `ANTIGRAVITY not shown: ${reason}`;
 }
 /** The report line for a missing `OpenRouter` row. It holds the reason only, never the key or text of the payload. */
 function openrouterAbsentLine(absent: DashboardSnapshot["openrouterAbsent"]): string {
@@ -413,8 +541,8 @@ export function detailedReport(data: DashboardSnapshot, context: ContextService,
       ...data.anthropic.accounts.map(a => `${a.label}: ${a.state}; ${windows(a) || "no windows"}`)].join("\n") : "ANTHROPIC not detected (see /anthropic-usage)",
     data.copilot ? [freshnessLine("COPILOT", data.copilot), `source:${data.copilot.source ?? "n/a"}; plan:${data.copilot.plan ?? "n/a"}`,
       ...data.copilot.accounts.map(a => `${a.label}: ${a.state}; ${a.windows.map(w => w.unavailable ? `${w.name} n/a` : `${w.name} ${Math.round(w.percent ?? 0)}%${w.entitlement !== undefined && w.remaining !== undefined ? ` (${Math.round(w.entitlement - w.remaining)}/${Math.round(w.entitlement)} used)` : ""}${w.resetsAt ? ` resets ${new Date(w.resetsAt).toISOString()} (in ${formatRelative(w.resetsAt - now)})` : ""}`).join("; ") || "no windows"}`)].join("\n") : "COPILOT not detected (see /copilot-usage)",
-    data.antigravity ? [freshnessLine("GOOGLE", data.antigravity), ...data.antigravity.accounts.map(a => `${a.label} (Gemini group): ${a.state}; ${windows(a) || "no windows"}`),
-      ...data.antigravity.other.map(g => `Google group ${safeText(g.name)}: ${windows(g) || "no windows"}`)].join("\n") : antigravityAbsentLine(data.antigravityAbsent, timeZone),
+    data.antigravity ? [freshnessLine("ANTIGRAVITY", data.antigravity), ...data.antigravity.accounts.map(a => `${a.label}: ${a.state}; ${windows(a) || "no windows"}`),
+      ...data.antigravity.other.map(g => `Antigravity group ${safeText(g.name)}: ${windows(g) || "no windows"}`)].join("\n") : antigravityAbsentLine(data.antigravityAbsent, timeZone),
     data.openrouter ? [freshnessLine("OPENROUTER", data.openrouter), ...data.openrouter.accounts.map(a => `${a.label}: ${a.state}; ${windows(a) || "no windows"}${a.note ? `; ${a.note.full}` : ""}`)].join("\n")
       : openrouterAbsentLine(data.openrouterAbsent),
     dropped.length ? `Quota rows not shown: ${dropped.join(", ")}. The row budget is maximumRows:${rows!.settings.maximumRows} in the ops-footer settings; a larger value shows them.` : "",

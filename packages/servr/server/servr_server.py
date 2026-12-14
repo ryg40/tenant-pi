@@ -43,7 +43,7 @@ import sys
 import threading
 import time
 import unicodedata
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 import zlib
 
 import app_build
@@ -80,6 +80,7 @@ SANDBOX = 'allow-scripts allow-popups allow-forms allow-modals allow-downloads'
 # origin only.
 PAGE_POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; frame-src 'self'; connect-src 'self'; "
                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+INDEX_POLICY = PAGE_POLICY + "; img-src 'self'"
 # The login page has its own policy: its form posts to this origin. Each other page keeps form-action 'none'.
 LOGIN_POLICY = PAGE_POLICY.replace("form-action 'none'", "form-action 'self'")
 COMMON_HEADERS = {'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
@@ -377,20 +378,20 @@ def index_row(meta):
     f = facts(meta)
     size = byte_size(meta)
     view = '/v/' + f['slug']
-    find = ' '.join((f['title'], f['file'], f['repo'], f['label'])).lower()
     e = html.escape
     repo_cell = (f'<button type="button" class="repo" title="Filter by this repo">{e(f["repo"])}</button>'
                  if f['repo'] else '<span class="none">none</span>')
     # The Updated column: the time of the last change first. An edited artifact shows its created time below it.
     changed = f['updated'] or f['created']
     created = f'<span class="created">created {time_tag(f["created"])}</span>' if f['updated'] else ''
-    # The row holds no frame: a frame is a whole page, and one frame for each row made the index slow. The preview
-    # cell shows a static tile with the type. index.js puts a live frame of /a/<slug>?thumb over the tile only on
-    # demand, for the slug of data-slug. data-key changes with each new version, so the live refresh keeps the row
-    # only while the artifact is the same.
-    return (f'<tr data-key="{e(f["slug"] + " " + f["version"])}" data-slug="{e(f["slug"])}" data-filter="{e(find)}">'
+    # Wait for index.js to resolve legacy fragment links before loading images from the wrong page.
+    key = meta.get('_thumbnail')
+    image = (f'<img loading="lazy" alt="" width="256" height="160" data-src="/a/{f["slug"]}?thumb={key}">'
+             if key else '')
+    row_key = ' '.join((f['slug'], f['version'], key or '', f['title']))
+    return (f'<tr data-key="{e(row_key)}" data-slug="{e(f["slug"])}">'
             f'<td class="thumb"><a href="{view}" tabindex="-1" aria-hidden="true">'
-            f'<span class="tile" data-size="{human_size(size)}">{e(f["tile"])}</span></a></td>'
+            f'<span class="tile">{e(f["tile"])}</span>{image}</a></td>'
             f'<td class="name" data-sort="{e(f["title"].lower())}"><a class="title" href="{view}">{e(f["title"])}</a>'
             f'<span class="file">{e(f["file"])}</span>'
             f'<a class="download" href="/d/{e(f["slug"])}" download>Download</a> '
@@ -470,15 +471,18 @@ LIST_BAND = """\
 """
 # The page has the table also with no artifact, so the live refresh can add the first row. The tools need the
 # script, so they are hidden until it runs. The gallery view is the same table with other style rules; index.js
-# fills the sort list from the column heads.
+# fills the sort list from the column heads. The button "New only" shows once the band read names the rows that the
+# user has not opened (index.js, web/band-counts.js).
 INDEX_TABLE = """<div id="tools" class="tools" hidden>
 <input id="filter" class="filter" type="search" placeholder="Filter by title, file, repo or type"
  aria-label="Filter the artifacts" autocomplete="off">
-<label>Repo <select id="repo"></select></label>
+<button id="new-only" class="new-only" type="button" aria-pressed="false" hidden>New only</button>
+<label>Repo <select id="repo"><option value="">All repos</option>{repos}</select></label>
 <div id="views" class="views" role="group" aria-label="View"><button type="button" data-view="table"
  aria-pressed="true">Table</button><button type="button" data-view="gallery" aria-pressed="false">Gallery</button></div>
 <label class="sorter">Sort <select id="sort"></select></label>
 </div>
+{pager}
 <p id="empty" class="empty"{empty_hidden}>No artifact is on the main list.</p>
 <p id="nomatch" class="empty" hidden>No artifact matches the filter.</p>
 <table id="artifactr"{table_hidden}>
@@ -519,6 +523,9 @@ def listing(server, fresh):
         began = time.monotonic()
         if fresh or server.listed is None or began - server.listed[0] >= STATE_SECONDS:
             items = store_lib.artifacts(server.store)
+            for meta in items:
+                ready = not store_lib.archived(meta) and store_lib.thumbnail_exists(server.store, meta)
+                meta['_thumbnail'] = store_lib.thumbnail_key(meta) if ready else None
             retention = retention_text()
             server.listed = (began, items, retention, store_lib.state(items, retention))
             states = server.listing_states
@@ -566,22 +573,40 @@ def list_head(handler, title, script, state, band_facts):
             + LIST_BAND.format(title=title, state=state, facts=band_facts, sections=section_links('artifactr')))
 
 
+def pager(handler, result):
+    """Previous and next links work without a script, including in the archive."""
+    number, pages = result['page'], result['pages']
+    query = parse_qs(urlsplit(handler.path).query, keep_blank_values=True)
+
+    def link(target, label):
+        if not 1 <= target <= pages:
+            return f'<span aria-disabled="true">{label}</span>'
+        params = urlencode({**query, 'page': [target]}, doseq=True)
+        return f'<a href="?{html.escape(params)}">{label}</a>'
+
+    return (f'<nav class="pager" aria-label="Artifact pages" data-page="{number}">'
+            f'{link(number - 1, "Previous")}<span aria-live="polite">Page {number} of {pages}</span>'
+            f'{link(number + 1, "Next")}</nav>')
+
+
 def index(handler, match):
     answer = app_page(handler, 'artifactr')
     if answer is not None:
         return answer
-    stored, retention, state = listing(handler.server, fresh=True)
-    # The rows come in the order of the Updated column: the last change first (index.js sorts the same way).
-    items = sorted((meta for meta in stored if not store_lib.archived(meta)), key=index_order, reverse=True)
-    archived = len(stored) - len(items)
-    count = f'{len(items)} artifact' + ('' if len(items) == 1 else 's')
+    result = artifactr_page(handler, 'live')
+    items, archived = result['items'], result['counts']['archived']
+    count = f'{result["total"]} artifact' + ('' if result['total'] == 1 else 's')
     band_facts = (f'<span id="shown">{count}</span><a id="archived" data-count="{archived}" href="/artifactr/archive"'
-                  + ('' if archived else ' hidden') + f'>{archived} archived</a><span>{html.escape(retention)}</span>')
-    body = list_head(handler, 'Artifactr', 'index.js', state, band_facts)
-    body += INDEX_TABLE.format(rows='\n'.join(index_row(meta) for meta in items),
-                               empty_hidden=' hidden' if items else '', table_hidden='' if items else ' hidden')
-    body += '</main>\n</body>\n</html>\n'
-    return page(body)
+                  + ('' if archived else ' hidden') + f'>{archived} archived</a>'
+                  + f'<span>{html.escape(result["retention"])}</span>')
+    body = list_head(handler, 'Artifactr', 'index.js', result['state'], band_facts)
+    repos = sorted(result['repos'], key=lambda option: (not option['name'], option['name'].lower()))
+    options = ''.join(f'<option value="{html.escape(option["name"])}">'
+                      f'{html.escape(option["name"] or "No repo")} ({option["count"]})</option>' for option in repos)
+    body += INDEX_TABLE.format(rows='\n'.join(index_row(meta) for meta in items), repos=options,
+                               pager=pager(handler, result), empty_hidden=' hidden' if result['counts']['live'] else '',
+                               table_hidden='' if items else ' hidden')
+    return page(body + '</main>\n</body>\n</html>\n', policy=INDEX_POLICY)
 
 
 def archive_row(meta):
@@ -598,10 +623,11 @@ def archive_page(handler, match):
     answer = app_page(handler, 'artifactr')
     if answer is not None:
         return answer
-    stored, _, state = listing(handler.server, fresh=True)
-    items = [meta for meta in stored if store_lib.archived(meta)]
-    body = list_head(handler, 'Archive', 'archive.js', state, f'<span id="archive-count">{len(items)} archived</span>')
-    body += '<p><a href="/artifactr">Back to artifactr</a></p>'
+    result = artifactr_page(handler, 'archived')
+    items = result['items']
+    body = list_head(handler, 'Archive', 'archive.js', result['archiveState'],
+                     f'<span id="archive-count">{result["total"]} archived</span>')
+    body += '<p><a href="/artifactr">Back to artifactr</a></p>' + pager(handler, result)
     body += '<p id="empty"' + (' hidden' if items else '') + '>No artifact is archived.</p>'
     if items:
         columns = ('Title', 'File', 'Repo', 'Created', 'Size', 'Action')
@@ -614,14 +640,17 @@ VIEWER_BODY = """\
 <body class="viewer" data-slug="{slug}" data-version="{version}">
 <header class="band">
 <a class="mark" href="/">""" + MARK_NAME + """</a>
+<h1 class="name">{title}</h1>
+<details class="viewer-menu"><summary aria-controls="viewer-tools">Menu</summary></details>
+<p id="note" class="note" role="status" hidden><span id="note-text"></span>
+<button id="reload" type="button" hidden>Reload</button></p>
+<div id="viewer-tools">
 """ + section_links('artifactr') + """
 <span class="page-name">{label}</span>
-<h1 class="name">{title}</h1>
 <p class="facts">{facts}</p>
 <nav class="nav">{nav}</nav>
 <span class="band-end">""" + THEME_LIST + LOGOUT + """</span>
-<p id="note" class="note" role="status" hidden><span id="note-text"></span>
-<button id="reload" type="button" hidden>Reload</button></p>
+</div>
 </header>
 {frame}
 </body>
@@ -687,7 +716,9 @@ def api_state(handler, match):
         return text(404, 'not found')
     items, _, state = listing(handler.server, fresh=False)
     data = {'state': state, 'count': len(items)}
-    if slug is not None:
+    if slug is None:
+        data['archiveState'] = store_lib.state(meta for meta in items if store_lib.archived(meta))
+    else:
         data['artifact'] = next(({'version': store_lib.version(meta)} for meta in items if meta['slug'] == slug),
                                 None)
     return Answer(200, json.dumps(data).encode('utf-8'), 'application/json')
@@ -914,13 +945,14 @@ def api_session(handler, match):
 def band_counts_read(handler, match):
     """GET /api/v1/band/counts: the counts of the badges of the band for the user of the request (request_user):
     the artifacts that the user has not opened yet (band_counts.SeenMarks) and the Walkr sessions that wait for the
-    owner (band_counts.WalkrWaiting). Each count has the label of its badge. A count that cannot be read now is left
-    out, so the band shows no badge for it."""
+    owner (band_counts.WalkrWaiting). Each count has the label of its badge. The Artifactr count also names its
+    artifacts (`slugs`): the Artifactr list marks these rows "New", so the marks and the badge come from one read. A
+    count that cannot be read now is left out, so the band shows no badge for it and the list no mark."""
     counts = {}
     try:
         items = listing(handler.server, fresh=False)[0]
-        count = handler.server.seen.count(request_user(handler), items)
-        counts['artifactr'] = {'count': count, 'label': band_counts.artifact_label(count)}
+        slugs = handler.server.seen.unseen(request_user(handler), items)
+        counts['artifactr'] = {'count': len(slugs), 'label': band_counts.artifact_label(len(slugs)), 'slugs': slugs}
     except Exception as error:
         log(f'band counts: artifactr: {type(error).__name__}')
     try:
@@ -932,9 +964,7 @@ def band_counts_read(handler, match):
     return Answer(200, json.dumps({'counts': counts}).encode('utf-8'), 'application/json')
 
 
-# The app page of Artifactr reads its lists in pages of ARTIFACTR_PAGE items. listing() keeps the last
-# LISTING_STATES reads for the changes read; an older state answers `reset`.
-ARTIFACTR_PAGE = 200
+# listing() keeps the last LISTING_STATES reads for the changes read; an older state answers `reset`.
 LISTING_STATES = 8
 ARTIFACTR_LISTS = ('live', 'archived')
 ARTIFACTR_CURSOR = re.compile(r'[A-Za-z0-9_-]{1,400}')
@@ -945,7 +975,7 @@ def artifactr_item(meta):
     f = facts(meta)
     return {'slug': f['slug'], 'title': f['title'], 'file': f['file'], 'repo': f['repo'], 'type': f['label'],
             'created': f['created'], 'updated': f['updated'] or None, 'version': f['version'],
-            'size': byte_size(meta), 'archived': store_lib.archived(meta)}
+            'size': byte_size(meta), 'archived': store_lib.archived(meta), 'thumbnail': meta.get('_thumbnail')}
 
 
 def archive_order(meta):
@@ -966,23 +996,60 @@ def one_query(handler, name):
     return (values[0] if values else None), None
 
 
-def artifactr_items(handler, match):
-    """GET /api/v1/artifactr/items?state=live|archived[&cursor=<next of an answer>]: one page of up to
-    ARTIFACTR_PAGE artifacts of the main list (live, the order of the Updated column: the last change first) or of
-    the archive (the created time, newest first), with the state value, the retention and the counts."""
-    kind, refused = one_query(handler, 'state')
-    if refused is None:
-        cursor, refused = one_query(handler, 'cursor')
-    if refused is not None:
-        return refused
-    kind = kind or 'live'
-    if kind not in ARTIFACTR_LISTS:
-        return json_error(400, 'INVALID_REQUEST', 'The state is live or archived.')
+def artifactr_page(handler, kind, cursor=None):
+    """One numbered page. Search, order, repo counts and seen marks apply to the entire selected list."""
+    query = parse_qs(urlsplit(handler.path).query, keep_blank_values=True)
+
+    def param(name, default=None):
+        return query.get(name, [default])[0]
+
+    live = kind == 'live'
+    size = 12 if live and param('view') == 'gallery' else 15
+    requested = param('page', '1')
+    number = int(requested) if re.fullmatch(r'[1-9][0-9]{0,8}', requested) else 1
     stored, retention, state = listing(handler.server, fresh=True)
-    order = index_order if kind == 'live' else archive_order
-    chosen = sorted((meta for meta in stored if store_lib.archived(meta) == (kind == 'archived')), key=order,
-                    reverse=True)
+    chosen = [meta for meta in stored if store_lib.archived(meta) != live]
+    repos = collections.Counter()
+    order = index_order if live else archive_order
+    if live:
+        # Equal sort keys keep the default order: last change then slug.
+        chosen.sort(key=index_order, reverse=True)
+        words, repo_words = [], []
+        for word in re.findall(r'repo:"[^"]*"|\S+', param('filter', '').lower()):
+            if word.startswith('repo:'):
+                quoted = re.fullmatch(r'repo:"(.*)"', word)
+                repo_words.append(quoted[1] if quoted else word[5:])
+            else:
+                words.append(word)
+        repo = param('repo')
+        # As on the original index, zero unopened items turns off New only, not the whole list.
+        unseen = set()
+        if param('new') == '1':
+            try:
+                unseen = set(handler.server.seen.unseen(request_user(handler), stored))
+            except OSError:
+                pass  # As with a missing band read, do not hide any rows.
+        column = param('sort', 'updated')
+        keyed = []
+        for meta in chosen:
+            f = facts(meta)
+            repos[f['repo']] += 1
+            if (unseen and f['slug'] not in unseen) or (repo is not None and f['repo'] != repo):
+                continue
+            search = ' '.join((f['title'], f['file'], f['repo'], f['label'])).lower()
+            if any(name != f['repo'].lower() for name in repo_words) or any(word not in search for word in words):
+                continue
+            keys = {'name': f['title'].lower(), 'type': f['label'], 'repo': f['repo'].lower(),
+                    'size': byte_size(meta), 'updated': store_lib.last_change(meta)}
+            keyed.append((keys.get(column, keys['updated']), meta))
+        keyed.sort(key=lambda pair: pair[0], reverse=param('dir') != 'asc')
+        chosen = [meta for _, meta in keyed]
+    total = len(chosen)
+    pages = max(1, (total + size - 1) // size)
+    number = min(number, pages)
+    start = (number - 1) * size
     if cursor is not None:
+        # Older callers use the timestamp and slug of the last row, not a page number.
         try:
             if not ARTIFACTR_CURSOR.fullmatch(cursor):
                 raise ValueError(cursor)
@@ -993,16 +1060,41 @@ def artifactr_items(handler, match):
             if mark[0] is None:
                 raise ValueError(cursor)
         except (ValueError, TypeError, RecursionError):
-            return json_error(400, 'BAD_CURSOR', 'The cursor is not the next value of an answer.')
-        chosen = [meta for meta in chosen if order(meta) < mark]
-    page_items = chosen[:ARTIFACTR_PAGE]
+            return None
+        start = next((i + 1 for i, meta in enumerate(chosen) if order(meta) == mark), None)
+        if start is None:
+            # A removed cursor row in the original default order.
+            start = next((i for i, meta in enumerate(chosen) if order(meta) < mark), total)
+        number = min(start // size + 1, pages)
+    items = chosen[start:start + size]
     after = None
-    if len(chosen) > len(page_items):
-        last = page_items[-1]
-        when = facts(last)['updated'] or last['createdAt'] if kind == 'live' else last['createdAt']
+    if items and start + size < total:
+        last = items[-1]
+        when = (facts(last)['updated'] or last['createdAt']) if live else last['createdAt']
         after = base64.urlsafe_b64encode(json.dumps([when, last['slug']]).encode()).decode().rstrip('=')
-    data = {'state': state, 'retention': retention, 'counts': artifactr_counts(stored),
-            'items': [artifactr_item(meta) for meta in page_items], 'next': after}
+    result = {'state': state, 'retention': retention, 'counts': artifactr_counts(stored), 'items': items, 'next': after,
+              'page': number, 'pages': pages, 'total': total,
+              'repos': [{'name': name, 'count': count} for name, count in repos.items()]}
+    if not live:
+        # The global state still works with /changes. Archive pages ignore changes to live pictures.
+        result['archiveState'] = store_lib.state(chosen)
+    return result
+
+
+def artifactr_items(handler, match):
+    """The JSON form of the same page as the classic index or archive."""
+    kind, refused = one_query(handler, 'state')
+    if refused is None:
+        cursor, refused = one_query(handler, 'cursor')
+    if refused is not None:
+        return refused
+    kind = kind or 'live'
+    if kind not in ARTIFACTR_LISTS:
+        return json_error(400, 'INVALID_REQUEST', 'The state is live or archived.')
+    data = artifactr_page(handler, kind, cursor)
+    if data is None:
+        return json_error(400, 'BAD_CURSOR', 'The cursor is not the next value of an answer.')
+    data['items'] = [artifactr_item(meta) for meta in data['items']]
     return Answer(200, json.dumps(data).encode('utf-8'), 'application/json')
 
 
@@ -1568,6 +1660,21 @@ def artifact(handler, match):
     if not store_lib.SLUG.fullmatch(slug):
         return text(404, 'not found')
     store = handler.server.store
+    # A bare ?thumb is an old client's sandboxed document. Only a versioned request gets a picture.
+    keys = parse_qs(urlsplit(handler.path).query, keep_blank_values=True).get('thumb')
+    if keys and keys != ['']:
+        data = store_lib.read_thumbnail(store, slug, keys[0]) if len(keys) == 1 else None
+        if not data:
+            return text(404, 'not found')
+        # Keep the bytes for a year, but validate access and version even after a logout, archive or delete.
+        # A render after an interrupted replace may have new bytes under the same metadata key.
+        tag = f'"{hashlib.sha256(data).hexdigest()}"'
+        headers = {'Cache-Control': 'private, max-age=31536000, no-cache', 'ETag': tag,
+                   'Vary': f'Cookie, {login_lib.TOKEN_HEADER}, {AUTHENTIK_HEADER}',
+                   'Content-Security-Policy': DOWNLOAD_POLICY}
+        if handler.headers.get('If-None-Match') == tag:
+            return Answer(304, b'', 'image/jpeg', headers)
+        return Answer(200, data, 'image/jpeg', headers)
     meta = store_lib.read_meta(store, slug)
     view = view_of(meta)
     source = store_lib.read_member(store, slug, store_lib.SOURCE) if view else None
@@ -2416,7 +2523,9 @@ class Server(QuietDrops, http.server.ThreadingHTTPServer):
         self.static_cache = {}
         self.module_graph = build_module_graph(WEB)
         # The built SvelteKit app shell (optional, enabled per section by config key `appPages`).
-        self.app_manager = app_build.AppManager(app_pages, PAGE_POLICY, log=log)
+        # A client-side navigation from another section to the index keeps the shell's initial policy.
+        app_policy = INDEX_POLICY if 'artifactr' in app_pages else PAGE_POLICY
+        self.app_manager = app_build.AppManager(app_pages, app_policy, log=log)
         super().__init__(('127.0.0.1', port), Handler)
 
     def push_changed(self, count=None):
@@ -2733,6 +2842,7 @@ def main(argv=None):
     sweep_once(str(store))
     stop = threading.Event()
     threading.Thread(target=sweeper, args=(str(store), stop), daemon=True).start()
+    threading.Thread(target=store_lib.thumbnail_worker, args=(store, stop), daemon=True).start()
     threading.Thread(target=events.watcher, args=(hub, stop), daemon=True).start()
     threading.Thread(target=memory.target, daemon=True).start()
     if phone_routes is not None:

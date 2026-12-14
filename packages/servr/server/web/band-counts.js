@@ -1,8 +1,9 @@
 // The count badges on the Artifactr and Walkr links of the band: a server-drawn band (servr_server.section_links), the
 // Walkr page through servr and the memory viewer inside servr load this file. The Svelte app draws the same badge
 // itself (packages/servr/app/src/routes/+layout.svelte).
-// The counts come from GET /api/v1/band/counts on page load, every minute while the page is visible, and at once when
-// it is shown again. A count of 0, a count that the answer leaves out and a failed read show no badge.
+// The counts come from GET /api/v1/band/counts on page load, every minute while the page is visible, at once when it is
+// shown again, and when an Artifactr list asks (the event servr-band-counts-refresh). A count of 0, a count that the
+// answer leaves out and a failed read show no badge.
 const READ = "/api/v1/band/counts";
 const EVERY_MS = 60_000;
 const LINKS = { artifactr: "/artifactr", walkr: "/walkr" };
@@ -43,24 +44,42 @@ const apply = () => {
   }
 };
 
+// A read that is asked during a read runs once more after it, so the last answer is not older than the change that
+// asked it.
 let busy = false;
+let again = false;
 const read = async () => {
-  if (busy || document.hidden) return;
+  if (document.hidden) return;
+  if (busy) {
+    again = true;
+    return;
+  }
   busy = true;
   try {
-    const reply = await fetch(READ, { cache: "no-store", credentials: "same-origin" });
-    const data = reply.ok ? await reply.json() : null;
-    counts = data && typeof data.counts === "object" && data.counts !== null ? data.counts : {};
-  } catch {
-    counts = {};
+    do {
+      again = false;
+      try {
+        const reply = await fetch(READ, { cache: "no-store", credentials: "same-origin" });
+        const data = reply.ok ? await reply.json() : null;
+        counts = data && typeof data.counts === "object" && data.counts !== null ? data.counts : {};
+      } catch {
+        counts = {};
+      }
+      apply();
+      // The Artifactr list (web/index.js) takes the counts of each read for its mark "New", so the marks and the badge
+      // come from one read.
+      document.dispatchEvent(new CustomEvent("servr-band-counts", { detail: counts }));
+    } while (again);
   } finally {
     busy = false;
   }
-  apply();
 };
 
 // A page that draws its band later (the app page of Walkr) gets the badges when the links appear.
 new MutationObserver(apply).observe(document.documentElement, { childList: true, subtree: true });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) read(); });
+// An Artifactr list asks a read when rows join or leave it (web/index.js, web/archive.js), so the badge and the marks
+// agree again.
+document.addEventListener("servr-band-counts-refresh", read);
 setInterval(read, EVERY_MS);
 read();

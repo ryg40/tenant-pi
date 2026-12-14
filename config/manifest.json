@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "runtime": {
-    "piVersion": "1.9.0",
-    "piAcceptedRange": ">=1.9.0 <1.10",
+    "piVersion": "1.10.0",
+    "piAcceptedRange": ">=1.10.0 <1.11",
     "nodeRange": ">=24.0.0 <25",
     "pythonRange": ">=3.11"
   },
@@ -10,7 +10,7 @@
     "core": {
       "source": {
         "kind": "npm",
-        "spec": "@earendil-works/pi-coding-agent@1.9.0"
+        "spec": "@earendil-works/pi-coding-agent@1.10.0"
       },
       "status": "tested",
       "requires": [],
@@ -108,6 +108,36 @@
         {
           "code": "kit_test_missing",
           "fact": "No unit test of the kit loads the component. The profile-load step of scripts/pi_update.py qualify resolves it in a profile of install.sh, with the Pi of the qualification."
+        }
+      ]
+    },
+    "context-window": {
+      "source": {
+        "kind": "tree",
+        "path": "packages/tenantext"
+      },
+      "status": "unverified",
+      "requires": [
+        "core"
+      ],
+      "owner": "tenantext",
+      "license": "MIT",
+      "resources": {
+        "extensions": [
+          "extensions/context-window/index.ts"
+        ],
+        "skills": [],
+        "prompts": [],
+        "themes": []
+      },
+      "env": [
+        "TENANTEXT_CONTEXT_WINDOW",
+        "TENANTEXT_LIMITS_MODEL"
+      ],
+      "gaps": [
+        {
+          "code": "pi_line_unqualified",
+          "fact": "No test in this repository loads the component with the kit pin."
         }
       ]
     },
@@ -473,8 +503,37 @@
         "themes": []
       },
       "env": [
-        "TENANTEXT_COMPACT_AT_TOKENS"
+        "TENANTEXT_COMPACT_AT_TOKENS",
+        "TENANTEXT_LIMITS_MODEL",
+        "TENANTEXT_PANE_COMPACT_AT_TOKENS"
       ],
+      "gaps": [
+        {
+          "code": "pi_line_unqualified",
+          "fact": "No test in this repository loads the component with the kit pin."
+        }
+      ]
+    },
+    "hide-huggingface": {
+      "source": {
+        "kind": "tree",
+        "path": "packages/tenantext"
+      },
+      "status": "unverified",
+      "requires": [
+        "core"
+      ],
+      "owner": "tenantext",
+      "license": "MIT",
+      "resources": {
+        "extensions": [
+          "extensions/hide-huggingface/index.ts"
+        ],
+        "skills": [],
+        "prompts": [],
+        "themes": []
+      },
+      "env": [],
       "gaps": [
         {
           "code": "pi_line_unqualified",
@@ -508,6 +567,36 @@
         {
           "code": "pi_line_unqualified",
           "fact": "No test in this repository loads the component with the kit pin."
+        }
+      ]
+    },
+    "end-turn-dialog": {
+      "source": {
+        "kind": "tree",
+        "path": "packages/tenantext"
+      },
+      "status": "unverified",
+      "requires": [
+        "core",
+        "questions"
+      ],
+      "owner": "tenantext",
+      "license": "MIT",
+      "resources": {
+        "extensions": [
+          "extensions/end-turn-dialog/index.ts"
+        ],
+        "skills": [],
+        "prompts": [],
+        "themes": []
+      },
+      "env": [
+        "TENANTEXT_END_TURN_DIALOG"
+      ],
+      "gaps": [
+        {
+          "code": "owner_acceptance_open",
+          "fact": "The live dialog tests in the phone and desktop chats are pending."
         }
       ]
     },
@@ -816,7 +905,7 @@
     "wiki": {
       "source": {
         "kind": "npm",
-        "spec": "@zosmaai/pi-llm-wiki@0.12.5"
+        "spec": "@zosmaai/pi-llm-wiki@0.13.1"
       },
       "status": "tested",
       "requires": [
@@ -1133,7 +1222,7 @@
         },
         {
           "code": "local_server_live_unverified",
-          "fact": "The Linux checks of the kit start and stop the local server, and send it requests, in a scratch home. Not verified by a test: the root page, the Walkr page /walkr, the artifactr page /artifactr and the viewer page in a browser (the previews, the sort, the filter, the URL fragment and the live refresh), the hourly retention sweep, and the peer check, which no test can reach because the server listens on 127.0.0.1 only. The tests read the Walkr fields of servr status with a fake Walkr server, not with a real one. The tests of the event channel /events/v2 and of the pass of the Memory section run with a scratch home and a fake child; no test starts the real memory viewer below the server, and no test reads the channel through an SSH port forward or with the Herdr app."
+          "fact": "The Linux checks of the kit start and stop the local server, and send it requests, in a scratch home. Not verified by a test: the root page, the Walkr page /walkr, the artifactr page /artifactr and the viewer page in a browser (stored pictures, paging, ordering, filters, bookmarks and live refresh), the hourly retention sweep, and the peer check, which no test can reach because the server listens on 127.0.0.1 only. The tests read the Walkr fields of servr status with a fake Walkr server, not with a real one. The tests of the event channel /events/v2 and of the pass of the Memory section run with a scratch home and a fake child; no test starts the real memory viewer below the server, and no test reads the channel through an SSH port forward or with the Herdr app."
         },
         {
           "code": "migrate_live_unverified",
@@ -1164,12 +1253,16 @@
       "env": [],
       "gaps": [
         {
+          "code": "thumbnail_host_unverified",
+          "fact": "The optional server/artifactr_thumbnail.py uses Bubblewrap and the system Python with PyQt6 on Fedora. The kit installs neither tool. Other hosts can show type tiles instead."
+        },
+        {
           "code": "live_upload_unverified",
           "fact": "No upload from a Pi session or a Claude Code session. The Linux checks of the kit run the CLIs, the local server and the installer offline with a scratch home."
         },
         {
           "code": "sheprd_open_unverified",
-          "fact": "Verified by hand in the web view of Sheprd on Linux. With Servo 0.8.0, through an SSH port forward, before the pages got the Torch design and the previews on demand: the index, the viewer, the code colors and the gallery loaded. A click on a link failed there while the web view held a Ctrl key state from an earlier key combination: the web view then asked for a new window, and Sheprd refused it. Not verified: the pages of now in the web view of Sheprd (the Torch design and its theme script, the index with the preview card of a table row and the previews of the gallery cards in view, and the frame of a Markdown view, whose address a script sets), which only a Chromium browser showed; the command artifactr open in a Herdr pane with Sheprd on the same computer, the root page and the page /walkr in the web view, and Sheprd on macOS. No test runs in a Sheprd web view."
+          "fact": "Verified by hand in the web view of Sheprd on Linux. With Servo 0.8.0, through an SSH port forward, before the pages got the Torch design and the previews on demand: the index, the viewer, the code colors and the gallery loaded. A click on a link failed there while the web view held a Ctrl key state from an earlier key combination: the web view then asked for a new window, and Sheprd refused it. Not verified: the pages of now in the web view of Sheprd (the Torch design and its theme script, the paged index with stored pictures, and the frame of a Markdown view, whose address a script sets), which only a Chromium browser showed; the command artifactr open in a Herdr pane with Sheprd on the same computer, the root page and the page /walkr in the web view, and Sheprd on macOS. No test runs in a Sheprd web view."
         },
         {
           "code": "pi_line_unqualified",
@@ -1253,6 +1346,55 @@
         }
       ]
     },
+    "confluence": {
+      "source": {
+        "kind": "tree",
+        "path": "packages/confluence"
+      },
+      "status": "unverified",
+      "requires": [
+        "core"
+      ],
+      "owner": "confluence",
+      "license": "MIT",
+      "resources": {
+        "extensions": [],
+        "skills": [
+          "skills/confluence"
+        ],
+        "prompts": [],
+        "themes": []
+      },
+      "env": [
+        "CONFLUENCE_API_TOKEN",
+        "CONFLUENCE_AUTH_TYPE",
+        "CONFLUENCE_DOMAIN",
+        "CONFLUENCE_EMAIL",
+        "TENANT_CONFLUENCE_WRITES"
+      ],
+      "gaps": [
+        {
+          "code": "upstream_required",
+          "fact": "The module needs the confluence command of confluence-cli 2.31.6 (npm package confluence-cli, MIT, Node.js 20 or later) and a Confluence account. The kit installs neither, writes no credential and no config file of confluence-cli."
+        },
+        {
+          "code": "server_unverified",
+          "fact": "No run against a Confluence server. The checks of the kit run the wrapper with a fake confluence command; the command lists come from a read of the 2.31.6 source, and a later version can add a command that the wrapper refuses as unknown."
+        },
+        {
+          "code": "platform_unverified",
+          "fact": "No macOS run of install.sh --with confluence or of the wrapper. The Linux checks of the kit run the wrapper offline with a scratch PATH."
+        },
+        {
+          "code": "pi_line_unqualified",
+          "fact": "No test in this repository loads the skill with the kit pin. The profile-load step of scripts/pi_update.py qualify installs no optional module."
+        },
+        {
+          "code": "opt_in_not_a_boundary",
+          "fact": "The wrapper refuses writes unless its environment holds TENANT_CONFLUENCE_WRITES=1, and the skill tells the agent never to set that variable and never to call confluence directly. This guards against mistakes and is not a security boundary: an agent with a shell can set the variable in its own command or run confluence directly. For a hard limit, the session needs a Confluence account or API token that can only read. The read commands export, attachments --download, convert -o and edit -o write local files, also over an existing file."
+        }
+      ]
+    },
     "agent-mail": {
       "source": {
         "kind": "tree",
@@ -1294,7 +1436,7 @@
         },
         {
           "code": "live_hooks_unverified",
-          "fact": "The package tests run the Claude Code hook and the Pi extension with a stub agent_mail.py and no tracker. Not verified: the hooks in a live Claude Code or Pi session and the Claude Code plugin from its folder marketplace."
+          "fact": "The package tests run the Claude Code hook and the Pi extension with a stub agent_mail.py and no tracker. Not verified: the hooks in a live Claude Code or Pi session, the Claude Code plugin from its folder marketplace, and the agy rule and its sandbox rule in a live agy session."
         },
         {
           "code": "command_copy_goes_stale",
@@ -1398,6 +1540,48 @@
         {
           "code": "pi_line_unqualified",
           "fact": "No test in this repository loads a Walkr prompt with the kit pin, and no Pi session ran one from this package."
+        }
+      ]
+    },
+    "agy": {
+      "source": {
+        "kind": "tree",
+        "path": "packages/agy"
+      },
+      "status": "unverified",
+      "requires": [
+        "core"
+      ],
+      "owner": "agy",
+      "license": "MIT",
+      "resources": {
+        "extensions": [],
+        "skills": [],
+        "prompts": [],
+        "themes": [],
+        "rules": [
+          "rules/style.md",
+          "rules/tenant-kit.md",
+          "rules/tenant-kit-artifactr.md"
+        ]
+      },
+      "env": [],
+      "gaps": [
+        {
+          "code": "live_session_unverified",
+          "fact": "The installer tests ran with agy 1.5.15 on Linux, with scratch homes. A live agy 1.5.18 session on Linux showed the kit skills, a denied command, the OpenViking hooks SessionStart and PreInvocation, the OpenViking MCP tools and the sandbox rules. Not verified: the rows of the statusLine script inside a running agy screen, and the capture of the OpenViking hook Stop."
+        },
+        {
+          "code": "platform_unverified",
+          "fact": "No macOS run of install.sh --with agy, of scripts/kit_agy.py or of the hook adapters."
+        },
+        {
+          "code": "herdr_classic_unverified",
+          "fact": "Classic Herdr with an agy pane is not tested, and no test runs the real herdr integration install antigravity-cli; the tests use fake herdr commands only."
+        },
+        {
+          "code": "codemode_live_unverified",
+          "fact": "With mcp-codemode, the codemode server of packages/agy-codemode ran only against a fake upstream server and a scratch --gemini folder. Not verified: an agy session with the real servers okknow, donsetch and grep, and the token cost of its tool descriptions."
         }
       ]
     },

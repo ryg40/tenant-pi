@@ -679,14 +679,20 @@ def qualify(requested, workdir, *, strict_baseline=False, runner=execute):
         else:
             steps.skip("check-runtime")
         # The check of everything runs the suite of each package in the candidate copy, so each package
-        # with a lock file gets its dependencies there first.
+        # with a lock file gets its dependencies there first. The folder patterns are those of check.py,
+        # and a nested folder such as servr/app gets the step name servr-app-install.
         linked = set()
         names = {directory: name for name, directory in LINKED}
-        for lock in sorted((candidate / "packages").glob("*/package-lock.json")):
-            package = lock.parent
-            name = names.get(package.name, package.name)
+        packages = candidate / "packages"
+        folders = sorted({lock.parent.relative_to(packages).as_posix()
+                          for pattern in ("*/package-lock.json", "*/*/package-lock.json")
+                          for lock in packages.glob(pattern)
+                          if "node_modules" not in lock.parts})
+        for folder in folders:
+            package = packages / folder
+            name = names.get(folder, folder.replace("/", "-"))
             ready = steps.command(name + "-install", npm_command(run, "ci", "--ignore-scripts"), cwd=package)
-            if package.name not in names:
+            if folder not in names:
                 continue
             if ready and installed:
                 try:

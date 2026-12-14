@@ -1,0 +1,16 @@
+{
+  "name": "confluence",
+  "version": "0.1.0",
+  "description": "The confluence skill and the wrapper confluence-kit: read and search Confluence with the confluence command of confluence-cli, read-only unless TENANT_CONFLUENCE_WRITES=1.",
+  "license": "MIT",
+  "private": true,
+  "keywords": [
+    "pi-package",
+    "pi"
+  ],
+  "pi": {
+    "skills": [
+      "./skills"
+    ]
+  }
+}

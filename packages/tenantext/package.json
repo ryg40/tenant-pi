@@ -22,6 +22,7 @@
     "extensions": [
       "./extensions/tenantext/index.ts",
       "./extensions/codex-accounts/index.ts",
+      "./extensions/context-window/index.ts",
       "./extensions/context-meter/index.ts",
       "./extensions/ops-footer/index.ts",
       "./extensions/copilot-usage/index.ts",
@@ -30,10 +31,12 @@
       "./extensions/resources/index.ts",
       "./extensions/herdr-watch/index.ts",
       "./extensions/next-prompt/index.ts",
+      "./extensions/end-turn-dialog/index.ts",
       "./extensions/cross-session-recall/index.ts",
       "./extensions/command-rules/index.ts",
       "./extensions/settled-compact/index.ts",
-      "./extensions/bench-meter/index.ts"
+      "./extensions/bench-meter/index.ts",
+      "./extensions/hide-huggingface/index.ts"
     ],
     "skills": [
       "./skills"
@@ -46,6 +49,7 @@
     "extensions",
     "owner-popup",
     "claude-code",
+    "shared",
     "src",
     "skills",
     "prompts",

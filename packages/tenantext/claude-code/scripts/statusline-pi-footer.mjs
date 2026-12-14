@@ -7,7 +7,7 @@
  * the Pi footer's own render code in tenant-pi (packages/tenantext/extensions/ops-footer).
  *
  * Rows: model and usage, directory and agent state, context bar, the quota rows of the Pi footer of one Pi profile
- * (Codex accounts, Claude, Copilot, Google, OpenRouter) with OpenViking status, then services with a problem. Rows that Pi
+ * (one row per provider family: Codex accounts, Claude, Copilot, Antigravity, OpenRouter) with OpenViking status, then services with a problem. Rows that Pi
  * fills from Pi-only sources (LLM Wiki, MCP, work queue) have no source here and stay absent. The waits of `ask.py` and
  * `watch.py` of the herdr skill are a row of the kit panel above the prompt (claude-code/hooks/panel.tsx), not of this script.
  *
@@ -25,37 +25,37 @@
  *               (copilot-usage/detect.ts `copilotProvider`: the `github-copilot` key of <profile>/auth.json, the
  *               COPILOT_GITHUB_TOKEN variable, or a github-copilot default provider or model). Shared reading:
  *               copilot-usage.json, one probe per `pollSeconds` of that file.
- *   Google      <profile>/ops-footer/settings.json `antigravityUsage` not `off`, `agy` on the PATH and, in `auto`, its
+ *   Antigravity <profile>/ops-footer/settings.json `antigravityUsage` not `off`, `agy` on the PATH and, in `auto`, its
  *               sign-in file. Shared reading: antigravity-usage.json, the file of the Pi footer, with its claim rules.
  *   OpenRouter  <profile>/ops-footer/settings.json `openrouterUsage` not `off`, and OPENROUTER_API_KEY in the environment
  *               (the Pi footer can also take the key of the Pi `openrouter` provider; this script reads no login file for it).
  *               Shared reading: openrouter-usage.json, the file of the Pi footer, with its claim rules.
  *   Claude      the logic below; <profile>/anthropic-usage/settings.json `mode` `off` removes the row.
  * The foreground run never asks an endpoint: an old reading starts one background run of this script
- * (`--refresh-quota <meter>`). That run takes the lock <meter>.lock (an exclusive create) and claims the reading with
+ * (`--refresh-quota <meter>`). That run takes a lock (the shared directory lock for Codex, else <meter>.lock) and claims the reading with
  * `attemptAt`, so one process of the host asks an endpoint in one poll period. An old reading shows `stale`, as in Pi.
  * The row budget `maximumRows` comes from the profile's footer settings too, so the same rows fit. The time zone of the
  * shown times is `timeZone` of the profile's footer settings, else of ~/.pi/agent/ops-footer/settings.json, else the system zone
  * (an unknown name in the file that sets it gives the system zone, as in Pi).
  *
- * Claude quota chips: `5h` and `7d` come from the status line JSON. A model-scoped weekly limit
+ * Claude quota chips: `7d` comes from the status line JSON; the footer shows no `5h` window. A model-scoped weekly limit
  * (for example `fable`) is not in that JSON. It comes from the usage reading that Claude Code keeps
  * in ~/.claude.json. When that reading is older than the poll period of the Pi footer
  * (~/.pi/agent/anthropic-usage/settings.json `pollSeconds`), a background run of this script
  * (`--refresh-usage`) asks the usage endpoint one time, with the Claude Code login, as the Pi footer does.
  *
  * Multiple Claude accounts: when the account store of the `claude-account` command exists (tenantext
- * claude-code/scripts/claude-accounts.mjs), the quota shows one row per slot (`Claude1`, `Claude2`, `Claude3`), and `*`
- * marks the slot of the live login. The `5h`/`7d` chips of the status line JSON go on that row only when the session
+ * shared/claude-accounts.mjs), the Claude row of the quota shows each slot (`Claude1`, `Claude2`, `Claude3`), and `*`
+ * marks the slot of the live login. The `7d` chip of the status line JSON goes on that slot only when the session
  * started at or after the last switch (`switchedAt` of the store state; start = now - `cost.total_duration_ms`). An
- * older session can still use the old account: then the live row, as the other slots, shows its own reading from
+ * older session can still use the old account: then the live slot, as the other slots, shows its own reading from
  * ~/.cache/claude-pi-footer/usage-<slot>.json, and the chips of that session are not cached. A reading whose account
  * hash is not the hash of the slot's account is not used. A checkout without that module, or no store, gives the
- * one `Claude` row as before.
+ * one `Claude` account as before.
  *
  * Session cache (<XDG_CACHE_HOME or ~/.cache>/claude-pi-footer/session-<id>.json): keeps `version`, `scan`, `alerts`,
  * and, when present as finite positive numbers, `input.context_window` (`context_window_size`, `used_tokens`) with
- * `inputAt` (epoch ms), a fixed shape so external readers can read the context window.
+ * `inputAt` (epoch ms), matching the `agy` status line shape so external readers can read the context window.
  *
  * On any error the old one-line script (~/.claude/statusline.sh) runs in its place.
  *
@@ -73,6 +73,8 @@
  */
 import { closeSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
+import { codexCache, codexSources, refreshCodexReading, visibleCodexReading } from "./codex-cache.mjs";
+import { meterEnabled } from "./quota-meters.mjs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -89,7 +91,8 @@ const OV_STATE = join(process.env.OPENVIKING_HOME || join(HOME, ".openviking"), 
 const CACHE = join(process.env.XDG_CACHE_HOME || join(HOME, ".cache"), "claude-pi-footer");
 const FALLBACK = join(CLAUDE_DIR, "statusline.sh");
 const CACHE_VERSION = 1;
-const NO_REFRESH = process.env.PI_FOOTER_NO_REFRESH === "1";
+const READ_ONLY = process.argv.slice(2).includes("--report");
+const NO_REFRESH = READ_ONLY || process.env.PI_FOOTER_NO_REFRESH === "1";
 
 const readJson = path => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return undefined; } };
 const num = value => typeof value === "number" && Number.isFinite(value) ? value : undefined;
@@ -103,6 +106,7 @@ const load = rel => import(pathToFileURL(join(TENANTEXT, rel)).href);
  * removes temporary files of the cache folder that are older than one hour.
  */
 function writeJson(path, value) {
+  if (READ_ONLY) return;
   const temporary = `${path}.${process.pid}.tmp`;
   try { writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 }); renameSync(temporary, path); }
   catch (error) { try { unlinkSync(temporary); } catch { /* No temporary file. */ } throw error; }
@@ -267,7 +271,8 @@ function scanView(scan) {
  */
 async function accountStore() {
   try {
-    const store = await load("claude-code/scripts/claude-accounts.mjs");
+    // A tenantext checkout of before the shared/ folder has the module in claude-code/scripts/.
+    const store = await load("shared/claude-accounts.mjs").catch(() => load("claude-code/scripts/claude-accounts.mjs"));
     const root = store.accountsRoot();
     const sources = store.slotSources(root);
     const live = sources?.find(s => s.active);
@@ -289,7 +294,8 @@ function claudeLimits(input, now, scoped, slot) {
     if (used === undefined || (resetsAt !== undefined && resetsAt <= now)) return { name, unavailable: true };
     return { name, percent: Math.max(0, Math.min(100, 100 - used)), unavailable: false, resetsAt };
   };
-  const windows = [window("5h", reading.limits.five_hour), window("7d", reading.limits.seven_day), ...scoped].filter(Boolean);
+  // The footer shows no 5h window; the cache keeps `five_hour` as the status line JSON gives it.
+  const windows = [window("7d", reading.limits.seven_day), ...scoped].filter(Boolean);
   if (!windows.length) return undefined;
   return {
     state: "ok", summary: "ok", checkedAt: reading.at, staleAfter: 15 * 60_000, source: "claude-code", route: { state: "unknown" },
@@ -303,7 +309,8 @@ function slotLimits(source, now, pollMs, active = false) {
   if (due(now, at ?? -Infinity, pollMs, limits, own)) spawnRefresh(slot);
   if (at === undefined || now - at > 24 * 3_600_000) return undefined;
   const windows = limits.map(l => {
-    const name = l?.kind === "session" ? "5h" : l?.kind === "weekly_all" ? "7d" : l?.kind === "weekly_scoped" && typeof l.scope?.model?.display_name === "string"
+    // A `session` (5h) limit gives no window: the footer shows no 5h window.
+    const name = l?.kind === "weekly_all" ? "7d" : l?.kind === "weekly_scoped" && typeof l.scope?.model?.display_name === "string"
       ? l.scope.model.display_name.toLowerCase().replace(/[^a-z0-9 .-]/g, "").trim().slice(0, 12) || "model" : undefined;
     const resetsAt = resetTime(l?.resets_at);
     if (!name || num(l.percent) === undefined || resetsAt <= now) return undefined;
@@ -359,7 +366,9 @@ function scopedWindows(now, pollMs, source, switchedAt = 0) {
 /** One read-only request to the usage endpoint. It follows no redirect and reads no error body. Only the fields the footer reads are kept. */
 async function refreshUsage(slot) {
   mkdirSync(CACHE, { recursive: true, mode: 0o700 });
-  const accounts = slot ? await accountStore() : undefined;
+  if (slot && !meterEnabled("claude", slot)) return;
+  const accounts = await accountStore();
+  if (!slot && accounts) return;
   const source = accounts?.sources.find(s => s.slot === slot);
   if (slot && !source) return;
   // The lock makes the read and the claim below one step for the processes of this host.
@@ -396,7 +405,7 @@ async function refreshUsage(slot) {
 /** The health URLs of the Pi footer settings, with the same poll period. One check per period for all sessions. */
 async function healthChecks(settings, now) {
   const urls = Object.entries(settings.healthUrls ?? {}).filter(([source, url]) => ["OK", "OV"].includes(source) && typeof url === "string" && /^https?:\/\//.test(url));
-  if (!urls.length) return [];
+  if (READ_ONLY || !urls.length) return [];
   const path = join(CACHE, "health.json");
   const cached = readJson(path) ?? {};
   const period = settings.healthPollSeconds * 1000, timeout = Math.min(settings.healthTimeoutMs, 1000);
@@ -437,19 +446,20 @@ function pluginEnabled(name) {
 }
 
 /**
- * One `Claude` row, or with an account store one row per slot: the live slot from the status line JSON, the others from
+ * One `Claude` account, or with an account store one account per slot: the live slot from the status line JSON, the others from
  * their readings. A session that started before the last switch can still use the old account, so its JSON does not go on
- * the live row: that row then shows the slot's own reading, and the session's chips are not cached.
+ * the live slot: that slot then shows its own reading, and the session's chips are not cached.
  */
 async function anthropicRows(input, now, pollMs) {
   const accounts = await accountStore();
   if (!accounts) return claudeLimits(input, now, scopedWindows(now, pollMs));
   const duration = num(input.cost?.total_duration_ms);
-  const current = duration !== undefined && now - duration >= accounts.switchedAt;
+  const showLive = meterEnabled("claude", accounts.live.slot);
+  const current = showLive && duration !== undefined && now - duration >= accounts.switchedAt;
   const fromSession = current ? claudeLimits(input, now, scopedWindows(now, pollMs, accounts.live, accounts.switchedAt), accounts.live.slot) : undefined;
-  const fromReading = current ? undefined : slotLimits(accounts.live, now, pollMs, true);
+  const fromReading = !showLive || current ? undefined : slotLimits(accounts.live, now, pollMs, true);
   const live = fromSession ?? (fromReading ? { accounts: [fromReading.account], checkedAt: fromReading.checkedAt } : undefined);
-  const others = accounts.sources.filter(s => !s.active).map(s => slotLimits(s, now, pollMs)).filter(Boolean);
+  const others = accounts.sources.filter(s => !s.active && meterEnabled("claude", s.slot)).map(s => slotLimits(s, now, pollMs)).filter(Boolean);
   if (!live && !others.length) return undefined;
   const rows = [...(live ? live.accounts : []), ...others.map(o => o.account)].sort((a, b) => a.order - b.order);
   // Keep the oldest reading's time, but allow the same two polls and retry interval as slotLimits.
@@ -499,60 +509,37 @@ const quotaFloor = healthPollSeconds => 2 * healthPollSeconds * 1000 + 30_000 + 
  * rule of `accountLimits` (status.ts:62-69, token-file.ts `tokenFileNoLogin`): a `tokenFile` decides alone; without one, the
  * key of the account in <profile>/auth.json. A configured account without a login gets no row here (Pi shows `no login`).
  */
-async function codexAccounts() {
+async function codexAccounts(writable) {
   if (!profileExtension("codex-accounts")) return undefined;
   const [{ codexAccountsSettingsPath, loadCodexAccountsSettings }, { tokenFileNoLogin }] = await Promise.all([
     load("extensions/codex-accounts/config.ts"), load("extensions/codex-accounts/token-file.ts")]);
   let settings;
   try { settings = loadCodexAccountsSettings(codexAccountsSettingsPath(PROFILE)); } catch { return undefined; }
-  const exists = path => { try { return statSync(path).isFile(); } catch { return false; } };
-  const present = settings.accounts.filter(a => a.tokenFile ? exists(a.tokenFile) && !tokenFileNoLogin(a.tokenFile) : profileCredential(a.provider) !== undefined);
-  return { settings, present };
+  const cache = codexCache(PROFILE, HOME);
+  return { settings, cache, ...codexSources(settings, PROFILE, tokenFileNoLogin, cache, writable) };
 }
 async function codexRows(now, adapters, footer) {
-  const found = await codexAccounts();
+  const found = await codexAccounts(!NO_REFRESH);
   if (!found?.present.length) return undefined;
   const pollMs = Math.max(CODEX_POLL_SECONDS, footer.healthPollSeconds) * 1000;
-  const stored = readJson(quotaPath("codex-usage"));
+  const { stored } = found;
   if (quotaDue(now, stored, pollMs)) spawnScript(["--refresh-quota", "codex"]);
   const snapshot = stored?.snapshot;
   if (!snapshot || !Array.isArray(snapshot.accounts)) return undefined;
   const accounts = snapshot.accounts.filter(a => a?.login !== false && found.present.some(p => p.provider === a?.provider));
-  if (!accounts.length) return undefined;
-  return adapters.codexStatus({ ...snapshot, accounts }, now, quotaFloor(pollMs / 1000));
+  const visible = visibleCodexReading({ ...snapshot, accounts }, stored.goodAt, now);
+  if (!visible.accounts.length) return undefined;
+  return adapters.codexStatus(visible, now, quotaFloor(pollMs / 1000));
 }
-/** Mirrors CREDENTIAL_ERRORS and CACHED_LIMITS_MS of codex-accounts/status.ts:27-31: a credential failure keeps the last good reading. */
-const CODEX_CREDENTIAL_ERRORS = new Set(["Token file unreadable or expired", "OAuth access token not found", "HTTP 401"]);
 async function refreshCodex() {
-  const found = await codexAccounts();
+  const found = await codexAccounts(true);
   if (!found?.present.length) return;
   const footer = profileSettings("ops-footer") ?? {};
   const pollMs = Math.max(CODEX_POLL_SECONDS, num(footer.healthPollSeconds) ?? 60) * 1000;
-  await withLock("codex-usage", async () => {
-    const previous = readJson(quotaPath("codex-usage")) ?? {};
-    if (!quotaDue(Date.now(), previous, pollMs)) return;
-    writeJson(quotaPath("codex-usage"), { ...previous, attemptAt: Date.now() });
-    // Pi's own credential reader reads the auth.json of PI_CODING_AGENT_DIR; it must be the profile before the first import.
-    process.env.PI_CODING_AGENT_DIR = PROFILE;
-    const { createCodexStatus, collectLimitsFor, CACHED_LIMITS_MS, CODEX_STATUS_EVENT } = await load("extensions/codex-accounts/status.ts");
-    let snapshot;
-    // The status object of the extension with a bus of one listener: it publishes the same snapshot as in a Pi session.
-    const pi = { events: { emit: (event, value) => { if (event === CODEX_STATUS_EVENT) snapshot = value; }, on: () => () => {} }, on: () => {} };
-    const status = createCodexStatus(pi, found.settings.accounts, collectLimitsFor(found.settings.explicit === true));
-    const results = await status.refresh({});
-    if (!snapshot?.checkedAt || !results.length) return;
-    const at = Date.now(), goodAt = { ...(previous.goodAt ?? {}) };
-    const accounts = snapshot.accounts.map(account => {
-      if (account.state === "ok") { goodAt[account.provider] = at; return account; }
-      const error = results.find(r => r.account.provider === account.provider)?.result?.error;
-      const last = previous.snapshot?.accounts?.find(a => a?.provider === account.provider && a.state !== "error" && a.login !== false);
-      const lastAt = num(goodAt[account.provider]);
-      const reset = last?.windows?.some(w => w.resetsAt !== undefined && Date.parse(w.resetsAt) <= at);
-      return CODEX_CREDENTIAL_ERRORS.has(error) && last && lastAt !== undefined && !reset && at - lastAt < CACHED_LIMITS_MS
-        ? { ...last, state: "unknown", ...(account.subscription ? { subscription: account.subscription } : {}) } : account;
-    });
-    writeJson(quotaPath("codex-usage"), { attemptAt: Date.now(), at, goodAt, snapshot: { ...snapshot, accounts } });
-  });
+  const { cache } = found;
+  // The Pi credential reader needs the selected profile before the first status import.
+  process.env.PI_CODING_AGENT_DIR = PROFILE;
+  await refreshCodexReading(cache, found.settings, pollMs, () => load("extensions/codex-accounts/status.ts"), found);
 }
 
 /**
@@ -673,7 +660,8 @@ function footerPaint(theme, ansiPaint, plainPaint) {
 // --- Compose ------------------------------------------------------------------------------------------------------
 
 /**
- * Context window fields for session-<id>.json, in the fixed input.context_window / inputAt shape. Keeps only finite positive numbers: context_window_size and the computed used_tokens.
+ * Context window fields for session-<id>.json, following the input.context_window / inputAt shape of the agy status
+ * line. Keeps only finite positive numbers: context_window_size and the computed used_tokens.
  */
 export function sessionContextWindow(input) {
   const window = input?.context_window;
@@ -699,7 +687,7 @@ async function main(raw) {
     load("extensions/ops-footer/render.ts"), load("extensions/context-meter/snapshot.ts"),
     load("extensions/ops-footer/git.ts"), load("extensions/ops-footer/adapters.ts"),
   ]);
-  mkdirSync(CACHE, { recursive: true, mode: 0o700 });
+  if (!READ_ONLY) mkdirSync(CACHE, { recursive: true, mode: 0o700 });
 
   // The row budget and the thresholds are the ones of the Pi footer on this machine.
   const footer = readJson(join(PI_AGENT, "ops-footer", "settings.json")) ?? {};
@@ -784,7 +772,7 @@ async function main(raw) {
 
   try { writeJson(cachePath, cache); } catch { /* The cache is optional. */ }
   // Remove the caches of old sessions now and then.
-  if (now % 100 === 0) {
+  if (!READ_ONLY && now % 100 === 0) {
     for (const name of readdirSync(CACHE)) {
       if (!name.startsWith("session-")) continue;
       try { if (now - statSync(join(CACHE, name)).mtimeMs > 14 * 86_400_000) rmSync(join(CACHE, name)); } catch { /* Another session removed it. */ }
@@ -804,6 +792,7 @@ async function cli(argv) {
     process.on(signal, () => process.exit(128 + ({ SIGHUP: 1, SIGINT: 2, SIGTERM: 15 })[signal]));
   }
   const at = flag => argv.indexOf(flag);
+  if (READ_ONLY) return main("{}");
   const refreshQuotaArg = at("--refresh-quota") >= 0 ? argv[at("--refresh-quota") + 1] : undefined;
   if (refreshQuotaArg) {
     try { await refreshQuota(refreshQuotaArg); } catch (error) { if (process.env.PI_FOOTER_DEBUG) console.error(error); }

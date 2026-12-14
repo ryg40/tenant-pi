@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { HARNESS_TOOLS, refusal, scriptRule, scriptsDir } from "../../claude-code/scripts/bash-mode-rules.mjs";
+import { HARNESS_TOOLS, refusal, scriptRule, scriptsDir } from "../../shared/bash-mode-rules.mjs";
 
 /** The custom entry of the session that keeps the switch, so a reload or a resume of the session keeps it. */
 export const ENTRY_TYPE = "bash-mode";

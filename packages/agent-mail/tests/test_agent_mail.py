@@ -32,7 +32,7 @@ if str(PKG_DIR) not in sys.path:
 import agent_mail as am  # noqa: E402
 
 SAMPLE_IDENT = {
-    "harness": "pi",
+    "harness": "agy",
     "model": "test-model",
     "host": "host-a",
     "pane": "p1",
@@ -363,7 +363,7 @@ class HeaderBuilderTests(unittest.TestCase):
         self.assertIn("## Finding\n", body)
         self.assertIn("## Evidence\n", body)
         self.assertIn("## Requested action\n", body)
-        self.assertIn("harness: pi", body)
+        self.assertIn("harness: agy", body)
         self.assertIn("model: test-model", body)
         self.assertIn("host: host-a", body)
         self.assertIn("pane: p1", body)
@@ -631,7 +631,7 @@ class ForgejoLifecycleTests(unittest.TestCase):
             "AGENT_MAIL_CACHE_DIR": self.cache_dir,
             "AGENT_MAIL_ROLE": role,
             "AGENT_MAIL_HOST": host,
-            "AGENT_MAIL_HARNESS": "pi",
+            "AGENT_MAIL_HARNESS": "agy",
             "AGENT_MAIL_MODEL": "test-model",
             "AGENT_MAIL_PANE": "p1",
             "PATH": "",

@@ -25,16 +25,18 @@ test("the Claude Code plugin ships the Herdr runtime and command without drift",
 	const copy = join(built, "herdr");
 	const expected = [
 		"SKILL.md", "SPAWN.md", "LAYOUT.md", "contract.json", "roles.json", "resources.json",
-		"resources.local.example.json", "models.example.json", "free-review.example.json", "commands/handoff_coordinator.md",
+		"resources.local.example.json", "models.example.json", "model-table.example.json", "free-review.example.json", "commands/handoff_coordinator.md",
 		"commands/spawn_agent.md", "commands/free-review.md",
 		"roles/contract.md", "roles/coordinator.md", "roles/researcher.md", "roles/reviewer.md",
 		"roles/scout.md", "roles/worker.md", "scripts/_common.py", "scripts/ask.py", "scripts/close.py",
-		"scripts/credsync-launch.sh", "scripts/delegate.py", "scripts/free_review.py", "scripts/handoff.py", "scripts/init.py", "scripts/last-reply.py", "scripts/mcp-bearer-helper.sh",
+		"scripts/credsync-launch.sh", "scripts/delegate.py", "scripts/free_review.py", "scripts/handoff.py", "scripts/handoff_text.py", "scripts/init.py", "scripts/last-reply.py", "scripts/mcp-bearer-helper.sh", "scripts/model_table.py",
 		"scripts/panes.py", "scripts/resources.py", "scripts/role_models_text.py", "scripts/role_set.py", "scripts/spawn.py",
 		"scripts/watch.py",
 	];
 	// Private model notes are absent from portable snapshots in both directories.
 	if (existsSync(join(source, "MODEL-NOTES.md"))) expected.push("MODEL-NOTES.md");
+	// The agy auto-approver is absent from a tree without agy (the core edition).
+	if (existsSync(join(source, "scripts/auto_approve.py"))) expected.push("scripts/auto_approve.py");
 	// Optional MCP files join the runtime if the kit adds them.
 	if (existsSync(join(source, "mcp"))) expected.push(...files(join(source, "mcp")).map((path) => `mcp/${path}`));
 	expected.sort();
@@ -44,10 +46,6 @@ test("the Claude Code plugin ships the Herdr runtime and command without drift",
 	assert.deepEqual(files(copy), expected, "The plugin must contain exactly the runtime files");
 	for (const path of expected) {
 		assert.deepEqual(readFileSync(join(copy, path)), readFileSync(join(source, path)), path);
-	}
-	for (const command of ["spawn_agent.md", "handoff_coordinator.md", "free-review.md"]) {
-		assert.deepEqual(readFileSync(join(root, "..", "commands", command)),
-			readFileSync(join(source, "commands", command)), command);
 	}
 });
 

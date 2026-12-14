@@ -28,9 +28,9 @@ const AGY_NO_ACCOUNT = 2;
  */
 const AGY_SIGN_IN_TEXT = /authentication required/i;
 
-/** A group that is not on the row: only `/ops-footer report` shows it. */
+/** A group that is not the Gemini group. The row shows the first group whose name starts with Claude; `/ops-footer report` shows each. */
 export interface AntigravityGroup { name: string; windows: LimitsWindow[] }
-/** `windows`: the `5h` and `7d` windows of the Gemini group. No windows: no row. */
+/** `windows`: the `7d` window of the Gemini group. The 5h buckets are left out. */
 export interface AntigravityReading { windows: LimitsWindow[]; other: AntigravityGroup[] }
 /**
  * `none`: no row, with the reason for the report. `failed`: keep the last reading; `retryMs`: another session is still
@@ -48,26 +48,25 @@ const finite = (value: unknown): number | undefined => typeof value === "number"
  */
 const groupName = (value: unknown): string | undefined =>
   typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9 .,&()+-]{0,47}$/.test(value) && /(?:^|\s)models$/i.test(value) ? value : undefined;
-const BUCKET_WINDOWS: Readonly<Record<string, string>> = { "5h": "5h", weekly: "7d" };
 const resetEpoch = (value: unknown): number | undefined => {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return;
   const time = Date.parse(value);
   return Number.isFinite(time) ? time : undefined;
 };
-/** The `5h` window, then the `7d` window. A bucket of another window, or with no valid fraction, is left out. */
+/** The `7d` window. Only a `weekly` bucket with a valid fraction is accepted. */
 function bucketWindows(buckets: unknown): LimitsWindow[] {
-  const found = new Map<string, LimitsWindow>();
   for (const raw of Array.isArray(buckets) ? buckets.slice(0, 8) : []) {
-    const b = record(raw), name = BUCKET_WINDOWS[String(b?.window)];
-    const fraction = finite(b?.remaining_fraction);
-    if (!b || !name || found.has(name) || fraction === undefined || fraction < 0 || fraction > 1) continue;
-    found.set(name, { name, percent: fraction * 100, unavailable: false, resetsAt: resetEpoch(b.reset_time) });
+    const b = record(raw);
+    if (!b || b.window !== "weekly") continue;
+    const fraction = finite(b.remaining_fraction);
+    if (fraction === undefined || fraction < 0 || fraction > 1) continue;
+    return [{ name: "7d", percent: fraction * 100, unavailable: false, resetsAt: resetEpoch(b.reset_time) }];
   }
-  return ["5h", "7d"].flatMap(name => found.has(name) ? [found.get(name)!] : []);
+  return [];
 }
 /**
  * The reading of the `/usage` payload. `undefined`: an unknown shape. A known shape with no Gemini group gives a reading
- * with no windows, so no row. Only the group names, the windows, the fractions and the reset times are read.
+ * with no windows; with no Claude group either, no row. Only the group names, the windows, the fractions and the reset times are read.
  */
 export function parseAntigravityUsage(payload: unknown): AntigravityReading | undefined {
   const groups = record(record(record(payload)?.command)?.data)?.groups;
@@ -114,7 +113,8 @@ export const antigravityReadingPath = (env: NodeJS.ProcessEnv = process.env, hom
 interface Stored { at?: number; attemptAt?: number; backoffAt?: number; backoffUntil?: number; reading?: AntigravityReading }
 const storedWindows = (value: unknown): LimitsWindow[] => (Array.isArray(value) ? value.slice(0, 2) : []).flatMap(raw => {
   const w = record(raw), percent = finite(w?.percent);
-  if (!w || (w.name !== "5h" && w.name !== "7d") || percent === undefined || percent < 0 || percent > 100) return [];
+  // A `5h` window of an older file is left out.
+  if (!w || w.name !== "7d" || percent === undefined || percent < 0 || percent > 100) return [];
   return [{ name: w.name, percent, unavailable: false, resetsAt: finite(w.resetsAt) }];
 });
 function load(path: string): Record<string, unknown> {

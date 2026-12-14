@@ -36,7 +36,7 @@ The request is read-only. It times out after 15 seconds. It follows no redirect.
 | `seven_day` | `7d` window |
 | `seven_day_opus` | `opus` window, when the field is not null |
 | `seven_day_sonnet` | `sonnet` window, when the field is not null |
-| `limits` | Each entry adds a window that the keys above did not give. `kind` `session` is the `5h` window and `weekly_all` the `7d` window. An entry with `kind` `weekly_scoped` and a model name in `scope.model.display_name` takes the model name in lower case as its label, for example `fable`. `percent` is the percent used. The footer shows only the labels that it knows: `5h`, `7d`, `opus`, `sonnet` and `fable` |
+| `limits` | Each entry adds a window that the keys above did not give. `kind` `session` is the `5h` window and `weekly_all` the `7d` window. An entry with `kind` `weekly_scoped` and a model name in `scope.model.display_name` takes the model name in lower case as its label, for example `fable`. `percent` is the percent used. The footer shows only the labels that it knows: `7d`, `opus`, `sonnet` and `fable` |
 | `utilization` | The percent used, 0 to 100. The meter shows `100 - utilization`, limited to 0 to 100 |
 | `resets_at` | The reset time. The extension converts it to a UTC time with milliseconds |
 
@@ -63,8 +63,8 @@ The meter tries each active credential in order. HTTP 401 or 403 moves to the ne
 
 | State | Footer |
 | --- | --- |
-| A source gives a reading | A `Claude` row (short form `CL`) after the Codex accounts and before Copilot: `Claude [5h 72%] [7d 41%]` |
-| An account store of `claude-account` exists | One row per slot, `Claude1`, `Claude2` and `Claude3` (short forms `CL1`, `CL2`, `CL3`). `*` marks the slot of the live login. See [Claude accounts](claude-accounts.md#meters) |
+| A source gives a reading | A `Claude` row (short form `CL`) after the Codex accounts and before Copilot: `Claude [7d 41%]` |
+| An account store of `claude-account` exists | One `Claude` row with each slot, `Claude1`, `Claude2` and `Claude3` (short forms `CL1`, `CL2`, `CL3`). `*` marks the slot of the live login. See [Claude accounts](claude-accounts.md#meters) |
 | No active credential, or `mode: off` | Nothing, and no request. An earlier reading is not reused |
 | An active credential, but the request fails or the response has no known window (`mode: auto`), with an earlier good reading | The row stays with the last good reading and no error chip. The snapshot state is `unknown`. This lasts until a window of that reading resets, or until the reading is 24 hours old |
 | The same failure with no earlier good reading, or after that limit | Nothing. `/anthropic-usage` shows the fixed error text |
@@ -119,6 +119,6 @@ Optional file: `~/.pi/agent/anthropic-usage/settings.json` (or under `PI_CODING_
 
 The token stays inside the Authorization header. The bus snapshot, the footer, `/anthropic-usage` and the doctor name the source id, never the value and never a file path. The snapshot holds only the state, a fixed error text, the source id, the plan, the window labels, the percents and the reset times. Error text is one of a fixed set of strings, for example `HTTP 401`.
 
-The footer adapter accepts only the window labels `5h`, `7d`, `opus`, `sonnet` and `fable`, the source ids `claude-code` and `pi`, the slots `1` and `2`, and the five plan values. Any other value does not cross. A slot entry crosses only as its slot, its active mark, its state, its plan and its windows: no token, path or email.
+The footer adapter accepts only the window labels `7d`, `opus`, `sonnet` and `fable` (a `5h` window does not cross), the source ids `claude-code` and `pi`, the slots `1` and `2`, and the five plan values. Any other value does not cross. A slot entry crosses only as its slot, its active mark, its state, its plan and its windows: no token, path or email.
 
 Warning: The extension reads a live OAuth access token from a file of another program. Keep `~/.claude/.credentials.json` at mode `0600`.

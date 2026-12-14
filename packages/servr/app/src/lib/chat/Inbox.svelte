@@ -368,6 +368,12 @@
 											{/if}
 										</div>
 									{/if}
+									{#each view.notices as notice, index}
+										<p class="q-status" role="status" data-tone={notice.tone}>
+											Earlier response: {notice.words}
+											<button type="button" onclick={() => inbox.dismiss(row.address, index)}>Dismiss</button>
+										</p>
+									{/each}
 								</article>
 							{/each}
 						</div>

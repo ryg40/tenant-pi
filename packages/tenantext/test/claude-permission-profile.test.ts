@@ -265,6 +265,23 @@ test("standalone installation is opt-in, idempotent and preserves every unrelate
 	f.unchanged();
 });
 
+test("account installation keeps an unrelated codex-account and refuses a linked bin folder", () => {
+	const f = fixture();
+	const dir = join(f.home, ".local", "bin");
+	mkdirSync(dir, { recursive: true });
+	const conflict = join(dir, "codex-account");
+	writeFileSync(conflict, "keep");
+	assert.equal(f.run(installer, ["--account"]).status, 2);
+	assert.equal(readFileSync(conflict, "utf8"), "keep");
+	assert.equal(existsSync(join(dir, "claude-account")), false);
+	const home = join(f.home, "linked");
+	mkdirSync(join(home, ".local"), { recursive: true });
+	symlinkSync(f.bin, join(home, ".local", "bin"));
+	assert.equal(f.run(installer, ["--account"], { HOME: home }).status, 2);
+	for (const name of ["claude-account", "codex-account"]) assert.equal(existsSync(join(f.bin, name)), false);
+	f.unchanged();
+});
+
 test("the slot installation keeps an unrelated claude2 and creates no claude1", () => {
 	const f = fixture();
 	const directory = join(f.home, ".local", "bin");

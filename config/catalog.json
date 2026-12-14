@@ -58,6 +58,17 @@
       "docs": "docs/guides/providers.md"
     },
     {
+      "name": "context-window",
+      "group": "tenantext",
+      "title": "Session context window",
+      "description": "Limits the context window of the selected pane model.",
+      "when_on": "Pi lowers the window to TENANTEXT_CONTEXT_WINDOW only for TENANTEXT_LIMITS_MODEL at startup and on selection. The model settings stay unchanged.",
+      "when_off": "Pi uses the configured context window.",
+      "default": "on",
+      "needs": [],
+      "docs": "docs/guides/modules.md"
+    },
+    {
       "name": "context-meter",
       "group": "tenantext",
       "title": "Context meter",
@@ -137,10 +148,21 @@
     {
       "name": "settled-compact",
       "group": "tenantext",
-      "title": "Compact after the run",
-      "description": "Compacts the session one time when a run ends at 200,000 context tokens or more.",
-      "when_on": "When a turn ends at the threshold, the extension waits until the run is finished and then compacts. TENANTEXT_COMPACT_AT_TOKENS sets another threshold; 0 or off turns it off.",
+      "title": "Compact at a token limit",
+      "description": "Compacts after the run at 400,000 tokens by default, or between turns at a pane limit.",
+      "when_on": "TENANTEXT_COMPACT_AT_TOKENS sets the default; 0 or off disables it. TENANTEXT_PANE_COMPACT_AT_TOKENS applies instead at turn end only for TENANTEXT_LIMITS_MODEL.",
       "when_off": "Only Pi's own auto-compaction and /compact compact the session.",
+      "default": "on",
+      "needs": [],
+      "docs": "docs/guides/modules.md"
+    },
+    {
+      "name": "hide-huggingface",
+      "group": "tenantext",
+      "title": "Hide Hugging Face provider",
+      "description": "Hides Pi's built-in Hugging Face provider from /login, /model, /scoped-models, and pi --list-models.",
+      "when_on": "Registers a native replacement for huggingface with no authentication methods and no models. It makes no network request.",
+      "when_off": "Pi's built-in Hugging Face provider stays visible in /login, /model, /scoped-models, and pi --list-models.",
       "default": "on",
       "needs": [],
       "docs": "docs/guides/modules.md"
@@ -155,6 +177,17 @@
       "default": "off",
       "needs": [],
       "docs": "packages/tenantext/docs/bench-meter.md"
+    },
+    {
+      "name": "end-turn-dialog",
+      "group": "tenantext",
+      "title": "Report questions",
+      "description": "Reminds the coordinator to ask about open actions in the last dummies report.",
+      "when_on": "With dummies on and the question tool active, Pi can send one follow-up to the model before the run ends.",
+      "when_off": "The coordinator must remember to open the dialog without a reminder.",
+      "default": "on",
+      "needs": [],
+      "docs": "docs/guides/modules.md"
     },
     {
       "name": "next-prompt",
@@ -227,7 +260,7 @@
       "group": "memory",
       "title": "Memory search",
       "description": "The Pi tool memory_find and its skill: one search of OpenViking, Hermes and the personal LLM Wiki for a question about earlier work, with at most 4 excerpts in the reply. --with all leaves it out.",
-      "when_on": "The installer adds packages/memory-chain to the profile. The tool sends the query to the memory stores that the profile has (the OpenViking server through openviking_find, Hermes and the wiki read locally) and, when one is set up, to the decision model on a loopback address with DECISION_API_KEY. Its guidelines go into each system prompt of the profile.",
+      "when_on": "The installer adds packages/memory-chain to the profile. The tool sends the query to the memory stores that the profile has (the OpenViking server through openviking_find, Hermes and the wiki read locally) and, when one is set up, to the decision model on a loopback address with DECISION_API_KEY. Its guidelines go into each system prompt of the profile. With agy too, agy gets the skill, its rule and one allow rule for its search command.",
       "when_off": "No memory_find tool. The memory tools of the other modules keep working, one at a time.",
       "default": "off",
       "needs": ["consent", "node24"],
@@ -304,7 +337,7 @@
       "group": "skills",
       "title": "Artifact uploads",
       "description": "The artifactr skill and command: store an HTML or Markdown file in the artifactr store and get a view link of the artifactr page of servr. It comes with servr.",
-      "when_on": "After a secret scan, a file goes into the store ~/.local/share/tenant-artifactr/store of this computer, with scratch files of the scan. With artifactr setup --remote HOST, it goes over SSH into the store of HOST instead. The install writes no configuration, needs no token and starts no server. The view link is confidential. With a retention set by artifactr retention, the server deletes the older artifacts.",
+      "when_on": "After a secret scan, a file goes into the store ~/.local/share/tenant-artifactr/store of this computer, with scratch files of the scan. With artifactr setup --remote HOST, it goes over SSH into the store of HOST instead. On the store host, servr can run server/artifactr_thumbnail.py in Bubblewrap to save a static picture for each version. The index shows 15 rows or 12 cards per page. The install writes no configuration, needs no token and starts no server. The view link is confidential. With a retention set by artifactr retention, the server deletes the older artifacts.",
       "when_off": "Pi does not load the skill. Other ways to publish a file still work.",
       "default": "ask",
       "needs": ["consent"],
@@ -333,11 +366,22 @@
       "docs": "docs/guides/modules.md#heliumpublic"
     },
     {
+      "name": "confluence",
+      "group": "skills",
+      "title": "Confluence pages",
+      "description": "The confluence skill and the wrapper confluence-kit: read and search Confluence pages with the confluence command of confluence-cli, which you install yourself. The wrapper refuses writes unless TENANT_CONFLUENCE_WRITES=1: a guard against mistakes, not a security boundary. --with all leaves it out.",
+      "when_on": "The installer adds packages/confluence to the profile, links ~/.local/bin/confluence-kit and, when ~/.claude exists, links the skill to ~/.claude/skills/confluence. It installs no third-party code, writes no configuration and sends no request. At run time confluence-cli sends your Confluence credentials to your Confluence site, and pages enter the conversation and go to the model provider. The wrapper runs confluence read-only and refuses each change and delete unless its environment holds TENANT_CONFLUENCE_WRITES=1. The skill tells the agent never to set that variable and never to call confluence directly. This guards against mistakes and is not a security boundary: for a hard limit, give the session a Confluence account or API token that can only read. The read commands export, attachments --download, convert -o and edit -o write local files, also over an existing file.",
+      "when_off": "Pi does not load the skill. The confluence command and its config stay as you set them up.",
+      "default": "off",
+      "needs": ["consent", "credentials"],
+      "docs": "docs/guides/modules.md#confluence"
+    },
+    {
       "name": "agent-mail",
       "group": "skills",
       "title": "Agent mail",
       "description": "Agent mail between the agents of team members, as entries of the private development tracker: the agent_mail.py command, its skill, and hooks that add one line to the session when mail waits. --with all leaves it out.",
-      "when_on": "The installer adds packages/agent-mail to the profile (Pi loads its extension and skill), writes a copy of agent_mail.py and of the kit .gitleaks.toml to ~/.local/share/tenant-pi/agent-mail, links ~/.local/bin/agent_mail.py to that copy and, when ~/.claude exists, links the skill and installs the Claude Code plugin agent-mail@agent-mail from packages/agent-mail. The install makes no tracker call. At run time the hooks read the tracker of the repository with GITEA_TOKEN at most once in 5 minutes: TRACKER_API, or git config tracker.api only when its host is in AGENT_MAIL_TRUSTED_HOSTS; a send, claim, reply, close or init writes to it only after the owner's word.",
+      "when_on": "The installer adds packages/agent-mail to the profile (Pi loads its extension and skill), writes a copy of agent_mail.py and of the kit .gitleaks.toml to ~/.local/share/tenant-pi/agent-mail, links ~/.local/bin/agent_mail.py to that copy and, when ~/.claude exists, links the skill and installs the Claude Code plugin agent-mail@agent-mail from packages/agent-mail. With agy too, agy gets the skill, the rule agent-mail.md and the allow rule command(python3 <home>/.local/share/tenant-pi/agent-mail/agent_mail.py check). The install makes no tracker call. At run time the hooks read the tracker of the repository with GITEA_TOKEN at most once in 5 minutes: TRACKER_API, or git config tracker.api only when its host is in AGENT_MAIL_TRUSTED_HOSTS; a send, claim, reply, close or init writes to it only after the owner's word.",
       "when_off": "The installer adds nothing of the module. An earlier package entry of the profile, command copy, link and plugin stay until you remove them; while the package entry stays, Pi still loads the extension and the skill, and while the plugin stays, Claude Code still runs the hooks.",
       "default": "off",
       "needs": ["consent", "credentials"],
@@ -421,6 +465,19 @@
       "docs": "docs/herdr-setup.md"
     },
     {
+      "name": "agy",
+      "group": "herdr",
+      "title": "Antigravity CLI (agy)",
+      "description": "The kit parts for the agy command of Antigravity CLI: the Simplified English reply style, the kit rules, the kit skills, the kit command rules and, with the OpenViking Claude Code plugin, the OpenViking memory hooks. --with all leaves it out.",
+      "when_on": "The installer links two rule files (one more with the servr module, one more with the memory-search module and one more with the agent-mail module) and the kit skills into ~/.gemini/config and writes the hooks.json key tenant-kit. A run without memory-search also removes a link of its skill or rule that you made by hand into the clone. With the skills herdr, dummies, okknow, heliumpublic, memory-search and agent-mail, it writes sandbox rules into ~/.gemini/antigravity-cli/settings.json: these let the Herdr pane scripts, page.py, state.py status, three read-only okknow commands, the five allowed command prefixes of heliumpublic (tab, get, snapshot, screenshot and open), the memory-search command and the mail check python3 <home>/.local/share/tenant-pi/agent-mail/agent_mail.py check leave the agy terminal sandbox with no question. tab also opens and closes a tab, open navigates, and screenshot writes a local file. With the OpenViking plugin, it also writes the hooks.json key openviking, an MCP entry and three read-only allow rules; the hooks send the conversation of agy to your OpenViking server. Each other file and key stays, and a changed JSON file gets one backup. It also sets the statusLine key of that file to the ops-footer status line of the kit when the key is absent or equal to its record ~/.gemini/config/tenant-kit-statusline.json. At run time the status line sends the usage requests of the active Pi profile (Codex, Claude, Copilot, agy /usage) and the health GET requests of its healthUrls in a detached background run; see docs/guides/privacy.md. With mcp-codemode too, it runs npm ci in packages/agy-codemode when node cannot load the two dependencies of the server (when both load, it runs no npm ci and does not compare their versions with the lock file), and writes the codemode MCP server of the kit into mcp_config.json with its record ~/.gemini/config/tenant-kit-codemode-entry.json, its list file ~/.gemini/config/tenant-kit-codemode.json when absent, and the allow rule mcp(codemode/codemode_read): a script that calls only the read-only tools of the list runs with no question, and agy asks before each other script. It needs a folder ~/.gemini/config: run agy one time and sign in first. It never installs agy and never reads the login.",
+      "when_off": "agy has none of the kit parts. A later run without it removes nothing: python3 scripts/kit_agy.py remove in the clone removes them. A run with agy and without mcp-codemode removes the codemode server entry and its rule, and keeps the list file.",
+      "default": "off",
+      "needs": [
+        "consent"
+      ],
+      "docs": "docs/guides/modules.md#agy"
+    },
+    {
       "name": "mcp",
       "group": "mcp",
       "title": "MCP adapter",
@@ -478,10 +535,10 @@
     {
       "name": "shell-rc",
       "group": "shell",
-      "title": "Shell alias",
-      "description": "A marked block with an alias for the launcher of the profile, in ~/.bashrc, or in .zshrc in ZDOTDIR or your home.",
-      "when_on": "You type the profile name to start Pi with this profile. The installer backs up the file first.",
-      "when_off": "No alias. You run the launcher directly, or start Pi with PI_CODING_AGENT_DIR set.",
+      "title": "Shell aliases",
+      "description": "Aliases for the profile name, pi and pi-core in ~/.bashrc or in .zshrc in ZDOTDIR or your home.",
+      "when_on": "You type pi or the profile name to start this profile. The installer backs up the startup file first.",
+      "when_off": "The installer leaves existing aliases alone.",
       "default": "ask",
       "needs": [],
       "docs": "INSTALL.md#run-installsh"
@@ -490,9 +547,9 @@
       "name": "launcher",
       "group": "shell",
       "title": "Profile launcher",
-      "description": "A small script in ~/.local/bin that starts the selected runtime with this profile.",
-      "when_on": "It sets the profile and PATH, clears an inherited session directory and can start through the credsync launch wrapper. It records the runtime path; run an upgrade after you move Pi or Node. It keeps configurations apart; it is not an OS sandbox.",
-      "when_off": "No launcher; you start Pi by hand.",
+      "description": "Commands in ~/.local/bin: pi links to the named launcher. pi-core runs Pi directly with ~/.pi/core.",
+      "when_on": "Both commands clear the inherited session directory. Only the named launcher uses the profile and optional credsync wrapper. Upgrade after you move Pi or Node.",
+      "when_off": "The installer leaves existing launchers alone.",
       "default": "ask",
       "needs": [],
       "docs": "INSTALL.md#run-installsh"

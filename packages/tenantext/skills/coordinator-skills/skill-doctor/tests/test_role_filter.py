@@ -1,6 +1,7 @@
 """The collector selects sessions by Herdr role (--role).
 
-The fixtures are synthetic. A session with no role prompt file counts as a coordinator session.
+The fixtures are synthetic. A session with no role prompt file counts as a coordinator session. The agy cases live in
+the separate agy source test suite of the full edition and leave the core edition with the agy fixture.
 Run: python3 -m unittest discover -s skills/coordinator-skills/skill-doctor/tests
 """
 import json

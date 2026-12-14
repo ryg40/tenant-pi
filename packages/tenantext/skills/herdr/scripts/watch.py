@@ -1,35 +1,118 @@
 #!/usr/bin/env python3
-"""Wait until a result file exists and is not empty. The panel of Claude Code names the wait.
+"""Wait until a result file exists and is not empty. The panel of Claude Code and the status line of agy name the wait.
 
 Usage: watch.py --pane <pane-id> --file <path> [--timeout SECONDS] [--blocked]
+       watch.py --collect [--peek] [--session ID] [--delivered KEY:OUTCOME,...] [--json]
+       watch.py --ack KEY:OUTCOME,... [--session ID] [--json]
+       watch.py --show <key>
+       watch.py --register --pane <pane> (--prompt-file <file> [--held] | --wait-only) [--result <file>]
+                [--timeout SECONDS] [--label TEXT] [--session ID]
+       watch.py --task <key> --space <space> [--wait-only] [--timeout SECONDS]
+       watch.py --stop <key>
 
 The pane is the target that writes the file. The command writes the watch record of ask.py for it, checks the file
 every 2 seconds, and removes the record at its end. It sends nothing. Without --blocked it reads no pane.
 
 --blocked  also read the status of the pane every 10 seconds, each read bounded to 20 seconds. A pane that waits on a question or an approval ends the
            wait with exit 4 and the screen tail. This option selects the backend first (contract.json, `backend`).
+           In a space with the auto-approval on (full edition only, when present), an agy permission card is no stop: the wait presses the
+           key of option 1 (allow this call), checks that the card is gone, prints one line, logs the press and goes on.
+           A card that stays after the second press ends the wait with exit 4 and one line that says so.
 
-Exit codes: 0 the file is a regular file and not empty | 2 usage | 4 (--blocked) the pane waits on a question or an
-approval | 124 timed out (default --timeout 3600, 0 checks once; run it again)
+The task ledger (herdr-core only): one private file per space lists each task pane that a coordinator watches.
+--collect   run it before each report. It compares each task with its live terminal (creation time, parent, space,
+            role and role label, turn) and with the authority of your pane, and prints one page of the ledger:
+            requested, done with proof, running with the agent, blocked with the decision, next check, and the finished
+            replies that fit on the page (a long reply as its path, its size and a part). It marks each shown reply
+            as shown; --ack with the KEY:OUTCOME list of the page makes them collected. A shown reply with no --ack
+            comes again at the next collect. A reply that is not on the page stays ready for the next page.
+            A task of another coordinator counts only when the handoff journal names your pane as its accepted
+            successor, or when that coordinator has ended and your pane holds the coordinator record of the space.
+            On a mismatch the task is blocked and nothing of it is read. It sends no input, starts no watcher and
+            closes nothing. --peek changes nothing and shows no reply. --delivered names the replies that reached
+            this session as a notification; a task with a result file still comes on the page, because the
+            notification names the file only. --json prints one JSON object.
+--show      the reply of a collected task again (until the retention removes the task, 7 days after its end).
+--register  record a task before its send (the herdr-watch extension and delegate.py do it); print its key as JSON.
+            --held: the calling process sends and waits itself (delegate.py), so the task is claimed for it.
+--task      the watcher of one task, independent of the agent process: it sends the task one time with ask.py
+            (never with --wait-only), waits for the reply or the result file, and publishes the outcome in the ledger.
+            The pane that starts it needs the authority of --collect over the task. herdr-core counts a turn when it
+            ends (the status leaves working), so the wait of a task ends at the count after its send. A card in the
+            task turn keeps the task: the wait after the approval reads the end of the same work, also when it ended
+            before the wait, and also after a second card when the wait starts while that card shows. More turns
+            after a card can be one more approval or a later turn: the count does not tell which. A task whose send
+            has no turn count (never sent, refused or not known) gets no wait.
+            After a refused send (NOT SENT:), send the task again as a new task; when the delivery is not known, read
+            the pane with last-reply.py before any second send.
+--stop      an explicit stop: the task stays stopped, and its watcher ends. The pane keeps running.
+
+Exit codes: 0 the file is a regular file and not empty (--collect, --ack, --show, --register, --stop: done)
+| 2 usage, a refused ledger call or a ledger error | 4 (--blocked) the pane waits on a question or an approval that
+the auto-approval does not answer | 124 timed out (default --timeout 3600, 0 checks once; run it again)
+--task exits with the code of ask.py or of the file wait, and with 2 when it refuses or when the terminal does not
+match. --register: 3 the pane has an open task (a running watcher, a send in progress or a reply that waits for a
+collect), or with --wait-only its turn has a final task (collected or stopped; a stop is not revived); 5 the pane
+was started by another coordinator, or its open task is not yours, or its terminal does not match the record, or the
+identity of your terminal or of the pane cannot be checked (a lookup error), or with --wait-only the newest task of
+the pane is a file task that the turn count no longer matches (read its result file, then stop the task): nothing was
+recorded or read.
 """
+import hashlib
+import json
 import os
+import shutil
+import signal
 import stat
+import subprocess
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import (CONTRACT, agent_info, begin_watch, clip, core_get, core_screen, read_record,  # noqa: E402
-                     require_backend, say_name, screen_tail)
+from _common import (CONTRACT, TASK_FINAL, LedgerError, agent_info, begin_watch, clip, core_get, core_harness,  # noqa: E402
+                     core_record, core_role, core_screen, core_terminals, detect_backend, herdr_app_pane, ledger_path,
+                     ledger_read, ledger_update, new_task_key, process_alive, process_start, read_record,
+                     require_backend, say_name, screen_tail, spawn_owner, task_apply_outcome, task_authority,
+                     task_files, task_publish, task_send_state, task_session_id, task_session_problem, task_terminal,
+                     task_turn_problem, task_wait_end, this_process, turn_problem)
 
 POLL_SECONDS = 2
 STATUS_SECONDS = 10  # --blocked: how often the status of the pane is read
 READ_SECONDS = 20  # --blocked: the longest status or screen read; a stalled CLI cannot hold the wait
 BLOCKED_EXIT = CONTRACT["ask"]["exit"]["blocked"]["code"]
+WATCH_EXIT = {name: entry["code"] for name, entry in CONTRACT["watch"]["exit"].items()}
 BLOCKED_LINE = CONTRACT["ask"]["blocked_line_prefix"]
+HERE = os.path.dirname(os.path.abspath(__file__))
+TASK_ROLES = ("researcher", "scout", "worker", "reviewer")
+SEND_SECONDS = 120  # a task with a result file: the send only delivers it; the file wait does the long wait
+MAX_CHARS = 1_000_000  # the output file keeps the full reply
+# One --collect page stays below the 65,536 characters that the Pi extension keeps of a call: its whole JSON output,
+# escapes counted, is at most PAGE_CHARS. A reply that does not fit gives PART_CHARS, or only its path and size.
+PAGE_CHARS = 40000
+BASE_CHARS = 16000  # the ledger rows of one page; more rows are counted, not shown
+REPLY_CHARS = 12000  # one reply on a page shows at most this many characters
+PART_CHARS = 2000
+FIELD_CHARS = 200  # a pane, a name, a role, a label or a verdict line on a page
+PATH_CHARS = 4096  # a proof path on a page (PATH_MAX of Linux)
+SHOW_CHARS = 40000  # --show: one collected reply
+NEXT_CHECK_SECONDS = 300
+START_GRACE = 60  # a requested task with no watcher yet: its watcher can still be starting
 
 
-def usage():
-    print(__doc__, file=sys.stderr)
+def answer(pane, backend):
+    """The answer step of the agy auto-approval helper (full edition only). Without that module (an edition with no agy), every
+    blocked pane stays blocked: ("blocked", None), as with the auto-approval off."""
+    try:
+        import auto_approve
+    except ModuleNotFoundError as exc:
+        if exc.name != "auto_approve":
+            raise
+        return "blocked", None
+    return auto_approve.answer(pane, backend)
+
+
+def usage(msg=None):
+    print((f"error: {msg}\n" if msg else "") + __doc__, file=sys.stderr)
     sys.exit(2)
 
 
@@ -66,42 +149,890 @@ def ready(path):
     return stat.S_ISREG(st.st_mode) and st.st_size > 0
 
 
-def status_reader(pane):
-    """(status, screen) for the pane on the selected backend. A pane that is gone gives the status None."""
-    found = require_backend("watch", core=True)
+def status_reader(pane, found=None):
+    """(status, screen, backend) for the pane on the selected backend. A pane that is gone gives the status None.
+    `found` is a result of require_backend: a watcher selects the backend one time, at its start."""
+    found = found or require_backend("watch", core=True)
     if found["backend"] == "core":
         def status():
             state, terminal = core_get(pane)
             return ((terminal.get("status") or {}).get("state") if state == "ok" and terminal.get("state") == "live"
                     else None)
-        return status, lambda: core_screen(pane, 40)
+        return status, lambda: core_screen(pane, 40), "core"
     return (lambda: (agent_info(pane, timeout=READ_SECONDS) or {}).get("agent_status"),
-            lambda: screen_tail(pane, 40, timeout=READ_SECONDS))
+            lambda: screen_tail(pane, 40, timeout=READ_SECONDS), found["backend"])
+
+
+def wait_file(pane, path, timeout, reader=None, answer_cards=True, out=None):
+    """Wait for the result file. Return the exit code: 0 ready, 4 the pane is blocked, 124 timed out.
+
+    `reader` is the result of status_reader (None: no pane read). `answer_cards`: the auto-approval may answer an agy
+    permission card; a recovery watcher passes False and only reports the stop.
+    """
+    out = out or sys.stdout
+    status, screen, backend = reader or (None, None, None)
+    deadline = time.monotonic() + timeout
+    checked = None
+    while not ready(path):
+        if status and (checked is None or time.monotonic() - checked >= STATUS_SECONDS):
+            checked = time.monotonic()
+            if status() == "blocked" and not ready(path):
+                outcome, line = answer(pane, backend) if answer_cards else ("blocked", None)
+                if line:
+                    print(line, file=out, flush=True)
+                if outcome != "blocked":
+                    continue
+                print(f"{BLOCKED_LINE} the pane {pane} waits on a question or an approval, and {path} "
+                      "is not ready. Show this to the user; do not answer it yourself.", file=out)
+                print("--- screen tail ---", file=out)
+                print(clip(screen(), 3000), file=out, flush=True)
+                return BLOCKED_EXIT
+        left = deadline - time.monotonic()
+        if left <= 0:
+            print(f"TIMED OUT: {path} is still absent or empty after {timeout} seconds.", file=out, flush=True)
+            return 124
+        time.sleep(min(POLL_SECONDS, left))
+    print(f"ready: {path}", file=out, flush=True)
+    return 0
 
 
 def main():
+    if sys.argv[1:2] and sys.argv[1] in ("--collect", "--register", "--task", "--stop", "--ack", "--show"):
+        return ledger_main(sys.argv[1:])
     opts = parse(sys.argv[1:])
-    status, screen = status_reader(opts["pane"]) if opts["blocked"] else (None, None)
+    reader = status_reader(opts["pane"]) if opts["blocked"] else None
     record = read_record(opts["pane"])
     name = record.get("name") if isinstance(record, dict) else None
     begin_watch(opts["pane"], say_name(name) or name, opts["timeout"])
-    deadline = time.monotonic() + opts["timeout"]
-    checked = None
-    while not ready(opts["file"]):
-        if status and (checked is None or time.monotonic() - checked >= STATUS_SECONDS):
-            checked = time.monotonic()
-            if status() == "blocked" and not ready(opts["file"]):
-                print(f"{BLOCKED_LINE} the pane {opts['pane']} waits on a question or an approval, and {opts['file']} "
-                      "is not ready. Show this to the user; do not answer it yourself.")
-                print("--- screen tail ---")
-                print(clip(screen(), 3000))
-                sys.exit(BLOCKED_EXIT)
-        left = deadline - time.monotonic()
-        if left <= 0:
-            print(f"TIMED OUT: {opts['file']} is still absent or empty after {opts['timeout']} seconds.")
-            sys.exit(124)
-        time.sleep(min(POLL_SECONDS, left))
-    print(f"ready: {opts['file']}")
+    sys.exit(wait_file(opts["pane"], opts["file"], opts["timeout"], reader))
+
+
+# ---------------------------------------------------------------------------
+# The task ledger of the space (herdr-core). See _common.py, "The task ledger of a space".
+# ---------------------------------------------------------------------------
+def ledger_opts(argv, valued, flags):
+    opts = {}
+    i = 0
+    while i < len(argv):
+        key = argv[i][2:].replace("-", "_") if argv[i].startswith("--") else None
+        if key in flags:
+            opts[key] = True
+            i += 1
+        elif key in valued and i + 1 < len(argv):
+            opts[key] = argv[i + 1]
+            i += 2
+        else:
+            usage(f"unknown argument or missing value: {argv[i]}")
+    return opts
+
+
+def caller(found=None):
+    """(me, space): the live terminal record of the caller (with its address) and its space. Exit 2 elsewhere."""
+    found = found or require_backend("watch", core=True)
+    me = herdr_app_pane(found) if found.get("backend") == "core" else None
+    if not me:
+        fail("the task ledger needs a pane of the Herdr app (herdr-core with the labels herdr.space and herdr.tab). "
+             "Nothing was done.")
+    me = dict(me, address=me.get("address") or found["terminal"])
+    return me, me["labels"]["herdr.space"]
+
+
+def fail(msg, code=2):
+    print(f"error: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def shown(task):
+    name = task.get("name")
+    return f"{task.get('pane')} ({name})" if name else str(task.get("pane"))
+
+
+def cached_get():
+    """core_get with a cache: one collect or registration reads each terminal one time."""
+    seen = {}
+
+    def get(target):
+        if target not in seen:
+            seen[target] = core_get(target)
+        return seen[target]
+    return get
+
+
+def parent_process():
+    """The identity of the parent process (delegate.py): it holds the watcher slot of the task it registers."""
+    pid = os.getppid()
+    return dict(this_process(), pid=pid, start=process_start(pid))
+
+
+def fingerprint(task):
+    """The fields that a concurrent watcher, collect or acknowledgment changes: a row with another fingerprint
+    changed after it was checked."""
+    return json.dumps([task.get("state"), task.get("watcher"), task.get("attempt"), task.get("send"),
+                       outcome_id(task), task.get("delivery")], sort_keys=True)
+
+
+def outcome_id(task):
+    """The identity of the stored outcome of a task, or None. An outcome of an older script has no id: its content
+    gives one."""
+    outcome = task.get("outcome")
+    if not isinstance(outcome, dict):
+        return None
+    return outcome.get("id") or hashlib.sha1(json.dumps(outcome, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def sent_turn_known(task):
+    """True when a wait can be matched to the task: it was sent with a turn count (ask.py wrote the receipt), or it is
+    a wait-only task. A send that was refused, never made or not known has no reply to wait for."""
+    if task.get("send") == "none":
+        return True
+    return task.get("send") in ("sent", "uncertain") and isinstance(task.get("sent_turn"), int)
+
+
+def attempt_files(task, attempt):
+    """The files of one attempt of the task: each attempt after the first writes its own output file."""
+    files = dict(task["files"])
+    files["stdout"] = os.path.join(files["dir"], "stdout.txt" if attempt <= 1 else f"stdout-{attempt}.txt")
+    return files
+
+
+def passed_turn(task):
+    """The decision for a row whose turn passed. A file task is unresolved: its result file can hold its reply, and no
+    chat text stands for it."""
+    if task.get("result"):
+        return (f"the task is unresolved: read its result file {task['result']}; when the file is empty, read the pane "
+                "with last-reply.py; do not send the task again")
+    return "read the pane with last-reply.py; do not send the task again"
+
+
+def read_outcome(task):
+    """The outcome file of the last watcher of the task, or None."""
+    try:
+        with open(task["files"]["outcome"], encoding="utf-8") as f:
+            outcome = json.load(f)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return outcome if isinstance(outcome, dict) and outcome.get("watcher") == task.get("watcher") else None
+
+
+def recover(task, now):
+    """A sent task whose watcher ended: take its stored outcome, else mark an interrupted send or a passed deadline.
+    Return True when the task changed. A re-arm and a collect call it first, so no stored outcome is lost."""
+    if task.get("state") != "sent" or process_alive(task.get("watcher")):
+        return False
+    outcome = read_outcome(task) if task.get("watcher") else None
+    if outcome:
+        task_apply_outcome(task, outcome)
+    elif task.get("send") == "sending" and task.get("watcher"):
+        task.update(state="blocked", send="uncertain", watcher=None,
+                    cause="the send was interrupted, so the delivery is not known",
+                    decision="read the pane with last-reply.py; do not send the task again")
+    elif (task.get("deadline") or 0) <= now:
+        task.update(state="blocked", watcher=None, cause="the watcher ended and the deadline passed",
+                    decision="wait again with herdr_watch_start wait_only; never send the task again")
+    else:
+        return False
+    return True
+
+
+def register(argv):
+    o = ledger_opts(argv, ("pane", "prompt_file", "result", "timeout", "label", "session"),
+                    ("wait_only", "register", "held"))
+    if not o.get("pane") or bool(o.get("prompt_file")) == bool(o.get("wait_only")):
+        usage("--register needs --pane and one of --prompt-file and --wait-only")
+    if o.get("held") and not o.get("prompt_file"):
+        usage("--held needs --prompt-file")
+    try:
+        timeout = int(o.get("timeout", "1500"))
+    except ValueError:
+        usage("--timeout needs a whole number of seconds")
+    # An identity that cannot be checked is a refusal, not a ledger error: the caller then runs no ordinary wait on the
+    # pane, which would skip the owner check below.
+    found = detect_backend()
+    if found.get("backend") != "core":
+        fail(f"this pane is not a terminal of herdr-core that can be read now ({found.get('line')}), so the target "
+             "cannot be checked. Nothing was recorded or read.", WATCH_EXIT["refused"])
+    me, space = caller(found)
+    get = cached_get()
+    state, term = get(o["pane"])
+    if state != "ok" or term.get("state") != "live":
+        fail(f"the identity of '{o['pane']}' cannot be checked: it is no live terminal of this machine "
+             f"({state if state != 'ok' else term.get('state')}). Nothing was recorded or read.", WATCH_EXIT["refused"])
+    address = term["address"]
+    if address == me["address"]:
+        fail("the target is your own terminal. Nothing was recorded.")
+    if (term.get("labels") or {}).get("herdr.space") != space:
+        fail(f"the terminal {address} is in another space. Nothing was recorded.")
+    result = os.path.abspath(o["result"]) if o.get("result") else None
+    if result and ready(result):
+        fail(f"the result file has content already, so the wait would end at once: {result}. Nothing was recorded.")
+    prompt = None
+    if o.get("prompt_file"):
+        try:
+            with open(o["prompt_file"], encoding="utf-8") as f:
+                prompt = f.read()
+        except OSError as exc:
+            fail(f"cannot read the prompt file: {exc}")
+    record = core_record(term) or {}
+    owner = spawn_owner(term, record, get)
+    if owner and owner["address"] != me["address"]:
+        allowed, why = task_authority({"owner": owner, "space": space}, me, get)
+        if not allowed:
+            fail(f"the pane {address} was started by {owner['address']}: {why}. Nothing was recorded or read.",
+                 WATCH_EXIT["refused"])
+    turn, wait_only = term.get("turn"), prompt is None
+    live_end = task_wait_end(None, term)[0]  # a new wait-only task: the end of the turn that runs, or of the last one
+    try:  # Phase 1, without the lock: the checks of the rows of this pane generation read the live terminals.
+        rows = ledger_read(space)["tasks"]
+    except LedgerError as exc:
+        fail(f"{exc}. Nothing was recorded.")
+    checked = {}
+    for key, row in rows.items():
+        if row.get("pane") == address and row.get("created_ms") == term.get("created_ms"):
+            allowed, why = task_authority(row, me, get)
+            checked[key] = (fingerprint(row), why if not allowed else task_terminal(row, need_live=True, get=get)[0])
+    now = time.time()
+    task = {"key": new_task_key(), "pane": address, "created_ms": term.get("created_ms"), "parent": term.get("parent"),
+            "role": core_role(term), "space": space, "name": term.get("name"), "harness": core_harness(term),
+            "task_session": record.get("session"), "label": o.get("label") or None,
+            "owner": {"address": me["address"], "created_ms": me.get("created_ms"), "session": o.get("session")},
+            "result": result, "timeout": timeout, "registered_at": now, "deadline": now + timeout,
+            "send": "requested" if prompt is not None else "none", "sent_turn": None, "reg_turn": turn,
+            "wait_turn": live_end if wait_only else None,
+            "watcher": None, "attempt": 0, "state": "requested" if prompt is not None else "sent",
+            "outcome": None, "cause": None, "decision": None, "collected": None, "stopped": None}
+    if o.get("held"):  # delegate.py sends and waits itself: the row is claimed for it in the same write
+        task.update(send="sending", state="sent", watcher=parent_process(), attempt=1)
+
+    def change(data):
+        # The rows of this pane generation, newest first: the choice never depends on the order of the keys.
+        rows = sorted(((key, other) for key, other in data["tasks"].items()
+                       if other.get("pane") == address and other.get("created_ms") == task["created_ms"]),
+                      key=lambda item: item[1].get("registered_at") or 0, reverse=True)
+        before = {key: fingerprint(other) for key, other in rows}
+        for key, other in rows:  # one watcher per pane: a running watcher or a send in progress comes first
+            if other.get("state") not in TASK_FINAL:
+                recover(other, now)  # a stored outcome of an ended watcher comes first
+                if process_alive(other.get("watcher")) or other.get("send") == "sending":
+                    return "watched", dict(other), None
+        for key, other in rows:
+            if other.get("state") == "requested":
+                if now - (other.get("registered_at") or 0) < START_GRACE:
+                    return "watched", dict(other), None  # one key for a pane generation before its claim
+                other.update(state="stopped", stopped={"by": me["address"], "at": now,
+                                                       "why": "never sent; a later registration replaced it"})
+            elif not wait_only and other.get("state") == "blocked" and other.get("send") == "not_sent":
+                other.update(state="stopped", stopped={"by": me["address"], "at": now,  # a refused send is retired
+                                                       "why": "never sent; a later send replaced it"})
+        newer = False  # a newer row with a sent turn
+        for key, other in rows if wait_only else ():
+            # The newest row whose task turn the live terminal still shows: one row per turn.
+            known = sent_turn_known(other)
+            end, problem = task_wait_end(other, term) if known else (None, "not sent")
+            if problem:  # another turn: this row is never waited on again
+                cause = f"{problem}, so no wait reads this task"
+                open_row = known and other.get("state") not in TASK_FINAL + ("ready",)
+                if open_row and other.get("cause") != cause:
+                    other.update(state="blocked", watcher=None, cause=cause, decision=passed_turn(other))
+                if open_row and other.get("result") and not newer:
+                    # Fail closed: the newest sent task of the pane is a file task that no count matches. A new task
+                    # here could read the chat of its own work in place of its file.
+                    if key not in checked or checked[key][0] != before[key]:
+                        return "changed", dict(other), None
+                    if checked[key][1]:
+                        return "refused", dict(other), checked[key][1]
+                    return "unresolved", dict(other), None
+                newer = newer or known
+                continue
+            if other.get("state") in TASK_FINAL:
+                return "final", dict(other), None  # a stop is not revived
+            if other.get("state") == "ready":
+                return "watched", dict(other), None  # its reply waits for a collect
+            if key not in checked or checked[key][0] != before[key]:
+                return "changed", dict(other), None
+            if checked[key][1]:
+                return "refused", dict(other), checked[key][1]
+            other.update(timeout=timeout, deadline=now + timeout, armed_at=now, watcher=None, wait_turn=end)
+            return "rearm", dict(other), None
+        data["tasks"][task["key"]] = task
+        return "new", task, None
+
+    try:
+        files = task_files(space, task["key"])
+        task["files"] = files
+        if prompt is not None:
+            with open(os.open(files["prompt"], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w",
+                      encoding="utf-8") as f:
+                f.write(prompt)
+        how, found, why = ledger_update(space, change)
+    except (LedgerError, OSError) as exc:
+        fail(f"{exc}. Nothing was recorded.")
+    if how != "new":
+        shutil.rmtree(files["dir"], ignore_errors=True)
+    if how in ("watched", "final"):
+        print(json.dumps({"key": found["key"], how: True, "state": found.get("state"), "space": space}))
+        print(f"the pane {shown(found)} has the task {found['key']} ({found.get('state')}): " + (
+            "its turn is final (collected or stopped), and a stop is not revived. Nothing was recorded; "
+            f"a collected reply shows with --show {found['key']}." if how == "final" else
+            "a running watcher, a send in progress or a reply that waits for a collect. Nothing was recorded; "
+            "collect it with --collect."), file=sys.stderr)
+        sys.exit(WATCH_EXIT["watched"])
+    if how == "changed":
+        fail(f"the task {found['key']} of {shown(found)} changed during the registration. Nothing was recorded; "
+             "run it again.")
+    if how == "refused":
+        fail(f"the open task {found['key']} of {shown(found)} is not yours to wait on: {why}. Nothing was read.",
+             WATCH_EXIT["refused"])
+    if how == "unresolved":
+        fail(f"the newest task {found['key']} of {shown(found)} is a file task that the turn count of the pane no longer "
+             f"matches ({found.get('cause')}). The task is unresolved: read its result file {found.get('result')}; "
+             "when the file is empty, read the pane with last-reply.py. Stop the task with herdr_watch_stop or "
+             f"watch.py --stop {found['key']} before a new wait on this pane. Nothing was recorded or read.",
+             WATCH_EXIT["refused"])
+    if how == "rearm":  # the files of the next attempt: its watcher writes its own output file
+        print(json.dumps({"key": found["key"], "rearm": True, "space": space, "result": found.get("result"),
+                          "files": attempt_files(found, (found.get("attempt") or 0) + 1),
+                          "ledger": ledger_path(space), "pane": found["pane"], "name": found.get("name")}))
+        return
+    print(json.dumps({"key": task["key"], "space": space, "result": result, "files": task["files"],
+                      "ledger": ledger_path(space), "pane": address, "name": task.get("name")}))
+
+
+def send_state(out_path):
+    """After ask.py: "not_sent" or "blocked" (sent, then stopped) from its marker line, else None."""
+    try:
+        with open(out_path, encoding="utf-8", errors="replace") as f:
+            return task_send_state(f.read())
+    except OSError:
+        return None
+
+
+def read_problem(key, space, result):
+    """Before the watcher takes a reply: the live terminal, the turn and the session against the row of the task
+    (with the send receipt in it). An uncertain match is a problem too."""
+    try:
+        task = ledger_read(space)["tasks"].get(key)
+    except LedgerError as exc:
+        return f"the ledger could not be read before the reply was taken ({exc})"
+    if not task:
+        return "the task left the ledger"
+    problem, term = task_terminal(task)
+    if problem or result:
+        return problem
+    return (turn_problem(task, term) or task_session_problem(task, term, "sent_session")
+            or task_session_problem(task, term, "wait_session"))
+
+
+def watch_task(argv):
+    """The watcher of one task. It needs no agent process: it ends with the outcome in the ledger."""
+    o = ledger_opts(argv, ("task", "space", "timeout"), ("wait_only",))
+    key, space, wait_only = o.get("task"), o.get("space"), bool(o.get("wait_only"))
+    if not key or not space:
+        usage("--task needs a key and --space")
+    override = None
+    if o.get("timeout"):
+        try:
+            override = int(o["timeout"])
+        except ValueError:
+            usage("--timeout needs a whole number of seconds")
+        if override < 1:
+            usage("--timeout needs 1 or more seconds")
+    found = require_backend("watch", core=True)  # one time: a watcher that outlives its agent descends from no pane
+    if found.get("backend") != "core":
+        fail("the task ledger needs herdr-core")
+    me, mine = caller(found)
+    if mine != space:
+        fail(f"task {key} is a task of the space {space}, and this pane is in {mine}. This watcher ends.")
+    proc, get = this_process(), cached_get()
+    try:
+        row = ledger_read(space)["tasks"].get(key)
+    except LedgerError as exc:
+        fail(f"{exc}. The watcher did not start.")
+    if not row:
+        fail(f"task {key}: no such task. This watcher ends.")
+    allowed, why = task_authority(row, me, get)
+    if not allowed:
+        fail(f"task {key} is not yours: {why}. Nothing was sent or read. This watcher ends.")
+    problem, term = task_terminal(row, need_live=True, get=get)
+    before = fingerprint(row)
+
+    def claim(data):
+        task = data["tasks"].get(key)
+        if not task:
+            return "missing", None
+        if fingerprint(task) != before:
+            return "changed", task
+        if task.get("state") in TASK_FINAL or task.get("state") == "ready":
+            return "final", task
+        if process_alive(task.get("watcher")):
+            return "watched", task
+        now = time.time()
+        recover(task, now)  # a stored outcome of an ended watcher is never lost by a new attempt
+        if task.get("state") == "ready":
+            return "final", task
+        if wait_only:
+            if not sent_turn_known(task):
+                return "unsent", task  # never sent, refused or not known: a wait sends nothing and reads nothing
+            if term and not problem:  # the rule of the registration, also for a result file
+                end, why = task_wait_end(task, term)  # the live terminal is still in the task turn
+                if why:
+                    task.update(state="blocked", watcher=None, cause=f"{why}, so no wait reads this task",
+                                decision=passed_turn(task))
+                    return "turn", task
+                task["wait_turn"] = end
+                if task.get("send") == "none" and not task.get("wait_session"):
+                    task["wait_session"] = task_session_id(term)
+        elif task.get("send") != "requested":
+            return "sent", task  # the task is never sent a second time
+        elif not problem:
+            task["send"] = "sending"
+        attempt = (task.get("attempt") or 0) + 1
+        if override:
+            task.update(timeout=override, deadline=now + override)
+        task.update(watcher=proc, state="sent", cause=None, decision=None, attempt=attempt,
+                    files=attempt_files(task, attempt))
+        return "ok", dict(task)
+    try:
+        how, task = ledger_update(space, claim)
+    except LedgerError as exc:
+        fail(f"{exc}. The watcher did not start.")
+    if how != "ok":
+        why = {"missing": "no such task", "final": "the task is ready, collected or stopped",
+               "changed": "the task changed while this watcher started", "watched": "another watcher runs for it",
+               "unsent": "it has no send with a turn count (never sent, refused or not known), and a wait sends nothing",
+               "sent": "it was sent before; it is never sent again", "turn": (task or {}).get("cause")}[how]
+        fail(f"task {key}: {why}. This watcher ends.")
+    files = task["files"]
+    timeout = max(1, int(task["deadline"] - time.time()))
+    outcome = {"watcher": proc, "exit": None, "stdout": files["stdout"]}
+    with open(files["stdout"], "w", encoding="utf-8") as out, open(files["stderr"], "a", encoding="utf-8") as err:
+        def ask(*args):
+            p = subprocess.run([sys.executable, os.path.join(HERE, "ask.py"), task["pane"], *args,
+                                "--max-chars", str(MAX_CHARS)], stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+            out.flush()
+            return p.returncode if p.returncode >= 0 else 128 - p.returncode
+        if problem:
+            outcome["cause"] = (problem, "nothing of this pane was sent or read; check it with panes.py and decide")
+            print(f"STOPPED: {problem}. Nothing was sent or read.", file=out, flush=True)
+            code = 2
+        elif not wait_only:
+            code = ask("--file", files["prompt"], "--timeout", str(min(SEND_SECONDS, timeout) if task["result"] else
+                                                                  timeout), "--task", key, "--space", space)
+            outcome["send"] = send_state(files["stdout"])
+            if task["result"] and (code in (0, 124) or (code == BLOCKED_EXIT and outcome["send"] == "blocked")):
+                print("--- result file ---", file=out, flush=True)
+                code = wait_file(task["pane"], task["result"], max(0, int(task["deadline"] - time.time())),
+                                 status_reader(task["pane"], found), answer_cards=True, out=out)
+        elif task["result"]:
+            code = wait_file(task["pane"], task["result"], timeout, status_reader(task["pane"], found),
+                             answer_cards=False, out=out)
+        else:
+            code = ask("--wait-only", "--timeout", str(timeout))
+        problem = read_problem(key, space, task["result"]) if code == 0 and not problem else None
+        if problem:
+            outcome["cause"] = (f"{problem} before the reply was taken", "read the pane with last-reply.py and check "
+                                "that the reply is the reply of the task")
+            print(f"STOPPED: {problem}. The reply was not taken.", file=out, flush=True)
+            code = 2
+        if code == 0 and task["result"]:
+            print(f"result: {task['result']}", file=out, flush=True)
+    state, term = core_get(task["pane"])
+    outcome.update(exit=code, at=time.time(), turn=term.get("turn") if state == "ok" else None,
+                   status=(term.get("status") or {}).get("state") if state == "ok" else None)
+    task_publish(space, key, outcome, files)
+    sys.exit(code)
+
+
+def proof_path(task):
+    return task.get("result") or (task.get("outcome") or {}).get("stdout") or (task.get("files") or {}).get("stdout")
+
+
+def read_proof(task, limit):
+    """The proof of a reply: {path, size, text (at most `limit` characters), verdict}. Raise OSError when it cannot be
+    read: such a reply is never shown as collected."""
+    path = proof_path(task)
+    if not path:
+        raise OSError("the task names no proof file")
+    with open(path, encoding="utf-8", errors="replace") as f:
+        size = os.fstat(f.fileno()).st_size
+        text = f.read(limit + 1)
+    return {"path": path, "size": size, "text": text, "verdict": verdict(path) if task.get("result") else None}
+
+
+def bounded(value, limit=FIELD_CHARS):
+    """A text field of a page: at most `limit` characters."""
+    return value[:limit - 3] + "..." if isinstance(value, str) and len(value) > limit else value
+
+
+def verdict(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                text = line.lstrip("#>*_- \t").strip()
+                if text.lower().startswith("verdict"):
+                    return bounded(text)
+    except OSError:
+        pass
+    return None
+
+
+def reply_body(proof, mode, notified):
+    """The text of one reply on a page. `mode`: "full" (up to REPLY_CHARS), "part" (PART_CHARS) or "path" (no text
+    and no verdict). `notified`: the notification of the session carried this reply already."""
+    if notified:
+        return "(the reply reached this session as a task notification)"
+    limit = {"full": REPLY_CHARS, "part": PART_CHARS, "path": 0}[mode]
+    text = proof["text"][:limit]
+    lines = [f"verdict: {proof['verdict'] or '(no verdict line)'}"] if proof["verdict"] is not None and limit else []
+    if text:
+        lines.append(text.rstrip())
+    if len(proof["text"]) > len(text):
+        lines.append(f"[{'cut at ' + str(limit) + ' characters' if limit else 'not on this page'}: the file "
+                     f"{bounded(proof['path'], PATH_CHARS)} has the whole reply, {proof['size']} bytes]")
+    return "\n".join(lines)
+
+
+def collect(argv):
+    o = ledger_opts(argv, ("session", "delivered"), ("collect", "peek", "json"))
+    peek = bool(o.get("peek"))
+    notified = set(filter(None, (o.get("delivered") or "").split(",")))  # "key:outcome" of notifications in context
+    me, space = caller()
+    get = cached_get()
+    try:
+        tasks = ledger_read(space)["tasks"]
+    except LedgerError as exc:
+        fail(f"{exc}. Nothing was collected.")
+    terminals = core_terminals(space)
+    now = time.time()
+    # Phase 1, without the lock: the checks read the live terminals and the proof files.
+    checks, views, proofs = {}, {}, {}
+    for key, task in tasks.items():
+        if task.get("state") == "stopped":
+            continue
+        allowed, why = task_authority(task, me, get)
+        if not allowed:
+            checks[key] = ("foreign", why, "the owner of the task decides; nothing of it was read")
+            continue
+        view = json.loads(json.dumps(task))
+        recover(view, now)
+        views[key] = view
+        problem, term = task_terminal(view, get=get)
+        if view.get("state") == "collected":
+            checks[key] = ("done", None if problem else term, None)
+            continue
+        if not problem and view.get("state") == "ready" and not view.get("result"):
+            problem = task_turn_problem(view, term, view.get("outcome"))
+        if problem:
+            checks[key] = ("blocked", problem, "nothing of this pane was read; check it with panes.py and decide")
+            continue
+        if view.get("state") == "ready":
+            try:
+                proofs[key] = read_proof(view, REPLY_CHARS)
+            except OSError as exc:
+                checks[key] = ("blocked", f"the proof file cannot be read ({exc})",
+                               "check the file; the reply stays ready and is not collected")
+                continue
+        checks[key] = ("ok", term, None)
+    order = sorted(views, key=lambda k: views[k].get("registered_at") or 0)
+    ready_keys = [k for k in order if checks.get(k, ("",))[0] == "ok" and views[k].get("state") == "ready"]
+    # A notification carries the output of ask.py, not a result file: the file of a task still comes on a page.
+    how = {k: "notification" if f"{k}:{outcome_id(views[k])}" in notified and not views[k].get("result") else "collect"
+           for k in ready_keys}
+    too_large = []  # ready replies that do not fit on a page alone: the page names their files
+
+    def render(page, rows_view, changed=()):
+        """The page object for the replies in `page` ([(key, mode)]): the ledger rows, the replies and the text."""
+        groups = {"requested": [], "done": [], "running": [], "blocked": []}
+        on_page = dict(page)
+
+        def add(group, key, task, line, authority=True):
+            groups[group].append({"key": key, "state": task.get("state") if task else None,
+                                  "outcome": outcome_id(task) if task else None, "line": line, "authority": authority})
+        for key in sorted(checks, key=lambda k: (rows_view.get(k) or tasks[k]).get("registered_at") or 0):
+            check, task = checks[key], rows_view.get(key) or tasks[key]
+            line = f"{key} {shown(task)} {task.get('role') or 'no role'}" + (f" [{task['label']}]" if task.get("label") else "")
+            if check[0] in ("blocked", "foreign"):
+                add("blocked", key, task, f"{line}: {check[1]}. Decision: {check[2]}.", check[0] == "blocked")
+                continue
+            state, proof = task.get("state"), proof_path(task)
+            if key in changed:
+                add("done", key, task, f"{line}: the task changed during this collect; collect again.")
+            elif key in too_large:
+                add("blocked", key, task, f"{line}: a reply is ready, but it does not fit on a page. Decision: read "
+                    f"the file {bounded(proof, PATH_CHARS)}; it stays ready.")
+            elif key in on_page:
+                before = ((views.get(key) or {}).get("delivery") or {}).get("count")
+                add("done", key, task, f"{line}: the reply is on this page" + (", shown before and not acknowledged"
+                                                                                if before else "") + f", proof {proof}.")
+            elif state == "ready":
+                add("done", key, task, f"{line}: a reply is ready, proof {proof}; the next page has it.")
+            elif state == "collected":
+                newer = any(t.get("pane") == task.get("pane") and t.get("created_ms") == task.get("created_ms")
+                            and t.get("state") not in TASK_FINAL and (t.get("registered_at") or 0)
+                            > (task.get("registered_at") or 0) for t in tasks.values())
+                if check[1] is not None and check[1].get("state") == "live" and not newer:
+                    add("done", key, task, f"{line}: collected before, proof {proof}; the pane is still open: close "
+                        "it after you verify the result.")
+            elif state == "requested":
+                if now - (task.get("registered_at") or 0) < START_GRACE or process_alive(task.get("watcher")):
+                    add("requested", key, task, f"{line}: the send is in progress.")
+                else:
+                    add("blocked", key, task, f"{line}: recorded, but never sent. Decision: send it one time with "
+                        "herdr_watch_start, or close the pane.")
+            elif state == "sent" and process_alive(task.get("watcher")):
+                add("running", key, task, f"{line}: running with the agent, deadline "
+                    f"{time.strftime('%H:%M:%SZ', time.gmtime(task.get('deadline') or 0))}.")
+            elif state == "sent" and not task.get("watcher") and now - max(
+                    task.get("registered_at") or 0, task.get("armed_at") or 0) < START_GRACE:
+                add("running", key, task, f"{line}: the watcher is starting.")
+            elif state == "sent":
+                add("blocked", key, task, f"{line}: the watcher ended with no outcome. Decision: wait again with "
+                    "herdr_watch_start wait_only (or watch.py --task with --wait-only); never send the task again.")
+            elif state == "blocked":
+                add("blocked", key, task, f"{line}: {task.get('cause')}. Decision: {task.get('decision')}.")
+        known = {(t.get("pane"), t.get("created_ms")) for t in tasks.values()}
+        if terminals is None:
+            groups["blocked"].append({"key": None, "state": None, "authority": False, "line": "the terminal list of "
+                                      "the space could not be read: task panes with no task record are not listed."})
+        else:
+            for term in terminals:
+                record = core_record(term)
+                if (record and core_role(term) in TASK_ROLES and term.get("address") != me["address"]
+                        and (term.get("address"), term.get("created_ms")) not in known):
+                    groups["blocked"].append({
+                        "key": None, "state": None, "authority": record.get("owner_pane_id") == me["address"],
+                        "line": f"{term.get('address')} ({term.get('name')}) {core_role(term)}: a task pane with no "
+                                "task record, so no watch was armed. Decision: if it is yours, read it with "
+                                "last-reply.py and close it after you verify the result."})
+        hidden = 0
+        while len(json.dumps(groups)) > BASE_CHARS:  # the rows of a long ledger: the page shows a bounded part
+            name = max(groups, key=lambda g: len(groups[g]))
+            groups[name].pop()
+            hidden += 1
+        running = [t.get("deadline") for k, t in rows_view.items() if t.get("state") == "sent"
+                   and isinstance(t.get("deadline"), (int, float)) and t["deadline"] > now]
+        next_check = (time.strftime("%H:%M:%SZ", time.gmtime(min([now + NEXT_CHECK_SECONDS] + running)))
+                      if groups["running"] or groups["requested"] else None)
+        replies, bodies = [], []
+        for key, mode in page:
+            task, proof = rows_view.get(key) or views[key], proofs[key]
+            item = {"key": key, "outcome": outcome_id(task), "pane": bounded(task.get("pane")),
+                    "name": bounded(task.get("name")), "role": bounded(task.get("role")),
+                    "label": bounded(task.get("label")), "exit": (task.get("outcome") or {}).get("exit"),
+                    "proof": bounded(proof["path"], PATH_CHARS), "size": proof["size"], "how": how[key],
+                    "shown_before": bool((views[key].get("delivery") or {}).get("count"))}
+            replies.append(item)
+            bodies += ["", f"--- reply of {key} {item['pane']} ({item['name']}) {item['role']}, exit {item['exit']}"
+                       + (", shown before" if item["shown_before"] else "") + " ---",
+                       reply_body(proof, mode, how[key] == "notification")]
+        remaining = len([k for k in ready_keys if k not in on_page and k not in changed and k not in too_large])
+        ack = ",".join(f"{r['key']}:{r['outcome']}" for r in replies)
+        titles = (("requested", "Requested"), ("done", "Done with proof"), ("running", "Running with the agent"),
+                  ("blocked", "Blocked with the decision"))
+        lines = [f"Task ledger of the space {space} ({ledger_path(space)})" + (", peek: nothing changed" if peek else "")]
+        for name, title in titles:
+            lines.append(f"{title}: {len(groups[name])}")
+            lines += [f"- {row['line']}" for row in groups[name]]
+        if hidden:
+            lines.append(f"({hidden} more rows are not shown on this page)")
+        lines.append(f"Next check: {f'collect again at {next_check}' if next_check else 'none, no task runs'}")
+        if remaining:
+            lines.append(f"More replies: {remaining} ready replies are not on this page; collect again for them.")
+        if replies and not o.get("json"):
+            lines.append(f"Acknowledge this page, then the replies count as collected: python3 {os.path.abspath(__file__)} "
+                         f"--ack {ack}")
+        text = "\n".join(lines + bodies)
+        role = (me.get("labels") or {}).get("skill.role") or core_role(me)  # the extension gives the pre-report rule to a coordinator
+        return {"space": space, "ledger": ledger_path(space), "role": role, "peek": peek, "groups": groups,
+                "collected": replies,
+                "remaining": remaining, "hidden_rows": hidden, "next_check": next_check, "ack": ack, "text": text}
+
+    def size(out):
+        return len(json.dumps(out)) + 1  # the printed JSON line with its line end
+
+    page = []
+    for key in [] if peek else ready_keys:
+        fit = next((mode for mode in ("full", "part", "path") if size(render(page + [(key, mode)], views)) <= PAGE_CHARS),
+                   None)
+        if fit == "full":
+            page.append((key, fit))
+            continue
+        # The first reply that does not fit in full: its part, or only its path and size. The other ready replies
+        # stay ready for the next page. A reply that does not fit on an empty page is named, not inserted.
+        if fit:
+            page.append((key, fit))
+        elif not page:
+            too_large.append(key)
+            continue
+        break
+    changed, latest = set(), views
+    if not peek:  # Phase 2, under the lock: the same checks hold, or the row is left for the next collect
+        marks = {key for key, _ in page}
+        prints = {key: fingerprint(tasks[key]) for key in checks if checks[key][0] == "ok"}
+
+        def change(data):
+            for key, task in data["tasks"].items():
+                if key not in prints:
+                    continue
+                if fingerprint(task) != prints[key]:
+                    changed.add(key)  # another watcher, collect or acknowledgment came first
+                    continue
+                recover(task, now)
+                if key in marks:
+                    count = (task.get("delivery") or {}).get("count") or 0
+                    task["delivery"] = {"outcome": outcome_id(task), "by": me["address"],
+                                        "created_ms": me.get("created_ms"), "session": o.get("session"), "at": now,
+                                        "how": how[key], "count": count + 1}
+            return {key: json.loads(json.dumps(task)) for key, task in data["tasks"].items()}
+        try:
+            latest = ledger_update(space, change)
+        except LedgerError as exc:
+            fail(f"{exc}. Nothing was collected.")
+        page = [(key, mode) for key, mode in page if key not in changed]
+        latest = {key: latest.get(key) or views[key] for key in views}
+    out = render(page, latest, changed)
+    while page and size(out) > PAGE_CHARS:  # the final page: a reply that no longer fits comes on the next one
+        page.pop()
+        out = render(page, latest, changed)
+    if o.get("json"):
+        print(json.dumps(out))
+    else:
+        print(out["text"])
+
+
+def ack(argv):
+    """--ack KEY:OUTCOME,...: the caller has the replies of a page. Each task whose shown outcome is still its outcome
+    becomes collected, one time. A task that was not shown, or that has another outcome now, stays as it is."""
+    o = ledger_opts(argv, ("ack", "session"), ("json",))
+    pairs = []
+    for item in filter(None, (o.get("ack") or "").split(",")):
+        key, _, oid = item.partition(":")
+        if not key or not oid:
+            usage(f"--ack needs KEY:OUTCOME items, not {item!r}")
+        pairs.append((key, oid))
+    if not pairs:
+        usage("--ack needs KEY:OUTCOME items")
+    me, space = caller()
+    get = cached_get()
+    try:
+        tasks = ledger_read(space)["tasks"]
+    except LedgerError as exc:
+        fail(f"{exc}. Nothing was acknowledged; the replies come again at the next collect.")
+    allowed = {key: task_authority(tasks[key], me, get) for key, _ in pairs if key in tasks}
+
+    def change(data):
+        acked, refused = [], []
+        for key, oid in pairs:
+            task = data["tasks"].get(key)
+            ok, why = allowed.get(key, (False, "no such task"))
+            delivery = (task or {}).get("delivery") or {}
+            if not task or not ok:
+                refused.append({"key": key, "why": why if task else "no such task"})
+            elif task.get("state") == "collected":
+                refused.append({"key": key, "why": "it is collected already"})
+            elif task.get("state") != "ready" or outcome_id(task) != oid or delivery.get("outcome") != oid:
+                refused.append({"key": key, "why": "no collect showed this outcome; collect again"})
+            else:
+                task["collected"] = {"by": me["address"], "created_ms": me.get("created_ms"), "outcome": oid,
+                                     "session": o.get("session"), "at": time.time(), "how": delivery.get("how")}
+                task["state"] = "collected"
+                acked.append(key)
+        return acked, refused
+    try:
+        acked, refused = ledger_update(space, change)
+    except LedgerError as exc:
+        fail(f"{exc}. Nothing was acknowledged; the replies come again at the next collect.")
+    if o.get("json"):
+        print(json.dumps({"acked": acked, "refused": refused}))
+    else:
+        print(f"acknowledged: {', '.join(acked) or 'none'}")
+        for item in refused:
+            print(f"not acknowledged: {item['key']}: {item['why']}")
+
+
+def show(argv):
+    """--show KEY: the reply of a collected task again, for a pane with authority, until the retention removes it."""
+    key = ledger_opts(argv, ("show",), ()).get("show")
+    me, space = caller()
+    try:
+        task = ledger_read(space)["tasks"].get(key)
+    except LedgerError as exc:
+        fail(f"{exc}. Nothing was shown.")
+    if not task:
+        fail(f"no task {key} in the ledger of this space (the retention removes a final task after 7 days).")
+    allowed, why = task_authority(task, me)
+    if not allowed:
+        fail(f"task {key} is not yours to read: {why}. Nothing was shown.")
+    if task.get("state") != "collected":
+        fail(f"task {key} is {task.get('state')}: only a collected reply shows here; collect it with --collect.")
+    try:
+        proof = read_proof(task, SHOW_CHARS)
+    except OSError as exc:
+        fail(f"the proof file of task {key} cannot be read: {exc}")
+    print(f"--- reply of {key} {shown(task)} {task.get('role')}, exit {(task.get('outcome') or {}).get('exit')}, "
+          f"collected ---")
+    if proof["verdict"] is not None:
+        print(f"verdict: {proof['verdict'] or '(no verdict line)'}")
+    print(proof["text"][:SHOW_CHARS].rstrip())
+    if len(proof["text"]) > SHOW_CHARS:
+        print(f"[cut at {SHOW_CHARS} characters: the file {proof['path']} has the whole reply, {proof['size']} bytes]")
+
+
+def stop(argv):
+    key = ledger_opts(argv, ("stop",), ()).get("stop")
+    me, space = caller()
+    try:
+        task = ledger_read(space)["tasks"].get(key)
+    except LedgerError as exc:
+        fail(f"{exc}. Nothing was stopped.")
+    if not task:
+        fail(f"no task {key} in the ledger of this space.")
+    allowed, why = task_authority(task, me)
+    if not allowed:
+        fail(f"task {key} is not yours to stop: {why}. Nothing was stopped.")
+
+    def change(data):
+        task = data["tasks"].get(key)
+        if not task or task.get("state") == "collected":
+            return task, None
+        watcher, task["watcher"] = task.get("watcher"), None
+        if task.get("send") == "sending":
+            # The stop ends a send that has no receipt yet: its delivery is not known. The turn count of the
+            # registration stands for the count that the send saw, so a later wait on that turn finds this stopped
+            # task. "uncertain" is no proof of the send: no card is answered for it.
+            task.update(send="uncertain", sent_turn=task["reg_turn"] if isinstance(task.get("reg_turn"), int) else None)
+        task.update(state="stopped", stopped={"by": me["address"], "at": time.time()})
+        return dict(task), watcher
+    try:
+        task, watcher = ledger_update(space, change)
+    except LedgerError as exc:
+        fail(f"{exc}. Nothing was stopped.")
+    if watcher and process_alive(watcher):
+        try:
+            os.killpg(watcher["pid"], signal.SIGTERM)  # a watcher leads a session of its own: ask.py ends with it
+        except ProcessLookupError:
+            try:
+                os.kill(watcher["pid"], signal.SIGTERM)  # delegate.py is the watcher of its task and leads no group
+            except OSError:
+                pass  # it ended meanwhile
+        except OSError:
+            pass
+    print(f"task {key} of {shown(task or {})} is {(task or {}).get('state', 'gone')}. The pane keeps running; nothing "
+          "was sent to it.")
+
+
+def ledger_main(argv):
+    mode = argv[0]
+    if mode == "--collect":
+        return collect(argv)
+    if mode == "--register":
+        return register(argv)
+    if mode == "--task":
+        return watch_task(argv)
+    if mode == "--ack":
+        return ack(argv)
+    if mode == "--show":
+        return show(argv)
+    return stop(argv)
 
 
 if __name__ == "__main__":

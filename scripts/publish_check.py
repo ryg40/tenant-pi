@@ -67,12 +67,18 @@ PUBLISH_DIRS = (
     ("packages/okknow", ()),
     ("packages/servr", ("app/node_modules/", "app/build/", "app/.svelte-kit/")),
     ("packages/heliumpublic", ()),
+    # The confluence skill and its wrapper; the kit ships no code of confluence-cli.
+    ("packages/confluence", ()),
+    # The files of the agy component (full edition); this row publishes nothing when the folder is absent (core).
+    ("packages/agy", ()),
+    # The codemode MCP server of agy (full edition); this row publishes nothing when the folder is absent (core).
+    ("packages/agy-codemode", ("node_modules/",)),
     # The Walkr package. Its hosted deployment and upstream design files are in the private-copy list.
     ("packages/walkr", ("node_modules/", "app/node_modules/", "app/build/", "app/.svelte-kit/")),
     # The memory viewer of the local server.
     ("packages/memory", ("node_modules/",)),
-    # Team agent mail: the CLI and tracker adapter, its skill, the Pi extension and the Claude Code plugin with the check
-    # hooks.
+    # Team agent mail: the CLI and tracker adapter, its skill, the Pi extension, the Claude Code plugin with the check
+    # hooks and the agy rule.
     ("packages/agent-mail", ()),
 )
 # Optional list of repository-relative files or directory prefixes ending in "/".
@@ -110,9 +116,13 @@ PATTERN_ALLOW = (
 # of this file gives an example of a match.
 PUBLIC_RULES = (
     # A reference to an entry of a private tracker: the word for an issue or a ticket, then a
-    # number; a planning map with a number; a decision with a letter code.
+    # number; a planning map with a number; a decision with a letter code; a repository name,
+    # with an optional owner part, then a hash sign and a number. The repository name has no
+    # dot, and no word character, dot, colon, slash or hyphen comes before it, so that a file
+    # anchor, an id with a prefix and a URL fragment stay clean.
     ("tracker-reference", re.compile(
-        r"(?i)\b(?:(?:issue|ticket)s?[ \t]+#?[0-9]+|map[ \t]+[0-9]{1,3}\b(?![.,]?[0-9])|decision[ \t]+[A-Z][0-9]+)\b")),
+        r"(?i)\b(?:(?:issue|ticket)s?[ \t]+#?[0-9]+|map[ \t]+[0-9]{1,3}\b(?![.,]?[0-9])|decision[ \t]+[A-Z][0-9]+)\b"
+        r"|(?<![\w.:/-])(?:[A-Z][\w.-]*/)?[A-Z][\w-]+#[0-9]+\b")),
     # A path of the home directory of the administrator or of a stack layout of one host.
     ("machine-path", re.compile(r"(?<![A-Za-z0-9_.~-])/(?:root|opt/" r"stacks)(?:/|\b)")),
     # A record of work on one host: the phrase for the one reference machine; a record word and a

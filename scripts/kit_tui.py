@@ -40,7 +40,7 @@ Options for a caller such as install.sh:
   --requires A=B    A needs B (repeatable): A on turns B on, and B off turns A off
   --no-remove       the caller removes no item that the screen turns off: an installed item that is off keeps
                     the plan `keep`. A `remove` plan of the inventory or of --replaces stays.
-  --hide A,B        the screen leaves out these catalog items and their inventory rows (items that this clone does not hold)
+  --hide A,B        the screen leaves out these catalog items and their inventory rows (agy in a clone without it)
   --runtime NAME    the runtime at the start (default: pi)
   --runtimes A,B    the runtimes that `r` switches between (default: the start runtime only); without a planner,
                     `r` offers no other runtime, because the screen cannot read the state for it
@@ -242,7 +242,7 @@ class Model:
                  replaces=(), planner=None, requires=(), hide=()):
         groups, entries = read_catalog(catalog)
         states = read_inventory(inventory)
-        # --hide: items that this clone does not hold. The screen leaves them out.
+        # --hide: items that this clone does not hold, for example agy in the core edition. The screen leaves them out.
         entries = {name: entry for name, entry in entries.items() if name not in hide}
         states = {name: found for name, found in states.items() if name not in hide}
         missing = [text(name) for name in entries if name not in states]
@@ -1099,7 +1099,7 @@ def main(argv=None):
     parser.add_argument('--exclusive', action='append', default=[])
     parser.add_argument('--replaces', action='append', default=[])
     parser.add_argument('--requires', action='append', default=[])
-    parser.add_argument('--hide', help='items that the screen leaves out, for example an item that this clone does not hold')
+    parser.add_argument('--hide', help='items that the screen leaves out, for example agy in a clone without it')
     parser.add_argument('--no-remove', action='store_true')
     parser.add_argument('--runtime', default='pi')
     parser.add_argument('--runtimes', default='')

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Stop and UserPromptSubmit launcher for the opt-in owner-task rail.
-// Checks trusted opt-in settings BEFORE reading stdin (bounded to 1 MiB and 2 s).
+// Checks trusted opt-in settings before reading stdin. The optional dialog does not require the rail.
 // Publishes each event file via atomic rename (mode 0600 inside mode 0700 folder).
 // Always writes turn-start events when enabled; always spawns the detached producer on stop
 // (the producer's loopback TCP bind is the OS-released single-instance lock, exiting 0 on EADDRINUSE).
-// Prints nothing and exits 0 on every path so a failure here can never block Claude Code.
-import { spawn } from "node:child_process";
+// Only a confirmed dialog reminder can block a Stop.
+import { fork, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
@@ -228,21 +228,59 @@ function writeEventAtomically(eventsDir, finalName, payload) {
 	}
 }
 
-try {
-	const mode = process.argv[2];
-	if (mode !== "stop" && mode !== "turn-start") process.exit(0);
+// Keep the original input here. A missing, broken or stalled check must not swallow a rail event.
+async function dialogReason(script, input) {
+	// stop_hook_active is the primary loop guard. Named tasks can inherit a coordinator pane.
+	if (input.stop_hook_active !== false || input.agent_id ||
+		(input.agent_type !== undefined && input.agent_type !== "coordinator")) return;
+	if (!input.last_assistant_message.includes("**[")) return;
+	return new Promise((resolve) => {
+		const check = fork(script, { detached: true, stdio: "ignore" });
+		let reason;
+		const fail = () => {
+			clearTimeout(deadline);
+			// Stop the entire lookup group. Do not wait for child exit to allow the Stop.
+			check.unref();
+			check.channel?.unref();
+			if (check.pid && check.exitCode === null && check.signalCode === null) {
+				try { process.kill(-check.pid, "SIGKILL"); } catch { check.kill("SIGKILL"); }
+			}
+			resolve();
+		};
+		const deadline = setTimeout(fail, 1500);
+		check.once("message", value => { if (typeof value === "string") reason = value; });
+		check.once("error", fail);
+		check.once("close", code => { clearTimeout(deadline); resolve(code === 0 ? reason : undefined); });
+		check.send(input);
+	});
+}
+
+async function ownerPopup(mode, dialogPath) {
+	if (mode !== "stop" && mode !== "turn-start") return;
 	// A `claude -p` or SDK run that a hook or a tool of the coordinator starts inherits HC_TERMINAL_ID; its
 	// turns are not turns of the coordinator, and its Stop would end the receipt of a delivered answer.
-	if (/^sdk-/.test(String(process.env.CLAUDE_CODE_ENTRYPOINT ?? ""))) process.exit(0);
+	if (/^sdk-/.test(String(process.env.CLAUDE_CODE_ENTRYPOINT ?? ""))) return;
 
 	const address = String(process.env.HC_TERMINAL_ID ?? "").trim();
-	if (!address || address.startsWith("-") || address === "." || address === ".." || !EVENT_ADDRESS_RE.test(address)) {
-		process.exit(0);
+	const valid = address && !address.startsWith("-") && address !== "." && address !== ".." && EVENT_ADDRESS_RE.test(address);
+	const trusted = valid && readTrustedSettings(resolveSettingsPath());
+	let reportText;
+	if (mode === "stop") {
+		const dialog = dialogPath && process.env.TENANTEXT_END_TURN_DIALOG?.trim().toLowerCase() !== "off";
+		if (!trusted && !dialog) return;
+		const input = await readBoundedStdinJson();
+		if (!input || typeof input !== "object" || Array.isArray(input)) return;
+		// The registered hook owns the final Stop even if the optional script is absent.
+		if (dialogPath !== undefined ? input.hook_event_name !== "Stop" : input.stop_hook_active === true) return;
+		reportText = input.last_assistant_message;
+		if (typeof reportText !== "string" || !reportText.trim()) return;
+		const reason = dialog && await dialogReason(dialogPath, input).catch(() => undefined);
+		if (reason) {
+			console.log(JSON.stringify({ decision: "block", reason }));
+			return;
+		}
 	}
-
-	// Check opt-in settings and trusted ownership/permissions BEFORE touching stdin.
-	const trusted = readTrustedSettings(resolveSettingsPath());
-	if (!trusted) process.exit(0);
+	if (!trusted) return;
 
 	const { settings, producerPath } = trusted;
 	const stateDir = resolveStateDir();
@@ -254,7 +292,7 @@ try {
 	};
 
 	if (mode === "turn-start") {
-		if (!ensurePrivateStateDir()) process.exit(0);
+		if (!ensurePrivateStateDir()) return;
 		const timeMs = performance.timeOrigin + performance.now();
 		writeEventAtomically(eventsDir, `turn-start-${address}.json`, {
 			type: "turn_start",
@@ -262,17 +300,10 @@ try {
 			timeMs,
 			at: new Date(timeMs).toISOString(),
 		});
-		process.exit(0);
+		return;
 	}
 
-	const input = await readBoundedStdinJson();
-	if (!input || typeof input !== "object" || Array.isArray(input)) process.exit(0);
-	if (input.stop_hook_active === true) process.exit(0);
-
-	const reportText = typeof input.last_assistant_message === "string" ? input.last_assistant_message : "";
-	if (!reportText.trim()) process.exit(0);
-
-	if (!ensurePrivateStateDir()) process.exit(0);
+	if (!ensurePrivateStateDir()) return;
 	const timeMs = performance.timeOrigin + performance.now();
 	const stopName = `stop-${String(Math.floor(timeMs)).padStart(16, "0")}-${randomBytes(4).toString("hex")}.json`;
 	const wrote = writeEventAtomically(eventsDir, stopName, {
@@ -282,7 +313,7 @@ try {
 		timeMs,
 		at: new Date(timeMs).toISOString(),
 	});
-	if (!wrote) process.exit(0);
+	if (!wrote) return;
 
 	const args = [producerPath, "--events-dir", eventsDir, "--state-dir", stateDir];
 	if (Number.isInteger(settings.port) && settings.port > 0 && settings.port <= 65535) {
@@ -341,7 +372,10 @@ try {
 		env: buildProducerEnv(process.env, includeGatewayEnv),
 	});
 	child.unref();
+}
+
+try {
+	await ownerPopup(process.argv[2], process.argv[3]);
 } catch {
 	// Never fail or emit noise into Claude Code hooks.
 }
-process.exit(0);

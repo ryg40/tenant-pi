@@ -1,13 +1,15 @@
 <script lang="ts">
+	import { setContext } from 'svelte';
 	import { page } from '$app/state';
 	import ThemeSwitch from '../lib/ThemeSwitch.svelte';
 	import {
-		BAND_COUNTS_MS,
-		getBandCounts,
+		BAND_COUNTS_CONTEXT,
+		createBandReader,
 		isChatPath,
 		sectionBadge,
 		sectionGroups,
 		sectionLinks,
+		type BandContext,
 		type BandCounts
 	} from '../lib/client/shell.ts';
 	import '../lib/app.css';
@@ -24,33 +26,29 @@
 	const chat = $derived(isChatPath(page.url.pathname));
 	const noBand = document.querySelector('meta[name="servr-band"][content="none"]') !== null;
 
-	// The count badges of the links (sectionBadge): read on load, every BAND_COUNTS_MS while the page is visible and at
-	// once when it is shown again. A failed read shows no badge.
+	// The count badges of the links (sectionBadge): read on load, every BAND_COUNTS_MS while the page is visible, at once
+	// when it is shown again and when the Artifactr list asks (createBandReader). A failed read shows no badge.
 	let counts = $state<BandCounts | null>(null);
+	let reader: ReturnType<typeof createBandReader> | null = null;
+	// The main Artifactr list marks its rows "New" from the same counts. Both Artifactr lists ask a read when their rows
+	// change, and the main list when it opens (live.ts). Before the effect below starts the reader, no read is asked:
+	// the start of the reader reads.
+	setContext<BandContext>(BAND_COUNTS_CONTEXT, {
+		counts: () => counts,
+		refresh: () => void reader?.refresh(),
+		sync: () => void reader?.sync()
+	});
 	$effect(() => {
 		if (!data.session.ok || (chat && noBand)) {
 			counts = null;
 			return;
 		}
-		let alive = true;
-		let busy = false;
-		const read = async () => {
-			if (busy || document.hidden) return;
-			busy = true;
-			const result = await getBandCounts();
-			if (alive) counts = result.ok ? result.value : null;
-			busy = false;
-		};
-		const shown = () => {
-			if (!document.hidden) void read();
-		};
-		void read();
-		const timer = setInterval(read, BAND_COUNTS_MS);
-		document.addEventListener('visibilitychange', shown);
+		const band = createBandReader((next) => (counts = next));
+		reader = band;
+		const stop = band.start();
 		return () => {
-			alive = false;
-			clearInterval(timer);
-			document.removeEventListener('visibilitychange', shown);
+			stop();
+			if (reader === band) reader = null;
 		};
 	});
 </script>

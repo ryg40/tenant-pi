@@ -176,12 +176,11 @@ test("unavailable: a failed store, an unreadable store, a cut store and an inact
 });
 
 test("deadline: a store that never answers and ignores the abort is unavailable; the hits of the other two stay", async () => {
-	const ctx = fakeCtx({
-		openviking_find: () => new Promise(() => {}),
-		wiki_recall: () => ok(wiki(["page-a", "Alpha page"])),
-		memory_search: () => ok(hermes("HERMESMARK fact")),
-	});
-	const { result } = await run(findTool(rankFirst, { storeTimeoutMs: 50 }), ctx);
+	// The two stores that answer do no file I/O and no timed wait: they settle before the short deadline can
+	// fire, also when a loaded host stops the process for longer than that deadline.
+	const call = (name) => name === "openviking_find" ? new Promise(() => {}) : hermes("HERMESMARK fact");
+	const readWiki = async () => ({ status: "ready", hits: [{ source: "~/.llm-wiki/wiki/page-a.md", title: "Alpha page", text: "WIKIMARK text" }] });
+	const result = await findMemories({ query: "q", call, rank: rankFirst, readWiki, storeTimeoutMs: 50 });
 	assert.deepEqual(result.unavailable, ["openviking"]);
 	assert.deepEqual([...result.excerpts, ...result.pointers].map((item) => item.store).sort(), ["hermes", "wiki"]);
 });

@@ -15,7 +15,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -24,6 +23,7 @@ import tempfile
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from scripts import kit_commands
 from scripts.validate import Invalid, absolute, fail, hint_field, in_range, load, manifest, parse_range
 
 TIMEOUT = 20
@@ -39,7 +39,6 @@ MAX_TOKEN = 40
 # build (`+abc`). Free text after the numbers is not a version.
 VERSION = re.compile(r"(?:[A-Za-z][A-Za-z0-9._-]{0,31} )?v?((\d{1,9})\.(\d{1,9})(?:\.(\d{1,9}))?"
                      r"(-[0-9A-Za-z.-]+|[a-z]+\d+)?(?:\+[0-9A-Za-z.-]*)?)\Z")
-LAUNCHER_MARK = "# tenant-pi launcher: "
 
 
 def _triple(parts):
@@ -71,14 +70,9 @@ def launcher_runtime(path):
         lines = Path(path).read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError):
         fail("launcher_unreadable", "check-runtime.launcher")
-    for line in lines if len(lines) > 1 and lines[1].startswith(LAUNCHER_MARK) else ():
-        if line.startswith("exec "):
-            try:
-                words = shlex.split(line)
-            except ValueError:
-                break
-            if len(words) == 3 and words[2] == "$@" and os.path.isabs(words[1]):
-                return words[1]
+    raw = kit_commands.launcher_exec(lines)
+    if raw:
+        return raw
     fail("not_a_launcher", "check-runtime.launcher")
 
 
@@ -130,7 +124,8 @@ def check(runtime, paths=None, *, run=subprocess.run, which=shutil.which, enviro
         path = paths.get(key) or which(command)
         if not path:
             continue
-        path = os.path.abspath(path)
+        # Do not collapse '..' across a directory symlink after runtime selection.
+        path = str(Path(path).absolute())
         found = _probe_pi(path, environ, run) if key == "pi" else _probe(path, environ, run)
         if isinstance(found, str):
             result["status"] = found
@@ -166,7 +161,16 @@ def main(argv=None):
             paths["pi"] = launcher_runtime(args.launcher)
         data = load(ROOT / "config/manifest.json")
         manifest(data)
-        report = check(data["runtime"], paths)
+        # Never let a profile launcher override the empty agent directory of the probe.
+        try:
+            raw = kit_commands.runtime_path(paths.get("pi", "pi"), Path.home(), required=False)
+        except (OSError, ValueError, RuntimeError):
+            raw = None
+        if raw:
+            paths["pi"] = str(raw)
+        else:
+            paths.pop("pi", None)
+        report = check(data["runtime"], paths, which=lambda cmd: None if cmd == "pi" else shutil.which(cmd))
     except Invalid as exc:
         # A refusal goes to standard error; standard output stays empty.
         print(json.dumps({"error": str(exc), **hint_field(exc)}, sort_keys=True, ensure_ascii=True,

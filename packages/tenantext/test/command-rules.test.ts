@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { COMMAND_RULES, denyReason } from "../claude-code/scripts/command-rules.mjs";
+import { COMMAND_RULES, denyReason } from "../shared/command-rules.mjs";
 import commandRules from "../extensions/command-rules/index.ts";
 
 const REASON = COMMAND_RULES["find / *"].reason;

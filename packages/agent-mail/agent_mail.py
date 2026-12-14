@@ -513,12 +513,17 @@ def _detect_harness(env: dict[str, str]) -> str:
     marker = (env.get("AI_AGENT") or "").strip().lower()
     in_pi = env.get("PI_CODING_AGENT") == "true"
     in_claude = env.get("CLAUDECODE") == "1"
-    if marker == "pi":
-        return "pi"
-    if marker.startswith("claude"):
-        return "claude"
-    if in_pi != in_claude:
-        return "pi" if in_pi else "claude"
+    in_agy = bool(env.get("ANTIGRAVITY_AGENT"))
+    other = marker == "pi" or marker.startswith("claude") or in_pi or in_claude
+    if not in_agy or not other:
+        if marker == "pi":
+            return "pi"
+        if marker.startswith("claude"):
+            return "claude"
+        if in_pi != in_claude:
+            return "pi" if in_pi else "claude"
+        if in_agy:
+            return "agy"
     return "unknown"
 
 

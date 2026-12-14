@@ -1,8 +1,6 @@
 {
 	"layout": ["/api/v1/session"],
 	"routes": {
-		"/artifactr": ["/api/v1/artifactr/items?state=live"],
-		"/artifactr/archive": ["/api/v1/artifactr/items?state=archived"],
 		"/chat": ["/api/v1/chat/terminals"],
 		"/configuratr": ["/api/v1/configuratr/inventory"],
 		"/travelr": ["/api/v1/travelr/summary"],

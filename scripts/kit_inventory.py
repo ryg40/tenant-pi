@@ -48,7 +48,7 @@ The JSON form, the contract of the installer TUI (scripts/kit_tui.py):
   for example ~/.config/tenant-pi/overlay.json, is outside this contract and is not read: Pi reads settings.json.
 - A Claude Code skill link that the off record names (~/.local/share/tenant-pi/skills-off.json of the Configuratr
   page, scripts/kit_skills_off.py) is no missing part: the run does not link it, and the record is in
-  `state_source`. `--plain` names each skill of the record in the plan box, for Claude Code.
+  `state_source`. `--plain` names each skill of the record in the plan box, for Claude Code and for agy.
 - `plan` is the result of an install.sh run with the selection. The run repairs and updates parts and leaves
   each own switch as it is. install: the item is absent and the run adds it. upgrade: the run changes an
   installed item (a new pin, a moved or missing package entry, a missing part, a stale generated file). An
@@ -84,14 +84,17 @@ from urllib.parse import unquote  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts import check_runtime, kit_aws, kit_skills_off, mcp_to_native  # noqa: E402
+from scripts import check_runtime, kit_aws, kit_commands, kit_skills_off, mcp_to_native  # noqa: E402
 from scripts.validate import Invalid, load, manifest as checked_manifest, npm_parts  # noqa: E402
 
 PLANS = ("install", "upgrade", "keep", "remove", "skip")
 # The --with names of install.sh. questions is in the core install; its old --with name stays valid.
-MODULES = ("wiki", "hermes", "mcp", "mcp-codemode", "computer-use", "computer-use-macos", "okknow", "servr",
-           "heliumpublic", "walkr", "memory", "memory-search", "agent-mail", "questions", "aws-core", "aws-agents",
-           "aws-data-analytics", "aws-agents-for-devsecops", "aws-startup-advisor", "aws-emulator")
+# agy is in the full edition only: a clone without the agy package (the core edition) has no agy module.
+MODULES = tuple(one for one in ("wiki", "hermes", "mcp", "mcp-codemode", "computer-use", "computer-use-macos", "okknow",
+                                "servr", "heliumpublic", "walkr", "memory", "memory-search", "agent-mail", "confluence",
+                                "questions", "agy", "aws-core", "aws-agents", "aws-data-analytics",
+                                "aws-agents-for-devsecops", "aws-startup-advisor", "aws-emulator")
+                if one != "agy" or (ROOT / "packages/agy").is_dir())
 # Catalog items that one --with name selects.
 MODULE_ITEMS = {"servr": ("servr", "artifactr", "servr-prompt"), "walkr": ("walkr", "walkr-prompts")}
 # Catalog items that are not manifest components.
@@ -99,6 +102,9 @@ EXTRA_ITEMS = ("mcp-codemode", "memory", "claude-code-plugin", "claude-aws-plugi
                "launcher")
 # install.sh does not install these two; a run keeps them as they are.
 MANUAL = ("openviking", "agentcore")
+# The command link of a kit package whose command has another name than its id: the confluence wrapper keeps the name
+# confluence free for the command of confluence-cli.
+COMMAND_NAMES = {"confluence": "confluence-kit"}
 PLUGIN = "computer-use-linux@computer-use-linux"
 # The Walkr commands that install.sh links into ~/.local/bin, with their files in packages/walkr/src.
 WALKR_LINKS = (("walkr", "cli.js"), ("walkr-compare", "walkr-compare.js"), ("walkr-feedback", "walkr-feedback.js"))
@@ -188,26 +194,6 @@ def has_lines(path, *wanted):
     except OSError:
         return False
     return found == set(wanted)
-
-
-def managed_block(path, start, end):
-    """The lines inside the one managed block of a startup file, or None. install.sh refuses a repeated marker."""
-    inside, lines, blocks = False, [], []
-    try:
-        with open(path, encoding="utf-8", errors="replace", newline="") as stream:
-            for line in stream:
-                text = line.rstrip("\r\n")
-                if text == start:
-                    inside, lines = True, []
-                    blocks.append(None)
-                elif text == end and inside:
-                    inside = False
-                    blocks[-1] = lines
-                elif inside:
-                    lines.append(text)
-    except OSError:
-        return None
-    return blocks[0] if len(blocks) == 1 and not inside else None
 
 
 def version_of(package_dir):
@@ -904,9 +890,10 @@ def npm_state(inv, cid, component):
 
 
 def kit_package_state(inv, cid, component):
-    """okknow, servr, artifactr, servr-prompt, heliumpublic and memory-search: a package entry of the profile, a command
-    link and Claude links. The command link of a component is ~/.local/bin/<id> to skills/<id>/scripts/<id> of its
-    package. servr-prompt and memory-search have only the package entry."""
+    """okknow, servr, artifactr, servr-prompt, heliumpublic, confluence and memory-search: a package entry of the
+    profile, a command link and Claude links. The command link of a component is ~/.local/bin/<command> to
+    skills/<id>/scripts/<command> of its package; <command> is the id, or the name in COMMAND_NAMES. servr-prompt and
+    memory-search have only the package entry."""
     rel = component["source"]["path"]
     part = tree_part(inv, component)
     pinned = version_of(inv.kit / rel)
@@ -916,9 +903,10 @@ def kit_package_state(inv, cid, component):
         installed = part["installed"]
         return state(installed, part["active"], part["version"], pinned, sources,
                      change=installed == "partial" or (installed is not False and moved))
-    link = inv.home / ".local/bin" / cid
-    link_ok = resolves_to(link, inv.kit / rel / f"skills/{cid}/scripts/{cid}")
-    # As okknow_link_state, servr_link_state and heliumpublic_link_state of install.sh: the run keeps a command of
+    command = COMMAND_NAMES.get(cid, cid)
+    link = inv.home / ".local/bin" / command
+    link_ok = resolves_to(link, inv.kit / rel / f"skills/{cid}/scripts/{command}")
+    # As okknow_link_state, servr_link_state, heliumpublic_link_state and confluence_link_state of install.sh: the run keeps a command of
     # another place, for example a link into another clone, so it counts as present and the run does not change it.
     kept = (link.exists() and not link_ok
             and not (link.is_symlink() and link.resolve().is_relative_to(inv.kit.resolve())))
@@ -974,6 +962,34 @@ def agent_mail_state(inv, component):
     moved = part["entry"] is None or not part["here"]
     return state(installed, part["active"], part["version"], version_of(inv.kit / rel), sources,
                  change=installed == "partial" or (installed is not False and (moved or not current)))
+
+
+def agy_state(inv):
+    """agy (full edition only): installed and active when the kit rule links and the hooks.json key tenant-kit of this
+    kit are in ~/.gemini/config. Without that folder agy never ran, so the run installs nothing. A kit without the
+    agy package (the core edition) has no agy: the same state, and the agy installer is not loaded."""
+    config = inv.home / ".gemini/config"
+    pinned = version_of(inv.kit / "packages/agy")
+    if not config.is_dir() or not (inv.kit / "packages/agy").is_dir():
+        return state(False, None, None, pinned, installs=False)
+    from scripts import kit_agy
+    kit = inv.kit.resolve()
+    links = [config / "rules" / name for name in kit_agy.RULES]
+    found = [link for link in links
+             if link.is_symlink() and Path(kit_agy.first_hop(link)) == kit / "packages/agy/rules" / link.name]
+    hooks = config / "hooks.json"
+    data = read_json(hooks)
+    commands = kit_agy.commands_of(data.get("tenant-kit")) if isinstance(data, dict) else None
+    try:
+        words = [shlex.split(command) for command in commands or []]
+    except ValueError:
+        words = []
+    kit_key = bool(words) and all(len(one) == 2 and one[0] == "node" and Path(one[1]).is_relative_to(kit)
+                                  for one in words)
+    installed = parts(len(found) + kit_key, len(links) + 1)
+    return state(installed, True if installed is True else (False if installed else None),
+                 pinned if installed else None, pinned, found + ([hooks] if kit_key else []),
+                 change=installed == "partial")
 
 
 def env_path(env, name, home):
@@ -1464,14 +1480,23 @@ def startup_files(inv):
 
 
 def shell_state(inv, shell):
-    """The managed block of install.sh: the markers and the one alias line for the launcher of this profile."""
-    start, end = f"# >>> tenant-pi {inv.name} >>>", f"# <<< tenant-pi {inv.name} <<<"
-    expected = ["alias " + inv.name + "=" + shlex.quote(shlex.quote(str(inv.home / ".local/bin" / inv.name)))]
+    """The named launcher block and the shared pi and pi-core aliases."""
+    present = []
     files = startup_files(inv)
-    blocks = {key: managed_block(path, start, end) for key, path in files.items()}
-    present = {key: files[key] for key, inner in blocks.items() if inner is not None}
-    return state(bool(present), None, sources=present.values(),
-                 change=shell in files and blocks.get(shell) != expected)
+    change = shell in files
+    for key, path in files.items():
+        old = read_text(path)
+        if old is None:
+            continue
+        try:
+            outside, block, installed, clash = kit_commands.shell_blocks(old, inv.home, inv.name)
+        except ValueError:
+            continue
+        if installed:
+            present.append(path)
+        if key == shell:
+            change = clash or old != outside + block
+    return state(bool(present), None, sources=present, change=change)
 
 
 def launcher_state(inv, runtime, shell=None):
@@ -1485,7 +1510,7 @@ def launcher_state(inv, runtime, shell=None):
     lines = set(text.splitlines())
     bound = "export PI_CODING_AGENT_DIR=" + shlex.quote(str(inv.profile)) in lines
     works = (os.access(path, os.X_OK) and bound and recorded is not None and os.path.isfile(recorded)
-             and os.access(recorded, os.X_OK))
+             and os.access(recorded, os.X_OK) and not kit_commands.is_wrapper(Path(recorded), inv.home, inv.name))
     # The setup line names the installer of this kit, the profile and the shell of the install; a launcher from
     # before --setup, or from before the shell pass, lacks it. The shell is the one of the run, which rewrites the
     # launcher with it. A run without bash or zsh writes no launcher and selects no launcher row: either value matches.
@@ -1495,40 +1520,17 @@ def launcher_state(inv, runtime, shell=None):
                 '      set -- --extension "$tenant_chat_extension" "$@"']
     if runtime is not None:
         credsync = shlex.quote(str(inv.kit / "packages/tenantext/skills/herdr/scripts/credsync-launch.sh"))
-        expected += ["export PATH=" + shlex.quote(str(runtime.parent)) + ':"$PATH"',
+        expected += [kit_commands.path_line(inv.home, runtime),
                      "  exec /bin/sh " + credsync + " " + shlex.quote(str(runtime)) + ' "$@"',
                      "exec " + shlex.quote(str(runtime)) + ' "$@"']
-    return state(True, works, sources=[path], change=not works or any(line not in lines for line in expected)
+    defaults = runtime is not None and kit_commands.current(inv.home, inv.name, runtime)
+    return state(True, works, sources=[path], change=not works or not defaults or any(line not in lines for line in expected)
                  or not any(line in lines for line in setups))
 
 
 # ---------------------------------------------------------------------------
 # Runtime versions, the selection and the plan.
 # ---------------------------------------------------------------------------
-
-def runtime_path(choice, explicit):
-    """The runtime file of the run, as install.sh finds it: `pi` on PATH, else an absolute path.
-
-    An explicit choice that does not work is a refusal with the words of install.sh. A choice from the launcher
-    that does not work gives None: the runtime is missing.
-    """
-    if choice == "pi":
-        found = shutil.which(choice)
-        if not found:
-            if explicit:
-                raise Refusal(f"{choice} is not installed; install it separately")
-            return None
-        path = Path(os.path.abspath(found))
-    elif os.path.isabs(choice):
-        path = Path(choice)
-    else:
-        raise Refusal("runtime must be pi or an absolute path")
-    if not path.is_file() or not os.access(path, os.X_OK):
-        if explicit:
-            raise Refusal(f"runtime must be an executable file: {path}")
-        return None
-    return path
-
 
 def run_time(inv, runtime):
     """R for Pi (the runtime of the run), Node and Python."""
@@ -1586,12 +1588,22 @@ def plan_of(found, selected, removed):
 
 def inventory(kit, profile, home, name, env, modules=None, shell=None, dummies=False, plugin=False, runtime=None,
               claude_aws=False, adopt=False):
+    try:
+        kit_commands.check_isolation(home, profile)
+        if shell in ("bash", "zsh"):
+            kit_commands.check_core_command(home, name)
+    except (OSError, ValueError, RuntimeError) as error:
+        raise Refusal(str(error)) from None
     inv = Inventory(kit, profile, home, name, env, adopt)
     _, marked, _, text = inv.launcher()
     # The runtime: --runtime, else the choice that the launcher records (install.sh reads it for an upgrade), else pi.
     recorded = next((line[len(LAUNCHER_RUNTIME):] for line in text.splitlines() if line.startswith(LAUNCHER_RUNTIME)),
                     None) if marked else None
-    run_path = runtime_path(runtime if runtime is not None else recorded or "pi", runtime is not None)
+    try:
+        run_path = kit_commands.runtime_path(runtime if runtime is not None else recorded or "pi", home, name,
+                                             required=runtime is not None)
+    except (OSError, ValueError, RuntimeError) as error:
+        raise Refusal(str(error)) from None
     times = run_time(inv, run_path)
     inv.resolve()
     states = {}
@@ -1614,7 +1626,7 @@ def inventory(kit, profile, home, name, env, modules=None, shell=None, dummies=F
             states[cid] = aws_state(inv, cid, component)
         elif cid == "claude-aws-plugins":
             states[cid] = None
-        elif cid in ("okknow", "servr", "artifactr", "servr-prompt", "heliumpublic", "memory-search"):
+        elif cid in ("okknow", "servr", "artifactr", "servr-prompt", "heliumpublic", "confluence", "memory-search"):
             states[cid] = kit_package_state(inv, cid, component)
         elif cid == "agent-mail":
             states[cid] = agent_mail_state(inv, component)
@@ -1624,6 +1636,8 @@ def inventory(kit, profile, home, name, env, modules=None, shell=None, dummies=F
             states[cid] = walkr_state(inv, cid, component)
         elif cid == "memory":
             states[cid] = memory_state(inv)
+        elif cid == "agy":
+            states[cid] = agy_state(inv)
         elif cid == "mcp-codemode":
             states[cid] = codemode_state(inv)
         elif cid == "claude-code-plugin":
@@ -1835,7 +1849,7 @@ def render(data, catalog, components, home, width, color, glyphs, off=None):
         for index, text in enumerate(wrap(names, table.inner - len(label)) or [""]):
             out.append(table.line([(label if index == 0 else " " * len(label), TONE[plan]), (text, None)]))
     names, note = off or ({}, None)
-    for harness, title in (("claude", "Claude Code"),):
+    for harness, title in (("claude", "Claude Code"), ("agy", "agy")):
         label = f"off {title}: "
         for index, text in enumerate(wrap(sorted(names.get(harness, ())), table.inner - len(label))):
             out.append(table.line([(label if index == 0 else " " * len(label), "dim"), (text, None)]))

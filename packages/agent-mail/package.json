@@ -1,7 +1,7 @@
 {
   "name": "agent-mail",
   "version": "0.1.0",
-  "description": "Agent mail for team agents that share a private development tracker: the agent_mail.py command, its skill, and the check hooks for Claude Code and Pi.",
+  "description": "Agent mail for team agents that share a private development tracker: the agent_mail.py command, its skill, and the check hooks for Claude Code, Pi and agy.",
   "license": "MIT",
   "private": true,
   "engines": {

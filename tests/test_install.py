@@ -17,6 +17,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'install.sh'
 MANIFEST = json.loads((ROOT / 'config/manifest.json').read_text())
+# agy is in the full edition only: the core edition has no agy package, so its agy cases skip.
+HAS_AGY = (ROOT / 'packages/agy').is_dir()
 DECLARED_SKILL = next(item for component in MANIFEST['components'].values()
                       if component['source'] == {'kind': 'tree', 'path': 'packages/tenantext'}
                       for item in component['resources']['skills'])
@@ -36,8 +38,10 @@ class InstallTests(unittest.TestCase):
 import json, os, sys
 from pathlib import Path
 p = Path(os.environ['PI_CODING_AGENT_DIR'])
+if sys.argv[1:] == ['--version']:
+    print(os.environ.get('FAKE_VERSION'))
 with (p / 'calls.jsonl').open('a') as f:
-    f.write(json.dumps({'args': sys.argv[1:], 'profile': str(p), 'session': os.environ.get('PI_CODING_AGENT_SESSION_DIR'), 'path': os.environ['PATH']}) + '\\n')
+    f.write(json.dumps({'args': sys.argv[1:], 'profile': str(p), 'parent': os.environ.get('PI_SESSION_ID'), 'session': os.environ.get('PI_CODING_AGENT_SESSION_DIR'), 'path': os.environ['PATH']}) + '\\n')
 sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
 ''')
         self.pi.chmod(0o700)
@@ -244,19 +248,216 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         with rc.open('ab') as stream:
             stream.write(b'# after block\r\n')
         self.success(self.install(mode='upgrade'))
-        self.assertTrue(rc.read_bytes().endswith(b'# after block\r\n'))
+        self.assertIn(b'# after block\r\n', rc.read_bytes())
         self.assertEqual(1, rc.read_text().count('# >>> tenant-pi demo >>>'))
         self.assertTrue(rc.read_bytes().startswith(b'# own content\r\n# OWN=kept\r\n'))
         self.assertTrue(list(self.home.glob('.bashrc.backup-*')))
         command = 'shopt -s expand_aliases\n. "$HOME/.bashrc"\ndemo "two words" "a\'b" "$(printf literal)"\n'
         result = subprocess.run(['bash', '--noprofile', '--norc', '-c', command],
-                                env=self.env | {'PI_CODING_AGENT_SESSION_DIR': '/not/shared'}, capture_output=True, text=True)
+                                env=self.env | {'PI_CODING_AGENT_SESSION_DIR': '/not/shared', 'PATH': '/usr/bin:/bin'},
+                                capture_output=True, text=True)
         self.success(result)
         call = json.loads((self.profile / 'calls.jsonl').read_text().splitlines()[-1])
         self.assertEqual(['two words', "a'b", 'literal'], call['args'])
         self.assertEqual(str(self.profile), call['profile'])
         self.assertIsNone(call['session'])
-        self.assertTrue(call['path'].startswith(str(self.bin) + ':'))
+        self.assertIn(str(self.bin), call['path'].split(os.pathsep))
+
+    def test_default_commands_use_raw_pi_on_upgrade_and_nested_calls(self):
+        self.success(self.install())
+        local = self.home / '.local/bin'
+        core = self.home / '.pi/core'
+        self.assertFalse(core.exists())
+        live = self.home / '.pi/agent'
+        live.mkdir()
+        (live / 'settings.json').symlink_to(self.profile / 'settings.json')
+        shim = self.home / '.local/share/tenant-pi/shim/pi'
+        shim.parent.mkdir()
+        shim.write_text('#!/bin/sh\nexec "$HOME/.local/bin/demo" "$@"\n')
+        shim.chmod(0o700)
+        # A named launcher can itself be a link to an unmarked custom script.
+        overlay = self.base / 'overlay'
+        overlay.write_text('#!/bin/sh\necho called >> "$HOME/wrong-probe"\necho "$FAKE_VERSION"\n')
+        overlay.chmod(0o700)
+        (local / 'tenant-pi').symlink_to(overlay)
+        chain = self.base / 'chain'
+        chain.mkdir()
+        (chain / 'pi').symlink_to(local / 'tenant-pi')
+        env = self.env | {'PATH': f"{chain}:{shim.parent}:{local}:{self.env['PATH']}",
+                          'PI_CODING_AGENT_DIR': str(self.profile), 'PI_CODING_AGENT_SESSION_DIR': '/other',
+                          'PI_SESSION_ID': 'parent', 'FAKE_VERSION': MANIFEST['runtime']['piVersion']}
+        for options in ([], ['--runtime', 'pi']):
+            self.success(self.run_install('--upgrade', 'demo', '--shell', 'bash', '--with', 'none',
+                                          '--yes', *options, env=env))
+        self.assertEqual(local / 'demo', (local / 'pi').resolve())
+        self.assertFalse((self.home / 'wrong-probe').exists())
+        before = self.snapshot()
+        for command in (local / 'demo', local / 'pi', local / 'pi-core', shim):
+            result = self.run_install('--upgrade', 'demo', '--shell', 'bash', '--with', 'none',
+                                      '--runtime', str(command), '--yes', env=env)
+            self.assertEqual(2, result.returncode)
+            self.assertEqual(before, self.snapshot())
+
+        # Neither the probe nor the inventory can let a wrapper redirect the temporary directory.
+        for script, args in (('check_runtime.py', []), ('kit_inventory.py', ['--kit', str(ROOT), '--profile',
+                              str(self.profile), '--shell', 'bash', '--json'])):
+            result = subprocess.run([sys.executable, str(ROOT / 'scripts' / script), *args], env=env,
+                                    capture_output=True, text=True, timeout=20)
+            data = json.loads(result.stdout)
+            if args:
+                self.assertEqual({'keep'}, {i['plan'] for i in data['items'] if i['group'] == 'shell'})
+                data = data['runtime']
+            self.assertEqual('match', data['pi']['status'])
+            self.assertEqual(before, self.snapshot())
+
+        def last(directory):
+            return json.loads((directory / 'calls.jsonl').read_text().splitlines()[-1])
+
+        # The fake writes its log in the directory that real Pi creates on first use.
+        core.mkdir()
+        # The shell aliases must work even if the raw Pi directory wins on PATH.
+        cmd = 'shopt -s expand_aliases\n. "$HOME/.bashrc"\npi "two words"\npi-core "raw words"\n'
+        self.success(subprocess.run(['bash', '--norc', '-c', cmd], cwd=self.base, env=env | {'PATH': self.env['PATH']},
+                                    text=True, capture_output=True, timeout=10))
+        self.assertEqual(['two words'], last(self.profile)['args'])
+        self.assertEqual(['raw words'], last(core)['args'])
+        self.assertIsNone(last(core)['session'])
+        self.assertIsNone(last(core)['parent'])
+        nested = env | {'PATH': last(self.profile)['path'], 'PI_CODING_AGENT_DIR': str(core)}
+        for command, directory in (('pi', self.profile), ('pi-core', core)):
+            args = ['--agent-dir', 'a b', '--session-dir', 'c d', '--', "x'y", '']
+            subprocess.run([command, *args], cwd=self.base, env=nested, check=True, timeout=10)
+            self.assertEqual(args, last(directory)['args'])
+            self.assertIsNone(last(directory)['session'])
+        self.assertEqual(['settings.json'], os.listdir(live))
+        self.assertEqual(['calls.jsonl'], os.listdir(core))
+
+    def test_switch_default_and_rollback_after_failed_startup_write(self):
+        from unittest.mock import patch
+        from scripts import kit_commands
+        self.success(self.install())
+        local = self.home / '.local/bin'
+        env = {'PATH': f"{local}:{self.env['PATH']}"}
+        self.success(self.run_install('--new', 'company', '--shell', 'bash', '--with', 'none', '--yes', env=env))
+        self.assertEqual(local / 'company', (local / 'pi').resolve())
+        self.assertEqual(1, (self.home / '.bashrc').read_text().count('alias pi='))
+        # No raw pi on PATH: use the absolute exec of the marked launcher.
+        with patch.dict(os.environ, {'PATH': str(local)}):
+            self.assertEqual(self.pi, kit_commands.runtime_path('pi', self.home, 'demo'))
+        self.success(self.install(mode='upgrade', shell='none', env=env))
+        self.assertEqual(local / 'company', (local / 'pi').resolve())
+        # The plan reads PATH of this process: a pi-core of the host must not count as a conflict.
+        self.enterContext(patch.dict(os.environ, {'PATH': env['PATH']}))
+        _, changes, _, _ = kit_commands.plan(self.home, 'demo', 'bash', self.pi, named=True)
+        original = {path: path.read_bytes() for path in changes}
+        replace = os.replace
+
+        def fail_startup(src, dst):
+            if dst == self.home / '.bashrc':
+                raise OSError('simulated write failure')
+            replace(src, dst)
+
+        with patch.object(os, 'replace', fail_startup), patch('builtins.print'), self.assertRaisesRegex(OSError, 'simulated'):
+            kit_commands.apply(changes)
+        self.assertEqual(local / 'company', (local / 'pi').resolve())
+        self.assertEqual(original, {path: path.read_bytes() for path in changes})
+
+    def test_shared_core_profile_refuses_before_writes(self):
+        core = self.home / '.pi/core'
+        core.mkdir(parents=True)
+        self.profile.parent.mkdir()
+        self.profile.symlink_to(core)
+        launcher = self.home / '.local/bin/demo'
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text('#!/bin/sh\nexit 0\n')
+        launcher.chmod(0o700)
+        before = self.snapshot()
+        self.assertEqual(2, self.install(mode='upgrade', shell='none').returncode)
+        self.assertEqual(before, self.snapshot())
+        command = [sys.executable, str(ROOT / 'scripts/kit_commands.py'), '--shell', 'bash',
+                   '--name', launcher.name, '--runtime', str(self.pi), '--apply']
+        self.assertEqual(2, subprocess.run(command, env=self.env, capture_output=True, timeout=10).returncode)
+        self.assertEqual(before, self.snapshot())
+
+    def test_commands_only_preserves_a_custom_launcher(self):
+        local = self.home / '.local/bin'
+        local.mkdir(parents=True)
+        launcher = local / 'tenant-pi'
+        overlay = '#!/bin/sh\necho overlay "$@"\n'
+        launcher.write_text(overlay)
+        launcher.chmod(0o700)
+        (local / 'pi').symlink_to(launcher.name)
+        command = [sys.executable, str(ROOT / 'scripts/kit_commands.py'), '--shell', 'bash',
+                   '--name', launcher.name, '--runtime', str(self.pi)]
+        before = self.snapshot()
+        subprocess.run(command, env=self.env, check=True, capture_output=True)
+        self.assertEqual(before, self.snapshot())
+        subprocess.run([*command, '--apply'], env=self.env, check=True, capture_output=True)
+        self.assertEqual(overlay, launcher.read_text())
+        self.assertEqual('overlay hello\n', subprocess.check_output([local / 'pi', 'hello'], env=self.env, text=True))
+        self.assertFalse((self.home / '.pi').exists())
+
+    def test_sourced_commands_survive_shell_setup(self):
+        (self.home / 'personal').write_text("alias pi='echo personal'\npi-core() { echo custom; }\n")
+        for shell in ('bash', 'zsh'):
+            if not shutil.which(shell, path=self.env['PATH']):
+                continue
+            rc = self.home / ('.' + shell + 'rc')
+            self.success(self.install(mode='upgrade' if self.profile.exists() else 'new', shell=shell))
+            with rc.open('a') as stream:
+                stream.write('. "$HOME/personal"\n')
+            self.success(self.install(mode='upgrade', shell=shell))
+            setup = 'shopt -s expand_aliases\n' if shell == 'bash' else ''
+            args = ['bash', '--norc'] if shell == 'bash' else ['zsh', '-f']
+            command = setup + f'. "$HOME/{rc.name}"\n. "$HOME/{rc.name}"\n' + "eval 'pi; pi-core'"
+            result = subprocess.check_output([*args, '-c', command], env=self.env, text=True, timeout=10)
+            self.assertEqual('personal\ncustom\n', result)
+
+    def test_approved_named_alias_survives_upgrade_but_not_a_new_conflict(self):
+        rc = self.home / '.bashrc'
+        rc.write_text('. "$HOME/personal"\n')
+        (self.home / 'personal').write_text('alias demo="echo personal"\n')
+        self.success(self.run_install('--new', 'demo', '--shell', 'bash', '--with', 'none', '--yes', '--replace-alias'))
+        for stage in ('initial', 'repeat'):
+            if stage == 'repeat':
+                self.success(self.install(mode='upgrade'))
+            inventory = subprocess.check_output([sys.executable, str(ROOT / 'scripts/kit_inventory.py'),
+                                                 '--profile', str(self.profile), '--shell', 'bash', '--json'], env=self.env)
+            self.assertEqual({'keep'}, {i['plan'] for i in json.loads(inventory)['items'] if i['group'] == 'shell'})
+            command = f'shopt -s expand_aliases\n. "$HOME/.bashrc"\ndemo {stage}\n'
+            subprocess.run(['bash', '--norc', '-c', command], env=self.env, check=True, capture_output=True)
+            call = json.loads((self.profile / 'calls.jsonl').read_text().splitlines()[-1])
+            self.assertEqual([stage], call['args'])
+        with rc.open('a') as stream:
+            stream.write('alias demo=another\n')
+        before = self.snapshot()
+        self.assertEqual(2, self.install(mode='upgrade').returncode)
+        self.assertEqual(before, self.snapshot())
+
+    def test_ambiguous_default_link_refuses_before_writes(self):
+        local = self.home / '.local/bin'
+        local.mkdir(parents=True)
+        child = self.base / 'elsewhere/child'
+        child.mkdir(parents=True)
+        (child.parent / 'demo').write_text('unrelated')
+        (local / 'jump').symlink_to(child)
+        (local / 'pi').symlink_to('jump/../demo')
+        before = self.snapshot()
+        self.assertEqual(2, self.install().returncode)
+        self.assertEqual(before, self.snapshot())
+
+    def test_default_conflicts_refuse_before_writes(self):
+        local = self.home / '.local/bin'
+        local.mkdir(parents=True)
+        for name in ('pi', 'pi-core'):
+            for path, content in ((local / name, 'unrelated'), (self.home / '.bashrc', 'alias ' + name + '=other\n'),
+                                  (self.home / '.bashrc', 'alias \\\n  ' + name + '=other\n')):
+                path.write_text(content)
+                before = self.snapshot()
+                result = self.run_install('--new', 'demo', '--shell', 'bash', '--with', 'none', '--yes', '--replace-alias')
+                self.assertEqual(2, result.returncode)
+                self.assertEqual(before, self.snapshot())
+                path.unlink()
 
     def test_launcher_execs_the_selected_runtime_and_a_repeat_switches_it(self):
         other = self.base / 'own runtime'
@@ -388,7 +589,8 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
                 result = self.install(mode='upgrade' if self.profile.exists() else 'new', shell='zsh', env=env)
                 self.success(result)
                 rc = directory / '.zshrc'
-                self.assertIn('alias demo=', rc.read_text())
+                for name in ('demo', 'pi', 'pi-core'):
+                    self.assertIn('alias ' + name + '=', rc.read_text())
                 self.assertIn(str(rc), result.stdout)
                 self.assertFalse((self.home / '.bashrc').exists())
                 if shutil.which('zsh'):
@@ -423,7 +625,7 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.assertTrue(self.profile.is_dir())
 
     def test_invalid_names(self):
-        for name in ('', 'Upper', '-x', 'a_b', '../x', 'a' * 33, 'a;touch pwn', 'a\nb'):
+        for name in ('', 'pi', 'pi-core', 'Upper', '-x', 'a_b', '../x', 'a' * 33, 'a;touch pwn', 'a\nb'):
             with self.subTest(name=name):
                 result = self.run_install('--new', name, '--shell', 'bash', '--with', 'none', '--yes')
                 self.assertEqual(2, result.returncode)
@@ -485,6 +687,7 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         # The AWS rows of each run: the plan, the skills entries and the aws-mcp step.
         (kit / 'scripts').mkdir()
         shutil.copy(ROOT / 'scripts/kit_aws.py', kit / 'scripts/kit_aws.py')
+        shutil.copy(ROOT / 'scripts/kit_commands.py', kit / 'scripts/kit_commands.py')
         # The off record of the Configuratr page, which the Claude link step reads.
         shutil.copy(ROOT / 'scripts/kit_skills_off.py', kit / 'scripts/kit_skills_off.py')
         for skill in skills:
@@ -537,38 +740,42 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.assertTrue((self.home / '.claude/skills' / Path(DECLARED_SKILL).name).is_symlink())
         self.assertFalse(os.path.lexists(self.home / '.claude/skills/draft-skill'))
 
+    @unittest.skipUnless(HAS_AGY, 'no packages/agy in this edition')
     def test_a_skill_that_the_configuratr_page_turned_off_stays_off_after_a_reinstall(self):
-        # Defect: install.sh links again a skill that a Save of the Configuratr page turned off,
+        # Defect: install.sh or the agy installer of the full edition links again a skill that a Save of the Configuratr page turned off,
         # or a Save that turns it on again leaves it out of the next run.
         sys.dont_write_bytecode = True
         if str(ROOT / 'packages/servr/server') not in sys.path:
             sys.path.insert(0, str(ROOT / 'packages/servr/server'))
         import configuratr_skills
         skill = ROOT / 'packages/tenantext' / DECLARED_SKILL
-        links = [self.home / '.claude/skills' / skill.name]
+        links = [self.home / '.claude/skills' / skill.name, self.home / '.gemini/config/skills' / skill.name]
         (self.home / '.claude').mkdir()
+        (self.home / '.gemini/config').mkdir(parents=True)
 
         def save(on):
             body = {'changes': [{'skill': str(skill.relative_to(ROOT)), 'harness': harness, 'on': on}
-                                for harness in ('claude',)],
+                                for harness in ('claude', 'agy')],
                     'version': configuratr_skills.read(None, self.home)['version']}
             self.assertEqual([], configuratr_skills.save(None, body, self.home)['failed'])
 
         def reinstall():
-            self.success(self.install(mode='upgrade', shell='none'))
+            self.success(self.install(mode='upgrade', shell='none', modules='agy'))
+            self.success(subprocess.run([sys.executable, str(ROOT / 'scripts/kit_agy.py'), 'apply', '--skill',
+                                         str(skill)], env=self.env, capture_output=True, text=True, timeout=60))
 
-        self.success(self.install(shell='none'))
-        self.assertEqual([skill], [link.resolve() for link in links])
+        self.success(self.install(shell='none', modules='agy'))
+        self.assertEqual([skill, skill], [link.resolve() for link in links])
         save(False)
-        self.assertEqual([False], [os.path.lexists(link) for link in links])
+        self.assertEqual([False, False], [os.path.lexists(link) for link in links])
         reinstall()
-        self.assertEqual([False], [os.path.lexists(link) for link in links])
+        self.assertEqual([False, False], [os.path.lexists(link) for link in links])
         save(True)
         # Save itself adds the links; without them, the next run must add them again.
         for link in links:
             link.unlink()
         reinstall()
-        self.assertEqual([skill], [link.resolve() for link in links])
+        self.assertEqual([skill, skill], [link.resolve() for link in links])
 
     def command(self, name, body):
         path = self.bin / name
@@ -591,6 +798,8 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
                                          ('Darwin', 'computer-use-macos', 'computer-use')):
             with self.subTest(platform=platform):
                 self.command('uname', 'echo ' + platform + '\n')
+                # agy ran for this user, but all leaves agy out: its folder stays empty.
+                (self.home / '.gemini/config').mkdir(parents=True, exist_ok=True)
                 # all selects walkr too: fake node and npm commands record the step.
                 for name in ('node', 'npm'):
                     self.command(name, 'echo "' + name + ' $*" >>"$HOME/walkr-calls"\n')
@@ -607,7 +816,11 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
                 # all leaves out agent-mail: no package entry and no command copy.
                 self.assertNotIn(str(ROOT / 'packages/agent-mail'), packages)
                 self.assertFalse(os.path.lexists(self.home / '.local/share/tenant-pi/agent-mail'))
+                # all leaves out confluence: no package entry and no wrapper link.
+                self.assertNotIn(str(ROOT / 'packages/confluence'), packages)
+                self.assertFalse(os.path.lexists(self.home / '.local/bin/confluence-kit'))
                 self.assertIn('packages/walkr/src/setup.js', (self.home / 'walkr-calls').read_text())
+                self.assertEqual([], os.listdir(self.home / '.gemini/config'))
                 if platform == 'Linux':
                     # The Darwin subtest shares this home, so only the first run proves the link.
                     self.assertTrue((self.home / '.local/bin/okknow').is_symlink())
@@ -633,12 +846,30 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.assertEqual({k: v for k, v in before.items() if k != calls},
                          {k: v for k, v in self.snapshot().items() if k != calls})
 
-    def test_the_retired_module_agy_is_refused_before_a_write(self):
-        # The module agy is retired: --with agy stops with exit 2 and writes nothing.
-        before = self.snapshot()
+    @unittest.skipUnless(HAS_AGY, 'no packages/agy in this edition')
+    def test_agy_without_agy_config_writes_nothing_for_agy_and_installs_the_rest(self):
+        # agy never ran for this user: no ~/.gemini/config. The run skips agy with one line and finishes servr.
         result = self.install(shell='none', modules='servr,agy')
+        self.success(result)
+        self.assertFalse(os.path.lexists(self.home / '.gemini'))
+        self.assertTrue((self.home / '.local/bin/servr').is_symlink())
+        self.assertTrue((self.profile / 'settings.json').is_file())
+
+    def test_agy_in_a_clone_without_packages_agy_is_refused_before_a_write(self):
+        # The core edition has no agy package: --with agy stops with one line, also when agy ran for this user.
+        kit = self.kit_copy(self.base / 'kit')
+        # ~/.gemini/config: agy ran for this user, the state in which the agy step would write below ~/.gemini.
+        (self.home / '.gemini' / 'config').mkdir(parents=True)
+        before = self.snapshot()
+        result = self.install(shell='none', modules='servr,agy', script=kit / 'install.sh')
         self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+        # The refusal line, not the failure of a missing agy installer script, which also exits 2.
+        self.assertIn('agy is not in this edition', result.stderr)
+        self.assertNotIn('kit_agy', result.stderr)
         self.assertEqual(before, self.snapshot())
+        written = [os.path.relpath(os.path.join(top, name), self.home / '.gemini')
+                   for top, dirs, files in os.walk(self.home / '.gemini') for name in dirs + files]
+        self.assertEqual(['config'], written)
 
     def test_memory_search_adds_the_package_of_the_memory_chain_only_when_chosen(self):
         def sources():
@@ -679,6 +910,36 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.assertEqual((package / 'skills/agent-mail').resolve(), (self.home / '.claude/skills/agent-mail').resolve())
         self.assertIn('plugin marketplace add ' + str(package), calls.read_text())
         self.assertIn('plugin install agent-mail@agent-mail --scope user', calls.read_text())
+
+    def test_with_confluence_installs_the_package_and_the_two_links(self):
+        package = ROOT / 'packages/confluence'
+        link = self.home / '.local/bin/confluence-kit'
+        skill = self.home / '.claude/skills/confluence'
+        (self.home / '.claude').mkdir()
+        # --with confluence: the package, the wrapper link and the skill link; the command confluence stays the user's.
+        self.success(self.install(shell='none', modules='confluence'))
+        packages = json.loads((self.profile / 'settings.json').read_text())['packages']
+        self.assertEqual(1, packages.count(str(package)))
+        self.assertEqual((package / 'skills/confluence/scripts/confluence-kit').resolve(), link.resolve())
+        self.assertEqual((package / 'skills/confluence').resolve(), skill.resolve())
+        self.assertFalse(os.path.lexists(self.home / '.local/bin/confluence'))
+
+    @unittest.skipUnless(HAS_AGY, 'no packages/agy in this edition')
+    def test_agy_with_memory_search_keeps_its_agy_skill_and_rule(self):
+        # Defect: each install with agy removed a link to the agy skill of the memory search.
+        config = self.home / '.gemini/config'
+        config.mkdir(parents=True)
+        package = ROOT / 'packages/memory-chain'
+        links = {config / 'skills/memory-search': package / 'agy-skills/memory-search',
+                 config / 'rules/memory-search.md': package / 'agy-rules/memory-search.md'}
+        for mode in ('new', 'upgrade'):
+            self.success(self.install(mode=mode, shell='none', modules='agy,memory-search'))
+            self.assertEqual(list(links.values()), [link.resolve() for link in links])
+        allow = json.loads((self.home / '.gemini/antigravity-cli/settings.json').read_text())['permissions']['allow']
+        self.assertIn('command(node ' + str(package / 'agy-skills/memory-search/scripts/search.mjs') + ')', allow)
+        # Without the module, the run removes the links of the kit.
+        self.success(self.install(mode='upgrade', shell='none', modules='agy'))
+        self.assertEqual([False, False], [os.path.lexists(link) for link in links])
 
     def test_memory_needs_servr_and_node_24(self):
         # The memory viewer is a section of servr, the local server: alone it is refused before the first write.

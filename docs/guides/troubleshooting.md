@@ -63,17 +63,17 @@ These failures come from the runtime or from the environment of the launching sh
 
 ### `pi --version` opens the live profile
 
-A bare `pi` command reads `~/.pi/agent`, or the directory in `PI_CODING_AGENT_DIR`. A version check can then touch the live profile.
+The kit command `pi` opens the default named profile. The raw executable uses `PI_CODING_AGENT_DIR` or `~/.pi/agent`. A version check can touch either directory.
 
 1. Run `python3 scripts/check_runtime.py`. It sets `PI_CODING_AGENT_DIR` to an empty temporary directory for `pi --version` and removes the directory. `--launcher ~/.local/bin/<name>` checks the runtime of that launcher.
-2. Without the kit, run `PI_CODING_AGENT_DIR="$(mktemp -d)" pi --version`.
+2. Without the kit, use the raw executable: `PI_CODING_AGENT_DIR="$(mktemp -d)" /absolute/path/to/pi --version`.
 
 ### `PI_CODING_AGENT_DIR` points at the wrong profile
 
-A shell that exports `PI_CODING_AGENT_DIR` changes every later `pi` command of that shell. The start line of [the first start](../../INSTALL.md#first-start) sets the variable for one process only.
+The kit launchers replace the inherited `PI_CODING_AGENT_DIR`. The command `pi` uses the last profile that you set up with a launcher. The command `pi-core` uses `~/.pi/core`.
 
-1. Run `echo "${PI_CODING_AGENT_DIR:-<unset>}"` before a manual `pi` command.
-2. Start a profile with the start line, or with a shell alias that holds it.
+1. Run `type pi` to see which command your shell selects.
+2. Run `~/.local/bin/<name>` to select a specific launcher. Use `--agent-dir` to override its directory for one run.
 
 ### `check_runtime.py` reports `mismatch` or `missing`
 

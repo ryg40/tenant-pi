@@ -189,7 +189,7 @@
       "installed": false,
       "active": null,
       "version_installed": null,
-      "version_pinned": "0.12.5",
+      "version_pinned": "0.13.1",
       "state_source": [],
       "plan": "skip"
     },

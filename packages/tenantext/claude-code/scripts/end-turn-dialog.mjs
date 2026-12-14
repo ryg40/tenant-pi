@@ -1,0 +1,71 @@
+// Optional Stop check in a child of the rail launcher. The cached plugin has either built skills or the kit's user skill links.
+import { closeSync, existsSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+
+function sharedModule() {
+  const built = join(import.meta.dirname, "../skills/dummies/scripts/dialog.ts");
+  if (existsSync(built)) return built;
+  const source = "extensions/next-prompt/dialog.ts";
+  const local = join(import.meta.dirname, "../..", source);
+  if (existsSync(local)) return local;
+  const skill = realpathSync(join(homedir(), ".claude/skills/dummies"));
+  if (!skill.endsWith("/packages/tenantext/skills/coordinator-skills/dummies")) return;
+  return join(skill, "../../..", source);
+}
+
+// A negative answer is reliable only between this stop's final reply and the actual prompt.
+// Tool results and Stop feedback also have the user role. Missing evidence means no block.
+function turnHistory({ transcript_path, last_assistant_message, prompt_id }) {
+  let fd;
+  try {
+    fd = openSync(transcript_path, "r");
+    const size = fstatSync(fd).size;
+    const tail = Buffer.alloc(Math.min(size, 8 * 1024 * 1024));
+    if (readSync(fd, tail, 0, tail.length, size - tail.length) !== tail.length) return "uncertain";
+    const lines = tail.toString("utf8").split("\n");
+    let sawReply = false;
+    for (let i = lines.length - 1; i >= (size > tail.length ? 1 : 0); i--) {
+      if (!lines[i]) continue;
+      const entry = JSON.parse(lines[i]);
+      if (entry.isSidechain) continue;
+      const parts = entry.message?.content;
+      if (entry.type === "assistant") {
+        if (!Array.isArray(parts)) return "uncertain";
+        if (parts.some(p => p.type === "tool_use" && p.name === "AskUserQuestion")) return "asked";
+        if (!sawReply) {
+          const texts = parts.filter(p => p.type === "text").map(p => p.text);
+          if (!texts.includes(last_assistant_message) && texts.join("") !== last_assistant_message) return "uncertain";
+        }
+        sawReply = true;
+      }
+      if (entry.type === "system" && entry.subtype === "stop_hook_summary") return "asked";
+      if (entry.type !== "user") continue;
+      if (typeof parts === "string" && parts.startsWith("Stop hook feedback:")) return "asked";
+      if (entry.isMeta || entry.rowSource === "hook" || entry.isCompactSummary || entry.isVisibleInTranscriptOnly || "toolUseResult" in entry) continue;
+      if (typeof parts === "string" || (Array.isArray(parts) && parts.length &&
+          parts.every(p => p.type === "text" || p.type === "image"))) {
+        return sawReply && (!prompt_id || prompt_id === entry.promptId) ? "clear" : "uncertain";
+      }
+    }
+    return "uncertain";
+  } catch {
+    return "uncertain"; // The file or its last line may still be in flight.
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+process.once("message", async input => {
+  const file = sharedModule();
+  if (!file) return;
+  const { enabled, dialogRows, reminder } = await import(pathToFileURL(file).href);
+  const rows = dialogRows(input.last_assistant_message, { coordinator: true, sentBack: false, dialog: "none" });
+  if (!rows.length || !await enabled("claude")) return;
+  if (turnHistory(input) !== "clear") return;
+  // An identical earlier reply can match before Claude Code flushes a dismissal.
+  await delay(100);
+  if (turnHistory(input) === "clear") process.send(reminder(rows, "AskUserQuestion"));
+});

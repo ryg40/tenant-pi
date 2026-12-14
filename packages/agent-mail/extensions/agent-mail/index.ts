@@ -2,7 +2,7 @@
 // prompt) it runs `agent_mail.py check --one-line` through mail-line.mjs, with the 5-minute cache of the command, and
 // adds one context message only when agent mail waits. A failed check adds nothing and never stops the prompt.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { mailLine } from "../../claude-code/scripts/mail-line.mjs";
+import { mailLine } from "../../shared/mail-line.mjs";
 
 export default function agentMail(pi: ExtensionAPI) {
 	pi.on("before_agent_start", async (_event, ctx) => {

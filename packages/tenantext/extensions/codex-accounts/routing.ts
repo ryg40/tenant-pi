@@ -8,15 +8,16 @@ import type { CodexStatusSnapshot } from "./status.ts";
 export { ACCOUNT_NAME };
 
 export const GATEWAY_PROVIDER = "litellm-codex";
-// The gateway maps the short names sol and astra to the newest models, gpt-6.2-sol and gpt-6.2-astra.
+// The gateway maps the short names sol and astra to the newest models, gpt-6.2-sol and gpt-6.3-astra.
 // The pinned names do not move.
-export const ALIASES = { luna: "gpt-6-luna", sol: "gpt-6.2-sol", astra: "gpt-6.2-astra", terra: "gpt-6.1-terra" } as const;
+export const ALIASES = { luna: "gpt-6-luna", sol: "gpt-6.2-sol", astra: "gpt-6.3-astra", terra: "gpt-6.1-terra" } as const;
 // USD per million tokens. These are API-equivalent estimates, not charges to a Codex subscription.
 export const FALLBACK_API_PRICES: Record<keyof typeof ALIASES, Model<"openai-completions">["cost"]> = {
 	// From the Pi GPT-6 catalog; current API prices are not verified.
 	luna: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
 	// https://developers.openai.com/api/docs/models/gpt-6.2-sol and .../gpt-6.2-astra (2026-11-18).
 	// The cache-write prices and the tiers come from the OpenRouter listing.
+	// Pi 1.10.0 gives gpt-6.3-astra the same prices as gpt-6.2-astra; its catalog entry is used when present.
 	sol: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5,
 		tiers: [{ inputTokensAbove: 272000, input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }] },
 	astra: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10,

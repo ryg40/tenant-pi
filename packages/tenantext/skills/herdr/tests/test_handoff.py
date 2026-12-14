@@ -48,19 +48,25 @@ else:
     out({})
 '''
 
-# The fake spawn.py logs its arguments.
+# The fake spawn.py logs its arguments. handoff.py imports spawn for the reader of the roles section: an import gets
+# the real module, a copy beside it (spawn_real.py).
 FAKE_SPAWN = '''#!/usr/bin/env python3
 import json, os, sys
-with open(os.environ["FAKE_LOG"], "a") as f:
-    f.write(json.dumps({"spawn": sys.argv[1:]}) + "\\n")
-import time
-closed = os.path.join(os.environ["FAKE_DIR"], "candidate-closed")
-if os.path.exists(closed): os.unlink(closed)
-record = dict(name="proj-coordinator-2", pane_id="w:new", owner_pane_id="w:old", workspace_id="w",
-              session="primary", role="coordinator", created_at_epoch=time.time())
-with open(os.path.join(os.environ["HERDR_SKILL_STATE_DIR"], "panes", "w_new.json"), "w") as f:
-    json.dump(record, f)
-print(json.dumps(record))
+if __name__ != "__main__":
+    real = os.path.join(os.path.dirname(os.path.abspath(__file__)), "spawn_real.py")
+    with open(real, encoding="utf-8") as f:
+        exec(compile(f.read(), real, "exec"))
+else:
+    with open(os.environ["FAKE_LOG"], "a") as f:
+        f.write(json.dumps({"spawn": sys.argv[1:]}) + "\\n")
+    import time
+    closed = os.path.join(os.environ["FAKE_DIR"], "candidate-closed")
+    if os.path.exists(closed): os.unlink(closed)
+    record = dict(name="proj-coordinator-2", pane_id="w:new", owner_pane_id="w:old", workspace_id="w",
+                  session="primary", role="coordinator", created_at_epoch=time.time())
+    with open(os.path.join(os.environ["HERDR_SKILL_STATE_DIR"], "panes", "w_new.json"), "w") as f:
+        json.dump(record, f)
+    print(json.dumps(record))
 '''
 
 # The fake ask.py counts its calls: call 1 is the start prompt, call 2 the second prompt.
@@ -90,8 +96,10 @@ def fixture(root):
     """A copy of the skill with fake spawn.py and ask.py, a fake herdr on PATH, and a coordinator record."""
     scripts = os.path.join(root, "skill", "scripts")
     os.makedirs(scripts)
-    for name in ("handoff.py", "_common.py", "role_models_text.py", "free_review.py"):
+    for name in ("handoff.py", "_common.py", "role_models_text.py", "handoff_text.py", "free_review.py",
+                 "model_table.py"):
         shutil.copy(os.path.join(SKILL, "scripts", name), scripts)
+    shutil.copy(os.path.join(SKILL, "scripts", "spawn.py"), os.path.join(scripts, "spawn_real.py"))
     for name in ("contract.json", "roles.json"):
         shutil.copy(os.path.join(SKILL, name), os.path.join(root, "skill"))
     bin_dir = os.path.join(root, "bin")
@@ -127,6 +135,15 @@ def run(script, handoff, env, *extra, cwd=None, **fake):
     except OSError:
         log = []
     return p.returncode, p.stdout, [e for e in log if "close" in e]
+
+
+def spawn_calls(env):
+    """The arguments of each run of the fake spawn.py (the log of the fakes), oldest first."""
+    try:
+        with open(env["FAKE_LOG"], encoding="utf-8") as f:
+            return [e["spawn"] for e in map(json.loads, f) if "spawn" in e]
+    except OSError:
+        return []
 
 
 class Handoff(unittest.TestCase):
@@ -182,28 +199,58 @@ class Handoff(unittest.TestCase):
                 self.assertEqual(argv[argv.index("--cwd") + 1], want)
 
     def test_a_bad_roles_value_refuses_with_usage_and_starts_no_pane(self):
-        code, out, closes = run(self.script, self.handoff, self.env, "--roles", "worker:codex:astra")
-        # The fake herdr logs each call: no log file means that no herdr call and no spawn ran.
-        self.assertEqual((code, closes, os.path.exists(self.env["FAKE_LOG"])),
-                         (CONTRACT["handoff"]["exit"]["usage"]["code"], [], False), out)
+        # A part that does not reach the new coordinator as written is bad too: a model ID with a colon (its fourth
+        # field is no level, or `model:level` is a model ID of the table), a backtick, a space with no model table.
+        rows = [{"alias": f"local-{n}", "harness": "pi", "family": "local", "accounts": {"local": {"model": f"gpu/q:{n}"}},
+                 "thinking": ["medium", "high"]} for n in ("coding", "medium")]
+        table = os.path.join(self.root, ".config", "herdr-skill", "model-table.json")
+
+        def with_table(present):
+            if present:
+                os.makedirs(os.path.dirname(table), exist_ok=True)
+                with open(table, "w", encoding="utf-8") as f:
+                    json.dump({"rows": rows}, f)
+            elif os.path.exists(table):
+                os.remove(table)
+
+        with open(self.handoff, encoding="utf-8") as f:
+            before = f.read()
+        for value, present in (("worker:codex:astra", False), ("worker:pi:gpu/q:coding", False),
+                               ("worker:pi:`quick high`", False), ("worker:pi:quick high", False),
+                               ("worker:pi:gpu/q:medium", True)):
+            with self.subTest(value=value):
+                with_table(present)
+                code, out, closes = run(self.script, self.handoff, self.env, "--roles", value)
+                self.assertEqual((code, closes, spawn_calls(self.env)),
+                                 (CONTRACT["handoff"]["exit"]["usage"]["code"], [], []), out)
+                with open(self.handoff, encoding="utf-8") as f:
+                    self.assertEqual(f.read(), before)
+        # The name of the row passes, with and without a level.
+        for value in ("worker:pi:local-medium", "worker:pi:local-coding:high"):
+            with self.subTest(value=value):
+                with_table(True)
+                write_record(self.env["HERDR_SKILL_STATE_DIR"])  # a done handoff removes the record
+                code, out, _ = run(self.script, self.handoff, self.env, "--roles", value)
+                self.assertEqual(code, 0, out)
+
+    def test_the_harness_agy_starts_an_agy_coordinator(self):
+        code, out, _ = run(self.script, self.handoff, self.env, "--harness", "agy", "--model", "gemini-4-neon-xhigh")
+        self.assertEqual(code, 0, out)
+        with open(self.env["FAKE_LOG"], encoding="utf-8") as f:
+            argv = [e["spawn"] for e in map(json.loads, f) if "spawn" in e][-1]
+        options = {name: argv[argv.index(name) + 1] for name in ("--harness", "--role", "--model")}
+        self.assertEqual(options, {"--harness": "agy", "--role": "coordinator", "--model": "gemini-4-neon-xhigh"})
 
     def test_an_account_reaches_spawn_and_a_bad_account_starts_no_pane(self):
-        def spawns():
-            try:
-                with open(self.env["FAKE_LOG"], encoding="utf-8") as f:
-                    return [e["spawn"] for e in map(json.loads, f) if "spawn" in e]
-            except OSError:
-                return []
-
         usage = CONTRACT["handoff"]["exit"]["usage"]["code"]
-        for extra in (("--account", "4"), ("--account", "1", "--harness", "pi")):
+        for extra in (("--account", "4"), ("--account", "1", "--harness", "pi"), ("--account", "1", "--harness", "agy")):
             with self.subTest(extra=extra):
                 code, out, closes = run(self.script, self.handoff, self.env, *extra)
-                self.assertEqual((code, closes, spawns()), (usage, [], []), out)
+                self.assertEqual((code, closes, spawn_calls(self.env)), (usage, [], []), out)
         with self.subTest(account="2"):
             code, out, _ = run(self.script, self.handoff, self.env, "--account", "2")
             self.assertEqual(code, 0, out)
-            argv = spawns()[-1]
+            argv = spawn_calls(self.env)[-1]
             self.assertEqual(argv[argv.index("--account") + 1], "2")
         with self.subTest(roles="worker:claude2:claude-opus-5-5:xhigh"):
             write_record(self.env["HERDR_SKILL_STATE_DIR"])  # the done handoff above removed the record
@@ -220,7 +267,8 @@ class Handoff(unittest.TestCase):
         role_models = handoff.parse_roles("researcher:claude:claude-sonnet-5-5:high,reviewer:pi:astra:low")
         for _ in range(2):
             with open(self.handoff, encoding="utf-8") as f:
-                handoff.append_panes(self.handoff, f.read(), ["- `w:task` proj-worker-1"], role_models)
+                handoff.append_panes(self.handoff, f.read(), [handoff.pane_line("w:task", "proj-worker-1", "worker",
+                                                                                   "working", "/w")], role_models)
         with open(self.handoff, encoding="utf-8") as f:
             text = f.read()
         self.assertEqual((text.count(handoff.ROLES_SECTION), text.count(handoff.SECTION), text.count("w:task")), (1, 1, 1))

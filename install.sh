@@ -98,12 +98,14 @@ desktop_module=computer-use
 [ "$(uname -s)" = Darwin ] && desktop_module=computer-use-macos
 # all means every optional module of this platform; it stands alone.
 optional_modules=wiki,hermes,mcp,$desktop_module,okknow,servr,heliumpublic,walkr,memory
-# mcp-codemode replaces mcp, so all leaves it out. all leaves out
+# agy is a module for another harness (Antigravity CLI), so all leaves it out, as mcp-codemode. all leaves out
 # memory-search too: its tool guidelines go into each prompt, and its main store openviking is a manual module.
 # all leaves out agent-mail at first: its hooks run a tracker check in each session.
+# all leaves out confluence: it needs a command that the user installs and an account of a remote service.
 # The AWS rows: the components of config/manifest.json with a git source (scripts/kit_aws.py). all leaves them out.
 aws_modules=aws-core,aws-agents,aws-data-analytics,aws-agents-for-devsecops,aws-startup-advisor,aws-emulator
-manual_modules="mcp-codemode, memory-search, agent-mail"
+manual_modules="mcp-codemode, memory-search, agent-mail, confluence"
+[ -d "$kit/packages/agy" ] && manual_modules="$manual_modules, agy"
 # The checks of a --with value that ask nothing and write nothing. A refused platform exits before the first write.
 check_modules() {
   case ,$modules, in
@@ -129,9 +131,9 @@ check_modules() {
         *,mcp,*) fail "choose one of mcp and mcp-codemode; see docs/guides/modules.md#mcp-with-codemode" ;;
       esac ;;
   esac
-  # The module agy is retired: refuse it before a write.
+  # agy is in the full edition only: a clone without the agy package (the core edition) refuses it before a write.
   case ,$modules, in
-    *,agy,*) fail "agy is retired; the kit has no agy module. Use Pi with a Gemini model (google-ai-ultra/gemini-4-neon)" ;;
+    *,agy,*) [ -d "$kit/packages/agy" ] || fail "agy is not in this edition" ;;
   esac
   case ,$modules, in
     *,computer-use,*) [ "$(uname -s)" = Linux ] || fail "computer-use supports Linux only. On macOS use computer-use-macos; see docs/guides/modules.md#computer-use" ;;
@@ -198,13 +200,16 @@ if [ -z "$modules" ] && [ "$ui" != plain ] && [ "$approved" != yes ] &&
         [ -z "$claude_aws" ] || set -- "$@" --claude-aws
         [ "$adopt" = no ] || set -- "$@" --adopt-aws
         [ -z "$runtime_choice" ] || set -- "$@" --runtime "$runtime_choice"
+        # A clone without the agy package (the core edition) has no agy: the screen leaves out its item.
+        tui_hide=
+        [ -d "$kit/packages/agy" ] || tui_hide=agy
         # Ctrl-C ends the run as q does. The screen restores the terminal first; the trap runs after it exits.
         trap 'fail "cancelled"' INT
         if ! profile_state=$(python3 "$kit/scripts/kit_inventory.py" "$@"); then
           echo 'tui:     the inventory did not run (see the line above), so the plain questions follow' >&2
         elif selection=$(printf '%s\n' "$profile_state" |
-            python3 "$kit/scripts/kit_tui.py" --inventory - --catalog "$kit/config/catalog.json" --no-remove \
-              --choices "$optional_modules,mcp-codemode,memory-search,agent-mail,$aws_modules" --exclusive mcp,mcp-codemode --replaces mcp-codemode=mcp \
+            python3 "$kit/scripts/kit_tui.py" --inventory - --catalog "$kit/config/catalog.json" --no-remove --hide "$tui_hide" \
+              --choices "$optional_modules,mcp-codemode,memory-search,agent-mail,confluence,agy,$aws_modules" --exclusive mcp,mcp-codemode --replaces mcp-codemode=mcp \
               --requires aws-agents=aws-core --requires aws-data-analytics=aws-core \
               --requires aws-agents-for-devsecops=aws-core --requires aws-startup-advisor=aws-core \
               --runtime "${runtimes%%,*}" --runtimes "$runtimes" -- python3 "$kit/scripts/kit_inventory.py" "$@"); then
@@ -227,7 +232,7 @@ print(",".join(name for name in data["consent"] if name in known and name in dat
                and name not in ("computer-use", "computer-use-macos")))
 # DUMMIES is active in the profile: its block is there and the Pi switch is on.
 print("on" if "dummies" in data["enable"] else "")
-' "$optional_modules,mcp-codemode,memory-search,agent-mail,$aws_modules") || fail "the selection of the screen is not valid"
+' "$optional_modules,mcp-codemode,memory-search,agent-mail,confluence,agy,$aws_modules") || fail "the selection of the screen is not valid"
           modules=$(printf '%s\n' "$parsed" | sed -n 1p)
           [ -n "$runtime_choice" ] || runtime_choice=$(printf '%s\n' "$parsed" | sed -n 2p)
           tui_consent=$(printf '%s\n' "$parsed" | sed -n 3p)
@@ -243,8 +248,8 @@ print("on" if "dummies" in data["enable"] else "")
       fi ;;
   esac
 fi
-# all holds mcp, and mcp-codemode replaces it, so all leaves out mcp-codemode. all leaves out memory-search, agent-mail
-# and the AWS rows too.
+# all holds mcp, and mcp-codemode replaces it, so all leaves out mcp-codemode. all leaves out memory-search, agent-mail,
+# confluence, agy and the AWS rows too.
 if [ -z "$modules" ]; then ask "Optional modules [$optional_modules, $manual_modules, $aws_modules, all or none]:"; modules=$answer; asked=yes; fi
 check_modules
 # A module that needs consent and that the screen turned on gets an explicit yes here. A no cancels the run.
@@ -289,12 +294,18 @@ elif [ -z "$dummies" ] && [ "$asked" = yes ]; then
   case $answer in y | Y | yes | Yes) dummies=yes ;; *) dummies= ;; esac
 fi
 runtime_choice=${runtime_choice:-pi}
-case $runtime_choice in
-  pi) runtime=$(command -v pi) || fail "pi is not installed; install it separately" ;;
-  /*) runtime=$runtime_choice ;;
-  *) fail "runtime must be pi or an absolute path" ;;
-esac
-case $runtime in /*) ;; *) runtime=$(cd "$(dirname "$runtime")" && pwd -P)/${runtime##*/} ;; esac
+runtime=$(python3 -B - "$kit" "$runtime_choice" "$name" <<'PY'
+import os
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+from scripts.kit_commands import runtime_path
+try:
+    print(runtime_path(sys.argv[2], Path(os.environ["HOME"]), sys.argv[3]))
+except (ValueError, OSError, RuntimeError) as error:
+    sys.exit("install: " + str(error))
+PY
+) || exit 2
 export kit mode name shell modules runtime_choice runtime replace dummies plugin optional_modules claude_aws adopt aws_modules
 # Python handles JSON and shell quoting; prompts remain plain POSIX sh.
 helper() {
@@ -358,12 +369,16 @@ try:
     if modules == ['none']:
         modules = []
     aws_names = os.environ['aws_modules'].split(',')
-    if any(module not in ('wiki', 'hermes', 'mcp', 'mcp-codemode', 'computer-use', 'computer-use-macos', 'okknow', 'servr', 'heliumpublic', 'walkr', 'memory', 'memory-search', 'agent-mail', 'questions', *aws_names)
+    if any(module not in ('wiki', 'hermes', 'mcp', 'mcp-codemode', 'computer-use', 'computer-use-macos', 'okknow', 'servr', 'heliumpublic', 'walkr', 'memory', 'memory-search', 'agent-mail', 'confluence', 'questions', 'agy', *aws_names)
            for module in modules):
-        fail('unknown optional module; use ' + os.environ['optional_modules'] + ', mcp-codemode, memory-search, agent-mail, ' + os.environ['aws_modules'] + ', all or none')
+        fail('unknown optional module; use ' + os.environ['optional_modules'] + ', mcp-codemode, memory-search, agent-mail, confluence, agy, ' + os.environ['aws_modules'] + ', all or none')
+    # The launcher ~/.local/bin/<name> would take the place of the wrapper link confluence-kit or of the command
+    # confluence of confluence-cli. The plan is the first helper action, so the refusal comes before the first write.
+    if 'confluence' in modules and shell != 'none' and name in ('confluence', 'confluence-kit'):
+        fail('the profile name ' + name + ' is a command name of the confluence module; choose another name')
     manifest = json.loads((kit / 'config/manifest.json').read_text())
     # questions is mandatory; accept its old --with name without installing twice. Only an npm source is a Pi package
-    # install: okknow, servr, heliumpublic, walkr and memory-search are tree packages, the AWS rows come from one git clone, and
+    # install: okknow, servr, heliumpublic, confluence, walkr and memory-search are tree packages, the AWS rows come from one git clone, and
     # mcp-codemode has no package (Pi carries the MCP client and codemode).
     specs = ['npm:' + manifest['components'][module]['source']['spec']
              for module in dict.fromkeys([*modules, 'questions'])
@@ -371,7 +386,7 @@ try:
     # The AWS rows: Pi skills entries into the kit clone, and the plan lines of scripts/kit_aws.py.
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(kit))
-    from scripts import kit_aws, kit_skills_off
+    from scripts import kit_aws, kit_commands, kit_skills_off
     aws_rows = kit_aws.components(manifest)
     if sorted(aws_rows) != sorted(aws_names):
         fail('the AWS rows of install.sh differ from config/manifest.json')
@@ -389,8 +404,13 @@ try:
     heliumpublic_package = kit / manifest['components']['heliumpublic']['source']['path']
     heliumpublic_script = heliumpublic_package / 'skills/heliumpublic/scripts/heliumpublic'
     heliumpublic_link = home / '.local/bin/heliumpublic'
+    # The confluence module: one package with the skill confluence and the wrapper confluence-kit. The kit leaves the
+    # name confluence to the command of confluence-cli, which the user installs.
+    confluence_package = kit / manifest['components']['confluence']['source']['path']
+    confluence_script = confluence_package / 'skills/confluence/scripts/confluence-kit'
+    confluence_link = home / '.local/bin/confluence-kit'
     # The memory-search module: the package of the memory chain. Pi loads the tool memory_find and its Pi skill from
-    # the package entry. It has no dependency, so no npm step.
+    # the package entry; agy gets the agy skill of the package. It has no dependency, so no npm step.
     memory_search_package = kit / manifest['components']['memory-search']['source']['path']
     # The agent-mail module: the package (Pi extension and skill), a command copy beside the kit Betterleaks rules
     # (agent_mail.py reads .gitleaks.toml beside its own file), its link on PATH and a Claude Code plugin with the hooks.
@@ -403,35 +423,35 @@ try:
     herdr_role_set_link = home / '.local/bin/herdr-role-set'
     # The Pi commands of the herdr skill: Pi names a prompt after its file, so each command gets a link under its plain
     # name and one under the name of the Claude Code plugin, tenantext:<command>. Pi loads one prompt for each real file,
-    # so the plain name links to the file of the skill and the plugin name to the command file of the plugin; a test of
-    # the package keeps the two files equal.
+    # so the plain name links to the file of the skill and the plugin name to the copy in shared/commands, which a Pi-only
+    # tree also has; a test of the package keeps the files equal.
     herdr_prompt_links = {profile / 'prompts' / (prefix + command + '.md'): kit / 'packages/tenantext' / folder / (command + '.md')
                           for command in ('handoff_coordinator', 'spawn_agent', 'free-review')
-                          for prefix, folder in (('', 'skills/herdr/commands'), ('tenantext:', 'claude-code/commands'))}
+                          for prefix, folder in (('', 'skills/herdr/commands'), ('tenantext:', 'shared/commands'))}
     choice = os.environ['runtime_choice']
-    if any(ord(c) < 32 or ord(c) == 127 for c in choice):
-        fail('runtime path has a control character')
     runtime = Path(os.environ['runtime'])
-    if not runtime.is_file() or not os.access(runtime, os.X_OK):
-        fail('runtime must be an executable file: ' + str(runtime))
     launcher = home / '.local/bin' / name
-    startup = home / '.bashrc' if shell == 'bash' else Path(os.environ.get('ZDOTDIR') or str(home)) / '.zshrc'
-    if not startup.is_absolute():
-        fail('ZDOTDIR must be absolute')
-    start = '# >>> tenant-pi ' + name + ' >>>'
-    end = '# <<< tenant-pi ' + name + ' <<<'
     launcher_mark = '# tenant-pi launcher: ' + name
     # With the okknow CLI link of the kit, the launcher puts its directory at the end of PATH.
-    # The same holds for the servr, artifactr, heliumpublic, agent_mail.py, Walkr and Herdr command links of the kit, which are in the same directory.
+    # The same holds for the servr, artifactr, heliumpublic, confluence-kit, agent_mail.py, Walkr and Herdr command links of the kit, which are in the same directory.
     walkr_link = home / '.local/bin/walkr-compare'
+
+    def links_to(link, script):
+        # A link that resolves to the script. A link loop or another resolution error is no match: Python 3.12
+        # raises RuntimeError on a loop, later versions OSError in strict mode only.
+        try:
+            return link.is_symlink() and link.resolve() == script.resolve()
+        except (OSError, RuntimeError):
+            return False
+
     okknow_path = ['export PATH="$PATH":' + shlex.quote(str(okknow_link.parent))] if (
-        okknow_link.is_symlink() and okknow_link.resolve() == okknow_script.resolve()
-        or any(link.is_symlink() and link.resolve() == script.resolve() for script, link in servr_links.values())
-        or heliumpublic_link.is_symlink() and heliumpublic_link.resolve() == heliumpublic_script.resolve()
-        or agent_mail_link.is_symlink() and agent_mail_link.resolve() == (agent_mail_copy / 'agent_mail.py').resolve()
-        or walkr_link.is_symlink() and walkr_link.resolve() == (kit / 'packages/walkr/src/walkr-compare.js').resolve()
-        or herdr_role_set_script.is_file() and herdr_role_set_link.is_symlink()
-        and herdr_role_set_link.resolve() == herdr_role_set_script.resolve()) else []
+        links_to(okknow_link, okknow_script)
+        or any(links_to(link, script) for script, link in servr_links.values())
+        or links_to(heliumpublic_link, heliumpublic_script)
+        or links_to(confluence_link, confluence_script)
+        or links_to(agent_mail_link, agent_mail_copy / 'agent_mail.py')
+        or links_to(walkr_link, kit / 'packages/walkr/src/walkr-compare.js')
+        or herdr_role_set_script.is_file() and links_to(herdr_role_set_link, herdr_role_set_script)) else []
     # Only the first argument is an option of the launcher. --setup opens the installer of this kit for this profile;
     # the upgrade reads the runtime from the launcher. Without a later --shell, it passes the shell of this run, so the
     # screen opens with no shell question. --help or -h prints the kit part, and the help of the runtime follows.
@@ -478,48 +498,16 @@ esac'''
     launch_text = '\n'.join(['#!/bin/sh', launcher_mark, '# tenant-pi runtime: ' + choice,
         'export PI_CODING_AGENT_DIR=' + shlex.quote(str(profile)),
         'unset PI_CODING_AGENT_SESSION_DIR',
-        'export PATH=' + shlex.quote(str(runtime.parent)) + ':"$PATH"', *okknow_path, *launcher_case, chat_extension,
+        kit_commands.path_line(home, runtime), *okknow_path, *launcher_case, chat_extension,
         'if [ -r ' + shlex.quote(str(kit / 'packages/tenantext/skills/herdr/scripts/credsync-launch.sh')) + ' ] && { [ -e .credsync.json ] || [ "${TENANT_CREDSYNC_PID-}" = "$$" ]; }; then',
         '  exec /bin/sh ' + shlex.quote(str(kit / 'packages/tenantext/skills/herdr/scripts/credsync-launch.sh')) + ' ' + shlex.quote(str(runtime)) + ' "$@"',
         'fi',
         'exec ' + shlex.quote(str(runtime)) + ' "$@"', ''])
-    block = start + '\nalias ' + name + '=' + shlex.quote(shlex.quote(str(launcher))) + '\n' + end + '\n'
-    old = ''
-    if shell != 'none':
-        if startup.is_symlink() or launcher.is_symlink():
-            fail('refusing a symlink startup file or launcher')
-        if startup.exists():
-            with startup.open(newline='') as stream:
-                old = stream.read()
-        lines = old.splitlines(keepends=True)
-        starts = [i for i, line in enumerate(lines) if line.rstrip('\r\n') == start]
-        ends = [i for i, line in enumerate(lines) if line.rstrip('\r\n') == end]
-        if starts or ends:
-            if len(starts) != 1 or len(ends) != 1 or ends[0] <= starts[0]:
-                fail('malformed managed alias block')
-            outside = ''.join(lines[:starts[0]] + lines[ends[0] + 1:])
-            updated = ''.join(lines[:starts[0]]) + block + ''.join(lines[ends[0] + 1:])
-        else:
-            outside = old
-            updated = old + ('\n' if old and not old.endswith('\n') else '') + block
-        pattern = r'(?m)(?:^|[;\n])\s*(?:alias\s+[\'"]?' + re.escape(name) + r'=|(?:function\s+' + re.escape(name) + r'\b)|' + re.escape(name) + r'\s*\(\s*\))'
-        conflict = bool(re.search(pattern, outside))
-        for line in outside.splitlines():
-            try:
-                tokens = list(shlex.shlex(line, posix=True, punctuation_chars=True))
-            except ValueError:
-                tokens = []
-            if 'alias' in tokens:
-                assignments = tokens[tokens.index('alias') + 1:]
-                conflict |= any(token.split('=', 1)[0] == name and '=' in token for token in assignments)
-            # Dynamic or malformed shell syntax is not safe to interpret here.
-            if re.search(r'\balias\b', line) and re.search(r'(?<![\w-])' + re.escape(name) + r'(?![\w-])', line):
-                conflict = True
-        if launcher.exists() and (not launcher.is_file() or launcher_mark not in launcher.read_text().splitlines()):
-            conflict = True
-        command = shutil.which(name)
-        if command and not (Path(command) == launcher and launcher.exists() and launcher_mark in launcher.read_text().splitlines()):
-            conflict = True
+    if shell == 'none':
+        kit_commands.check_isolation(home, profile)
+    else:
+        startup, changes, conflict, block = kit_commands.plan(home, name, shell, runtime, named=True,
+                                                             replace=os.environ['replace'] == 'yes')
         if action == 'conflict':
             sys.exit(10 if conflict else 0)
     settings_path = profile / 'settings.json'
@@ -541,6 +529,7 @@ esac'''
     for desired in ([str(kit / 'packages/tenantext')] + ([str(okknow_package)] if 'okknow' in modules else [])
                     + ([str(servr_package)] if 'servr' in modules else [])
                     + ([str(heliumpublic_package)] if 'heliumpublic' in modules else [])
+                    + ([str(confluence_package)] if 'confluence' in modules else [])
                     + ([str(memory_search_package)] if 'memory-search' in modules else [])
                     + ([str(agent_mail_package)] if 'agent-mail' in modules else [])):
         found = False
@@ -601,13 +590,40 @@ esac'''
                    for item in manifest['components'][cid]['resources']['skills']]
     if 'heliumpublic' in modules:
         skills += [heliumpublic_package / item for item in manifest['components']['heliumpublic']['resources']['skills']]
+    if 'confluence' in modules:
+        skills += [confluence_package / item for item in manifest['components']['confluence']['resources']['skills']]
     if 'agent-mail' in modules:
-        # Claude Code gets the skill.
+        # Claude Code and agy get the skill; with agy, scripts/kit_agy.py also links its rule and the check rule.
         skills += [agent_mail_package / item for item in manifest['components']['agent-mail']['resources']['skills']]
     # The skills that the Configuratr page turned off for Claude Code get no link (scripts/kit_skills_off.py); a bad
-    # record counts as no skill turned off.
+    # record counts as no skill turned off. The agy installer of the full edition reads the same record for agy.
     off_names, off_note = kit_skills_off.read(home)
     off_record = kit_skills_off.path(home)
+
+    def agy_step(step):
+        # The kit list of skills for agy: the skills of the Claude Code links above, with a SKILL.md.
+        import subprocess
+        args = [sys.executable, str(kit / 'scripts/kit_agy.py'), step]
+        for skill in skills:
+            if (skill / 'SKILL.md').is_file():
+                args += ['--skill', str(skill)]
+        if 'servr' in modules:
+            args.append('--artifactr')
+        if 'memory-search' in modules:
+            # The agy skill of the memory search; with it, the agy installer of the full edition also links its rule and allow rule.
+            args += ['--skill', str(memory_search_package / 'agy-skills/memory-search')]
+        if 'walkr' in modules:
+            # The Walkr skills of the kit are templates: agy gets links to the copies that the Walkr setup renders.
+            args.append('--walkr')
+        if 'mcp-codemode' in modules:
+            # The codemode server of agy reaches the servers of <profile>/mcp.json that its list file names.
+            args += ['--mcp-codemode', str(profile)]
+        done = subprocess.run(args, capture_output=True, text=True)
+        sys.stderr.write(done.stderr)
+        for line in done.stdout.splitlines():
+            print(line if line.startswith('agy:') else 'agy: ' + line)
+        if done.returncode:
+            fail('scripts/kit_agy.py ' + step + ' exited ' + str(done.returncode))
 
     def okknow_link_state():
         # Make or replace only a link of this kit; keep another okknow command.
@@ -632,6 +648,14 @@ esac'''
         if heliumpublic_link.is_symlink() and (not heliumpublic_link.exists() or heliumpublic_link.resolve().is_relative_to(kit.resolve())):
             return None
         return 'skipped: ' + str(heliumpublic_link) + ' exists and is not a link of this kit'
+
+    def confluence_link_state():
+        # Make or replace only a link of this kit; keep another confluence-kit command.
+        if not confluence_link.exists() and not confluence_link.is_symlink():
+            return None
+        if confluence_link.is_symlink() and (not confluence_link.exists() or confluence_link.resolve().is_relative_to(kit.resolve())):
+            return None
+        return 'skipped: ' + str(confluence_link) + ' exists and is not a link of this kit'
 
     def agent_mail_link_state():
         # Make or replace only a link to the command copy or into this kit (also dangling); keep another command.
@@ -722,6 +746,7 @@ esac'''
         print('launch: ' + shlex.quote(str(launcher)) if shell != 'none' else 'launch: PI_CODING_AGENT_DIR=' + shlex.quote(str(profile)) + ' ' + shlex.quote(str(runtime)))
         if shell != 'none':
             print('alias: ' + name + '\nlauncher: ' + str(launcher) + '\nstartup: ' + str(startup))
+            print('pi: ' + str(launcher) + '\npi-core: ' + str(runtime) + ' with ' + str(home / '.pi/core'))
             print(block, end='')
         else:
             print('alias: none (shell setup disabled)\nstartup: none')
@@ -789,6 +814,11 @@ esac'''
             print('heliumpublic: package ' + str(heliumpublic_package))
             print('heliumpublic: CLI link ' + str(heliumpublic_link)
                   + (' (' + heliumpublic_link_state() + ')' if heliumpublic_link_state() else ''))
+        if 'confluence' in modules:
+            print('confluence: package ' + str(confluence_package))
+            print('confluence: wrapper link ' + str(confluence_link)
+                  + (' (' + confluence_link_state() + ')' if confluence_link_state() else '')
+                  + '; you install the confluence command (npm package confluence-cli) yourself')
         if 'agent-mail' in modules:
             print('agent-mail: package ' + str(agent_mail_package)
                   + ' (Pi loads its extension, which adds one line when agent mail waits, and its skill)')
@@ -801,6 +831,9 @@ esac'''
                 print('agent-mail: Claude Code plugin agent-mail@agent-mail with the check hooks'
                       + (' (install from ' + str(agent_mail_package) + ' when absent, else update)'
                          if shutil.which('claude') else ' skipped: no claude command on PATH'))
+        if 'agy' in modules:
+            # The lines of the agy step; the step writes only when <home>/.gemini/config exists.
+            agy_step('plan')
         if os.environ.get('dummies') == 'yes':
             print('DUMMIES: on for Pi, shared by all profiles of this user; autostart block in the instruction file of the profile, else a new AGENTS.md')
         for line in aws_lines + kit_aws.plan_lines(home, profile, aws_rows, modules, os.environ.get('claude_aws') == 'yes',
@@ -894,6 +927,18 @@ esac'''
                 heliumpublic_link.unlink()
             heliumpublic_link.symlink_to(heliumpublic_script)
             print('heliumpublic: ' + str(heliumpublic_link))
+    elif action == 'confluence-link':
+        state = confluence_link_state()
+        if state:
+            print(state, file=sys.stderr)
+        else:
+            confluence_link.parent.mkdir(parents=True, exist_ok=True)
+            if confluence_link.is_symlink():
+                confluence_link.unlink()
+            confluence_link.symlink_to(confluence_script)
+            print('confluence: ' + str(confluence_link))
+        if not shutil.which('confluence'):
+            print('confluence: no confluence command on PATH; install it with: npm install -g confluence-cli@2.31.6')
     elif action == 'agent-mail-cli':
         # The command copy beside the kit Betterleaks rules, then the link on PATH. A repeat run writes nothing.
         if agent_mail_copy.is_symlink() or (agent_mail_copy.exists() and not agent_mail_copy.is_dir()):
@@ -929,6 +974,8 @@ esac'''
                 link.unlink()
             link.symlink_to(target)
             print('herdr:   ' + str(link))
+    elif action == 'agy':
+        agy_step('apply')
     elif action == 'okknow-mcp':
         # Only the command of a header helper enters the file, never a credential.
         import subprocess
@@ -1021,17 +1068,12 @@ esac'''
             claude('plugin', 'install', plugin_id, '--scope', 'user')
             print('plugin:  ' + plugin_id + ' installed for the user')
     elif action == 'alias' and shell != 'none':
-        startup.parent.mkdir(parents=True, exist_ok=True)
-        launcher.parent.mkdir(parents=True, exist_ok=True)
-        if startup.exists():
-            backup(startup)
-        if launcher.exists():
-            backup(launcher)
-        put(launcher, launch_text, 0o700)
-        put(startup, updated, startup.stat().st_mode & 0o777 if startup.exists() else 0o600)
+        if conflict and os.environ['replace'] != 'yes':
+            fail('new conflict for ' + name + ' since approval')
+        kit_commands.apply({launcher: launch_text, **changes})
     if action == 'alias':
         print('profile: ' + str(profile))
-        print('alias: ' + (name if shell != 'none' else 'none'))
+        print('alias: ' + (name + ', pi, pi-core' if shell != 'none' else 'none'))
         print('startup: ' + (str(startup) if shell != 'none' else 'none'))
         if shell != 'none':
             load = '~/.bashrc' if shell == 'bash' else '~/.zshrc' if startup.parent == home else shlex.quote(str(startup))
@@ -1108,6 +1150,7 @@ if helper conflict; then :; else
   if [ "$replace" != yes ]; then
     ask_yes_no "Conflict for $name. Replace this alias/function/command with the shown launcher? [yes/no]:"
     [ "$answer" = yes ] || fail "cancelled"
+    replace=yes
   fi
 fi
 if [ "$approved" != yes ]; then
@@ -1174,6 +1217,11 @@ esac
 heliumpublic_failed=no
 case ,$modules, in
   *,heliumpublic,*) helper heliumpublic-cli || heliumpublic_failed=yes ;;
+esac
+# confluence: the link confluence-kit. The run installs no confluence command, writes no config and sends no request.
+confluence_failed=no
+case ,$modules, in
+  *,confluence,*) helper confluence-link || confluence_failed=yes ;;
 esac
 # agent-mail: the command copy with the kit Betterleaks rules and its link agent_mail.py. The run makes no tracker call.
 agent_mail_failed=no
@@ -1265,6 +1313,31 @@ PY
       fi
     fi ;;
 esac
+# agy (full edition only): the rules, the kit skills, the command rules and, with the OpenViking Claude Code plugin, the memory hooks in
+# ~/.gemini/config (handled by the agy installer). With walkr, also the links to the Walkr skills that the Walkr setup renders
+# into ~/.agents/skills, so this step runs after the walkr step. Without that folder the step prints one line and
+# writes nothing. A later run without agy removes nothing: the remove subcommand of the agy installer does that.
+# With mcp-codemode too: first the dependencies of the codemode server of agy (full edition only), then the step
+# writes its entry, its list file and the allow rule of codemode_read.
+agy_failed=no
+case ,$modules, in
+  *,agy,*)
+    case ,$modules, in
+      *,mcp-codemode,*)
+        codemode_dir=$kit/packages/agy-codemode
+        if ! command -v node >/dev/null 2>&1; then
+          echo 'agy:     no node command on PATH for the codemode server' >&2; agy_failed=yes
+        elif [ "${INSTALL_SKIP_PACKAGES:-}" != 1 ]; then
+          # A node_modules folder proves nothing: an interrupted npm run leaves one. Load each dependency.
+          codemode_deps() { (cd "$codemode_dir" && node --input-type=module -e 'await import("@earendil-works/pi-codemode"); await import("@earendil-works/pi-mcp");') >/dev/null 2>&1; }
+          if ! codemode_deps; then
+            (cd "$codemode_dir" && npm ci --ignore-scripts --omit=dev) && codemode_deps || {
+              echo 'agy:     the dependencies of packages/agy-codemode are not complete' >&2; agy_failed=yes; }
+          fi
+        fi ;;
+    esac
+    [ "$agy_failed" = yes ] || helper agy || agy_failed=yes ;;
+esac
 # memory: the dependencies of the memory viewer (the AWS SDK of its AgentCore source). The run links nothing and
 # changes no profile: servr, the local server of the servr module, starts the viewer as its section /memory/.
 memory_failed=no
@@ -1352,8 +1425,16 @@ if [ "$heliumpublic_failed" = yes ]; then
   echo 'install: the heliumpublic CLI link failed; the profile and the alias are in place. See docs/guides/modules.md#heliumpublic' >&2
   exit 1
 fi
+if [ "$confluence_failed" = yes ]; then
+  echo 'install: the confluence-kit link failed; the profile and the alias are in place. See docs/guides/modules.md#confluence' >&2
+  exit 1
+fi
 if [ "$agent_mail_failed" = yes ]; then
   echo 'install: an agent-mail step (the command copy, its link or the Claude Code plugin) failed; the profile and the alias are in place. See docs/guides/modules.md#agent-mail' >&2
+  exit 1
+fi
+if [ "$agy_failed" = yes ]; then
+  echo 'install: the agy step failed; the profile and the alias are in place. See docs/guides/modules.md#agy' >&2
   exit 1
 fi
 if [ "$walkr_failed" = yes ]; then

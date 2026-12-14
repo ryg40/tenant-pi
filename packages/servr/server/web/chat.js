@@ -13,7 +13,7 @@
 // press while a command of the same kind waits sends nothing, and the page never sends a command again by itself.
 //
 // The connection: after a lost socket with no servr.closed, the page connects again with a growing wait. It stays
-// closed after the end of the bridge (exit or a fatal error) and after a servr.closed whose reason a new try cannot
+// closed after the end of the bridge (except for one retry on busy) and after a servr.closed whose reason a new try cannot
 // help (CLOSED_FOR_GOOD). After session_end, and when /api/login answers 401 before a new try (the session ended or
 // was signed out), the page stays closed with a link to the login. An answer that does not come in LOGIN_WAIT counts
 // as none.
@@ -22,12 +22,18 @@
 // or an unsent input (the composer text, the picks of a question card) can still go out on this load (canReturn); an
 // input that cannot goes into the kept draft first. A tap on its line keeps the text and the picks for the next visit
 // of this thread.
-import {
-  createQuestionCard, createRequestController, isClaudeAgent, isQuestionFormSupported, isValidRequestId,
-} from "/static/chat-cards.js";
+import * as cards from "/static/chat-cards.js";
 import { markdownHtml } from "/static/chat-markdown.js";
 import { dropKept, keepDraft, mountOldest, readKept } from "/static/chat-oldest.js";
 import { createScreenLoader } from "/static/chat-screen.js";
+
+// A running servr can still have the previous cards module in memory. Preserve its thread rule.
+const {
+  createQuestionCard, createRequestController, isClaudeAgent, isQuestionFormSupported, isTextQuestion,
+  isValidRequestId, questionFormKey, showDetachedResult,
+  canAnswerCard = ({ agent, canSend, reason }, line) => canSend
+    || (agent === "pi" && reason === "other_machine" && line?.kind === "question" && line.method === "hook"),
+} = cards;
 
 const FIRST_WAIT = 1000;
 const LONGEST_WAIT = 30000;
@@ -368,15 +374,15 @@ const DRAW = {
     const itemId = text(data.item);
     const lamp = el("span", "lamp");
     lamp.append(icon("q"));
-    // The card of a pending Pi question request of this item stands here, in the place of the read-only card.
-    const hook = thread?.hookCard(itemId);
-    if (hook) {
+    // Replace a question.open card only when the request explicitly identifies its item.
+    const request = thread?.questionRequestCard(itemId);
+    if (request) {
       if (record) {
         record.card = null;
         record.questionsKey = null;
       }
       item.className = "ev sep q-row";
-      if (hook.element.parentNode !== item) item.replaceChildren(node(lamp), hook.element);
+      if (request.element.parentNode !== item) item.replaceChildren(node(lamp), request.element);
       return;
     }
     const key = JSON.stringify([itemId, questions, session.agent]);
@@ -449,11 +455,12 @@ const answered = (questions, answers) => {
 // -- the thread -----------------------------------------------------------------------------------------------------
 const KINDS = { message: "message", thinking: "thinking", "tool.start": "tool", "tool.end": "tool",
   "question.open": "question", "question.answered": "question" };
-// The reasons of `request.closed` after which a Pi question no longer waits in the terminal.
+// The reasons of `request.closed` after which a question no longer waits in the terminal.
 const QUESTION_ENDED = new Set(["answered", "cancelled", "terminal_ended"]);
 
 class Thread {
   constructor() {
+    this.socket = composer.socket;
     this.root = document.createDocumentFragment();
     this.requestsRoot = document.createDocumentFragment();
     this.turns = new Map();
@@ -547,14 +554,25 @@ class Thread {
 
   putRequest(line) {
     if (!line || typeof line !== "object" || !isValidRequestId(line.id)) return;
-    const key = JSON.stringify([line.id, line.kind, line.status, line.method, line.session,
-      line.tool, line.arg, line.arg_truncated, line.respond, line.item, line.questions]);
+    // Only validated text offers can change method without changing the form. The current method still
+    // determines the right to send (a remote Pi hook is not a writable keys stream).
+    const key = isTextQuestion(line)
+      ? questionFormKey([session.agent, line.id, line.session, line.item, line.questions])
+      : JSON.stringify([line.id, line.kind, line.status, line.method, line.session,
+        line.tool, line.arg, line.arg_truncated, line.respond, line.item, line.questions]);
     const existing = this.requests.get(line.id);
-    if (existing && existing.key === key) { existing.card.setCanSend(canRespondNow(line)); return; }
-    const card = createRequestController(line, requestCardOptions(line));
+    const draft = replayDrafts.get(line.id);
+    if (draft && draft.key !== key) replayDrafts.delete(line.id);
+    const canSend = canRespondNow(line);
+    const sameAccess = existing?.card.element.dataset.reqReadonly === String(!canSend);
+    if (existing?.key === key && (line.kind !== "question" || sameAccess)) {
+      existing.line = line;
+      existing.card.setCanSend(canSend);
+      return;
+    }
+    const card = requestCard(line, key);
     if (!card) {
-      // A Pi question line can go back to `method: "terminal"` with the same id: its card leaves, the read-only card
-      // of the question item comes back.
+      // A request can lose its answer controls under the same id. Restore the ordinary question card.
       if (existing?.line.kind === "question") {
         this.requests.delete(line.id);
         existing.card.element.remove();
@@ -562,20 +580,26 @@ class Thread {
       }
       return;
     }
-    if (existing) existing.card.element.replaceWith(card.element);
-    else this.requestsRoot.append(card.element);
+    const moved = existing?.line.kind === "question" && existing.line.item !== line.item;
+    if (existing && !moved) existing.card.element.replaceWith(card.element);
+    else {
+      existing?.card.element.remove();
+      this.requestsRoot.append(card.element);
+    }
     this.requests.set(line.id, { card, line, key });
+    if (moved) this.drawQuestion(existing.line.item);
     if (line.kind === "question") this.drawQuestion(line.item);
   }
 
   closeRequest(line) {
     if (!line || typeof line !== "object" || !isValidRequestId(line.id)) return;
+    replayDrafts.delete(line.id);
     const existing = this.requests.get(line.id);
     if (!existing) return;
     this.requests.delete(line.id);
-    // A Pi question card in its question item stays there, ended, until the item draws again. After another reason
+    // A request card in its question item stays there, ended, until the item draws again. After another reason
     // (`state_changed`, `superseded`: race P5) the question can still wait in the terminal: a card that sent nothing
-    // gives its place to the read-only card again. A card that sent keeps its result.
+    // gives its place to the ordinary question card again. A card that sent keeps its result.
     if (existing.card.end && this.questionItem(existing.line.item)?.node.contains(existing.card.element)) {
       if (existing.card.getState() === "idle" && !QUESTION_ENDED.has(line.reason)) {
         existing.card.element.remove();
@@ -593,8 +617,8 @@ class Thread {
     return null;
   }
 
-  // The card of a pending Pi question request for this item id, else null.
-  hookCard(itemId) {
+  // The request card for this item id, else null.
+  questionRequestCard(itemId) {
     if (typeof itemId !== "string" || !itemId) return null;
     for (const entry of this.requests.values()) {
       if (entry.line.kind === "question" && entry.line.item === itemId) return entry.card;
@@ -641,6 +665,9 @@ const CLOSED = {
 
 const hasOpenQuestion = () => {
   if (!shown) return false;
+  for (const { line } of shown.requests.values()) {
+    if (line.kind === "question") return true;
+  }
   for (const item of shown.items.values()) {
     if (item.kind === "question" && item.end === null) return true;
   }
@@ -703,25 +730,51 @@ let commands = 0;
 const composer = {
   socket: null, canSend: false, reason: null, readOnly: "", why: "", frameBytes: FRAME_BYTES, pending: new Map(),
 };
+// A request draft never goes into storage. Hold its controller only across the snapshot being replayed.
+const replayDrafts = new Map();
 const sentRequests = new Map();
+const sendKey = (line, key) => line.kind === "question" ? key : line.id;
 const part = {};
 const sentence = (words) => (/[.!?]$/.test(words) ? words : `${words}.`);
 const waits = (type) => [...composer.pending.values()].some((entry) => entry.type === type);
 // The cards can send now. Not after a no_session error: the bridge finds no session that could take an answer.
-const canAnswerNow = () => allowQuestionAnswer && composer.socket !== null && composer.canSend && !session.ended
-  && !session.noSession;
-// A Pi question `hook` card answers also on the read-only stream of a Pi thread on another machine: the bridge offers
-// that line there only for a Pi coordinator (herdr-app bridge/stream.mjs, #offersPiHook). Each other card needs
-// `can_send`. Not after no_session either: the session of the bridge then has no record, so the bridge offers no hook.
-const canRespondPiHook = () => allowQuestionAnswer && composer.socket !== null && !session.ended && !session.noSession
-  && (composer.canSend || (session.agent === "pi" && composer.reason === "other_machine"));
-// Only a Pi question `hook` line gives a `question` request card (chat-cards.js).
-const canRespondNow = (line) => (line?.kind === "question" ? canRespondPiHook() : canAnswerNow());
-const requestCardOptions = (line) => ({
-  address, remoteMachine, canSend: canRespondNow(line),
-  onRespond: allowQuestionAnswer ? (payload, controller) => sendRequestRespond(payload, controller) : null,
-  prior: sentRequests.get(line.id) ?? null,
-});
+const canRespondNow = (line) => allowQuestionAnswer && composer.socket !== null && !session.ended && !session.noSession
+  && canAnswerCard({ agent: session.agent, canSend: composer.canSend, reason: composer.reason }, line);
+const canAnswerNow = () => canRespondNow();
+// Follow refusals while their cards are on the page. A withdrawal, closed item or snapshot can
+// remove the card even before the browser paints the result. Keep one notice until dismissal or replay.
+const refusedCards = new Map();
+const syncRefusals = () => {
+  for (const [sent, card] of refusedCards) {
+    if (card.element.isConnected) {
+      if (sent.notice) {
+        sent.notice.remove();
+        delete sent.notice;
+      }
+      continue;
+    }
+    if (!sent.notice) sent.notice = showDetachedResult(card, part.root, () => {
+      refusedCards.delete(sent);
+      delete sent.notice;
+      sent.dismissed = true;
+    });
+    // Keep only a controller that the snapshot will attach at session.ready.
+    if (building?.requests.get(card.element.dataset.reqId)?.card !== card) refusedCards.delete(sent);
+  }
+};
+const requestCard = (line, key) => {
+  const canSend = canRespondNow(line);
+  const prior = sentRequests.get(sendKey(line, key));
+  // Keep the controller that owns a pending command, not a copy of its "sending" state.
+  if (canSend && prior?.card && line.kind === "question") return prior.card;
+  const card = createRequestController(line, {
+    address, remoteMachine, agent: session.agent, canSend,
+    onRespond: allowQuestionAnswer ? (payload, controller) => sendRequestRespond(payload, controller) : null,
+    prior,
+  });
+  if (line.kind === "question" && card?.getState() === "refused" && !prior.dismissed) refusedCards.set(prior, card);
+  return card;
+};
 
 const syncOpenQuestionCards = () => {
   const on = canAnswerNow();
@@ -740,9 +793,10 @@ const syncOpenQuestionCards = () => {
       }
     }
     for (const reqEntry of thread.requests.values()) {
-      const reqOn = canRespondNow(reqEntry.line);
+      // A reconnect's hello cannot reopen a card from the previous socket before the snapshot confirms it.
+      const reqOn = thread.socket === composer.socket && canRespondNow(reqEntry.line);
       if (reqEntry.card.element.dataset.reqReadonly === "true" && reqOn) {
-        const fresh = createRequestController(reqEntry.line, requestCardOptions(reqEntry.line));
+        const fresh = requestCard(reqEntry.line, reqEntry.key);
         if (fresh && fresh.element.dataset.reqReadonly === "false") {
           reqEntry.card.element.replaceWith(fresh.element);
           reqEntry.card = fresh;
@@ -765,7 +819,7 @@ const say = (words, tone = "", type = "prompt.send") => {
 };
 
 // A pull-down on the thread page reloads it (chat.css), and so does the reload button of the header. While the composer
-// holds a draft, a command waits for its result, an open question card holds a pick that is not sent, or a Pi question
+// holds a draft, a command waits for its result, an open question card holds a pick that is not sent, or a question request
 // card holds a pick or typed text that is not sent, the page holds the pull (chat.css) and the button is off, so neither
 // loses the draft, the command or the pick. A pick on an ended thread can never go out, so it holds nothing. The guard
 // follows after each line of the socket (the reader changes the cards), each click and each input, each draw of the
@@ -802,8 +856,7 @@ const openQuestions = (itemId) => [shown, building].flatMap((thread) => [...(thr
   .filter((item) => item.kind === "question" && item.end === null && text(item.data?.item) === itemId));
 
 // The one rule of an unsent input of this thread: the composer text, the picks of a question card, and the pick or
-// typed text of a Pi question card (requestReturns: only while the card can send; a lost connection drops the card and
-// its text, because the snapshot of the new connection empties the cards, and the kept draft has no form for it). Each
+// typed text of a request card (only in memory during a reconnect, never in the kept draft). Each
 // is live (in the composer, on a card) or kept (in the kept draft, not restored yet), and holds the move of the open
 // queue only while it can still go out on this load (canReturn). Each path that turns an input off for this load puts
 // it into the kept draft first (settleKept), and so does each path that takes a card with picks off the page (a new
@@ -854,12 +907,12 @@ const settleKept = () => {
     saveKept();
   }
 };
-// A Pi question card (a request card) with a pick or typed text that is not sent (chat-cards.js, `hasUnsent`).
-const requestUnsent = () => [...(shown?.requests.values() ?? [])].some((entry) => entry.card.element.isConnected
-  && entry.card.hasUnsent?.() === true);
-// That input holds the move only while the card can send now. Not while the page connects again: the snapshot of the
-// new connection empties the cards (drop), so the card and its text are gone. Not on an ended thread.
-const requestReturns = () => !threadEnded() && canRespondPiHook();
+// A question request card with a pick or typed text that is not sent (chat-cards.js, `hasUnsent`).
+const requestUnsent = () => replayDrafts.size > 0 || [...(shown?.requests.values() ?? [])].some((entry) =>
+  entry.card.element.isConnected && entry.card.hasUnsent?.() === true);
+// A draft may return as a Pi hook even when the composer cannot send.
+const requestReturns = () => !threadEnded()
+  && (composer.socket === null || canRespondNow({ type: "request.open", kind: "question", method: "hook" }));
 const pullHeld = () => Boolean(part.field?.value) || composer.pending.size > 0
   || (!threadEnded() && (cardPick() !== null || requestUnsent()));
 const reloadButton = el("button", "icon-btn");
@@ -881,7 +934,7 @@ const syncPullGuard = () => {
   oldest?.check();
 };
 // A pick on a question card is a click; the card sets its pick before the click reaches the document. Typed text on a
-// Pi question card is an input.
+// question request card is an input.
 document.addEventListener("click", syncPullGuard);
 document.addEventListener("input", syncPullGuard);
 
@@ -954,7 +1007,10 @@ const sendQuestionAnswer = (payload, card) => {
   const alreadyPending = [...composer.pending.values()].some(
     (entry) => entry.type === "question.answer" && entry.item === payload.item,
   );
-  if (alreadyPending) return;
+  if (alreadyPending) {
+    card.setOutcome("refused", "another answer was pending when you tapped Send");
+    return;
+  }
   commands += 1;
   const id = `${ID_BASE}-${commands}`;
   const frame = JSON.stringify({ type: "question.answer", id, item: payload.item, answers: payload.answers });
@@ -971,16 +1027,18 @@ const sendQuestionAnswer = (payload, card) => {
 
 const sendRequestRespond = (payload, card) => {
   const socket = composer.socket;
-  // A permission card needs `can_send`; a Pi question card (with `answers`) can answer a Pi thread on another machine.
-  const allowed = Array.isArray(payload.answers) ? canRespondPiHook() : canAnswerNow();
+  // Recheck the same live request. Only a Pi hook can answer on a read-only remote stream.
+  const entry = shown?.requests.get(payload.request_id);
+  const allowed = entry?.card === card && shown.socket === socket && canRespondNow(entry.line);
   if (!socket || socket.readyState !== WebSocket.OPEN || !allowed) {
     card.setOutcome("refused", "the connection is not ready");
     return;
   }
-  if (sentRequests.has(payload.request_id)) return;
+  const key = sendKey(entry.line, entry.key);
+  if (sentRequests.has(key)) return;
   commands += 1;
   const id = `${ID_BASE}-${commands}`;
-  // `answers`: the answer to a Pi question (chat-cards.js), else none.
+  // Only question requests carry answers.
   const frame = JSON.stringify({
     v: 1, type: "request.respond", id,
     request_id: payload.request_id, session: payload.session, decision: payload.decision,
@@ -992,8 +1050,9 @@ const sendRequestRespond = (payload, card) => {
     card.setOutcome("refused", `the response is too long (${bytes} bytes, at most ${limit})`);
     return;
   }
-  sentRequests.set(payload.request_id, { decision: payload.decision, phase: "sending" });
-  composer.pending.set(id, { type: "request.respond", requestId: payload.request_id, card });
+  const sent = { decision: payload.decision, phase: "sending", card };
+  sentRequests.set(key, sent);
+  composer.pending.set(id, { type: "request.respond", sent, card });
   syncPullGuard();
   socket.send(frame);
 };
@@ -1098,11 +1157,11 @@ const showResult = (line) => {
   composer.pending.delete(line.id);
   const reason = text(line.reason);
   if (entry.type === "question.answer" || entry.type === "request.respond") {
-    if (entry.type === "request.respond") {
-      const prev = sentRequests.get(entry.requestId);
-      if (prev) sentRequests.set(entry.requestId, { ...prev, phase: "done", result: line.result, reason });
-    }
-    entry.card?.setOutcome(line.result, reason);
+    if (entry.sent) Object.assign(entry.sent, { phase: "done", card: null, result: line.result, reason });
+    entry.card.setOutcome(line.result, reason);
+    if (line.result === "refused" && entry.card.element.dataset.reqKind === "question") {
+      refusedCards.set(entry.sent, entry.card);
+    } else showDetachedResult(entry.card, part.root);
     if (bgPauseAfterPending && document.hidden && composer.pending.size === 0) {
       pauseInBackground();
     }
@@ -1144,11 +1203,9 @@ const lostPending = () => {
   }
   for (const entry of entries) {
     if (entry.type === "question.answer" || entry.type === "request.respond") {
-      if (entry.type === "request.respond") {
-        const prev = sentRequests.get(entry.requestId);
-        if (prev) sentRequests.set(entry.requestId, { ...prev, phase: "lost" });
-      }
-      entry.card?.setLost();
+      if (entry.sent) Object.assign(entry.sent, { phase: "lost", card: null });
+      entry.card.setLost();
+      showDetachedResult(entry.card, part.root);
     }
   }
   syncPullGuard();
@@ -1215,7 +1272,14 @@ const READ = {
     // picks go into the kept draft first, and come back on the card of the new snapshot. (A new session drops its
     // thread with no keep: a question of the last session can never go out.)
     keepPicks(cardPick());
-    if (shown) drop("The session loads.");
+    if (shown) {
+      for (const [id, entry] of shown.requests) {
+        if (entry.card.element.isConnected && entry.card.hasUnsent?.() && isTextQuestion(entry.line)) {
+          replayDrafts.set(id, entry);
+        }
+      }
+      drop("The session loads.");
+    }
     building = new Thread();
     const model = [text(line.model), text(line.thinking)].filter(Boolean).join(", ");
     view.model.textContent = model;
@@ -1249,6 +1313,14 @@ const READ = {
       view.requests.replaceChildren(shown.requestsRoot);
       shown.requestsRoot = view.requests;
     }
+    for (const [id, draft] of replayDrafts) {
+      const live = shown.requests.get(id);
+      if (live?.key !== draft.key || !live.card.element.isConnected || !canRespondNow(live.line)) continue;
+      live.card.element.replaceWith(draft.card.element);
+      live.card = draft.card;
+      live.card.setCanSend(true);
+    }
+    replayDrafts.clear();
     view.earlier.hidden = !shown.earlier;
     const verb = shown.earlier === 1 ? "is" : "are";
     const earlier = `${plural(shown.earlier, "earlier turn")} of this session ${verb} not shown.`;
@@ -1265,6 +1337,7 @@ const READ = {
   "session.changed"() {
     building = null;
     sentRequests.clear();
+    replayDrafts.clear();
     session.noSession = false;
     // A question of the last session can never go out: its kept picks go too, from memory and the kept draft.
     if (keptPicks !== null) {
@@ -1290,9 +1363,11 @@ const READ = {
   },
   "request.open"(line) {
     target()?.putRequest(line);
+    drawWaitingAsk();
   },
   "request.closed"(line) {
     target()?.closeRequest(line);
+    drawWaitingAsk();
   },
   error(line) {
     if (line.code === "busy" || line.fatal === true) {
@@ -1329,16 +1404,8 @@ const READ = {
     if (composer.pending.size === 1) {
       const [[id, entry]] = [...composer.pending.entries()];
       if (entry.type === "question.answer" || entry.type === "request.respond") {
-        composer.pending.delete(id);
         const msg = entry.type === "request.respond" ? "servr refused the response frame" : "servr refused the answer frame";
-        if (entry.type === "request.respond") {
-          const prev = sentRequests.get(entry.requestId);
-          if (prev) sentRequests.set(entry.requestId, { ...prev, phase: "done", result: "refused", reason: msg });
-        }
-        entry.card?.setOutcome("refused", msg);
-        if (bgPauseAfterPending && document.hidden && composer.pending.size === 0) {
-          pauseInBackground();
-        }
+        showResult({ id, result: "refused", reason: msg });
         return;
       }
     }
@@ -1398,6 +1465,7 @@ if (screenBtn && screenPanel && screenLoader) {
 }
 
 let wait = FIRST_WAIT;
+let busyRetried = false;
 let countdown = null;
 let reconnectTimer = null;
 let loginAbort = null;
@@ -1465,6 +1533,7 @@ const connect = () => {
   activeSocket = socket;
   let opened = null;
   let closed = null; // the reason of servr.closed
+  let busy = false;
   session.ended = false;
   session.endText = "";
   session.noSession = false;
@@ -1491,9 +1560,17 @@ const connect = () => {
       closed = text(line.reason) || "unknown";
       return;
     }
+    // A short inbox read may hold the last remote slot. Do not end the page on the first busy and exit.
+    if (!busyRetried && line.type === "error" && line.code === "busy") {
+      busy = true;
+      return;
+    }
+    if (busy && line.type === "exit") return;
+    if (line.type === "session.ready") busyRetried = false;
     const read = pick(READ, line.type);
     if (!read) return;
     read(line, socket);
+    syncRefusals();
     // A line can change a card (a result, a removed or a replaced item, an end): the guard follows after the line.
     syncPullGuard();
     keepEnd();
@@ -1515,13 +1592,16 @@ const connect = () => {
       loginEnded("The login session of this page ended, so servr closed the connection.");
       return;
     }
-    if (session.ended || CLOSED_FOR_GOOD.includes(closed)) {
+    if (busy && (closed === null || closed === "bridge_exit")) {
+      busyRetried = true;
+      wait = FIRST_WAIT;
+    } else if (session.ended || CLOSED_FOR_GOOD.includes(closed)) {
       composer.why = noSendWhy(": the connection ended.");
       drawComposer();
       setLive("ended", "Ended");
       setLoading("");
       if (closed === "bridge_missing") view.missing.hidden = false;
-      showEnd(session.ended && session.endText ? session.endText : pick(CLOSED, closed) ?? "The connection ended.");
+      showEnd(session.endText || pick(CLOSED, closed) || "The connection ended.");
       chat.dataset.ended = "";
       drawWaitingAsk();
       syncOpenQuestionCards();
@@ -1613,7 +1693,8 @@ oldest = mountOldest({
   address,
   busy: () => composer.pending.size > 0,
   // The same rule for the live inputs and the kept ones (canReturn).
-  held: () => holds(part.field?.value, cardPick()) || (requestUnsent() && requestReturns()),
+  held: () => holds(part.field?.value, cardPick()) || (requestUnsent() && requestReturns())
+    || Boolean(part.root?.querySelector("[data-answer-notice]")),
   keptReturns: () => holds(keptText, keptPicks),
   // Also the parts of a kept draft that this page did not restore yet.
   keep: () => {

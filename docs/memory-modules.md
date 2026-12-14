@@ -60,35 +60,36 @@ Model cost when review is on: one completion per review trigger, per detected co
 
 ## Wiki: what the pinned source does
 
-Source: `@zosmaai/pi-llm-wiki@0.12.4`, `extensions/llm-wiki/index.ts`, `lib/task-config.ts`, `lib/utils.ts`.
+Source: `@zosmaai/pi-llm-wiki@0.12.4`, `extensions/llm-wiki/index.ts`, `lib/task-config.ts`, `lib/utils.ts`. From 0.13.1, `index.ts` loads the handlers from `extension.ts`.
 
-The facts of this table were read in the source of 0.12.4. A comparison of the sources of 0.12.4 and 0.12.5 found two changes: the key `autoRecall`, and the system prompt of the subagent (`lib/subagent.ts`). The facts of [an existing vault](#an-existing-vault) were run at 0.12.5. Not verified: a newer version.
+The facts of this table were read in the source of 0.12.4. A comparison of the sources of 0.12.4 and 0.12.5 found two changes: the key `autoRecall`, and the system prompt of the subagent (`lib/subagent.ts`). A comparison of the sources of 0.12.5 and 0.13.1 found no change of the facts of this table: `lib/task-config.ts` adds only the key `verificationStaleDays`, and `lib/utils.ts` only makes the parent directory in `writeJson`. The facts of [an existing vault](#an-existing-vault) were run at 0.12.5 and again at 0.13.1. Not verified: a newer version.
 
 | Behaviour | Source fact | Note |
 | --- | --- | --- |
 | Settings key | `loadTaskConfig` reads the `llm-wiki` section of `<agent dir>/settings.json`, then the project `.pi/settings.json`, which wins. | Set the keys in the `llm-wiki` section of `<profile>/settings.json`. A trusted project's `.pi/settings.json` can set `ambientPersonalVault`, `trajectories`, or a task model above it; project trust is a start-time choice, and `--no-approve` does not grant it. |
 | Vault resolution | `resolveVaultRoot(cwd)`: a `.llm-wiki/` in the working directory or a parent wins; otherwise the personal root, `WIKI_HOME` or the HOME directory. The personal vault is `<root>/.llm-wiki/`. | Not under the agent directory: each profile of the account shares the vault, unless `WIKI_HOME` moves it. |
 | Ambient creation | On `session_start`, when `ambientPersonalVault` is true (the Pi default) and no vault exists, `bootstrapVault` silently creates the personal vault and `before_agent_start` injects recall on every turn in every directory. | Write `ambientPersonalVault` yourself to choose; see [the wiki settings](#the-wiki-settings). |
-| Background model | `taskModel` selects the model for ingest and synthesis; unset means the session model. The installed 0.12.5 reader ignores `taskThinkingLevel`. | Set `taskModel` only when you accept background model calls. |
+| Background model | `taskModel` selects the model for ingest and synthesis; unset means the session model. The 0.13.1 reader ignores `taskThinkingLevel`. | Set `taskModel` only when you accept background model calls. |
 | Trajectories | Off unless `trajectories: true`; the capture tools are not registered when off. | Off by default. |
 | Credentials | `taskModelApiKey`, `embeddingApiKey`, and their base URLs are settings fields. | Write no key value into the settings. For embeddings, use an environment reference or a fixed non-secret placeholder, as described below. |
-| Resources | The package declares extensions, skills, prompts, and an MCP server. | A plain `pi install` line loads each resource that the package declares: the extension, the skill, the `/wiki-*` prompt commands and the MCP server declaration. To load only `extensions/llm-wiki/index.ts`, replace the package entry of `settings.json` with an object that has the filters `"extensions": ["extensions/llm-wiki/index.ts"]`, `"skills": []` and `"prompts": []`. With the reviewed Pi 1.1.0, a filter entry that names the directory `extensions` loads no extension of this package. |
-| Peer warning | At 0.12.4 the package lists `@earendil-works/pi-tui` and `typebox` under `dependencies`. Observed at 0.12.5: the manifest lists them under `peerDependencies`, and the override script makes no change. | Run `scripts/patch_extension_peers.mjs` after the install. |
-| Audit summary of npm | The `pi install` line of the package prints an audit summary of npm for its dependency tree: a count of vulnerabilities, a hint to run `npm audit fix`, and an `npm warn install-scripts` line. Observed with 0.12.5 and npm 11.19.0: 8 vulnerabilities, 3 high and 5 critical. The count changes with the versions in the registry. The install-scripts line names the packages whose install scripts npm did not run: 6 packages with `wiki` alone, and 7 packages when `hermes` is in the same profile. Not verified: a function of the package that needs one of these install scripts. | The kit did not review these findings: it reviewed the package, not its dependency tree. Do not run `npm audit fix` in the profile; see [the optional modules](../INSTALL.md#optional-modules). |
+| Resources | The package declares extensions, skills, prompts, and an MCP server. | A plain `pi install` line loads each resource that the package declares: the extension, the skill, the `/wiki-*` prompt commands and the MCP server declaration. To load only `extensions/llm-wiki/index.ts`, replace the package entry of `settings.json` with an object that has the filters `"extensions": ["extensions/llm-wiki/index.ts"]`, `"skills": []` and `"prompts": []`. With the reviewed Pi 1.1.0, a filter entry that names the directory `extensions` loads no extension of this package. From 0.13.1 the package also has `extensions/llm-wiki/omp.ts`, the entry of oh-my-pi (`omp.extensions` of its `package.json`). Observed with Pi 1.9.1: Pi resolves and loads `extensions/llm-wiki/index.ts`, not `omp.ts`. |
+| Peer warning | At 0.12.4 the package lists `@earendil-works/pi-tui` and `typebox` under `dependencies`. Observed at 0.12.5 and 0.13.1: the manifest lists them under `peerDependencies`, and the override script makes no change. | Run `scripts/patch_extension_peers.mjs` after the install. |
+| Audit summary of npm | The dependency tree of the package has known vulnerabilities. Observed with 0.13.1, Pi 1.9.1 and npm 11.19.0: `pi install` runs npm with `--no-audit` and prints no audit summary; `npm audit` in `<profile>/npm` reports 6 vulnerabilities, 1 high and 5 moderate. Observed with 0.12.5 and an older Pi: an audit summary with 8 vulnerabilities, 3 high and 5 critical. The count changes with the versions in the registry. The `npm warn install-scripts` line names the packages whose install scripts npm did not run: 6 packages with `wiki` alone (0.12.5 and 0.13.1), and 7 packages when `hermes` is in the same profile (0.12.5). Not verified: a function of the package that needs one of these install scripts. | The kit did not review these findings: it reviewed the package, not its dependency tree. Do not run `npm audit fix` in the profile; see [the optional modules](../INSTALL.md#optional-modules). |
 
 With `ambientPersonalVault: false`, no `WIKI_HOME`, and no project vault, nothing in the wiki writes without an agent tool call. Recall injection, the session notice, and the periodic reminder all pass through the same ambient gate, and a project vault or a trusted project settings file reopens it.
 
 ### An existing vault
 
-The facts of this section are from `@zosmaai/pi-llm-wiki@0.12.5` with Pi 1.1.0. Not verified: the same package behavior with Pi 1.2.0 or the kit pin from `runtime.piVersion` in `config/manifest.json`. Source places are relative to `extensions/llm-wiki/`. Against 0.12.4, the source of 0.12.5 adds the key `autoRecall` and changes the system prompt of the subagent (`lib/subagent.ts`). The vault resolution, the bootstrap, the metadata and the embedding store are equal. Not verified: a newer version. After an install or an update of the package, compare the vault before and after the first start to prove the installed version: see [the vault check](#the-vault-check).
+The facts of this section are from `@zosmaai/pi-llm-wiki@0.12.5` with Pi 1.1.0. The start runs were repeated with 0.13.1 and Pi 1.9.1. Source places are relative to `extensions/llm-wiki/`; from 0.13.1 the code of `index.ts` is in `extension.ts`. Against 0.12.4, the source of 0.12.5 adds the key `autoRecall` and changes the system prompt of the subagent (`lib/subagent.ts`). Against 0.12.5, the source of 0.13.1 adds a metadata rebuild at a session start and before each prompt when a page is newer than `meta/registry.json` or when `meta/registry.json` does not exist (`lib/staleness.ts`), writes the embedding store after each batch, and adds `meta/background-reports.md`. The vault resolution, the bootstrap and the embedding store path are equal. Not verified: a newer version. After an install or an update of the package, compare the vault before and after the first start to prove the installed version: see [the vault check](#the-vault-check).
 
 | Fact | Source | Proof |
 | --- | --- | --- |
 | The personal vault is `<root>/.llm-wiki/`. The root is `WIKI_HOME` when the variable is set and not empty, else the home directory. | `lib/utils.ts`, `getPersonalWikiRoot` | Start runs with a fixture vault. |
 | The agent directory does not change the vault. A new profile of the same account uses an existing `~/.llm-wiki/` with no extra setting. | `lib/host.ts`: `PI_CODING_AGENT_DIR` selects the settings files only. | A profile with the extension loaded it and used the fixture vault of its home directory. |
 | A `WIKI_HOME` of the launching shell that names another directory makes a second, new vault there at the first session start. This occurs with `ambientPersonalVault` `true` and `false`. The vault of the home directory stays unchanged and is not used. | `lib/utils.ts`, `resolveProjectVaultRoot` | A start with a launch line that does not remove the variable made `<WIKI_HOME>/.llm-wiki/`. |
-| With an existing vault and `ambientPersonalVault: true`, a session start rewrites no file of the vault. It makes `meta/qmd/` when that directory is absent, and it makes and removes a lock below it. | `index.ts`, `lib/qmd-indexing.ts`, `recoverQmdIndex` | Start runs of a profile with the extension, with two fixture vaults: one with `knowledge_format: "okf-0.2"`, one with a `config.json` that has no `knowledge_format` and no `vault_id`. Each file kept its SHA-256 and its modification time. Only `meta/qmd/` was new, and only the time of `meta/` changed. |
-| With an existing vault, `ambientPersonalVault: false` and no project vault, a session start writes nothing. | `index.ts`: the ambient gate | The same two fixture vaults: no file, no directory and no time changed. |
+| With an existing vault and `ambientPersonalVault: true`, a session start rewrites no file of the vault when `meta/registry.json` exists and no page under `wiki/` is newer than it. It makes `meta/qmd/` when that directory is absent, and it makes and removes a lock below it. | `index.ts`, `lib/qmd-indexing.ts`, `recoverQmdIndex` | Start runs of a profile with the extension, with two fixture vaults: one with `knowledge_format: "okf-0.2"`, one with a `config.json` that has no `knowledge_format` and no `vault_id`. Each file kept its SHA-256 and its modification time. Only `meta/qmd/` was new, and only the time of `meta/` changed. At 0.13.1 with Pi 1.9.1: the same result with a vault that the extension made. |
+| From 0.13.1, with `ambientPersonalVault: true` and a page under `wiki/` that is newer than `meta/registry.json`, for example after a hand edit or a `git pull`, or with no `meta/registry.json`, for example in a vault made by hand or by a sync tool, a session start rebuilds the metadata and starts a reindex. The check runs again before each prompt. | `extension.ts`, `lib/staleness.ts`, `rebuildIfStale` | A start at 0.13.1 with Pi 1.9.1 after a new page file in `wiki/concepts/` of an `okf-0.2` vault: it wrote `meta/registry.json`, `meta/backlinks.json`, `meta/index.md`, `meta/log.md`, `wiki/index.md` and `wiki/log.md` again and made `wiki/concepts/index.md`. A start at 0.13.1 with Pi 1.9.1 after `meta/registry.json` was moved out of an `okf-0.2` vault: status "Wiki metadata rebuilt"; it wrote `meta/registry.json`, `meta/backlinks.json`, `meta/index.md`, `meta/log.md`, `wiki/index.md`, `wiki/log.md` and `wiki/concepts/index.md`. |
+| With an existing vault, `ambientPersonalVault: false` and no project vault, a session start writes nothing. | `index.ts`: the ambient gate | The same two fixture vaults: no file, no directory and no time changed. At 0.13.1 with Pi 1.9.1: no change, also with a page newer than `meta/registry.json`. |
 | The wiki tools use the personal vault with each value of `ambientPersonalVault`. The switch stops only the start notice, the reminder and the recall injection. | `lib/tools.ts`, `resolveVaultPaths` | A tool run with a stub model. Not verified: a tool run from a Pi profile. |
 | With embeddings off, the extension reads `meta/embeddings.json` and never writes it. Recall is then keyword-only. | `lib/recall.ts`, `lib/embeddings.ts` | Tool runs with a stub model: the store kept its bytes and its time, and no embedding request left. |
 | With embeddings on and a model label other than the label in the store, the next write tool embeds all pages again and overwrites the store. | `lib/embeddings.ts`, `reindexEmbeddings` | Tool runs with a stub model. |
@@ -107,7 +108,7 @@ Warning: the tool `wiki_bootstrap` with no `root` makes a project vault in the w
 
 The setup that uses an existing vault with the smallest number of writes has `"ambientPersonalVault": false`, no `taskModel`, no `WIKI_HOME` and no embedding settings; see [the wiki settings](#the-wiki-settings). Then a session start writes nothing, and the wiki tools use the vault.
 
-With `"ambientPersonalVault": true`, at 0.12.5 a session start changes no existing file of a vault and makes only `meta/qmd/`. The extension then injects recall from the vault into each prompt, in each working directory. With no vault, the first start makes one.
+With `"ambientPersonalVault": true`, at 0.13.1 a session start changes no existing file of a vault with a current `meta/registry.json` and makes only `meta/qmd/`. When a page is newer than the registry, or when the vault has no `meta/registry.json`, the start writes the metadata files again; see [the files that the extension writes](#files-that-the-extension-writes-in-an-existing-vault). The extension then injects recall from the vault into each prompt, in each working directory. With no vault, the first start makes one.
 
 #### The vault check
 
@@ -132,7 +133,7 @@ The kit writes none of these. The extension writes them at the given trigger. Pa
 | `wiki/sources/obs-<date>-<slug>.md` | Make a new page | `wiki_observe` | Each | Tool runs with a stub model |
 | Other new pages, `raw/sources/SRC-*/` | Make | `wiki_retro`, `wiki_ensure_page`, `wiki_ingest`, `wiki_capture_source` | Each; `taskModel` selects the ingest model | Not verified: the code only (`lib/retro.ts`, `lib/tools.ts`, `lib/source-packet.ts`) |
 | `meta/events.jsonl` | Add one line | Each write tool, `wiki_log_event` | Each | Tool runs with a stub model |
-| `meta/registry.json`, `meta/backlinks.json`, `meta/index.md`, `meta/log.md` | Write the whole file again (temporary file, then rename) | The reindex after each write tool or page edit; `wiki_rebuild_meta`; `wiki_lint` | Each | Tool runs with a stub model |
+| `meta/registry.json`, `meta/backlinks.json`, `meta/index.md`, `meta/log.md` | Write the whole file again (temporary file, then rename) | The reindex after each write tool or page edit; `wiki_rebuild_meta`; `wiki_lint`; from 0.13.1 a session start or a prompt when a page is newer than `meta/registry.json` or when `meta/registry.json` does not exist | Each; the start and prompt trigger only with the ambient gate open | Tool runs with a stub model; a start run at 0.13.1 |
 | `wiki/index.md`, `wiki/log.md`, `wiki/<folder>/index.md` | Write again or make; remove the `index.md` of a folder with no page | The same reindex | Only a vault with `knowledge_format: "okf-0.2"` | Tool runs with a stub model |
 | `config.json` | Write again one time, to add `vault_id` | The first reindex of a vault with no `vault_id` | Each | Tool runs with a stub model |
 | `config.json`, `WIKI_SCHEMA.md` | Write again | `wiki_bootstrap` on the vault | Each | Not verified: the code only (`lib/bootstrap.ts`) |
@@ -140,6 +141,8 @@ The kit writes none of these. The extension writes them at the given trigger. Pa
 | `meta/embeddings.json` | Write the whole file again; the write is not atomic | The reindex after a write tool; `wiki_ingest`; `wiki_reindex_embeddings` | Only with `embeddingProvider` and a key | Tool runs with a stub model |
 | `.discoveries/gaps.json`, a report in `outputs/`, repaired pages with backups | Make, write again | `wiki_lint`; a repair only with `auto_fix=true` | Each | Not verified: the code only (`lib/lint.ts`, `lib/legacy-repair.ts`) |
 | `raw/trajectories/**`, `wiki/skills`, `wiki/cases` | Make | The trajectory tools | Only `trajectories: true`; off by default | Not verified: the code only |
+| `meta/background-reports.md` | Add a section | Each report of a background action (from 0.13.1) | Each | Not verified: the code only (`lib/runtime.ts`, `persistReport`) |
+| The topic map page, `meta/map-plan.json` | Make, write again | `wiki_topics_generate`; an ingest that adds pages to a vault with a topic map (from 0.13.1) | Each | Not verified: the code only (`lib/topic-map.ts`) |
 
 A session end and a compaction wait for pending background tasks and write nothing of their own. The read tools `wiki_recall`, `wiki_search` and `wiki_status` write nothing. Each prompt with an open ambient gate reads `meta/registry.json`, the pages and the whole `meta/embeddings.json`.
 
@@ -149,6 +152,7 @@ Outside the vault: `/wiki-model` and `/wiki-trajectories` write `.pi/settings.js
 
 - `autoRecall`: with `false`, the extension injects no recall before a prompt. Without the key, the default of the package applies: recall is on when the ambient gate is open.
 - `taskThinkingLevel`: the reviewed package version does not read it; no file of the package names it.
+- `verificationStaleDays` (from 0.13.1): the age in days after which `wiki_lint` reports a page as not verified; default 90. Lint only reports it.
 - Other keys of the section: `notices`, `semanticWeight`, `recallLinksThreshold`, `recallSkillInlineMax`, `synthesisLanguage`, `synthesisMaxTokens`, `wikilinkValidation`, `customTypes`, `taskModelBaseUrl`, `taskModelApiKey` and `taskModelApiKeyEnv`.
 
 Not verified: a vault that two accounts of the operating system share, a vault that is a symbolic link, and a start of the extension with a vault that the account cannot write.
@@ -171,7 +175,7 @@ Different URL paths do not mean different services.
 4. Restart running Pi sessions before checking the result.
 
 Running sessions can keep old settings and in-flight work until restart. Do not rely on a settings edit to stop current requests.
-The installed 0.12.5 package also reloads settings at some operation boundaries.
+The 0.12.5 and 0.13.1 packages also reload settings at some operation boundaries (source reading).
 A blank or `null` project value does not erase a nonempty global value. Remove the keys from both scopes.
 Without `embeddingProvider`, the wiki falls back to keyword search and makes no embedding requests.
 The vector store at `.llm-wiki/meta/embeddings.json` can stay for a later re-enable. Do not delete the vault or its metadata.
@@ -186,7 +190,7 @@ A client without readable server configuration cannot prove that the services us
 
 ### Wiki embeddings
 
-The embedding contract is re-read from the installed 0.12.5 package. Other source facts above retain their stated review version.
+The embedding contract is re-read from the installed 0.12.5 package and compared with the source of 0.13.1. In 0.13.1 only `embedPages` changes: it sends the pages in batches and writes the store after each batch. Other source facts above retain their stated review version.
 References here are relative to `extensions/llm-wiki/`.
 
 | Source | Verified fact | Note |
@@ -235,7 +239,7 @@ These examples create no gateway route, embedding listener, or model deployment.
 ### Disable embeddings without removing data
 
 Remove the embedding keys as [Switch wiki embeddings off](#switch-wiki-embeddings-off) says.
-The installed 0.12.5 package uses keyword-only recall when no embedder is configured, even with stored vectors.
+The 0.13.1 package uses keyword-only recall when no embedder is configured, even with stored vectors (source reading; equal in 0.12.5).
 The kit never opens or deletes wiki pages or `meta/embeddings.json`.
 Trusted project settings can enable embeddings again; review those settings before a start.
 

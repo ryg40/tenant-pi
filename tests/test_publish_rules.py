@@ -223,7 +223,7 @@ ONE_HOST = "refer" + "ence host"
 SYNTHETIC = {
     "tracker-reference": (f"See {WORD} 59 for the reason.", f"({WORD} 59)", f"{WORD.capitalize()}s 59 to 63 give the rule.",
                           f"{TICKET.capitalize()} 9 qualifies it.", f"the {WORD} #12", "ma" + "p 43 has the order",
-                          "owner deci" + "sion D9"),
+                          "owner deci" + "sion D9", "fixed in own" + "er/kit#" + "12"),
     "machine-path": ("cd /ro" + "ot/.pi/agent", "PI_CODING_AGENT_DIR=/ro" + "ot/x pi", "the clone in /opt/" + "stacks/kit",
                      '"/opt/' + 'stacks"'),
     "host-record": (f"Observed on the {ONE_HOST}: the load fails.", f"Veri" + f"fied on {DATE} with Pi 1.0.2.",
@@ -235,7 +235,8 @@ CLEAN = ("An issue of the tracker has a number.", "Report an issue to the packag
          "/rootfs and /optional/stacks", "https://example.invalid/ro" + "ot/a", "~/root is a directory name",
          "The roadmap 2 and the map of 1.5 values", "Write the log on this host.", "Gate 6 needs a clean user.",
          "Observed with Pi 1.0.2: the file is new.", "Not verified: the same on macOS.", "a decision of the maintainer",
-         "Released on " + DATE + ".", "version " + PIN + " and " + DATE + "T12:00:00Z")
+         "Released on " + DATE + ".", "version " + PIN + " and " + DATE + "T12:00:00Z",
+         "file:MEMORY.md#" + "1 and page.html#" + "2")
 DENY_VALUE = "host" + "name-" + "canary-51d0"
 
 

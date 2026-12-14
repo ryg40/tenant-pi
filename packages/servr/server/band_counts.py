@@ -59,15 +59,16 @@ def walkr_label(count):
 # Artifactr: the seen marks
 # ---------------------------------------------------------------------------
 def unseen(items, rollout, seen):
-    """The count of the artifacts of `items` (the meta of each artifact) that are not archived, were created after
-    `rollout` (a datetime) and whose slug is not in `seen`."""
-    count = 0
+    """The slugs of the artifacts of `items` (the meta of each artifact), in their order, that are not archived, were
+    created after `rollout` (a datetime) and whose slug is not in `seen`. The one rule of the badge and of the mark
+    "New" on the rows of the Artifactr list: the badge shows their count."""
+    slugs = []
     for meta in items:
         created = parse_time(meta.get('createdAt'))
         if parse_time(meta.get('archivedAt')) is None and created is not None and created > rollout \
                 and meta.get('slug') not in seen:
-            count += 1
-    return count
+            slugs.append(meta.get('slug'))
+    return slugs
 
 
 class SeenMarks:
@@ -126,8 +127,8 @@ class SeenMarks:
         with self.lock:
             self._load()
 
-    def count(self, user, items):
-        """The count of the artifacts of `items` that `user` has not opened."""
+    def unseen(self, user, items):
+        """The slugs of the artifacts of `items` that `user` has not opened (the rule of `unseen`)."""
         with self.lock:
             rollout, users = self._load()
         return unseen(items, rollout, users.get(user, set()))

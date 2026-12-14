@@ -1,5 +1,7 @@
 import { readStoredCredential, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
+import { sharePiReading } from "../../shared/codex-cache.mjs";
+import { agentDir } from "../../src/agent-dir.ts";
 import { existsSync } from "node:fs";
 import { codexAccountsSettingsPath, loadCodexAccountsSettings } from "./config.ts";
 import type { CodexAccountConfig } from "./settings.ts";
@@ -7,6 +9,7 @@ import { type CodexLimitsResult, type CodexPlan } from "./limits.ts";
 import { collectLimitsFor, createCodexStatus, NO_LOGIN_ERROR } from "./status.ts";
 import { registerGateway } from "./routing.ts";
 import { registerCodexAccountProviders } from "./openai-codex-2.ts";
+import { canonicalCodexProvider, withoutRetiredCodexModels } from "./openai-codex.ts";
 
 const ENTRY_TYPE = "codex-accounts-report";
 const COMMANDS = ["limits", "providers", "routing", "help"];
@@ -63,8 +66,12 @@ export function limitsReport(results: Array<{ account: CodexAccountConfig; resul
 
 export default function codexAccounts(pi: ExtensionAPI) {
 	const settings = loadCodexAccountsSettings();
+	// Replaces the built-in openai-codex provider with the same provider minus the retired Astra versions.
+	pi.registerProvider(withoutRetiredCodexModels(canonicalCodexProvider));
 	registerCodexAccountProviders(pi, settings.accounts);
-	const status = createCodexStatus(pi, settings.accounts, collectLimitsFor(settings.explicit === true));
+	const profile = agentDir();
+	const status = createCodexStatus(pi, settings.accounts, collectLimitsFor(settings.explicit === true), undefined,
+		(snapshot, collection) => sharePiReading(profile, snapshot, collection));
 	const enabled = registerGateway(pi, status.setRouting, settings.preferredAccount);
 	status.setRouting({ state: "unknown", preferredAccount: enabled ? settings.preferredAccount : undefined,
 		summary: enabled ? "Gateway status endpoint unavailable." : "Gateway disabled: configuration or catalog unavailable." });
@@ -96,7 +103,7 @@ export default function codexAccounts(pi: ExtensionAPI) {
 					show(providerReport(settings.accounts));
 					return;
 				default:
-					show("## /codex-accounts\n\n- `/codex-accounts` or `/codex-accounts limits`: fetch limits for every configured account.\n- `/codex-accounts providers`: show provider IDs and authentication state.\n- `/codex-accounts routing`: show safe local routing status.\n- `/codex-accounts help`: show this help.");
+					show("## /codex-accounts\n\n- `/codex-accounts` or `/codex-accounts limits`: fetch limits for configured accounts with enabled meters.\n- `/codex-accounts providers`: show provider IDs and authentication state.\n- `/codex-accounts routing`: show safe local routing status.\n- `/codex-accounts help`: show this help.");
 			}
 		},
 	});

@@ -1,17 +1,23 @@
 // Inbox script for /chat: mounts the owner-rail socket (#owner-rail-slot) when enabled, refreshes the list on tap,
 // peeks each waiting pane whose row has a question slot (a chat and a bridge `kind` of `question` or null; servr renders
 // `permission` and `auth` rows with a fixed badge and no slot) sequentially (one short WebSocket at a time, waiting for
-// close before the next, retrying once on failure), renders Claude Code questions as answerable inline cards and Pi
-// questions as read-only cards, and sends one `question.answer` on Send without retry loops. The list reloads by itself
+// close before the next, retrying once on failure). Send rechecks the open request or question on a fresh socket
+// and sends one request.respond or question.answer without retries. The list reloads by itself
 // when the page comes back after at least 30 seconds hidden, and on a push tap (a message from the service worker),
 // but never while an inline card holds an unsent choice or a send, an owner row holds typed text that is not sent, or an
 // input has focus: then it reloads when that ends. A pull-down at the top of the list reloads the page too (chat.css);
 // under the same rule the page sets data-chat-hold on the root, and then a pull does not reload. With the open queue
 // (data-queue, chat-oldest.js), the page moves to the oldest open item under the same rule, and a reload by itself
 // (the foreground, a push tap) asks the next page to move there too.
-import { createQuestionCard } from "/static/chat-cards.js";
+import * as cards from "/static/chat-cards.js";
 import { markSeek, mountOldest, revealItem } from "/static/chat-oldest.js";
 import { mountPushControl } from "/static/chat-push.js";
+
+// Until servr restarts it can serve the previous cards module. Keep its local-only inbox behavior.
+const {
+  createQuestionCard, createRequestController, isPiAgent, isClaudeAgent, questionFormKey, showDetachedResult,
+  isInboxQuestion = cards.isTextQuestion, canAnswerCard = ({ canSend }) => canSend,
+} = cards;
 
 const PEEK_TIMEOUT_MS = 3000;
 const PEEK_CLOSE_WAIT_MS = 2500;
@@ -116,7 +122,7 @@ let oldest = null;
 let hiddenSince = document.visibilityState === "hidden" ? Date.now() : null;
 
 const hasUnsentChoice = () => {
-  if (sendsInFlight > 0) return true;
+  if (sendsInFlight > 0 || document.querySelector("[data-answer-notice]")) return true;
   if (ownerRail?.hasDraft?.()) return true;
   if (document.activeElement?.matches?.("input, textarea, select, [contenteditable]")) return true;
   for (const card of inlineCards) {
@@ -125,7 +131,7 @@ const hasUnsentChoice = () => {
       continue;
     }
     const phase = card.getState();
-    if (phase === "sending") return true;
+    if (phase === "sending" || card.hasUnsent?.()) return true;
     if ((phase === "idle" || phase === "refused") && card.element.querySelector(".opt.picked")) return true;
   }
   return false;
@@ -205,22 +211,23 @@ window.addEventListener("pageshow", (event) => {
   if (reloadStarted) return;
   if (ownerRail) ownerRail.start();
   else if (event.persisted) loadOwnerRail();
-  if (highQueue.length > 0 || normalQueue.length > 0) pumpQueue();
+  pumpQueue();
   if (event.persisted) hydrateWaiting(true);
 });
 
-// Priority serial queue so at most one inbox WebSocket runs at a time, and user-initiated answers jump ahead of
-// remaining background peeks.
-const highQueue = [];
-const normalQueue = [];
+// One active socket. Answers go first. A new local peek waits for at most the active remote attempt.
+const answers = [];
+const localPeeks = [];
+const remotePeeks = [];
 let queueBusy = false;
 
 const pumpQueue = async () => {
   if (queueBusy) return;
   queueBusy = true;
   try {
-    while (!stopped && (highQueue.length > 0 || normalQueue.length > 0)) {
-      const entry = highQueue.length > 0 ? highQueue.shift() : normalQueue.shift();
+    while (!stopped) {
+      const entry = answers.shift() ?? localPeeks.shift() ?? remotePeeks.shift();
+      if (!entry) break;
       try {
         entry.resolve(await entry.fn());
       } catch (err) {
@@ -232,12 +239,12 @@ const pumpQueue = async () => {
   }
 };
 
-const withSocketSlot = (fn, highPriority = false) => new Promise((resolve, reject) => {
+const withSocketSlot = (fn, queue) => new Promise((resolve, reject) => {
   if (stopped) {
     resolve(null);
     return;
   }
-  (highPriority ? highQueue : normalQueue).push({ fn, resolve, reject });
+  queue.push({ fn, resolve, reject });
   pumpQueue();
 });
 
@@ -328,6 +335,50 @@ const showAnsweredInline = (slot, threadHref, line, sessionState) => {
   slot.replaceChildren(box);
 };
 
+// Replay the same snapshot rules for the peek and the send. Never infer a request's item from labels or order.
+const inboxQuestions = () => {
+  const open = new Map();
+  const requests = new Map();
+  let session = null;
+  let agent = null;
+  let canSend = false;
+  let reason = null;
+  const read = (line) => {
+    if (line.type === "hello") {
+      agent = typeof line.agent === "string" ? line.agent : null;
+      canSend = line.can_send === true;
+      reason = typeof line.read_only_reason === "string" ? line.read_only_reason : null;
+    } else if (line.type === "session.changed") {
+      open.clear();
+      requests.clear();
+      session = null;
+    } else if (line.type === "session.snapshot") {
+      session = typeof line.session === "string" ? line.session : null;
+    } else if (line.type === "request.open") {
+      if (isInboxQuestion(line, agent)) requests.set(line.id, line);
+      else requests.delete(line.id);
+    } else if (line.type === "request.closed") {
+      requests.delete(line.id);
+    } else if (typeof line.item === "string") {
+      const key = JSON.stringify([line.turn, line.item]);
+      if (line.type === "question.open") open.set(key, line);
+      else if (line.type === "question.answered" || line.type === "item.removed") {
+        open.delete(key);
+        for (const [id, request] of requests) if (request.item === line.item) requests.delete(id);
+      }
+    }
+  };
+  const latest = () => {
+    const question = [...open.values()].at(-1) ?? null;
+    const [req] = requests.values();
+    if (requests.size === 1 && (isClaudeAgent(agent) || isPiAgent(agent))
+        && (!req.item || !question || req.item === question.item)) return req;
+    return question;
+  };
+  const found = () => ({ session, agent, canSend, reason, question: latest() });
+  return { read, found };
+};
+
 // One peek attempt: resolves only after the socket's close event (or a bounded close safety timer) so consecutive
 // peeks never overlap while the previous bridge shuts down.
 const peekOnce = (address) => withSocketSlot(() => new Promise((resolve) => {
@@ -344,11 +395,9 @@ const peekOnce = (address) => withSocketSlot(() => new Promise((resolve) => {
     return;
   }
   activeSocket = socket;
-  const openQuestions = new Map();
+  const questions = inboxQuestions();
   let blockedKind = null;
   let sessionState = null;
-  let helloAgent = null;
-  let canSend = false;
   let settled = false;
   let resolved = false;
   let result = { ok: false };
@@ -393,11 +442,8 @@ const peekOnce = (address) => withSocketSlot(() => new Promise((resolve) => {
       return;
     }
     if (!line || typeof line !== "object" || Array.isArray(line)) return;
-    if (line.type === "hello") {
-      helloAgent = typeof line.agent === "string" ? line.agent : null;
-      canSend = line.can_send === true;
-    } else if (line.type === "session.changed") {
-      openQuestions.clear();
+    questions.read(line);
+    if (line.type === "session.changed") {
       sessionState = null;
       blockedKind = null;
     } else if (line.type === "session.snapshot" || line.type === "session.state") {
@@ -411,20 +457,8 @@ const peekOnce = (address) => withSocketSlot(() => new Promise((resolve) => {
       } else if (typeof line.kind === "string") {
         blockedKind = line.kind;
       }
-    } else if (line.type === "question.open" && typeof line.item === "string") {
-      openQuestions.set(JSON.stringify([line.turn, line.item]), line);
-    } else if ((line.type === "question.answered" || line.type === "item.removed") && typeof line.item === "string") {
-      openQuestions.delete(JSON.stringify([line.turn, line.item]));
     } else if (line.type === "session.ready") {
-      const items = [...openQuestions.values()];
-      finish({
-        ok: true,
-        question: items.length ? items[items.length - 1] : null,
-        kind: blockedKind,
-        state: sessionState,
-        agent: helloAgent,
-        canSend,
-      });
+      finish({ ok: true, ...questions.found(), kind: blockedKind, state: sessionState });
     } else if (line.type === "exit" || line.type === "servr.closed" || (line.type === "error" && line.fatal === true)) {
       finish({ ok: false });
     }
@@ -438,7 +472,7 @@ const peekOnce = (address) => withSocketSlot(() => new Promise((resolve) => {
     }
     doneResolve();
   });
-}), false);
+}), address.includes("/") ? remotePeeks : localPeeks);
 
 // Retry once after a short wait when a peek fails (for example 503 while another slot finishes closing).
 const peekQuestion = async (address) => {
@@ -449,12 +483,19 @@ const peekQuestion = async (address) => {
   return peekOnce(address);
 };
 
-// Send one `question.answer` from an inline inbox card over a dedicated short-lived WebSocket.
-// Verifies the card's item is still the open question at `session.ready` before sending, shows the bridge outcome
-// (`accepted`, `refused`, `unconfirmed`), replaces the card on `question.answered` or a new snapshot, and never retries.
-const sendInboxAnswer = (slot, address, threadHref, payload, card) => withSocketSlot(() => new Promise((resolve) => {
-  if (stopped || address.includes("/")) {
-    if (address.includes("/")) card.setOutcome("refused", "the stream is read-only");
+const canReply = (found) => allowQuestionAnswer && canAnswerCard(found, found.question);
+
+// A method switch alone is not a new form. Never carry text to an option-only hook.
+const sameOffer = (found, latest, agent) => found?.question.type === "request.open" && latest?.type === "request.open"
+  && agent === found.agent && latest.id === found.question.id && latest.session === found.question.session
+  && latest.item === found.question.item && latest.respond.free_text === found.question.respond.free_text
+  && questionFormKey(latest.questions) === questionFormKey(found.question.questions);
+
+// Recheck the card on a dedicated short-lived WebSocket. Never switch commands or transfer text to a new request.
+const sendInboxAnswer = (slot, address, threadHref, found, payload, card) => withSocketSlot(() => new Promise((resolve) => {
+  const original = found.question;
+  const row = slot.parentElement;
+  if (stopped) {
     resolve();
     return;
   }
@@ -468,11 +509,9 @@ const sendInboxAnswer = (slot, address, threadHref, payload, card) => withSocket
     return;
   }
   activeSocket = socket;
-  const openQuestions = new Map();
+  const questions = inboxQuestions();
   const answeredItems = new Map();
   let frameBytes = 64 * 1024;
-  let helloAgent = null;
-  let canSend = false;
   let sessionState = null;
   let blockedKind = null;
   let readyOnce = false;
@@ -480,6 +519,7 @@ const sendInboxAnswer = (slot, address, threadHref, payload, card) => withSocket
   let cmdId = null;
   let outcomeSeen = false;
   let cardReplaced = false;
+  let current = found;
   let settled = false;
   let resolved = false;
   let closeTimer = null;
@@ -499,6 +539,7 @@ const sendInboxAnswer = (slot, address, threadHref, payload, card) => withSocket
     clearTimers();
     clearTimeout(closeTimer);
     if (activeSocket === socket) activeSocket = null;
+    if (sent) showDetachedResult(card, row?.isConnected ? row : document.body);
     resolve();
   };
 
@@ -521,8 +562,15 @@ const sendInboxAnswer = (slot, address, threadHref, payload, card) => withSocket
   };
 
   const applySnapshotReplacement = () => {
+    const next = questions.found();
+    const latest = next.question;
+    const answered = answeredItems.get(current ? current.question.item : original.item);
+    const asking = (sessionState === null || sessionState === "blocked")
+      && (blockedKind === null || blockedKind === "question");
+    // Compare with the row now, not just the card whose result this socket still owes.
+    if (sent && !answered && asking && current && canReply(current) && canReply(next) && sameOffer(current, latest, next.agent)) return;
+    current = null;
     cardReplaced = true;
-    const answered = answeredItems.get(payload.item);
     if (answered) {
       showAnsweredInline(slot, threadHref, answered, sessionState);
       return;
@@ -535,24 +583,16 @@ const sendInboxAnswer = (slot, address, threadHref, payload, card) => withSocket
       showNeedsNotice(slot, threadHref, NEEDS[blockedKind]);
       return;
     }
-    const items = [...openQuestions.values()];
-    const latest = items.length ? items[items.length - 1] : null;
-    if ((blockedKind === null || blockedKind === "question")
-        && latest && Array.isArray(latest.questions) && latest.questions.length > 0) {
-      mountInboxCard(slot, address, threadHref, {
-        question: latest,
-        kind: blockedKind,
-        state: sessionState,
-        agent: helloAgent,
-        canSend,
-      });
+    if (asking && latest && Array.isArray(latest.questions) && latest.questions.length > 0) {
+      current = next;
+      mountInboxCard(slot, address, threadHref, current);
       return;
     }
     showPlainThreadLink(slot, threadHref);
   };
 
   waitTimer = setTimeout(() => {
-    if (!outcomeSeen && !cardReplaced) {
+    if (!outcomeSeen) {
       card.setOutcome("refused", "the terminal did not respond in time");
     }
     closeSocket();
@@ -567,16 +607,14 @@ const sendInboxAnswer = (slot, address, threadHref, payload, card) => withSocket
       return;
     }
     if (!line || typeof line !== "object" || Array.isArray(line)) return;
+    questions.read(line);
     if (line.type === "servr.hello") {
       const limits = line.limits && typeof line.limits === "object" ? line.limits : {};
       if (typeof limits.command_bytes === "number" && Number.isFinite(limits.command_bytes)) {
         frameBytes = limits.command_bytes;
       }
-    } else if (line.type === "hello") {
-      helloAgent = typeof line.agent === "string" ? line.agent : null;
-      canSend = line.can_send === true;
     } else if (line.type === "session.changed") {
-      openQuestions.clear();
+      current = null;
       answeredItems.clear();
       sessionState = null;
       blockedKind = null;
@@ -587,44 +625,41 @@ const sendInboxAnswer = (slot, address, threadHref, payload, card) => withSocket
       } else if (typeof line.kind === "string") {
         blockedKind = line.kind;
       }
-    } else if (line.type === "question.open" && typeof line.item === "string") {
-      openQuestions.set(JSON.stringify([line.turn, line.item]), line);
     } else if (line.type === "question.answered" && typeof line.item === "string") {
-      openQuestions.delete(JSON.stringify([line.turn, line.item]));
       answeredItems.set(line.item, line);
-      if (sent && line.item === payload.item && !cardReplaced) {
+      if (sent && line.item === original.item && !cardReplaced) {
+        current = null;
         cardReplaced = true;
         showAnsweredInline(slot, threadHref, line, sessionState);
         if (outcomeSeen) closeSocket();
       }
-    } else if (line.type === "item.removed" && typeof line.item === "string") {
-      openQuestions.delete(JSON.stringify([line.turn, line.item]));
     } else if (line.type === "session.ready") {
       if (!readyOnce) {
         readyOnce = true;
-        const items = [...openQuestions.values()];
-        const latest = items.length ? items[items.length - 1] : null;
-        const stillOpen = !answeredItems.has(payload.item)
+        const next = questions.found();
+        const latest = next.question;
+        const request = original.type === "request.open";
+        const stillOpen = !answeredItems.has(original.item)
           && (sessionState === null || sessionState === "blocked")
           && (blockedKind === null || blockedKind === "question")
-          && latest !== null && latest.item === payload.item;
+          && (request ? sameOffer(found, latest, next.agent)
+            : latest?.type === original.type && latest.item === original.item
+              && found.session === next.session
+              && questionFormKey(latest.questions) === questionFormKey(original.questions));
         if (!stillOpen) {
           applySnapshotReplacement();
           closeSocket();
           return;
         }
-        if (!canSend || helloAgent !== "claude-code") {
+        if (!canReply(next) || (!request && !isClaudeAgent(next.agent))) {
           card.setOutcome("refused", "the stream is read-only");
           closeSocket();
           return;
         }
         cmdId = nextCommandId();
-        const frame = JSON.stringify({
-          type: "question.answer",
-          id: cmdId,
-          item: payload.item,
-          answers: payload.answers,
-        });
+        const frame = JSON.stringify(request
+          ? { v: 1, type: "request.respond", id: cmdId, ...payload }
+          : { type: "question.answer", id: cmdId, ...payload });
         const bytes = new TextEncoder().encode(frame).length;
         const limit = Math.min(frameBytes, QUESTION_ANSWER_BYTES);
         if (bytes > limit) {
@@ -635,12 +670,12 @@ const sendInboxAnswer = (slot, address, threadHref, payload, card) => withSocket
         sent = true;
         clearTimeout(waitTimer);
         waitTimer = setTimeout(() => {
-          if (!outcomeSeen && !cardReplaced) card.setLost();
+          if (!outcomeSeen) card.setLost();
           closeSocket();
         }, SEND_ANSWER_TIMEOUT_MS);
         socket.send(frame);
       } else {
-        // A new snapshot arrived after we sent: replace the card with the new snapshot state.
+        // A later snapshot can confirm the current card or replace it.
         applySnapshotReplacement();
         if (outcomeSeen) closeSocket();
       }
@@ -648,57 +683,44 @@ const sendInboxAnswer = (slot, address, threadHref, payload, card) => withSocket
       outcomeSeen = true;
       clearTimeout(waitTimer);
       waitTimer = null;
-      if (line.result === "accepted") {
-        if (cardReplaced) {
-          closeSocket();
-        } else {
-          card.setOutcome("accepted", "");
-          settleTimer = setTimeout(closeSocket, SEND_ANSWERED_SETTLE_MS);
-        }
-      } else if (line.result === "refused") {
-        if (!cardReplaced) card.setOutcome("refused", text(line.reason));
-        closeSocket();
-      } else {
-        if (!cardReplaced) card.setOutcome("unconfirmed", text(line.reason));
-        closeSocket();
-      }
+      card.setOutcome(line.result, text(line.reason));
+      if (line.result === "accepted" && !cardReplaced) {
+        settleTimer = setTimeout(closeSocket, SEND_ANSWERED_SETTLE_MS);
+      } else closeSocket();
     } else if (line.type === "servr.error") {
-      if (sent && !outcomeSeen && !cardReplaced) {
+      if (sent && !outcomeSeen) {
         outcomeSeen = true;
         card.setOutcome("refused", "servr refused the answer frame");
       }
       closeSocket();
     } else if (line.type === "exit" || line.type === "servr.closed" || (line.type === "error" && line.fatal === true)) {
-      if (!outcomeSeen && !cardReplaced) {
-        if (!sent) card.setOutcome("refused", "could not connect to the terminal");
-        else card.setLost();
-      }
+      failEnd();
       closeSocket();
     }
   });
 
+  const failEnd = () => {
+    if (settled || outcomeSeen) return;
+    if (!sent) card.setOutcome("refused", "could not connect to the terminal");
+    else card.setLost();
+  };
   socket.addEventListener("error", () => {
-    if (!outcomeSeen && !cardReplaced) {
-      if (!sent) card.setOutcome("refused", "could not connect to the terminal");
-      else card.setLost();
-    }
+    failEnd();
     closeSocket();
   });
 
   socket.addEventListener("close", () => {
-    if (!outcomeSeen && !cardReplaced) {
-      if (!sent) card.setOutcome("refused", "could not connect to the terminal");
-      else card.setLost();
-    }
+    failEnd();
     settled = true;
     doneResolve();
   });
-}), true);
+}), answers);
 
 const mountInboxCard = (slot, address, threadHref, found) => {
   const remoteMachine = address.includes("/") ? address.split("/", 1)[0] : "";
-  const canReply = !remoteMachine && allowQuestionAnswer;
-  const card = createQuestionCard(found.question.questions, {
+  const canSend = canReply(found);
+  const request = found.question.type === "request.open";
+  const options = {
     inline: true,
     address,
     item: found.question.item,
@@ -706,19 +728,22 @@ const mountInboxCard = (slot, address, threadHref, found) => {
     threadHref,
     agent: found.agent,
     remoteMachine,
-    canSend: canReply && found.canSend,
-    onSend: canReply
+    canSend,
+    [request ? "onRespond" : "onSend"]: canSend
       ? (payload, controller) => {
         sendsInFlight += 1;
         syncPullHold();
-        sendInboxAnswer(slot, address, threadHref, payload, controller).finally(() => {
+        sendInboxAnswer(slot, address, threadHref, found, payload, controller).finally(() => {
           sendsInFlight -= 1;
           syncPullHold();
           retryPendingReload();
         });
       }
       : null,
-  });
+  };
+  const card = request
+    ? createRequestController(found.question, options)
+    : createQuestionCard(found.question.questions, options);
   inlineCards.add(card);
   slot.replaceChildren(card.element);
   slot.closest(".pane-row")?.classList.add("expanded");
@@ -729,7 +754,7 @@ const mountInboxCard = (slot, address, threadHref, found) => {
 const hydrateSlot = async (slot) => {
   const address = slot.dataset.qSlot;
   const threadHref = slot.dataset.threadHref || "";
-  if (!address || address.includes("/")) return true;
+  if (!address || (!cards.canAnswerCard && address.includes("/"))) return true;
   const found = await peekQuestion(address);
   if (stopped) return false;
   if (!found || !found.ok) {
@@ -759,7 +784,9 @@ const hydrateSlot = async (slot) => {
 
 const hydrateWaiting = async (onlyPending = false) => {
   const slots = [...document.querySelectorAll(".inbox-q-slot[data-q-slot]")];
-  for (const slot of slots) {
+  // A fresh row can have been prepended before the local rows.
+  const remote = (slot) => Number(slot.dataset.qSlot.includes("/"));
+  for (const slot of slots.sort((a, b) => remote(a) - remote(b))) {
     if (stopped) break;
     if (onlyPending && !slot.querySelector(".inbox-q-fallback")) continue;
     if (!(await hydrateSlot(slot))) break;

@@ -1,5 +1,6 @@
 // Claude Code status line context-window caching and standalone installer tests.
 import assert from "node:assert/strict";
+import { setMeter } from "../shared/quota-meters.mjs";
 import { spawnSync } from "node:child_process";
 import {
 	existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
@@ -345,4 +346,62 @@ test("install-statusline writes live ~/.claude when CLAUDE_CONFIG_DIR is a slot 
 	assert.equal(refused.status, 1);
 	assert.equal(existsSync(join(slot2, "settings.json")), false);
 	assert.equal(existsSync(join(slot2, "tenantext")), false);
+});
+
+test("Claude status line rows keep the weekly chip and drop the session chip from mixed input", (t) => {
+	const root = scratch(t);
+	const stub = writeTenantextStub(root);
+	writeFileSync(
+		join(stub, "extensions", "ops-footer", "layouts", "index.ts"),
+		'export const defaultLayout = "v4";\nexport const layouts = { v4: (data: { anthropic?: { accounts?: unknown } }) => ({ above: [], below: [JSON.stringify(data.anthropic?.accounts ?? [])] }) };\n',
+	);
+	mkdirSync(join(stub, "shared"), { recursive: true });
+	writeFileSync(
+		join(stub, "shared", "claude-accounts.mjs"),
+		'export const accountsRoot = () => ".";\nexport const readState = () => ({ switchedAt: 0 });\nexport const slotSources = () => [{ slot: "1", active: true, accountKey: "a1" }, { slot: "2", active: false, accountKey: "a2" }];\n',
+	);
+	const cacheDir = join(root, "cache", "claude-pi-footer");
+	mkdirSync(cacheDir, { recursive: true });
+	const now = Date.now();
+	const futureSec = Math.floor(now / 1000) + 3600;
+	const futureIso = new Date(now + 3600_000).toISOString();
+	writeFileSync(
+		join(cacheDir, "usage-2.json"),
+		JSON.stringify({
+			at: now,
+			account: "a2",
+			limits: [
+				{ kind: "session", percent: 25, resets_at: futureIso },
+				{ kind: "weekly_all", percent: 30, resets_at: futureIso },
+			],
+		}),
+	);
+
+	const { result } = runStatusline(root, stub, {
+		session_id: "mixed-limits",
+		cost: { total_duration_ms: 1000 },
+		rate_limits: {
+			five_hour: { used_percentage: 20, resets_at: futureSec },
+			seven_day: { used_percentage: 40, resets_at: futureSec },
+		},
+	});
+	const accounts = JSON.parse(result.stdout) as Array<{ label: string; windows: Array<{ name: string; percent: number }> }>;
+	assert.deepEqual(
+		accounts.map((a) => [a.label, a.windows.map((w) => [w.name, w.percent])]),
+		[
+			["Claude1*", [["7d", 60]]],
+			["Claude2", [["7d", 70]]],
+		],
+	);
+	// Neither the live session nor a saved reading restores a disabled row.
+	const home = join(root, "home");
+	const saved = () => readFileSync(join(cacheDir, "rate-limits-1.json"), "utf8");
+	const before = saved();
+	setMeter("claude", "1", false, home);
+	const live = { cost: { total_duration_ms: 1 }, rate_limits: { seven_day: { used_percentage: 95, resets_at: futureSec } } };
+	const remaining = JSON.parse(runStatusline(root, stub, live).result.stdout);
+	assert.deepEqual(remaining.map((a: { label: string }) => a.label), ["Claude2"]);
+	assert.equal(saved(), before);
+	setMeter("claude", "2", false, home);
+	assert.deepEqual(JSON.parse(runStatusline(root, stub, live).result.stdout), []);
 });

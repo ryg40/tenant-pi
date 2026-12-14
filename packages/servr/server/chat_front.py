@@ -126,8 +126,8 @@ QUESTION_TOP_KEYS = frozenset({'type', 'id', 'item', 'answers'})
 QUESTION_ANSWER_KEYS = frozenset({'question_index', 'selected', 'custom_text'})
 REQUEST_RESPOND_KEYS = frozenset({'v', 'type', 'id', 'request_id', 'session', 'decision'})
 REQUEST_DECISIONS = frozenset({'accept', 'decline'})
-# `answers` of a `request.respond` for a Pi question (contract B3, "Input bounds"). Servr checks the shape only: the bridge
-# checks each label against the questions of the request, and one answer for a one-choice question.
+# A request.respond frame names no method. Apply the same bounds to all question answers (contract B3).
+# The bridge checks the open request, labels and selection mode.
 PI_MAX_QUESTIONS = PI_MAX_LABELS = 4
 PI_LABEL_CHARS, PI_TEXT_CHARS = 256, 2000
 # Each C0 character but tab and new line, DEL and C1 can drive the terminal. A label holds no tab and no new line.
@@ -1003,7 +1003,7 @@ def _row_links(row):
     link = thread or screen
     slot = None
     if row['badge'] is not None:
-        peek = row['machine'] is None and row['kind'] not in ('permission', 'auth') and has_chat
+        peek = row['kind'] not in ('permission', 'auth') and has_chat
         slot = {'peek': peek, 'badge': row['badge'], 'link': link}
     return {
         'name_href': link['href'] if link else None,
@@ -1730,7 +1730,7 @@ def _valid_pi_answers(answers):
 
 def _valid_request_respond(data, raw_bytes):
     """Validate `request.respond` shape and size before forwarding to the bridge (the bridge checks again). With
-    `answers` (a Pi question), the decision is `accept`."""
+    `answers` (a question), the decision is `accept`."""
     if raw_bytes > REQUEST_BYTES_MAX or set(data.keys()) - {'answers'} != REQUEST_RESPOND_KEYS:
         return False
     version = data.get('v')

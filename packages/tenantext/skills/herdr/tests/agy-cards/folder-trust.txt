@@ -1,0 +1,15 @@
+Accessing workspace:
+
+/tmp/agy-approve-scratch-Dams
+
+Do you trust the contents of this project?
+
+
+> Yes, I trust this folder
+  No, exit
+
+  ↑/↓ Navigate · enter Confirm
+antigravity/Gemini 4 Neon (Low) · low
+pwd /tmp/agy-approve-scratch-Dams                                                                                                                                                                 idle
+                                                         free                                                         ▏                             ▏                             ▏          0/1.0M 0%
+[hc] only its screen: it is blocked; history is not scrolled in this state

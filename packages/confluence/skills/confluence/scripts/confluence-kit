@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""confluence-kit: run the `confluence` command of confluence-cli, read-only unless TENANT_CONFLUENCE_WRITES=1.
+
+The kit ships no code of confluence-cli. The user installs the command; this wrapper only decides if a command may
+start. It reads no config file, no ~/.netrc and no token, writes no file and prints no argument of the caller.
+The write opt-in guards against mistakes; it is not a security boundary: a process that sets the variable or starts
+confluence directly passes it. A hard limit is a Confluence account or API token that can only read.
+"""
+import os
+from pathlib import Path
+import shutil
+import sys
+
+# The version of confluence-cli whose source the kit read (bin/confluence.js and bin/commands/*.js).
+UPSTREAM_VERSION = "2.31.6"
+INSTALL_LINE = "npm install -g confluence-cli@" + UPSTREAM_VERSION
+# The opt-in for writes: the value 1 in the environment of the wrapper. The name is outside CONFLUENCE_*, the namespace
+# of the upstream variables.
+WRITES_VAR = "TENANT_CONFLUENCE_WRITES"
+EXIT_REFUSED = 3
+EXIT_MISSING = 4
+
+# Commands that only read Confluence. Some write a local file (export, attachments --download, edit -o, convert -o);
+# stats prints the local usage counter. `edit` only reads, but the upstream read-only mode blocks it.
+READS = frozenset({
+    "read", "info", "search", "spaces", "space-lookup", "find", "children", "versions", "comments",
+    "comment-lookup", "attachments", "attachment-lookup", "property-list", "property-get", "export", "edit",
+    "convert", "stats", "help",
+})
+# Commands that change Confluence data. copy-tree --dry-run is in this set too: the upstream gates it the same way.
+CHANGES = frozenset({
+    "create", "create-child", "update", "move", "copy-tree", "comment", "comment-resolve", "property-set",
+    "attachment-upload",
+})
+# Commands that delete Confluence data.
+DELETES = frozenset({
+    "delete", "comment-delete", "attachment-delete", "property-delete", "version-delete", "versions-purge",
+})
+# Setup commands write the config of confluence-cli or files of a project; the user runs them in a terminal.
+SETUP = frozenset({"init", "install-skill", "profile"})
+READ_METHODS = frozenset({"GET", "HEAD"})
+# Headers that some servers read as the real HTTP method.
+METHOD_OVERRIDES = frozenset({"x-http-method-override", "x-http-method", "x-method-override"})
+
+# The options of the program before the command (commander: --profile <name>, --json, help and version).
+GLOBAL_VALUE = frozenset({"--profile"})
+GLOBAL_FLAGS = frozenset({"--json", "-h", "--help", "-V", "--version"})
+# The options of `confluence api`, with the global options that commander also takes after the command.
+API_LONG_VALUE = frozenset({"--method", "--field", "--header", "--input", "--jq", "--profile"})
+API_LONG_FLAG = frozenset({"--include", "--silent", "--json", "--help"})
+API_SHORT_VALUE = {"X": "--method", "f": "--field", "H": "--header"}
+API_SHORT_FLAG = frozenset({"i", "h"})
+
+
+def say(text):
+    print("confluence-kit: " + text, file=sys.stderr)
+
+
+def split_command(args):
+    """(command, rest) after the program options; (None, []) for no command; ("", []) for an option it cannot read."""
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if token in GLOBAL_VALUE:
+            i += 2
+        elif token.startswith("--profile=") or token in GLOBAL_FLAGS:
+            i += 1
+        elif token.startswith("-"):
+            # Also "--": after it, commander takes the next word as the command.
+            return "", []
+        else:
+            return token, args[i + 1:]
+    return None, []
+
+
+def api_kind(rest):
+    """read, change or delete for `confluence api`; unknown for an option that the wrapper cannot read."""
+    methods, body, override = [], False, False
+    i = 0
+    while i < len(rest):
+        token = rest[i]
+        if token == "--":
+            break
+        if token.startswith("--"):
+            name, eq, value = token.partition("=")
+            if name in API_LONG_FLAG and not eq:
+                i += 1
+                continue
+            if name not in API_LONG_VALUE:
+                return "unknown"
+        elif token.startswith("-") and len(token) > 1:
+            if len(token) == 2 and token[1] in API_SHORT_FLAG:
+                i += 1
+                continue
+            if token[1] not in API_SHORT_VALUE:
+                return "unknown"
+            name, value = API_SHORT_VALUE[token[1]], token[2:]
+            eq = "=" if value else ""
+        else:
+            i += 1
+            continue
+        if not eq:
+            value = rest[i + 1] if i + 1 < len(rest) else ""
+            i += 2
+        else:
+            i += 1
+        if name == "--method":
+            methods.append(value.strip().upper())
+        elif name in ("--field", "--input"):
+            body = True
+        elif name == "--header" and value.partition(":")[0].strip().lower() in METHOD_OVERRIDES:
+            override = True
+    # As the upstream: the last -X wins; with no -X, a field or an input file makes a POST.
+    method = methods[-1] if methods else ("POST" if body else "GET")
+    if "DELETE" in methods:
+        return "delete"
+    if method not in READ_METHODS or any(one not in READ_METHODS for one in methods) or override:
+        return "change"
+    return "read"
+
+
+def kind_of(args):
+    command, rest = split_command(args)
+    if command is None:
+        return "read", None
+    if command == "":
+        return "unknown", None
+    if command == "api":
+        return api_kind(rest), command
+    if command == "profile":
+        words = [one for one in rest if one not in ("-h", "--help")]
+        return ("read" if words in ([], ["list"]) else "setup"), command
+    for kind, names in (("read", READS), ("change", CHANGES), ("delete", DELETES), ("setup", SETUP)):
+        if command in names:
+            return kind, command
+    return "unknown", None
+
+
+def main(args):
+    found = shutil.which("confluence")
+    if not found:
+        say("the command confluence is not on PATH. The user installs it: " + INSTALL_LINE)
+        return EXIT_MISSING
+    # A link of this wrapper named confluence would start itself again.
+    if Path(found).resolve() == Path(__file__).resolve():
+        say("the confluence on PATH is this wrapper, not confluence-cli. The user installs it: " + INSTALL_LINE)
+        return EXIT_MISSING
+    writes = os.environ.get(WRITES_VAR) == "1"
+    kind, command = kind_of(args)
+    if kind == "unknown" and command == "api":
+        say("refused: an option of api that the kit does not read. Give -X, -f, -H, --input and --jq as "
+            "separate options.")
+        return EXIT_REFUSED
+    if kind == "unknown":
+        say("refused: the command or an option before it is not one that the kit read in confluence-cli "
+            + UPSTREAM_VERSION + ". Use the commands of the confluence skill.")
+        return EXIT_REFUSED
+    if kind == "setup":
+        say("refused: " + command + " changes the setup of confluence-cli. The user runs it in a terminal, as "
+            "confluence " + command + ".")
+        return EXIT_REFUSED
+    if kind in ("change", "delete") and not writes:
+        what = "deletes" if kind == "delete" else "changes"
+        say("refused: " + (command or "the command") + " " + what + " Confluence data, and writes are off: the "
+            "environment does not hold " + WRITES_VAR + "=1. Report this to the user; the user decides on writes.")
+        return EXIT_REFUSED
+    env = dict(os.environ)
+    if not writes:
+        env["CONFLUENCE_READ_ONLY"] = "true"
+    # The upstream counts each command in <config dir>/stats.json; it sends nothing. The wrapper turns the file off
+    # unless the user set the variable.
+    env.setdefault("CONFLUENCE_CLI_ANALYTICS", "false")
+    sys.stdout.flush()
+    os.execve(found, ["confluence", *args], env)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

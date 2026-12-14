@@ -21,6 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPONENT = ROOT / "packages/tenantext/skills/coordinator-skills"
 KNOWLEDGE_COMPONENT = ROOT / "packages/tenantext/skills/knowledge-skills"
 TRACKER = ROOT / "docs/agents/issue-tracker.md"
+# The Claude Code plugin builder; a tree without the plugin (the core edition) skips its tests.
+PLUGIN_BUILD = ROOT / "packages/tenantext/claude-code/build-skills.py"
+HAS_PLUGIN = PLUGIN_BUILD.is_file()
 # Kit skills outside the component that a skill text can load. A kit skill text can also load
 # writing-for-agents of the component; it is optional because the component is optional.
 REQUIRED_KIT_SKILLS = ("herdr", "tracker-site", "side-browser")
@@ -315,10 +318,11 @@ class SkillInvariantTests(unittest.TestCase):
         self.assertEqual("tenant-design", fields.get("name"))
         self.assertTrue(fields.get("description", "").strip())
 
+    @unittest.skipUnless(HAS_PLUGIN, 'no Claude Code plugin in this tree')
     def test_plugin_skill_build_matches_sources(self):
         destination = Path(subprocess.check_output(["mktemp", "-d"], text=True).strip())
         self.addCleanup(shutil.rmtree, destination)
-        script = COMPONENT.parent.parent / "claude-code/build-skills.py"
+        script = PLUGIN_BUILD
         result = subprocess.run([sys.executable, str(script), str(destination)],
                                 capture_output=True, text=True)
         self.assertEqual(0, result.returncode, result.stderr)
@@ -335,6 +339,8 @@ class SkillInvariantTests(unittest.TestCase):
         sources = [(COMPONENT.parent / item, Path(item.name)) for item in declared]
         sources += [(package / "tracker", Path("tracker-site/tracker")), (package / "licenses", Path("licenses")),
                     (package / "LICENSE", Path("LICENSE"))]
+        sources += [(package / "extensions/next-prompt" / name, Path("dummies/scripts") / name)
+                    for name in ("report.ts", "dialog.ts", "dummies.ts")]
         expected = {}
         for source, target in sources:
             for path in [source] if source.is_file() else source.rglob("*"):
@@ -347,8 +353,9 @@ class SkillInvariantTests(unittest.TestCase):
                   for path in destination.rglob("*") if path.is_file()}
         self.assertEqual(expected, actual)
 
+    @unittest.skipUnless(HAS_PLUGIN, 'no Claude Code plugin in this tree')
     def test_plugin_skill_build_excludes_artifacts_and_replaces_only_output_paths(self):
-        build = runpy.run_path(str(COMPONENT.parent.parent / "claude-code/build-skills.py"))["build"]
+        build = runpy.run_path(str(PLUGIN_BUILD))["build"]
         with tempfile.TemporaryDirectory() as temp:
             source, destination = Path(temp) / "source", Path(temp) / "output"
             for name in ("herdr",):
@@ -374,8 +381,9 @@ class SkillInvariantTests(unittest.TestCase):
             self.assertEqual("second\n", (destination / "herdr/SKILL.md").read_text())
             self.assertEqual("keep\n", (destination / "herdr/user.md").read_text())
 
+    @unittest.skipUnless(HAS_PLUGIN, 'no Claude Code plugin in this tree')
     def test_plugin_skill_rebuild_preserves_python_byproducts(self):
-        build = runpy.run_path(str(COMPONENT.parent.parent / "claude-code/build-skills.py"))["build"]
+        build = runpy.run_path(str(PLUGIN_BUILD))["build"]
         with tempfile.TemporaryDirectory() as temp:
             destination = Path(temp) / "output"
             count = build(COMPONENT.parent, destination)
@@ -388,8 +396,9 @@ class SkillInvariantTests(unittest.TestCase):
             for path in byproducts:
                 self.assertEqual(b"keep cache\n", path.read_bytes())
 
+    @unittest.skipUnless(HAS_PLUGIN, 'no Claude Code plugin in this tree')
     def test_plugin_skill_rebuild_refuses_root_python_byproducts(self):
-        build = runpy.run_path(str(COMPONENT.parent.parent / "claude-code/build-skills.py"))["build"]
+        build = runpy.run_path(str(PLUGIN_BUILD))["build"]
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             for entry in ("__pycache__/x.pyc", "x.pyc"):
@@ -408,8 +417,9 @@ class SkillInvariantTests(unittest.TestCase):
                     self.assertEqual(b"keep cache\n", byproduct.read_bytes())
                     self.assertEqual("keep skill\n", skill.read_text())
 
+    @unittest.skipUnless(HAS_PLUGIN, 'no Claude Code plugin in this tree')
     def test_plugin_skill_rebuild_names_unexpected_entries(self):
-        build = runpy.run_path(str(COMPONENT.parent.parent / "claude-code/build-skills.py"))["build"]
+        build = runpy.run_path(str(PLUGIN_BUILD))["build"]
         with tempfile.TemporaryDirectory() as temp:
             destination = Path(temp) / "output"
             build(COMPONENT.parent, destination)
@@ -419,8 +429,9 @@ class SkillInvariantTests(unittest.TestCase):
                 build(COMPONENT.parent, destination)
             self.assertEqual("keep\n", stray.read_text())
 
+    @unittest.skipUnless(HAS_PLUGIN, 'no Claude Code plugin in this tree')
     def test_plugin_skill_build_accepts_linked_parent(self):
-        build = runpy.run_path(str(COMPONENT.parent.parent / "claude-code/build-skills.py"))["build"]
+        build = runpy.run_path(str(PLUGIN_BUILD))["build"]
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             parent = root / "real"
@@ -433,8 +444,9 @@ class SkillInvariantTests(unittest.TestCase):
             self.assertEqual((COMPONENT.parent / "herdr/SKILL.md").read_bytes(),
                              (parent / "nested/output/herdr/SKILL.md").read_bytes())
 
+    @unittest.skipUnless(HAS_PLUGIN, 'no Claude Code plugin in this tree')
     def test_plugin_skill_build_refuses_source_overlap_through_parent_alias(self):
-        build = runpy.run_path(str(COMPONENT.parent.parent / "claude-code/build-skills.py"))["build"]
+        build = runpy.run_path(str(PLUGIN_BUILD))["build"]
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             source = root / "source"
@@ -450,8 +462,9 @@ class SkillInvariantTests(unittest.TestCase):
             for name in ("herdr",):
                 self.assertEqual("source\n", (source / name / "SKILL.md").read_text())
 
+    @unittest.skipUnless(HAS_PLUGIN, 'no Claude Code plugin in this tree')
     def test_plugin_skill_build_reports_a_file_in_the_parent_chain(self):
-        script = COMPONENT.parent.parent / "claude-code/build-skills.py"
+        script = PLUGIN_BUILD
         with tempfile.TemporaryDirectory() as temp:
             parent = Path(temp) / "file"
             parent.write_text("keep\n")
@@ -466,8 +479,9 @@ class SkillInvariantTests(unittest.TestCase):
                                      "check its parent directories\n", result.stderr)
                     self.assertEqual("keep\n", parent.read_text())
 
+    @unittest.skipUnless(HAS_PLUGIN, 'no Claude Code plugin in this tree')
     def test_plugin_skill_build_refuses_links_conflicts_and_source_overlap(self):
-        build = runpy.run_path(str(COMPONENT.parent.parent / "claude-code/build-skills.py"))["build"]
+        build = runpy.run_path(str(PLUGIN_BUILD))["build"]
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             source = root / "source"

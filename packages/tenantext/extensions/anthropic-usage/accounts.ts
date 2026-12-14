@@ -1,4 +1,5 @@
-import { accountsRoot, claimRenew, renewSlot, slotSources, type SlotSource } from "../../claude-code/scripts/claude-accounts.mjs";
+import { meterEnabled } from "../../shared/quota-meters.mjs";
+import { accountsRoot, claimRenew, renewSlot, slotSources, type SlotSource } from "../../shared/claude-accounts.mjs";
 import { claudeCredentialsPath, detectAnthropicCredentials, type DetectOptions } from "./detect.ts";
 import { fileSharedStore, sharedCacheDir, sharedReadingPath, type SharedStore } from "./shared.ts";
 import { ANTHROPIC_STATUS_EVENT, CACHED_READING_MS, createAnthropicStatus, type AnthropicAccountSnapshot, type AnthropicStatusOptions, type AnthropicStatusSnapshot } from "./status.ts";
@@ -71,6 +72,14 @@ export function createAnthropicMeter(options: AnthropicMeterOptions) {
 		try { sources = settings.mode !== "off" && settings.sources.includes("claude-code") ? accounts() : undefined; } catch { sources = undefined; }
 		store = Boolean(sources?.length);
 		if (!sources?.length || stopped) return single.refresh(force, minimumMs);
+		// Resolve the live slot before filtering. Hiding every slot must not start the unnumbered meter.
+		const enabled = ({ slot }: { slot: string }) => meterEnabled("claude", slot, home());
+		sources = sources.filter(enabled);
+		for (const [slot, entry] of meters) {
+			if (sources.some(source => source.slot === slot)) continue;
+			entry.meter.stop();
+			meters.delete(slot);
+		}
 		const now = clock(), pollMs = settings.pollSeconds * 1000;
 		for (const source of sources) { dirs.set(source.slot, source.configDir); keys.set(source.slot, source.accountKey); }
 		// Only a slot that is not live is renewed, and only by the official client. A slot with an active token needs nothing.
@@ -81,11 +90,12 @@ export function createAnthropicMeter(options: AnthropicMeterOptions) {
 			if (!saved || detectAnthropicCredentials({ ...slotDetect(source.slot), sources: ["claude-code"], now }).length) continue;
 			if (claim(source.slot, now)) { try { void Promise.resolve(renew(source.configDir)).catch(() => {}); } catch { /* The row shows the last reading. */ } }
 		}
-		const readings = await Promise.all(sources.map(async source => {
+		const collected = await Promise.all(sources.map(async source => {
 			const { meter, shared } = meterOf(source.slot);
 			return account(source, await meter.refresh(force, source.active ? minimumMs : undefined), shared, clock());
 		}));
 		if (stopped) return combined;
+		const readings = collected.filter(enabled);
 		const live = readings.find(a => a.active);
 		const shown = readings.filter(a => a.windows.length || a.state === "error");
 		// The group takes the oldest reading, so an old row marks the group stale.

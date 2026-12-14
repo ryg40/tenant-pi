@@ -1,9 +1,7 @@
 // Shared question card renderer for the Chatr inbox and thread pages.
-// Claude Code panes with a supported form and can_send=true render interactive single-select, multi-select, and
-// multi-question cards that send one `question.answer` per Send press. Custom "Other" text is not offered there
-// because the bridge refuses `custom_text` in `question.answer`. A Pi question card from `question.open` is read-only
-// with a short note to answer on the desktop; a pending Pi question `hook` request (`request.open`) gets its own card,
-// with "Other" text, that sends one `request.respond` with `answers` (createRequestController).
+// A supported Claude Code question.open sends labels via question.answer. Pi uses a question request.
+// For either agent, an answerable question request with respond.free_text true offers "Other" and sends
+// custom_text via request.respond. Never send typed text in question.answer.
 
 const SVG = "http://www.w3.org/2000/svg";
 const MAX_QUESTIONS = 12;
@@ -18,6 +16,18 @@ const sentence = (words) => (/[.!?]$/.test(words) ? words : `${words}.`);
 
 export const isClaudeAgent = (agent) => agent === "claude-code";
 export const isPiAgent = (agent) => agent === "pi" || agent === "pi-bolt";
+
+// The bridge offers a Pi question hook on a read-only stream only for a verified remote coordinator.
+// Every other card needs can_send. The page also checks its origin and the live state of the session.
+export const canAnswerCard = ({ canSend, agent, reason }, line) => canSend
+  || (agent === "pi" && reason === "other_machine" && line?.type === "request.open"
+    && line.kind === "question" && line.method === "hook");
+
+// Only JSON object member order is immaterial. Keep every field and the order of questions and options.
+export const questionFormKey = (form) => JSON.stringify(form, (_, value) =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
+    : value);
 
 export const isQuestionFormSupported = (questions) => {
   if (!Array.isArray(questions) || questions.length < 1 || questions.length > MAX_QUESTIONS) return false;
@@ -74,6 +84,27 @@ const icon = (name, className = "i") => {
   use.setAttribute("href", `#${name}`);
   svg.append(use);
   return svg;
+};
+
+// A command can finish after its card leaves the page. Keep the result outside the new card.
+export const showDetachedResult = (card, host, onDismiss) => {
+  if (card.element.isConnected) return;
+  const status = card.element.querySelector('[role="status"]');
+  if (!status?.textContent) return;
+  const note = el("p", "q-status", `Earlier response: ${status.textContent} `);
+  note.setAttribute("role", "status");
+  note.dataset.tone = status.dataset.tone;
+  // Do not let a queued reload or move erase a refusal before the owner sees it.
+  if (card.getState() !== "accepted") note.dataset.answerNotice = "";
+  const dismiss = el("button", "btn", "Dismiss");
+  dismiss.type = "button";
+  dismiss.addEventListener("click", () => {
+    note.remove();
+    onDismiss?.();
+  });
+  note.append(dismiss);
+  host.append(note);
+  return note;
 };
 
 export const createQuestionCard = (questions, options = {}) => {
@@ -455,38 +486,48 @@ const renderPermissionArg = (body, arg, truncated) => {
   body.append(topFold, pre, botFold, note, collapse);
 };
 
-// A pending Pi question `hook` request (contract B3): the phone answers its `questions` with `request.respond`.
+// The request.respond bounds are the same for hook and keys. A keys request without free text stays on question.open.
 // Each C0 character but tab and new line, DEL, C1 and a lone surrogate can drive the terminal; a label holds no tab
 // and no new line either. The bridge checks each label against the questions again.
-const PI_MAX = 4;
-const PI_LABEL_CHARS = 256;
-const PI_TEXT_CHARS = 2000;
-const PI_BAD_TEXT_RE = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/;
-const PI_BAD_LABEL_RE = /[\x00-\x1f\x7f-\x9f]/;
+const REQUEST_MAX = 4;
+const REQUEST_LABEL_CHARS = 256;
+const REQUEST_TEXT_CHARS = 2000;
+const REQUEST_BAD_TEXT_RE = /[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]/u;
+const REQUEST_BAD_LABEL_RE = /[\x00-\x1f\x7f-\x9f\ud800-\udfff]/u;
 const chars = (value) => [...value].length;
-const piLabel = (v) => wellFormedText(v) && v !== "" && !PI_BAD_LABEL_RE.test(v) && chars(v) <= PI_LABEL_CHARS;
-const piTyped = (v) => wellFormedText(v) && !PI_BAD_TEXT_RE.test(v) && chars(v) <= PI_TEXT_CHARS;
-const isPiQuestionHook = (req) => req.kind === "question" && req.method === "hook" && req.status === "pending"
+const requestLabel = (v) => wellFormedText(v) && v !== "" && !REQUEST_BAD_LABEL_RE.test(v) && chars(v) <= REQUEST_LABEL_CHARS;
+const requestTyped = (v) => wellFormedText(v) && !REQUEST_BAD_TEXT_RE.test(v) && chars(v) <= REQUEST_TEXT_CHARS;
+const isQuestionRequest = (req) => req?.kind === "question" && req.status === "pending"
+  && (req.item == null || typeof req.item === "string")
+  && (req.method === "hook" || req.method === "keys")
   && typeof req.session === "string" && req.session !== "" && Array.isArray(req.respond?.decisions)
   && req.respond.decisions.includes("accept") && Array.isArray(req.questions)
-  && req.questions.length >= 1 && req.questions.length <= PI_MAX
+  && req.questions.length >= 1 && req.questions.length <= REQUEST_MAX
   && req.questions.every((q) => q && typeof q === "object" && Array.isArray(q.options)
-    && q.options.length >= 1 && q.options.length <= PI_MAX
-    && q.options.every((o) => o && typeof o === "object" && piLabel(o.label))
+    && q.options.length >= 1 && q.options.length <= REQUEST_MAX
+    && q.options.every((o) => o && typeof o === "object" && requestLabel(o.label))
     && new Set(q.options.map((o) => o.label)).size === q.options.length);
 
-// The card of a Pi question: radio-like options for one choice, toggles for several, and an "Other" text field when
+export const isTextQuestion = (line) => line.respond?.free_text === true && isQuestionRequest(validateRequestOpen(line));
+
+// Without a text offer, preserve Pi's option-only hook and leave Claude Code to question.open.
+const offersQuestion = (req, agent) => isQuestionRequest(req)
+  && (req.respond.free_text === true || (req.method === "hook" && isPiAgent(agent)));
+export const isInboxQuestion = (line, agent) => offersQuestion(validateRequestOpen(line), agent);
+
+// A request card: radio-like options for one choice, toggles for several, and an "Other" text field when
 // `respond.free_text` is true. One choice takes one label or the typed text, never both. A pick or typed text that is
 // not sent is unsent input (`hasUnsent`). `end()`: a `request.closed` line came.
-const createPiQuestionController = (req, { address = "", remoteMachine = "", canSend = false, onRespond = null, prior = null }) => {
+const createQuestionRequest = (req, options) => {
+  const { address = "", remoteMachine = "", canSend = false, onRespond = null, prior = null, inline, threadHref, agent } = options;
   const list = req.questions;
   if (canSend !== true || typeof onRespond !== "function") {
-    const card = createQuestionCard(list, { address, remoteMachine, agent: "pi", item: text(req.item) });
+    const card = createQuestionCard(list, { address, remoteMachine, inline, threadHref, agent, item: text(req.item) });
     Object.assign(card.element.dataset, { reqId: req.id, reqKind: "question", reqReadonly: "true" });
     return { element: card.element, getState: () => "readonly", hasUnsent: () => false, end: () => {},
       setCanSend: () => {}, setSending: () => {}, setOutcome: () => {}, setLost: () => {} };
   }
-  const section = el("section", "q q-pi");
+  const section = el("section", inline ? "q q-inline" : (isPiAgent(agent) ? "q q-pi" : "q"));
   section.setAttribute("aria-label", "Question card");
   Object.assign(section.dataset, { reqId: req.id, reqKind: "question", reqReadonly: "false" });
   const head = el("div", "q-head");
@@ -504,6 +545,8 @@ const createPiQuestionController = (req, { address = "", remoteMachine = "", can
   const other = list.map(() => false);
   const fields = [];
   const buttons = [];
+  // Inline Send checks the current offer on a fresh socket, so a refused answer can be corrected there.
+  const editable = () => phase === "idle" || (inline === true && phase === "refused");
   const typed = (i) => fields[i]?.value ?? "";
   const filled = (i) => typed(i).trim() !== "";
   const takesText = (i) => filled(i) && (list[i].multi_select === true || other[i]);
@@ -514,8 +557,8 @@ const createPiQuestionController = (req, { address = "", remoteMachine = "", can
   }));
   const complete = () => list.every((q, i) => picks[i].size > 0 || takesText(i));
   const problem = () => {
-    const bad = list.findIndex((q, i) => takesText(i) && !piTyped(typed(i)));
-    if (bad >= 0) return `The typed answer${list.length > 1 ? ` to question ${bad + 1}` : ""} holds a control character or more than ${PI_TEXT_CHARS} characters.`;
+    const bad = list.findIndex((q, i) => takesText(i) && !requestTyped(typed(i)));
+    if (bad >= 0) return `The typed answer${list.length > 1 ? ` to question ${bad + 1}` : ""} holds a control character or more than ${REQUEST_TEXT_CHARS} characters.`;
     const bytes = utf8Bytes(JSON.stringify({ v: 1, type: "request.respond", id: "x".repeat(32), request_id: req.id,
       session: req.session, decision: "accept", answers: answers() }));
     return bytes > MAX_FRAME_BYTES ? `The answer is too long to send (${bytes} bytes, at most ${MAX_FRAME_BYTES}).` : "";
@@ -545,6 +588,7 @@ const createPiQuestionController = (req, { address = "", remoteMachine = "", can
       const body = el("span", "opt-body");
       body.append(el("b", "opt-label", option.label));
       if (text(option.description)) body.append(el("small", "opt-desc", text(option.description)));
+      if (text(option.preview)) body.append(el("pre", "out shade", text(option.preview)));
       const pickMark = el("span", "pick");
       pickMark.setAttribute("aria-hidden", "true");
       const btn = el("button", "opt");
@@ -552,7 +596,8 @@ const createPiQuestionController = (req, { address = "", remoteMachine = "", can
       btn.setAttribute("role", multi ? "checkbox" : "radio");
       btn.append(pickMark, body, el("kbd", "opt-key", String(place + 1)));
       btn.addEventListener("click", () => {
-        if (phase !== "idle" || !canSendNow) return;
+        if (!editable() || !canSendNow) return;
+        phase = "idle";
         if (multi && picks[qIndex].has(place)) picks[qIndex].delete(place);
         else if (multi) picks[qIndex].add(place);
         else {
@@ -577,6 +622,8 @@ const createPiQuestionController = (req, { address = "", remoteMachine = "", can
       field.setAttribute("aria-label", list.length > 1 ? `Other answer to question ${qIndex + 1}` : "Other answer");
       // One choice: typed text takes the place of a pick.
       field.addEventListener("input", () => {
+        if (!editable() || !canSendNow) return;
+        phase = "idle";
         if (!multi && filled(qIndex)) {
           picks[qIndex].clear();
           other[qIndex] = true;
@@ -597,7 +644,14 @@ const createPiQuestionController = (req, { address = "", remoteMachine = "", can
   statusEl.setAttribute("role", "status");
   statusEl.hidden = true;
   actions.append(sendBtn);
-  foot.append(actions, statusEl);
+  foot.append(actions);
+  if (inline && threadHref) {
+    const link = el("a", "q-thread-link");
+    link.href = threadHref;
+    link.append("Open thread", icon("chev"));
+    foot.append(link);
+  }
+  foot.append(statusEl);
   section.append(foot);
   const setStatus = (words, tone = "") => {
     statusEl.textContent = words;
@@ -606,7 +660,7 @@ const createPiQuestionController = (req, { address = "", remoteMachine = "", can
     else delete statusEl.dataset.tone;
   };
   const sync = () => {
-    const locked = phase !== "idle" || !canSendNow;
+    const locked = !editable() || !canSendNow;
     for (const btn of buttons) btn.disabled = locked;
     for (const field of fields) if (field) field.readOnly = locked;
     const why = phase === "idle" ? problem() : "";
@@ -620,7 +674,7 @@ const createPiQuestionController = (req, { address = "", remoteMachine = "", can
   const controller = {
     element: section,
     getState: () => phase,
-    hasUnsent: () => phase === "idle" && (picks.some((set) => set.size > 0) || fields.some((f) => f && f.value !== "")),
+    hasUnsent: () => editable() && (picks.some((set) => set.size > 0) || fields.some((f) => f && f.value !== "")),
     setCanSend: (next, noSocket = false) => {
       canSendNow = next === true;
       reconnecting = !canSendNow && noSocket === true;
@@ -637,11 +691,12 @@ const createPiQuestionController = (req, { address = "", remoteMachine = "", can
       if (result === "accepted") {
         phase = "accepted";
         sendBtn.textContent = "Sent";
-        setStatus("Answer sent. A key pressed in the terminal now goes to the Pi input box.", "ok");
+        setStatus(isPiAgent(agent) ? "Answer sent. A key pressed in the terminal now goes to the Pi input box." : "Answer sent.", "ok");
       } else if (result === "refused") {
         phase = "refused";
-        sendBtn.textContent = "Not sent";
-        setStatus(clean ? `Not sent: ${sentence(clean)} Answer in the terminal.` : "Not sent. Answer in the terminal.", "bad");
+        sendBtn.textContent = inline ? "Send answer" : "Not sent";
+        const refusal = clean ? `Not sent: ${sentence(clean)}` : "Not sent.";
+        setStatus(inline ? refusal : `${refusal} Answer in the terminal.`, "bad");
       } else {
         phase = "unconfirmed";
         sendBtn.textContent = "Check terminal";
@@ -665,7 +720,7 @@ const createPiQuestionController = (req, { address = "", remoteMachine = "", can
     },
   };
   sendBtn.addEventListener("click", () => {
-    if (phase !== "idle" || !canSendNow || !complete() || problem()) return;
+    if (!editable() || !canSendNow || !complete() || problem()) return;
     const payload = { request_id: req.id, session: req.session, decision: "accept", answers: answers() };
     controller.setSending();
     onRespond(payload, controller);
@@ -677,14 +732,16 @@ const createPiQuestionController = (req, { address = "", remoteMachine = "", can
   return controller;
 };
 
-// Request card controller for `request.open` lines. A pending Pi question `hook` request gets the Pi question card;
-// returns null for each other `question` (handled by `question.open`) and for any malformed or out-of-bounds line.
+// Request card controller for request.open. Return null for questions handled by question.open and invalid lines.
 // Only a pending `method: "hook"` permission with `accept`/`decline` and uncut `arg` renders Allow and Deny when the
 // page may answer.
 export const createRequestController = (line, options = {}) => {
   const req = validateRequestOpen(line);
   if (!req) return null;
-  if (req.kind === "question") return isPiQuestionHook(req) ? createPiQuestionController(req, options) : null;
+  if (req.kind === "question") {
+    if (!offersQuestion(req, options.agent)) return null;
+    return createQuestionRequest(req, options);
+  }
   const { address = "", remoteMachine = "", canSend = false, onRespond = null, prior = null } = options;
   const remoteHost = text(remoteMachine).trim() || (text(address).includes("/") ? text(address).split("/", 1)[0] : "");
   const interactive = canRespondPermission(req) && canSend === true && typeof onRespond === "function";

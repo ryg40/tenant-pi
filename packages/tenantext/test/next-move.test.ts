@@ -100,6 +100,8 @@ test("askNextMove returns the choice with probability and confidence, and sends 
   assert.equal(nextMoveChip(move!), "next: compact 0.74");
   assert.equal((seen[0].headers as Record<string, string>).Authorization, "Bearer k");
   assert.deepEqual(JSON.parse(String(seen[0].body)).questions.next_move.criteria, question.criteria);
+  const handoff = JSON.parse(String(seen[0].body)).questions.next_move.criteria.handoff;
+  assert.match(handoff, /stuck; a coordinator uses \/handoff_coordinator; any other session writes a handoff/);
 });
 
 test("askNextMove shows nothing when off, not confident, unknown, failed, or late", async () => {

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { codexCache, codexSources, sharePiReading } from "../shared/codex-cache.mjs";
+import { setMeter } from "../shared/quota-meters.mjs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRuntime, type ExtensionAPI, type ExtensionContext, type ProviderConfig } from "@earendil-works/pi-coding-agent";
@@ -99,6 +101,18 @@ test("uncataloged aliases use published API-equivalent estimates instead of zero
 	assert.equal(terra.thinkingLevelMap?.off, "none");
 	assert.equal(terra.thinkingLevelMap?.xhigh, "xhigh");
 	assert.equal(terra.thinkingLevelMap?.max, "max");
+});
+
+test("the astra route takes the GPT-6.3 Astra catalog entry, which has no off level", () => {
+	// Pi 1.10.0: gpt-6.3-astra refuses the efforts none and minimal, so off is null and minimal sends low.
+	assert.equal(ALIASES.astra, "gpt-6.3-astra");
+	const exact = canonicalCodexProvider.getModels().find((model) => model.id === "gpt-6.3-astra");
+	assert.ok(exact, "the installed Pi catalog has gpt-6.3-astra");
+	const astra = gatewayModels().find((model) => model.id === "codex-auto/astra")!;
+	assert.deepEqual(astra.thinkingLevelMap, exact.thinkingLevelMap);
+	assert.equal(astra.thinkingLevelMap?.off, null);
+	assert.equal(astra.thinkingLevelMap?.minimal, "low");
+	assert.deepEqual(astra.cost, exact.cost);
 });
 
 test("extension keeps direct providers and commands when gateway is missing", async (t) => {
@@ -716,5 +730,166 @@ test("a credential failure keeps the last good plan with its windows; another fa
 	await service.refresh(h.ctx);
 	assert.deepEqual(states.at(-1)!.accounts[0], { provider: "openai-codex-2", label: "Codex 2", state: "error", windows: [] },
 		"a non-credential failure publishes no plan and no windows");
+	await h.fire("session_shutdown");
+});
+
+function meterProfile(t: TestContext) {
+	const home = mkdtempSync(join(tmpdir(), "meter-"));
+	const old = { HOME: process.env.HOME, XDG_CACHE_HOME: process.env.XDG_CACHE_HOME };
+	t.after(() => {
+		for (const [key, value] of Object.entries(old)) {
+			if (value === undefined) delete process.env[key]; else process.env[key] = value;
+		}
+		rmSync(home, { recursive: true, force: true });
+	});
+	process.env.HOME = home;
+	delete process.env.XDG_CACHE_HOME;
+	const profile = join(home, ".pi/profiles/tenant-pi");
+	mkdirSync(profile, { recursive: true });
+	return { home, profile };
+}
+
+test("a confirmed logout blocks the first late quota reply in Pi and the shared cache", async t => {
+	const { home, profile } = meterProfile(t);
+	const h = harness();
+	const states: CodexStatusSnapshot[] = [];
+	h.bus.on(CODEX_STATUS_EVENT, (value: CodexStatusSnapshot) => states.push(value));
+	const account = accounts[0];
+	const cache = codexCache(profile, home);
+	let reply!: (limits: AccountLimits) => void;
+	const service = createCodexStatus(h.api, [account], () => new Promise(done => { reply = done; }), undefined, sharePiReading.bind(null, profile));
+	const pending = service.refresh(h.ctx);
+	writeFileSync(join(profile, "auth.json"), "{}");
+	codexSources({ accounts: [account] }, profile, () => false, cache, true);
+	reply([{ account, result: { success: true, windows: [{ label: "7d", remainingPercent: 43, usedPercent: 57 }] } }]);
+	assert.equal((await pending).some(row => row.result.success), false);
+	assert.deepEqual(states.at(-1)?.accounts, []);
+	const reading = codexSources({ accounts: [account] }, profile, () => false, cache, false);
+	assert.deepEqual(reading.stored?.snapshot?.accounts ?? [], []);
+
+	// After a recorded absence, start registration must already be visible before the collector reads credentials.
+	const second = createCodexStatus(h.api, [account], () => {
+		codexSources({ accounts: [account] }, profile, () => false, cache, true);
+		return new Promise(done => { reply = done; });
+	}, undefined, sharePiReading.bind(null, profile));
+	const late = second.refresh(h.ctx);
+	reply([{ account, result: { success: true, windows: [{ label: "7d", remainingPercent: 43, usedPercent: 57 }] } }]);
+	assert.equal((await late).some(row => row.result.success), false);
+	assert.deepEqual(states.at(-1)?.accounts, []);
+	assert.deepEqual(codexSources({ accounts: [account] }, profile, () => false, cache, false).stored?.snapshot?.accounts ?? [], []);
+});
+
+test("Codex meters follow provider IDs across throttled refreshes and publish only default-profile quota", async t => {
+	const { home, profile } = meterProfile(t);
+	const cache = join(home, ".cache/claude-pi-footer/codex-usage.json");
+	const h = harness();
+	const states: CodexStatusSnapshot[] = [], requests: string[][] = [];
+	h.bus.on(CODEX_STATUS_EVENT, (value) => states.push(value));
+	t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+	const share = sharePiReading.bind(null, profile);
+	const read = () => JSON.parse(readFileSync(cache, "utf8"));
+	const service = createCodexStatus(h.api, [accounts[1], accounts[0]], async list => {
+		requests.push(list.map(a => a.provider));
+		return list.map(account => {
+			const usedPercent = account === accounts[1] ? 20 : 50;
+			return { account, result: { success: true, windows: [{ label: "7d", remainingPercent: 100 - usedPercent, usedPercent }] } };
+		});
+	}, undefined, share);
+	await service.refresh(h.ctx);
+	const original = read().goodAt["openai-codex-2"];
+	setMeter("codex", "2", false, home);
+	h.bus.emit(CODEX_REFRESH_EVENT);
+	assert.deepEqual(states.at(-1)?.accounts.map(a => a.provider), ["openai-codex"]);
+	assert.equal(requests.length, 1, "no extra poll");
+	service.setRouting({ state: "ok", selectedAccount: "codex2" });
+	assert.deepEqual(states.at(-1)?.accounts.map(a => a.provider), ["openai-codex"]);
+	t.mock.timers.tick(900_000);
+	await service.refresh(h.ctx);
+	assert.deepEqual(requests.at(-1), ["openai-codex"]);
+	const raw = readFileSync(cache, "utf8"), stored = read();
+	assert.deepEqual(stored.snapshot.accounts.map((a: CodexStatusSnapshot["accounts"][number]) =>
+		[a.provider, a.state, a.windows[0].remainingPercent]), [["openai-codex", "ok", 50], ["openai-codex-2", "unknown", 80]]);
+	assert.equal(stored.goodAt["openai-codex-2"], original);
+	assert.equal(stored.goodAt["openai-codex"], stored.snapshot.checkedAt);
+	assert.equal(stored.snapshot.routing, undefined);
+	const other = { ...accounts[0], state: "ok" as const, windows: [{ label: "7d", remainingPercent: 11 }] };
+	const rejected = sharePiReading(home, { ...states.at(-1)!, accounts: [other] },
+		{ startedAt: stored.startedAt + 1, hidden: [], credentialErrors: [] });
+	assert.equal(rejected, undefined);
+	assert.equal(readFileSync(cache, "utf8"), raw, "other profiles cannot publish here");
+	setMeter("codex", "2", true, home);
+	h.bus.emit(CODEX_REFRESH_EVENT);
+	assert.equal(states.at(-1)?.checkedAt, original, "a throttle does not freshen the restored row");
+	let error = "HTTP 401";
+	const cold = createCodexStatus(h.api, accounts, async list => list.map(account =>
+		({ account, result: { success: false, error } })), undefined, share);
+	await cold.refresh(h.ctx);
+	assert.equal(read().goodAt["openai-codex-2"], original);
+	assert.equal(read().snapshot.accounts[1].windows[0].remainingPercent, 80);
+	let resolve!: (limits: AccountLimits) => void;
+	const promise = new Promise<AccountLimits>(done => { resolve = done; });
+	const slow = createCodexStatus(h.api, accounts, () => promise, undefined, share);
+	const pending = slow.refresh(h.ctx);
+	await service.refresh(h.ctx);
+	assert.deepEqual(requests.at(-1), ["openai-codex-2", "openai-codex"]);
+	const newer = readFileSync(cache, "utf8");
+	resolve(accounts.map(account => ({ account, result: { success: false, error: NO_LOGIN_ERROR } })));
+	assert.deepEqual(await pending, []);
+	assert.equal(readFileSync(cache, "utf8"), newer);
+	assert.equal(states.at(-1)?.accounts.find(a => a.provider === accounts[0].provider)?.windows[0].remainingPercent, 50);
+
+	// Only slot 2 finishes a newer poll. Slot 1's delayed replacement still wins while superseded slot 2 is omitted.
+	const delayed = new Promise<AccountLimits>(done => { resolve = done; });
+	const partial = createCodexStatus(h.api, accounts, () => delayed, undefined, share);
+	const earlier = partial.refresh(h.ctx);
+	setMeter("codex", "1", false, home);
+	await service.refresh(h.ctx);
+	setMeter("codex", "1", true, home);
+	resolve([
+		{ account: accounts[0], result: { success: true, windows: [{ label: "7d", remainingPercent: 11, usedPercent: 89 }] } },
+		{ account: accounts[1], result: { success: true, windows: [{ label: "7d", remainingPercent: 99, usedPercent: 1 }] } },
+	]);
+	assert.deepEqual((await earlier).map(row => [row.account.provider, row.result.success ? row.result.windows[0].remainingPercent : undefined]),
+		[["openai-codex", 11]]);
+	const merged: CodexStatusSnapshot = read().snapshot;
+	assert.deepEqual(Object.fromEntries(merged.accounts.map(a => [a.provider, a.windows[0].remainingPercent])),
+		{ "openai-codex": 11, "openai-codex-2": 80 });
+	error = NO_LOGIN_ERROR;
+	await cold.refresh(h.ctx);
+	assert.equal(read().snapshot.accounts[1].login, false);
+	assert.deepEqual(read().goodAt, {});
+	await h.fire("session_shutdown");
+});
+
+test("an already-aborted limits refresh writes nothing and allows a later valid retry", async (t) => {
+	environment(t, false);
+	const { home, profile } = meterProfile(t);
+	process.env.PI_CODING_AGENT_DIR = profile;
+	const tokenFile = join(home, "token.json");
+	const cache = join(home, ".cache/claude-pi-footer/codex-usage.json");
+	mkdirSync(join(profile, "codex-accounts"), { recursive: true });
+	writeFileSync(join(profile, "codex-accounts", "settings.json"), JSON.stringify({
+		accounts: [{ provider: "openai-codex", label: "Codex 1", tokenFile }],
+	}));
+	writeFileSync(tokenFile, JSON.stringify({ access_token: "a", account_id: "acct" }));
+	let requests = 0;
+	t.mock.method(globalThis, "fetch", async () => {
+		requests++;
+		return new Response(JSON.stringify({ rate_limit: { primary_window: { used_percent: 63, limit_window_seconds: 604_800 } } }),
+			{ status: 200, headers: { "content-type": "application/json" } });
+	});
+	const h = harness();
+	const states: CodexStatusSnapshot[] = [];
+	h.bus.on(CODEX_STATUS_EVENT, (state: CodexStatusSnapshot) => states.push(state));
+	codexAccounts(h.api);
+	const handler = h.commands.get("codex-accounts").handler;
+	await handler("limits", { ...h.ctx, signal: AbortSignal.abort() });
+	assert.equal(requests, 0);
+	assert.equal(existsSync(cache), false);
+
+	await handler("limits", { ...h.ctx, signal: new AbortController().signal });
+	assert.match((h.entries.at(-1) as { body: string }).body, /\b37%/);
+	assert.equal(states.at(-1)?.accounts[0]?.windows[0]?.remainingPercent, 37);
+	assert.equal(JSON.parse(readFileSync(cache, "utf8")).snapshot.accounts[0].windows[0].remainingPercent, 37);
 	await h.fire("session_shutdown");
 });

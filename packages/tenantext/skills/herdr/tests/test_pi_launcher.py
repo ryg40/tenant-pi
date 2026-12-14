@@ -1,5 +1,6 @@
 """Custom Pi launcher tests; no live Herdr server is needed."""
 import importlib.util
+import io
 import os
 from pathlib import Path
 import shlex
@@ -31,6 +32,11 @@ class PiLauncher(unittest.TestCase):
             executable.chmod(0o700)
             with patch.object(spawn, "load_launch", return_value={"pi_executable": str(executable)}):
                 self.assertEqual(spawn.resolve_pi_model("example/astra"), "example/astra")
+            # A failed list gives no model, also when its output has the matching row.
+            executable.write_text("#!/bin/sh\nprintf 'provider model\\nexample astra\\n'\nexit 1\n")
+            with patch.object(spawn, "load_launch", return_value={"pi_executable": str(executable)}), \
+                    patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                spawn.resolve_pi_model("example/astra")
 
     def test_invalid_launcher_rejected(self):
         for value in ["tenant-pi", "/missing/tenant-pi", "/tmp/line\nbreak"]:

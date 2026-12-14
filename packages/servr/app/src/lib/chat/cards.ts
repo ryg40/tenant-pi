@@ -1,12 +1,24 @@
-// The question card of a waiting row: the rules of createQuestionCard in packages/servr/server/web/chat-cards.js, with
-// no DOM. QuestionCard.svelte draws a CardState. Claude Code panes with a supported form and can_send=true answer:
-// single-select, multi-select and more than one question, one `question.answer` per Send. Pi panes stay read-only with
-// a note to answer on the desktop. No "Other" text: the bridge refuses `custom_text` (docs/chat-stream.md).
+// QuestionCard.svelte draws the same choices as chat-cards.js. Claude Code question.open sends labels only.
+// A pending keys or hook request with respond.free_text true takes an "Other" answer via request.respond.
 
 export type QuestionOption = { label?: unknown; description?: unknown; preview?: unknown };
 export type Question = { question?: unknown; header?: unknown; multi_select?: unknown; options?: unknown };
-export type Answer = { question_index: number; selected: string[] };
-export type AnswerPayload = { item: string; answers: Answer[] };
+export type Answer = { question_index: number; selected: string[]; custom_text?: string | null };
+export type QuestionRequest = {
+	type: 'request.open';
+	kind: 'question';
+	status: 'pending';
+	respond: { free_text?: boolean };
+	id: string;
+	session: string;
+	method: 'hook' | 'keys';
+	item?: string;
+	turn?: unknown;
+	questions: Question[];
+};
+export type AnswerPayload =
+	| { type: 'question.answer'; item: string; answers: Answer[] }
+	| { v: 1; type: 'request.respond'; request_id: string; session: string; decision: 'accept'; answers: Answer[] };
 export type Phase = 'idle' | 'sending' | 'accepted' | 'refused' | 'unconfirmed' | 'lost';
 export type Tone = '' | 'warn' | 'wait' | 'ok' | 'bad';
 
@@ -41,24 +53,46 @@ export const isQuestionFormSupported = (questions: unknown): boolean => {
 	return true;
 };
 
+// Match the request.respond limits of chat_front.py. A request can stand alone without a question.open item.
+export const isInboxQuestion = (line: Record<string, unknown>, agent: string | null): line is QuestionRequest => {
+	const respond = line.respond as { free_text?: unknown; decisions?: unknown } | null;
+	if (line.type !== 'request.open' || line.v !== 1 || line.kind !== 'question' || line.status !== 'pending' ||
+		(line.method !== 'keys' && line.method !== 'hook') ||
+		(respond?.free_text !== true && !(line.method === 'hook' && isPiAgent(agent))) ||
+		!Array.isArray(respond?.decisions) || !respond.decisions.includes('accept') ||
+		!/^[A-Za-z0-9._-]{1,128}$/.test(text(line.id)) || !/^[A-Za-z0-9-]{1,128}$/.test(text(line.session)) ||
+		(line.item != null && typeof line.item !== 'string') || utf8Bytes(JSON.stringify(line)) > MAX_FRAME_BYTES ||
+		!isQuestionFormSupported(line.questions)) return false;
+	const list = line.questions as Question[];
+	return list.length <= 4 && list.every((q) => {
+		const options = optionsOf(q);
+		return options.length <= 4 && options.every((o) => {
+			const label = text(o.label);
+			return [...label].length <= 256 && !/[\x00-\x1f\x7f-\x9f\ud800-\udfff]/u.test(label);
+		});
+	});
+};
+
 // The `{ item, answers }` fields of a `question.answer` command: `picks[i]` is the index of the picked option of a
 // single-select question, or the set of picked indices of a multi-select question.
 export const buildQuestionAnswer = (
 	item: string,
 	questions: readonly Question[],
 	picks: readonly (number | Set<number> | null)[]
-): AnswerPayload => {
+): { item: string; answers: Answer[] } => {
 	const answers = questions.map((q, index) => {
 		const opts = optionsOf(q);
 		const picked = picks[index];
-		const indices = picked instanceof Set ? [...picked].sort((a, b) => a - b) : [picked as number];
+		const indices = picked instanceof Set ? [...picked].sort((a, b) => a - b) : picked == null ? [] : [picked];
 		return { question_index: index, selected: indices.map((place) => text(opts[place]?.label)) };
 	});
 	return { item, answers };
 };
 
 export type CardOptions = {
+	request?: QuestionRequest;
 	address?: string;
+	session?: string | null;
 	item?: string;
 	turn?: unknown;
 	threadHref?: string;
@@ -70,7 +104,10 @@ export type CardOptions = {
 
 export class CardState {
 	readonly list: Question[];
+	readonly request?: QuestionRequest;
+	readonly typed: string[];
 	readonly item: string;
+	readonly session: string | null;
 	readonly address: string;
 	readonly turn: unknown;
 	readonly agent: string | null;
@@ -83,6 +120,8 @@ export class CardState {
 	sendLabel = 'Send answer';
 	status = '';
 	tone: Tone = '';
+	// An input event can arrive after Send locks the field. Keep it for correction, not for the sent frame.
+	private readonly pendingEdits = new Map<number, string>();
 	private readonly onSend: CardOptions['onSend'];
 	private readonly listeners = new Set<() => void>();
 
@@ -90,16 +129,18 @@ export class CardState {
 		this.list = Array.isArray(questions) ? (questions as Question[]).filter((q) => q && typeof q === 'object') : [];
 		this.item = typeof options.item === 'string' ? options.item : '';
 		this.address = options.address ?? '';
+		this.session = options.session ?? null;
 		this.turn = options.turn ?? null;
 		this.agent = options.agent ?? null;
 		this.threadHref = options.threadHref ?? '';
 		this.onSend = options.onSend ?? null;
 		this.remoteHost =
 			text(options.remoteMachine).trim() || (this.address.includes('/') ? this.address.split('/', 1)[0] : '');
+		this.request = options.request;
+		this.typed = this.list.map(() => '');
 		this.interactive =
-			isClaudeAgent(this.agent) &&
+			(this.request !== undefined || (isClaudeAgent(this.agent) && this.item !== '')) &&
 			options.canSend === true &&
-			this.item !== '' &&
 			isQuestionFormSupported(this.list) &&
 			typeof this.onSend === 'function';
 		this.canSendNow = options.canSend === true;
@@ -127,12 +168,47 @@ export class CardState {
 		return this.phase === 'sending' || this.phase === 'accepted' || this.phase === 'unconfirmed' || this.phase === 'lost';
 	}
 
+	get offersText(): boolean {
+		return this.interactive && this.request?.respond.free_text === true;
+	}
+
+	setText(index: number, value: string): void {
+		if (!this.offersText || !this.canSendNow) return;
+		if (this.phase === 'sending') {
+			this.pendingEdits.set(index, value);
+			return;
+		}
+		if (this.isLocked()) return;
+		this.editText(index, value);
+		if (this.phase === 'refused') this.phase = 'idle';
+		this.sync();
+	}
+
+	private editText(index: number, value: string): void {
+		this.typed[index] = value;
+		if (value.trim() && !(this.picks[index] instanceof Set)) this.picks[index] = null;
+	}
+
+	private customText(index: number): string | null {
+		const value = this.typed[index];
+		return value.trim() && typeof this.picks[index] !== 'number' ? value : null;
+	}
+
+	private answer(): AnswerPayload {
+		const { item, answers } = buildQuestionAnswer(this.item, this.list, this.picks);
+		if (!this.request) return { type: 'question.answer', item, answers };
+		return {
+			v: 1, type: 'request.respond', request_id: this.request.id, session: this.request.session, decision: 'accept',
+			answers: answers.map((answer, i) => ({ ...answer, custom_text: this.customText(i) }))
+		};
+	}
+
 	isComplete(): boolean {
 		return (
 			this.list.length > 0 &&
 			this.list.every((q, index) => {
 				const picked = this.picks[index];
-				return picked instanceof Set ? picked.size > 0 : picked !== null;
+				return this.customText(index) !== null || (picked instanceof Set ? picked.size > 0 : picked !== null);
 			})
 		);
 	}
@@ -142,19 +218,23 @@ export class CardState {
 		return picked instanceof Set ? picked.has(place) : picked === place;
 	}
 
-	// True when the card holds a pick that is not sent: the hold of the list reload and of the move to the oldest item.
+	// True when the card holds a pick or text that is not sent: the hold of the list reload and of the move to the oldest item.
 	holdsChoice(): boolean {
 		if (this.phase === 'sending') return true;
 		if (this.phase !== 'idle' && this.phase !== 'refused') return false;
-		return this.picks.some((picked) => (picked instanceof Set ? picked.size > 0 : picked !== null));
+		return this.typed.some(Boolean) || this.picks.some((picked) => (picked instanceof Set ? picked.size > 0 : picked !== null));
 	}
 
 	capReason(): string {
 		if (!this.interactive) return '';
-		if (utf8Bytes(this.item) > MAX_ITEM_BYTES) {
+		if (!this.request && utf8Bytes(this.item) > MAX_ITEM_BYTES) {
 			return `Cannot send from the phone: question ID exceeds ${MAX_ITEM_BYTES} bytes. Answer in the terminal.`;
 		}
 		for (let index = 0; index < this.list.length; index += 1) {
+			const value = this.customText(index);
+			if (value && ([...value].length > 2000 || /[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]/u.test(value))) {
+				return 'The typed answer holds a control character or more than 2000 characters.';
+			}
 			const opts = optionsOf(this.list[index]);
 			const picked = this.picks[index];
 			const selected = picked instanceof Set ? [...picked] : picked !== null ? [picked] : [];
@@ -164,8 +244,7 @@ export class CardState {
 			}
 		}
 		if (this.isComplete()) {
-			const payload = buildQuestionAnswer(this.item, this.list, this.picks);
-			const probe = JSON.stringify({ type: 'question.answer', id: 'x'.repeat(32), item: payload.item, answers: payload.answers });
+			const probe = JSON.stringify({ ...this.answer(), id: 'x'.repeat(32) });
 			if (utf8Bytes(probe) > MAX_FRAME_BYTES) {
 				return `Cannot send from the phone: answer exceeds ${MAX_FRAME_BYTES} bytes. Answer in the terminal.`;
 			}
@@ -214,7 +293,7 @@ export class CardState {
 	// A tap on Send. The card locks before onSend runs, so a second tap sends nothing.
 	send(): boolean {
 		if (!this.interactive || this.sendDisabled() || !this.onSend) return false;
-		const payload = buildQuestionAnswer(this.item, this.list, this.picks);
+		const payload = this.answer();
 		this.setSending();
 		this.onSend(payload, this);
 		return true;
@@ -241,6 +320,7 @@ export class CardState {
 			this.sendLabel = 'Sent';
 			this.setStatus('Answer sent.', 'ok');
 		} else if (result === 'refused') {
+			for (const [index, value] of this.pendingEdits) this.editText(index, value);
 			this.phase = 'refused';
 			this.sendLabel = 'Send answer';
 			this.setStatus(clean ? `Not sent: ${sentence(clean)}` : 'Not sent.', 'bad');
@@ -249,11 +329,13 @@ export class CardState {
 			this.sendLabel = 'Check terminal';
 			this.setStatus(`Answer may have gone out${clean ? ` (${clean})` : ''}. Check the terminal before trying again.`, 'warn');
 		}
+		this.pendingEdits.clear();
 		this.sync();
 	}
 
 	setLost(): void {
 		if (!this.interactive) return;
+		this.pendingEdits.clear();
 		this.phase = 'lost';
 		this.sendLabel = 'Check terminal';
 		this.setStatus('Connection ended before a reply. The answer may have gone out: check the terminal.', 'warn');

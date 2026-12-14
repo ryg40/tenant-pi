@@ -65,7 +65,7 @@ export function families(data: DashboardSnapshot): void {
  * the end of the row. Empty when no row shows the account. A test reads an account by this search, not by a row index.
  */
 export function accountText(rows: readonly string[], label: string): string {
-  const start = new RegExp(`(?:^|· )${label.replace(/\*/g, "\\*")} `);
+  const start = new RegExp(`(?:^|· )${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} `);
   const row = rows.find(r => start.test(r));
   if (row === undefined) return "";
   const text = row.slice(row.search(start)).replace(/^· /, "");

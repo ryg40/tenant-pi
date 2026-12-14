@@ -34,9 +34,16 @@ test("no reminder for missing or ambiguous reports, task sessions, repeats or di
 });
 
 test("Pi requests one continuation with the report labels before final settlement", async t => {
-  const previous = process.env;
-  process.env = { ...previous, ...coordinator(t), TENANTEXT_END_TURN_DIALOG: "on" };
-  t.after(() => { process.env = previous; });
+  // Replacing process.env leaves the child process with the original PATH on macOS.
+  const env = { ...coordinator(t), TENANTEXT_END_TURN_DIALOG: "on" };
+  for (const [key, value] of Object.entries(env)) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    process.env[key] = value;
+  }
   const handlers = new Map<string, (event: object, ctx: object) => any>();
   extension({
     on: (name: string, handler: () => void) => handlers.set(name, handler),

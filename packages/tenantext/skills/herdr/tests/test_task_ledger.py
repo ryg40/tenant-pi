@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -173,6 +174,17 @@ with ledger_locked(sys.argv[2]):
 '''
 
 
+# Like --stop, this probe is a sibling of the watcher. It checks access, not the recorded identity.
+WATCHER_VISIBLE = r'''import sys
+try:
+    with open(f"/proc/{sys.argv[1]}/stat", "rb") as f:
+        visible = bool(f.read())
+except OSError:
+    visible = False
+print(visible)
+'''
+
+
 class Ledger(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="herdr-ledger-test-")
@@ -271,10 +283,10 @@ class Ledger(unittest.TestCase):
         lines = p.stdout.splitlines()
         return p.returncode, json.loads(lines[-1]).get("key") if lines else None
 
-    def watcher(self, key, me="tA", *extra):
+    def watcher(self, key, me="tA", *extra, start_new_session=False):
         return subprocess.Popen([sys.executable, self.watch, "--task", key, "--space", SPACE, *extra],
                                 env=dict(self.env, HC_TERMINAL_ID=me), stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL)
+                                stderr=subprocess.DEVNULL, start_new_session=start_new_session)
 
     def collect(self, me, session="s1", ack=True, delivered=None):
         """One page of --collect, acknowledged unless `ack` is False. "acked" lists the keys that it collected."""
@@ -515,14 +527,25 @@ class Ledger(unittest.TestCase):
             self.task_pane("tT", "worker")
             self.ask_spec("tT", gate=gate, late_receipt=True)
             key = self.register("tT")
-            w = self.watcher(key)
-            self.until(lambda: self.asked("tT"), "the send")
-            self.call("tA", "--stop", key)
-            w.wait(30)
-            open(gate, "w").close()
-            self.status("tT", "done")
-            self.assertNotEqual(self.watcher(key, "tA", "--wait-only").wait(30), 0)
-            self.assertEqual(self.reg("tT", "--wait-only")[1], key)  # the stopped turn is no new task
+            w = self.watcher(key, start_new_session=True)
+            try:
+                self.until(lambda: self.asked("tT"), "the send")
+                can_signal = sys.platform == "linux" and subprocess.check_output(
+                    [sys.executable, "-c", WATCHER_VISIBLE, str(w.pid)], env=self.env, timeout=5) == b"True\n"
+                self.call("tA", "--stop", key)
+                # If the watcher is not visible, let its late reply reach the stopped task.
+                open(gate, "w").close()
+                self.assertEqual(w.wait(30), -signal.SIGTERM if can_signal else 0)
+            finally:
+                if w.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(w.pid, signal.SIGKILL)
+                    w.wait(5)
+            if can_signal:
+                self.status("tT", "done")  # the pane finishes even though the watcher and fake ask.py ended
+            codes = _CONTRACT["watch"]["exit"]
+            self.assertEqual(self.watcher(key, "tA", "--wait-only").wait(30), codes["usage"]["code"])
+            self.assertEqual(self.reg("tT", "--wait-only"), (codes["watched"]["code"], key))
             self.assertEqual(self.collect("tA")["collected"], [])
         with self.subTest("re-arm"):
             self.task_pane("tO", "worker", exit_code=124)

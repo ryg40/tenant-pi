@@ -277,7 +277,8 @@ def identifier(value, at):
 
 
 def path_segment(segment, *, quotes=False):
-    allowed = r"[A-Za-z0-9_. '\"-]+" if quotes else r"[A-Za-z0-9_. -]+"
+    # An absolute path also allows "@": Homebrew names a versioned formula folder so, as in python@3.12.
+    allowed = r"[A-Za-z0-9_.@ '\"-]+" if quotes else r"[A-Za-z0-9_. -]+"
     return bool(segment and segment not in (".", "..") and re.fullmatch(allowed, segment))
 
 

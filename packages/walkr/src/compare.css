@@ -82,16 +82,16 @@ body { margin: 0; background: var(--canvas); color: var(--txt); font: var(--cmp-
 .cmp-bar :focus-visible { outline-color: var(--band-focus); }
 
 /* ---- Session list sidebar ---- */
-.cmp-list { grid-area: list; min-height: 0; overflow: auto; padding: 10px; border-right: 1px solid var(--hair); background: var(--rail); }
+.cmp-list { --list-side: 10px; grid-area: list; min-height: 0; overflow: auto; padding: 10px var(--list-side); border-right: 1px solid var(--hair); background: var(--rail); }
 .cmp-list ol { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.cmp-list button {
+.cmp-list :where(li) > button {
   all: unset; display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; box-sizing: border-box; width: 100%; padding: 10px 12px;
   border: 1.5px solid var(--card-border); border-radius: 10px; background: var(--card); cursor: pointer;
   transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
-.cmp-list button:hover { border-color: var(--strong-border); box-shadow: 0 2px 6px -2px var(--shadow); }
-.cmp-list button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.cmp-list button[aria-current="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent), 0 2px 8px -3px var(--shadow); }
+.cmp-list :where(li) > button:hover { border-color: var(--strong-border); box-shadow: 0 2px 6px -2px var(--shadow); }
+.cmp-list :where(li) > button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.cmp-list :where(li) > button[aria-current="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent), 0 2px 8px -3px var(--shadow); }
 .cmp-bar .cmp-badge.cmp-badge-wait { background: transparent; color: var(--band-txt); box-shadow: inset 0 0 0 1.5px var(--brand, var(--band-txt)); }
 /* Row phase: a session that waits for the owner stands out; a closed one steps back. */
 .cmp-phase {
@@ -99,19 +99,19 @@ body { margin: 0; background: var(--canvas); color: var(--txt); font: var(--cmp-
   font-size: var(--cmp-fs-11); font-weight: 750; line-height: 1.5; letter-spacing: 0.02em; white-space: nowrap;
 }
 .cmp-phase::before { content: ""; width: 7px; height: 7px; border-radius: 999px; flex: none; background: currentColor; }
-.cmp-list button[data-phase="waiting"] {
+.cmp-list :where(li) > button[data-phase="waiting"] {
   border-color: var(--amber, var(--accent)); border-left-width: 5px;
   background: color-mix(in srgb, var(--amber, var(--accent)) 9%, var(--card));
 }
-.cmp-list button[data-phase="waiting"] .cmp-phase { background: var(--amber, var(--accent)); color: var(--card); }
-.cmp-list button[data-phase="waiting"] .cmp-row-title { font-weight: 750; }
-.cmp-list button[data-phase="agent"] { border-left: 5px solid var(--accent); }
-.cmp-list button[data-phase="agent"] .cmp-phase { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
-.cmp-list button[data-phase="closed"] { border-style: dashed; background: transparent; }
-.cmp-list button[data-phase="closed"] .cmp-phase { border-color: var(--hair); color: var(--mute-2, var(--mute)); font-weight: 600; }
-.cmp-list button[data-phase="closed"] .cmp-phase::before { content: "\2713"; width: auto; height: auto; background: none; font-size: var(--cmp-fs-11); }
-.cmp-list button[data-phase="closed"] .cmp-row-title { color: var(--txt); font-weight: 550; }
-.cmp-list button[data-phase="closed"][aria-current="true"] { border-style: solid; background: var(--accent-soft); }
+.cmp-list :where(li) > button[data-phase="waiting"] .cmp-phase { background: var(--amber, var(--accent)); color: var(--card); }
+.cmp-list :where(li) > button[data-phase="waiting"] .cmp-row-title { font-weight: 750; }
+.cmp-list :where(li) > button[data-phase="agent"] { border-left: 5px solid var(--accent); }
+.cmp-list :where(li) > button[data-phase="agent"] .cmp-phase { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.cmp-list :where(li) > button[data-phase="closed"] { border-style: dashed; background: transparent; }
+.cmp-list :where(li) > button[data-phase="closed"] .cmp-phase { border-color: var(--hair); color: var(--mute-2, var(--mute)); font-weight: 600; }
+.cmp-list :where(li) > button[data-phase="closed"] .cmp-phase::before { content: "\2713"; width: auto; height: auto; background: none; font-size: var(--cmp-fs-11); }
+.cmp-list :where(li) > button[data-phase="closed"] .cmp-row-title { color: var(--txt); font-weight: 550; }
+.cmp-list :where(li) > button[data-phase="closed"][aria-current="true"] { border-style: solid; background: var(--accent-soft); }
 .cmp-row-top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .cmp-row-title { color: var(--strong-txt); font-size: var(--cmp-fs-12); font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; }
 .cmp-row-origin {
@@ -119,6 +119,23 @@ body { margin: 0; background: var(--canvas); color: var(--txt); font: var(--cmp-
   font-size: var(--cmp-fs-11); font-weight: 500; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap;
 }
 .cmp-row-meta, .cmp-list p { color: var(--mute-2, var(--mute)); font-size: var(--cmp-fs-11); line-height: 1.35; font-variant-numeric: tabular-nums; }
+/* The search and the two views stay at the top of the list; the count and Load more stand below it. */
+.cmp-list-tools { position: sticky; top: -10px; z-index: 1; display: grid; gap: 6px; margin: -10px calc(-1 * var(--list-side)) 0; padding: 10px var(--list-side); background: var(--rail); }
+.cmp-list-tools input {
+  width: 100%; min-width: 0; padding: 6px 10px; border: 1px solid var(--strong-border); border-radius: 8px;
+  background: var(--card); color: var(--strong-txt); font: 500 var(--cmp-fs-12)/1.3 var(--sans);
+}
+.cmp-list-tools input::placeholder { color: var(--mute-2, var(--mute)); opacity: 1; }
+.cmp-list-tools input:focus-visible, .cmp-list .btn-ghost:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.cmp-list-views { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.cmp-list .btn-ghost[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.cmp-list-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 10px 2px 2px; }
+.cmp-list p { margin: 0; }
+.cmp-row-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; padding-top: 4px; }
+.cmp-row-actions .btn-ghost { min-height: 24px; padding: 2px 9px; border-color: var(--card-border); color: var(--mute-2, var(--mute)); font-size: var(--cmp-fs-11); }
+.cmp-row-actions .btn-ghost:hover:not(:disabled) { border-color: var(--accent); color: var(--strong-txt); }
+.cmp-row-actions [data-act="delete"], .cmp-row-actions [data-act="confirm"] { color: var(--danger); }
+.cmp-row-actions .cmp-row-question { flex: 1 1 100%; color: var(--strong-txt); font-size: var(--cmp-fs-12); overflow-wrap: anywhere; }
 .cmp-list .cmp-type { padding: 1px 7px; border-color: var(--hair); background: var(--soft); color: var(--mute-2, var(--mute)); font-size: var(--cmp-fs-11); }
 
 /* ---- Main workspace ---- */
@@ -450,7 +467,9 @@ html, .cmp-decide { scroll-padding-bottom: var(--cmp-foot, 0px); }
   .cmp-app { display: block; height: auto; }
   .cmp-main { overflow: visible; padding: 12px 12px 16px; }
   .cmp-bar-group + .cmp-bar-group { padding-left: 0; border-left: 0; }
-  .cmp-list { max-height: 38vh; border-right: 0; border-bottom: 1px solid var(--hair); }
+  .cmp-list { max-height: 50vh; border-right: 0; border-bottom: 1px solid var(--hair); }
+  .cmp-list-tools input, .cmp-list .btn-ghost { min-height: 44px; }
+  .cmp-row-actions .btn-ghost { padding: 2px 14px; }
   .cmp-session-head h1 { font-size: var(--cmp-fs-15); }
   .cmp-state { margin-left: 0; }
   .cmp-stage { grid-template-columns: minmax(0, 1fr); grid-auto-flow: row; }

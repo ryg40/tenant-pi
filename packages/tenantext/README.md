@@ -14,7 +14,8 @@ The Pi extensions that `pi.extensions` of `package.json` lists form the installa
 - **doctor**: `/tenantext-doctor` checks what this machine has and writes the matching settings.
 - **resources**: `/resources` lists extensions, skills, prompts and MCP servers, with enable controls and saved profiles.
 - **herdr-watch**: `herdr_spawn` starts a task session in a new Herdr pane and sends its task; `herdr_watch_start` prompts a pane that exists. Both wait on the pane in the background and deliver its reply as a task notification. See [docs/herdr-watch.md](docs/herdr-watch.md).
-- **end-turn-dialog**: One reminder to ask about ready dummies actions in a coordinator session. Pi and Claude Code read `TENANTEXT_END_TURN_DIALOG=off` at launch. `dummies off` stops reports and reminders for that harness at the next stop. See [the module guide](../../docs/guides/modules.md).
+- **end-turn-dialog**: One reminder to ask about ready dummies actions in a coordinator session. It gives one line per question. It requests one rewrite if an Owner row has no context bullets. Pi and Claude Code read `TENANTEXT_END_TURN_DIALOG=off` at launch. `dummies off` stops reports and reminders for that harness at the next stop. See [the module guide](../../docs/guides/modules.md).
+- **report-colors**: Pi fades the context text below Owner and Agent actions. Each bullet mark lines up with the first letter after the action label. The saved reply and the model input stay unchanged.
 - **next-prompt**: One faint next-action suggestion in the empty editor, read from the final dummies report; Tab takes it as a draft. See [docs/next-prompt.md](docs/next-prompt.md).
 - **command-rules**: Blocks a shell command that matches a deny rule of `shared/command-rules.mjs`. The first rule sends `find / ...` to `rg`. Two rules deny a bare `env` or `printenv`, alone or before a pipe, because they print every secret; `printenv NAME`, `env NAME=value command` and `env -i ...` pass. One rule denies the AWS CLI read of a Secrets Manager secret value, also with global options of the AWS CLI. The Claude Code plugin applies the same rules. The extension also adds `/bash-mode`; see [bash-mode](#bash-mode).
 - **settled-compact**: The default is 400,000 tokens after a run settles, except in print and JSON modes. `TENANTEXT_COMPACT_AT_TOKENS` changes this default. `0` or `off` disables it. For `TENANTEXT_LIMITS_MODEL` only, `TENANTEXT_PANE_COMPACT_AT_TOKENS` instead triggers a summary at a completed turn, even during a run.
@@ -79,6 +80,7 @@ The suite loads these stable resources:
 | resources | `extensions/resources/index.ts` |
 | herdr-watch | `extensions/herdr-watch/index.ts` |
 | next-prompt | `extensions/next-prompt/index.ts` |
+| report-colors | `extensions/report-colors/index.ts` |
 | end-turn-dialog | `extensions/end-turn-dialog/index.ts` |
 | cross-session-recall | `extensions/cross-session-recall/index.ts` |
 | command-rules | `extensions/command-rules/index.ts` |
@@ -86,7 +88,6 @@ The suite loads these stable resources:
 | bench-meter | `extensions/bench-meter/index.ts` |
 | hide-huggingface | `extensions/hide-huggingface/index.ts` |
 | herdr skill | `skills/herdr/SKILL.md` |
-| side-browser skill (the `side-browser` command of the Herdr app) | `skills/side-browser/SKILL.md` |
 | coordinator skills (the table in [skills/coordinator-skills/README.md](skills/coordinator-skills/README.md)) | `skills/coordinator-skills/<skill>/SKILL.md` |
 | knowledge skills (the table in [skills/knowledge-skills/README.md](skills/knowledge-skills/README.md)) | `skills/knowledge-skills/<skill>/SKILL.md` |
 
@@ -144,12 +145,13 @@ Defaults: rules on, guard on.
 
 ## Prompts
 
-The package also ships three Pi prompts, outside the `tenantext` extension.
+The package also ships four Pi prompts, outside the `tenantext` extension.
 
 | Command | Effect |
 | --- | --- |
 | `/council [what to review] [members]` | The Pi prompt `prompts/council.md`: loads the `council` skill of `coordinator-skills` for the request |
 | `/bash-to-skills [scope]` | The Pi prompt `prompts/bash-to-skills.md`: loads the `bash-to-skills` skill of `coordinator-skills` for the request |
+| `/context-swarm <words>` | The Pi prompt `prompts/context-swarm.md`: loads `context-swarm` to gather facts in Herdr panes and check them in one digest |
 | `/context-swarm-review [pi\|claude\|claude1\|claude2\|claude3\|agy] [<model>] [<thinking>] [<n>d] [<map number>] [no-walkr]` | The Pi prompt `prompts/context-swarm-review.md`: starts the `context-swarm-review` skill of `coordinator-skills` for the request |
 
 ## The language rules
@@ -209,6 +211,8 @@ Flagged counts show in the footer status and in `/tenantext`. Nothing is blocked
 Estimates use 4 characters per token, the same heuristic Pi uses. The skills row uses Pi's own formatter, so it is exact in characters. The base prompt is captured before the first turn; run `/reload` after changing skills or tools to refresh it. The report also lists the five longest skill descriptions, the usual first thing to trim.
 
 ## Codex accounts
+
+The profile launcher includes [`tenant-pi account`](docs/accounts.md) for Claude and Codex sign-in, new session defaults and Herdr Role models.
 
 `codex-accounts` keeps the primary Codex login on Pi's built-in `openai-codex` provider. It registers each additional account as a separate provider.
 
@@ -692,10 +696,13 @@ The file `claude-code/hooks/reply-colors.tsx` draws a supported completed Claude
 | Body text | default foreground of the terminal | default foreground of the terminal |
 | Content of a fence without a tag or with the tag `text` | green `#68b78d` | `#337e58` |
 | Fence lines, quote bar, quote text (italic), rule | dim default foreground | dim default foreground |
+| Context bullet and text below a report action | `#868c98` | `#677176` |
 
-The accent values come from Pi's converter (`colorToHex` of pi-tui 1.6.0) for `mdHeading`, `mdCode`, `mdListBullet` and `mdCodeBlock` of the Pi themes. Each light accent has a contrast of at least 4.5 to 1 on white, the green 4.9 to 1. The mod sets no color for body text and draws the muted parts with the dim attribute, as the engine does. So these parts stay readable on a dark and on a light background.
+Pi's converter (`colorToHex` of pi-tui 1.6.0) supplies the heading, code and list colors from `mdHeading`, `mdCode`, `mdListBullet` and `mdCodeBlock`. Each light accent has a contrast of at least 4.5 to 1 on white, the green 4.9 to 1. The kit sets the context colors. Bold names stay bold. Inline code stays violet. Pi uses the same context text colors but keeps the theme color for the bullet mark. On 256-color terminals, Pi uses grey 246 for dark themes and grey 242 for light themes.
 
-The module follows the theme of the session, the `theme` row of `/config`. The mod cannot read the background of the terminal. When the theme of Claude Code and the background of the terminal differ, set `TENANTEXT_REPLY_PALETTE` to the background (`dark` or `light`), for example in the `env` block of `~/.claude/settings.json`. The variable applies to a theme `dark*` or `light*` only; another value or no value keeps the choice by the theme. The mod draws a reply only when each line belongs to a small safe set. Any other reply goes whole to the engine's own drawing: a wrong fallback costs only the colors, but a wrong drawing would change the text.
+The module follows the theme of the session, the `theme` row of `/config`. The mod cannot read the background of the terminal. When the theme of Claude Code and the background of the terminal differ, set `TENANTEXT_REPLY_PALETTE` to the background (`dark` or `light`), for example in the `env` block of `~/.claude/settings.json`. The variable applies to a theme `dark*` or `light*` only; another value or no value keeps the choice by the theme.
+
+The mod draws only lines in a small safe set. If the reply includes other lines, the mod looks for the last action rule outside a fence. This is a `---` line after an empty line, with `## Owner`, `## Agent` or `## Next` as the next nonempty line. The engine can draw the text above it, such as a table or a loose list. The mod draws the rule and the rest only if that part is safe. If the split is uncertain, the engine draws the whole reply.
 
 The safe set:
 
@@ -703,18 +710,19 @@ The safe set:
 - A heading `##` to `######` with an empty line or the end of the reply below it.
 - A quote of `>` lines with text, with an empty line or the end of the reply below it.
 - A tight list: items with `-` or `<n>.` and one space after the mark, nested at the text column of the parent item, and indented continuation lines. An ordered item stays at the left edge.
+- A context bullet: four spaces and `- ` below the action or its previous bullet. The mark lines up with the first letter after the label. Other four-space bullets under a left-edge dash stay dim and indented. Neither can have nested items.
 - A rule `---` with an empty line above it.
 - A fence with no tag or the tag `text` that opens with no indent and closes with a line of only the same fence characters, also with no indent.
 - Inline `**bold**`, `*italic*` and inline code in one line.
 
-The engine draws the whole reply in these cases, among others:
+The following cases normally send the whole reply to the engine. The split above can still handle unsupported Markdown before the action rule:
 
 - A theme other than `dark*` or `light*`, for example `auto` or a custom theme. The mod cannot read the background color. To turn the colors off, choose such a theme.
 - Another surface than the terminal, or a summary block.
 - Link syntax `](` or `]:`, HTML (`<` and a letter, `/`, `!` or `?`), a backslash or a character reference such as `&amp;` outside inline code.
 - A `~` next to text outside inline code, a `*` inside a word, `***`, or `*` and backticks that do not pair in their line.
 - A `_` next to text outside inline code. A `_` between two letters or digits, as in `snake_case`, stays plain text. A `_` inside a bare `http://` or `https://` URL also stays plain text, unless it is at the end of the URL or after a `(`, `)` or `<`. The mod builds no link.
-- A tab; four or more leading spaces outside a fence and outside an item continuation; an indented fence line; a fence with another tag; a line of `=` or `-` below a text line; a table.
+- A tab; four or more leading spaces outside a fence, a supported list item or an item continuation; an indented fence line; a fence with another tag; a line of `=` or `-` below a text line; a table.
 - A `#` heading of level 1, which the engine draws bold and italic, or a heading with text directly below it.
 - A list mark `*`, `+` or `1)`, more than one space after a mark, list numbers that do not count up by one, an ordered item inside a list, a line directly below an item that is not an item or an indented continuation, or an empty line between items or inside an item.
 - A line directly below a quote that does not start with `>`, or an empty `>` line.
@@ -722,7 +730,7 @@ The engine draws the whole reply in these cases, among others:
 - A control character other than tab and newline (also U+0080 to U+009F), more than 60000 characters, or more than 5000 drawn nodes (the engine refuses a tree of more than 20000).
 - An error in the hook. Claude Code skips a hook that fails.
 
-The parser does one pass over each line, so a long line of marks takes about as long as a plain line.
+The parser tries the whole reply first. It tries at most one split at an action rule.
 
 Limits:
 
@@ -732,7 +740,7 @@ Limits:
 - The mod draws a rule `---` as a line of `─`.
 - The mod shows the fence lines of a `text` fence and indents the body in green, as Pi does.
 - The engine puts a no-break space between a word and a short number, for example in `exit 1`; the mod keeps the plain space, so a line can wrap at another place.
-- A bare URL is plain text without a terminal link. The mod builds no link, and the `Link` and `Markdown` elements of the mod API give no way to keep the engine's own link in a colored line. A reply with Markdown link syntax goes to the engine and keeps its links.
+- A bare URL is plain text without a terminal link. The mod builds no link, and the `Link` and `Markdown` elements of the mod API give no way to keep the engine's own link in a colored line. The engine draws Markdown links.
 
 Try it from a checkout for one session, without a change to `~/.claude/settings.json`:
 
@@ -789,7 +797,7 @@ Files:
 | `.claude-plugin/marketplace.json` | Marketplace manifest at the package root (`packages/tenantext`) |
 | `claude-code/.claude-plugin/plugin.json` | Plugin manifest |
 | `claude-code/hooks/hooks.json` | `modules`: the panel module `panel.tsx`. `SessionStart` hooks, matcher `startup\|resume\|clear\|compact` (Simplified English injection, detached Travelr session job launcher, and the script rule of bash-mode while it is on); `PreToolUse` hooks for `Bash` (command rules) and for the tools of bash-mode; one synchronous `Stop` hook for the optional dummies reminder and the opt-in owner-task rail; `UserPromptSubmit` for the rail |
-| `claude-code/scripts/end-turn-dialog.mjs` | Asks the coordinator to open `AskUserQuestion` once. `TENANTEXT_END_TURN_DIALOG=off` disables the reminder. |
+| `claude-code/scripts/end-turn-dialog.mjs` | Passes the action lines without context bullets to the coordinator for `AskUserQuestion`. The same reminder asks for missing Owner bullets once. `TENANTEXT_END_TURN_DIALOG=off` disables the reminder. |
 | `claude-code/scripts/owner-popup-hook.mjs` | Checks the optional reminder before sending an allowed stop to the rail (`owner-popup/`). `~/.config/owner-popup/settings.json` enables the rail. |
 | `claude-code/scripts/session-start.mjs` | Emits the rule block as `additionalContext`, records the run, exits 0 on every path |
 | `claude-code/scripts/travelr-job.mjs` | `SessionStart` launcher for Travelr (`startup` and `clear` only): starts `servr travelr job` detached when `servr` is on `PATH`, prints nothing, exits 0 on every path |

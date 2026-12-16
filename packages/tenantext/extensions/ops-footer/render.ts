@@ -36,7 +36,7 @@ export function contextRow(ctx: ContextState, view: View, width: number, paint: 
  * Accounts stay in identity order at every level.
  * A stacked row adds the saved period end of its own account. It is optional and never an alert: it drops before any relative reset.
  */
-export function quotaCandidates(quota: QuotaView, paint: Paint, aged: Aged, now: number, stacked = false, padResets = stacked, joined = false): { candidates: (QuotaCandidate | undefined)[]; compact?: QuotaCandidate; alert: boolean } {
+export function quotaCandidates(quota: QuotaView, paint: Paint, aged: Aged, now: number, stacked = false, padResets = stacked, joined = false, padChips = false): { candidates: (QuotaCandidate | undefined)[]; compact?: QuotaCandidate; alert: boolean } {
   const alert = quota.alerts.length > 0;
   // The alert keys that a form of the account shows: the account error, else the alert of each window that it shows.
   const keys = (a: QuotaView["accounts"][number]) => a.alert ? [a.alert.key] : a.login === false ? [] : a.windows.flatMap(w => w.alert ? [w.alert.key] : []);
@@ -66,7 +66,9 @@ export function quotaCandidates(quota: QuotaView, paint: Paint, aged: Aged, now:
     if (a.login === false) return onlyLow ? undefined : `${name} ${paint.fg("dim", NO_LOGIN)}`;
     const windows = a.windows.filter(w => !onlyLow || w.alert);
     if (!windows.length) return undefined;
-    const chips = windows.map((w, i) => quotaChip(w, paint, { width: chip, aged: w.alert ? aged(w.alert.key) : false }) + reset(w.resetsAt, w.alert ? low : normal, padResets && i < windows.length - 1));
+    // `padChips`: without color a chip before a later chip pads to the cells of the color chip, so a glyph moves no later chip.
+    const padded = (text: string, i: number) => padChips && !paint.color && i < windows.length - 1 ? text.padEnd(chip) : text;
+    const chips = windows.map((w, i) => padded(quotaChip(w, paint, { width: chip, aged: w.alert ? aged(w.alert.key) : false }), i) + reset(w.resetsAt, w.alert ? low : normal, padResets && i < windows.length - 1));
     return `${name} ${chips.join(" ")}`;
   };
   const tail = (route: boolean) => [route && quota.route ? (quota.route.alert ? paintAlert(paint, quota.route.alert, aged) : paint.fg(quota.route.kind, quota.route.text)) : undefined, quota.stale ? paint.fg("dim", "stale") : undefined,
@@ -105,6 +107,13 @@ const NO_LOGIN = "no login";
 export interface QuotaRow { text: string; alert: boolean; accounts?: string[]; memory?: boolean; alerts?: string[]; hidden?: string[]; more?: boolean }
 /** The gap between two accounts on one quota row. */
 const ACCOUNT_GAP = " · ";
+/**
+ * The family whose accounts stand one below the other, one account on each row, so that their chips line up in columns.
+ * The row budget puts them on one shared row again when the stack does not fit whole.
+ */
+const STACKED_FAMILY = "Claude";
+/** True when the stack changes the rows: two or more placed accounts of the stacked family. */
+const stacks = (quota: QuotaView) => placedAccounts(quota).filter(a => accountFamily(a.label) === STACKED_FAMILY).length > 1;
 const fits = (candidate: Candidate | undefined, max: number) => candidate !== undefined && (candidate.minWidth ?? 0) <= max && visibleWidth(candidate.text) <= max;
 /** An account with no windows, no error and a login has nothing to show and takes no place. */
 const placedAccounts = (quota: QuotaView) => quota.accounts.filter(a => a.alert || a.windows.length || a.login === false);
@@ -120,8 +129,9 @@ function routeHome(quota: QuotaView, accounts: QuotaView["accounts"]): number {
   return loggedIn >= 0 ? loggedIn : accounts.map(a => isCodexLabel(a.label)).lastIndexOf(true);
 }
 /**
- * One quota row per provider family, in identity order: all Codex accounts on one row, then all Claude accounts, then Copilot,
+ * One quota row per provider family, in identity order: all Codex accounts on one row, then the Claude accounts, then Copilot,
  * Antigravity and OpenRouter. Only configured providers have accounts, so a Copilot-only machine gets one row.
+ * With `stack` (the default) each Claude account has a row of its own, one below the other. Without it the Claude accounts share one row.
  * The accounts of a family share their row in identity order, ` · ` apart. Each account has the level of form that it has alone
  * on a row of that width. A family that does not fit wraps at an account boundary to a next row, so no account and no chip is cut.
  * On a row with two or more accounts the period end is short (`end 10-05`); an account alone on its row keeps the full text.
@@ -131,13 +141,14 @@ function routeHome(quota: QuotaView, accounts: QuotaView["accounts"]): number {
  * `stale` goes to the same account, else to the last account. `+N` ends the last row.
  * `width` can give each row its own width by the row index: the rows beside the memory stack are narrower.
  */
-export function quotaRows(quota: QuotaView, width: number | ((row: number) => number), paint: Paint, aged: Aged, now: number): QuotaRow[] {
+export function quotaRows(quota: QuotaView, width: number | ((row: number) => number), paint: Paint, aged: Aged, now: number, stack = true): QuotaRow[] {
   const widthAt = typeof width === "number" ? () => width : width;
   const accounts = placedAccounts(quota);
   const labelWidth = Math.max(...accounts.map(a => a.label.length));
   const shortWidth = Math.max(...accounts.map(a => a.short.length));
   const home = routeHome(quota, accounts);
   const gap = paint.fg("dim", ACCOUNT_GAP);
+  const stackRows = stack && stacks(quota);
   // `form(joined)`: the form of the account on its row; `joined` is true when the row holds two or more accounts.
   // `full`: the alert keys that the fullest form of the account shows.
   interface Entry { label: string; alert: boolean; full: string[]; form: (joined: boolean) => QuotaCandidate }
@@ -145,6 +156,7 @@ export function quotaRows(quota: QuotaView, width: number | ((row: number) => nu
   const rowText = (entries: Entry[]) => entries.map(entry => entry.form(entries.length > 1).text).join(gap);
   accounts.forEach((account, index) => {
     const own = (alert: Alert) => alert.key.startsWith(`quota:${account.label}:`);
+    const family = accountFamily(account.label);
     // Staleness spans every provider, so without a Codex account it goes to the last account. The route does not.
     const routeHere = index === home, tail = index === (home >= 0 ? home : accounts.length - 1);
     const route = routeHere && quota.route ? (quota.route.selected === account.label.toLowerCase() ? { ...quota.route, text: "◂ routed" } : quota.route) : undefined;
@@ -161,7 +173,7 @@ export function quotaRows(quota: QuotaView, width: number | ((row: number) => nu
         alerts: quota.alerts.filter(a => own(a) || (routeHere && a.key === quota.route?.alert?.key)),
         // The count of dropped accounts ends the last quota row.
         more: index === accounts.length - 1 ? quota.more : undefined,
-      }, paint, aged, now, true, lead, joined);
+      }, paint, aged, now, true, lead, joined, lead && stackRows && family === STACKED_FAMILY);
       cache.set(key, made);
       return made;
     };
@@ -169,8 +181,9 @@ export function quotaRows(quota: QuotaView, width: number | ((row: number) => nu
     const full = alone.candidates.find(candidate => candidate !== undefined)?.alerts ?? [];
     // The level of the account alone on a row of this width: the first level where the padded or the unpadded form fits.
     const levelAt = (max: number) => alone.candidates.findIndex((candidate, i) => fits(candidate, max) || fits(inner.candidates[i], max));
-    const family = accountFamily(account.label), last = rows.at(-1);
-    if (last?.family === family) {
+    const last = rows.at(-1);
+    // An account of the stacked family starts a row of its own; as the first account of that row it pads, so its chips line up.
+    if (last?.family === family && !(stack && family === STACKED_FAMILY)) {
       // Join the row of the family at the level that the account has alone on a row of this width; never at a terser level.
       const max = widthAt(rows.length - 1), level = levelAt(max);
       const entry: Entry = { label: account.label, alert: alone.alert, full, form: joined => forms(false, joined).candidates[level]! };
@@ -308,8 +321,8 @@ export function modelUsageRow(view: View, width: number, paint: Paint): string {
  * When the paired rows show fewer alerts or no `+N` where the rows at full width show them, `apart` holds the rows one below
  * the other; the row budget takes them when they cost no account, no memory row and no services alert.
  */
-function quotaMemoryRows(view: View, width: number, paint: Paint, aged: Aged, now: number): { rows: QuotaRow[]; apart?: QuotaRow[] } {
-  const quotas = view.quota ? quotaRows(view.quota, width, paint, aged, now) : [];
+function quotaMemoryRows(view: View, width: number, paint: Paint, aged: Aged, now: number, stack: boolean): { rows: QuotaRow[]; apart?: QuotaRow[] } {
+  const quotas = view.quota ? quotaRows(view.quota, width, paint, aged, now, stack) : [];
   const memory = view.memory.map(g => ({ group: g, candidates: [g.text, g.compact, g.minimal]
     .map(text => hyperlink(paint, g.url, g.alert ? paintAlert(paint, g, aged, text) : paint.fg("muted", text))) }));
   if (!memory.length) return { rows: quotas };
@@ -318,7 +331,7 @@ function quotaMemoryRows(view: View, width: number, paint: Paint, aged: Aged, no
     // Reserve the minimum width of the memory row beside each quota row first; try richer forms in the remaining space.
     const leftWidth = (row: number) => row < memory.length ? width - visibleWidth(memory[row].candidates[2]) - 2 : width;
     const roomy = memory.every((_, row) => leftWidth(row) >= 25);
-    const lefts = view.quota && roomy ? quotaRows(view.quota, leftWidth, paint, aged, now) : [];
+    const lefts = view.quota && roomy ? quotaRows(view.quota, leftWidth, paint, aged, now, stack) : [];
     const shown = (rows: QuotaRow[]) => rows.flatMap(row => row.accounts ?? []).join("\n");
     if (!quotas.length || (shown(lefts) === shown(quotas) && Math.max(lefts.length, memory.length) < quotas.length + memory.length)) {
       const paired = Array.from({ length: Math.max(lefts.length, memory.length) }, (_, i) => {
@@ -354,8 +367,12 @@ interface Budget { kept: QuotaRow[]; hint: boolean; dropped: string[] }
  * A kept account whose form hides one of its alerts, and a route error that no kept row shows, also give the report hint.
  * A quota row pairs with a memory row at the cost of an alert only when the rows one below the other do not fit.
  * `dropped` holds the labels of the dropped accounts for the report.
+ * The Claude stack stays only when its rows fit whole: every account, the most memory rows and the services alert that the slots allow.
+ * Else the Claude accounts share one row again and the rules above apply to that row, so the stack never drops an account, a memory row or an alert.
+ * A whole stack that hides an alert window or the route error gives way to the shared Claude row when that row fits whole too
+ * and shows an alert that the stack hides.
  */
-function budgetRows(view: View, settings: Settings, width: number, paint: Paint, aged: Aged, now: number): Budget {
+function budgetRows(view: View, settings: Settings, width: number, paint: Paint, aged: Aged, now: number, stack = true): Budget {
   const slots = Math.max(0, settings.maximumRows - FIXED_ROWS);
   const services = servicesRow(view, width, paint, aged, false);
   const rank = (current: View, quotas: QuotaRow[]) => {
@@ -371,8 +388,8 @@ function budgetRows(view: View, settings: Settings, width: number, paint: Paint,
     return { optional, hint, complete, kept, score };
   };
   const compare = (a: number[], b: number[]) => a[0] - b[0] || a[1] - b[1];
-  const select = (current: View) => {
-    const { rows, apart } = quotaMemoryRows(current, width, paint, aged, now);
+  const select = (current: View, stacked = stack) => {
+    const { rows, apart } = quotaMemoryRows(current, width, paint, aged, now, stacked);
     const paired = rank(current, rows);
     if (!apart) return paired;
     // The memory rows pair only when that hides no alert, or when the rows one below the other would cost an account,
@@ -390,7 +407,16 @@ function budgetRows(view: View, settings: Settings, width: number, paint: Paint,
   // which shows only on a Codex account. The report hint tells of both.
   const routeKey = view.quota?.route?.alert?.key;
   const unseen = (kept: QuotaRow[]) => kept.some(row => row.hidden?.length) || (routeKey !== undefined && !kept.some(row => row.alerts?.includes(routeKey)));
+  if (view.quota && whole(first) && unseen(first.kept) && stack && stacks(view.quota)) {
+    // The whole stack hides an alert. The shared Claude row takes its place when it fits whole too (no account, memory row
+    // or services alert lost) and shows an alert that the stack hides.
+    const shown = (s: Selection) => new Set(s.kept.flatMap(row => row.alerts ?? []));
+    const shared = select(view, false), stacked = shown(first);
+    if (whole(shared) && [...shown(shared)].some(key => !stacked.has(key))) return { kept: shared.kept, hint: shared.hint || unseen(shared.kept), dropped: [] };
+  }
   if (!view.quota || whole(first)) return { kept: first.kept, hint: first.hint || unseen(first.kept), dropped: [] };
+  // The stack does not fit whole: the Claude accounts share one row, and the accounts drop from those rows, never for the stack.
+  if (stack && stacks(view.quota)) return budgetRows(view, settings, width, paint, aged, now, false);
   const quota = view.quota;
   const shown = quota.accounts.filter(a => first.optional.some(row => row.accounts?.includes(a.label)));
   const placed = placedAccounts(quota), home = placed[routeHome(quota, placed)]?.label;

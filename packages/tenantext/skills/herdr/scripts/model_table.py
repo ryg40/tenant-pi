@@ -3,16 +3,19 @@
 
 Usage: model_table.py active                     show the active account of each account family
        model_table.py active <family> <account>  make <account> the active account of <family>
+       model_table.py active --check             print the active accounts as JSON
+       model_table.py add <family> <account>     register a signed-in Claude or Codex slot
+       model_table.py use [--check] <family> <account>  register and select a slot, or just check that change
 
 The table is <XDG_CONFIG_HOME or ~/.config>/herdr-skill/model-table.json; model-table.example.json shows the shape.
-`active` changes only the value `active` of that file and keeps the rest of the file as it is, with its line
-endings. It writes under the lock file .model-table.json.lock beside the table (it waits for the lock at most
+`active` changes only `active`; `add` changes only matching `accounts`; `use` does both in one write.
+All writes take the lock file .model-table.json.lock beside the table (it waits for the lock at most
 LOCK_WAIT seconds). Its last comparison, just before the replace, refuses a file that changed since the read. The lock
-keeps two `active` commands apart; an editor does not take it, so an editor save after the last comparison can be
+keeps the writers apart; an editor does not take it, so an editor save after the last comparison can be
 displaced. Directly before the replace, the file that the command displaces stays as model-table.json.prev beside it. No other program changes the file. SPAWN.md, "Model table", gives the rules.
 Exit codes: 0 done | 2 bad input, a table that is not valid, or a lock, read or write error.
 
-The functions below are pure, except load() and set_active(), which read and write the table file, and
+The functions below are pure, except load(), set_active() and add_account(), which read and write the table file, and
 account_problem(), which reads the shared meter cache of the footer (never a credential or an auth file).
 """
 import fcntl
@@ -636,37 +639,26 @@ def families(table):
     return out
 
 
-def _root_value_span(text, key):
-    """(start, end) of the value of the root key `key` in the JSON object `text`, or None. Raises ValueError."""
+def _value_span(text, key, *nested, start=0):
+    """The exact value span of a path of keys in a checked JSON object, or None for a missing key."""
     decoder = json.JSONDecoder()
-    i = len(text) - len(text.lstrip())
-    if text[i:i + 1] != "{":
-        raise ValueError("the root is no object")
-    i += 1
 
     def skip(j):
         while j < len(text) and text[j] in " \t\r\n":
             j += 1
         return j
 
-    i = skip(i)
-    if text[i:i + 1] == "}":
-        return None
-    while True:
-        name, i = decoder.raw_decode(text, skip(i))
-        i = skip(i)
-        if text[i] != ":":
-            raise ValueError("bad JSON object")
-        start = skip(i + 1)
+    i = skip(skip(start) + 1)  # past the opening brace
+    while text[i] != "}":
+        name, i = decoder.raw_decode(text, i)
+        start = skip(skip(i) + 1)  # past the colon
         _, end = decoder.raw_decode(text, start)
         if name == key:
-            return start, end
+            return _value_span(text, *nested, start=start) if nested else (start, end)
         i = skip(end)
-        if text[i] == "}":
-            return None
-        if text[i] != ",":
-            raise ValueError("bad JSON object")
-        i += 1
+        if text[i] == ",":
+            i = skip(i + 1)
+    return None
 
 
 def _read_text(path):
@@ -674,10 +666,8 @@ def _read_text(path):
         return f.read()
 
 
-def set_active(path, family, account):
-    """Make `account` the active account of `family` in the table file. Only the value `active` changes.
-
-    A lock file beside the table (.model-table.json.lock) serializes the `active` commands: the read, the change and
+def _change(path, rewrite, family, account):
+    """A lock file beside the table (.model-table.json.lock) serializes both commands: the read, the change and
     the replace run under it. The command waits for the lock at most LOCK_WAIT seconds. The last comparison, just before
     the replace, refuses a file that changed since the read; a change after it is not seen. Directly before the replace, the displaced file stays as
     model-table.json.prev (keep_previous). The line endings of the file stay. Each lock, read, decode or write error
@@ -701,44 +691,112 @@ def set_active(path, family, account):
                 time.sleep(0.1)
             except OSError as exc:
                 raise TableError(f"{path}: cannot lock the lock file {lock_path}: {exc}") from None
-        return _set_active_locked(path, family, account)
+        return _rewrite(path, rewrite, family, account)
     finally:
         os.close(lock)
 
 
-def _set_active_locked(path, family, account):
+def _rewrite(path, rewrite, family, account, *, check_only=False):
+    """The preflight checks the same edit as the locked writer, without creating a lock file."""
     try:
         text = _read_text(path)
         before = os.stat(path)
     except FileNotFoundError:
+        if check_only:
+            return False
         raise TableError(f"{path}: no table file") from None
     except (OSError, ValueError) as exc:  # ValueError: UnicodeDecodeError
         raise TableError(f"{path}: {exc}") from None
     table = parse(text, path)
+    new, result = rewrite(table, text, family, account)
+    if new is not None:
+        parse(new, path)
+        if check_only:
+            return True
+        if new == text:
+            return result
+        try:
+            _replace(path, text, new, before)
+        except (OSError, ValueError) as exc:
+            raise TableError(f"{path}: cannot write the table: {exc}") from None
+    return result
+
+
+def check_active(table, family, account):
+    path = table["path"]
     known = families(table)
     if family not in known:
         raise TableError(f"{path}: no family {family} with more than one account. Families: {', '.join(known) or 'none'}")
     for row in table["rows"]:
         if row["family"] == family and len(row["accounts"]) > 1 and account not in row["accounts"]:
             raise TableError(f"{path}: the row {row['alias']} of the family {family} has no account {account}")
-    active = dict(table.get("active", {}), **{family: account})
-    value = json.dumps(active)
-    try:
-        span = _root_value_span(text, "active")
-    except (ValueError, IndexError) as exc:
-        raise TableError(f"{path}: {exc}") from None
-    if span:
-        new = text[:span[0]] + value + text[span[1]:]
-    else:
-        brace = text.index("{") + 1
-        newline = "\r\n" if "\r\n" in text else "\n"
-        new = text[:brace] + f'{newline}  "active": {value},' + text[brace:]
-    parse(new, path)
-    try:
-        _replace(path, text, new, before)
-    except (OSError, ValueError) as exc:
-        raise TableError(f"{path}: cannot write the table: {exc}") from None
-    return active
+
+
+def _active_text(table, text, family, account):
+    check_active(table, family, account)
+    start, end = _value_span(text, "active", family)  # required for every multi-account family
+    return text[:start] + json.dumps(account) + text[end:], {**table["active"], family: account}
+
+
+def set_active(path, family, account):
+    """Make `account` active. Only the value `active` changes."""
+    return _change(path, _active_text, family, account)
+
+
+def _slot_entry(row, account):
+    for entry in row["accounts"].values():
+        if row["family"] == "claude" and row["harness"] == "claude":
+            return dict(entry, launcher=f"claude{account}")
+        if row["family"] == "codex" and row["harness"] == "pi":
+            source, _, model = entry["model"].partition("/")
+            if model and CODEX_PROVIDER.fullmatch(source):
+                provider = "openai-codex" if account == "1" else f"openai-codex-{account}"
+                return dict(entry, provider=provider, model=f"{provider}/{model}")
+
+
+def _accounts_text(table, text, family, account):
+    """Decode the rows in order to find their exact offsets, including when two accounts objects are identical."""
+    if family not in METER_FAMILIES or account not in CLAUDE_ACCOUNTS:
+        raise TableError("Use claude or codex and slot 1, 2 or 3.")
+    decoder = json.JSONDecoder()
+    pos = _value_span(text, "rows")[0] + 1
+    pieces, skipped = [], []
+    last = 0
+    for row in table["rows"]:
+        start = text.index("{", pos)  # check() requires an array of objects
+        _, pos = decoder.raw_decode(text, start)
+        if row["family"] != family:
+            continue
+        if account in row["accounts"]:
+            if row["accounts"][account].get("login") is False:
+                left, right = _value_span(text, "accounts", account, "login", start=start)
+                pieces.extend([text[last:left], "true"])
+                last = right
+            continue
+        entry = _slot_entry(row, account)
+        # A second account requires an existing active choice. Login cannot choose one for the owner.
+        if not entry or table.get("active", {}).get(family) not in (*row["accounts"], account):
+            skipped.append(row["alias"])
+            continue
+        if entry.get("login") is False:
+            del entry["login"]  # no missing-login mark for a newly signed-in account
+        _, end = _value_span(text, "accounts", start=start)
+        close = start + len(text[start:end - 1].rstrip())
+        pieces.extend([text[last:close], f', "{account}": {json.dumps(entry)}'])
+        last = close
+    return ("".join(pieces) + text[last:] if pieces else None), skipped
+
+
+def _use_text(table, text, family, account):
+    new, skipped = _accounts_text(table, text, family, account)
+    if new is not None:
+        text, table = new, parse(new, table["path"])
+    return _active_text(table, text, family, account)[0], skipped
+
+
+def add_account(path, family, account, *, activate=False):
+    """Register a slot and optionally select it in the same write. Return rows that need an edit by the owner."""
+    return _change(path, _use_text if activate else _accounts_text, family, account)
 
 
 def _replace(path, text, new, before):
@@ -784,15 +842,26 @@ def keep_previous(path):
 
 
 def main(argv):
-    if not argv or argv[0] != "active" or len(argv) not in (1, 3):
-        print(__doc__, file=sys.stderr)
-        return 2
     path = table_path()
     try:
+        if argv == ["active", "--check"]:
+            table = load(path)
+            print(json.dumps(table.get("active", {}) if table is not None else None))
+            return 0
+        if argv[:2] == ["use", "--check"] and len(argv) == 4:
+            print(json.dumps(_rewrite(path, _use_text, argv[2], argv[3], check_only=True)))
+            return 0
+        if len(argv) == 3 and argv[0] in ("add", "use"):
+            for name in add_account(path, argv[1], argv[2], activate=argv[0] == "use"):
+                print(f"No suitable entry or active choice. Check row: {name}")
+            return 0
+        if not argv or argv[0] != "active" or len(argv) not in (1, 3):
+            print(__doc__, file=sys.stderr)
+            return 2
         if len(argv) == 3:
             active = set_active(path, argv[1], argv[2])
-            print(f"{argv[1]}: account {argv[2]} is active now ({path}). Only the value `active` changed; the file "
-                  f"from before the command is {os.path.realpath(path)}.prev.")
+            print(f"{argv[1]}: account {argv[2]} is active now ({path}). "
+                  f"Backup from the last change, if any: {os.path.realpath(path)}.prev.")
             return 0
         table = load(path)
         if table is None:

@@ -84,6 +84,7 @@ COMPACT_ITEM_RE = re.compile(
 COMPACT_WARNING_RE = re.compile(rf'^\*\*Warning:\*\* {_TEXT}\Z')
 COMPACT_NEXT_RE = re.compile(r'^\*\*Next:\*\*\Z')
 COMPACT_ACTION_RE = re.compile(rf'^- \*\*\[([a-z]+)\]\*\* (?:Agent|Owner decides|Owner)(?:, [^:]+)?: {_TEXT}\Z')
+CONTEXT_RE = re.compile(rf'^ {{4}}- ({_TEXT})\Z')
 COMPACT_NONE_RE = re.compile(rf'^\*\*Next:\*\* None\. {_TEXT}\Z')
 DETAILED_HEADING_RE = re.compile(rf'^## {_S}')
 DETAILED_ACTION_RE = re.compile(rf'^- \*\*\[([A-Z]+)\]\*\* (?:Agent|Owner decides|Owner)(?:, [^:]+)?: {_TEXT}\Z')
@@ -748,6 +749,12 @@ def _block_lines(lines, heading):
     return lines[start:end], end
 
 
+def _detached_context(lines, end):
+    while end < len(lines) and EMPTY_RE.match(lines[end]):
+        end += 1
+    return end < len(lines) and CONTEXT_RE.match(lines[end])
+
+
 def _classify_detailed2(lines):
     if any(_hidden(line) for line in lines):
         return 'ambiguous'
@@ -773,12 +780,14 @@ def _classify_detailed2(lines):
         block, end = _block_lines(lines, section)
         if not block:
             return 'ambiguous'
-        for line in block:
+        for i, line in enumerate(block):
+            if i and CONTEXT_RE.match(line):
+                continue
             match = pattern.match(line)
             if not match or match.group(1) != label:
                 return 'ambiguous'
             label = _next_label(label)
-    if any(LATE_ROW_RE.match(line) for line in lines[end:]):
+    if _detached_context(lines, end) or any(LATE_ROW_RE.match(line) for line in lines[end:]):
         return 'ambiguous'
     return 'next'
 
@@ -827,15 +836,18 @@ def _has_detailed_block(lines):
 
 def _classify_compact(lines, head):
     items, actions, label, stage = 0, 0, 'a', 0
-    for line in lines[head + 1:]:
+    for i in range(head + 1, len(lines)):
+        line = lines[i]
         if EMPTY_RE.match(line):
-            if stage == 2 and actions == 0:
+            if stage == 2 and (not actions or _detached_context(lines, i)):
                 return 'ambiguous'
             if stage >= 2:
                 break
             continue
         if stage == 3:
             return 'ambiguous'
+        if actions and CONTEXT_RE.match(line):
+            continue
         if COMPACT_NONE_RE.match(line):
             if stage == 2:
                 return 'ambiguous'

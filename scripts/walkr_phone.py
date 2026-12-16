@@ -20,7 +20,8 @@ The run, in this order:
    `servr`, a scratch servr of each form (`servr setup --key-store file`, `servr start`) passes the page.
 4. For each run, profile and path, each form in a turn that rotates: a new browser context, the first view and the
    repeat view in the same tab (scripts/servr_phone.py view()). The direct path sends `Accept-Encoding: br, gzip`.
-5. The scratch servers stop (`servr off --keep-walkr`, SIGTERM to each scratch Walkr server); the folder stays.
+5. The scratch servers stop (`servr off --keep-walkr`, then Walkr). On macOS, Walkr exits after its state folder
+   gets a new name. On Linux, the script sends SIGTERM to each scratch Walkr server. The scratch folder stays.
 
 Safety: each child process gets an environment that this script builds (HOME, XDG_CONFIG_HOME, XDG_STATE_HOME,
 XDG_DATA_HOME, HUMAN_REVIEW_STATE_DIR, HUMAN_REVIEW_COMPARE_ROOT, HUMAN_REVIEW_FEEDBACK_ROOT and HUMAN_REVIEW_PORT
@@ -204,6 +205,8 @@ def form_env(scratch, form, walkr_port, app):
                HUMAN_REVIEW_FEEDBACK_ROOT=str(scratch / 'sessions' / 'feedback'),
                HUMAN_REVIEW_PORT=str(walkr_port), HUMAN_REVIEW_BIND='127.0.0.1', HUMAN_REVIEW_APP='1' if app else '0',
                WALKR_SHEPRD_CONNECT='0', PYTHONDONTWRITEBYTECODE='1')
+    if sys.platform == 'darwin':
+        env['HUMAN_REVIEW_SWEEP_MS'] = '100'
     for name in ('HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME'):
         Path(env[name]).mkdir(parents=True, exist_ok=True)
     return env
@@ -313,6 +316,25 @@ def servr_cookie(env, port):
                 os.environ[name] = value
 
 
+def retire_walkr_state(env, scratch):
+    """Let the Mac server exit on its next sweep. A detached PID may already belong to another process."""
+    check_env(env, scratch)
+    state = Path(env['HUMAN_REVIEW_STATE_DIR'])
+    if state != Path(env['HOME']) / '.human-review' or state.resolve() != state or not state.is_dir():
+        return
+    state.rename(state.with_name(f'{state.name}.stopped-{os.urandom(8).hex()}'))
+    # Wait for the form's own port, not a PID or port from a possibly stale record.
+    port = int(env['HUMAN_REVIEW_PORT'])
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        try:
+            socket.create_connection(('127.0.0.1', port), timeout=0.2).close()
+        except ConnectionRefusedError:
+            return
+        time.sleep(0.05)
+    print(f'walkr_phone: the scratch Walkr server on port {port} did not stop in 3 seconds', file=sys.stderr)
+
+
 def stop(env, scratch, servr):
     """Stop the scratch servr (with --keep-walkr) and the scratch Walkr server of one form; never a live server."""
     if servr:
@@ -320,12 +342,20 @@ def stop(env, scratch, servr):
             command([sys.executable, str(SERVR), 'off', '--keep-walkr'], env, scratch, timeout=60)
         except (Refused, subprocess.TimeoutExpired) as error:
             print(f'walkr_phone: servr off: {error}', file=sys.stderr)
+    if sys.platform == 'darwin':
+        try:
+            retire_walkr_state(env, scratch)
+        except (Refused, OSError, RuntimeError, ValueError) as error:
+            print(f'walkr_phone: cannot stop scratch Walkr: {error}', file=sys.stderr)
+        return
     record = Path(env['HUMAN_REVIEW_STATE_DIR']) / 'server.json'
     try:
         pid = json.loads(record.read_text())['pid']
+        if type(pid) is not int or not 1 < pid < 2**31:
+            return
         cmdline = Path(f'/proc/{pid}/cmdline').read_bytes().decode(errors='replace')
         environ = Path(f'/proc/{pid}/environ').read_bytes().decode(errors='replace').split('\0')
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError):
         return
     if 'server-entry.js' in cmdline and f'HUMAN_REVIEW_STATE_DIR={env["HUMAN_REVIEW_STATE_DIR"]}' in environ:
         os.kill(pid, signal.SIGTERM)

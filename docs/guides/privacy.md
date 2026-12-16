@@ -40,7 +40,7 @@ The core install has no memory module. Install one only after you agree to its s
 
 ## What the kit does and does not do
 
-The scripts of the kit that a user runs are `install.sh`, `scripts/check_runtime.py` and `scripts/patch_extension_peers.mjs`. They do these things only after a choice of the user:
+The setup and runtime check scripts are `install.sh`, `scripts/check_runtime.py` and `scripts/patch_extension_peers.mjs`. They do these things only after a choice of the user:
 
 - Startup file: `install.sh` edits one startup file only after the approval, an interactive yes or `--yes`. It backs up the file and writes a named alias block and a shared block for `pi` and `pi-core`. Bash uses `~/.bashrc`; Zsh uses `${ZDOTDIR:-$HOME}/.zshrc`. With `--shell none`, it edits no startup file. No script edits `~/.profile`.
 - `PATH`: no script changes the path of your shell. The launcher and `pi-core` put `~/.local/share/tenant-pi/profile-bin` and the runtime directory first for child processes. The first directory contains only links to the `pi` and `pi-core` commands in `~/.local/bin`.
@@ -76,6 +76,7 @@ Exception: with `--with okknow`, `install.sh` runs `okknow setup`. The wizard pr
 - No credential store is required. Export the name in the launching shell, or read it from a store that you already use. A password manager is one example.
 - `TENANTEXT_LITELLM_BASE_URL` is public configuration of the start line. `TENANTEXT_LITELLM_API_KEY` is a secret and never enters a file of the kit.
 - Pi native `/login` writes `<profile>/auth.json`. That file belongs to Pi.
+- [`tenant-pi account`](../../packages/tenantext/docs/accounts.md) runs separately from setup. It reads local Claude and Pi logins. Only `login` needs the network. Pi writes Codex logins in the profile. Claude Code writes its login in the slot folder. The command can update the live Claude login, the slot store, profile settings, meter preferences and the Herdr model table. With `/proc`, `use claude` checks `CLAUDE_CONFIG_DIR` for your Claude processes. It reports only process numbers.
 
 ## Component reads, requests and writes
 

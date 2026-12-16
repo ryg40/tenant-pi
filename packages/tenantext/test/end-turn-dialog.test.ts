@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import extension from "../extensions/end-turn-dialog/index.ts";
-import { dialogRows, type Turn } from "../extensions/next-prompt/dialog.ts";
+import { dialogRows, reminder, type Turn } from "../extensions/next-prompt/dialog.ts";
 import { coordinator, detailed } from "./end-turn-dialog-fixture.ts";
 
 const compact = `**REPORT 1** The notes are ready
@@ -15,14 +15,27 @@ const compact = `**REPORT 1** The notes are ready
 - **[e]** Agent, After approval: Publish the notes.`;
 const turn: Turn = { coordinator: true, sentBack: false, dialog: "none" };
 
-test("both forms keep Decide, Do, Agent and the condition, but skip grilling", () => {
+test("both forms separate conditions from question lines and skip grilling", () => {
   for (const text of [compact, detailed]) {
-    const rows = dialogRows(text, turn);
-    assert.deepEqual(rows.map(row => [row.label.toLowerCase(), row.actor, row.condition]), [
-      ["a", "Owner decides", undefined], ["b", "Owner", undefined],
-      ["d", "Agent", undefined], ["e", "Agent", "After approval"],
-    ]);
+    const prompt = reminder(dialogRows(text, turn), "ask_user_question");
+    assert.match(prompt, /^\[a\] Decide: Publish now or wait\.$/im);
+    assert.match(prompt, /^\[b\] Do: Open the account\.$/im);
+    assert.doesNotMatch(prompt, /\[c\]|grilling/i);
+    assert.match(prompt, /^\[d\] Check the notes\.$/im);
+    assert.ok(prompt.split("\n").some(line => !line.startsWith("[") && /\[e\]/i.test(line) && line.includes("After approval")));
+    assert.match(prompt, /^\[e\] Publish the notes\.$/im);
   }
+});
+
+test("a missing Owner explanation gets one rewrite request, even for a deferred row", () => {
+  const deferred = "Work waits.\n\n---\n\n## Owner\n\n- **[A]** *After review:* Do: Start the runner.";
+  const withContext = deferred + "\n    - The runner checks the editor.\n    - Your answer starts the checks.";
+  assert.match(reminder(dialogRows(deferred, turn), "ask_user_question"), /rewrite/i);
+  const ready = withContext.replace("*After review:* ", "");
+  const prompt = reminder(dialogRows(ready, turn), "ask_user_question");
+  assert.match(prompt, /^\[A\] Do: Start the runner\.$/m);
+  assert.doesNotMatch(prompt, /checks the editor|starts the checks/);
+  assert.doesNotMatch(prompt, /rewrite/i);
 });
 
 test("no reminder for missing or ambiguous reports, task sessions, repeats or dismissed dialogs", () => {

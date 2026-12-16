@@ -1,5 +1,5 @@
 interface:
   display_name: "Context Swarm Review"
-  short_description: "Four scouts gather context; review, scope creep and realignment"
+  short_description: "Review maps, tickets and scope creep with a context swarm"
 policy:
   allow_implicit_invocation: false

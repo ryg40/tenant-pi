@@ -219,14 +219,54 @@ function rowPhase(item) {
   if (isCompare(item)) return item.status === "open" ? "waiting" : "closed";
   return "closed";
 }
+export const waitsForOwner = (item) => rowPhase(item) === "waiting";
 const PHASE_LABELS = { waiting: "Waiting for you", agent: "Waiting for the agent", closed: "Closed" };
 
+/** The rows that the list draws after a load, and that each "Load more" adds. The first HTML of the server has the same limit. */
+export const PAGE_ROWS = 20;
+/** The line below the list. */
+export const rowCountText = (drawn, total) => total ? `${drawn} of ${total} session${total === 1 ? "" : "s"}` : "";
+
 /**
- * One row of the session list as data: the data attributes of its button, and its parts, each a span with a class, a
- * text and optional data attributes and title. bootCompare draws it as DOM nodes, and sessionRowsHtml as markup for the
- * first view that the Walkr server draws into the fallback page of the app, so both draw the same nodes.
+ * True when each word of the query is in the title, the origin (Herdr space, repository), the workflow or the session
+ * ID of the row, in any case. An empty query matches each row.
  */
-export function sessionRow(item, selected = null) {
+export function matchesQuery(item, query) {
+  const words = String(query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const text = [item.title, item.herdr?.workspace, item.repo?.name, item.workflow, item.ref].filter(Boolean).join("\n").toLowerCase();
+  return words.every((word) => text.includes(word));
+}
+
+// A submitted Feedback session can still wait for the agent to send another round.
+const mayHaveWaiter = (item) => (isCompare(item) || isFeedback(item)) && (item.status !== "submitted" || rowPhase(item) === "agent");
+
+/**
+ * The controls of one row: Archive in the list, Restore and Delete in the archive. `confirm` (`archive` or `delete`)
+ * gives the question of that action and its two answers in their place. A row that names no session, such as an
+ * unreadable root, and the read-only mirror have none.
+ */
+function rowControls(item, { archived, readOnly, confirm }) {
+  if (readOnly || !SESSION.test(item.ref)) return { question: "", actions: [] };
+  const warning = item.error ? " Walkr cannot read this record." : mayHaveWaiter(item) ? " An agent may wait for this session." : "";
+  const cancel = { act: "cancel", label: "Cancel", name: `Cancel: ${item.title}` };
+  if (confirm === "delete") {
+    return { question: `Delete "${item.title}" for good?${warning} You cannot undo a delete.`, actions: [{ act: "confirm", label: "Delete for good", name: `Delete for good: ${item.title}` }, cancel] };
+  }
+  if (confirm === "archive") {
+    return { question: `Archive "${item.title}"?${warning}`, actions: [{ act: "confirm", label: "Archive now", name: `Archive now: ${item.title}` }, cancel] };
+  }
+  const one = (act, label) => ({ act, label, name: `${label}: ${item.title}` });
+  return { question: "", actions: archived ? [one("restore", "Restore"), one("delete", "Delete")] : [one("archive", "Archive")] };
+}
+
+/**
+ * One row of the session list as data: the data attributes of its button, its parts, each a span with a class, a
+ * text and optional data attributes and title, and its controls (rowControls). bootCompare draws it as DOM nodes, and
+ * sessionRowsHtml as markup for the first view that the Walkr server draws into the fallback page of the app, so both
+ * draw the same nodes.
+ */
+export function sessionRow(item, selected = null, { archived = false, readOnly = false, confirm = "" } = {}) {
   const phase = rowPhase(item), chip = chipText(item), state = rowState(item);
   const readable = isCompare(item) || isFeedback(item);
   // A later round of a comparison or feedback session.
@@ -238,6 +278,7 @@ export function sessionRow(item, selected = null) {
     phaseLabel: PHASE_LABELS[phase], isNew: Boolean(item.isNew), chip, workflow: item.workflow ?? null,
     round, title: item.title ?? "", origin, meta,
     label: `${PHASE_LABELS[phase]}. ${item.isNew ? "New. " : ""}${chip}: ${item.title}. ${origin ? `${origin}. ` : ""}${round ? `${round}. ` : ""}${state}.`,
+    ...rowControls(item, { archived, readOnly, confirm }),
   };
   if (!globalThis.__WALKR_APP_ONLY__) {
     row.top = [{ className: "cmp-phase", text: PHASE_LABELS[phase] }];
@@ -256,24 +297,22 @@ const dataHtml = (data) => Object.entries(data).map(([key, value]) => ` data-${k
 const partHtml = (part) => `<span class="${part.className}"${part.data ? dataHtml(part.data) : ""}${part.title === undefined ? "" : ` title="${escapeHtml(part.title)}"`}>${part.text == null ? "" : escapeHtml(part.text)}</span>`;
 
 /**
- * The rows of the session list (newest first, as GET api/history gives them) as the markup of the <li> elements of
+ * The rows of the session list (in the order of GET api/history) as the markup of the <li> elements of
  * #sessions, with each value escaped: a title is user content. No style attribute and no script.
  */
-export function sessionRowsHtml(rows, selected = null) {
+export function sessionRowsHtml(rows, selected = null, options = {}) {
   return rows.map((item) => {
-    const row = sessionRow(item, selected);
+    const row = sessionRow(item, selected, options);
+    const controls = row.actions.map((one) => `<button type="button" class="btn-ghost" data-act="${one.act}" aria-label="${escapeHtml(one.name)}">${escapeHtml(one.label)}</button>`).join("");
     return `<li><button type="button"${dataHtml(row.data)}${row.current ? ' aria-current="true"' : ""} aria-label="${escapeHtml(row.label)}">`
-      + `<span class="cmp-row-top">${row.top.map(partHtml).join("")}</span>${row.parts.map(partHtml).join("")}</button></li>`;
+      + `<span class="cmp-row-top">${row.top.map(partHtml).join("")}</span>${row.parts.map(partHtml).join("")}</button>${controls && `<div class="cmp-row-actions">${controls}</div>`}</li>`;
   }).join("");
 }
 
 /** The Feedback module of the page: a path relative to this file. The app page names the path that the server sends. */
 const FEEDBACK_MODULE = "./feedback.js";
 
-/**
- * The Walkr page: the list of the Compare sessions, newest first, and the selected session with pick, comment and
- * submit.
- */
+/** The Walkr page: the session list and the selected session with pick, comment and submit. */
 export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refreshMs = 2000, feedbackModule = FEEDBACK_MODULE, previewModule = null, onChrome = null } = {}) {
   const managedChrome = typeof onChrome === "function";
   const doc = win.document, $ = (id) => doc.getElementById(id), body = doc.body.dataset;
@@ -304,6 +343,11 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
 
   let sessions = [], selected = hashId(), view = null, feedbackView = null, record = null, loaded = "", stageKey = "", contextKey = "", recordKey = "", roundsKey = "", originKey = null, single = 0;
   let filterValue = "", historyLoaded = false, inRender = false;
+  // The list draws the first `rowLimit` rows of those that match. `sessions` always has each session of the list, so the
+  // search, the counts and the steps read them all. `archived` is read only for the view "Archived" and for an open
+  // session that is not in the list. `confirming`: the row action that waits for its confirm, { op, ref }.
+  let archived = [], archivedLoaded = false, archiveView = false, query = "", rowLimit = PAGE_ROWS, readOnlyPage = false;
+  let confirming = null, managing = false, listKey = null;
   const readStoredPending = () => { try { return JSON.parse(stored("pending", "null")); } catch { return null; } };
   // A request that is not confirmed yet, also from an earlier load of the page: a retry sends it unchanged.
   let pending = readStoredPending();
@@ -454,13 +498,14 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   }
 
   const newId = () => win.crypto?.randomUUID ? win.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  const activeFilter = () => (managedChrome ? filterValue : $("typeFilter")?.value ?? filterValue);
+  const listed = () => archiveView ? archived : sessions;
+  // Each row of the current view that the workflow filter and the search match, drawn or not.
   const shown = () => {
-    const raw = activeFilter();
-    if (!raw) return sessions;
-    const [kind, workflow] = raw.split(":");
-    return sessions.filter((item) => (!kind || item.type === kind) && (!workflow || item.workflow === workflow));
+    const [kind, workflow] = filterValue.split(":");
+    return listed().filter((item) => (!kind || item.type === kind) && (!workflow || item.workflow === workflow) && matchesQuery(item, query));
   };
+  // A change of the search, the filter or the view starts the list again with its first rows.
+  const restartList = () => { rowLimit = PAGE_ROWS; confirming = null; };
   const viewMode = () => {
     const saved = view && stored(`view:${view.workflow}`);
     return VIEWS[saved] ? saved : "columns";
@@ -557,7 +602,8 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     }
     readGeneration += 1;
     selected = sessionId; view = null; feedbackView = null; record = null; loaded = ""; single = 0;
-    if (feedbackUi?.isFeedbackAlert(error)) error = "";
+    if (feedbackUi?.isFeedbackAlert(error) || error.startsWith(LIST_ERROR)) error = "";
+    confirming = null;
     contextKey = "";
     folds.clear();
     clearPickrFrames();
@@ -572,6 +618,72 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     void load();
   }
 
+  const LIST_ERROR = "Walkr could not confirm the action: ";
+  // Each write of a row, spelled out: tests/test_servr_walkr.py reads these values and checks them with the pass list of servr.
+  const ROW_WRITES = { archive: { op: "archive" }, restore: { op: "restore" }, delete: { op: "delete" } };
+  // The drawn list after the next draw. The app page draws in a later microtask, so each focus move waits for a task.
+  const afterDraw = (work) => win.setTimeout(() => { if (!closed) work(); }, 0);
+  const rowNodes = () => [...$("sessions").children];
+  const rowNode = (ref) => rowNodes().find((li) => li.querySelector("button")?.dataset.session === ref);
+
+  function askFirst(op, ref) {
+    confirming = { op, ref };
+    emitChrome();
+    afterDraw(() => rowNode(ref)?.querySelector('[data-act="cancel"]')?.focus());
+  }
+  function cancelConfirm() {
+    const { op, ref } = confirming;
+    confirming = null;
+    emitChrome();
+    afterDraw(() => rowNode(ref)?.querySelector(`[data-act="${op}"]`)?.focus());
+  }
+
+  // Archive, restore and delete. The server answers the same for a repeat of archive and restore, and the next read of
+  // the list shows the true state, so nothing is kept for a retry.
+  async function manage(item) {
+    if (managing || busy) return;
+    const at = rowNodes().indexOf(rowNode(item.sessionId));
+    managing = true; readGeneration += 1; confirming = null;
+    if (error.startsWith(LIST_ERROR)) error = "";
+    emitChrome();
+    try {
+      if (item.mode === "feedback") await feedbackCall(`/sessions/${item.sessionId}/${item.op}`, { method: "POST", body: "{}" });
+      else await call(`/sessions/${item.sessionId}/${item.op}`, { method: "POST", body: "{}" });
+      // The badge of the section links (web/band-counts.js of servr) reads its counts again.
+      doc.dispatchEvent(new win.Event("servr-band-counts-refresh"));
+      // The deleted session is also the open one: the page goes back to "Select a session".
+      if (item.op === "delete" && item.sessionId === selected) select(null);
+    } catch (failure) {
+      error = `${LIST_ERROR}${failure.message}`;
+    } finally { managing = false; readGeneration += 1; await load(); }
+    if (closed) return;
+    emitChrome();
+    // The row of the action is gone: the focus goes to the row that took its place, else to the search field.
+    afterDraw(() => {
+      const active = doc.activeElement;
+      if (active && active !== doc.body && active.isConnected) return;
+      const rows = rowNodes();
+      (rows[Math.min(Math.max(at, 0), rows.length - 1)]?.querySelector("button") ?? $("search")).focus();
+    });
+  }
+
+  function rowAction(ref, act) {
+    if (act === "cancel") { if (confirming) cancelConfirm(); return; }
+    const op = act === "confirm" ? confirming?.op : act;
+    const row = listed().find((item) => item.ref === ref);
+    if (!row || !op || act === "confirm" && confirming.ref !== ref) return;
+    if (act !== "confirm" && (op === "delete" || op === "archive" && (row.error || mayHaveWaiter(row)))) { askFirst(op, ref); return; }
+    if (ROW_WRITES[op]) void manage({ mode: row.type, sessionId: ref, ...ROW_WRITES[op] });
+  }
+
+  function loadMore() {
+    const first = Math.min(rowLimit, shown().length);
+    rowLimit += PAGE_ROWS;
+    emitChrome();
+    // The button hides with the last rows: the focus goes to the first new row.
+    afterDraw(() => { if ($("more").hidden) rowNodes()[first]?.querySelector("button")?.focus(); });
+  }
+
   async function load() {
     if (closed || busy) return;
     const generation = ++readGeneration;
@@ -579,9 +691,24 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     try {
       const answer = await call("/history");
       if (stale()) return;
-      sessions = answer.rows; // Newest first.
+      sessions = answer.rows; // Keep the list even if the archive read fails.
+      readOnlyPage = answer.readOnly === true;
       historyLoaded = true;
-      const row = sessions.find((item) => item.ref === selected);
+      let stored = null;
+      if (archiveView || selected && !sessions.some((item) => item.ref === selected)) {
+        stored = (await call("/archive")).rows;
+        if (stale()) return;
+      }
+      archived = stored ?? []; archivedLoaded = stored !== null;
+      let row = [...sessions, ...archived].find((item) => item.ref === selected);
+      if (selected && !row) {
+        // The session may have moved from the archive to the list between the two reads.
+        const retry = await call("/history");
+        if (stale()) return;
+        sessions = retry.rows;
+        readOnlyPage = retry.readOnly === true;
+        row = sessions.find((item) => item.ref === selected);
+      }
       if (selected && !row) { error = "This session is not in the saved sessions."; selected = null; view = null; feedbackView = null; record = null; }
       // A record that the server cannot read: the page shows its error code and changes nothing.
       record = row?.error ? row : null;
@@ -1808,7 +1935,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   // the list shows its session ID as text. Drawn again only on a change.
   function drawRounds() {
     const active = feedbackView ?? view;
-    const rows = feedbackView ? sessions.filter(isFeedback) : sessions.filter(isCompare);
+    const rows = [...sessions, ...archived].filter(feedbackView ? isFeedback : isCompare);
     const earlier = active?.previous ? active.previous.sessionId : null;
     const earlierRow = earlier ? rows.find((item) => item.ref === earlier) ?? null : null;
     const later = active ? rows.filter((item) => item.previousSessionId === active.sessionId).sort((a, b) => order(a.time, b.time) || order(a.ref, b.ref)) : [];
@@ -1845,7 +1972,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   }
 
   function workflowEntries() {
-    const wfEntries = [...new Map(sessions.filter((item) => item.workflow).map((item) => [`${item.type}:${item.workflow}`, item])).values()]
+    const wfEntries = [...new Map(listed().filter((item) => item.workflow).map((item) => [`${item.type}:${item.workflow}`, item])).values()]
       .sort((a, b) => order(a.workflow, b.workflow) || order(a.type, b.type));
     const wfCounts = new Map();
     for (const item of wfEntries) wfCounts.set(item.workflow, (wfCounts.get(item.workflow) ?? 0) + 1);
@@ -1855,12 +1982,16 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     }));
   }
 
-  function buildChromeState() {
+  function buildChromeState(focusedRef) {
     const isFb = Boolean(feedbackView);
     const isPreview = !isFb && renderer === "a2ui";
     const workflows = workflowEntries();
-    if (filterValue && !workflows.some((item) => item.value === filterValue)) filterValue = "";
+    // A filter of the other view, or of a session that left, has no entry. The archive that is not read yet keeps it.
+    if (filterValue && (!archiveView || archivedLoaded) && !workflows.some((item) => item.value === filterValue)) filterValue = "";
     const list = shown();
+    // A poll can move the focused row past the loaded rows. Keep the list through that row, with no gap.
+    if (focusedRef) rowLimit = Math.max(rowLimit, list.findIndex((item) => item.ref === focusedRef) + 1);
+    const drawn = list.slice(0, rowLimit);
     const index = list.findIndex((item) => item.ref === selected);
     const currentViewMode = view ? viewMode() : "";
     const columns = Boolean(view && !isFb && currentViewMode === "columns");
@@ -1900,7 +2031,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       loaded: historyLoaded,
       mode: isFb ? "feedback" : view ? "compare" : "",
       listOpen,
-      waitCount: sessions.filter((item) => rowPhase(item) === "waiting").length,
+      waitCount: sessions.filter(waitsForOwner).length,
       newCount: sessions.filter((item) => item.isNew).length,
       canNewer: list.length > 0 && index !== 0,
       canOlder: list.length > 0 && index !== list.length - 1,
@@ -1916,7 +2047,15 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       pickrVisible: openTarget,
       pickrDisabled: !openTarget || busy || Boolean(pending),
       pickrOn: Boolean(openTarget && pickrOn),
-      rows: list.map((item) => sessionRow(item, selected)),
+      rows: drawn.map((item) => sessionRow(item, selected, { archived: archiveView, readOnly: readOnlyPage, confirm: confirming?.ref === item.ref ? confirming.op : "" })),
+      rowCount: rowCountText(drawn.length, list.length),
+      canMore: drawn.length < list.length,
+      query,
+      archiveView,
+      managing,
+      emptyText: archiveView && !archivedLoaded
+        ? (error.startsWith("Could not read") ? "Walkr could not read the archive." : "Reading the archive.")
+        : listed().length ? "No session matches." : archiveView ? "No archived session." : "No session yet.",
       head,
       alert: {
         visible: Boolean(error || pending),
@@ -1936,6 +2075,48 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     };
   }
 
+  // Drawn again only on a change, so a poll keeps the focus and the scroll of the list.
+  function drawRows({ rows, managing: locked }) {
+    const key = JSON.stringify([rows, locked]);
+    if (key === listKey) return;
+    listKey = key;
+    const part = (spec) => {
+      const node = make("span", spec.className, spec.text);
+      if (spec.data) Object.assign(node.dataset, spec.data);
+      if (spec.title !== undefined) node.title = spec.title;
+      return node;
+    };
+    $("sessions").replaceChildren(...rows.map((row) => {
+      const li = make("li"), button = make("button"), top = make("span", "cmp-row-top");
+      button.type = "button";
+      Object.assign(button.dataset, row.data);
+      if (row.current) button.setAttribute("aria-current", "true");
+      top.append(...row.top.map(part));
+      button.append(top, ...row.parts.map(part));
+      button.setAttribute("aria-label", row.label);
+      button.addEventListener("click", () => select(row.data.session));
+      li.append(button);
+      if (!row.actions.length) return li;
+      const controls = make("div", "cmp-row-actions");
+      if (row.question) {
+        controls.setAttribute("role", "group");
+        controls.setAttribute("aria-label", row.question);
+        controls.append(make("p", "cmp-row-question", row.question));
+      }
+      controls.append(...row.actions.map((one) => {
+        const action = make("button", "btn-ghost", one.label);
+        action.type = "button";
+        action.dataset.act = one.act;
+        action.disabled = locked;
+        action.setAttribute("aria-label", one.name);
+        action.addEventListener("click", () => rowAction(row.data.session, one.act));
+        return action;
+      }));
+      li.append(controls);
+      return li;
+    }));
+  }
+
   function applyClassicChrome(state) {
     $("app").dataset.mode = state.mode;
     $("app").classList.toggle("is-list-closed", !state.listOpen);
@@ -1953,30 +2134,17 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     const filter = $("typeFilter");
     const filterSig = state.workflows.map((item) => item.value).join();
     if (filter.dataset.workflows !== filterSig) {
-      const keep = filter.value;
       filter.replaceChildren(new win.Option("All workflows", ""), ...state.workflows.map((item) => new win.Option(item.label, item.value)));
-      filter.value = [...filter.options].some((item) => item.value === keep) ? keep : "";
       filter.dataset.workflows = filterSig;
     }
+    filter.value = state.filterValue;
     $("empty").hidden = state.rows.length > 0;
-    const part = (spec) => {
-      const node = make("span", spec.className, spec.text);
-      if (spec.data) Object.assign(node.dataset, spec.data);
-      if (spec.title !== undefined) node.title = spec.title;
-      return node;
-    };
-    $("sessions").replaceChildren(...state.rows.map((row) => {
-      const li = make("li"), button = make("button"), top = make("span", "cmp-row-top");
-      button.type = "button";
-      Object.assign(button.dataset, row.data);
-      if (row.current) button.setAttribute("aria-current", "true");
-      top.append(...row.top.map(part));
-      button.append(top, ...row.parts.map(part));
-      button.setAttribute("aria-label", row.label);
-      button.addEventListener("click", () => select(row.data.session));
-      li.append(button);
-      return li;
-    }));
+    $("empty").textContent = state.emptyText;
+    if ($("rowCount").textContent !== state.rowCount) $("rowCount").textContent = state.rowCount;
+    $("more").hidden = !state.canMore;
+    $("listActive").setAttribute("aria-pressed", String(!state.archiveView));
+    $("listArchived").setAttribute("aria-pressed", String(state.archiveView));
+    drawRows(state);
     $("type").hidden = !state.head.typeVisible;
     $("type").textContent = state.head.typeText;
     $("type").dataset.type = state.head.typeKind;
@@ -2000,9 +2168,26 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
 
   function emitChrome() {
     if (closed) return;
-    const state = buildChromeState();
-    if (globalThis.__WALKR_APP_ONLY__ || managedChrome) onChrome?.(state);
-    else applyClassicChrome(state);
+    const held = doc.activeElement, li = held?.closest("#sessions > li");
+    const ref = li?.querySelector("button").dataset.session, act = held?.dataset.act;
+    const state = buildChromeState(ref);
+    const otherStep = held?.id === "newer" ? $("older") : held?.id === "older" ? $("newer") : null;
+    // A draw can drop focus when it replaces or moves a row, or disables a step button.
+    const restoreFocus = () => {
+      if (doc.activeElement !== doc.body) return;
+      if (otherStep) {
+        if (held.disabled && !otherStep.disabled) otherStep.focus({ preventScroll: true });
+        return;
+      }
+      rowNode(ref)?.querySelector(act ? `[data-act="${act}"]` : "button")?.focus({ preventScroll: true });
+    };
+    if (globalThis.__WALKR_APP_ONLY__ || managedChrome) {
+      onChrome?.(state);
+      if (ref || otherStep) afterDraw(restoreFocus);
+    } else {
+      applyClassicChrome(state);
+      if (ref || otherStep) restoreFocus();
+    }
   }
 
   function render() {
@@ -2026,9 +2211,6 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     drawDecision();
     drawReceipt();
     drawRounds();
-    const wfList = workflowEntries();
-    if (managedChrome && filterValue && !wfList.some((item) => item.value === filterValue)) filterValue = "";
-    const list = shown();
 
     if ($("feedbackWork")) $("feedbackWork").hidden = !isFb;
     for (const id of ["work", "stage", "decide"]) $(id).hidden = !view;
@@ -2042,7 +2224,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     $("original").hidden = isPreview || isFb || !view?.source;
     $("record").hidden = !record;
     // With no session, the page shows how to start one: the guidance of src/compare-server.js.
-    const guide = !view && !isFb && !record && !list.length;
+    const guide = !view && !isFb && !record && !sessions.length && !archiveView;
     $("guide").hidden = !guide;
     if (guide && !$("guide").childElementCount) {
       const part = make("section", "cmp-record-part");
@@ -2204,7 +2386,15 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   const actions = {
     toggleList() { listOpen = !listOpen; store("list", listOpen ? "open" : "closed"); render(); },
     step,
-    setFilter(value) { filterValue = String(value ?? ""); render(); },
+    setFilter(value) { filterValue = String(value ?? ""); restartList(); render(); },
+    setQuery(value) { query = String(value ?? ""); restartList(); emitChrome(); },
+    setArchiveView(value) {
+      if (archiveView === Boolean(value)) return;
+      archiveView = Boolean(value);
+      restartList(); render(); void load();
+    },
+    loadMore,
+    rowAction,
     setRenderer(value) { switchRenderer(value === "a2ui" ? "a2ui" : "current"); store("renderer", renderer); address(selected, true); },
     setViewMode(value) { if (view) store(`view:${view.workflow}`, value); render(); },
     showAll() {
@@ -2220,6 +2410,11 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   };
   const onDocKeyDown = (event) => {
     handlePickrKeyDown(event, doc);
+    // Escape first answers an open question of a row with Cancel, and clears a search (the browser does it).
+    if (event.key === "Escape" && !event.defaultPrevented) {
+      if (confirming) { event.preventDefault(); cancelConfirm(); return; }
+      if (event.target === $("search") && query) return;
+    }
     // Escape closes the list drawer of a Feedback session at 900 px or less and gives the focus back to its toggle.
     if (event.key === "Escape" && !event.defaultPrevented && feedbackView && listOpen && narrow()) {
       listOpen = false;
@@ -2251,6 +2446,10 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       [$("newer"), "click", () => actions.step(-1)],
       [$("older"), "click", () => actions.step(1)],
       [$("typeFilter"), "change", () => actions.setFilter($("typeFilter").value)],
+      [$("search"), "input", () => actions.setQuery($("search").value)],
+      [$("listActive"), "click", () => actions.setArchiveView(false)],
+      [$("listArchived"), "click", () => actions.setArchiveView(true)],
+      [$("more"), "click", () => actions.loadMore()],
       [$("renderer"), "change", () => actions.setRenderer($("renderer").value)],
       [$("viewMode"), "change", () => actions.setViewMode($("viewMode").value)],
       [$("showAll"), "click", () => actions.showAll()],

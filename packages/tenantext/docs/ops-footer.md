@@ -14,7 +14,7 @@ All rows are the Pi footer below the editor. Layout v4 sets no widget. In layout
 | 2 Model | `example-provider/example-model · high` on the left: provider muted, model in text weight, thinking level bold. Usage and costs stay on the right | From 40 columns |
 | 3 Location and repository | Directory name, branch, original `pwd`, changed `cwd`, and Git facts on the left. Right: agent state, `queued`, duration, session name, `@host`, and the `/ops-footer report` hint (on a narrow row its short cue `report`) | From 40 columns |
 | 4 Context bar | Proportional `sys`, `prompt`, `assistant`, `think`, `tools`, and `free` blocks; threshold markers; totals inside the bar | Always |
-| 5 and later: Quota | One row per provider family: all Codex accounts (`Codex1 · Codex2 · ...`) on one row, then all Claude accounts, then `Copilot`, `Antigravity` and `OpenRouter`. A Copilot-only machine has one Copilot row | When quotas exist and the row budget permits |
+| 5 and later: Quota | One row per provider family: all Codex accounts (`Codex1 · Codex2 · ...`) on one row, then one row for each Claude account, then `Copilot`, `Antigravity` and `OpenRouter`. A Copilot-only machine has one Copilot row | When quotas exist and the row budget permits |
 | Right of the quota rows: Memory | OpenViking connectivity and activity; LLM Wiki status, assigned model, and manual capture advice below it; OpenKnowledge (okknow) state and activity below that; the servr state below OpenKnowledge. In layout v3 this place is directly below the costs | When an integration is present or the `servr` CLI reports a state |
 | Last: Services and alerts | Failed or stale services, MCP problems, pending prompts, blocked work, reviews, deployments, flagged output, footer conflict | When it has content |
 
@@ -60,19 +60,23 @@ An alert appears only for actionable or threshold-crossed state. Steady healthy 
 
 ### Quota rows
 
-Each provider family has one row: all Codex accounts on one row, all Claude accounts on the next row, then one row each for `Copilot`, `Antigravity` and `OpenRouter`. The families keep the identity order below. On a row, the accounts stand in identity order with ` · ` between them:
+Each provider family has one row, except Claude: all Codex accounts on one row, then one row for each Claude account, then one row each for `Copilot`, `Antigravity` and `OpenRouter`. The families keep the identity order below. On a row with two or more accounts, the accounts stand in identity order with ` · ` between them:
 
 ```text
 Codex1   [7d 80%] ↺ 6d 5h  end 10-05 · Codex2 [7d 60%] ↺ 5d 5h  ◂ routed · Codex3 [7d 45%] ↺ 2d 5h
-Claude1* [7d 41%] ↺ 4d 5h   [fable 78%] ↺ 4d 5h · Claude2 [7d 70%] ↺ 4d 5h [fable 90%] ↺ 4d 5h · Claude3 [⚠ 7d 20%] ↺ 4d 5h [fable 50%] ↺ 4d 5h
+Claude1* [7d 41%]   ↺ 4d 5h   [fable 78%] ↺ 4d 5h
+Claude2  [7d 70%]   ↺ 4d 5h   [fable 90%] ↺ 4d 5h
+Claude3  [⚠ 7d 20%] ↺ 4d 5h   [fable 50%] ↺ 4d 5h
 Copilot  [premium 83%] ↺ 8d 17h
 ```
+
+The Claude accounts stand one below the other, so their chips line up in columns: the first chip, its reset and the second chip. With full account labels, the minimum chip width is ten cells. With short labels, it can drop to eight. Color chips always use at least the minimum width. Without color, the footer pads each chip before a later chip to that width when the row has room. With full labels, `[7d 41%]` and `[⚠ 7d 20%]` then take the same width. A chip wider than the minimum, for example `[✗ sonnet 10%]`, moves the later chips of its row, with and without color. One Claude account takes one row, as before. The stack has no setting. When the row budget cannot hold the stack, the Claude accounts share one row again; see [Row budget for quota rows](#row-budget-for-quota-rows).
 
 Each account keeps its label, its chips, its resets, its period end and its marks (`no login`, `✗ error`, `*`, `◂ routed`). An account without windows and without an error takes no place, except a configured Codex account that has no login.
 
 The first account of each row pads its label to one width, and pads a relative reset before a later chip to one width. So the first chips line up in a column across rows. When the padded form does not fit, the account drops the padding before it drops a reset.
 
-A family row that is wider than the terminal continues on the next row. The row breaks only between two accounts, so no chip is cut. Each account has the form that it has alone on a row of that width: a break never makes the form of an account shorter. Only the period end changes: on a row with two or more accounts it has its short form, see [Subscription period end](#subscription-period-end). A new family always starts a new row.
+A shared row that is wider than the terminal continues on the next row. The row breaks only between two accounts, so no chip is cut. Each account has the form that it has alone on a row of that width: a break never makes the form of an account shorter. Only the period end changes: on a row with two or more accounts it has its short form, see [Subscription period end](#subscription-period-end). A new family always starts a new row.
 
 Accounts appear in identity order: Codex accounts (`Codex1`, then `Codex2`, then later Codex accounts), then Claude accounts, then `Copilot` (short form `CP`), then `Antigravity` (short form `AG`), then `OpenRouter` (short form `OR`). Without an account store of `claude-account`, the Claude account is `Claude` (short form `CL`). With that store, the Claude accounts are `Claude1`, `Claude2` and `Claude3` (short forms `CL1`, `CL2`, `CL3`), and `*` marks the active account; see [Claude accounts](claude-accounts.md#meters). An account appears only when this machine has it: a Codex account needs a `tokenFile` or a stored login, a Claude account needs an Anthropic login that gives a reading, Copilot needs a credential the usage endpoint accepts, Antigravity needs `agy` on the `PATH` with an account sign-in (see [Antigravity limits](#antigravity-limits)), and OpenRouter needs an API key with a budget limit (see [OpenRouter money left](#openrouter-money-left)). The `Antigravity` row shows two weekly chips: `Gemini 7d` from the first group of `agy` whose name starts with `Gemini` ("Gemini Models"), and `Claude 7d` from the first group whose name starts with `Claude` ("Claude and GPT models"). Five-hour buckets are left out; other groups show only in `/ops-footer report`. Severity, remaining quota, reset time, route, and refresh order never reorder accounts. Every window of an account follows its name.
 
@@ -105,7 +109,9 @@ The report keeps every date that a row drops, see [Detailed report](#detailed-re
 
 #### Row budget for quota rows
 
-`maximumRows` is the row budget. The location row, the bar and the model row always stay, so the other rows share `maximumRows` minus 3. The default is 8, so the three fixed rows leave five rows for the quota, memory and services rows. A family row counts as one row, also when it holds three accounts. A family row that continues on a next row counts one row for each line. This is not a limit on the accounts: a machine can have more accounts than rows, and the rules below choose the accounts that stay.
+`maximumRows` is the row budget. The location row, the bar and the model row always stay, so the other rows share `maximumRows` minus 3. The default is 8, so the three fixed rows leave five rows for the quota, memory and services rows. A family row counts as one row, also when it holds three accounts. A family row that continues on a next row counts one row for each line. Each row of the Claude stack counts as one row, so three Claude accounts take two rows more than one shared Claude row. This is not a limit on the accounts: a machine can have more accounts than rows, and the rules below choose the accounts that stay.
+
+The Claude stack stays only when all its rows fit: every account, every memory row and the services alert row that `maximumRows` allows. Else the Claude accounts share one row, as with no stack, and the rules below apply to that row. So the stack never drops an account, a memory row or the services alert row. A stack that fits can still hide an alert window or the route error, for example when a Claude row beside the memory stack takes a narrower form. Then the shared Claude row takes its place when it also fits whole and shows an alert that the stack hides. Else the stack stays and the directory row shows `/ops-footer report`. With the default 8, the Codex row, three Claude rows and the Copilot row take the five rows. At 120 columns the memory rows stand beside them. When the memory rows need rows of their own, or the Codex row continues on a next row, the stack does not fit and the Claude accounts share one row.
 
 When the quota rows do not fit, these rules apply:
 
@@ -141,7 +147,7 @@ At 100 columns or more, these rows share space with the quota rows. Each quota r
 When a family row does not fit beside the stack, the quota rows give way first: the family row continues on the next row, between two accounts. The rows below the stack have the full width again.
 When these breaks make as many rows as the quota rows and the memory rows one below the other, the memory rows give way: they move below the quota rows, right-aligned, and the quota rows use the full width. The memory rows also give way when an account that shows on a full-width row does not fit beside the stack.
 The memory rows also give way when a quota row beside the stack shows fewer alerts than at the full width, or no `+N`: an account can take a narrower form there, which keeps fewer alert windows. They give way only when that costs no account, no memory row and no services alert row within `maximumRows`. Else the rows stay side by side and the directory row shows `/ops-footer report`.
-Side effect: a family row beside the stack leaves less room for its memory row, so the memory row can use a shorter form. For example, at 160 columns with three Codex and three Claude accounts, OpenKnowledge shows `OK ✓ connected` in place of `OpenKnowledge ✓ connected · idle` beside the Claude row. The family row stays whole. `/ops-footer report` keeps the full memory text.
+Side effect: a family row beside the stack leaves less room for its memory row, so the memory row can use a shorter form. For example, at 120 columns with three Codex accounts, OpenViking shows `OV ✓ connected` in place of `OpenViking ✓ connected · idle · synced 3` beside the Codex row. The family row stays whole. `/ops-footer report` keeps the full memory text.
 At narrower widths, memory gets separate right-aligned rows within `maximumRows`.
 
 | Signal | Meaning |

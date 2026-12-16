@@ -26,7 +26,7 @@ import threading
 import time
 import unittest
 from unittest import mock
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 import zlib
 
 from packages.servr.server.walkr_front import PROTOCOL
@@ -52,6 +52,14 @@ HOME=$FAKE_SSH_HOME exec sh -c "$3"
 
 def free_port():
     with socket.socket() as probe:
+        # Try random ports below the usual range for outgoing connections before we ask the system.
+        for _ in range(100):
+            port = 10000 + secrets.randbelow(32768 - 10000)
+            try:
+                probe.bind(('127.0.0.1', port))
+                return port
+            except OSError:
+                continue
         probe.bind(('127.0.0.1', 0))
         return probe.getsockname()[1]
 
@@ -503,7 +511,11 @@ class ServerTests(unittest.TestCase):
         for prefix in ('/a/', '/d/'):
             self.assertEqual(self.uploaded['page.html'].encode(), request(self.port, prefix + self.html)[2])
         write('restore')
-        self.assertEqual(live, state())
+        # A thumbnail can change the list hash between archive and restore.
+        restored = state()
+        self.assertNotEqual(saved['state'], restored['state'])
+        self.assertEqual(live['artifact'], restored['artifact'])
+        self.assertEqual(live['count'], restored['count'])
         self.assertIn(self.html.encode(), request(self.port, '/artifactr')[2])
         self.assertEqual(before, json.loads(path.read_text()))
 
@@ -669,6 +681,148 @@ class ServerTests(unittest.TestCase):
             for mark in marks:
                 self.assertNotIn(markup[mark].encode(), body, (path, mark))
                 self.assertIn(('&lt;' + f'b data-mark=&quot;{mark}&quot;&gt;').encode(), body, (path, mark))
+
+    def test_artifact_lists_keep_the_band_links_theme_picker_and_row_actions(self):
+        from tests.test_servr_walkr import server_modules
+
+        class Controls(HTMLParser):
+            def __init__(self, slug):
+                super().__init__()
+                self.slug = slug
+                self.header = self.row = self.picker = self.has_theme = False
+                self.band_links, self.row_links, self.actions = set(), set(), set()
+                self.button = None
+
+            def handle_starttag(self, tag, attrs):
+                fields = dict(attrs)
+                if tag == 'header':
+                    self.header = True
+                elif tag == 'tr':
+                    self.row = fields.get('data-slug') == self.slug
+                elif self.header and tag == 'a':
+                    self.band_links.add(fields.get('href'))
+                elif self.header and tag == 'select':
+                    self.picker = 'data-theme-picker' in fields
+                elif self.picker and tag == 'option':
+                    self.has_theme = True
+                elif self.row and tag == 'a' and fields.get('aria-hidden') != 'true':
+                    self.row_links.add(fields.get('href'))
+                elif self.row and tag == 'button':
+                    self.action = fields.get('data-action')
+                    self.button = ''
+
+            def handle_data(self, data):
+                if self.button is not None:
+                    self.button += data
+
+            def handle_endtag(self, tag):
+                self.header = self.header and tag != 'header'
+                self.picker = self.picker and tag != 'select'
+                self.row = self.row and tag != 'tr'
+                if self.row and tag == 'button':
+                    self.actions.add(self.action or self.button.strip())
+                    self.button = None
+
+        self.scratch.ok('archive', self.markdown, self.html)
+        slug = self.scratch.upload('trail.html', '<p>Trail</p>', '--repo', 'field-notes')
+        band = {'/', '/logout'} | set(re.findall(r'href="([^"]+)"', server_modules()[0].section_links()))
+        for path, sample, actions in (('/artifactr', slug, {'field-notes', 'Archive'}),
+                                      ('/artifactr/archive', self.markdown, {'restore', 'delete'})):
+            controls = Controls(sample)
+            controls.feed(request(self.port, path)[2].decode())
+            self.assertEqual(band | ({'/artifactr/archive'} if path == '/artifactr' else set()), controls.band_links)
+            self.assertTrue(controls.has_theme)
+            self.assertIn('/v/' + sample, controls.row_links)
+            if path == '/artifactr':
+                self.assertIn('/d/' + sample, controls.row_links)
+            self.assertLessEqual(actions, controls.actions)
+
+    def test_artifact_list_pagers_bracket_multi_page_lists_and_vanish_on_one_page(self):
+        from tests.test_servr_walkr import server_modules
+        store = server_modules()[0].store_lib
+
+        class Pagers(HTMLParser):
+            def __init__(self, path):
+                super().__init__()
+                self.path = path
+                self.in_main = self.in_nav = self.seen_table = self.after_table = False
+                self.before = self.after = None
+                self.live_before = self.live_after = False
+                self._links = None
+                self._live = False
+
+            def handle_starttag(self, tag, attrs):
+                fields = dict(attrs)
+                if tag == 'main':
+                    self.in_main = True
+                elif self.in_main and tag == 'table':
+                    self.seen_table = True
+                elif self.in_main and tag == 'nav':
+                    self.in_nav = True
+                    self._links = set()
+                    self._live = False
+                elif self.in_nav and tag == 'a':
+                    # The destination of the link from the requested page: its path and its query.
+                    target = urlsplit(urljoin(self.path, fields.get('href', '')))
+                    query = parse_qs(target.query, keep_blank_values=True)
+                    self._links.add((target.path, tuple(sorted((k, tuple(v)) for k, v in query.items()))))
+                if self.in_nav and fields.get('aria-live'):
+                    self._live = True
+
+            def handle_endtag(self, tag):
+                if tag == 'main':
+                    self.in_main = False
+                elif self.in_main and tag == 'table':
+                    self.after_table = True
+                elif self.in_nav and tag == 'nav':
+                    if not self.seen_table:
+                        self.before, self.live_before = self._links, self._live
+                    elif self.after_table:
+                        self.after, self.live_after = self._links, self._live
+                    self.in_nav = False
+
+        def parse(path):
+            parsed = Pagers(path)
+            parsed.feed(request(self.port, path)[2].decode())
+            return parsed
+
+        def link(path, **params):
+            return path, tuple(sorted((k, (str(v),)) for k, v in params.items()))
+
+        # An archive with one page has neither a top nor a bottom pager.
+        self.scratch.ok('archive', self.markdown)
+        one = parse('/artifactr/archive')
+        self.assertIsNone(one.before)
+        self.assertIsNone(one.after)
+
+        # Multi-page index (table and gallery) and multi-page archive: both pagers share targets, one live region.
+        for number in range(32):
+            repo = 'other' if number == 0 else 'my repo'
+            store.add_artifact(self.scratch.store, b'<p>x</p>', f'item-{number}.html', 'text/html',
+                               f'Item {number:02}', repo)
+        for number in range(16):
+            meta = store.add_artifact(self.scratch.store, b'<p>a</p>', f'arch-{number}.html', 'text/html',
+                                      f'Arch {number:02}', 'my repo')
+            store.archive_artifact(self.scratch.store, meta['slug'])
+
+        cases = (
+            ('/artifactr?page=1', {link('/artifactr', page=2)}),
+            ('/artifactr?page=2&view=gallery&repo=my+repo',
+             {link('/artifactr', page=1, view='gallery', repo='my repo'),
+              link('/artifactr', page=3, view='gallery', repo='my repo')}),
+            ('/artifactr/archive?page=1', {link('/artifactr/archive', page=2)}),
+            ('/artifactr/archive?page=2', {link('/artifactr/archive', page=1)}),
+        )
+        for path, expected in cases:
+            got = parse(path)
+            self.assertEqual(expected, got.before, path)
+            self.assertEqual(expected, got.after, path)
+            self.assertNotEqual(got.live_before, got.live_after, path)
+
+        # An index filtered down to one page has neither pager.
+        filtered = parse('/artifactr?repo=other')
+        self.assertIsNone(filtered.before)
+        self.assertIsNone(filtered.after)
 
     def test_html_viewer_header_keeps_the_links_theme_picker_and_facts(self):
         class Header(HTMLParser):

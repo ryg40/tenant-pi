@@ -19,7 +19,7 @@ record of the new coordinator). The model and thinking level come from the host 
           Without them it refuses (exit 1), and the state stays off. --notes appends one state line.
   off     turns the state off. --notes appends one state line.
   status  prints one JSON line: the state, the model, the thinking level, and the counts of the ledger.
-  task    writes the derived task: a copy of the main task with each mention of the main result path replaced by
+  task    copies the main task without its Swarm grant, replacing each mention of the main result path with
           the free result path, as <free result without .md>-task.md. Prints one JSON line with the spawn inputs of
           the free reviewer (a Pi coordinator gives them to herdr_spawn, with strict and the task as prompt_file).
           State off: prints {"state": "off"} and writes nothing. A task that does not name the main result path:
@@ -332,6 +332,8 @@ def prepare(opts):
             text = f.read()
     except (OSError, UnicodeError) as exc:
         usage(f"cannot read the main task {task}: {exc}")
+    text = re.sub(r"(?ms)^ {0,3}## Swarm grant[ \t]*$(?:(?:(?!^ {0,3}##[ \t]).)*?"
+                  r"^[ \t]*Load the context-swarm skill[^\n]*\n?|.*?(?=^ {0,3}##[ \t]|\Z))", "", text)
     names = sorted({opts["main_result"], main}, key=len, reverse=True)
     if not any(n in text for n in names):
         skip(subject, repo, "the main task does not name the main result path")

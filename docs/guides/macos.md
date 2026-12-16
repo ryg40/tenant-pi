@@ -30,19 +30,18 @@ Rosetta is not needed for the native tools listed here.
 
 ### Package architecture
 
-A bottle is a prebuilt Homebrew package. The formula links list the macOS versions with native Apple silicon bottles.
-A bottle listing proves package availability, not a successful kit installation.
-Check the formula for your macOS version before installing. Do not infer support for an older macOS release.
+A bottle is a prebuilt Homebrew package. On 2026-12-16, all three linked formulas listed `arm64_golden_gate` for macOS 27 (Golden Gate).
+Check the formula for your macOS version before installing. A bottle listing does not prove that the kit runs.
 
 | Suggested package or tool | arm64 status | Use |
 | --- | --- | --- |
-| [git](https://formulae.brew.sh/formula/git) | Native arm64 bottles: macOS 15 (Sequoia), 26 (Tahoe); none for 14 (Sonoma) | Clone and scan history. |
-| [python@3.12](https://formulae.brew.sh/formula/python@3.12) | Native arm64 bottles: macOS 15 (Sequoia), 26 (Tahoe); none for 14 (Sonoma) | Run the kit. |
-| [node@24](https://formulae.brew.sh/formula/node@24) | Native arm64 bottles: macOS 15 (Sequoia), 26 (Tahoe); none for 14 (Sonoma) | Run Pi and build optional packages. |
-| [Betterleaks](https://github.com/betterleaks/betterleaks/releases/tag/v1.9.0) 1.9.0 | The release has a `darwin_arm64` archive; the Homebrew cask `betterleaks/tap/betterleaks@1` installs the command `betterleaks-v1`; version output on a Mac not verified | The scanner of the scan hook. See [the scanner section](#scanner-the-betterleaks-binary). |
+| [git](https://formulae.brew.sh/api/formula/git.json) 2.56.1 | Native bottles: macOS 15, 26 and 27; none for 14 | Clone and scan history. |
+| [python@3.12](https://formulae.brew.sh/api/formula/python@3.12.json) 3.12.16 | Native bottles: macOS 15, 26 and 27; none for 14 | Run the kit. |
+| [node@24](https://formulae.brew.sh/api/formula/node@24.json) 24.24.0 | Native bottles: macOS 15, 26 and 27; none for 14 | Run Pi and build optional packages. |
+| [Betterleaks](https://github.com/betterleaks/betterleaks/releases/tag/v1.9.0) 1.9.0 | The release has a `darwin_arm64` archive. The Homebrew cask `betterleaks/tap/betterleaks@1` installs the command `betterleaks-v1`. | The scanner of the scan hook. See [the scanner section](#scanner-the-betterleaks-binary). |
 | nvm with Node 24 | Not verified here; nvm is a shell version manager, not a native bottle | Optional per-user alternative to Homebrew Node; initialize nvm in `~/.zshrc`. |
 | Xcode Command Line Tools | Not verified here; Apple supplies the toolchain, not a Homebrew bottle | Compile native addons when needed. |
-| Pi and the npm modules | Not verified on arm64; npm packages, not Homebrew bottles | Install only the modules that you want. |
+| Pi and the npm modules | Pi loaded [a profile on arm64](#observed-install). This did not test each module. | Install only the modules that you want. |
 
 ## Prerequisites
 
@@ -82,7 +81,7 @@ nvm install 24 && nvm use 24
 The first line installs nvm `v0.40.8` into `~/.nvm`. Before you run it, read the release page <https://github.com/nvm-sh/nvm/releases/tag/v0.40.8> and the script at the URL of the first line. The kit gives no checksum for the script.
 When `nvm` is already a command in your zsh, run the third line only.
 
-The kit never edits a shell startup file. Make one of two choices:
+Choose how zsh loads nvm:
 
 - Option one: run the first line without `PROFILE=/dev/null`. The nvm install script then adds the nvm lines to `~/.zshrc`, never `~/.bashrc`. Run `touch ~/.zshrc` first when the file is absent. Run `exec zsh` after the install to reload the file.
 - Option two: keep `PROFILE=/dev/null`. The script prints `Profile not found` and edits no file. Run `. "$HOME/.nvm/nvm.sh"` in each zsh that runs a kit command or starts Pi.
@@ -90,33 +89,49 @@ The kit never edits a shell startup file. Make one of two choices:
 Repeat the Node version and architecture checks after selecting it.
 Not verified: this nvm route on macOS with the kit.
 
-### Pi
+### Clone the kit and install Pi
 
-Install Pi with the line of [the prerequisites](../../INSTALL.md#prerequisites), from the kit root `"$HOME/tenant-pi"`.
+[Clone the kit](../../INSTALL.md#clone) before you install Pi. The install command reads the Pi version from `config/manifest.json` in the clone.
 
-Warning: a global install replaces the `pi` command for every profile of the user.
+Warning: a global install can replace the `pi` command that other profiles use.
 
-Use the user-owned prefix of INSTALL.md if the global prefix is not writable or replacement is not wanted.
-Do not run npm with `sudo` to work around that check.
+Use the npm command in [the prerequisites](../../INSTALL.md#prerequisites).
+Put `--prefix "$HOME/.npm-global"` before `--` for a separate install.
+Run the command from `"$HOME/tenant-pi"`.
+If you use that prefix, run `export PATH="$HOME/.npm-global/bin:$PATH"` before the version check.
+Do not run npm with `sudo`.
 Then run `python3 scripts/check_runtime.py`.
 
-## Clone and install.sh
+## Run install.sh
 
-Follow [the clone](../../INSTALL.md#clone) and [install.sh](../../INSTALL.md#run-installsh) unchanged.
-`install.sh` is a POSIX `sh` script; macOS runs it with its `/bin/sh`.
+Follow [the installer instructions](../../INSTALL.md#run-installsh). Run `./install.sh` from zsh. macOS runs the script with `/bin/sh`.
 It resolves `/tmp` and `/var` links on its own, so a profile under `/tmp` is checked in its `/private/...` form.
+
+The kit edits the selected shell startup file after approval.
+With `--shell none`, it leaves that file alone. It also leaves all launchers and aliases alone.
+With `--shell zsh`, the kit manages [aliases](../../INSTALL.md#default-commands) for `pi`, `pi-core` and the profile name.
+For optional commands such as `servr` and `okknow`, add `export PATH="$PATH:$HOME/.local/bin"` to `~/.zshrc`. Open a new interactive shell to load the aliases and the updated `PATH`.
 
 ## Optional modules
 
-Follow [the optional modules](../../INSTALL.md#optional-modules) unchanged. Run only the lines of the modules that you want.
+Run only the lines for the [optional modules](../../INSTALL.md#optional-modules) that you want.
 
-Do not run the `computer-use` line on macOS. Its package supports Linux only. `install.sh --with computer-use` stops on macOS before its first write. The computer-use module for macOS is `computer-use-macos`. Read [computer use on macOS](modules.md#computer-use-on-macos) first: screenshots, accessibility text and typed text go to the model provider, and the module is not verified on a Mac, and Cua Driver sends telemetry by default. Install it into an existing profile, in zsh:
+For `aws-core` with `mcp` or `mcp-codemode`, run `brew install uv` first. The [AWS MCP server](aws-agent-toolkit.md) starts with `uvx`, which `uv` provides.
+
+Use `computer-use-macos` instead of the Linux-only `computer-use`. On macOS, `install.sh --with computer-use` stops before its first write. Read [computer use on macOS](modules.md#computer-use-on-macos) first.
+
+Warning: the model provider receives screenshots, accessibility text and typed text. Cua Driver sends telemetry by default.
+
+The install asks for no macOS grant. The first desktop tool call can prompt for Accessibility and Screen Recording for `CuaDriver.app`.
+Not verified: the desktop tools and the macOS grants.
+
+Warning: The upgrade examples below turn off AWS modules that the kit installed. Include each AWS module you want to keep in `--with`. Include `mcp` or `mcp-codemode` to keep the AWS MCP server.
+
+Install the module into an existing profile in zsh:
 
 ```zsh
 ./install.sh --upgrade main --shell zsh --with computer-use-macos
 ```
-
-The install asks for no macOS grant. At the first desktop tool call, macOS asks you to grant Accessibility and Screen Recording to `CuaDriver.app`.
 
 For OpenKnowledge, install the `okknow` module into an existing profile. Set the origin of your own OpenKnowledge server and the two credential variables in `~/.zshrc` first, then start a new shell:
 
@@ -127,12 +142,14 @@ export OPENKNOWLEDGE_PASSWORD='<password>'
 ```
 
 ```sh
-./install.sh --upgrade <profile> --with okknow
+./install.sh --upgrade main --with okknow
 ```
 
-Add `mcp` to `--with` (`--with mcp,okknow`) for the MCP server `okknow` of the profile. The installer links `~/.local/bin/okknow` and runs `okknow setup`, which probes the origin and writes `~/.config/okknow/config.json`. Without `OKKNOW_ORIGIN`, the wizard asks for the origin in the terminal. Then run `okknow doctor`; its last line must be `doctor: PASS`. See [okknow](modules.md#okknow). Not verified on macOS: the install, the wizard and the CLI.
+Add `mcp` to `--with` (`--with mcp,okknow`) for the MCP server `okknow` of the profile. The installer links `~/.local/bin/okknow` and runs `okknow setup`, which probes the origin and writes `~/.config/okknow/config.json`. Without `OKKNOW_ORIGIN`, the wizard asks for the origin in the terminal. Then run `okknow doctor`; its last line must be `doctor: PASS`. See [okknow](modules.md#okknow). Not verified on macOS: the interactive wizard and the `okknow` CLI with credentials.
 
-The packages `pi-hermes-memory` and `wiki` use the native module `better-sqlite3`. Observed with `better-sqlite3` 13.0.3 and npm 11.19.0 on Linux x64: the package holds prebuilt binaries for `darwin-arm64`, `darwin-x64`, Linux and Windows. It has no install script, so npm compiles nothing. The binaries use Node-API, so one binary loads in Node 24 (`NODE_MODULE_VERSION` 137) and in the Node 26 of Pi-Bolt 1.0.4 to 1.0.6 (147). Not verified on macOS: the `darwin-arm64` binary loads.
+The packages `pi-hermes-memory` and `wiki` use the native module `better-sqlite3`. Observed with `better-sqlite3` 13.0.3 and npm 11.19.0 on Linux x64: the package holds prebuilt binaries for `darwin-arm64`, `darwin-x64`, Linux and Windows. It has no install script, so npm compiles nothing. The binaries use Node-API, so one binary loads in Node 24 (`NODE_MODULE_VERSION` 137) and in the Node 26 of Pi-Bolt 1.0.4 to 1.0.6 (147). Not verified on macOS: the `darwin-arm64` binary of 13.0.3.
+
+The [trial with a temporary home directory](#trial-with-a-temporary-home-directory) loaded `better-sqlite3` 13.2.0 on arm64 despite npm install-script warnings.
 
 The `wiki` package indexes and searches with `@tobilu/qmd`. The `pi` runtime with Node 24 uses `better-sqlite3` and needs no Homebrew SQLite.
 
@@ -145,6 +162,15 @@ xcode-select --install
 Not verified: the native addon build with this toolchain and Node 24 on macOS.
 
 Warning: do not run `npm audit fix` in the profile.
+
+### Local server and Walkr
+
+The local server [servr](../../packages/servr/README.md) provides Artifactr on macOS. With `walkr` installed, both the Walkr Compare and Feedback pages work through servr.
+
+Warning: Do not set a public origin on a shared Mac. Other local users could read Walkr sessions, submit answers and delete archived sessions without signing in.
+
+Run `servr start` by hand after each login.
+On macOS, `servr off` leaves the live Walkr server running. By default, that server stops by itself after 45 minutes without use.
 
 ### Scanner: the Betterleaks binary
 
@@ -161,7 +187,9 @@ Follow [Install Betterleaks](../secret-handling.md#install-betterleaks) with its
 - Install the binary into a directory of your own: `mkdir -p "$HOME/.local/bin"`, then `install -m 755 betterleaks "$HOME/.local/bin/betterleaks"`.
 - Add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc`, and run `exec zsh`. Then `command -v betterleaks` must print the path of the binary.
 
-Not verified: the output of `betterleaks version` on a Mac. Not verified: macOS Gatekeeper accepts the binary without a prompt.
+Check the version with `betterleaks version`. The [macOS trial](#trial-with-a-temporary-home-directory) used this route.
+The archive supplied Betterleaks 1.9.0. The tree scan passed.
+Not verified: macOS Gatekeeper accepts the binary without a prompt.
 
 #### Route 2: the Homebrew cask
 
@@ -208,21 +236,59 @@ A failure leaves the scan `blocked`; do not skip the hook.
 
 ## First start
 
-Follow [the first start](../../INSTALL.md#first-start) unchanged:
+Start Pi from a terminal. An app that you open from Finder or the Dock does not read `~/.zshrc`.
+If you use the [Tenantext gateway](../../INSTALL.md#first-start), export its URL and key in the zsh that starts Pi.
+
+For the default profile, run `pi`. For another profile, run its named launcher.
+In the shell that is already open, use the full launcher path, for example `"$HOME/.local/bin/main"`.
+
+A launcher on `PATH` overrides `PI_CODING_AGENT_DIR`.
+For a start without a launcher, such as after `--shell none`, use the Pi executable itself.
+Replace `/absolute/path/to/pi` with its path:
 
 ```sh
-env -u PI_CODING_AGENT_SESSION_DIR PI_CODING_AGENT_DIR="$HOME/.pi/profiles/main" pi
+env -u PI_CODING_AGENT_SESSION_DIR PI_CODING_AGENT_DIR="$HOME/.pi/profiles/main" /absolute/path/to/pi
 ```
 
-Export a gateway key in the same zsh that starts Pi. In kitty on macOS, this is the zsh of the window.
-An app started from Finder or the Dock does not see the variables of `~/.zshrc`; start Pi from a terminal.
-To keep the start line, add an alias line to `~/.zshrc` yourself.
+### Claude Code
+
+The kit supports a [Claude Code login in the macOS Keychain](../../packages/tenantext/docs/claude-accounts.md). Use your normal macOS home directory.
+
+### Herdr
+
+In a terminal of the Herdr app, the Herdr skill supports [coordinator handoff](../../packages/tenantext/skills/herdr/SPAWN.md#coordinator-handoff) and the task ledger.
+The new coordinator uses the ledger to collect replies to earlier tasks.
+A running job in the coordinator's terminal blocks the handoff until the job ends.
+
+Warning: To proceed sooner, name the job and agree to let it stop when the terminal closes.
 
 ## Test
 
 Follow the check of [the first start](../../INSTALL.md#first-start), including the explicit model choice.
 Record checks as passed, failed, blocked or not run. A skipped command is not evidence.
 Not verified: a complete macOS run of these steps.
+
+### Trial with a temporary home directory
+
+A scratch-home trial on Apple silicon with macOS 27.3 reached the Pi prompt without a login.
+The trial used Homebrew Node 24.24.0, Python 3.12.16 and Pi 1.10.0.
+It ran `./install.sh` from zsh, not `zsh install.sh`.
+Pi installed `fd` and `rg` in the profile. The temporary home had no `~/.pi/agent` directory before or after the trial.
+
+Not verified in this trial: a clean macOS user, a model reply, optional services or desktop control.
+The trial did not cover a new Homebrew install, nvm, the Betterleaks cask or the publish check.
+
+### Observed install
+
+Observed on Apple silicon with the versions below. This was not Gate 6.
+
+| Item | Observation |
+| --- | --- |
+| Versions | macOS 27.3, Pi 1.10.0, Node 24.24.0, Python 3.12.16, `uv` 0.13.15 |
+| Install | `./install.sh --new <profile> --shell zsh` exited with code 0. |
+| Selected modules | `hermes`, `wiki`, `memory`, `okknow`, `servr`, `walkr`, `mcp-codemode`, `aws-core`, `computer-use-macos` |
+| Checks | `scripts/check_runtime.py` reported `match`. Pi loaded the profile. `/tenantext-doctor` reported no errors. |
+| Model reply | After sign-in, `pi -p` returned `READY`. |
 
 ## Evidence that would change the status
 
@@ -231,4 +297,3 @@ It also requires the tests and publish check on that machine.
 Record exact commands, versions, and each check as passed, failed, blocked or not run.
 Record the model reply separately.
 The release maintainer must accept the record before macOS changes from **Not qualified**.
-Bottle listings and this documentation review do not change that status.

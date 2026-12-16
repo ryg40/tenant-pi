@@ -13,7 +13,8 @@ const OUTCOME = /^\*\*OUTCOME\*\* \S(?:.*\S)?$/;
 const ITEM = /^- \*\*\[([1-9][0-9]*)\]\*\* (Done|Failed|Unverified|Running|Blocked|Proposal|Needs approval|Retired): \S(?:.*\S)?$/;
 const WARNING = /^\*\*Warning:\*\* \S(?:.*\S)?$/;
 const NEXT = /^\*\*Next:\*\*$/;
-const ACTION = /^- \*\*\[([a-z]+)\]\*\* (Agent|Owner decides|Owner)(?:, ([^:]+))?: (\S(?:.*\S)?)$/;
+export const ACTION = /^- \*\*\[([a-z]+)\]\*\* (Agent|Owner decides|Owner)(?:, ([^:]+))?: (\S(?:.*\S)?)$/;
+const CONTEXT = /^ {4}- (\S(?:.*\S)?)$/;
 const NONE = /^\*\*Next:\*\* None\. \S(?:.*\S)?$/;
 // Detailed report syntax 1. A heading of level 2, the Next heading, its action and none lines, and the page entry line.
 const HEADING = /^## \S/;
@@ -27,8 +28,8 @@ const ADDED = /^added: \S/;
 const RULE = "---";
 const OWNER_HEADING = "## Owner";
 const AGENT_HEADING = "## Agent";
-const OWNER_ACTION = /^- \*\*\[([A-Z]+)\]\*\* (?:\*([^:*]+):\* )?(Decide|Do): (\S(?:.*\S)?)$/;
-const AGENT_ACTION = /^- \*\*\[([A-Z]+)\]\*\* (?:\*([^:*]+):\* )?(?!\*|(?:Agent|Owner decides|Owner|Decide|Do)[:,])(\S(?:.*\S)?)$/;
+export const OWNER_ACTION = /^- \*\*\[([A-Z]+)\]\*\* (?:\*([^:*]+):\* )?(Decide|Do): (\S(?:.*\S)?)$/;
+export const AGENT_ACTION = /^- \*\*\[([A-Z]+)\]\*\* (?:\*([^:*]+):\* )?(?!\*|(?:Agent|Owner decides|Owner|Decide|Do)[:,])(\S(?:.*\S)?)$/;
 // The start of an action row of syntax 2. Below `## Owner` or `## Agent` it makes an action block, not a subject
 // heading of syntax 1. After the last block it makes the report ambiguous.
 const ROW_START = /^- \*\*\[[A-Z]+\]\*\*(?= )/;
@@ -53,7 +54,7 @@ const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 // of the two readers read some of these characters in different ways, so no reader parses a line that holds one.
 const HIDDEN = /[^\P{Cc}\t]|[\p{Cf}\p{Zl}\p{Zp}]/u;
 
-export interface Action { label: string; actor: "Agent" | "Owner decides" | "Owner"; condition?: string; text: string }
+export interface Action { label: string; actor: "Agent" | "Owner decides" | "Owner"; condition?: string; text: string; context?: string[] }
 export type Report =
   | { status: "missing" }
   | { status: "ambiguous"; detail: string }
@@ -129,6 +130,20 @@ function headline(lines: readonly string[]): number {
   return ADDED.test(lines[first]) ? lines.findIndex((line, i) => i > first && !EMPTY.test(line)) : first;
 }
 
+/** Only the immediately preceding action in this block can own a context line. */
+function appendContext(action: Action, line: string): boolean {
+  const match = CONTEXT.exec(line);
+  if (!match) return false;
+  (action.context ??= []).push(match[1]);
+  return true;
+}
+
+/** An empty line ends the action block. A detached bullet cannot silently drop its context. */
+function detachedContext(lines: readonly string[], end: number): boolean {
+  while (end < lines.length && EMPTY.test(lines[end])) end++;
+  return end < lines.length && CONTEXT.test(lines[end]);
+}
+
 /**
  * Parse detailed report syntax 2: the `---` line, then `## Owner` and `## Agent` in this order, each at most one
  * time and each with one or more action lines. The labels run in one sequence over both sections. No `##` heading
@@ -162,6 +177,7 @@ function parseDetailed2(lines: readonly string[], warning: boolean): Report {
     end = section + 1;
     if (end < lines.length && EMPTY.test(lines[end])) end++;
     for (; end < lines.length && !EMPTY.test(lines[end]); end++) {
+      if (actions.length > count && appendContext(actions[actions.length - 1], lines[end])) continue;
       const match = (owner ? OWNER_ACTION : AGENT_ACTION).exec(lines[end]);
       if (!match) return { status: "ambiguous", detail: "line in an action section matches no pattern" };
       const [found, condition, verb, text] = owner ? match.slice(1) : [match[1], match[2], undefined, match[3]];
@@ -172,6 +188,7 @@ function parseDetailed2(lines: readonly string[], warning: boolean): Report {
     }
     if (actions.length === count) return { status: "ambiguous", detail: "action heading with no action" };
   }
+  if (detachedContext(lines, end)) return { status: "ambiguous", detail: "context after an empty line" };
   if (lines.slice(end).some(line => LATE_ROW.test(line))) return { status: "ambiguous", detail: "action row after an empty line" };
   return { status: "next", items: new Map(), actions, warning, unsafe: lines.slice(first, end).some(line => UNSAFE.test(line)) };
 }
@@ -252,15 +269,18 @@ export function parseReport(text: string): Report {
   let unsafe = UNSAFE.test(lines[heads[0]]);
   // 0 items, 1 warnings, 2 next actions, 3 after the none line. The block ends at an empty line after stage 2 or 3.
   let stage = 0;
-  for (const line of lines.slice(heads[0] + 1)) {
+  for (let i = heads[0] + 1; i < lines.length; i++) {
+    const line = lines[i];
     if (EMPTY.test(line)) {
       if (stage === 2 && actions.length === 0) return { status: "ambiguous", detail: "next line with no action below it" };
+      if (stage === 2 && detachedContext(lines, i)) return { status: "ambiguous", detail: "context after an empty line" };
       if (stage >= 2) break;
       continue;
     }
     unsafe ||= UNSAFE.test(line);
     let match: RegExpExecArray | null;
     if (stage === 3) return { status: "ambiguous", detail: "line after the none line" };
+    if (actions.length && appendContext(actions[actions.length - 1], line)) continue;
     if (NONE.test(line)) {
       if (stage === 2) return { status: "ambiguous", detail: "second next line" };
       stage = 3;

@@ -19,8 +19,8 @@
       <button type="button" id="toggleList" class="btn-ghost cmp-sessions-toggle" aria-expanded="true" aria-controls="list">Sessions <span class="cmp-badge cmp-badge-wait" id="waitCount" hidden></span> <span class="cmp-badge" id="newCount" hidden></span></button>
       <span class="cmp-bar-end">
         <span class="cmp-bar-group cmp-bar-step">
-          <button type="button" id="newer" class="btn-ghost" title="Show the next newer session">Newer</button>
-          <button type="button" id="older" class="btn-ghost" title="Show the next older session">Older</button>
+          <button type="button" id="newer" class="btn-ghost" title="Show the previous session in the list">Previous</button>
+          <button type="button" id="older" class="btn-ghost" title="Show the next session in the list">Next</button>
         </span>
         <span class="cmp-bar-group">
           <label><span>Workflow</span><select id="typeFilter"><option value="">All workflows</option></select></label>
@@ -49,9 +49,20 @@
       </span>
     </header>
 
-    <aside class="cmp-list" id="list" aria-label="Sessions, newest first">
+    <aside class="cmp-list" id="list" aria-label="Sessions, waiting first">
+      <div class="cmp-list-tools">
+        <input type="search" id="search" placeholder="Search sessions" aria-label="Search sessions by title, origin, workflow or ID" autocomplete="off" spellcheck="false">
+        <div class="cmp-list-views" role="group" aria-label="Show">
+          <button type="button" id="listActive" class="btn-ghost" aria-pressed="true">Sessions</button>
+          <button type="button" id="listArchived" class="btn-ghost" aria-pressed="false">Archived</button>
+        </div>
+      </div>
       <ol id="sessions"></ol>
       <p id="empty" hidden>No session yet.</p>
+      <div class="cmp-list-foot">
+        <p id="rowCount" role="status"></p>
+        <button type="button" id="more" class="btn-ghost" hidden>Load more</button>
+      </div>
     </aside>
 
     <main class="cmp-main">

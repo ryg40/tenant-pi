@@ -2,7 +2,7 @@
 
 `<pin>` is `runtime.piVersion` in `config/manifest.json`. Read that field for the current value.
 
-Each component of `config/manifest.json` is one module of the kit. The core install of [install.sh](../../INSTALL.md#run-installsh) loads `core`, every component of `packages/tenantext` and the question extension. Each other module is one `pi install` line of [the optional modules](../../INSTALL.md#optional-modules). In a terminal, `install.sh` shows each module on [one screen](../../INSTALL.md#choose-on-one-screen), with its state, its plan and the effect of on and off.
+Each component of `config/manifest.json` is one module of the kit. The core install of [install.sh](../../INSTALL.md#run-installsh) loads `core`, every component of `packages/tenantext` and the question extension. See [the optional modules](../../INSTALL.md#optional-modules) for each install command. For `servr` and `walkr`, use `install.sh` instead of `pi install`. In a terminal, `install.sh` shows each module on [one screen](../../INSTALL.md#choose-on-one-screen), with its state, its plan and the effect of on and off.
 
 The manifest is the state of this release. It is not a claim that a module works on a clean client.
 
@@ -32,6 +32,7 @@ Facts that hold for every component:
 - An in-tree (`tree`) module points at the package directory of the clone by its path. Keep the clone in place.
 - `copilot-usage`, `anthropic-usage` and `doctor` read login files, environment tokens and the `gh` login of the account. When a login exists, they send its token to the usage endpoint of the provider (source reading). Switch them off with `/resources` when you do not agree to that.
 - `end-turn-dialog` can add one model request before a reply ends. It needs dummies on and a coordinator role from Herdr. It skips unknown roles, task sessions and turns that already called the question tool, even on cancel. Pi needs an active `ask_user_question` tool and a user interface. The full edition also has a Claude Code Stop hook for `AskUserQuestion`. Set `TENANTEXT_END_TURN_DIALOG=off` before launch to disable both reminders. The agent still asks about ready actions.
+- `report-colors` fades the context text below Owner and Agent actions in Pi. Each bullet mark lines up with the first letter after the label. Inline code and bullet marks keep their theme colors. Pi changes neither the saved text nor the model input. The Claude Code plugin uses the same alignment. agy sets its own indent.
 - `next-prompt` shows the next action of the final dummies report as faint text in the empty editor of a coordinator session. It makes no model call and no request; see [its document](../../packages/tenantext/docs/next-prompt.md).
   It needs DUMMIES on for Pi; see [DUMMIES](#dummies).
 - `command-rules` blocks a shell command that matches a deny rule. The first rule denies `find / *` and sends the agent to `rg`. In Pi and Claude Code, it denies `credsync allow` as the command to run, not a mention in an argument. It accepts executable paths, leading assignments, and one `sudo` or `env` prefix with options and assignments. Only the owner approves projects, in an owner terminal. With the same prefixes, it denies the AWS CLI read of a Secrets Manager secret value (`secretsmanager` with `get-secret-value` or `batch-get-secret-value`), also with global options before the service or the operation. The rule is in each profile, with or without an AWS row: the rule table cannot depend on a module. It makes no model call and no request.
@@ -171,7 +172,7 @@ The pin moves in three places: the manifest spec, the line of each Pi profile, a
 
 The `computer-use-macos` module is the npm package `@amaster.ai/pi-computer-use` 0.1.46, a Pi extension for Cua Driver 0.65.0, with the skill `computer-use`. On macOS, npm installs its optional runtime `@amaster.ai/pi-computer-use-cua-driver-darwin-universal` 0.1.5. That runtime holds `CuaDriver.app` of the upstream release, signed by upstream (bundle ID `com.trycua.driver`), as a universal binary for Apple silicon (arm64) and Intel (x86_64). The `Info.plist` of the app names macOS 13.0 as the minimum. Its manifest status is `unverified`.
 
-Status: not verified on a Mac. The checks of the kit are source checks only: the exact pin, the install into a profile, the default settings and the extension load. The qualification step of the update path installs and loads the module only when it runs on macOS. The live desktop qualification waits for a Mac check that the owner approves.
+An [install on Apple silicon](macos.md#observed-install) included this module. Not verified: desktop control and the macOS grants. The checks of the kit are source checks only: the exact pin, the install into a profile, the default settings and the extension load. The qualification step of the update path installs and loads the module only when it runs on macOS. The live desktop qualification waits for a Mac check that the owner approves.
 
 The package gives Pi native `computer_use_*` tools. The tools list apps and windows, read the accessibility tree of a window, take screenshots, and send clicks, keys, text and drags to a window. Screenshots, accessibility text and the text that the agent types go into the conversation, and so to the model provider.
 
@@ -241,7 +242,9 @@ sh install.sh --new codemode --shell bash --with mcp-codemode --yes
 sh install.sh --upgrade codemode --shell bash --with mcp-codemode
 ```
 
-The module installs no package. It adds `+codemode` to `defaultTools` in the settings, and it removes the adapter package, `-builtin:mcp` and `-builtin:codemode`. The kit entries that it writes to `mcp.json` (okknow, and aws-mcp with `aws-core`) have `codemode` exposure.
+The module installs no package. It adds `+codemode` to `defaultTools` in the settings. It removes the adapter package entry, `-builtin:mcp` and `-builtin:codemode` from the settings. The kit entries that it writes to `mcp.json` (okknow, and aws-mcp with `aws-core`) have `codemode` exposure.
+
+The installer runs `pi install` for each selected npm module. It then checks for `pi-mcp-adapter` files that an earlier switch left in `<profile>/npm/`. Cleanup requires a version 2 or 3 `package-lock.json` or `npm-shrinkwrap.json` in that folder. If the lock is missing, the adapter is an npm alias or package names disagree, the installer skips cleanup. It also skips cleanup if another entry lists the adapter. It explains each skip. Before removal, it backs up the adapter files in `<profile>/backups/mcp-npm-<suffix>/`.
 
 ### The switch of an adapter profile
 
@@ -290,6 +293,8 @@ python3 scripts/mcp_to_native.py --restore "$HOME/.pi/profiles/codemode/backups/
 ```
 
 The restore puts back each saved file with its old bytes and mode: the adapter file, the settings with the adapter package and `-builtin:mcp`, `mcp-onboarding.json` and `kit-aws.json`. A file that was `absent`, for example the new `mcp.json`, moves into the backup folder as `after-mcp.json`; the tool deletes no file. The adapter then does not import it. The tool refuses a folder that it restored before, or a saved file whose SHA-256 differs from `backup.json`.
+
+The restore does not reinstall the adapter. If needed, run the [adapter install command](../../INSTALL.md#optional-modules) for your profile.
 
 The restore returns the state of the moment of the backup. A later change, for example a module that you installed after the switch, is not in the restored files. The tool keeps each current file that differs from its saved copy in the backup folder as `after-<name>` (mode 0600) before it puts the saved copy back, so nothing is lost. Copy a later change back from there by hand. When an `after-<name>` file exists already, the tool refuses and changes no file.
 
@@ -400,7 +405,9 @@ To remove the module: run `servr off`. Then delete the `packages/servr` entry fr
 
 A host with an install of an earlier kit version runs `servr migrate` one time after the update: see [the servr rename](../../UPDATE.md#the-servr-rename).
 
-Verified by hand in the web view of Sheprd on Linux, with Servo 0.8.0 and through an SSH port forward, before the pages got the Torch design and the previews on demand: the index, the viewer, the code colors and the gallery. A click on a link failed there while the web view held a Ctrl key state from an earlier key combination: the web view then asked for a new window, and Sheprd refused it. Not verified: the pages of now in the web view of Sheprd (the Torch design and its theme script, the paged index with stored pictures, and the frame of a Markdown view, whose address a script sets), which only a Chromium browser showed; `/servr` in a live Pi or Claude Code session, `artifactr open` in a Herdr pane with Sheprd on the same computer, the root page and the page `/walkr` in Sheprd, Sheprd on macOS, and the module on macOS.
+Verified by hand in the web view of Sheprd on Linux, with Servo 0.8.0 and through an SSH port forward, before the pages got the Torch design and the previews on demand: the index, the viewer, the code colors and the gallery. A click on a link failed there while the web view held a Ctrl key state from an earlier key combination: the web view then asked for a new window, and Sheprd refused it. Not verified: the pages of now in the web view of Sheprd (the Torch design and its theme script, the paged index with stored pictures, and the frame of a Markdown view, whose address a script sets), which only a Chromium browser showed; `/servr` in a live Pi or Claude Code session, `artifactr open` in a Herdr pane with Sheprd on the same computer, the root page and the page `/walkr` in Sheprd, and Sheprd on macOS.
+
+A [local macOS trial](macos.md#local-server-and-walkr) used a file for the login key. The trial checked Artifactr uploads, viewing, archive and restore without a browser.
 
 ## heliumpublic
 
@@ -502,7 +509,8 @@ Warning: with `HUMAN_REVIEW_BIND=0.0.0.0`, each device of your networks can reac
 
 To remove the module: run no step of the kit. Delete the links `walkr`, `walkr-compare` and `walkr-feedback` in `~/.local/bin` that point to the Walkr package. For skills and prompts, remove only the unchanged files that Walkr setup recorded in each `.walkr-setup.json`, then its manifest. Keep user-owned skill folders and their contents. The next run of the installer with `agy` and without `walkr` removes the five Walkr skill links of the kit in `~/.gemini/config/skills/`.
 
-Not verified: a Walkr workflow in a Pi session from this package, and the module on macOS, also its app build step.
+A [local macOS trial](macos.md#local-server-and-walkr) opened Compare and Feedback through servr. The `wait` command for each page received the answer that the trial sent through the page API.
+Not verified: a Walkr workflow in a Pi session from this package or the optional app build on macOS.
 
 ## memory
 
@@ -609,7 +617,7 @@ The kit never touches `~/.gemini/GEMINI.md`; that file stays yours. To turn DUMM
 python3 <clone>/packages/tenantext/skills/coordinator-skills/dummies/scripts/state.py on --harness agy --autostart
 ```
 
-An `agy` coordinator session writes the DUMMIES report (Claude Code, Pi and `agy` use the same compact form) and logs the page entry when the log is on.
+An `agy` coordinator session writes the DUMMIES report (Claude Code, Pi and `agy` use the same compact form) and logs the page entry when the log is on. The writer highlights the action text of each Owner row with one inline code span. Any URL follows the span as plain text.
 
 Terms of the Antigravity service: the module installs files only. It never reads, copies, moves or prints the Antigravity login. Under `~/.gemini/antigravity-cli/`, `settings.json` is the only existing file that it reads or edits (it writes a backup and a temporary file beside it), and only for `permissions.allow` and `statusLine`. The status line script never opens `settings.json` or a login file of `agy`. No part of the kit runs `agy -p` or `agy acp` behind a model endpoint. The module never writes the model of `agy`.
 
@@ -655,7 +663,7 @@ The Pi profile is the reference. The Claude Code form of the kit carries each co
 | `tenantext` | The `SessionStart` hook of the Simplified English rules, `/ste`, and the panel above the prompt: the watch row of the herdr skill and the effort switch (alt+e) | The `tenantext` plugin. The keys of the panel: the opt-in installer `install-statusline.mjs apply`; see [Claude Code panel](../../packages/tenantext/README.md#claude-code-panel) |
 | `ops-footer`, `context-meter`, `codex-accounts`, `copilot-usage`, `anthropic-usage` | The `ops-footer` status line `packages/tenantext/claude-code/scripts/statusline-pi-footer.mjs` | Opt-in installer `node packages/tenantext/claude-code/install-statusline.mjs apply`; see [Claude Code status line](../../packages/tenantext/README.md#claude-code-status-line) |
 | `herdr` | The skill, `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator` and `/tenantext:free-review` | The skill: a link of `install.sh`, or the plugin. The commands: the plugin; without the plugin, the installer of the skill links `/spawn_agent`, `/handoff_coordinator` and `/free-review`. See [the commands of the herdr skill](../herdr-setup.md#the-commands-of-the-herdr-skill) |
-| `coordinator-skills`, `knowledge-skills`, `tracker-site`, `side-browser` | The skills | The links of `install.sh`, or the plugin |
+| `coordinator-skills`, `knowledge-skills`, `tracker-site` | The skills | The links of `install.sh`, or the plugin |
 | `okknow` | The skill; the MCP server is a step of the user | The link of `install.sh --with okknow` |
 | `servr`, `artifactr` | The skills `servr` and `artifactr` | The links of `install.sh --with servr` |
 | `heliumpublic` | The skill `heliumpublic` | The link of `install.sh --with heliumpublic` |

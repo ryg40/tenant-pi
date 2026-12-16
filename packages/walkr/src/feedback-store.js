@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { canonical, capture, fail, hash, id, inspect, readBytes } from "./store-files.js";
+import { ARCHIVED, LISTED, deleteSession, moveSession, privateDir, syncDir } from "./store-archive.js";
 import { isCanonicalAbsolute } from "./canonical-path.js";
 import { POSIX_ONLY_CODE, posixOnlyRefusal } from "./posix-only.js";
 import { PICKR_LIMITS, legacyRatingOnly, shownMarks } from "./pickr.js";
@@ -372,8 +373,9 @@ function nextRoundOf(previous, docs) {
 }
 
 /**
- * Durable Feedback sessions: one record per session under <root>/sessions/<session-id>/session.json.
- * One server process owns a root. Records are replaced atomically and never deleted by this store.
+ * Durable Feedback sessions: one record per session under <root>/sessions/<session-id>/session.json, or under
+ * <root>/archive/<session-id>/ after the owner archived it (src/store-archive.js). One server process owns a root.
+ * Records are replaced atomically. Only `remove`, a call of the owner, deletes one.
  */
 export class FeedbackStore {
   #root;
@@ -396,8 +398,8 @@ export class FeedbackStore {
     return next;
   }
 
-  #sessionsDir() { return path.join(this.#root, "sessions"); }
-  #sessionDir(sessionId) { return path.join(this.#sessionsDir(), sessionName(sessionId)); }
+  #sessionsDir(place = LISTED) { return path.join(this.#root, place); }
+  #sessionDir(sessionId, place = LISTED) { return path.join(this.#sessionsDir(place), sessionName(sessionId)); }
 
   async #ensureRoot(create) {
     const missing = [];
@@ -419,29 +421,23 @@ export class FeedbackStore {
     }
   }
 
-  async #privateDir(dir) {
-    try { await inspect(dir, true, true); return; }
-    catch (error) { if (error.code !== "ENOENT") throw error; }
-    await fs.mkdir(dir, { mode: 0o700 });
-    await inspect(dir, true, true);
-  }
-
-  async #syncDir(dir) {
-    const handle = await fs.open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-    try { await handle.sync(); } finally { await handle.close(); }
-  }
-
   async #confirm(...dirs) {
-    try { for (const dir of dirs) await this.#syncDir(dir); }
+    try { for (const dir of dirs) await syncDir(dir); }
     catch (error) { fail("COMMIT_UNCERTAIN", "The save is not confirmed on disk. Retry the exact original request and action ID.", { reason: error.code || "UNKNOWN" }); }
   }
 
-  async #load(sessionId) {
-    const dir = this.#sessionDir(sessionId);
+  /** The record of a session in one place of the root. With no place: in the list, else in the archive. */
+  async #load(sessionId, place = null) {
+    if (!place) {
+      try { return await this.#load(sessionId, LISTED); }
+      catch (error) { if (error.code !== "NOT_FOUND") throw error; }
+      return this.#load(sessionId, ARCHIVED);
+    }
+    const dir = this.#sessionDir(sessionId, place);
     let bytes;
     try {
       await this.#ensureRoot(false);
-      for (const part of [this.#sessionsDir(), dir]) await inspect(part, true, true);
+      for (const part of [this.#sessionsDir(place), dir]) await inspect(part, true, true);
       bytes = await readBytes(path.join(dir, RECORD), true);
     } catch (error) {
       if (error.code === "ENOENT" || error.code === "NOT_FOUND") fail("NOT_FOUND", "The Feedback session does not exist.");
@@ -479,7 +475,7 @@ export class FeedbackStore {
       replacing = true;
       await fs.rename(temporary, file);
       owned = false;
-      await this.#syncDir(dir);
+      await syncDir(dir);
     } catch (error) {
       if (replacing) fail("COMMIT_UNCERTAIN", "The save may have committed. Retry the exact original request and action ID.", { reason: error.code || "UNKNOWN" });
       if (error.name === "StoreError") throw error;
@@ -490,59 +486,95 @@ export class FeedbackStore {
     }
   }
 
-  #mutate(sessionId, change) {
+  #mutate(sessionId, change, { restore = false } = {}) {
     return this.run(async () => {
       const { doc, bytes, dir } = await this.#load(sessionId);
       const next = structuredClone(doc);
       const result = change(next);
-      if (result.replay) { await this.#confirm(dir); return { result: result.value, view: view(doc) }; }
-      next.revision += 1;
-      next.updatedAt = now();
-      if (result.onCommit) result.onCommit(next);
-      await this.#commit(dir, next, bytes);
-      return { result: result.value, view: view(next) };
+      if (result.replay) {
+        await this.#confirm(dir);
+      } else {
+        next.revision += 1;
+        next.updatedAt = now();
+        if (result.onCommit) result.onCommit(next);
+        await this.#commit(dir, next, bytes);
+      }
+      // Save the round and its action ID before the move. A replay must also retry both parent
+      // folder syncs if the rename succeeded but its confirmation failed.
+      if (restore && (result.replay || dir === this.#sessionDir(sessionId, ARCHIVED))) {
+        await moveSession(this.#root, sessionId, LISTED, "Feedback");
+      }
+      return { result: result.value, view: view(result.replay ? doc : next) };
     });
   }
 
-  async #sessions() {
-    let names;
+  /** The session IDs of one place, oldest first. A missing root or folder gives none. */
+  async #names(place) {
     try {
       await this.#ensureRoot(false);
-      await inspect(this.#sessionsDir(), true, true);
-      names = await fs.readdir(this.#sessionsDir());
+      await inspect(this.#sessionsDir(place), true, true);
+      return (await fs.readdir(this.#sessionsDir(place))).filter((entry) => SESSION.test(entry)).sort();
     } catch (error) {
       if (error.code === "ENOENT" || error.code === "NOT_FOUND") return [];
       throw error;
     }
-    const docs = [];
-    for (const name of names.filter((entry) => SESSION.test(entry)).sort()) {
-      try { docs.push((await this.#load(name)).doc); }
+  }
+
+  async #sessions(place) {
+    const found = [];
+    for (const name of await this.#names(place)) {
+      try {
+        const { doc, dir } = await this.#load(name, place);
+        found.push({ doc, dir });
+      }
+      // A directory without a record is an interrupted create. It is kept, never deleted, and holds no result.
       catch (error) { if (error.code !== "NOT_FOUND") throw error; }
     }
-    return docs;
+    return found;
   }
 
+  /** The session list: one summary per session, oldest first. A session ID starts with its creation time. */
   async list() {
-    return (await this.run(() => this.#sessions())).map(summary);
+    return (await this.run(() => this.#sessions(LISTED))).map((entry) => summary(entry.doc));
   }
 
-  async history() {
+  /**
+   * The rows of the page: one summary per session, oldest first, like `list`. With `archived`, the sessions of the
+   * archive. A record that cannot be read gives one entry with an error code instead of a failure of the whole list.
+   * A missing root gives no entry. It writes nothing.
+   */
+  async history({ archived = false } = {}) {
+    const place = archived ? ARCHIVED : LISTED;
     return this.run(async () => {
-      let names;
-      try {
-        await this.#ensureRoot(false);
-        await inspect(this.#sessionsDir(), true, true);
-        names = await fs.readdir(this.#sessionsDir());
-      } catch (error) {
-        if (error.code === "ENOENT" || error.code === "NOT_FOUND") return [];
-        throw error;
-      }
       const rows = [];
-      for (const name of names.filter((entry) => SESSION.test(entry)).sort()) {
-        try { rows.push(summary((await this.#load(name)).doc)); }
+      for (const name of await this.#names(place)) {
+        try { rows.push(summary((await this.#load(name, place)).doc)); }
         catch (error) { if (error.code !== "NOT_FOUND") rows.push({ sessionId: name, error: error.code || "UNREADABLE" }); }
       }
       return rows;
+    });
+  }
+
+  #move(sessionId, to) {
+    sessionName(sessionId);
+    return this.run(async () => {
+      await this.#ensureRoot(false);
+      return { result: await moveSession(this.#root, sessionId, to, "Feedback") };
+    });
+  }
+
+  /** Owner: take a session out of the list. Its record keeps its bytes, and each other call still finds it. */
+  archive(sessionId) { return this.#move(sessionId, ARCHIVED); }
+
+  /** Owner: put an archived session back in the list. */
+  restore(sessionId) { return this.#move(sessionId, LISTED); }
+
+  /** Owner: delete an archived session for good. Each later call for it answers NOT_FOUND. */
+  remove(sessionId) {
+    sessionName(sessionId);
+    return this.run(async () => {
+      await this.#ensureRoot(false);
+      return { result: await deleteSession(this.#root, sessionId, "Feedback") };
     });
   }
 
@@ -552,17 +584,18 @@ export class FeedbackStore {
     const fields = normalizeCreate(body);
     const requestSha256 = hash(canonical(body));
     return this.run(async () => {
-      const docs = await this.#sessions();
-      for (const doc of docs) {
+      // Also the archive: a repeated create must find its session there, and a next round can follow an archived one.
+      const found = [...await this.#sessions(LISTED), ...await this.#sessions(ARCHIVED)];
+      for (const { doc, dir } of found) {
         if (doc.createAction.actionId === body.actionId) {
           receipt(doc.createAction, requestSha256);
-          await this.#confirm(this.#sessionDir(doc.sessionId), this.#sessionsDir());
+          await this.#confirm(dir, path.dirname(dir));
           return { result: { sessionId: doc.sessionId, replay: true }, view: view(doc) };
         }
       }
-      if (fields.previous) fields.round = nextRoundOf(fields.previous, docs);
+      if (fields.previous) fields.round = nextRoundOf(fields.previous, found.map((entry) => entry.doc));
       await this.#ensureRoot(true);
-      await this.#privateDir(this.#sessionsDir());
+      await privateDir(this.#sessionsDir());
       let sessionId, dir;
       for (let attempt = 0; !dir; attempt += 1) {
         sessionId = `${stamp()}-${randomBytes(6).toString("hex")}`;
@@ -574,7 +607,7 @@ export class FeedbackStore {
         }
       }
       await inspect(dir, true, true);
-      await this.#syncDir(this.#sessionsDir());
+      await syncDir(this.#sessionsDir());
       const createdAt = now();
       const doc = {
         schema: SCHEMA, version: VERSION, sessionId, createdAt, updatedAt: createdAt, revision: 1, status: "open",
@@ -836,7 +869,7 @@ export class FeedbackStore {
       }
       actions.push({ actionId: body.actionId, requestSha256, itemIds, rounds, at });
       return { value: { itemIds, rounds, status: doc.status, replay: false } };
-    });
+    }, { restore: true });
   }
 
   /** Owner: submit one item response or a batch of item responses. The first saved response for each item is final. */

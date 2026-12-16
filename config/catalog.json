@@ -17,7 +17,7 @@
       "name": "core",
       "group": "core",
       "title": "Pi coding agent",
-      "description": "Pi itself, at the version that the kit tested. Each Pi item of this list needs it. Walkr, the Herdr skills and the Claude Code plugin also work without Pi.",
+      "description": "Pi itself, at the version that the kit tested. Each Pi item of this list needs it. Walkr, the Herdr skill and the Claude Code plugin also work without Pi.",
       "when_on": "Pi sends your conversation to the model provider with your login or key, and a request can cost money. Pi writes sessions and logins into the profile and can download a missing search tool. The installer does not install Pi; install it at the pin first.",
       "when_off": "No Pi session starts with this profile. Core cannot be turned off.",
       "default": "on",
@@ -152,6 +152,17 @@
       "description": "Compacts after the run at 400,000 tokens by default, or between turns at a pane limit.",
       "when_on": "TENANTEXT_COMPACT_AT_TOKENS sets the default; 0 or off disables it. TENANTEXT_PANE_COMPACT_AT_TOKENS applies instead at turn end only for TENANTEXT_LIMITS_MODEL.",
       "when_off": "Only Pi's own auto-compaction and /compact compact the session.",
+      "default": "on",
+      "needs": [],
+      "docs": "docs/guides/modules.md"
+    },
+    {
+      "name": "report-colors",
+      "group": "tenantext",
+      "title": "Report colors",
+      "description": "Pi fades context text under Owner and Agent actions.",
+      "when_on": "Each mark lines up with the first letter after the label. Code keeps its color.",
+      "when_off": "Pi draws context bullets like other list items.",
       "default": "on",
       "needs": [],
       "docs": "docs/guides/modules.md"
@@ -441,17 +452,6 @@
       "default": "on",
       "needs": [],
       "docs": "packages/tenantext/docs/herdr-watch.md"
-    },
-    {
-      "name": "side-browser",
-      "group": "herdr",
-      "title": "Herdr app side browser",
-      "description": "A skill that teaches the agent the side-browser command of the Herdr app: show a web page or a local HTML file beside its terminal, reload it, set its width and read its state.",
-      "when_on": "It needs a Herdr app built with the servo feature on Linux, with its browser mod installed; the kit installs neither. The pages that the agent opens load in the browser block of the window, with the cookies and the storage of its web profile.",
-      "when_off": "No side-browser guidance for the agent. The command of the Herdr app stays.",
-      "default": "on",
-      "needs": [],
-      "docs": "docs/herdr-setup.md"
     },
     {
       "name": "questions",

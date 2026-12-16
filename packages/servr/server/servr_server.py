@@ -392,10 +392,11 @@ def index_row(meta):
     return (f'<tr data-key="{e(row_key)}" data-slug="{e(f["slug"])}">'
             f'<td class="thumb"><a href="{view}" tabindex="-1" aria-hidden="true">'
             f'<span class="tile">{e(f["tile"])}</span>{image}</a></td>'
-            f'<td class="name" data-sort="{e(f["title"].lower())}"><a class="title" href="{view}">{e(f["title"])}</a>'
-            f'<span class="file">{e(f["file"])}</span>'
-            f'<a class="download" href="/d/{e(f["slug"])}" download>Download</a> '
-            '<button type="button" class="row-action">Archive</button></td>'
+            f'<td class="name" data-sort="{e(f["title"].lower())}">'
+            f'<div class="title-block"><a class="title" href="{view}">{e(f["title"])}</a>'
+            f'<span class="file">{e(f["file"])}</span></div>'
+            f'<div class="row-actions"><a class="download" href="/d/{e(f["slug"])}" download>Download</a> '
+            '<button type="button" class="row-action remove">Archive</button></div></td>'
             f'<td data-sort="{e(f["label"])}"><span class="type">{e(f["label"])}</span></td>'
             f'<td data-sort="{e(f["repo"].lower())}">{repo_cell}</td>'
             f'<td data-sort="{e(changed)}">{time_tag(changed)}{created}</td>'
@@ -469,23 +470,46 @@ LIST_BAND = """\
 </header>
 <main>
 """
+# Only the two classic Artifactr lists have the phone menu. Keep the status line outside the closed menu.
+ARTIFACTR_BAND = """\
+<body class="artifact-list" data-state="{state}">
+<header class="band">
+<a class="mark" href="/">""" + MARK_NAME + """</a>
+<h1 class="page-name">{title}<span id="list-total" class="phone-only"> ({total})</span></h1>
+<details class="list-menu"><summary aria-controls="list-tools">Menu</summary></details>
+<div id="list-tools">
+{sections}
+<p class="facts">{facts}</p>
+<span class="band-end">""" + THEME_LIST + LOGOUT + """</span>
+</div>
+<p id="note" class="note" role="status" hidden></p>
+</header>
+<main>
+"""
+
 # The page has the table also with no artifact, so the live refresh can add the first row. The tools need the
 # script, so they are hidden until it runs. The gallery view is the same table with other style rules; index.js
 # fills the sort list from the column heads. The button "New only" shows once the band read names the rows that the
-# user has not opened (index.js, web/band-counts.js).
+# user has not opened (index.js, web/band-counts.js). On a phone the button "Filters" opens the panel with the other
+# controls, and its count names the settings of the panel that differ from the default; a wider window shows the panel
+# in the row and no button (index.css).
 INDEX_TABLE = """<div id="tools" class="tools" hidden>
 <input id="filter" class="filter" type="search" placeholder="Filter by title, file, repo or type"
  aria-label="Filter the artifacts" autocomplete="off">
+<button id="filters" class="filters" type="button" aria-expanded="false" aria-controls="filter-panel">Filters<span
+ class="filters-count" hidden></span></button>
+<div id="filter-panel" class="filter-panel">
 <button id="new-only" class="new-only" type="button" aria-pressed="false" hidden>New only</button>
 <label>Repo <select id="repo"><option value="">All repos</option>{repos}</select></label>
 <div id="views" class="views" role="group" aria-label="View"><button type="button" data-view="table"
  aria-pressed="true">Table</button><button type="button" data-view="gallery" aria-pressed="false">Gallery</button></div>
 <label class="sorter">Sort <select id="sort"></select></label>
 </div>
-{pager}
-<p id="empty" class="empty"{empty_hidden}>No artifact is on the main list.</p>
+</div>
+{top_pager}
+<p id="empty" class="empty" tabindex="-1"{empty_hidden}>No artifact is on the main list.</p>
 <p id="nomatch" class="empty" hidden>No artifact matches the filter.</p>
-<table id="artifactr"{table_hidden}>
+<table id="artifactr" data-page="{page}"{table_hidden}>
 <thead><tr>
 <th scope="col" class="thumb"><span class="hidden-label">Preview</span></th>
 <th scope="col" data-column="name" aria-sort="none"><button type="button">Name<span class="dir" aria-hidden="true"></span></button></th>
@@ -498,6 +522,7 @@ INDEX_TABLE = """<div id="tools" class="tools" hidden>
 {rows}
 </tbody>
 </table>
+{bottom_pager}
 """
 
 
@@ -567,26 +592,36 @@ def app_page(handler, name, policy=None, head_transform=None):
     return Answer(200, body, 'text/html; charset=utf-8', headers)
 
 
-def list_head(handler, title, script, state, band_facts):
+def list_head(handler, title, script, state, total, band_facts):
     scripts = page_scripts(handler, f'<script type="module" src="/static/{script}"></script>\n')
     return (PAGE_HEAD.format(title=title, scripts=scripts)
-            + LIST_BAND.format(title=title, state=state, facts=band_facts, sections=section_links('artifactr')))
+            + ARTIFACTR_BAND.format(title=title, state=state, total=total, facts=band_facts,
+                                    sections=section_links('artifactr')))
 
 
-def pager(handler, result):
-    """Previous and next links work without a script, including in the archive."""
+def pager(handler, result, position='top'):
+    """Previous and next links work without a script, including in the archive. Absent on a one-page list."""
     number, pages = result['page'], result['pages']
+    if pages <= 1:
+        return ''
     query = parse_qs(urlsplit(handler.path).query, keep_blank_values=True)
 
     def link(target, label):
         if not 1 <= target <= pages:
-            return f'<span aria-disabled="true">{label}</span>'
+            return f'<span class="pager-btn" aria-disabled="true">{label}</span>'
         params = urlencode({**query, 'page': [target]}, doseq=True)
-        return f'<a href="?{html.escape(params)}">{label}</a>'
+        return f'<a class="pager-btn" href="?{html.escape(params)}">{label}</a>'
 
-    return (f'<nav class="pager" aria-label="Artifact pages" data-page="{number}">'
-            f'{link(number - 1, "Previous")}<span aria-live="polite">Page {number} of {pages}</span>'
+    live = ' aria-live="polite"' if position == 'top' else ''
+    label = 'Artifact pages' if position == 'top' else 'Artifact pages (bottom)'
+    return (f'<nav class="pager pager-{position}" aria-label="{label}"'
+            f' data-pager="{position}" data-page="{number}">'
+            f'{link(number - 1, "Previous")}<span class="pager-status"{live}>Page {number} of {pages}</span>'
             f'{link(number + 1, "Next")}</nav>')
+
+
+def artifact_count(total):
+    return f'{total} artifact' + ('' if total == 1 else 's')
 
 
 def index(handler, match):
@@ -595,16 +630,17 @@ def index(handler, match):
         return answer
     result = artifactr_page(handler, 'live')
     items, archived = result['items'], result['counts']['archived']
-    count = f'{result["total"]} artifact' + ('' if result['total'] == 1 else 's')
-    band_facts = (f'<span id="shown">{count}</span><a id="archived" data-count="{archived}" href="/artifactr/archive"'
-                  + ('' if archived else ' hidden') + f'>{archived} archived</a>'
-                  + f'<span>{html.escape(result["retention"])}</span>')
-    body = list_head(handler, 'Artifactr', 'index.js', result['state'], band_facts)
+    band_facts = (f'<span id="shown">{artifact_count(result["total"])}</span>'
+                  f'<a id="archived" data-count="{archived}" href="/artifactr/archive">{archived} archived</a>'
+                  f'<span>{html.escape(result["retention"])}</span>')
+    body = list_head(handler, 'Artifactr', 'index.js', result['state'], result['total'], band_facts)
     repos = sorted(result['repos'], key=lambda option: (not option['name'], option['name'].lower()))
     options = ''.join(f'<option value="{html.escape(option["name"])}">'
                       f'{html.escape(option["name"] or "No repo")} ({option["count"]})</option>' for option in repos)
     body += INDEX_TABLE.format(rows='\n'.join(index_row(meta) for meta in items), repos=options,
-                               pager=pager(handler, result), empty_hidden=' hidden' if result['counts']['live'] else '',
+                               page=result['page'], top_pager=pager(handler, result, 'top'),
+                               bottom_pager=pager(handler, result, 'bottom'),
+                               empty_hidden=' hidden' if result['counts']['live'] else '',
                                table_hidden='' if items else ' hidden')
     return page(body + '</main>\n</body>\n</html>\n', policy=INDEX_POLICY)
 
@@ -613,10 +649,13 @@ def archive_row(meta):
     f = facts(meta)
     e = html.escape
     return (f'<tr data-slug="{f["slug"]}"><td><a href="/v/{f["slug"]}">{e(f["title"])}</a></td>'
-            f'<td>{e(f["file"])}</td><td>{e(f["repo"]) or "none"}</td><td>{time_tag(f["created"])}</td>'
-            f'<td>{human_size(byte_size(meta))}</td><td><button type="button" class="row-action" data-action="restore">'
+            f'<td><span class="phone-only type">{e(f["label"])}</span>{e(f["file"])}</td>'
+            f'<td><span class="phone-only">Repo: </span>{e(f["repo"]) or "none"}</td>'
+            f'<td><span class="phone-only">Created: </span>{time_tag(f["created"])}</td>'
+            f'<td class="size">{human_size(byte_size(meta))}</td><td class="actions"><div class="row-actions">'
+            '<button type="button" class="row-action primary" data-action="restore">'
             'Restore</button> <button type="button" class="row-action danger" data-action="delete"'
-            ' data-confirm="Confirm delete">Delete</button></td></tr>')
+            ' data-confirm="Confirm delete">Delete</button></div></td></tr>')
 
 
 def archive_page(handler, match):
@@ -625,14 +664,18 @@ def archive_page(handler, match):
         return answer
     result = artifactr_page(handler, 'archived')
     items = result['items']
-    body = list_head(handler, 'Archive', 'archive.js', result['archiveState'],
-                     f'<span id="archive-count">{result["total"]} archived</span>')
-    body += '<p><a href="/artifactr">Back to artifactr</a></p>' + pager(handler, result)
+    live = result['counts']['live']
+    band_facts = (f'<a id="live-count" class="phone-only" href="/artifactr">{artifact_count(live)}</a>'
+                  f'<span id="archive-count">{result["total"]} archived</span>'
+                  f'<span id="retention" class="phone-only">{html.escape(result["retention"])}</span>')
+    body = list_head(handler, 'Archive', 'archive.js', result['archiveState'], result['total'], band_facts)
+    body += '<p class="back"><a href="/artifactr">Back to artifactr</a></p>' + pager(handler, result, 'top')
     body += '<p id="empty"' + (' hidden' if items else '') + '>No artifact is archived.</p>'
     if items:
         columns = ('Title', 'File', 'Repo', 'Created', 'Size', 'Action')
         body += ('<table id="archive"><thead><tr>' + ''.join(f'<th scope="col">{col}</th>' for col in columns)
-                 + '</tr></thead><tbody>' + '\n'.join(archive_row(meta) for meta in items) + '</tbody></table>')
+                 + '</tr></thead><tbody>' + '\n'.join(archive_row(meta) for meta in items) + '</tbody></table>'
+                 + pager(handler, result, 'bottom'))
     return page(body + '</main></body></html>')
 
 
@@ -714,10 +757,14 @@ def api_state(handler, match):
     slug = match.group('slug')
     if slug is not None and not store_lib.SLUG.fullmatch(slug):
         return text(404, 'not found')
-    items, _, state = listing(handler.server, fresh=False)
+    items, retention, state = listing(handler.server, fresh=False)
     data = {'state': state, 'count': len(items)}
     if slug is None:
-        data['archiveState'] = store_lib.state(meta for meta in items if store_lib.archived(meta))
+        # The archive updates its menu without reloading the rows or closing the menu.
+        archived = [meta for meta in items if store_lib.archived(meta)]
+        data['archiveState'] = store_lib.state(archived)
+        data['liveText'] = artifact_count(len(items) - len(archived))
+        data['retention'] = retention
     else:
         data['artifact'] = next(({'version': store_lib.version(meta)} for meta in items if meta['slug'] == slug),
                                 None)
@@ -1352,8 +1399,9 @@ def peer_refusal(handler):
     On Linux the TCP tables name the user of each socket. The kernel adds the client socket of a connection to its
     tables before this server accepts it, so a retry would not help. No line can mean a closed client, a client in
     another network namespace, or a read that stopped at a limit of table_rows before the line; a line found before
-    the stop counts. Another user, no line or a table that cannot be read: refused. macOS and the other platforms
-    have no such table in the standard library: None, so a program of another local user gets the page there."""
+    the stop counts. Another user, no line or a table that cannot be read: refused. Elsewhere, including macOS,
+    this check adds no restriction. Local requests still need login, but another local user can get the public
+    Walkr page when a public origin is configured."""
     if not local_sockets.LINUX:
         return None
     try:

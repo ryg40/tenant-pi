@@ -351,7 +351,7 @@ async function bootPage(t, s, pagePath, { intercept = null, wait = true, pending
   return { app, doc, $: (id) => doc.getElementById(id), click, part, radio, note, usable, browser, window: dom.window };
 }
 
-test("the page lists the sessions newest first, shows the type and the format of the selected session, and submits a pick", async (t) => {
+test("the page lists waiting sessions newest first, shows the type and the format of the selected session, and submits a pick", async (t) => {
   const f = await setup(t);
   const s = await serve(t, f);
   const html = await created(s, htmlRequest());
@@ -359,8 +359,8 @@ test("the page lists the sessions newest first, shows the type and the format of
   const text = await created(s, textRequest());
   const page = await bootPage(t, s, html.path);
 
-  const rows = [...page.$("sessions").querySelectorAll("button")];
-  assert.deepEqual(rows.map((row) => row.dataset.session), [text.result.sessionId, html.result.sessionId], "newest first");
+  const rows = [...page.$("sessions").querySelectorAll("li > button")];
+  assert.deepEqual(rows.map((row) => row.dataset.session), [text.result.sessionId, html.result.sessionId], "newest first among waiting sessions");
   assert.equal(rows[0].querySelector(".cmp-badge")?.textContent, "New");
   assert.equal(page.$("type").dataset.type, "compare");
   assert.equal(page.$("type").dataset.workflow, "cfn-options");
@@ -373,7 +373,7 @@ test("the page lists the sessions newest first, shows the type and the format of
   assert.equal(page.doc.querySelector(".mode-nav"), null);
 
   await page.app.load();
-  const opened = [...page.$("sessions").querySelectorAll("button")].find((row) => row.dataset.session === html.result.sessionId);
+  const opened = [...page.$("sessions").querySelectorAll("li > button")].find((row) => row.dataset.session === html.result.sessionId);
   assert.equal(opened.querySelector(".cmp-badge"), null, "an opened session is no longer new");
   assert.equal(page.$("newCount").textContent, "1 new");
 
@@ -397,7 +397,7 @@ test("the page lists the sessions newest first, shows the type and the format of
   assert.match(page.$("decision").textContent, /Option B/, "the result shows the pick");
   assert.deepEqual(page.usable(), [], "no Submit can be used");
 
-  // The older and newer buttons step through the list; a text session shows each version as clean text, with the original folded above.
+  // Previous and Next step through the list. A text session shows each version as clean text with the original folded above.
   await page.click(page.$("newer"));
   assert.equal(page.$("type").dataset.type, "compare");
   assert.equal(page.$("type").dataset.workflow, "text-revision");
@@ -423,7 +423,7 @@ test("the page lists the sessions newest first, shows the type and the format of
 
   page.$("typeFilter").value = "compare:cfn-options";
   page.$("typeFilter").dispatchEvent(new page.window.Event("change"));
-  assert.deepEqual([...page.$("sessions").querySelectorAll("button")].map((row) => row.dataset.session), [html.result.sessionId]);
+  assert.deepEqual([...page.$("sessions").querySelectorAll("li > button")].map((row) => row.dataset.session), [html.result.sessionId]);
 });
 
 test("the decision panel sends one submit with its pick, only on Submit (done), and nothing for No option fits without a note", async (t) => {

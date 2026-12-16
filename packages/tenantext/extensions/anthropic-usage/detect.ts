@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readClaudeOauth } from "../../shared/claude-accounts.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -24,6 +24,8 @@ export interface DetectOptions {
 	readClaudeFile?: (path: string) => unknown;
 	/** Pi's stored credential for `anthropic`. Injected so tests and the doctor CLI need no Pi runtime. */
 	readPiCredential?: () => unknown;
+	/** The slot meter can ask the official client to renew an existing, inactive login. */
+	onInactiveClaude?: () => void;
 	sources?: readonly AnthropicSourceId[];
 	now?: number;
 }
@@ -41,22 +43,27 @@ export function normalizePlan(value: unknown): AnthropicPlan | undefined {
 export function claudeCredentialsPath(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
 	return join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), ".credentials.json");
 }
-function readJson(path: string): unknown {
-	try { return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined; } catch { return undefined; }
-}
 function record(value: unknown): Record<string, unknown> | undefined {
 	return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-/** Claude Code keeps the subscription login in `claudeAiOauth`. `expiresAt` is epoch milliseconds. */
-function claudeCodeSource(options: DetectOptions, now: number): AnthropicCredential[] {
-	let oauth: Record<string, unknown> | undefined;
+/** Only the injected reader bypasses the shared store. It never touches a real Keychain. */
+export function claudeOauth(options: DetectOptions) {
+	if (!options.readClaudeFile) return readClaudeOauth(options.env, options.home);
 	try {
 		const path = claudeCredentialsPath(options.env ?? process.env, options.home ?? homedir());
-		oauth = record(record((options.readClaudeFile ?? readJson)(path))?.claudeAiOauth);
-	} catch { return []; }
-	if (!oauth || !isToken(oauth.accessToken) || !future(oauth.expiresAt, now)) return [];
-	return [{ source: "claude-code", token: oauth.accessToken, plan: normalizePlan(oauth.subscriptionType), detail: ".credentials.json claudeAiOauth" }];
+		return record(record(options.readClaudeFile(path))?.claudeAiOauth);
+	} catch { return undefined; }
+}
+
+function claudeCodeSource(options: DetectOptions, now: number): AnthropicCredential[] {
+	const oauth = claudeOauth(options);
+	if (!oauth) return [];
+	if (!isToken(oauth.accessToken) || !future(oauth.expiresAt, now)) {
+		options.onInactiveClaude?.();
+		return [];
+	}
+	return [{ source: "claude-code", token: oauth.accessToken, plan: normalizePlan(oauth.subscriptionType), detail: options.readClaudeFile || process.platform !== "darwin" ? ".credentials.json claudeAiOauth" : "claudeAiOauth" }];
 }
 /** Only an OAuth login has a subscription quota. An API-key credential is absent here. */
 function piSource(options: DetectOptions, now: number): AnthropicCredential[] {

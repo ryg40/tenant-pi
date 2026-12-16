@@ -9,6 +9,7 @@ import type { Part } from "../claude-code/hooks/reply-split.ts";
 function fallsBack(text: string): void {
 	const { ok, parts } = splitReply(text);
 	assert.equal(ok, false, JSON.stringify(text));
+	assert.equal(parts[0]?.kind === "markdown" && parts[0].text, text);
 	assert.equal(parts.flatMap(part => part.lines).join("\n"), text);
 }
 
@@ -116,6 +117,51 @@ test("lists nest at the text column of the parent and keep their text", () => {
 	]);
 	// A nested mark that does not sit at the text column of its parent goes to the engine.
 	fallsBack("1. one\n  - two spaces");
+});
+
+test("the mod draws the four-space context bullets of a report", () => {
+	const actions = `---
+
+## Owner
+
+- **[A]** *Before any E2 run:* Decide: The accounts, the inputs and the cost cap.
+    - **E2** is the second live test of the editor, with real accounts and real cost.
+    - Your answer lets the agent start the first E2 run.
+
+## Agent
+
+- **[AA]** Start one fix worker in a new topic worktree and a reviewer after it.
+    - Read the log.
+- Notes
+    - Other details.`;
+	const table = "| Check | Result |\n| --- | --- |\n| Build | Passed |\n";
+	for (const top of ["The editor is ready for a second test.\n", table]) {
+		const text = `${top}\n${actions}`;
+		const { ok, parts } = splitReply(text);
+		assert.equal(ok, true);
+		assert.equal(parts.flatMap(part => part.lines).join("\n"), text);
+		if (top === table) {
+			assert.equal(parts[0]?.kind === "markdown" && parts[0].text, top);
+			assert.equal(parts[1]?.kind, "rule");
+		}
+		const bullets = parts.filter(part => part.kind === "item" && part.context);
+		assert.deepEqual(bullets.map(part => part.kind === "item" && [part.context, part.indent.length]), [
+			["action", 6], ["action", 6], ["action", 7], ["list", 4],
+		]);
+		assert.ok(bullets[0]?.kind === "item" && bullets[0].spans[0]?.bold);
+	}
+	for (const [row, style] of [
+		["- **[a]** Owner decides, after the test: Choose.", "action"],
+		["- **[B]** Read the log.", "action"],
+		["- **[a]** Owner:note", "list"],
+		["- **[A]** *Example only*", "list"],
+	]) {
+		const bullet = splitReply(row + "\n    - More detail.").parts.find(part => part.kind === "item" && part.context);
+		assert.equal(bullet?.kind === "item" && bullet.context, style, row);
+	}
+	fallsBack(`${table}\n---\n\n## Next\n\n- Notes\n    - https://example.org/check`);
+	fallsBack(`${table}\n${actions}\n\n${table}`);
+	fallsBack(`${table}\n~~~markdown\n\n${actions}`);
 });
 
 test("finding 9: a bare URL stays plain text", () => {

@@ -17,7 +17,10 @@ import time
 import uuid
 
 
-def herdr(*args, timeout=None):
+HERDR_TIMEOUT = 30
+
+
+def herdr(*args, timeout=HERDR_TIMEOUT):
     """Run the herdr CLI. Return (exit_code, parsed_json_or_None, raw_text)."""
     try:
         p = subprocess.run(["herdr", *args], capture_output=True, text=True, timeout=timeout)
@@ -91,6 +94,10 @@ def app(*args, timeout=30):
 
 def parent_pid(pid):
     """The parent pid of a process, or None."""
+    if sys.platform == "darwin":
+        info = _mac_process(pid)
+        if info:
+            return info[0]  # Do not depend on a working ps to verify the caller of a failed job scan.
     try:
         with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
             # Field 2 (the command) is in parentheses and can hold spaces; field 4 is the parent pid.
@@ -553,7 +560,7 @@ def error_code(data):
     return None
 
 
-def agent_info(target, timeout=None):
+def agent_info(target, timeout=HERDR_TIMEOUT):
     """Return the agent record for a pane id or agent name, or None."""
     code, data, raw = herdr("agent", "get", target, timeout=timeout)
     if code != 0 or error_code(data) or not data:
@@ -1007,7 +1014,7 @@ def line_count(path):
         return 0
 
 
-def screen_tail(target, lines=60, timeout=None):
+def screen_tail(target, lines=60, timeout=HERDR_TIMEOUT):
     code, data, raw = herdr("agent", "read", target, "--source", "recent-unwrapped", "--lines", str(lines),
                             timeout=timeout)
     if data and not error_code(data):
@@ -1213,19 +1220,24 @@ def private_dir(path):
     return path
 
 
-@contextlib.contextmanager
 def ledger_locked(space, wait=LEDGER_LOCK_SECONDS):
     """Hold the exclusive lock of the ledger of `space`. Yield its folder. Raise LedgerError after `wait` seconds."""
+    return locked_file(ledger_dir(space), "tasks.lock", f"ledger lock of {space}", wait)
+
+
+@contextlib.contextmanager
+def locked_file(folder, filename, label, wait):
+    """Hold a private file lock for pane creation or the task ledger. Yield its folder."""
     import fcntl
     try:
-        folder = private_dir(ledger_dir(space))
-        fd = os.open(os.path.join(folder, "tasks.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        path = os.path.join(private_dir(folder), filename)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     except OSError as exc:
-        raise LedgerError(f"cannot open the ledger lock: {exc}") from exc
+        raise LedgerError(f"cannot open the {label}: {exc}") from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
-            raise LedgerError(f"the ledger lock {os.path.join(folder, 'tasks.lock')} is not a private file of this user")
+            raise LedgerError(f"the {label} {path} is not a private file of this user")
         deadline = time.monotonic() + wait
         while True:
             try:
@@ -1233,8 +1245,10 @@ def ledger_locked(space, wait=LEDGER_LOCK_SECONDS):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    raise LedgerError(f"the ledger of {space} stayed locked for {wait} seconds") from None
+                    raise LedgerError(f"the {label} stayed locked for {wait} seconds") from None
                 time.sleep(0.05)
+            except OSError as exc:
+                raise LedgerError(f"cannot take the {label}: {exc}") from exc
         yield folder
     finally:
         os.close(fd)  # the close releases the lock
@@ -1334,8 +1348,33 @@ def new_task_key():
     return uuid.uuid4().hex[:16]
 
 
+def _mac_process(pid):
+    """Parent PID and start time on macOS. ps lstart loses fractions of a second and can miss PID reuse."""
+    if type(pid) is not int or not 1 < pid <= 2**31 - 1:
+        return None
+    import ctypes
+    import struct
+
+    # sys/proc_info.h, PROC_PIDTBSDINFO (3): 12 words, comm and name, 6 words, start seconds and microseconds.
+    layout = struct.Struct("=12I16s32s6I2Q")
+    buf = ctypes.create_string_buffer(layout.size)
+    try:
+        info = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
+        if info(pid, 3, ctypes.c_uint64(0), buf, len(buf)) != len(buf):
+            return None
+    except (OSError, AttributeError):
+        return None
+    fields = layout.unpack(buf.raw)
+    if fields[3] != pid or fields[1] == 5 or not fields[-2]:  # pbi_pid, pbi_status (SZOMB), start seconds
+        return None
+    return fields[4], f"{fields[-2]}.{fields[-1]:06d}"
+
+
 def process_start(pid):
-    """The start time of a process in clock ticks since boot (/proc), or None. A zombie counts as ended: None."""
+    """The process start (Linux ticks or macOS timestamp), or None for an unreadable or ended process."""
+    if sys.platform == "darwin":
+        info = _mac_process(pid)
+        return info[1] if info else None
     try:
         with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
             fields = f.read().rsplit(")", 1)[1].split()
@@ -1347,6 +1386,12 @@ def process_start(pid):
 
 
 def boot_id():
+    if sys.platform == "darwin":
+        code, _, raw = _run_json(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], 5)
+        try:
+            return str(uuid.UUID(raw)) if code == 0 else None
+        except ValueError:
+            return None
     try:
         with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as f:
             return f.read().strip()
@@ -1359,10 +1404,38 @@ def this_process():
     return {"pid": os.getpid(), "start": process_start(os.getpid()), "boot": boot_id(), "host": socket.gethostname()}
 
 
+def absent_pid(pid):
+    """Signal zero checks existence without sending a signal. A hidden PID is not a confirmed exit."""
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def process_alive(proc):
-    """True when the process of a watcher entry runs: same host and boot, the pid exists, same start time."""
+    """True for a live match, False for no claim or a mismatch, None for an uncertain macOS read."""
     if not isinstance(proc, dict) or not isinstance(proc.get("pid"), int) or proc["pid"] <= 1:
         return False
+    if sys.platform == "darwin":
+        if proc["pid"] > 2**31 - 1:
+            return None
+        if not proc.get("boot") or not proc.get("start"):
+            return False if absent_pid(proc["pid"]) else None
+        boot = boot_id()
+        if not boot:
+            return None
+        if boot != proc["boot"]:
+            return False
+        start = process_start(proc["pid"])
+        if not start:
+            return False if absent_pid(proc["pid"]) else None
+        if start != proc["start"]:
+            return False
+        # A hostname can change on the same boot. Never signal an unverified watcher.
+        return True if proc.get("host") == socket.gethostname() else None
     if proc.get("host") != socket.gethostname() or proc.get("boot") != boot_id():
         return False
     start = process_start(proc["pid"])
@@ -1667,25 +1740,32 @@ def workspace_label(workspace_id):
     return workspace_id
 
 
-def tabs(workspace_id):
-    code, data, raw = herdr("tab", "list", "--workspace", workspace_id)
-    if data and not error_code(data):
-        return data["result"]["tabs"]
+class HerdrListError(OSError):
+    """A failed list cannot tell a launcher which names or tabs are free."""
+
+
+def _herdr_list(kind, *scope, strict):
+    code, data, _ = herdr(kind, "list", *scope)
+    result = data.get("result") if isinstance(data, dict) else None
+    items = result.get(f"{kind}s") if isinstance(result, dict) else None
+    if code == 0 and not error_code(data) and isinstance(items, list):
+        return items
+    if strict:
+        raise HerdrListError(f"herdr {kind} list failed")
     return []
 
 
-def panes(workspace_id):
-    code, data, raw = herdr("pane", "list", "--workspace", workspace_id)
-    if data and not error_code(data):
-        return data["result"]["panes"]
-    return []
+def tabs(workspace_id, *, strict=False):
+    return _herdr_list("tab", "--workspace", workspace_id, strict=strict)
 
 
-def live_agents():
-    code, data, raw = herdr("agent", "list")
-    if data and not error_code(data):
-        return data["result"]["agents"]
-    return []
+def panes(workspace_id, *, strict=False):
+    scope = ("--workspace", workspace_id) if workspace_id else ()
+    return _herdr_list("pane", *scope, strict=strict)
+
+
+def live_agents(*, strict=False):
+    return _herdr_list("agent", strict=strict)
 
 
 def project_slug(label):

@@ -20,6 +20,26 @@ This page is for a user who keeps this repository as the Pi configuration of a p
 
 3. In each open Pi session, type `/reload`. Pi loads the changed extensions, skills and prompts of `packages/tenantext` again.
 
+2026-12-16: After the pull, run this command from the kit root. It removes only broken `side-browser` links to this clone. An upgrade with `--with agy` (full edition only) already removes the agy link.
+
+```sh
+python3 - <<'PY'
+from pathlib import Path
+target = Path.cwd() / "packages/tenantext/skills/side-browser"
+try:
+    target.lstat()
+except FileNotFoundError:
+    for folder in (".claude/skills", ".gemini/config/skills"):
+        link = Path.home() / folder / target.name
+        if link.is_symlink() and link.readlink() == target:
+            link.unlink()
+PY
+```
+
+Before you rebuild the [plugin skills](packages/tenantext/README.md#claude-code-plugin), delete `packages/tenantext/claude-code/skills/side-browser` if it exists. The old build created this folder. Git ignores it. After the rebuild, update the plugin if you installed it.
+
+Run `./install.sh --upgrade <name>` once on each host to add [`account`](packages/tenantext/docs/accounts.md) to the profile launcher. Select the shell that you use.
+
 A pull changes no file of the profile directory. The profile keeps its `settings.json` and `models.json`; see [A template of the kit changed](POST_INSTALL.md#a-template-of-the-kit-changed).
 
 When an update block names a package folder on the line `npm ci --ignore-scripts needed in:`, run `npm ci --ignore-scripts` in that folder.

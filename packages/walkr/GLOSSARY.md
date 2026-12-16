@@ -28,8 +28,12 @@ One saved Compare record: the brief, the options, the result and the outcome.
 _Avoid_: Run, review
 
 **Session list**:
-The list of the saved Compare sessions in the page, the newest first.
+The list of saved sessions outside the archive. Sessions that need your answer come first.
 _Avoid_: Dashboard, home page
+
+**Archive**:
+The sessions that the user took out of the session list. Each one keeps its record until the user restores or deletes it.
+_Avoid_: History, trash
 
 **Mirror**:
 A persistent, read-only Compare page over a mirror root that holds copies of the session records of one or more computers ([mirror](mirror/README.md)).

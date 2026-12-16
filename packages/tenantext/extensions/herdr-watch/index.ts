@@ -454,11 +454,17 @@ export default function herdrWatch(pi: ExtensionAPI) {
 	/** The replies (`key:outcome`) that herdr_collect of this session acknowledged: a queued notification does not repeat them. */
 	const acked = new Set<string>();
 	/** The ledger keys that this session registered with a prompt. A card is answered only for such a task, and only when
-	 * the ledger also has the receipt of its send (taskSent); an earlier send to the same pane is no proof. */
+	 * the ledger also has the receipt of its send; an earlier send to the same pane is no proof. */
 	const sentKeys = new Set<string>();
-	const taskSent = (task: NonNullable<Watch["task"]>) => {
+	const mayAnswer = (watch: Watch) => {
+		const stdout = attemptStdout(watch);
+		if (!hasMarker(readText(stdout), BLOCKED_LINE)) return false;
+		const task = watch.task;
+		if (!task) return true;
 		const row = ledgerRow(task.ledger, task.key);
-		return sentKeys.has(task.key) && row?.send === "sent" && typeof row.sent_turn === "number";
+		// Each attempt has its own output file. A failed outcome write can leave the watcher in the row.
+		return sentKeys.has(task.key) && row?.send === "sent" && typeof row.sent_turn === "number"
+			&& row.files?.stdout === stdout && (row.state === "blocked" || (row.state === "sent" && row.watcher?.pid === watch.pid));
 	};
 	/** True in a coordinator session (the role of its terminal, from the ledger peek at the session start): it gets the pre-report rule of herdr_collect. */
 	let coordinator = false;
@@ -543,9 +549,7 @@ export default function herdrWatch(pi: ExtensionAPI) {
 	 */
 	function askEnded(watch: Watch, code: number | null, signal: string | null): void {
 		const resume = watch.resume;
-		// The marker of the attempt that just ended, and for a ledger task the receipt of the send of this session.
-		if (code !== 4 || signal || !resume || watch.state !== "running" || closed || !hasMarker(readText(attemptStdout(watch)), BLOCKED_LINE)
-			|| (watch.task && !taskSent(watch.task))) {
+		if (code !== 4 || signal || !resume || watch.state !== "running" || closed || !mayAnswer(watch)) {
 			finish(watch, code, signal);
 			return;
 		}

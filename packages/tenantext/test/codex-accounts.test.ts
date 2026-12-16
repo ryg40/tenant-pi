@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -57,6 +59,46 @@ test("accepts distinct primary and secondary OAuth credentials", () => {
 		accounts,
 		(provider) => stored.get(provider),
 	));
+});
+
+test("account login stores one Codex slot and refuses another slot's identity even on primary login", t => {
+	const home = mkdtempSync(join(tmpdir(), "codex-login-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	const profile = join(home, "demo"), settings = join(profile, "codex-accounts/settings.json");
+	mkdirSync(join(profile, "codex-accounts"), { recursive: true });
+	writeFileSync(settings, JSON.stringify({ accounts: [accounts[0]], kept: true }));
+	const auth = join(profile, "auth.json");
+	const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
+	const runtime = fileURLToPath(new URL("bundle/cli.js", sdk));
+	// Keep Pi's actual terminal command, credential writer and provider registration. Replace only the sign-in.
+	const fake = join(home, "signin.mjs");
+	writeFileSync(fake, `
+		import { ModelRuntime } from ${JSON.stringify(sdk)};
+		globalThis.fetch = () => { throw new Error("offline"); };
+		for (const stream of [process.stdin, process.stdout]) Object.defineProperty(stream, "isTTY", { value: true });
+		const get = ModelRuntime.prototype.getProvider;
+		ModelRuntime.prototype.getProvider = function (id) {
+			const base = get.call(this, id);
+			const accountId = process.env.FIXTURE;
+			const login = async () => ({ type: "oauth", accountId, access: accountId + "-a", refresh: accountId + "-r", expires: Date.now() + 60000 });
+			return { ...base, auth: { oauth: { ...base.auth.oauth, login } } };
+		};
+	`);
+	const run = (n: string, id: string) => spawnSync(process.execPath, ["--import", fake, join(import.meta.dirname, "../scripts/account.mjs"),
+		runtime, "demo", "login", "codex", n, "--no-browser"], { env: { HOME: home, PATH: process.env.PATH, PI_CODING_AGENT_DIR: profile, FIXTURE: id } });
+	assert.equal(run("1", "first").status, 0);
+	const read = () => JSON.parse(readFileSync(auth, "utf8"));
+	const first = read();
+	assert.deepEqual(Object.keys(first), [accounts[0].provider]);
+	assert.equal(run("2", "first").status, 2);
+	assert.deepEqual(read(), first);
+	assert.equal(run("2", "second").status, 0);
+	const both = read();
+	assert.deepEqual(both[accounts[0].provider], first[accounts[0].provider]);
+	assert.equal(both[accounts[1].provider].accountId, "second");
+	assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), { accounts, kept: true });
+	assert.equal(run("1", "second").status, 2);
+	assert.deepEqual(read(), both);
 });
 
 test("parses current Codex limit windows", () => {

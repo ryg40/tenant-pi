@@ -7,7 +7,7 @@
  * the Pi footer's own render code in tenant-pi (packages/tenantext/extensions/ops-footer).
  *
  * Rows: model and usage, directory and agent state, context bar, the quota rows of the Pi footer of one Pi profile
- * (one row per provider family: Codex accounts, Claude, Copilot, Antigravity, OpenRouter) with OpenViking status, then services with a problem. Rows that Pi
+ * (one row per provider family: Codex accounts, Claude, Copilot, Antigravity, OpenRouter; one row for each Claude account) with OpenViking status, then services with a problem. Rows that Pi
  * fills from Pi-only sources (LLM Wiki, MCP, work queue) have no source here and stay absent. The waits of `ask.py` and
  * `watch.py` of the herdr skill are a row of the kit panel above the prompt (claude-code/hooks/panel.tsx), not of this script.
  *
@@ -45,7 +45,7 @@
  * (`--refresh-usage`) asks the usage endpoint one time, with the Claude Code login, as the Pi footer does.
  *
  * Multiple Claude accounts: when the account store of the `claude-account` command exists (tenantext
- * shared/claude-accounts.mjs), the Claude row of the quota shows each slot (`Claude1`, `Claude2`, `Claude3`), and `*`
+ * shared/claude-accounts.mjs), the Claude rows of the quota show each slot (`Claude1`, `Claude2`, `Claude3`), and `*`
  * marks the slot of the live login. The `7d` chip of the status line JSON goes on that slot only when the session
  * started at or after the last switch (`switchedAt` of the store state; start = now - `cost.total_duration_ms`). An
  * older session can still use the old account: then the live slot, as the other slots, shows its own reading from
@@ -270,14 +270,17 @@ function scanView(scan) {
  * then everything works as with one login. An older checkout has no module; the import fails and is ignored.
  */
 async function accountStore() {
+  const store = await load("shared/claude-accounts.mjs").catch(() => load("claude-code/scripts/claude-accounts.mjs")).catch(() => undefined);
+  if (!store) return;
   try {
-    // A tenantext checkout of before the shared/ folder has the module in claude-code/scripts/.
-    const store = await load("shared/claude-accounts.mjs").catch(() => load("claude-code/scripts/claude-accounts.mjs"));
     const root = store.accountsRoot();
     const sources = store.slotSources(root);
     const live = sources?.find(s => s.active);
-    return live ? { store, root, sources, live, switchedAt: store.readState(root)?.switchedAt ?? 0 } : undefined;
-  } catch { return undefined; }
+    return sources ? { store, root, sources, live, switchedAt: store.readState(root)?.switchedAt ?? 0 } : undefined;
+  } catch {
+    // Never fall back to the unnumbered cache during an interrupted switch.
+    return { sources: [] };
+  }
 }
 /** The Claude quota from the status line JSON. The last reading stays for the time before the first API response. */
 function claudeLimits(input, now, scoped, slot) {
@@ -304,8 +307,13 @@ function claudeLimits(input, now, scoped, slot) {
 }
 /** The row of a slot that is not live: its own shared reading. A reading older than a day, or a window that has reset, shows nothing. */
 function slotLimits(source, now, pollMs, active = false) {
-  const slot = source.slot, own = ownReading(source);
+  const slot = source?.slot, own = ownReading(source);
   const at = num(own?.at), limits = Array.isArray(own?.limits) ? own.limits : [];
+  if (own?.loginError) {
+    if (now - own.attemptAt >= Math.max(pollMs, USAGE_ATTEMPT_MS)) spawnScript(["--refresh-usage", ...(slot ? [slot] : [])]);
+    const label = slot ? `Claude${slot}${active ? "*" : ""}` : "Claude";
+    return { state: "error", checkedAt: own.attemptAt, account: { label, order: 900 + Number(slot ?? 0), state: "error", windows: [] } };
+  }
   if (due(now, at ?? -Infinity, pollMs, limits, own)) spawnRefresh(slot);
   if (at === undefined || now - at > 24 * 3_600_000) return undefined;
   const windows = limits.map(l => {
@@ -322,6 +330,8 @@ function slotLimits(source, now, pollMs, active = false) {
 }
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const USAGE_ATTEMPT_MS = 5 * 60_000;
+const clamp = (value, low, high, fallback) => num(value) === undefined ? fallback : Math.max(low, Math.min(high, Math.floor(value)));
+const usageInterval = () => clamp(readJson(join(PI_AGENT, "anthropic-usage", "settings.json"))?.pollSeconds, 60, 3600, 3600) * 1000;
 const usagePath = slot => join(CACHE, slot ? `usage-${slot}.json` : "usage.json");
 /** The reading of this script for a slot (or for the one login). A reading of another account than the slot's own reads as none, except its claim time. */
 function ownReading(source) {
@@ -375,17 +385,21 @@ async function refreshUsage(slot) {
   await withLock(slot ? `usage-${slot}` : "usage", async () => {
     const previous = ownReading(source) ?? {};
     // Claim the attempt first: parallel sessions then send one request, not one each.
-    if (Date.now() - (num(previous.attemptAt) ?? 0) < USAGE_ATTEMPT_MS) return;
-    writeJson(usagePath(slot), { ...previous, attemptAt: Date.now() });
+    const minimum = previous.loginError ? Math.max(USAGE_ATTEMPT_MS, usageInterval()) : USAGE_ATTEMPT_MS;
+    if (Date.now() - (num(previous.attemptAt) ?? 0) < minimum) return;
+    writeJson(usagePath(slot), { ...previous, attemptAt: Date.now(), loginError: false });
     const { detectAnthropicCredentials } = await load("extensions/anthropic-usage/detect.ts");
-    // A slot that is not live reads its slot folder. Its expired token is renewed only by the official client, once per poll period.
     const env = source && !source.active ? { ...process.env, CLAUDE_CONFIG_DIR: source.configDir } : process.env;
-    let credential = detectAnthropicCredentials({ sources: ["claude-code"], env })[0];
-    if (!credential && source?.renewable) {
-      // One fixed renewal period for every client; the claim is an exclusive create.
-      if (accounts.store.claimRenew(CACHE, slot, Date.now())) await accounts.store.renewSlot(source.configDir);
-      credential = detectAnthropicCredentials({ sources: ["claude-code"], env })[0];
+    let credential, inactive = false;
+    try {
+      credential = detectAnthropicCredentials({ sources: ["claude-code"], env, onInactiveClaude: () => { inactive = true; } })[0];
+    } catch {
+      writeJson(usagePath(slot), { attemptAt: Date.now(), loginError: true, account: source?.accountKey });
+      return;
     }
+    // Only the official client renews. Read the result on the next poll, not a second time now.
+    if (inactive && source?.renewable && accounts.store.claimRenew(CACHE, slot, Date.now()))
+      await accounts.store.renewSlot(source.configDir);
     if (!credential) return;
     const response = await fetch(USAGE_URL, {
       method: "GET", headers: { Accept: "application/json", "anthropic-beta": "oauth-2025-04-20", Authorization: `Bearer ${credential.token}` },
@@ -452,10 +466,18 @@ function pluginEnabled(name) {
  */
 async function anthropicRows(input, now, pollMs) {
   const accounts = await accountStore();
-  if (!accounts) return claudeLimits(input, now, scopedWindows(now, pollMs));
+  if (accounts && !accounts.sources.length) return {
+    state: "error", summary: "error", checkedAt: now, staleAfter: 2 * pollMs, source: "claude-code", route: { state: "unknown" },
+    accounts: [{ label: "Claude", order: 900, state: "error", windows: [] }],
+  };
+  if (!accounts) {
+    if (!ownReading()?.loginError) return claudeLimits(input, now, scopedWindows(now, pollMs));
+    const error = slotLimits(undefined, now, pollMs);
+    return { state: "error", summary: "error", checkedAt: error.checkedAt, staleAfter: 2 * pollMs, source: "claude-code", route: { state: "unknown" }, accounts: [error.account] };
+  }
   const duration = num(input.cost?.total_duration_ms);
-  const showLive = meterEnabled("claude", accounts.live.slot);
-  const current = showLive && duration !== undefined && now - duration >= accounts.switchedAt;
+  const showLive = accounts.live && meterEnabled("claude", accounts.live.slot);
+  const current = showLive && !ownReading(accounts.live)?.loginError && duration !== undefined && now - duration >= accounts.switchedAt;
   const fromSession = current ? claudeLimits(input, now, scopedWindows(now, pollMs, accounts.live, accounts.switchedAt), accounts.live.slot) : undefined;
   const fromReading = !showLive || current ? undefined : slotLimits(accounts.live, now, pollMs, true);
   const live = fromSession ?? (fromReading ? { accounts: [fromReading.account], checkedAt: fromReading.checkedAt } : undefined);
@@ -464,7 +486,7 @@ async function anthropicRows(input, now, pollMs) {
   const rows = [...(live ? live.accounts : []), ...others.map(o => o.account)].sort((a, b) => a.order - b.order);
   // Keep the oldest reading's time, but allow the same two polls and retry interval as slotLimits.
   const checkedAt = Math.min(live?.checkedAt ?? Infinity, ...others.map(o => o.checkedAt));
-  const state = rows.some(a => a.state === "ok") ? "ok" : "unknown";
+  const state = rows.some(a => a.state === "error") ? "error" : rows.some(a => a.state === "ok") ? "ok" : "unknown";
   return { state, summary: state, checkedAt, staleAfter: 2 * pollMs + USAGE_ATTEMPT_MS, source: "claude-code", route: { state: "unknown" }, accounts: rows };
 }
 
@@ -693,7 +715,6 @@ async function main(raw) {
   const footer = readJson(join(PI_AGENT, "ops-footer", "settings.json")) ?? {};
   // The quota rows are the ones of the Pi profile, so its row budget and its poll period apply to them.
   const profileFooter = profileSettings("ops-footer") ?? {};
-  const clamp = (value, low, high, fallback) => num(value) === undefined ? fallback : Math.max(low, Math.min(high, Math.floor(value)));
   const quotaFooter = { healthPollSeconds: clamp(profileFooter.healthPollSeconds, 10, 3600, 60) };
   const settings = {
     enabled: true, placement: "belowEditor", maximumRows: clamp(profileFooter.maximumRows ?? footer.maximumRows, 3, 12, 8), minimumRows: 1,
@@ -711,7 +732,7 @@ async function main(raw) {
   };
 
   // The poll period for the usage endpoint is the one of the Pi footer. Without that file: one hour.
-  const usagePollMs = clamp(readJson(join(PI_AGENT, "anthropic-usage", "settings.json"))?.pollSeconds, 60, 3600, 3600) * 1000;
+  const usagePollMs = usageInterval();
 
   const sessionId = String(input.session_id ?? "unknown").replace(/[^A-Za-z0-9_-]/g, "_");
   const cachePath = join(CACHE, `session-${sessionId}.json`);

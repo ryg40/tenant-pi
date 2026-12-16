@@ -14,6 +14,7 @@ export function slotOfDir(dir: string, root: string): Slot | undefined;
 export function writeAtomic(path: string, value: unknown): void;
 export function readState(root: string): { active: Slot; switchedAt: number } | undefined;
 export function storeExists(root: string): boolean;
+export function readClaudeOauth(env?: NodeJS.ProcessEnv, home?: string): Login["oauth"];
 export function readLogin(credentialsPath: string, claudeJsonPath: string, read?: (path: string) => unknown): Login;
 export function slotLogin(root: string, slot: string, read?: (path: string) => unknown): Login;
 export function liveLogin(env?: NodeJS.ProcessEnv, home?: string, read?: (path: string) => unknown): Login;
@@ -25,7 +26,7 @@ export function adopt(slot: string, options?: Options): { slot: Slot };
 export function use(slot: string, options?: Options): { slot: Slot; previous?: Slot; changed: boolean };
 export function login(slot: string, options?: Options & { claude?: string; run?: (...args: never[]) => { status: number | null; error?: Error } }): { slot: Slot; status: number };
 export interface SlotStatus { slot: Slot; active: boolean; login: boolean; plan?: string; token: "none" | "valid" | "expired"; expiresAt?: number; unshared: string[]; email?: string }
-export function status(options?: Options & { email?: boolean }): { store: boolean; stateActive?: Slot; liveSaved: boolean; slots: SlotStatus[] };
+export function status(options?: Options & { email?: boolean }): { store: boolean; stateActive?: Slot; liveSaved: boolean; slots: SlotStatus[]; recovery?: string };
 export const RENEW_PERIOD_MS: number;
 export function claimRenew(cacheDir: string, slot: string, now: number): boolean;
-export function renewSlot(configDir: string, options?: { env?: NodeJS.ProcessEnv; claude?: string; timeoutMs?: number; killMs?: number }): Promise<boolean>;
+export function renewSlot(configDir: string, options?: { env?: NodeJS.ProcessEnv; home?: string; claude?: string; timeoutMs?: number; killMs?: number }): Promise<boolean>;

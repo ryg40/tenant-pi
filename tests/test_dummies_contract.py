@@ -16,8 +16,8 @@ spec = importlib.util.spec_from_file_location("dummies_page_contract", SKILL / "
 page = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(page)
 
-PATTERN_NAMES = ("report", "outcome", "item", "warning", "next", "action", "none")
-DETAILED_PATTERN_NAMES = ("heading", "state", "item", "rule", "owner", "agent", "owner-action", "agent-action", "row",
+PATTERN_NAMES = ("report", "outcome", "item", "warning", "next", "action", "context", "none")
+DETAILED_PATTERN_NAMES = ("heading", "state", "item", "rule", "owner", "agent", "owner-action", "agent-action", "context", "row",
                           "next", "none", "added", "warning", "action-1")
 
 
@@ -38,7 +38,7 @@ FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 DETAILED_LINE_END = re.compile(r"\r?\n")
 # The documented order of the block: the line kinds that can follow each kind.
 FOLLOWS = {"report": ("item", "warning", "next", "none"), "item": ("item", "warning", "next", "none"),
-           "warning": ("warning", "next", "none"), "next": ("action",), "action": ("action",), "none": ()}
+           "warning": ("warning", "next", "none"), "next": ("action",), "action": ("action", "context"), "none": ()}
 
 
 def unfenced_lines(message, split=str.splitlines):
@@ -75,6 +75,8 @@ def check_block(message, patterns):
         kind = next((name for name in FOLLOWS[stage] if patterns[name].match(line)), None)
         if kind is None:
             raise ValueError(f"line out of the syntax: {line!r}")
+        if kind == "context":
+            continue
         stage = kind
         match = patterns[kind].match(line)
         if kind == "item":
@@ -117,7 +119,7 @@ def check_owner_first(actors):
         raise ValueError("an Owner action after an Agent action")
 
 
-def action_block(lines, start, pattern, none=None):
+def action_block(lines, start, pattern, none=None, context=None):
     """The actions of the block whose heading is at `start`: (label, actor, condition) for each line. The block ends
     at the first empty line; `none` is the pattern of a None line that can stand in place of the actions."""
     block = lines[start + 1:]
@@ -129,6 +131,8 @@ def action_block(lines, start, pattern, none=None):
             break
         if none is not None and not actions and none.match(line):
             return None
+        if actions and context and context.match(line):
+            continue
         match = pattern.match(line)
         if not match:
             raise ValueError(f"line out of the syntax: {line!r}")
@@ -181,7 +185,8 @@ def check_detailed(message, patterns, compact):
     labels = []
     for i in actions_at:
         owner = patterns["owner"].match(lines[i])
-        labels += [found[0] for found in action_block(lines, i, patterns["owner-action" if owner else "agent-action"])]
+        pattern = patterns["owner-action" if owner else "agent-action"]
+        labels += [found[0] for found in action_block(lines, i, pattern, context=patterns["context"])]
     if labels != [capital_label(i + 1) for i in range(len(labels))]:
         raise ValueError("action labels must start at A and follow base-26 order")
 

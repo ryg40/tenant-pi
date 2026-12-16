@@ -1,3 +1,9 @@
+export interface RowAction {
+	act: 'archive' | 'restore' | 'delete' | 'confirm' | 'cancel';
+	label: string;
+	name: string;
+}
+
 export interface SessionRowView {
 	data: { session: string; type: string; phase: string };
 	current: boolean;
@@ -10,6 +16,16 @@ export interface SessionRowView {
 	origin: string;
 	meta: string;
 	label: string;
+	/** The question of the action that waits for its confirm, or ''. */
+	question: string;
+	actions: RowAction[];
+}
+
+/** The session list as the server drew it: at most 20 rows, the line below them and the Load more button. */
+export interface DrawnList {
+	rows: SessionRowView[];
+	rowCount: string;
+	canMore: boolean;
 }
 
 export interface WorkflowOption {
@@ -85,6 +101,12 @@ export interface ChromeState {
 	pickrDisabled: boolean;
 	pickrOn: boolean;
 	rows: SessionRowView[];
+	rowCount: string;
+	canMore: boolean;
+	query: string;
+	archiveView: boolean;
+	managing: boolean;
+	emptyText: string;
 	head: SessionHeadState;
 	alert: AlertState;
 	tabs: TabsState;
@@ -94,6 +116,10 @@ export interface ChromeActions {
 	toggleList(): void;
 	step(by: number): void;
 	setFilter(value: string): void;
+	setQuery(value: string): void;
+	setArchiveView(value: boolean): void;
+	loadMore(): void;
+	rowAction(sessionId: string, act: RowAction['act']): void;
 	setRenderer(value: string): void;
 	setViewMode(value: string): void;
 	showAll(): void;
@@ -105,7 +131,7 @@ export interface ChromeActions {
 }
 
 /** Initial chrome state before the first /api/history response settles, seeded with any server-drawn rows. */
-export function initialChromeState(win: Window, drawnRows: SessionRowView[]): ChromeState {
+export function initialChromeState(win: Window, drawn: DrawnList): ChromeState {
 	let savedList: string | null = null;
 	try {
 		savedList = win.localStorage.getItem('walkr-compare:list');
@@ -119,8 +145,8 @@ export function initialChromeState(win: Window, drawnRows: SessionRowView[]): Ch
 		waitCount: 0,
 		newCount: 0,
 		// The first read with no session selected enables both when the list has a row, as the drawn bar shows them.
-		canNewer: drawnRows.length > 0,
-		canOlder: drawnRows.length > 0,
+		canNewer: drawn.rows.length > 0,
+		canOlder: drawn.rows.length > 0,
 		filterValue: '',
 		workflows: [],
 		renderer: 'current',
@@ -133,7 +159,11 @@ export function initialChromeState(win: Window, drawnRows: SessionRowView[]): Ch
 		pickrVisible: false,
 		pickrDisabled: true,
 		pickrOn: false,
-		rows: drawnRows,
+		...drawn,
+		query: '',
+		archiveView: false,
+		managing: false,
+		emptyText: 'No session yet.',
 		head: {
 			typeVisible: false,
 			typeText: '',

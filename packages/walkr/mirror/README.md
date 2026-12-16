@@ -8,7 +8,8 @@ The mirror is optional. `install.sh` of the kit and the Walkr setup do not insta
 ## What it does
 
 - `/` leads to the page. This address stays the same after a restart.
-- The page lists each session of the root, newest first. A session shows the options, the result and the outcome.
+- The page lists sessions that need a pick first, then the others. Each group shows the newest session first. The list has a search field and starts with up to 20 rows. A session shows the options, the result and the outcome. The page cannot archive, restore or delete.
+- `sync.sh` deletes nothing and does not copy the archive. A session that you archive or delete on its computer after a copy stays on the mirror. Remove its folder from `sessions/` of the mirror root by hand.
 - A row has no computer name: all computers share `sessions/`.
 - The server accepts GET only. Each write returns `403` with the code `READ_ONLY`. You pick and submit on the Walkr page of the computer that made the session.
 - The server writes nothing, so the root can be a read-only mount.

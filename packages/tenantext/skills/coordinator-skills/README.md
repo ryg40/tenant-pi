@@ -24,13 +24,15 @@ packages/tenantext/skills/coordinator-skills/install.sh
 
 Start a new session, or run `/reload` in Pi, to load the skills.
 
-`grilling`, `to-spec` and `to-tickets` on Pi use the tool `ask_user_question` of the extension `@juicesharp/rpiv-ask-user-question`. Its guidance file is `~/.config/rpiv-ask-user-question/config.json`. The settings template of the kit declares the extension. The kit does not write that file. Without the tool, the skill asks in plain text.
+`grilling`, `to-spec`, `to-tickets` and `context-swarm` on Pi use the tool `ask_user_question` of the extension `@juicesharp/rpiv-ask-user-question`. Its guidance file is `~/.config/rpiv-ask-user-question/config.json`. The settings template of the kit declares the extension. The kit does not write that file. Without the tool, the skill asks in plain text.
 
 `to-spec` and `to-tickets` publish through the tracker contract `docs/agents/issue-tracker.md` of the repository. They need the token that the contract names.
 
 `wayfinder` reads the tracker document `docs/agents/issue-tracker.md` of the repository. Without that file it stops. `wayfinder`, `research`, `prototype` and `get-status` start Herdr panes with the kit skill `herdr`. They name OpenKnowledge through the `okknow` skill of the optional `okknow` module, and knowledge sources and review tools that the kit does not install: OpenViking, the LLM-WIKI tools of Pi, the `walkr` skill, `pidesktop` and an artifact server.
 
-`context-swarm-review` starts four Herdr scout panes that gather context into files; the session that runs it reviews each map and ticket against what is built, judges the scope creep and makes only the tracker writes that the user approves. Its arguments set the scouts and the scope. It needs the kit skill `herdr`, and the tracker document with its token for the tracker part; Walkr Feedback of the optional `walkr` module is optional. It replaces `off-the-rails`; after an update, delete a link `off-the-rails` that an earlier install left in a skill folder of a harness. In Pi, the prompt `prompts/context-swarm-review.md` of this package names the `SKILL.md` to read, because Pi does not show the model a skill that only the user starts; `/skill:context-swarm-review` is the native form. Not verified: the prompt in a live Pi session.
+`context-swarm` gathers facts about one subject in read-only Herdr panes. A scout reads local sources and a researcher reads web sources. The session that runs the swarm checks the facts and writes `DIGEST.md` with the sources and gaps. Ask in free words or type `/context-swarm <words>`. For your own swarm, choose a plan if the model, thinking level or count is missing. For a swarm inside a task, the coordinator settles the limits with you before it starts the agent. It needs the kit skill `herdr`. Pi loads `prompts/context-swarm.md` through the package. Claude Code and `agy` use the skill links of the installer (`--with agy` for `agy`). For a review of maps and tickets, type `/context-swarm-review`.
+
+`context-swarm-review` uses `context-swarm` for four scouts, or three without a tracker. The session reviews each map and ticket against what is built and judges scope creep. It makes only the tracker writes that the user approves. Its arguments set the scouts and the scope. It needs the kit skill `herdr`, and the tracker document with its token for the tracker part; Walkr Feedback of the optional `walkr` module is optional. It replaces `off-the-rails`; after an update, delete a link `off-the-rails` that an earlier install left in a skill folder of a harness. In Pi, the prompt `prompts/context-swarm-review.md` of this package names the `SKILL.md` to read, because Pi does not show the model a skill that only the user starts; `/skill:context-swarm-review` is the native form. Not verified: the prompt in a live Pi session.
 
 `pr` names `pidesktop` for a screenshot. `show-me` names the `walkr` skill and `pidesktop` for the review of an HTML artifact. The kit does not install them. Without them, use the text forms and Mermaid.
 
@@ -50,7 +52,7 @@ Start a new session, or run `/reload` in Pi, to load the skills.
 
 The report has two formats: `compact`, the default, and `detailed`. The command `state.py format compact|detailed` switches them for both harnesses; see [the switch](#the-dummies-switch).
 
-Claude Code and Pi use the same compact report from `dummies/REPORT.md` and `dummies/LOG.md`: plain Markdown lines with no table and no code fence.
+Claude Code, Pi and agy use the same compact report from `dummies/REPORT.md` and `dummies/LOG.md`: plain Markdown lines with no table and no code fence.
 A `REPORT <n>` line, or an `OUTCOME` line at the end of the work, gives the result.
 Normally about four item lines follow, without a count cap. Each item has a bold number in brackets, a state word and one short subject.
 Item numbers restart at `1` in every report and outcome. They are not session-stable subject identifiers.
@@ -63,7 +65,9 @@ Compact report syntax 2, in section 6 of `dummies/REPORT.md`, defines the patter
 Legacy uppercase syntax 1 and mixed reports give no suggestion. The reader never links actions to subjects by position.
 The OpenKnowledge log keeps its Markdown labels and tables. Its label order remains `Important`, `Open`, `Next`, `Goal`. Existing entries and the switch behavior do not change.
 
-The detailed report of `dummies/DETAILED.md` gives a human reader more text. Its first paragraph gives the result with the proof inside the sentence. A warning is a quote line. Numbered items follow in state sections (`## ✓ Done`, `## ✗ Failed`, `## » Running`, `## ! Blocked`, `## ? Not verified`), then a `---` line and the actions in `## Owner` (`Decide` and `Do` lines) and `## Agent`. The action labels are capital letters from `A` in one sequence over both sections. The session also asks a simple `Decide` action in the question tool directly after the report, and names a grilling round for a complex one. Detailed report syntax 2, in section 3 of `dummies/DETAILED.md`, defines the patterns for the next-prompt reader; the readers still read the `## Next` block of detailed report syntax 1 that older sessions write. A session in the compact format does not read `DETAILED.md`.
+The detailed report of `dummies/DETAILED.md` gives a human reader more text. Its first paragraph gives the result with the proof inside the sentence. A warning is a quote line. Numbered items follow in state sections (`## ✓ Done`, `## ✗ Failed`, `## » Running`, `## ! Blocked`, `## ? Not verified`), then a `---` line and the actions in `## Owner` (`Decide` and `Do` lines) and `## Agent`. The action labels are capital letters from `A` in one sequence over both sections. A complex decision needs a grilling round instead of a dialog. Detailed report syntax 2, in section 3 of `dummies/DETAILED.md`, defines the patterns for the next-prompt reader; the readers still read the `## Next` block of detailed report syntax 1 that older sessions write. In compact form, rule 8 of `DETAILED.md` also governs the dialog.
+
+In both forms, each Owner row gets two context bullets directly below it, four spaces in. An Agent row gets them only for a short reference. They explain the names and what the answer starts or stops. In Claude Code and Pi, the dialog shows only the row line without its condition. The reminder asks once for a rewrite when an Owner row has no bullets. Pi and the Claude Code plugin fade the context text. Each bullet mark lines up with the first letter after the label. In agy, the writer highlights the Owner action text with one inline code span. Any URL follows the span as plain text. agy sets its own indent and has no reminder.
 
 The offline tests check that the example reports of `REPORT.md` and `LOG.md` follow compact report syntax 2, and that the examples of `DETAILED.md` follow detailed report syntax 2.
 Not verified: model compliance and live terminal rendering in either harness.
@@ -105,17 +109,17 @@ This section restores the historical session model with current document and exa
 
 | Text | Characters | Estimated tokens |
 | --- | --- | --- |
-| `SKILL.md` | 1,366 | 342 |
-| `REPORT.md` | 10,135 | 2,534 |
-| `LOG.md` | 7,748 | 1,937 |
-| Fenced example report | 690 | 173 |
-| Fenced example outcome | 788 | 197 |
+| `SKILL.md` | 2,553 | 638 |
+| `REPORT.md` | 16,028 | 4,007 |
+| `LOG.md` | 11,660 | 2,915 |
+| Fenced example report | 829 | 207 |
+| Fenced example outcome | 935 | 234 |
 
 | State | Cost |
 | --- | --- |
 | Off | 0 tokens in both harnesses: no description in the context, no block in an instruction file, no command. For Pi, the absent description is not verified: see the section above. |
-| On, with no autostart block | 0 tokens until the user starts `dummies` in a session. Then `SKILL.md` (342 tokens) and `REPORT.md` (2,534 tokens) stay in that session. |
-| On, with the autostart block | The block, about 114 tokens, in each session of that harness, also in a task session. A coordinator session then reads `REPORT.md` (2,534 tokens) and runs the state check (about 81 tokens). |
+| On, with no autostart block | 0 tokens until the user starts `dummies` in a session. Then `SKILL.md` (638 tokens) and `REPORT.md` (4,007 tokens) stay in that session. |
+| On, with the autostart block | The block, about 114 tokens, in each session of that harness, also in a task session. A coordinator session then reads `REPORT.md` (4,007 tokens) and runs the state check (about 81 tokens). |
 
 The historical baseline is one measured coordinator session with pasted rules, no grouping and no script. It had 84 model requests, 17,778 output tokens and 9.5 million input tokens with cache reads. Its reports and trees were about 3,000 output tokens. Their later reads were about 120,000 input tokens. Subtracting those estimates gives a modeled baseline of 14,778 output tokens and 9.38 million input tokens, not another measurement.
 
@@ -123,27 +127,27 @@ The tables model that session with `dummies` on and current text sizes. The auto
 
 | Part of the modeled session with `dummies` on | Calculation | Tokens |
 | --- | --- | --- |
-| `REPORT.md`, read again in each later request | 2534 x 83 | 210,322 input |
+| `REPORT.md`, read again in each later request | 4,007 x 83 | 332,581 input |
 | The autostart block | 114 x 84 | 9,576 input |
 | The state check with its output line | 81 x 83 | 6,723 input |
-| 9 reports of 173 tokens, each read again in half of the requests | 9 x 173 x 42 | 65,394 input |
-| The end of the work, read again in 3 requests: `LOG.md` (1,937), the outcome report (197), the entry command (330), the script output (60) | 2524 x 3 | 7,572 input |
-| 9 reports | 9 x 173 | 1,557 output |
-| The outcome report | 1 x 197 | 197 output |
+| 9 reports of 207 tokens, each read again in half of the requests | 9 x 207 x 42 | 78,246 input |
+| The end of the work, read again in 3 requests: `LOG.md` (2,915), the outcome report (234), the entry command (330), the script output (60) | 3,539 x 3 | 10,617 input |
+| 9 reports | 9 x 207 | 1,863 output |
+| The outcome report | 1 x 234 | 234 output |
 | The entry: the body and the `add` command. An entry written by hand was about 800. | 1 x 330 | 330 output |
 | Three tool calls of the skill | 3 x 40 | 120 output |
-| Sum | | 299,587 input and 2,204 output |
+| Sum | | 437,743 input and 2,547 output |
 
 | Measure | Estimate | Calculation |
 | --- | --- | --- |
-| All tokens of a session | About 3.2 % more (range 3.0 % to 3.4 %) | 301,791 / 9,394,778 = 3.2 %. With 6 reports: 279,474 / 9,394,778 = 3.0 %. With 12 reports: 324,108 / 9,394,778 = 3.4 %. The share is higher in a session with a small context: `REPORT.md` is 2,534 tokens in each request. |
-| Output tokens of a session | About 14.9 % more (range 11.4 % to 18.4 %) | 2,204 / 14,778 = 14.9 %. With 6 reports: (6 x 173 + 197 + 330 + 120) / 14,778 = 1,685 / 14,778 = 11.4 %. With 12 reports: (12 x 173 + 197 + 330 + 120) / 14,778 = 2,723 / 14,778 = 18.4 %. |
-| Cost | About 4.0 % more (range 3.6 % to 4.5 %) | Assume an output token costs five input tokens, and a cached input token costs one tenth. (299,587 x 0.1 + 2,204 x 5) / (9,380,000 x 0.1 + 14,778 x 5) = 40,978.7 / 1,011,890 = 4.0 %. With 6 reports the sums are 277,789 input and 1,685 output: (277,789 x 0.1 + 1,685 x 5) / 1,011,890 = 36,203.9 / 1,011,890 = 3.6 %. With 12 reports the sums are 321,385 input and 2,723 output: (321,385 x 0.1 + 2,723 x 5) / 1,011,890 = 45,753.5 / 1,011,890 = 4.5 %. |
+| All tokens of a session | About 4.7 % more (range 4.4 % to 5.0 %) | 440,290 / 9,394,778 = 4.7 %. With 6 reports: 413,587 / 9,394,778 = 4.4 %. With 12 reports: 466,993 / 9,394,778 = 5.0 %. The share is higher in a session with a small context: `REPORT.md` is 4,007 tokens in each request. |
+| Output tokens of a session | About 17.2 % more (range 13.0 % to 21.4 %) | 2,547 / 14,778 = 17.2 %. With 6 reports: (6 x 207 + 234 + 330 + 120) / 14,778 = 1,926 / 14,778 = 13.0 %. With 12 reports: (12 x 207 + 234 + 330 + 120) / 14,778 = 3,168 / 14,778 = 21.4 %. |
+| Cost | About 5.6 % more (range 5.0 % to 6.1 %) | Assume an output token costs five input tokens, and a cached input token costs one tenth. (437,743 x 0.1 + 2,547 x 5) / (9,380,000 x 0.1 + 14,778 x 5) = 56,509.3 / 1,011,890 = 5.6 %. With 6 reports the sums are 411,661 input and 1,926 output: (411,661 x 0.1 + 1,926 x 5) / 1,011,890 = 50,796.1 / 1,011,890 = 5.0 %. With 12 reports the sums are 463,825 input and 3,168 output: (463,825 x 0.1 + 3,168 x 5) / 1,011,890 = 62,222.5 / 1,011,890 = 6.1 %. |
 
 - A session with a high thinking level has more output tokens, so its percentage for output tokens is lower.
 - The first setup of a new page is not in the estimate.
-- The estimate has one end of the work. Each later task completion adds 647 output tokens (197 + 330 + 120), 4.4 % of 14,778.
-- The example report has 118 words and an estimated 173 tokens, including both fence lines; the outcome report has an estimated 197 tokens. Fences serve only as a historical counting convention; chat reports have no fence.
+- The estimate has one end of the work. Each later task completion adds 684 output tokens (234 + 330 + 120), 4.6 % of 14,778.
+- The example report has 142 words and an estimated 207 tokens, including both fence lines. The outcome report has an estimated 234 tokens. Fences serve only as a historical counting convention; chat reports have no fence.
 - The outcome report replaces the report of the last turn. The estimate keeps 9 reports beside the outcome report, so it is one report too high.
 - The old bordered tables gave about 5,828 output tokens in the historical session. That historical comparison is not a measurement of the current compact form.
 - Actual input cost depends on later requests and cache use. More report items or actions increase output cost; neither has a count cap.

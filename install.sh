@@ -2,6 +2,12 @@
 # Choose one named profile, then approve its additive install and shell alias.
 set -eu
 fail() { echo "install: $*" >&2; exit 2; }
+# Native zsh reserves modules. With stdin, $0 can be the zsh binary itself.
+if [ -n "${ZSH_VERSION:-}" ]; then
+  [ -n "${ZSH_SCRIPT:-}" ] && [ -f "$0" ] || fail "run: sh install.sh"
+  unset ZSH_VERSION
+  exec /bin/sh "$0" "$@"
+fi
 ask() {
   # INSTALL_TEST_TTY is a test seam, not a saved installer setting.
   tty=${INSTALL_TEST_TTY:-/dev/tty}
@@ -309,7 +315,7 @@ PY
 export kit mode name shell modules runtime_choice runtime replace dummies plugin optional_modules claude_aws adopt aws_modules
 # Python handles JSON and shell quoting; prompts remain plain POSIX sh.
 helper() {
-python3 - "$1" <<'PY'
+dry_run=$dry_run python3 - "$1" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -455,7 +461,7 @@ try:
     # Only the first argument is an option of the launcher. --setup opens the installer of this kit for this profile;
     # the upgrade reads the runtime from the launcher. Without a later --shell, it passes the shell of this run, so the
     # screen opens with no shell question. --help or -h prints the kit part, and the help of the runtime follows.
-    # scripts/kit_inventory.py (launcher_state) expects the setup line, so an older launcher gets an upgrade.
+    # scripts/kit_inventory.py (launcher_state) checks the setup and account lines for an upgrade.
     installer = shlex.quote(str(kit / 'install.sh'))
     launcher_case = ['case ${1-} in',
         '  --setup)',
@@ -463,10 +469,14 @@ try:
         '    [ -r ' + installer + ' ] || { echo ' + shlex.quote(name + ': cannot read the installer ' + str(kit / 'install.sh')) + ' >&2; exit 1; }',
         '    for arg in "$@"; do [ "$arg" = --shell ] && exec /bin/sh ' + installer + ' --upgrade ' + name + ' "$@"; done',
         '    exec /bin/sh ' + installer + ' --upgrade ' + name + ' --shell ' + shell + ' "$@" ;;',
+        '  account)',
+        '    shift',
+        '    exec node ' + shlex.quote(str(kit / 'packages/tenantext/scripts/account.mjs')) + ' ' + shlex.quote(str(runtime)) + ' ' + name + ' "$@" ;;',
         '  --help | -h)',
         '    printf \'%s\\n\' ' + ' '.join(shlex.quote(line) for line in (
             'tenant-pi profile: ' + name, '  kit:      ' + str(kit), '  runtime:  ' + choice,
-            '  --setup   open the installer screen and', '            change the settings of this profile', '')) + ' ;;',
+            '  --setup   open the installer screen and', '            change the settings of this profile',
+            '  account   show or switch Claude and Codex accounts (account help)', '')) + ' ;;',
         'esac']
     chat_extension = r'''# Keep Pi's help, metadata and commands that need the first argument unchanged.
 case ${1-} in
@@ -575,6 +585,7 @@ esac'''
             # A list of plain names replaces the defaults, and it takes no + entry.
             additive = tools and all(isinstance(tool, str) and tool[:1] in ('+', '-') for tool in tools)
             tools.append('+codemode' if additive else 'codemode')
+        from scripts import mcp_to_native
     aws_lines = kit_aws.pi_skills(settings, aws_clone, aws_rows, aws_selected, adopt, profile)
     changed = before != settings
     models = (kit / 'config/models.example.json').read_text()
@@ -773,9 +784,13 @@ esac'''
         for spec in specs:
             print('install module: ' + spec)
         if 'mcp-codemode' in modules:
-            print('mcp-codemode: servers from ' + str(native_path) + '; no adapter package; settings defaultTools ' + json.dumps(settings['defaultTools']))
+            print('mcp-codemode: servers from ' + str(native_path) + '; no adapter package in settings; defaultTools ' + json.dumps(settings['defaultTools']))
             if convert_mcp:
                 convert_step('--dry-run')
+            if os.environ['dry_run'] == 'yes':
+                mcp_to_native.remove_adapter_npm(profile, dry_run=True)
+            else:
+                print('mcp-codemode: after the installs, back up and remove unused adapter files from the profile npm folder')
         if 'computer-use-macos' in modules:
             print('settings pi-computer-use: ' + json.dumps(settings['pi-computer-use'], ensure_ascii=True)
                   + ' (no driver start and no macOS grant during the install)')
@@ -880,6 +895,9 @@ esac'''
             for spec in specs:
                 print('Installing: ' + spec, flush=True)
                 subprocess.run([str(runtime), 'install', spec], env=env, check=True)
+        if 'mcp-codemode' in modules:
+            # An install can bring back the adapter. Check the final npm tree and clean it up last.
+            mcp_to_native.remove_adapter_npm(profile)
     elif action == 'links':
         folder.mkdir(parents=True, exist_ok=True)
         if off_note:
@@ -1076,8 +1094,7 @@ esac'''
         print('alias: ' + (name + ', pi, pi-core' if shell != 'none' else 'none'))
         print('startup: ' + (str(startup) if shell != 'none' else 'none'))
         if shell != 'none':
-            load = '~/.bashrc' if shell == 'bash' else '~/.zshrc' if startup.parent == home else shlex.quote(str(startup))
-            print('Load alias: . ' + load)
+            print('Open a new interactive ' + shell + ' shell to load the aliases.')
 except Exception as error:
     print('install: ' + str(error), file=sys.stderr)
     sys.exit(2)

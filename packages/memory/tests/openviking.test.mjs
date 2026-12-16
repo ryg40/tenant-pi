@@ -363,9 +363,12 @@ for (const bodyStarted of [false, true]) {
   });
 }
 
-test('a find timeout can still return the keyword fallback', { timeout: 3000 }, async (t) => {
-  const { adapter } = await stub(t, { cfg: { timeoutMs: 100 }, override: (req) => req.route.endsWith('/find') });
+test('a find timeout can still return the keyword fallback', { timeout: 5000 }, async (t) => {
+  const { adapter, requests } = await stub(t, { cfg: { timeoutMs: 1000 }, override: (req) => req.route.endsWith('/find') });
   const result = await adapter.search('keyword');
+  const find = requests.findIndex((req) => req.route === 'POST /api/v1/search/find');
+  const grep = requests.findIndex((req) => req.route === 'POST /api/v1/search/grep');
+  assert.ok(find >= 0 && find < grep, 'find precedes the first grep');
   assert.equal(result.total, 1);
   assert.match(result.note, /keyword fallback/);
 });

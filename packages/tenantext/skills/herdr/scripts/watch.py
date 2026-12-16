@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Wait until a result file exists and is not empty. The panel of Claude Code and the status line of agy name the wait.
 
-Usage: watch.py --pane <pane-id> --file <path> [--timeout SECONDS] [--blocked]
+Usage: watch.py --pane <pane-id> --file <path> [--timeout SECONDS] [--blocked] [--task KEY --space ID]
        watch.py --collect [--peek] [--session ID] [--delivered KEY:OUTCOME,...] [--json]
        watch.py --ack KEY:OUTCOME,... [--session ID] [--json]
        watch.py --show <key>
@@ -18,6 +18,7 @@ every 2 seconds, and removes the record at its end. It sends nothing. Without --
            In a space with the auto-approval on (full edition only, when present), an agy permission card is no stop: the wait presses the
            key of option 1 (allow this call), checks that the card is gone, prints one line, logs the press and goes on.
            A card that stays after the second press ends the wait with exit 4 and one line that says so.
+           For a file wait, delegate.py passes --task and --space to check its --held claim before each press.
 
 The task ledger (herdr-core only): one private file per space lists each task pane that a coordinator watches.
 --collect   run it before each report. It compares each task with its live terminal (creation time, parent, space,
@@ -45,7 +46,8 @@ The task ledger (herdr-core only): one private file per space lists each task pa
             has no turn count (never sent, refused or not known) gets no wait.
             After a refused send (NOT SENT:), send the task again as a new task; when the delivery is not known, read
             the pane with last-reply.py before any second send.
---stop      an explicit stop: the task stays stopped, and its watcher ends. The pane keeps running.
+--stop      the task stays stopped. Linux signals the watcher when it can verify it. On macOS the watcher can
+            finish or time out. The pane keeps running.
 
 Exit codes: 0 the file is a regular file and not empty (--collect, --ack, --show, --register, --stop: done)
 | 2 usage, a refused ledger call or a ledger error | 4 (--blocked) the pane waits on a question or an approval that
@@ -99,7 +101,7 @@ NEXT_CHECK_SECONDS = 300
 START_GRACE = 60  # a requested task with no watcher yet: its watcher can still be starting
 
 
-def answer(pane, backend):
+def answer(pane, backend, task=None):
     """The answer step of the agy auto-approval helper (full edition only). Without that module (an edition with no agy), every
     blocked pane stays blocked: ("blocked", None), as with the auto-approval off."""
     try:
@@ -108,7 +110,21 @@ def answer(pane, backend):
         if exc.name != "auto_approve":
             raise
         return "blocked", None
-    return auto_approve.answer(pane, backend)
+    if task is None:
+        return auto_approve.answer(pane, backend)
+
+    def may_press(space):
+        if backend != "core" or space != task["space"]:
+            return False
+        # Accept a few milliseconds between this read and the key so a slow key cannot block other ledger writes.
+        try:
+            row = ledger_read(space)["tasks"].get(task["key"])
+        except (OSError, RecursionError):
+            return False
+        return (row is not None and row.get("pane") == pane and row.get("state") == "sent"
+                and row.get("attempt") == task["attempt"] and row.get("watcher") == task["watcher"])
+
+    return auto_approve.answer(pane, backend, may_press=may_press)
 
 
 def usage(msg=None):
@@ -117,7 +133,7 @@ def usage(msg=None):
 
 
 def parse(argv):
-    opts = {"pane": None, "file": None, "timeout": "3600", "blocked": False}
+    opts = {"pane": None, "file": None, "timeout": "3600", "blocked": False, "task": None, "space": None}
     i = 0
     while i < len(argv):
         key = argv[i][2:] if argv[i].startswith("--") else None
@@ -131,6 +147,8 @@ def parse(argv):
         i += 2
     if not opts["pane"] or not opts["file"]:
         usage()
+    if (opts["task"] is not None or opts["space"] is not None) and not (opts["task"] and opts["space"]):
+        usage("--task needs a key and --space")
     try:
         opts["timeout"] = int(opts["timeout"])
     except ValueError:
@@ -163,7 +181,7 @@ def status_reader(pane, found=None):
             lambda: screen_tail(pane, 40, timeout=READ_SECONDS), found["backend"])
 
 
-def wait_file(pane, path, timeout, reader=None, answer_cards=True, out=None):
+def wait_file(pane, path, timeout, reader=None, answer_cards=True, out=None, task=None):
     """Wait for the result file. Return the exit code: 0 ready, 4 the pane is blocked, 124 timed out.
 
     `reader` is the result of status_reader (None: no pane read). `answer_cards`: the auto-approval may answer an agy
@@ -177,7 +195,7 @@ def wait_file(pane, path, timeout, reader=None, answer_cards=True, out=None):
         if status and (checked is None or time.monotonic() - checked >= STATUS_SECONDS):
             checked = time.monotonic()
             if status() == "blocked" and not ready(path):
-                outcome, line = answer(pane, backend) if answer_cards else ("blocked", None)
+                outcome, line = answer(pane, backend, task) if answer_cards else ("blocked", None)
                 if line:
                     print(line, file=out, flush=True)
                 if outcome != "blocked":
@@ -204,7 +222,10 @@ def main():
     record = read_record(opts["pane"])
     name = record.get("name") if isinstance(record, dict) else None
     begin_watch(opts["pane"], say_name(name) or name, opts["timeout"])
-    sys.exit(wait_file(opts["pane"], opts["file"], opts["timeout"], reader))
+    task = None
+    if opts["task"]:  # --held claims attempt 1 for delegate.py, the parent of this wait.
+        task = {"key": opts["task"], "space": opts["space"], "attempt": 1, "watcher": parent_identity()}
+    sys.exit(wait_file(opts["pane"], opts["file"], opts["timeout"], reader, task=task))
 
 
 # ---------------------------------------------------------------------------
@@ -258,10 +279,17 @@ def cached_get():
     return get
 
 
-def parent_process():
-    """The identity of the parent process (delegate.py): it holds the watcher slot of the task it registers."""
+def parent_identity():
     pid = os.getppid()
     return dict(this_process(), pid=pid, start=process_start(pid))
+
+
+def watcher_identity(parent=False):
+    """Use the delegate's identity for --held, otherwise the watcher about to claim the task."""
+    proc = parent_identity() if parent else this_process()
+    if sys.platform == "darwin" and not (proc["boot"] and proc["start"] and proc["host"]):
+        fail("Cannot verify the watcher identity. Nothing was sent. Try again.", WATCH_EXIT["refused"])
+    return proc
 
 
 def fingerprint(task):
@@ -317,7 +345,7 @@ def read_outcome(task):
 def recover(task, now):
     """A sent task whose watcher ended: take its stored outcome, else mark an interrupted send or a passed deadline.
     Return True when the task changed. A re-arm and a collect call it first, so no stored outcome is lost."""
-    if task.get("state") != "sent" or process_alive(task.get("watcher")):
+    if task.get("state") != "sent" or process_alive(task.get("watcher")) is not False:
         return False
     outcome = read_outcome(task) if task.get("watcher") else None
     if outcome:
@@ -401,7 +429,7 @@ def register(argv):
             "watcher": None, "attempt": 0, "state": "requested" if prompt is not None else "sent",
             "outcome": None, "cause": None, "decision": None, "collected": None, "stopped": None}
     if o.get("held"):  # delegate.py sends and waits itself: the row is claimed for it in the same write
-        task.update(send="sending", state="sent", watcher=parent_process(), attempt=1)
+        task.update(send="sending", state="sent", watcher=watcher_identity(parent=True), attempt=1)
 
     def change(data):
         # The rows of this pane generation, newest first: the choice never depends on the order of the keys.
@@ -412,7 +440,7 @@ def register(argv):
         for key, other in rows:  # one watcher per pane: a running watcher or a send in progress comes first
             if other.get("state") not in TASK_FINAL:
                 recover(other, now)  # a stored outcome of an ended watcher comes first
-                if process_alive(other.get("watcher")) or other.get("send") == "sending":
+                if process_alive(other.get("watcher")) is not False or other.get("send") == "sending":
                     return "watched", dict(other), None
         for key, other in rows:
             if other.get("state") == "requested":
@@ -493,8 +521,11 @@ def register(argv):
                           "files": attempt_files(found, (found.get("attempt") or 0) + 1),
                           "ledger": ledger_path(space), "pane": found["pane"], "name": found.get("name")}))
         return
-    print(json.dumps({"key": task["key"], "space": space, "result": result, "files": task["files"],
-                      "ledger": ledger_path(space), "pane": address, "name": task.get("name")}))
+    reply = {"key": task["key"], "space": space, "result": result, "files": task["files"],
+             "ledger": ledger_path(space), "pane": address, "name": task.get("name")}
+    if sys.platform == "darwin" and o.get("held"):
+        reply["watcher"] = task["watcher"]  # Publish with the identity we checked, not a second fallible read.
+    print(json.dumps(reply))
 
 
 def send_state(out_path):
@@ -542,7 +573,7 @@ def watch_task(argv):
     me, mine = caller(found)
     if mine != space:
         fail(f"task {key} is a task of the space {space}, and this pane is in {mine}. This watcher ends.")
-    proc, get = this_process(), cached_get()
+    proc, get = watcher_identity(), cached_get()
     try:
         row = ledger_read(space)["tasks"].get(key)
     except LedgerError as exc:
@@ -563,7 +594,7 @@ def watch_task(argv):
             return "changed", task
         if task.get("state") in TASK_FINAL or task.get("state") == "ready":
             return "final", task
-        if process_alive(task.get("watcher")):
+        if process_alive(task.get("watcher")) is not False:
             return "watched", task
         now = time.time()
         recover(task, now)  # a stored outcome of an ended watcher is never lost by a new attempt
@@ -621,7 +652,7 @@ def watch_task(argv):
             if task["result"] and (code in (0, 124) or (code == BLOCKED_EXIT and outcome["send"] == "blocked")):
                 print("--- result file ---", file=out, flush=True)
                 code = wait_file(task["pane"], task["result"], max(0, int(task["deadline"] - time.time())),
-                                 status_reader(task["pane"], found), answer_cards=True, out=out)
+                                 status_reader(task["pane"], found), task=task, out=out)
         elif task["result"]:
             code = wait_file(task["pane"], task["result"], timeout, status_reader(task["pane"], found),
                              answer_cards=False, out=out)
@@ -773,14 +804,17 @@ def collect(argv):
                     add("done", key, task, f"{line}: collected before, proof {proof}; the pane is still open: close "
                         "it after you verify the result.")
             elif state == "requested":
-                if now - (task.get("registered_at") or 0) < START_GRACE or process_alive(task.get("watcher")):
+                if now - (task.get("registered_at") or 0) < START_GRACE or process_alive(task.get("watcher")) is not False:
                     add("requested", key, task, f"{line}: the send is in progress.")
                 else:
                     add("blocked", key, task, f"{line}: recorded, but never sent. Decision: send it one time with "
                         "herdr_watch_start, or close the pane.")
-            elif state == "sent" and process_alive(task.get("watcher")):
-                add("running", key, task, f"{line}: running with the agent, deadline "
-                    f"{time.strftime('%H:%M:%SZ', time.gmtime(task.get('deadline') or 0))}.")
+            elif state == "sent" and (alive := process_alive(task.get("watcher"))) is not False:
+                if alive is None:
+                    add("running", key, task, f"{line}: cannot check the watcher now. Collect again later.")
+                else:
+                    add("running", key, task, f"{line}: running with the agent, deadline "
+                        f"{time.strftime('%H:%M:%SZ', time.gmtime(task.get('deadline') or 0))}.")
             elif state == "sent" and not task.get("watcher") and now - max(
                     task.get("registered_at") or 0, task.get("armed_at") or 0) < START_GRACE:
                 add("running", key, task, f"{line}: the watcher is starting.")
@@ -870,16 +904,19 @@ def collect(argv):
         prints = {key: fingerprint(tasks[key]) for key in checks if checks[key][0] == "ok"}
 
         def change(data):
-            for key, task in data["tasks"].items():
-                if key not in prints:
-                    continue
-                if fingerprint(task) != prints[key]:
+            for key, before in prints.items():
+                task = data["tasks"].get(key)
+                if not task or fingerprint(task) != before:
                     changed.add(key)  # another watcher, collect or acknowledgment came first
                     continue
                 recover(task, now)
                 if key in marks:
+                    oid = outcome_id(task)
+                    if task.get("state") != "ready" or not oid or oid != outcome_id(views[key]):
+                        changed.add(key)  # recovery under the lock did not confirm the preview
+                        continue
                     count = (task.get("delivery") or {}).get("count") or 0
-                    task["delivery"] = {"outcome": outcome_id(task), "by": me["address"],
+                    task["delivery"] = {"outcome": oid, "by": me["address"],
                                         "created_ms": me.get("created_ms"), "session": o.get("session"), "at": now,
                                         "how": how[key], "count": count + 1}
             return {key: json.loads(json.dumps(task)) for key, task in data["tasks"].items()}
@@ -1006,7 +1043,8 @@ def stop(argv):
         task, watcher = ledger_update(space, change)
     except LedgerError as exc:
         fail(f"{exc}. Nothing was stopped.")
-    if watcher and process_alive(watcher):
+    # macOS can reuse the PID between the identity check and the signal.
+    if sys.platform != "darwin" and watcher and process_alive(watcher):
         try:
             os.killpg(watcher["pid"], signal.SIGTERM)  # a watcher leads a session of its own: ask.py ends with it
         except ProcessLookupError:

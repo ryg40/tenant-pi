@@ -391,6 +391,13 @@ function buildRawSurfaceLayout(
 	const clip = (text: string, limit = maxTextChars): string =>
 		limit !== undefined && text.length > limit ? truncateTask(text, limit) : text;
 
+	// Bound the plain-text bullets even before the layout search can fold an answered row.
+	const bulletLimit = Math.min(400, maxTextChars ?? Infinity);
+	const cardText = (prefix: string, row: OwnerRow): string => [
+		clip(prefix + row.text),
+		...(row.context ?? []).slice(0, 2).map((line) => `    - ${clip(line.replace(/\*\*(.+?)\*\*/g, "$1"), bulletLimit)}`),
+	].join("\n");
+
 	const surfaceContext = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({
 		targetCoordinator: group.address,
 		targetRevision: group.revision,
@@ -465,7 +472,7 @@ function buildRawSurfaceLayout(
 		const head = item.row.writing ? `[${label}] · writing answers ...` : tags.length > 0 ? `[${label}] · ${tags.join(" · ")}` : `[${label}]`;
 		const sep = item.row.writing || tags.length > 0 ? " — " : " ";
 		leftChildren.push(`open_text_${label}`);
-		components.push({ id: `open_text_${label}`, component: "Text", text: clip(`${head}${sep}${item.row.text}`), variant: "body" });
+		components.push({ id: `open_text_${label}`, component: "Text", text: cardText(head + sep, item.row), variant: "body" });
 		if (item.row.writing) continue;
 		const options = item.row.options.slice(0, 3);
 		if (options.length > 0) {
@@ -555,7 +562,7 @@ function buildRawSurfaceLayout(
 	for (const item of answeredRows) {
 		const label = item.row.label;
 		sharedButton(`use_text_${label}`, "toggle", "lbl_checked", "default", rowContext(label), ext({ owner_rail_role: "check", owner_rail_checked: true }));
-		components.push({ id: `open_text_${label}`, component: "Text", text: clip(`[${label}] ${item.row.text}`), variant: "body", ...ext({ owner_rail_role: "row-text" }) });
+		components.push({ id: `open_text_${label}`, component: "Text", text: cardText(`[${label}] `, item.row), variant: "body", ...ext({ owner_rail_role: "row-text" }) });
 		const ans = effectiveAnswer(item);
 		components.push({ id: `other_${label}`, component: "Text", text: ans ? truncateTask(ans.text, CHIP_CHARS) : "", variant: "caption" });
 		components.push({ id: `row_${label}`, component: "Row", align: "center", children: [`use_text_${label}`, `open_text_${label}`, `other_${label}`] });

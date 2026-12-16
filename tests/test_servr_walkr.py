@@ -183,6 +183,23 @@ class PassTests(unittest.TestCase):
             self.assertEqual(404, send(port, 'GET', path)[0], path)
         self.assertEqual(passed_get + passed_post, [(got['method'], got['path']) for got in self.live.got])
 
+    def test_archive_restore_and_delete_pass_as_a_post_of_the_page_only(self):
+        port, sid = self.scratch.port, self.session
+        headers = {'Origin': self.origin, 'Content-Type': 'application/json', 'X-Human-Review-Token': self.page_token}
+        writes = [f'/_walkr/{mode}/api/sessions/{sid}/{op}' for mode in ('compare', 'feedback')
+                  for op in ('archive', 'restore', 'delete')]
+        self.assertEqual(200, send(port, 'GET', '/_walkr/compare/api/archive')[0])
+        for path in writes:
+            self.assertEqual(200, send(port, 'POST', path, headers, '{}')[0], path)
+        passed = [('GET', '/_walkr/compare/api/archive')] + [('POST', path) for path in writes]
+        for path in writes:
+            self.assertEqual(404, send(port, 'GET', path)[0], path)
+            self.assertEqual(405, send(port, 'POST', path + '?x=1', headers, '{}')[0], path)
+            foreign = {**headers, 'Origin': 'http://' + 'other' + '.invalid'}
+            self.assertEqual(403, send(port, 'POST', path, foreign, '{}')[0], path)
+        self.assertEqual(405, send(port, 'POST', '/_walkr/compare/api/archive', headers, '{}')[0])
+        self.assertEqual(passed, [(got['method'], got['path']) for got in self.live.got])
+
     def test_no_route_of_a_retired_walkr_mode_passes(self):
         """Core, Double, Coinflip and Trainer are retired (packages/walkr/CHANGELOG.md). Their routes, also the Core
         items of the old Compare page, stay with this server: a GET gets 404, a POST 405, and none reaches the live
@@ -254,6 +271,7 @@ WALKR_SRC = ROOT / 'packages/walkr/src'
 # A new call fails the test below until it is here and its requests are in walkr_front.PASSED.
 COMPARE_CALLS = {
     '/history': [('GET', '/_walkr/compare/api/history')],
+    '/archive': [('GET', '/_walkr/compare/api/archive')],
     '/sessions/${wanted}': [('GET', '/_walkr/compare/api/sessions/{session}')],
     '/sessions/${wanted}/seen': [('POST', '/_walkr/compare/api/sessions/{session}/seen')],
     '/sessions/${item.sessionId}/${item.op}': [('POST', '/_walkr/compare/api/sessions/{session}/{op}')],
@@ -263,8 +281,8 @@ FEEDBACK_CALLS = {
     '/sessions/${wanted}/seen': [('POST', '/_walkr/feedback/api/sessions/{session}/seen')],
     '/sessions/${item.sessionId}/${item.op}': [('POST', '/_walkr/feedback/api/sessions/{session}/{op}')],
 }
-COMPARE_OPS = {'submit'}
-FEEDBACK_OPS = {'expand', 'respond'}
+COMPARE_OPS = {'submit', 'archive', 'restore', 'delete'}
+FEEDBACK_OPS = {'expand', 'respond', 'archive', 'restore', 'delete'}
 
 
 class PageRefs(html.parser.HTMLParser):

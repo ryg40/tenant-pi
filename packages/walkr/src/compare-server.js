@@ -11,7 +11,7 @@ import { withFoot } from "./brand.js";
 import { createCompareSocketHub, rejectUpgrade } from "./compare-socket.js";
 import { sendStaticFile } from "./static-file.js";
 import { APP_ROUTE, IMMUTABLE_ROUTE, PAGE_MARKER, preferredEncoding } from "./app-files.js";
-import { sessionRowsHtml } from "./compare.js";
+import { PAGE_ROWS, rowCountText, sessionRowsHtml, waitsForOwner } from "./compare.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PREFIX = "/_walkr/compare/";
@@ -79,18 +79,33 @@ const fillMarkers = (html, guide, sections) => {
 const fillPage = (html, values, guide, sections) => fillMarkers(html.replace(/__TOKEN__|__FRAMES__|__FEEDBACK_FRAMES__/g, (name) => escapeHtml(values[name])), guide, sections);
 // The empty session list of compare.html, and each script element of it.
 const SESSION_LIST = '<ol id="sessions"></ol>';
+const ROW_COUNT = '<p id="rowCount" role="status"></p>';
+const MORE = '<button type="button" id="more" class="btn-ghost" hidden>';
 const SCRIPT_ELEMENT = /<script\b[^>]*>[\s\S]*?<\/script\s*>/gi;
 
+// Removing a script from the template can join two fragments into another script element.
+function withoutScripts(text) {
+  let previous;
+  do {
+    previous = text;
+    text = text.replace(SCRIPT_ELEMENT, "");
+  } while (text !== previous);
+  return text;
+}
+
 /**
- * The first view of the app page: the body of compare.html, with no script element, each marker filled and the rows
- * of the session list. The Svelte components of the app take over these nodes, so the largest paint
+ * The first view of the app page: the body of compare.html, with no script element, each marker filled and the first
+ * PAGE_ROWS rows of the session list. The Svelte components of the app take over these nodes, so the largest paint
  * of the page needs only the page and its stylesheets, not the JS. Empty, so that the app draws the page, when there
  * is no row or when compare.html has no empty session list.
  */
-function firstView(html, list, guide, sections) {
+function firstView(html, list, guide, sections, readOnly) {
   const body = /<body\b[^>]*>([\s\S]*)<\/body>/i.exec(html)?.[1] ?? "";
   if (!list.length || body.split(SESSION_LIST).length !== 2) return "";
-  return fillMarkers(body.replace(SCRIPT_ELEMENT, ""), guide, sections).replace(SESSION_LIST, () => `<ol id="sessions">${sessionRowsHtml(list)}</ol>`);
+  return fillMarkers(withoutScripts(body), guide, sections)
+    .replace(SESSION_LIST, () => `<ol id="sessions">${sessionRowsHtml(list.slice(0, PAGE_ROWS), null, { readOnly })}</ol>`)
+    .replace(ROW_COUNT, () => ROW_COUNT.replace("></p>", `>${rowCountText(Math.min(list.length, PAGE_ROWS), list.length)}</p>`))
+    .replace(MORE, () => list.length > PAGE_ROWS ? MORE.replace(" hidden", "") : MORE);
 }
 
 // Max wait (ms) for the session-list read before sending the app page with nothing drawn.
@@ -188,19 +203,19 @@ function sameOrigin(origin, host) {
 /**
  * Local-only Compare routes under /_walkr/compare/.
  * The agent credential creates sessions, reads them, confirms that it received a submitted result and records its
- * outcome. It cannot submit or mark a session as seen: only the credential of the private page can. The page
- * credential cannot send the receipt or the outcome. The page is one view of every session of the root, with one
+ * outcome. It cannot submit, mark a session as seen, archive, restore or delete: only the credential of the private
+ * page can. The page credential cannot send the receipt or the outcome. The page is one view of every session of the root, with one
  * capability URL for each server run. The agent relays that URL to the owner and can therefore reach the page
  * credential, so this split guards against mistakes, not against a hostile or steered agent.
  */
 /**
- * The page lists the Compare sessions of the root, newest first. `mirror` marks the read-only mirror: the start
+ * The page lists the sessions that wait for the owner first. `mirror` marks the read-only mirror: the start
  * guidance then says that this page cannot take a pick.
  * `app`: the reader of the app build (src/app-files.js, createAppReader) when the switch of the app page is on, or
  * null. With a valid build the page route sends the fallback page of the app, and /_walkr/compare/_app/ serves its
  * files; with none, or with a build that cannot be read, the page is the classic one at that request.
  */
-export function createCompareHandler({ token, root, hosted, platform = process.platform, mirror = false, onSocketActivity = null, socketPoll = null, page: sharedPage = null, extraHistoryRows = null, app = null }) {
+export function createCompareHandler({ token, root, hosted, platform = process.platform, mirror = false, onSocketActivity = null, socketPoll = null, page: sharedPage = null, extraHistoryRows = null, app = null, firstViewLimitMs = FIRST_VIEW_LIMIT_MS }) {
   let store;
   const opened = () => store ??= new CompareStore({ root, platform });
   const classicHtmlPath = path.join(here, "compare.html");
@@ -230,18 +245,19 @@ export function createCompareHandler({ token, root, hosted, platform = process.p
   const page = sharedPage ?? { shell: secret(), token: secret() };
   const SESSION_TIME = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z/;
   const sessionTime = (id) => { const m = SESSION_TIME.exec(id ?? ""); return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.000Z` : ""; };
-  async function rows() {
+  async function rows(archived = false) {
     let list;
     try {
-      const found = await store.history();
+      const found = await store.history({ archived });
       list = found.map((entry) => entry.error
         ? { ref: entry.sessionId, type: "compare", title: entry.sessionId, time: null, state: `Not readable: ${entry.error}`, error: entry.error }
         : { ...entry, ref: entry.sessionId, type: "compare", time: entry.createdAt });
     } catch (error) {
       list = [{ ref: "unreadable", type: "compare", title: "The Compare root is not readable", time: null, state: `Not readable: ${error.code || "UNREADABLE"}`, error: error.code || "UNREADABLE" }];
     }
-    if (extraHistoryRows) list = [...list, ...(await extraHistoryRows())];
-    return list.sort((a, b) => String(b.time ?? sessionTime(b.ref)).localeCompare(String(a.time ?? sessionTime(a.ref))));
+    if (extraHistoryRows) list = [...list, ...(await extraHistoryRows(archived))];
+    return list.sort((a, b) => Number(waitsForOwner(b)) - Number(waitsForOwner(a))
+      || String(b.time ?? sessionTime(b.ref)).localeCompare(String(a.time ?? sessionTime(a.ref))));
   }
   const pagePath = (sessionId) => `${PREFIX}g/${page.shell}${sessionId ? `#${sessionId}` : ""}`;
 
@@ -278,11 +294,11 @@ export function createCompareHandler({ token, root, hosted, platform = process.p
         const build = app?.current();
         const classic = await readClassicHtml();
         if (build) {
-          // The rows of the first read, drawn by this server. A read that fails or exceeds FIRST_VIEW_LIMIT_MS draws nothing: the app draws the page.
+          // The app draws the page if the first read fails or exceeds the limit.
           let drawn = "";
           try {
-            const list = await withinLimit(rows(), FIRST_VIEW_LIMIT_MS);
-            if (list) drawn = firstView(classic, list, guide, sections);
+            const list = await withinLimit(rows(), firstViewLimitMs);
+            if (list) drawn = firstView(classic, list, guide, sections, mirror);
           } catch {}
           sendAppPage(req, res, build, fillPage(build.page, values, guide, sections).replace(PAGE_MARKER, () => drawn));
           return true;
@@ -322,11 +338,12 @@ export function createCompareHandler({ token, root, hosted, platform = process.p
         send(res, 200, { path: pagePath() });
         return true;
       }
-      // The rows of the page: one for each Compare session of the root, newest first. A record that cannot be read
-      // gives one row with an error. No other record type is read.
-      if (route === "history") {
+      // Compare and Feedback rows, waiting for the owner first, newest first in each group.
+      // A record that cannot be read gives one row with an error.
+      // `archive`: the same rows for the archived sessions. `readOnly`: the page of the mirror shows no row action.
+      if (route === "history" || route === "archive") {
         method("GET");
-        send(res, 200, { rows: await rows() });
+        send(res, 200, { rows: await rows(route === "archive"), ...(mirror ? { readOnly: true } : {}) });
         return true;
       }
       if (route === "sessions") {
@@ -337,7 +354,7 @@ export function createCompareHandler({ token, root, hosted, platform = process.p
         send(res, 200, { ...answer, path: pagePath(answer.view.sessionId) });
         return true;
       }
-      const match = route.match(/^sessions\/([^/]+)(?:\/(seen|submit|outcome|received))?$/);
+      const match = route.match(/^sessions\/([^/]+)(?:\/(seen|submit|outcome|received|archive|restore|delete))?$/);
       if (!match) fail("NOT_FOUND", "Unknown Compare API route.");
       const sessionId = sessionName(match[1]);
       const operation = match[2] || "view";
@@ -349,7 +366,7 @@ export function createCompareHandler({ token, root, hosted, platform = process.p
       // The receipt and the outcome are writes of the agent. The other writes come from the page.
       const agentWrite = operation === "outcome" || operation === "received";
       if (agentWrite) agentOnly();
-      else if (!browser) fail("FORBIDDEN", "The pick and the seen mark come only from the private Compare page of the user.");
+      else if (!browser) fail("FORBIDDEN", "The pick, the seen mark, archive, restore and delete come only from the private Compare page of the user.");
       // Through a local front, a page write with an Origin must name the HTTP origin of the Host. No Origin passes.
       if (viaFront && !agentWrite && req.headers.origin !== undefined && !sameOrigin(req.headers.origin, req.headers.host)) {
         fail("FORBIDDEN", "This request comes from a page of another origin.");
@@ -360,16 +377,19 @@ export function createCompareHandler({ token, root, hosted, platform = process.p
       }
       method("POST");
       const body = await readBody(req);
-      if ((operation === "seen" || operation === "received") && (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length)) {
-        fail("INVALID_REQUEST", `${operation === "seen" ? "Seen" : "Received"} expects an empty JSON object.`);
+      if (operation !== "submit" && operation !== "outcome" && (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length)) {
+        fail("INVALID_REQUEST", `${operation[0].toUpperCase()}${operation.slice(1)} expects an empty JSON object.`);
       }
       if (operation === "submit") {
         const answer = await submitSession(sessionId, body);
         sockets.notify(sessionId, answer);
         send(res, 200, answer);
       } else {
-        const call = { seen: "markSeen", outcome: "recordOutcome", received: "markReceived" }[operation];
-        send(res, 200, await store[call](sessionId, body));
+        const call = { seen: "markSeen", outcome: "recordOutcome", received: "markReceived", archive: "archive", restore: "restore", delete: "remove" }[operation];
+        const answer = await store[call](sessionId, body);
+        // An archived or deleted session leaves the open A2UI sockets, and a restored one comes back.
+        if (operation === "archive" || operation === "restore" || operation === "delete") sockets.notify(sessionId, answer);
+        send(res, 200, answer);
       }
     } catch (error) {
       const known = error instanceof StoreError;

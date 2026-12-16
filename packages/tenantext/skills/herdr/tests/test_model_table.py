@@ -482,6 +482,42 @@ class BadAccount(unittest.TestCase):
 
 
 class ActiveCommand(unittest.TestCase):
+    def test_add_keeps_other_text_and_supports_the_next_switch(self):
+        def around_accounts(source):
+            head, *rows = source.split('"accounts": ')
+            return [head, *(row[json.JSONDecoder().raw_decode(row)[1]:] for row in rows)]
+
+        with tempfile.TemporaryDirectory(prefix="herdr-table-test-") as home:
+            path = os.path.join(home, "model-table.json")
+            data = table_with(lambda t: t["rows"][1].update(accounts={
+                "2": {"provider": "openai-codex-2", "model": "openai-codex-2/sample", "keep": 1, "login": False}}))
+            data["rows"].append(dict(data["rows"][1], alias="other", also=[]))
+            text = json.dumps(data, indent=3).replace("\n", "\r\n")
+            write(path, text)
+            self.assertEqual(model_table.add_account(path, "codex", "1"), [])
+            self.assertEqual(model_table._read_text(path + ".prev"), text)
+            model_table.add_account(path, "codex", "2")
+            new = model_table._read_text(path)
+            self.assertEqual(around_accounts(new), around_accounts(text))
+            entry = {"provider": "openai-codex", "model": "openai-codex/sample", "keep": 1}
+            for row in json.loads(new)["rows"]:
+                if row["family"] == "codex":
+                    self.assertEqual(row["accounts"]["1"], entry)
+                    self.assertTrue(row["accounts"]["2"].pop("login", True))
+                    self.assertEqual(row["accounts"]["2"], {"provider": "openai-codex-2",
+                                                            "model": "openai-codex-2/sample", "keep": 1})
+            model_table.set_active(path, "codex", "1")
+            before = model_table._read_text(path)
+            self.assertEqual(model_table.add_account(path, "claude", "3", activate=True), [])
+            self.assertEqual(model_table._read_text(path + ".prev"), before)
+            updated = model_table.load(path)
+            self.assertEqual(updated["active"], {"claude": "3", "codex": "1"})
+            self.assertEqual(updated["rows"][0]["accounts"]["3"], {"model": "model-a", "launcher": "claude3"})
+            after = model_table._read_text(path)
+            model_table.add_account(path, "claude", "3", activate=True)
+            self.assertEqual(model_table._read_text(path), after)
+            self.assertEqual(model_table._read_text(path + ".prev"), before)
+
     def test_active_changes_only_its_value_and_keeps_the_file(self):
         with tempfile.TemporaryDirectory(prefix="herdr-table-test-") as home:
             path = os.path.join(home, "herdr-skill", "model-table.json")

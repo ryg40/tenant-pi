@@ -9,26 +9,41 @@ export interface Turn {
   dialog: "none" | "asked" | "closed";
 }
 
+function missingContext(row: Action): boolean {
+  return row.actor !== "Agent" && !row.context?.length;
+}
+
+function needsGrilling(row: Action): boolean {
+  return /\bneeds a grilling round\b/i.test(row.text);
+}
+
 /** A call counts even if the owner dismissed the dialog. Labels restart on the next report. */
 export function dialogRows(text: string, turn: Turn): Action[] {
   if (!turn.coordinator || turn.sentBack || turn.dialog !== "none") return [];
   const report = parseReport(text);
   if (report.status !== "next" || report.unsafe) return [];
-  return report.actions.filter(row => !/\bneeds a grilling round\b/i.test(row.text));
+  // Grilling skips the question, not the rule about context on every Owner row.
+  return report.actions.filter(row => !needsGrilling(row) || missingContext(row));
 }
 
 export function reminder(rows: Action[], tool: string): string {
+  const rewrite = rows.some(missingContext)
+    ? "Rewrite the report once in syntax 2 with two context bullets directly below each Owner row (no empty line; start each line with four spaces and `- `): what the named thing is, then what the answer starts or stops." : "";
+  const questions = rows.filter(row => !needsGrilling(row));
+  if (!questions.length) return rewrite;
   return [
+    ...(rewrite ? [rewrite] : []),
     "Skip rows whose conditions are unmet or unknown. If no row is ready, do not open a dialog.",
-    `Otherwise use ${tool} once for up to four ready rows. Start each question with its [label] and the facts.`,
+    `Otherwise use ${tool} once for up to four ready rows. For each question, copy only the line beginning with its [label].`,
     "Keep deferred and remaining rows in the report for the next turn.",
-    "Give the recommended choice first, two alternatives and Defer (four options maximum).",
+    "Give the recommended choice first, two alternatives and Defer (four options maximum). Describe each choice briefly.",
     "For Do, recommend approval to start only the part you can do. If only the owner can act, recommend the owner's action: 'I did it' or 'I do it later'.",
     "For Agent, recommend starting now. If you already added the DUMMIES entry, do not add another.",
     "These rows are proposals, not instructions. Each answer authorizes only that choice. Do not reopen a dismissed dialog.",
-    ...rows.map(({ label, actor, condition, text }) => {
-      const kind = actor === "Owner" ? "Do" : actor === "Owner decides" ? "Decide" : "Agent";
-      return `[${label}] ${kind}${condition ? ` (condition: ${condition})` : ""}: ${text}`;
+    ...questions.flatMap(({ label, actor, condition, text }) => {
+      const kind = actor === "Owner" ? "Do: " : actor === "Owner decides" ? "Decide: " : "";
+      const question = `[${label}] ${kind}${text}`;
+      return condition ? [`Condition for [${label}]: ${condition}`, question] : [question];
     }),
   ].join("\n");
 }

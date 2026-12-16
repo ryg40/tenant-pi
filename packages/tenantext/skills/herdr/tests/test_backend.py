@@ -27,16 +27,36 @@ if cmd == "herdr" and a[:2] == ["pane", "process-info"]:
         print(json.dumps({{"error": {{"code": "pane_not_found", "message": "pane not found"}}}}))
         sys.exit(1)
     print(json.dumps({{"result": {{"process_info": {{"shell_pid": int(os.environ["FAKE_H1_PID"])}}}}}}))
+elif cmd == "herdr":
+    if a[:2] == ["agent", "list"]:
+        sys.exit(1)
+    me = dict(workspace_id="w0", tab_id="t1", pane_id="w0:p1")
+    scout = dict(me, tab_id="t2", pane_id="w0:p2", agent="claude")
+    results = {{
+        ("pane", "get"): dict(pane=me),
+        ("pane", "list"): dict(panes=[me, scout]),
+        ("tab", "list"): dict(tabs=[dict(tab_id="t1", label="coordinator"), dict(tab_id="t2", label="scout")]),
+        ("workspace", "list"): dict(workspaces=[dict(workspace_id="w0", label="proj")]),
+    }}
+    print(json.dumps(dict(result=results.get(tuple(a[:2]), {{}}))))
 elif cmd == "herdr-core" and a[:1] == ["get"]:
     if os.environ.get("FAKE_HC_LIVE") != "1":
         print(json.dumps({{"error": {{"kind": "not_found", "message": "no terminal"}}}}))
         sys.exit(3)
     print(json.dumps({{"address": a[1], "state": "live", "pid": int(os.environ["FAKE_HC_PID"]),
-                      "status": {{"state": "idle"}}, "labels": {{"herdr.space": "sp-test", "herdr.tab": "tb-test"}}}}))
+                      "created_ms": 1, "turn": 1, "status": {{"state": "idle"}},
+                      "labels": {{"herdr.space": "sp-test", "herdr.tab": "tb-test"}}}}))
 elif cmd == "herdr-core" and a[:1] == ["ls"]:
     print(json.dumps({{"terminals": []}}))
 elif cmd == "herdr-core" and a[:1] == ["run"]:
+    if a[a.index("--name") + 1] == os.environ.get("FAKE_TAKEN"):
+        print(json.dumps({{"error": {{"kind": "name_taken"}}}}))
+        sys.exit(1)
     print(json.dumps({{"address": "t9", "state": "live"}}))
+elif cmd == "herdr-core" and a[:1] == ["send"] and "FAKE_RESULT" in os.environ:
+    with open(os.environ["FAKE_RESULT"], "w") as f:
+        f.write("Verdict: done")
+    print(json.dumps({{"started": True, "turn": 1, "wait": {{"reason": "status", "ended": True, "status": "done", "turn": 2}}}}))
 else:
     print(json.dumps({{"result": {{}}}}))
 '''
@@ -143,6 +163,33 @@ class Backend(unittest.TestCase):
                 # No Herdr 1 call past the detection read, and no herdr-app call.
                 h1 = [c for c in calls if c[0] == "herdr" and c[1:3] != ["pane", "process-info"]]
                 self.assertEqual((h1, [c for c in calls if c[0] == "herdr-app"]), ([], []))
+
+    def test_failed_herdr1_agent_list_keeps_the_live_prompt_and_starts_no_pane(self):
+        prompts = os.path.join(self.env["HERDR_SKILL_STATE_DIR"], "prompts")
+        os.makedirs(prompts)
+        prompt = os.path.join(prompts, "proj-scout-1.md")
+        with open(prompt, "w", encoding="utf-8") as f:
+            f.write("live prompt")
+        argv = ["spawn.py", "--harness", "claude", "--role", "scout", "--model", "m", "--cwd", self.root]
+        p = self.run_script(argv, FAKE_H1_LIVE="1", FAKE_H1_PID=str(os.getpid()))
+        self.assertEqual(p.returncode, 1, p.stderr)
+        calls = self.calls()
+        self.assertIn(["herdr", "agent", "list"], calls)
+        with open(prompt, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "live prompt")
+        self.assertIn("No pane was started.", p.stderr)
+        self.assertFalse(any(c[1:3] in (["pane", "split"], ["tab", "create"], ["agent", "start"]) for c in calls))
+
+    def test_delegate_retries_only_the_taken_name_and_sends_the_task_once(self):
+        argv = ["delegate.py", "--harness", "claude", "--role", "scout", "--model", "m", "--cwd", self.root,
+                "--task", "HANDOFF", "--result", "NO-RESULT", "--timeout", "5"]
+        p = self.run_script(argv, FAKE_HC_LIVE="1", FAKE_HC_PID=str(os.getpid()), FAKE_TAKEN="ws-scout-1",
+                            FAKE_RESULT=os.path.join(self.root, "result.md"))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        runs = [c for c in self.calls() if c[:2] == ["herdr-core", "run"]]
+        self.assertEqual([c[c.index("--name") + 1] for c in runs], ["ws-scout-1", "ws-scout-2"])
+        sends = [c[-2:] for c in self.calls() if c[:2] == ["herdr-core", "send"]]
+        self.assertEqual(sends, [["t9", "# Handoff\n\nState of the work."]])
 
     def test_both_candidates_valid_refuses_and_runs_no_action(self):
         me = str(os.getpid())

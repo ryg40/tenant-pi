@@ -1913,7 +1913,7 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		// A new report means a new prompt: a held send of the old line must not reach it. A turn-start does not abort,
 		// because the delivered line itself starts a turn.
 		sendAborts.get(input.address)?.abort();
-		// The rows of the old report, for the take-over of picks by rows with the same text.
+		// Keep the old rows for the draft and answer checks in takeOverRows.
 		const oldGroup = findGroup(input.address);
 		const keptRows = oldGroup?.rows ?? [];
 		// The history of the address goes on only when this report replaces an active surface; `invalidateAddressCards`
@@ -1985,9 +1985,9 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 	}
 
 	/**
-	 * Build the rows of a new report. A new row whose text (the whole text after the actor) equals the text of a kept
-	 * row takes over its pick, custom text and checked state, but only when that text occurs one time among the kept
-	 * rows and one time among the new rows; else the new row starts fresh. A kept row in `maybeSent` gives nothing.
+	 * Match rows by the whole text after the actor. The text must occur once in each report.
+	 * A kept row in `maybeSent` gives nothing. A match keeps the draft key and custom text.
+	 * Only a match with the same context in the same order also keeps the pick and checked state.
 	 * A pick whose option the new row does not have with the same text becomes the custom text, so the answer stays
 	 * the same. A risky row is never confirmed after the take-over: the revision is new. A taken-over answer of a row
 	 * that was risky in the old report (by words or by the decider, or by its own risk hold) keeps a risk hold: it needs
@@ -2015,6 +2015,9 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 			if (!old || maybeSent.has(old.row.label)) return fresh;
 			fresh.draftKey = old.draftKey ?? fresh.draftKey;
 			fresh.customText = old.customText;
+			const previous = old.row.context ?? [];
+			const context = row.context ?? [];
+			if (context.length !== previous.length || context.some((line, i) => line !== previous[i])) return fresh;
 			fresh.checked = old.checked;
 			if (old.selectedOptionId) {
 				const oldOption = [...old.row.options, ...old.row.candidates].find((opt) => opt.id === old.selectedOptionId);

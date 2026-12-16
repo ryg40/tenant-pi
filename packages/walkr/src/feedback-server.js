@@ -67,9 +67,9 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
   let store;
   const opened = () => store ??= new FeedbackStore({ root, platform });
 
-  async function historyRows() {
+  async function historyRows(archived = false) {
     let found;
-    try { found = await opened().history(); }
+    try { found = await opened().history({ archived }); }
     catch (error) {
       return [{
         ref: "unreadable-feedback",
@@ -152,7 +152,7 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
         send(res, 200, { ...answer, path: pagePath(answer.view.sessionId) });
         return true;
       }
-      const match = route.match(/^sessions\/([^/]+)(?:\/(seen|expand|respond|patch|round|received|outcome))?$/);
+      const match = route.match(/^sessions\/([^/]+)(?:\/(seen|expand|respond|patch|round|received|outcome|archive|restore|delete))?$/);
       if (!match) fail("NOT_FOUND", "Unknown Feedback API route.");
       const sessionId = sessionName(match[1]);
       const operation = match[2] || "view";
@@ -163,7 +163,7 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
       }
       const agentWrite = operation === "patch" || operation === "round" || operation === "received" || operation === "outcome";
       if (agentWrite) agentOnly();
-      else if (!browser) fail("FORBIDDEN", "Seen, expand and respond come only from the private Walkr page of the user.");
+      else if (!browser) fail("FORBIDDEN", "Seen, expand, respond, archive, restore and delete come only from the private Walkr page of the user.");
       if (viaFront && !agentWrite && req.headers.origin !== undefined && !sameOrigin(req.headers.origin, req.headers.host)) {
         fail("FORBIDDEN", "This request comes from a page of another origin.");
       }
@@ -172,8 +172,8 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
       }
       method("POST");
       const body = await readBody(req);
-      if ((operation === "seen" || operation === "received") && (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length)) {
-        fail("INVALID_REQUEST", `${operation === "seen" ? "Seen" : "Received"} expects an empty JSON object.`);
+      if (["seen", "received", "archive", "restore", "delete"].includes(operation) && (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length)) {
+        fail("INVALID_REQUEST", `${operation[0].toUpperCase()}${operation.slice(1)} expects an empty JSON object.`);
       }
       const calls = {
         seen: "markSeen",
@@ -183,6 +183,9 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
         round: "addRound",
         received: "markReceived",
         outcome: "recordOutcome",
+        archive: "archive",
+        restore: "restore",
+        delete: "remove",
       };
       send(res, 200, await store[calls[operation]](sessionId, body));
     } catch (error) {

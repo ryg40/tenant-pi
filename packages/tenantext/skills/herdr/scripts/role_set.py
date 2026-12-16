@@ -3,12 +3,15 @@
 
 Usage: herdr-role-set --set '<json>' [--dry-run]
        herdr-role-set --models
+       herdr-role-set --active <family> <account>
        herdr-role-set --coordinator <space> <tab> [--dry-run]
        herdr-role-set --coordinator-tokens
 
 Runs on the computer of the space with no HC_TERMINAL_ID, no HERDR_ENV and no init.py record.
 Takes the space only from --set JSON. --models prints the Copilot models of the live Pi listing and the model table
 of the owner (`table`: its rows, and the row that each fixed label follows), read-only: no pane, no file, no hc call.
+`table.set_active` signals support for --active. Only the owner picks the active account in the Role models panel.
+--active saves that choice and prints the updated table without a Copilot listing, an hc call or a pane.
 A role label can be a table label `table/<harness>/<name>`; a fixed label whose exact model at its level is in one row
 follows that row. Each launch of such a choice takes the active account of the row, and its texts name the row. A
 text in which the readers of the new coordinator do not read that name back as the row is not given (SPAWN.md, "Role
@@ -43,7 +46,8 @@ Exit codes (see contract.json, entry role_set):
   0  dry run printed, empty or unknown space, or all actions finished
   1  an action, herdr-core call, or internal error failed, or a choice of the run that Start cannot carry (the model
      table refuses its launch, or no text reads back as it)
-  2  bad input (unknown label, unknown version, missing/invalid space, or a table label that cannot start)
+  2  bad input (unknown label, unknown version, missing/invalid space, a table label that cannot start,
+     or a refused --active change)
 """
 import contextlib
 import io
@@ -86,6 +90,10 @@ RUN_LIMIT_SECONDS = 600
 # COORDINATOR_TIMEOUT_MS). The link move ends by this many seconds after the start, so the JSON line comes in time.
 COORDINATOR_REPLY_SECONDS = 25
 COORDINATOR_TOKENS_LIMIT_SECONDS = 20
+# The child record of the chat extension of the Herdr app that names the live Pi session (coordinator_display_tokens).
+PI_LIVE_RECORD = "desktop-chat"
+PI_SESSION_ID = re.compile(r"\A[A-Za-z0-9-]+\Z")
+PI_HEADER_MAX = 64 * 1024
 SEND_LIMIT_SECONDS = 90
 # Claude Code reports `working` with "<count text> still running" (for example "1 shell still running")
 # after a completed turn while it waits for background tasks; in a turn the message is the tool detail.
@@ -730,7 +738,7 @@ def table_answer():
     fault of the table goes into `status` and `error`; it never fails --models."""
     table, fault = run_table()
     out = {"version": TABLE_VERSION, "status": "ok", "error": None, "active": {}, "rows": [], "left_out": [],
-           "labels": {}}
+           "labels": {}, "set_active": True}
     if fault is not None:
         error = " ".join(_sanitize_stderr_field(fault).split())
         return dict(out, status="invalid", error=error[:TABLE_ERROR_MAX])
@@ -941,6 +949,36 @@ def _fallback_agent(terminal):
         return None
     _, fg_name = _foreground_identity(terminal)
     return agent if fg_name in names else None
+
+
+# The agent kind of a program name, as chatAgentKind of the Herdr app (mods-local/_lib/chat-agent.js).
+COMMAND_AGENT_KIND = {"claude": "claude", "claude-code": "claude", "pi": "pi", "pi-bolt": "pi", "pi-coding-agent": "pi"}
+# The programs that run an agent as a script (`node .../pi`), as INTERPRETERS of the app (_lib/chat-target.js).
+COMMAND_INTERPRETERS = frozenset({"node", "nodejs", "bun"})
+
+
+def _command_word(word):
+    """A command word as its program: the file name, without a login dash or ".exe", in lowercase (app programName)."""
+    return re.sub(r"^-|\.exe$", "", re.split(r"[\\/]", word)[-1], flags=re.IGNORECASE).lower()
+
+
+def _foreground_command_kind(terminal):
+    """The agent kind ("claude" or "pi") that foreground.argv names, or None. For the display only.
+
+    The narrow part of foregroundAgentKind of the Herdr app (_lib/chat-target.js): the program of argv[0] by name
+    or path, or the first non-option word after node, nodejs or bun (without .js, .cjs or .mjs). A shell wrapper
+    (`bash -lc ...`), another program, or no argv gives None: no evidence either way. Never the launch argv.
+    """
+    fg = terminal.get("foreground")
+    argv = fg.get("argv") if isinstance(fg, dict) else None
+    words = [a for a in argv if isinstance(a, str)] if isinstance(argv, list) else []
+    if not words:
+        return None
+    program = _command_word(words[0])
+    if program not in COMMAND_INTERPRETERS:
+        return COMMAND_AGENT_KIND.get(program)
+    script = next((a for a in words[1:] if not a.startswith("-")), None)
+    return COMMAND_AGENT_KIND.get(re.sub(r"\.[cm]?js$", "", _command_word(script))) if script else None
 
 
 def _is_fallback_coordinator(terminal, raw_record):
@@ -1164,8 +1202,7 @@ def coordinator_tokens_all(deadline):
             terminals = by_space[space]
             raw_records = {t["address"]: _read_raw_record(t["address"]) for t in terminals}
             coordinator = find_coordinator(terminals, raw_records=raw_records, fallback=True)
-            _, tokens = coordinator_context(coordinator, deadline)
-            spaces[space] = tokens
+            spaces[space] = coordinator_display_tokens(coordinator, deadline)
         remaining_seconds(deadline)
         emit({"version": VERSION, "ok": True, "spaces": spaces})
     except _DeadlineExceeded:
@@ -1563,6 +1600,20 @@ def transcript_tokens(path, agent, *, deadline=None):
     Checks the deadline before, periodically during, and after the scan (local file reads
     are not supervised by a separate thread or process).
     """
+    if deadline is not None:
+        remaining_seconds(deadline)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            last = _scan_tokens(f, agent, deadline)
+    except OSError:
+        last = None
+    if deadline is not None:
+        remaining_seconds(deadline)
+    return last
+
+
+def _scan_tokens(f, agent, deadline):
+    """The count of transcript_tokens from the open text file `f`."""
     last = None
     if agent == "agy":
         keys = ("input_tokens", "cache_read_tokens")
@@ -1570,42 +1621,34 @@ def transcript_tokens(path, agent, *, deadline=None):
         keys = ("input", "cacheRead", "cacheWrite")
     else:
         keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
-    if deadline is not None:
-        remaining_seconds(deadline)
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            for idx, line in enumerate(f):
-                if deadline is not None and (idx & 1023) == 0:
-                    remaining_seconds(deadline)
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(entry, dict):
-                    continue
-                if agent == "agy":
-                    if entry.get("type") != "PLANNER_RESPONSE" or entry.get("status") != "DONE":
-                        continue
-                    last = _input_usage(entry, keys)
-                    continue
-                if entry.get("isSidechain") or entry.get("isApiErrorMessage"):
-                    continue
-                if (entry.get("type") == "compaction"
-                        or (entry.get("type") == "system" and entry.get("subtype") == "compact_boundary")):
-                    last = None
-                    continue
-                if entry.get("type") != ("message" if agent in PI_AGENTS else "assistant"):
-                    continue
-                msg = entry.get("message")
-                if not isinstance(msg, dict) or msg.get("role") != "assistant":
-                    continue
-                if agent in PI_AGENTS and msg.get("stopReason") in ("aborted", "error"):
-                    continue
-                last = _input_usage(msg.get("usage"), keys)
-    except OSError:
-        last = None
-    if deadline is not None:
-        remaining_seconds(deadline)
+    for idx, line in enumerate(f):
+        if deadline is not None and (idx & 1023) == 0:
+            remaining_seconds(deadline)
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if agent == "agy":
+            if entry.get("type") != "PLANNER_RESPONSE" or entry.get("status") != "DONE":
+                continue
+            last = _input_usage(entry, keys)
+            continue
+        if entry.get("isSidechain") or entry.get("isApiErrorMessage"):
+            continue
+        if (entry.get("type") == "compaction"
+                or (entry.get("type") == "system" and entry.get("subtype") == "compact_boundary")):
+            last = None
+            continue
+        if entry.get("type") != ("message" if agent in PI_AGENTS else "assistant"):
+            continue
+        msg = entry.get("message")
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        if agent in PI_AGENTS and msg.get("stopReason") in ("aborted", "error"):
+            continue
+        last = _input_usage(msg.get("usage"), keys)
     return last
 
 
@@ -1639,26 +1682,104 @@ def coordinator_context(terminal, deadline):
     return os.path.realpath(path), tokens
 
 
+def coordinator_display_tokens(terminal, deadline, saved_tokens=_UNSET):
+    """The coordinator count for the meter (--coordinator-tokens) and the dry run only. No real action calls it.
+
+    A Pi coordinator with a `desktop-chat` child record (the chat extension of the Herdr app writes it at each
+    session start: app "pi", title the session id, msg the session file) gets the count of that file, also null
+    after a compaction. The record counts only with live Pi evidence (_fallback_agent: live `hc` agent metadata and
+    a matching foreground program), never with the harness of a saved role record, and not when foreground.argv
+    names another agent (_foreground_command_kind). A present record that fails a check of _live_pi_tokens, also a
+    null one, gives null, not the saved count. Otherwise the count is the saved count: `saved_tokens`, or
+    coordinator_context when it is not given (read only then).
+    """
+    records = (terminal or {}).get("records")
+    agent = _fallback_agent(terminal) if isinstance(records, dict) and PI_LIVE_RECORD in records else None
+    if agent in PI_AGENTS and _foreground_command_kind(terminal) in (None, "pi"):
+        return _live_pi_tokens(records[PI_LIVE_RECORD], terminal, agent, deadline)
+    if saved_tokens is _UNSET:
+        _, saved_tokens = coordinator_context(terminal, deadline)
+    return saved_tokens
+
+
+def _live_pi_tokens(live, terminal, agent, deadline):
+    """The count of the Pi session file that the live record names, or None when a check fails.
+
+    The file is a regular file (not a link) under `sessions` of a Pi agent directory (_common.pi_agent_dirs), and
+    its header has the id of the record and an absolute cwd whose real path is the real path of an absolute cwd of
+    the pane (terminal or foreground), never one relative to the helper's own folder. A malformed path gives None
+    for this terminal only. Reads that one open file only.
+    """
+    if not isinstance(live, dict) or live.get("app") != "pi":
+        return None
+    sid, path = live.get("title"), live.get("msg")
+    if (not isinstance(sid, str) or not PI_SESSION_ID.fullmatch(sid) or not isinstance(path, str)
+            or not os.path.isabs(path) or "\x00" in path or not path.endswith(".jsonl")
+            or ".." in path.split(os.sep)):
+        return None
+    fg = terminal.get("foreground")
+    remaining_seconds(deadline)
+    try:
+        cwds = {os.path.realpath(c) for c in (terminal.get("cwd"), fg.get("cwd") if isinstance(fg, dict) else None)
+                if isinstance(c, str) and os.path.isabs(c)}
+        real = os.path.realpath(path)
+        try:
+            agent_dirs = _common.pi_agent_dirs()
+        except RuntimeError:  # Path.resolve before Python 3.13 raises on a profile symlink loop: no trusted roots
+            return None
+        roots = [os.path.realpath(os.path.join(str(d), "sessions")) for d in agent_dirs]
+        if not any(os.path.isdir(r) and os.path.commonpath([real, r]) == r != real for r in roots):
+            return None
+        named = os.lstat(path)
+        if not stat.S_ISREG(named.st_mode):
+            return None
+        fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with open(fd, encoding="utf-8", errors="replace") as f:
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino):
+                return None
+            line = f.readline(PI_HEADER_MAX + 1)
+            if len(line) > PI_HEADER_MAX:
+                return None
+            header = json.loads(line)
+            if (not isinstance(header, dict) or header.get("type") != "session" or header.get("id") != sid
+                    or not isinstance(header.get("cwd"), str) or not os.path.isabs(header["cwd"])
+                    or os.path.realpath(header["cwd"]) not in cwds):
+                return None
+            f.seek(0)
+            tokens = _scan_tokens(f, agent, deadline)
+            # The app accepts only nonnegative JavaScript safe integers.
+            return tokens if tokens is not None and 0 <= tokens < 2**53 else None
+    except (OSError, ValueError, RecursionError):
+        return None
+    finally:
+        remaining_seconds(deadline)
+
+
 def format_tokens(tokens):
     if tokens >= 1000:
         return f"{round(tokens / 1000)}K"
     return str(tokens)
 
 
-def build_preview(launch, roles, tokens, do_handoff, *, empty_space=False, handoff_skip_reason=None):
-    """Build a short human preview line of at most PREVIEW_MAX (120) characters."""
+def build_preview(launch, roles, tokens, do_handoff, *, empty_space=False, handoff_skip_reason=None, saved_count=False):
+    """Build a short human preview line of at most PREVIEW_MAX (120) characters.
+
+    `saved_count` marks the count as the saved one, when the meter shows another count (coordinator_display_tokens).
+    """
     if empty_space:
         return "Start: empty space, nothing to do"
     n = len(launch)
     launch_part = f"launch {n} empty terminal{'s' if n != 1 else ''}" if n else ""
     coord_part = ""
     coord_spec = roles.get("coordinator")
+    at = f"coordinator at {format_tokens(tokens)}{' saved' if saved_count else ''}" if tokens is not None else ""
     if do_handoff and coord_spec and tokens is not None:
         target = f"{coord_spec['model']} {coord_spec['thinking']}" if "thinking" in coord_spec else coord_spec["model"]
-        coord_part = f"coordinator at {format_tokens(tokens)}, stage handoff to {target}"
+        coord_part = f"{at}, stage handoff to {target}"
     elif coord_spec and handoff_skip_reason:
         if tokens is not None:
-            coord_part = f"coordinator at {format_tokens(tokens)}, no handoff ({handoff_skip_reason})"
+            coord_part = f"{at}, no handoff ({handoff_skip_reason})"
         else:
             coord_part = f"no coordinator handoff ({handoff_skip_reason})"
     elif coord_spec:
@@ -1771,6 +1892,9 @@ def plan_space(terminals, roles, deadline):
         "coord_identity": coord_identity,
         "coord_transcript": coord_transcript,
         "tokens": tokens,
+        # The terminal of `tokens`, also when two or more fallback candidates clear `coordinator`. Only the dry run
+        # reads its display count (coordinator_display_tokens); a real action never does.
+        "token_coordinator": token_coordinator,
         "do_handoff": do_handoff,
         "handoff_skip_reason": handoff_skip_reason,
     }
@@ -3079,6 +3203,15 @@ def _run(argv=None):
     done = 0
     try:
         argv = sys.argv[1:] if argv is None else argv
+        if argv and argv[0] == "--active":
+            if len(argv) != 3 or any(arg.startswith("--") for arg in argv[1:]):
+                bad_input("--active needs a family and an account and takes no other argument")
+            try:
+                model_table.set_active(model_table.table_path(), argv[1], argv[2])
+            except model_table.TableError as exc:
+                bad_input(_sanitize_stderr_field(exc))
+            emit({"version": VERSION, "ok": True, "table": table_answer()})
+            return
         if len(argv) == 2 and argv[0] == SEND_HANDOFF_FLAG:
             send_handoff_child(argv[1])
         if "--coordinator-tokens" in argv:
@@ -3140,14 +3273,18 @@ def _run(argv=None):
         _answer_command = answer_handoff_command(plan, roles)
 
         if dry_run:
+            display_tokens = coordinator_display_tokens(plan["token_coordinator"], deadline, tokens)
+            # A handoff line and its skip reason name the saved count that decided them.
+            decided = bool(do_handoff or handoff_skip_reason)
             remaining_seconds(deadline)
             emit({
                 "version": VERSION,
                 "ok": True,
                 "space": space,
-                "preview": build_preview(launch, roles, tokens, do_handoff,
-                                         handoff_skip_reason=handoff_skip_reason),
-                "coordinator_tokens": tokens,
+                "preview": build_preview(launch, roles, tokens if decided else display_tokens, do_handoff,
+                                         handoff_skip_reason=handoff_skip_reason,
+                                         saved_count=decided and display_tokens != tokens),
+                "coordinator_tokens": display_tokens,
                 "handoff": do_handoff,
                 "handoff_command": _answer_command,
                 "role_models": bool(notice and "text" in notice),

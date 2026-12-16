@@ -251,10 +251,14 @@ test('read-only WAL and immutable fallback work without changing database bytes 
       if (folder === path.dirname(folder)) break;
     }
   }
-  // A copied executable avoids an inaccessible root-owned Node installation.
-  const node = path.join(root, 'node');
-  await copyFile(process.execPath, node);
-  await chmod(node, 0o755);
+  // For the unprivileged child, a copied executable avoids an inaccessible root-owned Node installation.
+  // Without a user change the child runs this Node: a copy of a Homebrew node cannot load its libnode.
+  let node = process.execPath;
+  if (privileges.uid !== undefined) {
+    node = path.join(root, 'node');
+    await copyFile(process.execPath, node);
+    await chmod(node, 0o755);
+  }
   await chmod(root, 0o755);
   const digest = async (folder) => {
     const values = [];

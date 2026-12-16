@@ -30,11 +30,8 @@ export interface RowOption {
 	recommended?: boolean;
 }
 
-export interface OwnerRow {
-	label: string;
+export interface OwnerRow extends Action {
 	actor: "Owner" | "Owner decides";
-	condition?: string;
-	text: string;
 	kind: RowKind;
 	riskByWords: boolean;
 	risky: boolean;
@@ -344,10 +341,7 @@ export function buildRow(action: Action & { actor: "Owner" | "Owner decides" }):
 	if (action.actor === "Owner") {
 		const options = makeOptions(OWNER_STEP_OPTIONS);
 		return {
-			label: action.label,
-			actor: action.actor,
-			...(action.condition ? { condition: action.condition } : {}),
-			text: action.text,
+			...action,
 			kind: "owner_step",
 			riskByWords,
 			risky: riskByWords,
@@ -370,10 +364,7 @@ export function buildRow(action: Action & { actor: "Owner" | "Owner decides" }):
 		].slice(0, 5);
 		const candidates = makeOptions(texts);
 		return {
-			label: action.label,
-			actor: action.actor,
-			...(action.condition ? { condition: action.condition } : {}),
-			text: action.text,
+			...action,
 			kind: "grilling",
 			riskByWords: rowRisk,
 			risky: rowRisk,
@@ -398,10 +389,7 @@ export function buildRow(action: Action & { actor: "Owner" | "Owner decides" }):
 		}
 		const candidates = makeOptions(combined);
 		return {
-			label: action.label,
-			actor: action.actor,
-			...(action.condition ? { condition: action.condition } : {}),
-			text: action.text,
+			...action,
 			kind: "split",
 			riskByWords: rowRisk,
 			risky: rowRisk,
@@ -416,10 +404,7 @@ export function buildRow(action: Action & { actor: "Owner" | "Owner decides" }):
 	}
 
 	return {
-		label: action.label,
-		actor: action.actor,
-		...(action.condition ? { condition: action.condition } : {}),
-		text: action.text,
+		...action,
 		kind: "open",
 		riskByWords,
 		risky: riskByWords,

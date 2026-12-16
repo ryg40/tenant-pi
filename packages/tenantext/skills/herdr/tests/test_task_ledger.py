@@ -12,7 +12,6 @@ import json
 import os
 import shutil
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -336,6 +335,98 @@ class Ledger(unittest.TestCase):
         return [c for c in self.calls(self.hc_log) if c and c[0] in ("send", "keys", "type", "interrupt", "kill")]
 
     # The tests --------------------------------------------------------------------------------------------------
+    @contextlib.contextmanager
+    def mac_ledger(self):
+        import ctypes
+        import io
+        import struct
+        import uuid
+        from unittest import mock
+        from test_core_layout import _common, load
+
+        watch = load("watch.py")
+        real_run = subprocess.run
+
+        def system(args, **kwargs):
+            if args == ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"]:
+                return subprocess.CompletedProcess(args, 0, kernel.boot + "\n", "")
+            return real_run(args, **kwargs)
+
+        def info(pid, flavor, arg, buf, size):
+            # macOS 27.3 proc_bsdinfo: status, PID and start from two processes born in the same second.
+            # The kernel gave zero bytes for an unreaped child and after reap.
+            if kernel.unreadable:
+                return 0
+            struct.pack_into("=I", buf, 4, 2)
+            struct.pack_into("=I", buf, 12, pid)
+            struct.pack_into("=QQ", buf, 120, 1797408256, kernel.usec)
+            return 136
+
+        def run(*args):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                watch.ledger_main(list(args))
+            return json.loads(out.getvalue())
+
+        with mock.patch.dict(os.environ, dict(self.env, HC_TERMINAL_ID="tA"), clear=True), \
+                mock.patch.object(_common, "STATE_DIR", self.state_dir), mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(os, "getppid", return_value=11543), mock.patch.object(subprocess, "run", system), \
+                mock.patch.object(ctypes, "CDLL") as library:
+            library.return_value.proc_pidinfo = info
+            kernel = mock.Mock(boot=str(uuid.uuid4()).upper(), usec=703103, unreadable=False)
+            yield run, kernel
+
+    def test_mac_collect_protects_a_live_send_but_recovers_the_reply_after_watcher_exit(self):
+        import uuid
+        from unittest import mock
+        from test_core_layout import _common
+
+        with self.mac_ledger() as (run, kernel), mock.patch.object(os, "kill", side_effect=ProcessLookupError):
+            for pane, change in (("tW", "pid reuse"), ("tR", "reboot"), ("tS", "exit")):
+                self.task_pane(pane, "worker")
+                result = os.path.join(self.root, pane + ".txt")
+                row = run("--register", "--held", "--pane", pane, "--prompt-file", self.prompt(pane), "--result", result)
+                key = row["key"]
+                self.assertIn(key, [t["key"] for t in run("--collect", "--json")["groups"]["running"]])
+                # The delegate saved its outcome but exited before updating the ledger.
+                with open(result, "w") as f:
+                    f.write("finished")
+                with open(row["files"]["outcome"], "w") as f, mock.patch.object(os, "getpid", return_value=11543):
+                    json.dump({"watcher": _common.this_process(), "exit": 0}, f)
+                if change == "pid reuse":
+                    kernel.usec = 704310
+                    # The preview sees PID reuse, but recovery under the lock cannot verify the boot.
+                    with mock.patch.object(_common, "boot_id", side_effect=(row["watcher"]["boot"], None)):
+                        self.assertFalse(run("--collect", "--json")["collected"])
+                elif change == "reboot":
+                    kernel.boot = str(uuid.uuid4()).upper()
+                else:
+                    kernel.unreadable = True
+                page = run("--collect", "--json")
+                self.assertIn(key, [t["key"] for t in page["collected"]], change)
+                self.assertEqual(run("--ack", page["ack"], "--json")["acked"], [key])
+                self.assertFalse(run("--collect", "--json")["collected"])
+
+    def test_mac_collect_during_a_failed_identity_read_keeps_the_senders_reply(self):
+        from unittest import mock
+        from test_core_layout import _common
+
+        with self.mac_ledger() as (run, kernel), mock.patch.object(os, "kill", return_value=None):
+            for pane, field, value in (("tW", "boot", ""), ("tR", "unreadable", True)):
+                self.task_pane(pane, "worker")
+                result = os.path.join(self.root, pane + ".txt")
+                row = run("--register", "--held", "--pane", pane, "--prompt-file", self.prompt(pane), "--result", result)
+                with mock.patch.object(os, "getpid", return_value=11543):
+                    sender = _common.this_process()
+                with mock.patch.object(kernel, field, value):
+                    run("--collect", "--json")
+                with open(result, "w") as f:
+                    f.write("finished")
+                _common.task_publish(SPACE, row["key"], {"watcher": sender, "exit": 0}, row["files"])
+                page = run("--collect", "--json")
+                self.assertEqual([item["key"] for item in page["collected"]], [row["key"]])
+                run("--ack", page["ack"], "--json")
+                self.assertFalse(run("--collect", "--json")["collected"])
+
     def test_four_roles_are_collected_one_time_across_a_restart_a_new_session_and_a_successor(self):
         gates = {role: os.path.join(self.root, f"gate-{role}") for role in ("reviewer", "scout", "researcher")}
         panes = {"worker": "tW", "reviewer": "tR", "scout": "tS", "researcher": "tQ"}
@@ -447,11 +538,9 @@ class Ledger(unittest.TestCase):
             self.assertNotIn("reply of tDw", got["text"])
         self.assertEqual(self.input_calls(), [])
 
-    @unittest.skipUnless(os.path.isdir(AGY_CARDS), "this edition does not include the agy permission cards")
-    def test_recovery_with_a_permission_card_and_auto_approval_on_sends_no_key(self):
+    def permission_card(self):
         with open(os.path.join(AGY_CARDS, "command.txt"), encoding="utf-8") as f:
             card = f.read()
-        result = os.path.join(self.root, "RESULT.md")
         self.task_pane("tG", "worker", app="antigravity")
         folder = os.path.join(self.state_dir, "auto-approve", "spaces")
         os.makedirs(folder)
@@ -463,6 +552,30 @@ class Ledger(unittest.TestCase):
                 TOOLS["set_status"](terms["tG"], "blocked")["status"]["kind"] = "permission"
                 state["screens"]["tG"] = card
             self.edit(change)
+        return show_card
+
+    @unittest.skipUnless(os.path.isdir(AGY_CARDS), "this edition does not include the agy permission cards")
+    def test_a_permission_card_after_a_stop_gets_no_key(self):
+        from test_core_layout import load
+
+        show_card = self.permission_card()
+        gate = os.path.join(self.root, "gate")
+        self.ask_spec("tG", reply=f"{BLOCKED} a card", gate=gate, exit_code=4)
+        key = self.register("tG", result=os.path.join(self.root, "RESULT.md"), timeout=10)
+        with self.watcher(key) as watcher:
+            self.until(lambda: self.asked("tG"), "the send")
+            with self.mac_ledger(), contextlib.redirect_stdout(None):  # stop without a signal on either host
+                load("watch.py").stop(["--stop", key])
+            show_card()
+            open(gate, "w").close()
+            code = watcher.wait(30)
+        self.assertEqual(self.input_calls(), [])
+        self.assertEqual(code, _CONTRACT["watch"]["exit"]["blocked"]["code"])
+
+    @unittest.skipUnless(os.path.isdir(AGY_CARDS), "this edition does not include the agy permission cards")
+    def test_recovery_with_a_permission_card_and_auto_approval_on_sends_no_key(self):
+        show_card = self.permission_card()
+        result = os.path.join(self.root, "RESULT.md")
         # Control: the plain wait of the normal path answers this card, so the fixture is one that gets a key.
         show_card()
         self.call("tA", "--pane", "tG", "--file", result, "--timeout", "1", "--blocked", check=False)
@@ -655,14 +768,13 @@ class Ledger(unittest.TestCase):
             key = self.register("tF")
             w = self.watcher(key)
             self.until(lambda: self.asked("tF"), "the send")
-            folder = os.path.dirname(self.peek()["ledger"])
-            os.chmod(folder, stat.S_IRUSR | stat.S_IXUSR)
-            try:
-                self.assertFalse(os.access(folder, os.W_OK))
-                open(gate, "w").close()
-                w.wait(30)
-            finally:
-                os.chmod(folder, stat.S_IRWXU)
+            ledger = self.peek()["ledger"]
+            # Even root cannot unlink a directory at the temporary path that write_private uses for the ledger.
+            os.mkdir(f"{ledger}.{w.pid}.tmp")
+            open(gate, "w").close()
+            self.assertEqual(w.wait(30), 0)
+            with open(ledger, encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["tasks"][key]["state"], "sent")
             # A re-arm takes the stored outcome first: the reply stays, ready for a collect.
             self.assertEqual(self.reg("tF", "--wait-only")[1], key)
             got = self.collect("tA")

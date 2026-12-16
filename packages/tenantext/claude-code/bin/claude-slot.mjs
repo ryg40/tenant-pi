@@ -15,7 +15,7 @@
  */
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { join, relative } from "node:path";
-import { accountsRoot, isSlot, isSlotOwnEntry, readLogin, readState, SLOTS, sameAccount, slotDir, writeAtomic } from "../scripts/claude-accounts.mjs";
+import { accountsRoot, checkHome, checkPending, isSlot, isSlotOwnEntry, liveLogin, readState, SLOTS, sameAccount, sameToken, slotDir, slotLogin, withAccountLock, writeAtomic } from "../scripts/claude-accounts.mjs";
 
 class Refusal extends Error {}
 
@@ -32,7 +32,6 @@ function readJson(path, label) {
 const realPath = path => { try { return realpathSync(path); } catch { return undefined; } };
 
 const LAUNCHER_NAMES = SLOTS.map(s => `claude${s}`);
-const LAUNCHERS_TEXT = `${LAUNCHER_NAMES.slice(0, -1).join(", ")} and ${LAUNCHER_NAMES.at(-1)}`;
 
 /** Every check of the launcher. Returns what to start. Writes nothing. */
 function check() {
@@ -42,6 +41,8 @@ function check() {
 	const env = { ...process.env };
 	delete env.CLAUDE_CONFIG_DIR;
 	const root = accountsRoot(env, home);
+	checkHome(env, home);
+	checkPending(root);
 	const main = join(home, ".claude");
 	const liveCredentials = join(main, ".credentials.json"), liveClaudeJson = join(home, ".claude.json");
 
@@ -51,32 +52,28 @@ function check() {
 	if (!state) throw new Refusal(`The state.json of the account store names no slot (${SLOTS.join(", ")}). ${SWITCH}`);
 	const active = state.active;
 
-	// The login of the slot: a real file with claudeAiOauth and a refresh token, not the live file.
+	// Never follow a slot credential link, even if the Keychain currently takes precedence.
 	const dir = slotDir(root, slot);
 	const credentials = join(dir, ".credentials.json");
-	let stat;
-	try { stat = lstatSync(credentials); } catch { throw new Refusal(`slot ${slot} has no login. Run: claude-account login ${slot}`); }
-	if (!stat.isFile()) throw new Refusal(`The .credentials.json of slot ${slot} is not a regular file. Nothing was changed. Check it with: claude-account status.`);
-	const oauth = record(record(readJson(credentials, `The .credentials.json of slot ${slot}`))?.claudeAiOauth);
-	if (typeof oauth?.refreshToken !== "string") throw new Refusal(`slot ${slot} has no login. Run: claude-account login ${slot}`);
-	if (realPath(credentials) === realPath(liveCredentials)) throw new Refusal(`The .credentials.json of slot ${slot} is the live file. Nothing was changed. Check it with: claude-account status.`);
-
-	// The live login is a file login, and it is the account of the active slot.
+	const stat = lstatSync(credentials, { throwIfNoEntry: false });
+	if (stat && (!stat.isFile() || realPath(credentials) === realPath(liveCredentials)))
+		throw new Refusal(`Check the .credentials.json of slot ${slot}. It must be a regular file separate from the live file. ${SWITCH}`);
 	const labels = { [liveClaudeJson]: "~/.claude.json", [liveCredentials]: "~/.claude/.credentials.json" };
 	const read = path => readJson(path, labels[path] ?? `The store file ${relative(root, path)}`);
 	const liveMain = realPath(main);
 	if (liveMain && SLOTS.some(s => realPath(slotDir(root, s)) === liveMain)) throw new Refusal(`~/.claude is a slot folder of the account store. ${SWITCH}`);
-	if (!existsSync(liveCredentials)) throw new Refusal(`~/.claude/.credentials.json is missing. ${LAUNCHERS_TEXT} support only the file login, not the macOS keychain. Nothing was changed.`);
-	const live = readLogin(liveCredentials, liveClaudeJson, read);
-	if (!live.oauth) throw new Refusal(`~/.claude/.credentials.json has no claudeAiOauth. ${LAUNCHERS_TEXT} support only the file login. ${SWITCH}`);
+	const requested = slotLogin(root, slot, path => existsSync(path) ? read(path) : undefined);
+	if (typeof requested.oauth?.refreshToken !== "string") throw new Refusal(`slot ${slot} has no login. Run: claude-account login ${slot}`);
+	const live = liveLogin(env, home, read);
+	if (!live.oauth) throw new Refusal(`The live Claude login has no claudeAiOauth. ${SWITCH}`);
 	if (!live.account) throw new Refusal(`~/.claude.json has no oauthAccount. ${SWITCH}`);
-	const activeLogin = readLogin(join(slotDir(root, active), ".credentials.json"), join(slotDir(root, active), ".claude.json"), read);
+	const activeLogin = slot === active ? requested : slotLogin(root, active, read);
 	if (!sameAccount(live, activeLogin)) throw new Refusal(`The live login is not the account of the active slot ${active} in state.json. ${SWITCH}`);
 	for (const other of SLOTS) {
 		if (other === active) continue;
-		const otherOauth = readLogin(join(slotDir(root, other), ".credentials.json"), join(slotDir(root, other), ".claude.json"), path => existsSync(path) ? read(path) : undefined).oauth;
-		if (typeof live.oauth.refreshToken === "string" && live.oauth.refreshToken === otherOauth?.refreshToken)
-			throw new Refusal(`The live .credentials.json holds the login of slot ${other}, but state.json names slot ${active}. A switch stopped before its end. ${SWITCH}`);
+		const otherOauth = (other === slot ? requested : slotLogin(root, other, path => existsSync(path) ? read(path) : undefined)).oauth;
+		if (sameToken(live.oauth, otherOauth))
+			throw new Refusal(`The live credentials hold the login of slot ${other}, but state.json names slot ${active}. A switch stopped before its end. ${SWITCH}`);
 	}
 
 	if (slot === active) return { live: true };
@@ -118,9 +115,12 @@ function mirror({ dir, main, mainJson, slotJson }) {
 }
 
 try {
-	const decision = check();
-	if (decision.live) process.stdout.write("live\n");
-	else { mirror(decision); process.stdout.write(`${decision.dir}\n`); }
+	if (!process.env.HOME) throw new Refusal("HOME is not set.");
+	withAccountLock(process.env.HOME, () => {
+		const decision = check();
+		if (decision.live) process.stdout.write("live\n");
+		else { mirror(decision); process.stdout.write(`${decision.dir}\n`); }
+	});
 } catch (error) {
 	console.error(error instanceof Refusal ? `${name}: ${error.message}` : `${name}: ${error.message}. The start stopped.`);
 	process.exitCode = 1;

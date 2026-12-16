@@ -401,6 +401,13 @@ test("connect sends open surfaces newest first, shared poll delivers create and 
     "deleted surface arrives after external submit on shared poll tick",
   );
 
+  // Archive on the private page removes the surface of an open session, and restore brings it back.
+  const surfaces = (kind) => client.messages.filter((m) => m[kind]?.surfaceId === secondId).length;
+  assert.equal((await info.pageCall(`sessions/${secondId}/archive`, { method: "POST", body: {} })).status, 200);
+  await waitUntil(() => surfaces("deleteSurface") === 1, "deleted surface arrives after the archive");
+  assert.equal((await info.pageCall(`sessions/${secondId}/restore`, { method: "POST", body: {} })).status, 200);
+  await waitUntil(() => surfaces("createSurface") === 2, "surface arrives again after the restore");
+
   // Submitting the second session on the private page also removes its surface.
   const submitted = await info.pageCall(`sessions/${secondId}/submit`, {
     method: "POST",
@@ -408,7 +415,7 @@ test("connect sends open surfaces newest first, shared poll delivers create and 
   });
   assert.equal(submitted.status, 200, submitted.text);
   await waitUntil(
-    () => client.messages.some((m) => m.deleteSurface?.surfaceId === secondId),
+    () => surfaces("deleteSurface") === 2,
     "deleted surface arrives after page submit",
   );
 });

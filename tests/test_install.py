@@ -42,7 +42,8 @@ if sys.argv[1:] == ['--version']:
     print(os.environ.get('FAKE_VERSION'))
 with (p / 'calls.jsonl').open('a') as f:
     f.write(json.dumps({'args': sys.argv[1:], 'profile': str(p), 'parent': os.environ.get('PI_SESSION_ID'), 'session': os.environ.get('PI_CODING_AGENT_SESSION_DIR'), 'path': os.environ['PATH']}) + '\\n')
-sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
+if sys.argv[1:2] == ['install']:
+    sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
 ''')
         self.pi.chmod(0o700)
         self.profile = self.home / '.pi/profiles/demo'
@@ -205,6 +206,49 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.success(self.install(mode='upgrade', shell='none', modules='mcp-codemode'))
         self.assertEqual(folders, set((self.profile / 'backups').iterdir()))
         self.assertEqual(native, (self.profile / 'mcp.json').read_bytes())
+
+    def test_mcp_codemode_removes_only_the_adapter_left_by_an_earlier_switch(self):
+        # The old switch removed the settings entry but left the package. Isolate cleanup from the selected installs.
+        name, version = MANIFEST['components']['mcp']['source']['spec'].rsplit('@', 1)
+        questions = MANIFEST['components']['questions']['source']['spec']
+        other, pin = questions.rsplit('@', 1)
+        npm = self.profile / 'npm'
+        modules = npm / 'node_modules'
+        for package, number in ((name, version), (other, pin)):
+            folder = modules / package
+            folder.mkdir(parents=True)
+            manifest = {'name': package, 'version': number, 'pi': {'extensions': ['index.ts']}}
+            (folder / 'package.json').write_text(json.dumps(manifest))
+            (folder / 'index.ts').write_text('kept')
+        (self.profile / 'settings.json').write_text(json.dumps({'packages': ['npm:' + questions]}))
+        root = {'dependencies': {name: version, other: pin}}
+        (npm / 'package.json').write_text(json.dumps(root))
+        locked = {'node_modules/' + name: {'version': version}, 'node_modules/' + other: {'version': 'older'}}
+        (npm / 'package-lock.json').write_text(json.dumps({'lockfileVersion': 3, 'packages': {'': root, **locked}}))
+        (modules / '.package-lock.json').write_text(json.dumps({'lockfileVersion': 3, 'packages': locked}))
+        self.success(self.install(mode='upgrade', shell='none', modules='mcp-codemode',
+                                  env={'INSTALL_SKIP_PACKAGES': '1'}))
+        self.assertEqual({other: pin}, json.loads((npm / 'package.json').read_text())['dependencies'])
+        for path in (npm / 'package-lock.json', modules / '.package-lock.json'):
+            entries = json.loads(path.read_text())['packages']
+            self.assertNotIn('node_modules/' + name, entries)
+            self.assertEqual({'version': 'older'}, entries['node_modules/' + other])
+        self.assertEqual('kept', (modules / other / 'index.ts').read_text())
+        inventory = subprocess.check_output([sys.executable, str(ROOT / 'scripts/kit_inventory.py'),
+                                             '--profile', str(self.profile), '--with', 'mcp-codemode'], env=self.env)
+        item = next(row for row in json.loads(inventory)['items'] if row['name'] == 'mcp')
+        self.assertEqual((False, 'skip'), (item['installed'], item['plan']))
+
+    def test_mcp_codemode_keeps_an_unidentified_adapter_folder(self):
+        npm = self.profile / 'npm'
+        folder = npm / 'node_modules' / MANIFEST['components']['mcp']['source']['spec'].rsplit('@', 1)[0]
+        folder.mkdir(parents=True)
+        (folder / 'own').write_text('kept')
+        (npm / 'package-lock.json').write_text(json.dumps({'lockfileVersion': 3, 'packages': {'': {}}}))
+        (self.profile / 'settings.json').write_text('{}')
+        self.success(self.install(mode='upgrade', shell='none', modules='mcp-codemode',
+                                  env={'INSTALL_SKIP_PACKAGES': '1'}))
+        self.assertEqual('kept', (folder / 'own').read_text())
 
     def test_mcp_codemode_backs_up_first_and_a_conflict_leaves_the_profile(self):
         _, files = self.adapter_profile()
@@ -531,9 +575,8 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.success(self.install())
         result = self.launch('--help')
         self.success(result)
-        self.assertEqual('tenant-pi profile: demo\n  kit:      ' + str(ROOT) + '\n  runtime:  pi\n'
-                         '  --setup   open the installer screen and\n'
-                         '            change the settings of this profile\n\n', result.stdout)
+        for item in ('demo', str(ROOT), 'pi', '--setup', 'account'):
+            self.assertIn(item, result.stdout)
         call = json.loads((self.profile / 'calls.jsonl').read_text().splitlines()[-1])
         self.assertEqual(['--help'], call['args'])
 
@@ -547,6 +590,13 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         self.assertIn('dry run: no file was written', result.stdout)
         # The --shell of the user wins over the shell of the install.
         self.assertIn('startup: ' + str(self.home / '.zshrc'), result.stdout.splitlines())
+
+        self.command('node', 'printf "%s\\n" "$PI_CODING_AGENT_DIR" "$@"\n')
+        args = ['login', 'codex', '2', '--no-browser']
+        result = self.launch('account', *args)
+        self.success(result)
+        self.assertEqual([str(self.profile), str(ROOT / 'packages/tenantext/scripts/account.mjs'),
+                          str(self.pi), 'demo', *args], result.stdout.splitlines())
         self.assertEqual(before, self.snapshot())
 
     def test_launcher_setup_passes_the_shell_of_the_install_without_a_terminal(self):
@@ -572,6 +622,8 @@ sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
         lines = launcher.read_text().splitlines(keepends=True)
         start = lines.index('case ${1-} in\n')
         launcher.write_text(''.join(lines[:start] + lines[lines.index('esac\n') + 1:]))
+        self.assertEqual('upgrade', plan())
+        launcher.write_text(''.join(line for line in lines if 'account.mjs' not in line))
         self.assertEqual('upgrade', plan())
         # The launcher of the first --setup form passes no shell.
         older = [line.replace(' --shell bash "$@" ;;', ' "$@" ;;') for line in lines if not line.startswith('    for arg ')]

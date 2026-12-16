@@ -47,8 +47,8 @@
 	</button>
 	<span class="cmp-bar-end">
 		<span class="cmp-bar-group cmp-bar-step">
-			<button type="button" id="newer" class="btn-ghost" title="Show the next newer session" disabled={!chrome.canNewer} onclick={() => actions?.step(-1)}>Newer</button>
-			<button type="button" id="older" class="btn-ghost" title="Show the next older session" disabled={!chrome.canOlder} onclick={() => actions?.step(1)}>Older</button>
+			<button type="button" id="newer" class="btn-ghost" title="Show the previous session in the list" disabled={!chrome.canNewer} onclick={() => actions?.step(-1)}>Previous</button>
+			<button type="button" id="older" class="btn-ghost" title="Show the next session in the list" disabled={!chrome.canOlder} onclick={() => actions?.step(1)}>Next</button>
 		</span>
 		<span class="cmp-bar-group">
 			<label>

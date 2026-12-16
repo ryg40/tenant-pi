@@ -2,6 +2,7 @@
 
 The optional `litellm-codex` provider sends complete conversations through LiteLLM's automatic Codex routes.
 Direct OAuth providers remain separate and available.
+Use [`tenant-pi account`](accounts.md) to sign in and select a direct account. It leaves a gateway default unchanged.
 
 ## Configuration
 
@@ -86,6 +87,7 @@ Reload Pi after updating this extension to use the new fallback rates.
 | Gateway `codex3/<model>` | Separate gateway bearer key | Gateway account 3 only; the route exists only with three accounts |
 | `openai-codex` | Pi's built-in OAuth provider | Direct Pi account 1 |
 | `openai-codex-2` | Pi's isolated second OAuth provider | Direct Pi account 2 |
+| `openai-codex-3` | Pi's isolated third OAuth provider | Direct Pi account 3 |
 
 Only the automatic aliases enter the new Pi catalog.
 Explicit gateway routes require separate client configuration; this extension does not register duplicate entries for them.

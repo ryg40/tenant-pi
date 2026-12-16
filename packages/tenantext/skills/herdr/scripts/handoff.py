@@ -36,7 +36,9 @@ Usage: handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2|3
 Linux file-output jobs can continue with a stopped terminal-root agent. A child of this handoff waits for a delivery
 result on its private input pipe. Only then may it close the verified retired terminal at job end or the time limit.
 Capture-dependent jobs use the bounded wait before spawn. With no job the running agent can run its exit hooks.
-A stdio tool server of Pi (an MCP server: Pi holds the other end of its stdin and its stdout) is no job. It ends with Pi.
+On Linux a verified stdio tool server of Pi (an MCP server) is no job. It ends with Pi.
+On macOS all possible jobs wait before spawn. Only after a failed scan and with the owner's permission, retry with
+--allow-jobs unknown --owner-word TEXT. This does not allow a job that a successful scan finds.
 --allow-jobs with --owner-word lets the named commands of the refusal end with the pane, on the word of the owner. A PID
 that the wait gate would not refuse (not scanned, or a file-output job that the watchdog keeps) exits with usage.
 
@@ -64,7 +66,8 @@ sys.path.insert(0, HERE)
 from _common import (CONTRACT, RETIRED_ROLE, ROLES, TASK_ROLES as PANE_TASK_ROLES, agent_info, ask_reply, clip, core_error_kind,  # noqa: E402
                      core_get, core_harness, core_record, core_role, core_role_tab, core_screen, core_terminals, error_code,
                      exit_codes, hc, herdr, herdr_app_pane, is_retired, live_agents, move_coordinator_links,
-                     parent_pid, read_record, record_path, remove_record, require_backend, tabs, write_record)
+                     _mac_process, absent_pid, parent_pid, read_record, record_path, remove_record, require_backend,
+                     tabs, write_record)
 import free_review  # noqa: E402
 import handoff_text  # noqa: E402
 import model_table  # noqa: E402
@@ -147,8 +150,11 @@ def parse(argv):
         if opts[key] <= 0:
             fail(f"--{key.replace('_', '-')} must be a positive number of seconds", EXIT["usage"])
     allowed = opts["allow_jobs"]
+    opts["allow_unknown"] = sys.platform == "darwin" and allowed == "unknown"
     if allowed is not None or opts["owner_word"] is not None:
-        if not allowed or not re.fullmatch(r"[1-9][0-9]{0,9}(,[1-9][0-9]{0,9})*", allowed):
+        if opts["allow_unknown"]:
+            allowed = None
+        elif not allowed or not re.fullmatch(r"[1-9][0-9]{0,9}(,[1-9][0-9]{0,9})*", allowed):
             fail("--allow-jobs takes the PIDs of the refusal, joined by commas, with --owner-word", EXIT["usage"])
         if not (opts["owner_word"] or "").strip():
             fail("--allow-jobs needs --owner-word with the words of the owner that allow it", EXIT["usage"])
@@ -623,19 +629,75 @@ def unix_peer(inode):
     return None
 
 
+def private_reader(pid, streams):
+    """One thread in read on the first private stream, none on the other. Reject unknown and compat ABIs."""
+    abi = {"x86_64": (62, b"0"), "aarch64": (183, b"63")}.get(os.uname().machine)
+    if not abi:
+        return None
+    with open(f"/proc/{pid}/exe", "rb") as f:
+        header = f.read(20)
+    if len(header) != 20 or header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != abi[0]:
+        return None
+    reader = None
+    for tid in os.listdir(f"/proc/{pid}/task"):
+        with open(f"/proc/{pid}/task/{tid}/syscall", "rb") as f:
+            fields = f.read().split()
+        if fields[0] == abi[1]:
+            if len(fields) != 9:
+                return None
+            fd = int(fields[1], 16)
+            if fd in streams:
+                if reader or fd != streams[0]:
+                    return None
+                reader = tid
+    return reader
+
+
+def diverted_stdio(pid, held):
+    """Snapshot the SDK's redirected stdio. It saves stdin first, then stdout, with F_DUPFD_CLOEXEC."""
+    targets = {fd: fd_target(pid, fd) for fd in sorted(map(int, os.listdir(f"/proc/{pid}/fd")))}
+    if not all(targets.values()) or targets.get(0) != os.devnull or targets.get(1) != targets.get(2):
+        return None
+    sockets = {fd: int(s[8:-1]) for fd, s in targets.items() if fd != 2 and re.fullmatch(r"socket:\[[0-9]+\]", s)}
+    links = {}
+    for fd, inode in sockets.items():
+        peer = unix_peer(inode)
+        if peer in sockets.values():  # e.g. the event loop's own socket pair
+            continue
+        if not peer:
+            return None
+        links[fd] = (inode, peer)
+    if 1 not in links or len(links) != 3 or len({peer for _, peer in links.values()}) != 3:
+        return None
+    streams = list(links)[1:]
+    for fd in streams:
+        with open(f"/proc/{pid}/fdinfo/{fd}", "rb") as f:
+            flags = next((line.split()[1] for line in f if line.startswith(b"flags:")), b"0")
+        if not int(flags, 8) & os.O_CLOEXEC:
+            return None
+    reader = private_reader(pid, streams)
+    if reader and {f"socket:[{peer}]" for _, peer in links.values()} <= held():
+        return links, reader
+    return None
+
+
 def stdio_server_of(owner, pid):
-    """True when `owner` holds open the other end of both stdin and stdout of `pid`: a stdio tool server of the
-    harness (an MCP server). It gets its requests from the harness and ends when the harness closes that input. A
-    shell command of the harness has no such input: its stdin is /dev/null, or a pipe that the harness closed."""
-    streams = [fd_target(pid, n) for n in (0, 1)]
-    if streams[0] == streams[1] or not all(re.fullmatch(r"socket:\[[0-9]+\]", s or "") for s in streams):
-        return False
+    """Check Pi's live request and reply sockets, either on stdin/stdout or moved by the SDK."""
     def held():
         try:
             return {fd_target(owner, fd) for fd in os.listdir(f"/proc/{owner}/fd")}
         except OSError:
             return set()
 
+    streams = [fd_target(pid, n) for n in (0, 1)]
+    if streams[0] == os.devnull and (streams[1] or "").startswith("socket:") and streams[1] == fd_target(pid, 2):
+        try:
+            proof = diverted_stdio(pid, held)
+            return proof is not None and proof == diverted_stdio(pid, held)
+        except (OSError, ValueError, IndexError):
+            return False
+    if streams[0] == streams[1] or not all(re.fullmatch(r"socket:\[[0-9]+\]", s or "") for s in streams):
+        return False
     peers = [unix_peer(int(s[8:-1])) for s in streams]
     if not all(peers) or not {f"socket:[{p}]" for p in peers} <= held():
         return False
@@ -665,17 +727,6 @@ def agent_process(root, pid=None):
     return None
 
 
-def absent_pid(pid):
-    """Signal zero checks existence without sending a signal. A hidden PID is not a confirmed exit."""
-    try:
-        os.kill(int(pid), 0)
-    except ProcessLookupError:
-        return True
-    except OSError:
-        pass
-    return False
-
-
 def alive(pid, start):
     """True for a live match, False for confirmed exit or PID reuse, None for unreadable state."""
     try:
@@ -688,6 +739,9 @@ def alive(pid, start):
 
 
 def remaining_jobs(jobs):
+    if sys.platform == "darwin":
+        # Only a confirmed exit releases the wait. Treat unreadable and reused PIDs as still at risk.
+        return [j for j in jobs if not absent_pid(j["pid"])]
     return [j for j in jobs if alive(j["pid"], j["start"]) is not False]
 
 
@@ -776,6 +830,10 @@ def program_name(pid):
         name = os.path.basename(os.readlink(f"/proc/{pid}/exe")).removesuffix(" (deleted)")
     except OSError:
         return "-"
+    return safe_program_name(name)
+
+
+def safe_program_name(name):
     return "".join("_" if ch == "`" or not ch.isprintable() else ch for ch in name) or "-"
 
 
@@ -850,7 +908,9 @@ def long_commands(agent, me=None):
                     continue
             todo.extend(kids.get(pid, []))
             continue
-        if servers and table[pid][1] == agent[0] and stdio_server_of(agent[0], pid):
+        if (servers and table[pid][1] == agent[0] and own == pid and stdio_server_of(agent[0], pid)
+                and (proc_stat(pid) or ())[1:] == table[pid][1:]
+                and (proc_stat(agent[0]) or ())[3:] == table[agent[0]][3:] and proc_comm(agent[0]) == "pi"):
             # The server and the processes of its own session end with Pi. A descendant in one more session is
             # work that the server started apart from itself: it stays a job.
             inside = [pid]
@@ -874,7 +934,258 @@ def long_commands(agent, me=None):
     return jobs
 
 
-def scan_jobs(agent):
+# macOS: only exempt a configured tool with a live, private transport to this pane's agent.
+def mac_launch(pid):
+    """The executable and argv from the kernel, without shell splitting. Never print arguments."""
+    import ctypes
+
+    try:
+        path = ctypes.create_string_buffer(4096)
+        if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(pid, path, len(path)) <= 0:
+            return None
+        # CTL_KERN, KERN_PROCARGS2: argc, executable, padding, argv. Stop before the environment.
+        mib = (ctypes.c_int * 3)(1, 49, pid)
+        buf = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))
+        size = ctypes.c_size_t(len(buf))
+        if ctypes.CDLL(None).sysctl(mib, 3, buf, ctypes.byref(size), None, 0) or size.value < 4:
+            return None
+        argc, = struct.unpack_from("=i", buf)
+        if not 1 <= argc <= size.value:
+            return None
+        raw = buf[4:size.value].partition(b"\0")[2].lstrip(b"\0")
+        argv = raw.split(b"\0", argc)
+        if len(argv) == argc + 1:
+            return os.fsdecode(path.value), tuple(map(os.fsdecode, argv[:-1]))
+    except (AttributeError, OSError, ValueError):
+        pass
+    return None
+
+
+def mac_agent(pid, harness):
+    """Match the caller's verified core harness on its ancestor chain, not a job with a similar name."""
+    launch = mac_launch(pid)
+    if not launch:
+        return False
+    path, argv = launch
+    if harness == "pi" and os.path.basename(path) == "node":
+        return argv[0] in ("pi", "pi-bolt")  # Pi sets process.title, not the kernel name.
+    return os.path.basename(path) == harness or path == os.path.realpath(shutil.which(harness) or "")
+
+
+def mac_caffeinate(launch):
+    if (not launch or launch[0] != "/usr/bin/caffeinate"
+            or launch[1][0] not in ("caffeinate", "/usr/bin/caffeinate")):
+        return False
+    args = iter(launch[1][1:])
+    for arg in args:
+        if arg in ("-t", "-w"):
+            if not re.fullmatch(r"[0-9]+", next(args, "")):
+                return False
+        elif not re.fullmatch("-[dimsu]+", arg):
+            return False
+    return True
+
+
+def mac_server_commands(harness):
+    """Match only literal, enabled stdio launches from the user file. We cannot verify project trust."""
+    if harness == "pi":
+        profile = os.environ.get("PI_CODING_AGENT_DIR") or os.path.expanduser("~/.pi/agent")
+        path = os.path.join(profile, "mcp.json")
+    else:
+        profile = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
+        path = os.path.join(profile, ".claude.json")
+    try:
+        if not os.path.isfile(path):
+            return set()
+        with open(path, encoding="utf-8") as f:
+            entries = json.load(f).get("mcpServers")
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return set()
+    if not isinstance(entries, dict):
+        return set()
+    commands = set()
+    for entry in entries.values():
+        if not isinstance(entry, dict) or entry.get("enabled", True) is not True or entry.get("type", "stdio") != "stdio":
+            continue
+        command, args = entry.get("command"), entry.get("args", [])
+        if (isinstance(command, str) and command and "\0" not in command and isinstance(args, list)
+                and all(isinstance(arg, str) for arg in args)):
+            commands.add((command, *args))
+    return commands
+
+
+def mac_server_launch(pid, commands):
+    launch = mac_launch(pid)
+    if not launch:
+        return False
+    path, argv = launch
+    for command, *args in commands:
+        program = shutil.which(command)
+        if not program:
+            continue
+        if argv[0] in (command, program) and argv[1:] == tuple(args):
+            # The system /bin/sh dispatches to bash on macOS.
+            if path == os.path.realpath(program) or (program == "/bin/sh" and path == "/bin/bash"):
+                return True
+        # An interpreter can prefix the script path.
+        if (len(argv) == len(args) + 2 and argv[1] == program and argv[2:] == tuple(args)
+                and os.path.basename(path) in ("node", "python3", "bash", "sh", "zsh")):
+            return True
+        # npx replaces argv with its npm exec title. Require the original argument count and a full,
+        # unambiguous match to the configured words. Truncated titles and other npm options stay jobs.
+        if (os.path.basename(program) == "npx" and path == os.path.realpath(shutil.which("node") or "")
+                and len(argv) == len(args) + 2 and not any(argv[1:])):
+            words = args[1:] if args and args[0] in ("-y", "--yes") else args
+            if (words and not words[0].startswith("-") and all(re.fullmatch(r"[\w@./:=-]+", w) for w in words)
+                    and argv[0] == "npm exec " + " ".join(words)):
+                return True
+    return False
+
+
+def mac_channels(agent, candidates):
+    """One bounded lsof read. Match reciprocal device and peer fields, not path names or FD numbers."""
+    pids = ",".join(map(str, [agent, *candidates]))
+    try:
+        result = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", pids, "-d", "0-999999", "-F0pftdn"],
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if result.returncode or result.stderr or not result.stdout.endswith(b"\0\n"):
+        return {}
+    pid, links = None, {}
+    for record in result.stdout.split(b"\0\n"):
+        if record.startswith(b"p"):
+            pid = int(record[1:]) if re.fullmatch(rb"p[0-9]{1,10}", record) else None
+            continue
+        match = re.fullmatch(rb"f([0-9]{1,10})\0t(PIPE|unix)\0d(0x[0-9a-f]+)\0n->(0x[0-9a-f]+)", record)
+        if match and pid is not None:
+            fd, kind, local, remote = match.groups()
+            local, remote = int(local, 16), int(remote, 16)
+            if local and remote:
+                links.setdefault(pid, {})[int(fd)] = (kind, local, remote)
+    held = {(kind, peer, local) for fd, (kind, local, peer) in links.get(agent, {}).items() if fd > 2}
+    channels = {}
+    for pid in candidates:
+        streams = tuple(links.get(pid, {}).get(fd) for fd in (0, 1))
+        if all(s in held for s in streams) and len({end for s in streams for end in s[1:]}) == 4:
+            channels[pid] = streams
+    return channels
+
+
+def mac_helpers(harness, chain, table, jobs):
+    """A failed tool check never removes a job. Check each descendant separately, parent before child."""
+    if not jobs or harness not in ("pi", "claude"):
+        return set()
+    agent = next((p for p in reversed(chain) if mac_agent(p, harness)), None)
+    if not agent:
+        return set()
+    candidates = []
+    below = {agent}
+    for job in jobs:
+        pid = job["pid"]
+        if table[pid][0] in below:
+            candidates.append(pid)
+            below.add(pid)
+    if not candidates:
+        return set()
+    before = {pid: _mac_process(pid) for pid in below}
+    if not before[agent] or before[agent][0] != table[agent][0]:
+        return set()
+    helpers = set()
+    tools = {}
+    first = mac_channels(agent, candidates)
+    if first:
+        commands = mac_server_commands(harness)
+        second = mac_channels(agent, candidates)
+    for pid in candidates:
+        parent, _, name = table[pid]
+        if not before[pid] or before[pid][0] != parent:
+            continue
+        if name == "caffeinate" and mac_caffeinate(mac_launch(pid)):
+            helpers.add(pid)
+        elif pid in first and first[pid] == second.get(pid):
+            try:
+                session = os.getsid(pid)
+            except OSError:
+                continue
+            if parent == agent:
+                if (harness == "pi" and session != pid) or not mac_server_launch(pid, commands):
+                    continue
+            elif tools.get(parent) != (session, first[pid]):
+                continue
+            tools[pid] = session, first[pid]
+            helpers.add(pid)
+    # Any ancestry change invalidates the proof, including a reused wrapper or agent PID.
+    if not mac_agent(agent, harness) or any(_mac_process(p) != before[p] for p in helpers | {agent}):
+        return set()
+    return helpers
+
+
+def mac_process_list():
+    with subprocess.Popen(["/bin/ps", "-ww", "-axo", "pid=,ppid=,state=,ucomm="], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as ps:
+        try:
+            rows, errors = ps.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            ps.kill()
+            raise
+    if ps.returncode or errors:
+        raise ValueError("ps could not list the processes")
+    table, kids = {}, {}
+    for line in rows.splitlines():
+        fields = line.split(None, 3)
+        if len(fields) < 3 or not fields[0].isdigit() or not fields[1].isdigit():
+            raise ValueError("incomplete process list from ps")
+        pid, parent = map(int, fields[:2])
+        if pid in table or pid > 2**31 - 1:
+            raise ValueError("invalid process list from ps")
+        name = fields[3].decode("utf-8", "replace").rstrip() if len(fields) == 4 else "-"
+        table[pid] = parent, fields[2].startswith(b"Z"), name
+        kids.setdefault(parent, []).append(pid)
+
+    if ps.pid not in table or table[ps.pid][0] != os.getpid():
+        raise ValueError("ps did not list its own process")
+    return table, kids, ps.pid
+
+
+def mac_jobs(root, harness=None):
+    """Check the complete terminal tree, including siblings of the agent under an interactive shell."""
+    for _ in range(2):
+        table, kids, pid = mac_process_list()
+        if all(parent <= 1 or parent in table for parent in kids):
+            break
+    else:
+        raise ValueError("ps omitted a parent process")
+    chain = []
+    while True:
+        if pid <= 1 or pid in chain or pid not in table or table[pid][1]:
+            raise ValueError("ps does not show this command under the terminal process")
+        chain.append(pid)
+        if pid == root:
+            break
+        pid = table[pid][0]
+
+    jobs, todo = [], [root]
+    while todo:
+        pid = todo.pop()
+        for child in kids.get(pid, []):
+            if child == root:
+                raise ValueError("cycle in the terminal process list")
+            todo.append(child)
+        _, zombie, name = table[pid]
+        if pid not in chain and not zombie:
+            jobs.append({"pid": pid, "command": safe_program_name(name), "plan": "gate"})
+    helpers = mac_helpers(harness, chain[2:], table, jobs)  # omit ps and handoff.py
+    return [job for job in jobs if job["pid"] not in helpers]
+
+
+def scan_jobs(agent, root=None, harness=None):
+    if sys.platform == "darwin":
+        try:
+            jobs = mac_jobs(root, harness)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            return "unknown", [], f"cannot check for running jobs on macOS ({exc})"
+        return ("jobs_found" if jobs else "no_jobs"), jobs, ""
     if not sys.platform.startswith("linux"):
         return "unsupported", [], f"Linux /proc job protection is unavailable on {sys.platform}"
     try:
@@ -886,8 +1197,10 @@ def scan_jobs(agent):
 
 def wait_gate(jobs, seconds, pause=JOB_POLL):
     """Wait until each command of `jobs` ends. Exit with jobs_running and the list when `seconds` pass first."""
-    print(f"handoff waits up to {seconds} s for {len(jobs)} long command(s) of this pane whose output the pane "
-          "holds (wait gate): " + "; ".join(f"PID {j['pid']} `{j['command']}`" for j in jobs), flush=True)
+    what = ("possible jobs of this pane" if sys.platform == "darwin"
+            else "long command(s) of this pane whose output the pane holds (wait gate)")
+    print(f"handoff waits up to {seconds} s for {len(jobs)} {what}: "
+          + "; ".join(f"PID {j['pid']} `{j['command']}`" for j in jobs), flush=True)
     end = time.monotonic() + seconds
     while True:
         running = remaining_jobs(jobs)
@@ -895,8 +1208,11 @@ def wait_gate(jobs, seconds, pause=JOB_POLL):
             return
         remaining = end - time.monotonic()
         if remaining <= 0:
-            fail("these long commands of this pane still run, and they end with the pane: "
-                 + "; ".join(f"PID {j['pid']} started {j['started']} `{j['command']}`" for j in running)
+            reason = ("these processes can end with the pane: " if sys.platform == "darwin"
+                      else "these long commands of this pane still run, and they end with the pane: ")
+            fail(reason
+                 + "; ".join(f"PID {j['pid']}" + (f" started {j['started']}" if "started" in j else "")
+                             + f" `{j['command']}`" for j in running)
                  + ". Nothing was started. Wait for them (--job-wait SECONDS) or stop them on purpose, then run the "
                  "handoff again; or start such a command in a worker pane. Only on the word of the owner: "
                  "--allow-jobs " + ",".join(str(j["pid"]) for j in running) + " --owner-word \"<the words>\" lets them "
@@ -1612,13 +1928,23 @@ def transfer(opts, found, me, workspace, own_harness):
 
     # On herdr-core: inspect long commands of the own agent. Unsupported shell-parent sessions, gated outputs, or
     # failed watchdog preparation fall back to the bounded pre-transfer wait gate before spawning anything.
-    agent = agent_process(old_pid) if on_core else None
+    agent = agent_process(old_pid) if on_core and sys.platform != "darwin" else None
     can_stop = can_stop_agent(agent, old_pid) if on_core else False
     jobs = []
     if on_core:
-        coverage, jobs, detail = scan_jobs(agent)
+        coverage, jobs, detail = scan_jobs(agent, old_pid, own_harness)
         if coverage in ("unknown", "unsupported"):
-            fail(f"job scan {coverage}: {detail}. Nothing started.", EXIT["jobs_running"])
+            if opts["allow_unknown"]:
+                print(f"Warning: {detail}. The owner allows the handoff without job protection. "
+                      f"Owner word: {opts['owner_word'].strip()}", flush=True)
+            else:
+                retry = (' Only if the owner accepts that unseen jobs can end with the pane, retry with '
+                         '--allow-jobs unknown --owner-word "<the words>".' if sys.platform == "darwin" else "")
+                fail(f"job scan {coverage}: {detail}. Nothing started." + retry, EXIT["jobs_running"])
+        elif opts["allow_unknown"]:
+            fail("--allow-jobs unknown applies only when the macOS job scan fails. Nothing started.", EXIT["usage"])
+    elif opts["allow_unknown"]:
+        fail("--allow-jobs unknown requires a terminal of the Herdr app.", EXIT["usage"])
     # --allow-jobs: only a command that a wait gate lists. Each job when the agent cannot stop; else each job with the
     # plan `gate`, and a job with the plan `free` (file output) only when the watchdog is not ready: a ready watchdog
     # keeps it after the handoff.

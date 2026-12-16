@@ -1017,6 +1017,143 @@ class RoleSetTests(unittest.TestCase):
         self.wait_result(actions[0]["result"])
         self.assertEqual([s[1] for s in self.sends()], ["t33"])
 
+    def write_pi_session(self, sid, started, tokens, *, folder=None, cwd=None, extra=()):
+        """A Pi session file with one assistant turn of `tokens` (input + 1000 cacheRead) and its path."""
+        folder = folder or os.path.join(self.home, ".pi", "agent", "sessions", role_set._common.pi_session_dir_name(self.work_cwd))
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"{sid}.jsonl")
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started))
+        rows = [{"type": "session", "version": 3, "id": sid, "cwd": self.work_cwd if cwd is None else cwd, "timestamp": stamp},
+                {"type": "message", "message": {"role": "assistant", "stopReason": "stop",
+                                                "usage": {"input": tokens - 1000, "cacheRead": 1000, "cacheWrite": 0}}},
+                *extra]
+        with open(path, "w", encoding="utf-8") as f: f.writelines(json.dumps(r) + "\n" for r in rows)
+        return path
+
+    def pi_meter(self, payload):
+        """(--coordinator-tokens count, dry-run coordinator_tokens, dry-run handoff) of sp-demo, with no mutation.
+
+        Both run in the folder of the pane, where a header cwd relative to the helper would match it."""
+        with contextlib.chdir(self.work_cwd):
+            meter = self.run_raw(["--coordinator-tokens"])
+            self.assert_no_mutation()
+            dry = self.run_helper(payload, dry_run=True)
+        self.assert_no_mutation()
+        self.assertEqual((meter.returncode, dry.returncode), (0, 0), meter.stdout + meter.stderr + dry.stdout + dry.stderr)
+        out = json.loads(dry.stdout)
+        return json.loads(meter.stdout)["spaces"]["sp-demo"], out["coordinator_tokens"], out["handoff"]
+
+    def test_pi_meter_counts_the_live_session_record_and_never_decides_a_handoff(self):
+        payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "codex/sol", "thinking": "high"}}}
+        staged_words = ["/handoff_coordinator", "pi", role_set.CODEX_MODELS["codex/sol"], "high"]
+        now = time.time()
+        coord = self.term("t40", "tb-coord", app="pi", status_state="idle", role="coordinator", pid=7401, fg_name="pi", name="demo-coordinator-1")
+        record = {"name": "demo-coordinator-1", "pane_id": "t40", "harness": "pi", "role": "coordinator",
+                  "workspace_id": "sp-demo", "backend": "herdr-core", "created_at_epoch": now - 50}
+        self.put_record("t40", record)
+        # A resumed session that started before the terminal, and a later session of another pane in the same folder.
+        resumed = self.write_pi_session("00000000-0000-4000-8000-00000000000a", now - 3600, 81000)
+        sibling = self.write_pi_session("00000000-0000-4000-8000-00000000000b", now - 10, 341000)
+        saved = dict(record, pi_session={"pane_id": "t40", "path": os.path.realpath(sibling),
+                                         "cwd": os.path.realpath(self.work_cwd), "saved_at_epoch": now})
+
+        def live(path, sid=None, app="pi", **terminal):
+            sid = sid or os.path.basename(path)[:-len(".jsonl")]
+            self.write_state({"t40": dict(coord, records={"desktop-chat": {"app": app, "title": sid, "msg": path, "state": "idle"}}, **terminal)})
+
+        with self.subTest(case="resumed session in a folder with a later sibling"):
+            live(resumed)
+            self.assertEqual(self.pi_meter(payload), (81000, 81000, False))
+        with self.subTest(case="above 200000 by the live record only: the meter shows it, no handoff"):
+            live(sibling)
+            self.assertEqual(self.pi_meter(payload), (341000, 341000, False))
+            real = self.run_helper(payload)
+            self.assertEqual((real.returncode, self.assert_real_stdout(real.stdout), self.delivered()),
+                             (0, ([], {"version": 1, "ok": True, "done": 0}), []), real.stdout + real.stderr)
+
+        self.put_record("t40", saved)
+        with self.subTest(case="a saved link above 200000 still hands off when the live record shows less"):
+            live(resumed)
+            self.assertEqual(self.pi_meter(payload), (81000, 81000, True))
+        with self.subTest(case="live Pi by name and by command"):
+            live(resumed, foreground=dict(coord["foreground"], argv=["/usr/bin/node", "/opt/pi/bin/pi.js", "--resume"]))
+            self.assertEqual(self.pi_meter(payload), (81000, 81000, True))
+        # No live Pi signal, or a foreground command of another agent: the saved count, as before the live record.
+        for label, terminal in (("saved role record only", {"status": {}, "foreground": dict(coord["foreground"], name="bash")}),
+                                ("foreground command of another agent", {"foreground": dict(coord["foreground"], argv=["claude"])})):
+            with self.subTest(case=f"no live Pi identity: {label}"):
+                live(resumed, **terminal)
+                self.assertEqual(self.pi_meter(payload), (341000, 341000, True))
+        # A real Start never reads the live record: one that fails, or that would outlast the run, stages the same handoff.
+        for label, patches in (("normal", ()), ("live record read fails at the run deadline", (
+                mock.patch.object(role_set, "_live_pi_tokens", side_effect=role_set._DeadlineExceeded),))):
+            with self.subTest(case=f"real Start with a saved link above 200000: {label}"):
+                live(resumed)
+                self.put_record("t40", saved)
+                code, out, err = self.run_inprocess(payload, *patches)
+                self.assertEqual((code, [a["action"] for a in self.assert_real_stdout(out)[0]]), (0, ["handoff_staged"]), out + err)
+                self.assert_staged("t40", staged_words)
+
+        self.put_record("t40", saved)
+        # Older than the saved session, so that the saved link stays valid (a newer session in its folder ends it).
+        outside = self.write_pi_session("00000000-0000-4000-8000-00000000000c", now - 7200, 50000, folder=os.path.join(self.root, "elsewhere"))
+        other_cwd = self.write_pi_session("00000000-0000-4000-8000-00000000000d", now - 7200, 50000, cwd=self.root)
+        link = os.path.join(os.path.dirname(resumed), "00000000-0000-4000-8000-00000000000e.jsonl")
+        os.symlink(resumed, link)
+        compacted = self.write_pi_session("00000000-0000-4000-8000-00000000000f", now - 7200, 250000, extra=[{"type": "compaction"}])
+        empty_cwd = self.write_pi_session("00000000-0000-4000-8000-000000000010", now - 7200, 50000, cwd="")
+        relative_cwd = self.write_pi_session("00000000-0000-4000-8000-000000000011", now - 7200, 50000, cwd=".")
+        # A present record that fails a check gives null, never the saved count; the saved link still decides the handoff.
+        for label, args in (("compaction", (compacted,)), ("other session id", (resumed, "00000000-0000-4000-8000-00000000000b")),
+                            ("outside the Pi sessions folders", (outside,)), ("other cwd", (other_cwd,)),
+                            ("link", (link, "00000000-0000-4000-8000-00000000000a")), ("other app", (resumed, None, "claude")),
+                            ("relative path", ("x.jsonl", "x")), ("empty header cwd", (empty_cwd,)),
+                            ("relative header cwd", (relative_cwd,))):
+            with self.subTest(case=f"refused live record: {label}"):
+                live(*args)
+                self.assertEqual(self.pi_meter(payload), (None, None, True))
+        with self.subTest(case="refused live record: null"):
+            self.write_state({"t40": dict(coord, records={"desktop-chat": None})})
+            self.assertEqual(self.pi_meter(payload), (None, None, True))
+
+    def test_pi_meter_rejects_an_unsafe_total_only_in_its_own_space(self):
+        # Each usage field is safe on its own. Only the first sum exceeds the app's safe integer range.
+        terminals = {}
+        for addr, space, tokens in (("t40", "sp-bad", 2**53), ("t41", "sp-good", 2**53 - 1)):
+            coord = self.term(addr, "tb-coord", space=space, app="pi", status_state="idle", role="coordinator", fg_name="pi")
+            path = self.write_pi_session(space, time.time() - 100, tokens)
+            coord["records"] = {"desktop-chat": {"app": "pi", "title": space, "msg": path}}
+            terminals[addr] = coord
+        self.write_state(terminals)
+        meter = self.run_raw(["--coordinator-tokens"])
+        self.assertEqual(meter.returncode, 0, meter.stdout + meter.stderr)
+        self.assertEqual(json.loads(meter.stdout)["spaces"], {"sp-bad": None, "sp-good": 2**53 - 1})
+        self.assert_no_mutation()
+
+    def test_pi_meter_counts_an_astra_xhigh_session_by_its_input_side(self):
+        # The saved role choice (astra high) differs from the running effort (xhigh); the meter reads only the session.
+        payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "codex/astra", "thinking": "high"}}}
+        now = time.time()
+        coord = self.term("t40", "tb-coord", app="pi", status_state="idle", role="coordinator", pid=7401, fg_name="pi", name="demo-coordinator-1")
+        self.put_record("t40", {"name": "demo-coordinator-1", "pane_id": "t40", "harness": "pi", "role": "coordinator",
+                                "workspace_id": "sp-demo", "backend": "herdr-core", "created_at_epoch": now - 50})
+        sid = "00000000-0000-4000-8000-0000000000a5"
+
+        def turn(fresh, cached, output, stop="stop"):
+            # Pi's Responses usage: input excludes the cached tokens, reasoning is part of output, totalTokens adds output.
+            usage = {"input": fresh, "cacheRead": cached, "cacheWrite": 0, "output": output, "totalTokens": fresh + cached + output}
+            return {"type": "message", "message": {"role": "assistant", "provider": "openai-codex", "model": "gpt-6.3-astra",
+                                                    "stopReason": stop, "usage": usage}}
+
+        # A session that switched to openai-codex/gpt-6.3-astra at xhigh after its first turn.
+        path = self.write_pi_session(sid, now - 40, 51000, extra=[
+            {"type": "model_change", "provider": "openai-codex", "modelId": "gpt-6.3-astra"},
+            {"type": "thinking_level_change", "thinkingLevel": "xhigh"},
+            turn(2000, 79000, 15000), turn(9000, 200000, 4000, stop="aborted")])
+        self.write_state({"t40": dict(coord, records={"desktop-chat": {"app": "pi", "title": sid, "msg": path, "state": "idle"}})})
+        # The input side of the last finished turn (2000 + 79000): not output, not totalTokens, not the aborted turn.
+        self.assertEqual(self.pi_meter(payload), (81000, 81000, False))
+
     def test_coordinator_tokens_reports_every_space_in_one_call_with_fallback(self):
         self.write_claude_transcript(6101, "sess-exp", 100000, 20000, 0)
         self.write_claude_transcript(6102, "sess-exp-fb", 350000, 0, 0)
@@ -1616,6 +1753,7 @@ class RoleSetTests(unittest.TestCase):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(table if isinstance(table, str) else json.dumps(table))
+        return path
 
     def run_main(self, argv, *patches):
         """role_set.main(argv) in this process with the state of the test and `patches`: (exit code, the JSON lines of
@@ -1962,6 +2100,26 @@ class RoleSetTests(unittest.TestCase):
             self.write_state({"t33": coordinator})
             code, lines, err = self.run_main(argv, patch)
             self.assertEqual((code, lines[-1]["done"], self.delivered()), (1, 0, []), lines)
+
+    def test_active_changes_only_active_and_returns_the_new_table(self):
+        table = self.example_table(active_codex="2")
+        path = self.write_table(json.dumps(table) + "\n")
+        proc = self.run_raw(["--active", "codex", "1"])
+        self.assertEqual((proc.returncode, self.calls()), (0, []), proc.stdout + proc.stderr)
+        table["active"]["codex"] = "1"
+        with open(path, "rb") as f:
+            saved = f.read()
+        self.assertEqual(json.loads(saved), table)
+        out = json.loads(proc.stdout)
+        self.assertEqual(out["table"]["active"], table["active"])
+        self.assertIs(out["table"]["set_active"], True)
+
+        self.assert_bad_input(self.run_raw(["--active", "codex", "9"]))
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), saved)
+        self.assertFalse(os.path.exists(self.pi_log))
+        listed = json.loads(self.run_raw(["--models"]).stdout)
+        self.assertEqual(out, {"version": 1, "ok": True, "table": listed["table"]})
 
     def test_models_gives_the_table_for_each_status_and_keeps_its_answer(self):
         self.write_listing([("github-copilot", "gpt-6-sol")])

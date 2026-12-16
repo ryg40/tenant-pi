@@ -1818,6 +1818,25 @@ test("detailed syntax 2 rows map Decide and Do to the old actors and keep the co
 	assert.deepEqual(conditional.rows.map((row) => [row.actor, row.condition]), [["Owner decides", "After the review"]]);
 });
 
+test("the owner card shows context below the action, before and after an answer", () => {
+	const { rows: [row] } = extractOwnerRows([
+		"Work waits.", "", "---", "", "## Owner", "",
+		"- **[A]** Do: Read the notes.",
+		"    - **E2** is the editor test for " + "x".repeat(80_000),
+		"    - Confirm that you read them to start the test.",
+	].join("\n"));
+	const group: CoordinatorGroup = {
+		address: "t14q", revision: "1", excerpt: "", deciderStatus: "no decider", statusMessage: "",
+		rows: [{ row, checked: false, selectedOptionId: null, customText: "", confirmed: false }],
+	};
+	for (const answered of [false, true]) {
+		group.rows[0].checked = answered;
+		group.rows[0].selectedOptionId = answered ? "o1" : null;
+		const card = buildSurfaceSpec(group).components.find((c) => c.id === "open_text_A");
+		assert.match(String(card?.text), /notes\.\n    - E2 is .*editor.*\n    - .*start/);
+	}
+});
+
 // Test 12: a row with a condition gets no card, so its answer never goes out.
 test("12. a row with a condition gets no card and is not in the send line", async (t) => {
 	const dir = makeTempDir(t, "owner-popup-t13-");
@@ -2418,6 +2437,39 @@ test("24. after a locked surface, a new row with the text of a kept row takes ov
 	assert.equal(modelHc.sends.length, 1);
 	assert.equal(modelHc.sends[0].text.includes(String(modelAnswer?.text)), true);
 	releaseScore();
+});
+
+test("changed context clears the pick and check but keeps the draft key and typed text", async (t) => {
+	const address = "t24c";
+	const fakeHc = makeMemoryHc({ address, state: "live", agentStatus: "idle", role: "coordinator" });
+	const stateDir = makeTempDir(t, "owner-popup-context-");
+	const producer = await createProducer({ port: 0, stateDir, hc: fakeHc.client, decider: false, writer: false });
+	t.after(() => producer.close());
+	const report = (accounts: number) => producer.addReport({
+		address, skipRoleCheck: true,
+		reportText: [
+			"Work waits.", "", "---", "", "## Owner", "",
+			"- **[A]** Decide: Start E2, or wait.",
+			`    - **E2** checks ${accounts} accounts.`,
+			"    - Your answer starts the test.",
+		].join("\n"),
+	});
+	const row = () => rowByLabel(producer.getState(), "A");
+
+	await report(2);
+	const key = row().draftKey;
+	await choose(producer, address, "o1");
+	await report(2);
+	assert.equal(row().checked, true);
+	await report(200);
+	assert.equal(row().checked, false);
+	assert.equal(row().selectedOptionId, null);
+
+	await press(producer, "other", { targetLabel: "A", other: "Use ten accounts." });
+	await report(2);
+	assert.equal(row().checked, false);
+	assert.equal(row().draftKey, key);
+	assert.equal(row().customText, "Use ten accounts.");
 });
 
 // Test 25: a checked row that the decider marks risky during the lookup of a press is not sent and stays unconfirmed.

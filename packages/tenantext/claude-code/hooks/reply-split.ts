@@ -1,15 +1,16 @@
 // Split the Markdown text of a reply into colored parts, line by line, as Pi draws a reply.
 // The functions are pure: no engine call, so a Node test can run them.
 //
-// The rule: the mod draws a reply only when each line belongs to a small safe set. Any other reply goes
-// whole to the engine's own drawing. A wrong fallback costs only the colors; a wrong drawing changes the text.
+// The mod draws only lines of a small safe set. The engine can draw the text above the action rule on its own.
+// A wrong fallback costs only the colors; a wrong drawing changes the text.
 //
 // The safe set: a paragraph line; a `##` to `######` heading with an empty line or the end below it; a tight list
 // item with `-` or `<n>.` and one space, nested by the content column of its parent (an ordered item only at the
-// left edge), and an indented continuation line of an item; a quote of `>` lines with text, ended by an empty line;
+// left edge), a four-space context bullet under a top-level dash, and an indented continuation line of an item;
+// a quote of `>` lines with text, ended by an empty line;
 // a rule `---` with an empty line above it; a fence with no tag or the tag `text` that opens and closes with no
-// indent; and inline `**bold**`, `*italic*` and one-line inline code. The work is one pass over each line: no scan
-// restarts for each character.
+// indent; and inline `**bold**`, `*italic*` and one-line inline code. Only the fallback scans for a cut,
+// and it tries the tail just once.
 
 /** A run of text with its look. */
 export type Span = {
@@ -23,7 +24,7 @@ export type Span = {
 export type Part =
   | { kind: 'blank'; lines: string[] }
   | { kind: 'heading'; lines: string[]; level: number; spans: Span[] }
-  | { kind: 'item'; lines: string[]; indent: string; marker: string; gap: string; spans: Span[] }
+  | { kind: 'item'; lines: string[]; indent: string; marker: string; gap: string; spans: Span[]; context?: 'action' | 'list' }
   | { kind: 'paragraph'; lines: string[]; indent: string; spans: Span[] }
   | { kind: 'rule'; lines: string[] }
   | { kind: 'quote'; lines: string[]; rows: Span[][] }
@@ -53,6 +54,15 @@ const URL = /(?<!\S)https?:\/\/[A-Za-z0-9-][^\s<()`]*/gu
 const URL_TAIL = /[?!.,:;*_'"~&]/
 const WORD = /[\p{L}\p{N}]/u
 
+// From extensions/next-prompt/report.ts: the standalone plugin cannot import files outside claude-code/.
+const ACTION = /^- \*\*\[([a-z]+)\]\*\* (Agent|Owner decides|Owner)(?:, ([^:]+))?: (\S(?:.*\S)?)$/
+const OWNER_ACTION = /^- \*\*\[([A-Z]+)\]\*\* (?:\*([^:*]+):\* )?(Decide|Do): (\S(?:.*\S)?)$/
+const AGENT_ACTION = /^- \*\*\[([A-Z]+)\]\*\* (?:\*([^:*]+):\* )?(?!\*|(?:Agent|Owner decides|Owner|Decide|Do)[:,])(\S(?:.*\S)?)$/
+
+function actionLabel(row: string): string | undefined {
+  return (ACTION.exec(row) ?? OWNER_ACTION.exec(row) ?? AGENT_ACTION.exec(row))?.[1]
+}
+
 /** Thrown when a line is outside the safe set; the engine then draws the reply. */
 class Unsafe extends Error {}
 
@@ -64,7 +74,50 @@ function fail(text: string): Split {
   return { ok: false, parts: [{ kind: 'markdown', lines: text.split('\n'), text }] }
 }
 
-/** Split `text` into parts. For input outside the safe set, it returns `ok` false and the full text. */
+// The rule must not underline a heading or sit inside an example. Only cross unambiguous,
+// flush-left fences. HTML can stay open across blank lines, and a link definition above
+// the cut can turn an action label below it into a link. Leave both to the engine.
+function actionRule(lines: string[]): number {
+  let fence = ''
+  let cut = -1
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? ''
+    if (fence) {
+      if (/^ +(?:`{3}|~{3})/.test(line)) break
+      if (line.startsWith(fence) && /^(?:`+|~+) *$/.test(line)) fence = ''
+      continue
+    }
+    const open = /^(`{3,}|~{3,})/.exec(line)?.[1]
+    if (open) {
+      if (open[0] === '`' && line.slice(open.length).includes('`')) break
+      fence = open
+      continue
+    }
+    // After an uncertain line, consider no later cut. The complete tail must still pass parse().
+    if (fenceLike(line) || /<[A-Za-z/!?]|\]:/.test(line)) break
+    if (line !== '---' || i === 0 || !/^ *$/.test(lines[i - 1] ?? '')) continue
+    let next = i + 1
+    while (next < lines.length && /^ *$/.test(lines[next] ?? '')) next++
+    if (/^## (Owner|Agent|Next)$/.test(lines[next] ?? '')) cut = i
+  }
+  return cut
+}
+
+function replyParts(lines: string[], work: Work): Part[] {
+  try {
+    return parse(lines, work)
+  } catch (error) {
+    if (!(error instanceof Unsafe)) throw error
+    const cut = actionRule(lines)
+    if (cut < 0) throw error
+    const tail = parse(lines.slice(cut), work)
+    if (!tail.some(part => part.kind === 'item' && actionLabel(part.lines[0] ?? ''))) throw error
+    const top = lines.slice(0, cut)
+    return [{ kind: 'markdown', lines: top, text: top.join('\n') }, ...tail]
+  }
+}
+
+/** Split a whole reply or just its actions. On failure give the engine the full text. */
 export function splitReply(text: unknown, work: Work = { steps: 0 }): Split {
   if (typeof text !== 'string') return fail(String(text ?? ''))
   if (text.length > MAX_LENGTH || CONTROL.test(text)) return fail(text)
@@ -72,7 +125,7 @@ export function splitReply(text: unknown, work: Work = { steps: 0 }): Split {
   // in a fence: the engine expands it to other columns.
   if (BLANK_OTHER.test(text) || text.includes('\t')) return fail(text)
   try {
-    const parts = parse(text.split('\n'), work)
+    const parts = replyParts(text.split('\n'), work)
     // The parts must give back the text exactly; else the parser lost a line.
     if (parts.flatMap(part => part.lines).join('\n') !== text) return fail(text)
     if (nodesOf(parts) > MAX_NODES) return fail(text)
@@ -90,7 +143,7 @@ export function nodesOf(parts: Part[]): number {
   for (const part of parts) {
     if (part.kind === 'blank' || part.kind === 'rule') nodes += 2
     else if (part.kind === 'heading') nodes += 1 + runs(part.spans)
-    else if (part.kind === 'item') nodes += 5 + runs(part.spans)
+    else if (part.kind === 'item') nodes += (part.context === 'action' ? 6 : 5) + runs(part.spans)
     else if (part.kind === 'paragraph') nodes += (part.indent ? 5 : 1) + runs(part.spans)
     else if (part.kind === 'quote') nodes += 1 + part.rows.reduce((sum, row) => sum + 5 + runs(row), 0)
     else if (part.kind === 'fence') nodes += 3 + part.body.length * 2 + (part.close === null ? 0 : 2)
@@ -284,6 +337,21 @@ function parse(lines: string[], work: Work): Part[] {
       if (item.ordered && item.indent > 0) unsafe('nested ordered list')
       // A paragraph line in Markdown goes on into an ordered item that does not start at 1.
       if (previous === 'text' && items.length === 0 && item.ordered && item.number !== 1) unsafe('list after text')
+      // A context bullet is a leaf. Leave only its parent open, so a deeper item still fails the column check.
+      const last = parts.at(-1)
+      if (item.indent === 4 && /^ {4}- \S(?:.*\S)?$/.test(line) && last?.kind === 'item' &&
+          last.marker === '-' && (last.indent === '' || last.context)) {
+        plainBlock(item.content)
+        // Only the first bullet reads the action label. Later bullets keep its display column and style.
+        const label = last.context ? undefined : actionLabel(last.lines[0] ?? '')
+        const context = last.context ?? (label ? 'action' : 'list')
+        const indent = last.context ? last.indent : label ? ' '.repeat(`- [${label}] `.length) : '    '
+        parts.push({ kind: 'item', lines: [line], indent, marker: item.marker, gap: item.gap,
+          spans: inline(item.content, work), context })
+        index += 1
+        previous = 'item'
+        continue
+      }
       while (items.length > 0 && (items[items.length - 1]?.column ?? 0) > item.indent) items.pop()
       if (item.indent === 0) items = []
       else if (items[items.length - 1]?.column !== item.indent) unsafe('list nesting')

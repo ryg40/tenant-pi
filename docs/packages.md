@@ -21,6 +21,7 @@ Facts of the components:
 - The `env` list of each component in `config/manifest.json` names the environment variables that it reads. `coordinator-skills` sends its token to the API of the issue tracker; see [the issue tracker document](agents/issue-tracker.md).
 - `ops-footer` and `doctor` import files of other extensions of the package. The import of a file does not need the other component to be enabled. The only runtime import of `ops-footer` is a file import of `context-meter/service.ts`. `ops-footer` and `context-meter` exchange ownership events. The manifest keeps `context-meter` as a requirement of `ops-footer`: this is a safe choice, not a proven need. Not verified: the behaviour of `ops-footer` and `doctor` when the other extensions are off.
 - `end-turn-dialog` reminds a coordinator to open the question tool for ready dummies actions. [The module guide](guides/modules.md) gives the limits and the off switch.
+- `report-colors` fades the context text below Owner and Agent actions in Pi. Each bullet mark lines up with the first letter after the label. Only the display changes. agy sets its own indent.
 - `next-prompt` shows one faint next-action suggestion in the empty Pi editor, read from the final dummies report, with no model call. [The extension document](../packages/tenantext/docs/next-prompt.md) names its conditions and its setting. Not verified: the suggestion with the editor of another extension.
 - `command-rules` blocks a shell command that matches a deny rule, with the reason as the tool result. The rules are in `packages/tenantext/shared/command-rules.mjs`, and the Claude Code plugin applies the same rules with a `PreToolUse` hook.
 - `context-window`: At session start and on model selection, `TENANTEXT_CONTEXT_WINDOW` can lower the window only for `TENANTEXT_LIMITS_MODEL` (`provider/model`). Other models keep their configured windows. Switching back restores the pane limits. Neither setting changes the profile.
@@ -75,6 +76,8 @@ The main `install.sh` remains unchanged. The plugin directory already belongs to
 See [the command interface and safety boundaries](../packages/tenantext/README.md#tenant-claude-permission-profile) before selecting a mode.
 
 ### Claude accounts
+
+The profile launcher includes [`tenant-pi account`](../packages/tenantext/docs/accounts.md). It selects a Claude or Codex account for this host and updates Herdr Role models.
 
 `claude-account` keeps the logins of up to three Claude subscription accounts and switches the live login of Claude Code. It changes only the login data, so all accounts share one set of memory, settings and sessions. Install its link from the kit root:
 

@@ -73,7 +73,7 @@ async function setup(t, ids) {
   const respond = (itemId, round, decision = 'submit', comment) => post('respond', {
     actionId: `reply-${itemId}-${round}`, responses: [{ itemId, round, decision, pick: 'opt-2', comment }],
   });
-  return { start, file, get, save, view, expand, respond, feedback, session, items, input };
+  return { start, post, file, get, save, view, expand, respond, feedback, session, items, input };
 }
 
 test('Expand renders the selected sketch; partial receipt does not end the waiter', async t => {
@@ -121,6 +121,20 @@ test('another-round preserves the comment, expands revised content with patch-2,
   const [answer] = (await f.get('answers-rev-1.json')).responses;
   assert.deepEqual([answer.round, answer.pick, answer.decision], [2, 'opt-2', 'submit']);
   await f.feedback('outcome', f.session.sessionId, await f.save('outcome.json', { actionId: 'planning-out', summary: 'Revised order accepted' }));
+});
+
+test('a waiter keeps on for an archived session, and ends with a clear error when the owner deletes it', async t => {
+  const f = await setup(t, ['q-gone']);
+  const job = f.start();
+  await f.expand('q-gone', 1);
+  await f.post('archive', {});
+  assert.equal(job.child.exitCode, null);
+  await f.post('delete', {});
+  await assert.rejects(job, { code: 1 });
+  assert.match(await fs.readFile(f.file('error.txt'), 'utf8'), /\bNOT_FOUND\b/);
+  await assert.rejects(fs.access(f.file('answers.json')), { code: 'ENOENT' });
+  await assert.rejects(fs.access(f.file('wait.pid')), { code: 'ENOENT' });
+  assert.deepEqual([await fs.readdir(f.file('feedback/sessions')), await fs.readdir(f.file('feedback/archive'))], [[], []]);
 });
 
 test('stop ends the background waiter; a missing input writes an error', async t => {

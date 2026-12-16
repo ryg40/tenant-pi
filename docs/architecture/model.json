@@ -1379,7 +1379,7 @@
      "x": 430,
      "y": 50,
      "cols": 1,
-     "gapY": 14,
+     "gapY": 9,
      "tone": "actions",
      "nodeW": 320
     },
@@ -1549,7 +1549,7 @@
      "group": "g-c-tenantext",
      "label": "end-turn-dialog",
      "kind": "comp-tenantext",
-     "summary": "Sends the coordinator one follow-up to ask about open report actions when the turn has no dialog.",
+     "summary": "When the turn has no dialog, one reminder gives the coordinator one line per question. It asks for missing Owner bullets.",
      "inputs": "dummies on, coordinator role, final report, question tool, TENANTEXT_END_TURN_DIALOG",
      "consent": "none",
      "doc": "docs/guides/modules.md",
@@ -1563,7 +1563,7 @@
      "group": "g-c-tenantext",
      "label": "next-prompt",
      "kind": "comp-tenantext",
-     "summary": "Shows the next action of the final dummies report as faint text in the empty editor of a coordinator session. Tab takes it into the editor. It makes no model call and no request.",
+     "summary": "Shows the first action of the final dummies report when that action qualifies. It appears as faint text in the empty editor of a coordinator session. The draft omits context bullets. Tab takes it into the editor. It makes no model call and no request.",
      "inputs": "dummies on, the next-prompt settings file",
      "consent": "none",
      "doc": "packages/tenantext/docs/next-prompt.md",
@@ -1593,6 +1593,20 @@
      "kind": "comp-tenantext",
      "summary": "Compacts after a run settles at 400,000 tokens by default. A pane limit applies at turn end only for the selected model.",
      "inputs": "the context usage of Pi, TENANTEXT_COMPACT_AT_TOKENS, TENANTEXT_LIMITS_MODEL, TENANTEXT_PANE_COMPACT_AT_TOKENS",
+     "consent": "none",
+     "doc": "docs/guides/modules.md",
+     "tags": [
+      "not a detected installation"
+     ]
+    },
+    {
+     "id": "report-colors",
+     "component": "report-colors",
+     "group": "g-c-tenantext",
+     "label": "report-colors",
+     "kind": "comp-tenantext",
+     "summary": "Pi fades context text and aligns bullets with the first letter after the action label. Only the display changes.",
+     "inputs": "Assistant Markdown, active Pi theme",
      "consent": "none",
      "doc": "docs/guides/modules.md",
      "tags": [
@@ -1799,7 +1813,7 @@
      "group": "g-c-skills",
      "label": "coordinator-skills",
      "kind": "comp-skills",
-     "summary": "Skills for a coordinator: grilling, wayfinder, research, prototype, specs and tickets, review, status, and the analysis of repeated shell work. They name host tools that the kit does not install.",
+     "summary": "Skills for a coordinator: grilling, wayfinder, research, context-swarm, prototype, specs and tickets, review, status, and the analysis of repeated shell work. They name host tools that the kit does not install.",
      "inputs": "the issue tracker for to-spec, to-tickets and wayfinder",
      "consent": "none",
      "files": [
@@ -1995,20 +2009,6 @@
      "inputs": "herdr enabled, the herdr tool, Python 3, the herdr skill scripts",
      "consent": "none",
      "doc": "packages/tenantext/docs/herdr-watch.md",
-     "tags": [
-      "not a detected installation"
-     ]
-    },
-    {
-     "id": "side-browser",
-     "component": "side-browser",
-     "group": "g-c-herdr",
-     "label": "side-browser",
-     "kind": "comp-herdr",
-     "summary": "The skill of the side-browser command of the Herdr app: a web page or a local HTML file in the browser block beside the terminal of the agent. It does not install the Herdr app or its browser mod.",
-     "inputs": "a Herdr app built with the servo feature, its browser mod, node and herdr-app",
-     "consent": "none",
-     "doc": "docs/herdr-setup.md",
      "tags": [
       "not a detected installation"
      ]

@@ -1,9 +1,8 @@
 import { meterEnabled } from "../../shared/quota-meters.mjs";
-import { accountsRoot, claimRenew, renewSlot, slotSources, type SlotSource } from "../../shared/claude-accounts.mjs";
-import { claudeCredentialsPath, detectAnthropicCredentials, type DetectOptions } from "./detect.ts";
+import { AccountError, accountsRoot, claimRenew, renewSlot, slotSources, type SlotSource } from "../../shared/claude-accounts.mjs";
+import type { DetectOptions } from "./detect.ts";
 import { fileSharedStore, sharedCacheDir, sharedReadingPath, type SharedStore } from "./shared.ts";
 import { ANTHROPIC_STATUS_EVENT, CACHED_READING_MS, createAnthropicStatus, type AnthropicAccountSnapshot, type AnthropicStatusOptions, type AnthropicStatusSnapshot } from "./status.ts";
-import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 
 /**
@@ -26,10 +25,6 @@ export interface AnthropicMeterOptions extends AnthropicStatusOptions {
 }
 type Meter = ReturnType<typeof createAnthropicStatus>;
 
-function readJson(path: string): unknown {
-	try { return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined; } catch { return undefined; }
-}
-
 export function createAnthropicMeter(options: AnthropicMeterOptions) {
 	const clock = options.clock ?? Date.now;
 	const env = () => options.detect().env ?? process.env, home = () => options.detect().home ?? homedir();
@@ -38,13 +33,22 @@ export function createAnthropicMeter(options: AnthropicMeterOptions) {
 	const keys = new Map<string, string | undefined>();
 	const sharedFor = options.sharedFor ?? ((slot: string) => fileSharedStore(sharedReadingPath(env(), home(), slot), () => keys.get(slot)));
 	const claim = options.claimRenew ?? ((slot: string, now: number) => claimRenew(sharedCacheDir(env(), home()), slot, now));
-	const renew = options.renew ?? ((configDir: string) => renewSlot(configDir, { env: env() }));
+	const renew = options.renew ?? ((configDir: string) => renewSlot(configDir, { env: env(), home: home() }));
 	const single = createAnthropicStatus(options);
-	const dirs = new Map<string, string>();
+	const slots = new Map<string, SlotSource>();
 	const meters = new Map<string, { meter: Meter; shared: SharedStore }>();
 	let store = false, stopped = false;
 	let combined: AnthropicStatusSnapshot = { checkedAt: 0, staleAfter: 300_000, state: "absent", windows: [] };
-	const slotDetect = (slot: string): DetectOptions => ({ ...options.detect(), env: { ...env(), CLAUDE_CONFIG_DIR: dirs.get(slot) } });
+	const slotDetect = (slot: string): DetectOptions => {
+		const source = slots.get(slot)!;
+		return {
+			...options.detect(), env: { ...env(), CLAUDE_CONFIG_DIR: source.active ? env().CLAUDE_CONFIG_DIR : source.configDir },
+			onInactiveClaude() {
+				if (!source.renewable || !claim(slot, clock())) return;
+				try { void renew(source.configDir).catch(() => {}); } catch { /* Use the last reading until the next poll. */ }
+			},
+		};
+	};
 	const meterOf = (slot: string) => {
 		let entry = meters.get(slot);
 		if (!entry) {
@@ -66,10 +70,10 @@ export function createAnthropicMeter(options: AnthropicMeterOptions) {
 		return { ...base, state: snapshot.state, windows: [], checkedAt: snapshot.checkedAt, staleAfter: snapshot.staleAfter };
 	};
 	const publish = () => { if (!stopped) options.emit(ANTHROPIC_STATUS_EVENT, structuredClone(combined)); };
-	const refresh = async (force = false, minimumMs?: number): Promise<AnthropicStatusSnapshot> => {
+	const collect = async (force = false, minimumMs?: number): Promise<AnthropicStatusSnapshot> => {
 		const settings = options.settings();
 		let sources: SlotSource[] | undefined;
-		try { sources = settings.mode !== "off" && settings.sources.includes("claude-code") ? accounts() : undefined; } catch { sources = undefined; }
+		try { sources = settings.mode !== "off" && settings.sources.includes("claude-code") ? accounts() : undefined; } catch (error) { if (error instanceof AccountError) throw error; sources = undefined; }
 		store = Boolean(sources?.length);
 		if (!sources?.length || stopped) return single.refresh(force, minimumMs);
 		// Resolve the live slot before filtering. Hiding every slot must not start the unnumbered meter.
@@ -80,15 +84,14 @@ export function createAnthropicMeter(options: AnthropicMeterOptions) {
 			entry.meter.stop();
 			meters.delete(slot);
 		}
-		const now = clock(), pollMs = settings.pollSeconds * 1000;
-		for (const source of sources) { dirs.set(source.slot, source.configDir); keys.set(source.slot, source.accountKey); }
-		// Only a slot that is not live is renewed, and only by the official client. A slot with an active token needs nothing.
-		// The renewal runs in the background: the rows never wait for it, and the next refresh reads the new token.
-		for (const source of sources.filter(s => s.renewable)) {
-			const file = (options.detect().readClaudeFile ?? readJson)(claudeCredentialsPath({ CLAUDE_CONFIG_DIR: source.configDir }));
-			const saved = file !== null && typeof file === "object" && "claudeAiOauth" in file;
-			if (!saved || detectAnthropicCredentials({ ...slotDetect(source.slot), sources: ["claude-code"], now }).length) continue;
-			if (claim(source.slot, now)) { try { void Promise.resolve(renew(source.configDir)).catch(() => {}); } catch { /* The row shows the last reading. */ } }
+		const pollMs = settings.pollSeconds * 1000;
+		for (const source of sources) {
+			if (keys.get(source.slot) !== source.accountKey) {
+				meters.get(source.slot)?.meter.stop();
+				meters.delete(source.slot);
+			}
+			slots.set(source.slot, source);
+			keys.set(source.slot, source.accountKey);
 		}
 		const collected = await Promise.all(sources.map(async source => {
 			const { meter, shared } = meterOf(source.slot);
@@ -102,7 +105,7 @@ export function createAnthropicMeter(options: AnthropicMeterOptions) {
 		const oldest = shown.reduce<AnthropicAccountSnapshot | undefined>((o, a) => !o || a.checkedAt < o.checkedAt ? a : o, undefined);
 		combined = {
 			checkedAt: oldest?.checkedAt ?? clock(), staleAfter: oldest?.staleAfter ?? pollMs * 2,
-			state: shown.length ? (shown.some(a => a.state === "ok") ? "ok" : shown.some(a => a.state === "unknown") ? "unknown" : "error") : "absent",
+			state: shown.length ? (shown.some(a => a.state === "error") ? "error" : shown.some(a => a.state === "ok") ? "ok" : "unknown") : "absent",
 			...(live ? { source: "claude-code" as const, ...(live.plan ? { plan: live.plan } : {}) } : {}),
 			windows: live?.windows ?? [], accounts: readings,
 		};
@@ -110,11 +113,21 @@ export function createAnthropicMeter(options: AnthropicMeterOptions) {
 		return combined;
 	};
 	return {
-		refresh,
+		async refresh(force = false, minimumMs?: number) {
+			try { return await collect(force, minimumMs); }
+			catch (error) {
+				if (!(error instanceof AccountError)) throw error;
+				store = true;
+				combined = { checkedAt: clock(), staleAfter: 300_000, state: "error", windows: [], error: error.message };
+				publish();
+				return combined;
+			}
+		},
 		snapshot: () => store ? combined : single.snapshot(),
 		stop() { stopped = true; single.stop(); for (const { meter } of meters.values()) meter.stop(); },
 		report(): string {
 			if (!store) return single.report();
+			if (combined.error) return `## Anthropic usage\n\n- ${combined.error}`;
 			const lines = ["## Anthropic usage", "", "- Account store: one row per slot. The active slot holds the live Claude Code login."];
 			for (const a of combined.accounts ?? []) {
 				const body = meters.get(a.slot)?.meter.report().split("\n").slice(2).join("\n") ?? "";

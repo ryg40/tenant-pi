@@ -324,7 +324,7 @@ test('an SSE stream without a matching reply times out and closes the session', 
     res.write('data: {"jsonrpc":"2.0","method":"notifications/message"}\n\n');
     return true;
   } });
-  await assert.rejects(s.adapter({ timeoutMs: 100 }).status(), { code: 'timeout' });
+  await assert.rejects(s.adapter({ timeoutMs: 1000 }).status(), { code: 'timeout' });
   assert.equal(s.requests.at(-1).method, 'DELETE');
 });
 
@@ -399,12 +399,16 @@ test('the cold search index note survives the result mapping', async (t) => {
 
 for (const cleanup of ['denied', 'stalled']) {
   test(`session cleanup ${cleanup} does not replace a successful result`, async (t) => {
+    // The request limit ends only when the test ends it, so a slow host cannot time out a quick phase.
+    const limit = new AbortController();
+    t.mock.method(AbortSignal, 'timeout', () => limit.signal);
     const s = await stub(t, { respond(req, res) {
       if (req.method !== 'DELETE') return false;
       if (cleanup === 'denied') res.writeHead(403).end();
+      else limit.abort(new DOMException('The operation timed out.', 'TimeoutError'));
       return true;
     } });
-    assert.equal((await s.adapter({ timeoutMs: 100 }).status()).state, 'ok');
+    assert.equal((await s.adapter().status()).state, 'ok');
     assert.equal(s.requests.at(-1).method, 'DELETE');
   });
 }

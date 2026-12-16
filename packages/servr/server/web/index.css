@@ -2,9 +2,42 @@
    the text pages. The colors and the fonts are the tokens of theme.css; this file names no color of its own but the
    white paper of a frame. No external request. The parts have the look of the same parts of the Walkr pages: the
    navy band, the yellow mark of the page, the teal action, the chips, the fields and the focus ring. */
-.pager { display: flex; align-items: center; gap: 16px; margin: 10px 0; }
-.pager [aria-disabled] { color: var(--mute); }
-.pager a { padding: 6px 0; }
+.pager { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
+.pager-bottom { justify-content: center; margin: 18px 0 4px; }
+.pager-status {
+  padding: 0 4px;
+  color: var(--mute);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pager-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 78px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--strong-border);
+  border-color: color-mix(in srgb, var(--strong-border) 72%, var(--card-border));
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--strong-txt);
+  font: 600 12px/1.2 var(--sans);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 80ms ease;
+}
+a.pager-btn:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+a.pager-btn:active { background: color-mix(in srgb, var(--accent-soft) 72%, var(--accent)); transform: translateY(1px); }
+.pager [aria-disabled] {
+  border-color: var(--hair);
+  background: var(--soft);
+  color: var(--mute);
+  opacity: 0.5;
+  cursor: default;
+}
 
 * { box-sizing: border-box; }
 
@@ -21,6 +54,12 @@ body {
    focus color of the band. */
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .band :focus-visible { outline-color: var(--band-focus); }
+/* The focus color of Original Light and Dark has a contrast under 3 to 1 on a card and on the band of the lists; there
+   the ring takes the accent, the color of a link on a card. */
+:root:is([data-theme="light"], [data-theme="dark"]) .artifact-list {
+  --focus: var(--accent);
+  --band-focus: var(--accent);
+}
 
 a { color: var(--accent); }
 
@@ -180,47 +219,130 @@ main.plain p { margin: 0 0 10px; }
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 14px;
+  gap: 8px 12px;
   margin: 0 0 12px;
 }
 
-.filter { width: min(28rem, 100%); }
+.tools label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mute);
+  font-size: 11.5px;
+  font-weight: 600;
+}
 
-/* The view switch: two buttons in one frame; the chosen one has the action color. */
+/* The controls of the panel stay in the row of a wide window; only a phone has the button "Filters" (index.js). */
+.filters { display: none; }
+.filter-panel { display: contents; }
+
+.filter { width: min(28rem, 100%); }
+.artifact-list .filter, .artifact-list .tools select {
+  height: 32px;
+  padding: 0 10px;
+  border-color: color-mix(in srgb, var(--strong-border) 78%, var(--card-border));
+  border-radius: 7px;
+}
+
+/* The view switch: two buttons in one recessed track; the chosen one uses the primary action tone. */
 .views {
   display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 2px;
+  gap: 2px;
   border: 1px solid var(--strong-border);
-  border-radius: 7px;
+  border-color: color-mix(in srgb, var(--strong-border) 72%, var(--card-border));
+  border-radius: 8px;
+  background: var(--rail);
 }
 
 .views button {
-  padding: 5px 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 11px;
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--txt);
-  font: inherit;
+  color: var(--mute);
+  font: 600 12px/1.2 var(--sans);
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease, transform 80ms ease;
 }
 
-.views button:hover { background: var(--accent-soft); }
-.views button[aria-pressed="true"] { background: var(--btn-bg); color: var(--btn-fg); font-weight: 700; }
+.views button:hover { background: var(--accent-soft); color: var(--strong-txt); }
+.views button:active { transform: translateY(1px); }
+.views button[aria-pressed="true"] {
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  font-weight: 700;
+  box-shadow: 0 1px 2px var(--shadow);
+}
+.views button[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, var(--btn-bg) 88%, var(--btn-fg));
+  color: var(--btn-fg);
+}
 
-/* The button "New only": the look of a view button in its own frame. With no new row it is off and muted. */
+/* The button "New only": a quiet secondary toggle that fills with the primary tone when active. */
 .new-only {
-  padding: 5px 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 12px;
   border: 1px solid var(--strong-border);
+  border-color: color-mix(in srgb, var(--strong-border) 72%, var(--card-border));
   border-radius: 7px;
-  background: transparent;
-  color: var(--txt);
-  font: inherit;
+  background: var(--card);
+  color: var(--strong-txt);
+  font: 600 12px/1.2 var(--sans);
   font-variant-numeric: tabular-nums;
   cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease, transform 80ms ease;
 }
 
-.new-only:hover:enabled { background: var(--accent-soft); }
-.new-only[aria-pressed="true"] { background: var(--btn-bg); color: var(--btn-fg); font-weight: 700; }
-.new-only:disabled { color: var(--mute); cursor: default; }
+.new-only:hover:enabled { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.new-only:active:enabled { transform: translateY(1px); }
+.new-only[aria-pressed="true"] {
+  border-color: var(--btn-bg);
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  font-weight: 700;
+  box-shadow: 0 1px 2px var(--shadow);
+}
+.new-only[aria-pressed="true"]:hover:enabled {
+  border-color: color-mix(in srgb, var(--btn-bg) 88%, var(--btn-fg));
+  background: color-mix(in srgb, var(--btn-bg) 88%, var(--btn-fg));
+  color: var(--btn-fg);
+}
+.new-only:disabled {
+  border-color: var(--hair);
+  background: var(--soft);
+  color: var(--mute);
+  opacity: 0.65;
+  cursor: default;
+}
+
+.back { margin: 0 0 10px; }
+.back a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--strong-border);
+  border-color: color-mix(in srgb, var(--strong-border) 72%, var(--card-border));
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--strong-txt);
+  font: 600 12px/1.2 var(--sans);
+  text-decoration: none;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 80ms ease;
+}
+.back a:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.back a:active { background: color-mix(in srgb, var(--accent-soft) 72%, var(--accent)); transform: translateY(1px); }
 
 .sorter { display: inline-flex; align-items: center; gap: 6px; color: var(--mute); font-size: 11.5px; }
 main:not([data-view="gallery"]) .sorter { display: none; }
@@ -342,50 +464,161 @@ a.title:hover { text-decoration: underline; }
   overflow-wrap: anywhere;
 }
 
+.title-block { display: contents; }
+.row-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  vertical-align: middle;
+}
+#archive td.actions { white-space: nowrap; }
+#archive td.actions .row-actions { flex-wrap: nowrap; }
+
 table:not(.actions-ready) .row-action { display: none; }
-/* The download link of a row has the look of a row button. It needs no script, so it shows before the actions are
-   ready. */
+/* Row action button system: primary (Download, Restore), removal (Archive) and destructive (Delete). */
 .row-action, a.download {
-  padding: 2px 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 10px;
   border: 1px solid var(--strong-border);
+  border-color: color-mix(in srgb, var(--strong-border) 72%, var(--card-border));
   border-radius: 6px;
   background: var(--card);
-  color: var(--txt);
-  font: 11px/1.45 var(--sans);
+  color: var(--strong-txt);
+  font: 600 11.5px/1.2 var(--sans);
+  text-decoration: none;
+  white-space: nowrap;
   cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease, transform 80ms ease;
 }
-.row-action:hover, a.download:hover { background: var(--accent-soft); }
-a.download { display: inline-block; text-decoration: none; white-space: nowrap; }
-/* Delete on the archive page: the danger tone; an armed button (data-label) is filled. */
-.row-action.danger { border-color: var(--danger); color: var(--danger); }
-.row-action.danger:hover, .row-action.danger[data-label] { background: var(--danger-soft); }
+.row-action:hover:not(:disabled), a.download:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.row-action:active:not(:disabled), a.download:active { transform: translateY(1px); }
+.row-action:disabled { opacity: 0.55; cursor: default; }
+
+/* Primary row action: Download on the index, Restore in the archive. */
+a.download, .row-action.primary {
+  border-color: var(--btn-bg);
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  box-shadow: 0 1px 1px color-mix(in srgb, var(--shadow) 65%, transparent);
+}
+a.download:hover, .row-action.primary:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--btn-bg) 86%, var(--btn-fg));
+  background: color-mix(in srgb, var(--btn-bg) 86%, var(--btn-fg));
+  color: var(--btn-fg);
+}
+a.download:active, .row-action.primary:active:not(:disabled) {
+  border-color: color-mix(in srgb, var(--btn-bg) 76%, var(--btn-fg));
+  background: color-mix(in srgb, var(--btn-bg) 76%, var(--btn-fg));
+  color: var(--btn-fg);
+  box-shadow: none;
+}
+
+/* Soft removal (Archive): distinct tinted warning style, reversible. */
+.row-action.remove {
+  border-color: color-mix(in srgb, var(--danger) 48%, var(--card-border));
+  background: color-mix(in srgb, var(--danger-soft) 50%, var(--card));
+  color: var(--danger);
+}
+.row-action.remove:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.row-action.remove:active:not(:disabled) {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 18%, var(--danger-soft));
+  color: var(--danger);
+}
+
+/* Destructive removal (Delete): stronger danger fill; armed ("Confirm delete") flips to solid danger. */
+.row-action.danger {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.row-action.danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 16%, var(--danger-soft));
+  color: var(--danger);
+}
+.row-action.danger:active:not(:disabled) {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 24%, var(--danger-soft));
+  color: var(--danger);
+}
+.row-action.danger[data-label] {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: var(--card);
+  font-weight: 700;
+  box-shadow: 0 1px 3px var(--shadow);
+}
+/* Under the pointer the armed fill stays solid, so the text keeps its contrast; a halo marks the hover. */
+.row-action.danger[data-label]:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: var(--card);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 30%, transparent);
+}
+.row-action.danger[data-label]:active:not(:disabled) {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: var(--card);
+  box-shadow: none;
+}
 
 .none { color: var(--mute); }
 
-/* The type of an artifact: a chip, as the type chip of a Walkr session. */
+/* The type of an artifact: a quiet metadata pill. */
 .type {
-  display: inline-block;
-  padding: 1px 8px;
-  border: 1px solid var(--strong-border);
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--card-border);
   border-radius: 999px;
-  font: 10.5px/1.5 var(--mono);
+  background: var(--soft);
+  color: var(--mute);
+  font: 600 10.5px/1.35 var(--mono);
   white-space: nowrap;
 }
 
-/* A repo name: a click filters by it. The chip color differs from the color of a row under the pointer, so the
-   chip keeps its shape there. */
+/* A repo name: a filter chip whose leading icon signals that a click filters the list by this repo. */
 button.repo {
   all: unset;
-  cursor: pointer;
-  padding: 1px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border: 1px solid var(--card-border);
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--card-border));
   border-radius: 999px;
   background: var(--chip);
-  color: var(--txt);
-  font: 10.5px/1.5 var(--mono);
+  color: var(--accent);
+  font: 600 10.5px/1.35 var(--mono);
   white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 80ms ease;
 }
 
-button.repo:hover { box-shadow: inset 0 0 0 1px var(--strong-border); color: var(--strong-txt); }
+button.repo::after {
+  content: "";
+  order: -1;
+  flex: none;
+  width: 10px;
+  height: 9px;
+  opacity: 0.78;
+  background:
+    linear-gradient(currentColor, currentColor) center 1px / 10px 1.5px no-repeat,
+    linear-gradient(currentColor, currentColor) center 4px / 6px 1.5px no-repeat,
+    linear-gradient(currentColor, currentColor) center 7px / 3px 1.5px no-repeat;
+}
+
+button.repo:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--strong-txt); }
+button.repo:active { transform: translateY(1px); }
 button.repo:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 .created {
@@ -424,8 +657,10 @@ time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 [data-view="gallery"] tbody tr:hover { border-color: var(--strong-border); background: var(--card); }
 [data-view="gallery"] td { padding: 0; border: 0; }
-[data-view="gallery"] td.thumb, [data-view="gallery"] td.name { flex-basis: 100%; width: auto; padding-right: 0; }
+[data-view="gallery"] td.thumb, [data-view="gallery"] td.name { flex-basis: 100%; width: auto; min-width: 0; padding-right: 0; }
 [data-view="gallery"] td.thumb { margin-bottom: 6px; }
+[data-view="gallery"] a.title { overflow-wrap: anywhere; }
+[data-view="gallery"] .row-actions { margin-top: 6px; }
 [data-view="gallery"] td.name ~ td { color: var(--mute); font-size: 11.5px; }
 
 /* A 16:10 box from the top padding (62.5% of the width), because the web view of Sheprd ignores aspect-ratio. */
@@ -457,9 +692,10 @@ body.viewer {
 
 /* Keep one set of tools outside the disclosure so a closed phone menu never hides desktop links.
    On desktop the section links and type still come before the title in the flex row. */
-.viewer-menu { display: none; }
-#viewer-tools { display: contents; }
+.viewer-menu, .list-menu, .artifact-list .phone-only, #archived[data-count="0"] { display: none; }
+#viewer-tools, #list-tools { display: contents; }
 .viewer .mark, .viewer .app-nav, .viewer .page-name { order: -1; }
+.artifact-list .mark, .artifact-list .app-nav { order: -1; }
 
 .band .nav { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .band .nav + .band-end { margin-left: 0; }
@@ -525,7 +761,7 @@ body.viewer {
 @media (max-width: 600px) {
   body.viewer { height: 100dvh; }
   .viewer .frame { min-height: 0; }
-  .viewer .band {
+  :is(.viewer, .artifact-list) .band {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 4px 8px;
@@ -542,20 +778,62 @@ body.viewer {
     max-height: 35vh;
     max-height: 35dvh;
   }
-  .viewer-menu { display: block; }
-  .viewer-menu summary {
-    padding: 12px 8px;
-    border-radius: 8px;
-    background: var(--band-soft);
-    font-weight: 600;
+  .viewer-menu, .list-menu { display: block; }
+  :is(.viewer-menu, .list-menu) summary {
+    position: relative;
+    z-index: 0;
+    isolation: isolate;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 0 12px;
+    margin-block: -4px;
+    color: var(--band-txt);
+    font: 600 12.5px/1.2 var(--sans);
+    list-style: none;
     cursor: pointer;
   }
-  .viewer .band :is(a, summary, select, button) { min-width: 44px; min-height: 44px; }
-  .viewer .band a { display: inline-flex; align-items: center; justify-content: center; }
+  :is(.viewer-menu, .list-menu) summary::-webkit-details-marker { display: none; }
+  :is(.viewer-menu, .list-menu) summary::before {
+    content: "";
+    position: absolute;
+    inset: 5px 0;
+    z-index: -1;
+    border: 1px solid var(--band-line);
+    border-color: color-mix(in srgb, var(--band-mute) 42%, transparent);
+    border-radius: 8px;
+    background: var(--band-soft);
+    transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
+  }
+  :is(.viewer-menu, .list-menu) summary::after {
+    content: "";
+    order: -1;
+    flex: none;
+    width: 11px;
+    height: 9px;
+    background:
+      linear-gradient(currentColor, currentColor) 0 0 / 100% 1.5px no-repeat,
+      linear-gradient(currentColor, currentColor) 0 3.75px / 100% 1.5px no-repeat,
+      linear-gradient(currentColor, currentColor) 0 7.5px / 100% 1.5px no-repeat;
+  }
+  :is(.viewer-menu, .list-menu) summary:hover::before { border-color: var(--brand); }
+  :is(.viewer-menu, .list-menu) summary:active::before { transform: translateY(1px); }
+  :is(.viewer-menu, .list-menu)[open] summary::before {
+    border-color: var(--brand);
+    background: color-mix(in srgb, var(--brand) 18%, var(--band-soft));
+  }
+  :is(.viewer-menu, .list-menu) summary:focus-visible { outline: 0; }
+  :is(.viewer-menu, .list-menu) summary:focus-visible::before {
+    outline: 2px solid var(--band-focus);
+    outline-offset: 2px;
+  }
+  :is(.viewer, .artifact-list) .band :is(a, summary, select, button) { min-width: 44px; min-height: 44px; }
+  :is(.viewer, .artifact-list) .band a { display: inline-flex; align-items: center; justify-content: center; }
 
   /* Keep the toggle and the reload note visible when the tools need to scroll. */
-  .viewer .note { grid-column: 1 / -1; }
-  #viewer-tools {
+  :is(.viewer, .artifact-list) .note { grid-column: 1 / -1; }
+  #viewer-tools, #list-tools {
     grid-column: 1 / -1;
     align-self: stretch;
     display: flex;
@@ -565,11 +843,462 @@ body.viewer {
     overflow: auto;
     padding: 4px;
   }
-  .viewer-menu:not([open]) ~ #viewer-tools { display: none; }
-  .viewer .app-nav .nav-group { flex-wrap: wrap; margin-right: 0; }
-  .viewer .app-nav .nav-label { min-width: 56px; }
-  .viewer .facts { overflow-wrap: anywhere; }
-  .viewer .nav, .viewer .band-end { width: 100%; }
+  .viewer-menu:not([open]) ~ #viewer-tools, .list-menu:not([open]) ~ #list-tools { display: none; }
+  :is(.viewer, .artifact-list) .app-nav .nav-group { flex-wrap: wrap; margin-right: 0; }
+  :is(.viewer, .artifact-list) .app-nav .nav-label { min-width: 56px; }
+  :is(.viewer, .artifact-list) .facts { overflow-wrap: anywhere; }
+  .viewer .nav, :is(.viewer, .artifact-list) .band-end { width: 100%; }
   .viewer .nav a { flex: 1 auto; }
-  .viewer .band-end { justify-content: space-between; }
+  :is(.viewer, .artifact-list) .band-end { justify-content: space-between; }
+
+  .artifact-list .band .page-name {
+    padding: 0;
+    background: none;
+    color: inherit;
+    font: 600 13.5px/1.45 var(--sans);
+    letter-spacing: normal;
+    text-transform: none;
+  }
+  .artifact-list .phone-only { display: inline; }
+  .artifact-list .facts { align-items: center; }
+  .artifact-list #archived { display: inline-flex; }
+
+  /* Phone controls: one row with the filter field and the button "Filters", which opens the panel with the other
+     controls below the row. Equal 44px control heights; the pager has its own centered bar. */
+  .artifact-list main { display: block; padding: 10px 10px 28px; }
+  .artifact-list .tools {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    width: 100%;
+    margin: 0 0 10px;
+  }
+  .artifact-list .filter,
+  .artifact-list .tools select,
+  .artifact-list .new-only,
+  .artifact-list .views,
+  .artifact-list .filters {
+    height: 44px;
+    border-radius: 8px;
+  }
+  .artifact-list .filter { width: 100%; min-width: 0; font-size: 13.5px; }
+  .artifact-list .new-only { flex: none; min-width: 44px; padding: 0 12px; font-size: 12.5px; white-space: nowrap; }
+
+  /* The button "Filters": a quiet secondary control with the filter mark of the repo chip. Open, it takes the accent
+     with a 2px edge; its count badge has the primary tone. */
+  .artifact-list .filters {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: 44px;
+    padding: 0 12px;
+    border: 1px solid var(--strong-border);
+    border-color: color-mix(in srgb, var(--strong-border) 72%, var(--card-border));
+    background: var(--card);
+    color: var(--strong-txt);
+    font: 600 12.5px/1.2 var(--sans);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease, transform 80ms ease;
+  }
+  .artifact-list .filters::before {
+    content: "";
+    flex: none;
+    width: 12px;
+    height: 10px;
+    background:
+      linear-gradient(currentColor, currentColor) center 1px / 12px 1.5px no-repeat,
+      linear-gradient(currentColor, currentColor) center 4.5px / 7px 1.5px no-repeat,
+      linear-gradient(currentColor, currentColor) center 8px / 3px 1.5px no-repeat;
+  }
+  /* No hover tint on a touch screen, where it sticks after the tap and looks like the open state. */
+  @media (hover: hover) {
+    .artifact-list .filters:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+  }
+  .artifact-list .filters:active { transform: translateY(1px); }
+  .artifact-list .filters[aria-expanded="true"] {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  .artifact-list .filters-count {
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--btn-bg);
+    color: var(--btn-fg);
+    font: 700 11px/18px var(--sans);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+  }
+
+  /* The panel: the rows of New only and Repo, then the view switch and Sort; a narrow phone gives Sort its own row. */
+  .artifact-list .filter-panel {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px;
+    border: 1px solid var(--card-border);
+    border-radius: 10px;
+    background: var(--rail);
+  }
+  .artifact-list .filters[aria-expanded="false"] ~ .filter-panel { display: none; }
+  .artifact-list .tools label {
+    display: grid;
+    grid-template-columns: 2.5rem minmax(0, 1fr);
+    align-items: center;
+    flex: 1 1 10rem;
+    gap: 6px;
+    min-width: 0;
+    font-size: 12px;
+  }
+  .artifact-list .tools select { width: 100%; min-width: 0; font-size: 13px; }
+  .artifact-list .tools .sorter { display: grid; flex-basis: 13.5rem; }
+  .artifact-list .views { flex: none; }
+
+  /* Segmented view switch: 44px outer height and 44px button targets with sleek inset pills. */
+  .artifact-list .views {
+    padding: 0;
+    gap: 0;
+    border: 0;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--strong-border) 72%, var(--card-border));
+  }
+  .artifact-list .views button {
+    position: relative;
+    z-index: 0;
+    isolation: isolate;
+    height: 44px;
+    min-width: 58px;
+    padding: 0 12px;
+    background: transparent;
+    box-shadow: none;
+    font-size: 12.5px;
+  }
+  .artifact-list .views button::before {
+    content: "";
+    position: absolute;
+    inset: 3px;
+    z-index: -1;
+    border-radius: 6px;
+    background: transparent;
+    transition: background-color 120ms ease, box-shadow 120ms ease, transform 80ms ease;
+  }
+  .artifact-list .views button:hover { background: transparent; color: var(--strong-txt); }
+  .artifact-list .views button:hover::before { background: var(--accent-soft); }
+  .artifact-list .views button:active { transform: none; }
+  .artifact-list .views button:active::before { transform: translateY(1px); }
+  .artifact-list .views button[aria-pressed="true"] { background: transparent; box-shadow: none; color: var(--btn-fg); }
+  .artifact-list .views button[aria-pressed="true"]::before {
+    background: var(--btn-bg);
+    box-shadow: 0 1px 2px var(--shadow);
+  }
+  .artifact-list .views button[aria-pressed="true"]:hover::before {
+    background: color-mix(in srgb, var(--btn-bg) 88%, var(--btn-fg));
+  }
+  .artifact-list .views button:focus-visible { outline: 0; }
+  .artifact-list .views button:focus-visible::before { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  /* Centered top and bottom pagers, and the Archive back button: 34px visual buttons inside 44px touch targets. */
+  .artifact-list .pager { justify-content: center; gap: 10px; width: 100%; margin: 2px 0 10px; }
+  .artifact-list .pager-bottom { margin: 14px 0 4px; }
+  /* The 44px targets reach 5px past the visual buttons, so the gap to the top pager is wider than 10px. */
+  .artifact-list .back { margin: 0 0 12px; }
+  .artifact-list .pager-btn,
+  .artifact-list .back a {
+    position: relative;
+    z-index: 0;
+    isolation: isolate;
+    min-width: 84px;
+    min-height: 44px;
+    height: auto;
+    padding: 0 14px;
+    margin-block: -5px;
+    border: 0;
+    background: transparent;
+    font-size: 12.5px;
+  }
+  .artifact-list .pager-btn::before,
+  .artifact-list .back a::before {
+    content: "";
+    position: absolute;
+    inset: 5px 0;
+    z-index: -1;
+    border: 1px solid var(--strong-border);
+    border-color: color-mix(in srgb, var(--strong-border) 72%, var(--card-border));
+    border-radius: 8px;
+    background: var(--card);
+    transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
+  }
+  .artifact-list a.pager-btn:hover,
+  .artifact-list .back a:hover { background: transparent; color: var(--accent); }
+  .artifact-list a.pager-btn:hover::before,
+  .artifact-list .back a:hover::before { border-color: var(--accent); background: var(--accent-soft); }
+  .artifact-list a.pager-btn:active,
+  .artifact-list .back a:active { background: transparent; transform: none; }
+  .artifact-list a.pager-btn:active::before,
+  .artifact-list .back a:active::before {
+    background: color-mix(in srgb, var(--accent-soft) 72%, var(--accent));
+    transform: translateY(1px);
+  }
+  .artifact-list .pager [aria-disabled] { background: transparent; opacity: 0.5; }
+  .artifact-list .pager [aria-disabled]::before { border-color: var(--hair); background: var(--soft); }
+  .artifact-list .pager-btn:focus-visible,
+  .artifact-list .back a:focus-visible { outline: 0; }
+  .artifact-list .pager-btn:focus-visible::before,
+  .artifact-list .back a:focus-visible::before { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  /* Row actions on phone: sleek 34px visual buttons inside a 44px touch target, with clear semantic tiers. */
+  .artifact-list .row-action,
+  .artifact-list a.download {
+    position: relative;
+    z-index: 1;
+    isolation: isolate;
+    min-width: 88px;
+    min-height: 44px;
+    height: auto;
+    padding: 0 14px;
+    margin-block: -5px;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    font-size: 12.5px;
+  }
+  .artifact-list .row-action::before,
+  .artifact-list a.download::before {
+    content: "";
+    position: absolute;
+    inset: 5px 0;
+    z-index: -1;
+    border: 1px solid var(--strong-border);
+    border-radius: 8px;
+    background: var(--card);
+    transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease, transform 80ms ease;
+  }
+  .artifact-list .row-action:hover:not(:disabled),
+  .artifact-list a.download:hover,
+  .artifact-list .row-action:active:not(:disabled),
+  .artifact-list a.download:active { background: transparent; box-shadow: none; transform: none; }
+  .artifact-list .row-action:active:not(:disabled)::before,
+  .artifact-list a.download:active::before { transform: translateY(1px); }
+  .artifact-list .row-action:focus-visible,
+  .artifact-list a.download:focus-visible { outline: 0; }
+  .artifact-list .row-action:focus-visible::before,
+  .artifact-list a.download:focus-visible::before { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  .artifact-list a.download::before,
+  .artifact-list .row-action.primary::before {
+    border-color: var(--btn-bg);
+    background: var(--btn-bg);
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--shadow) 65%, transparent);
+  }
+  .artifact-list a.download:hover::before,
+  .artifact-list .row-action.primary:hover:not(:disabled)::before {
+    border-color: color-mix(in srgb, var(--btn-bg) 86%, var(--btn-fg));
+    background: color-mix(in srgb, var(--btn-bg) 86%, var(--btn-fg));
+  }
+  .artifact-list a.download:active::before,
+  .artifact-list .row-action.primary:active:not(:disabled)::before {
+    border-color: color-mix(in srgb, var(--btn-bg) 76%, var(--btn-fg));
+    background: color-mix(in srgb, var(--btn-bg) 76%, var(--btn-fg));
+    box-shadow: none;
+  }
+
+  .artifact-list .row-action.remove::before {
+    border-color: color-mix(in srgb, var(--danger) 48%, var(--card-border));
+    background: color-mix(in srgb, var(--danger-soft) 50%, var(--card));
+  }
+  .artifact-list .row-action.remove:hover:not(:disabled)::before {
+    border-color: var(--danger);
+    background: var(--danger-soft);
+  }
+  .artifact-list .row-action.remove:active:not(:disabled)::before {
+    border-color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 18%, var(--danger-soft));
+  }
+
+  .artifact-list .row-action.danger::before {
+    border-color: var(--danger);
+    background: var(--danger-soft);
+  }
+  .artifact-list .row-action.danger:hover:not(:disabled)::before {
+    background: color-mix(in srgb, var(--danger) 16%, var(--danger-soft));
+  }
+  .artifact-list .row-action.danger:active:not(:disabled)::before {
+    background: color-mix(in srgb, var(--danger) 24%, var(--danger-soft));
+  }
+  /* Armed (Confirm delete): the surface stays solid under the pointer and when pressed, and the outer target stays
+     transparent, so the light text keeps its contrast. */
+  .artifact-list .row-action.danger[data-label],
+  .artifact-list .row-action.danger[data-label]:is(:hover, :active):not(:disabled) {
+    background: transparent;
+    color: var(--card);
+    box-shadow: none;
+  }
+  .artifact-list .row-action.danger[data-label]::before {
+    border-color: var(--danger);
+    background: var(--danger);
+    box-shadow: 0 1px 3px var(--shadow);
+  }
+  .artifact-list .row-action.danger[data-label]:hover:not(:disabled)::before {
+    background: var(--danger);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 30%, transparent);
+  }
+  .artifact-list .row-action.danger[data-label]:active:not(:disabled)::before {
+    background: var(--danger);
+    box-shadow: none;
+  }
+
+  /* Repo filter chip on phone: compact 24px visual pill inside a 44px touch target. The target reaches 6px above the
+     pill and 14px below it, so it stays clear of the title target above the line of facts. */
+  .artifact-list button.repo {
+    position: relative;
+    z-index: 1;
+    isolation: isolate;
+    box-sizing: border-box;
+    min-width: 44px;
+    min-height: 44px;
+    max-width: 100%;
+    padding: 8px 10px 16px;
+    margin-block: -6px -14px;
+    border: 0;
+    background: transparent;
+    white-space: normal;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+  .artifact-list button.repo::before {
+    content: "";
+    position: absolute;
+    inset: 6px 0 14px;
+    z-index: -1;
+    border: 1px solid var(--card-border);
+    border-color: color-mix(in srgb, var(--accent) 34%, var(--card-border));
+    border-radius: 999px;
+    background: var(--chip);
+    transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
+  }
+  .artifact-list button.repo:hover { background: transparent; color: var(--strong-txt); }
+  .artifact-list button.repo:hover::before { border-color: var(--accent); background: var(--accent-soft); }
+  .artifact-list button.repo:active { transform: none; }
+  .artifact-list button.repo:active::before { transform: translateY(1px); }
+  .artifact-list button.repo:focus-visible { outline: 0; }
+  .artifact-list button.repo:focus-visible::before { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  /* Tidy single-item cards on phones for Table, Gallery and Archive: picture, title, facts, then actions. */
+  .artifact-list table, .artifact-list td { display: block; }
+  .artifact-list thead { display: none; }
+  .artifact-list td { padding: 0; border: 0; min-width: 0; overflow-wrap: anywhere; }
+  .artifact-list :is(time, .created) { white-space: normal; }
+
+  .artifact-list main:not([data-view="gallery"]) tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .artifact-list main:not([data-view="gallery"]) tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 8px;
+    padding: 11px 12px;
+    border: 1px solid var(--card-border);
+    border-radius: 10px;
+    background: var(--card);
+  }
+  .artifact-list main:not([data-view="gallery"]) tbody tr:hover {
+    border-color: var(--strong-border);
+    background: var(--card);
+  }
+
+  /* Shared title link sizing: 44px touch height without pushing the filename downward. */
+  .artifact-list a.title, #archive td:first-child a {
+    display: block;
+    padding-block: 13px;
+    margin-block: -13px;
+    font-size: 14px;
+    line-height: 1.3;
+    font-weight: 700;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+    hyphens: none;
+  }
+  .artifact-list a.title:hover, #archive td:first-child a:hover { text-decoration: underline; }
+
+  /* Index rows (Table and Gallery): unwrap td.name so picture, title, facts and actions sit in clear order. */
+  #artifactr td.name { display: contents; }
+  #artifactr .title-block {
+    order: 2;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  #artifactr td.thumb { order: 1; width: auto; }
+  #artifactr td:nth-child(3) { order: 3; flex: 0 0 auto; }
+  #artifactr td.size { order: 4; flex: 0 0 auto; color: var(--mute); font-size: 11.5px; }
+  #artifactr td:nth-child(4) { order: 5; flex: 0 1 auto; max-width: 100%; font-size: 11.5px; }
+  #artifactr td:nth-child(5) { order: 6; color: var(--mute); font-size: 11.5px; line-height: 1.35; }
+  #artifactr .row-actions {
+    order: 7;
+    flex: 1 0 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 2px;
+    padding-top: 7px;
+    border-top: 1px solid var(--hair);
+  }
+
+  /* Table view on phone: 76x48 thumbnail beside title + filename, then full-width facts and bottom actions. */
+  main:not([data-view="gallery"]) #artifactr td.thumb { flex: 0 0 76px; align-self: flex-start; }
+  main:not([data-view="gallery"]) #artifactr td.thumb a { width: 76px; height: 48px; border-radius: 6px; }
+  main:not([data-view="gallery"]) #artifactr .title-block {
+    flex: 1 1 calc(100% - 88px);
+    align-self: flex-start;
+  }
+  main:not([data-view="gallery"]) #artifactr .file:not(:empty) { display: block; margin: 0; line-height: 1.35; }
+  main:not([data-view="gallery"]) #artifactr td:nth-child(5) { flex: 1 0 100%; }
+  main:not([data-view="gallery"]) #artifactr td:nth-child(5)::before { content: "Updated "; font-weight: 600; }
+  main:not([data-view="gallery"]) #artifactr .created { display: inline-block; margin-left: 8px; }
+
+  /* Gallery view on phone: single-column cards with picture, title, aligned facts row, then actions at bottom. */
+  [data-view="gallery"] tbody { grid-template-columns: 1fr; gap: 12px; }
+  [data-view="gallery"] tr { padding: 10px 12px 12px; border-radius: 10px; gap: 6px 8px; }
+  [data-view="gallery"] td.thumb { flex: 1 0 100%; margin-bottom: 2px; }
+  [data-view="gallery"] #artifactr .title-block { flex: 1 0 100%; }
+  /* The title target of a card grows up into the picture, which has the same link, and not down to the repo chip. */
+  [data-view="gallery"] #artifactr a.title { padding-block: 26px 0; margin-block: -26px 0; }
+  [data-view="gallery"] #artifactr .row-actions { margin-top: 4px; padding-top: 8px; }
+
+  /* Archive cards on phone: title, type + filename, compact facts, then Restore and Delete. */
+  #archive td:first-child { order: 1; flex: 1 0 100%; }
+  #archive td:nth-child(2) {
+    order: 2;
+    flex: 1 0 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    color: var(--mute);
+    font-size: 11.5px;
+    line-height: 1.35;
+  }
+  #archive td:nth-child(3) { order: 3; color: var(--mute); font-size: 11.5px; }
+  #archive td:nth-child(5) { order: 4; color: var(--mute); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  #archive td:nth-child(4) { order: 5; flex: 1 0 100%; color: var(--mute); font-size: 11.5px; }
+  #archive td.actions {
+    order: 6;
+    flex: 1 0 100%;
+    margin-top: 4px;
+    padding-top: 8px;
+    border-top: 1px solid var(--hair);
+    white-space: normal;
+  }
+  #archive td.actions .row-actions { flex-wrap: wrap; gap: 8px; }
 }

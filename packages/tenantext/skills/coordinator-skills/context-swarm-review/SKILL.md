@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # context-swarm-review
 
-A **swarm** is four read-only scout panes, each writing one context file. You, the session that runs this skill, are the reviewer.
+Review maps and tickets here. Use `context-swarm` for every other gather task.
 
 Words: a **map** is an issue with the label `wayfinder:map`; a **ticket** is a child issue of a map (`wayfinder:parent:<map>`); a **deliverable** is what a user gets when a ticket or a map is done. **Scope creep** is work that no issue states, or a result that differs from the stated deliverable. Judge it by its real output, not as a fault.
 
@@ -19,56 +19,42 @@ Before each step, read the section of the **form**, [REVIEW-FORM.md](REVIEW-FORM
 
 | Word | Meaning | Absent |
 | --- | --- | --- |
-| `pi`, `claude`, `claude1`, `claude2`, `claude3`, `agy`, first word only | The harness of the scouts | Section 3 |
-| one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | The thinking level of the scouts | The scout dialog, section 2 |
+| `pi`, `claude`, `claude1`, `claude2`, `claude3`, `agy`, first word only | The harness of the scouts | `context-swarm` infers it |
+| one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | The thinking level of the scouts | The plan question, section 3 |
 | `<n>d`, n from 1 | The window in days | 14 |
 | a number from 1 | One map | Each open map, and each issue with no map that is open or closed inside the window |
 | `no-walkr` | Show the review in the chat | Walkr Feedback when its command exists |
-| any other word | The model of the scouts, as the user writes it | The scout dialog, section 2 |
+| any other word | The model of the scouts, as the user writes it | The plan question, section 3 |
 
-Each word fits one row by its form. Two words for one row, or a word that fits no row, stop the skill before any pane starts: name the word and ask. `/context-swarm-review 30d no-walkr` opens the scout dialog, with a 30-day window and the chat.
-
-The window limits closed issues, merges, commits, tags and session files. Open maps, open issues and live branches count at any age.
+If two words fit one row or a word fits no row, name the conflict and ask before proceeding.
 
 ## 2. Prepare
 
-Load the herdr skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi. In `agy`, read its SKILL.md too.
-
-**The scout dialog.** The words of section 1 and of the chat input give the scout model and level. Settle them before step 1:
-
-- A model and a level: use them as given, with no dialog. An `agy` slug with an effort part counts as both.
-- Neither: ask one question with these options. The answer of the free-text field gives any other model and level.
-  - Haiku 5.5 xhigh (Recommended): `--harness claude --model claude-haiku-5-5 --thinking xhigh`
-  - Sonnet 5.5 high: `--model claude-sonnet-5-5 --thinking high`
-  - Opus 5.5 high: `--model claude-opus-5-5 --thinking high`
-- Only one of the two: ask only for the missing part, and keep the given part. For a missing model, the options are the three models above; for a missing level, `xhigh`, `high` and `medium`.
-- The harness word `pi` or `agy` with no model: skip the dialog. A thinking word that the user gave stays. Section 3 gives the model and any missing level. The harness words `claude`, `claude1`, `claude2` and `claude3` take the dialog.
-
-Ask with the question tool: `AskUserQuestion` in Claude Code, `ask_user_question` in Pi, `ask_question` in agy. With no question tool, ask in plain text. Wait for the answer. The answer is the word of the owner for this launch (section 3).
-
-1. Make the session folder `<main checkout>/.local/ops/<YYYYMMDD>-context-swarm-review/` with `context/` and `scratch/`. The main checkout is the parent of `git rev-parse --git-common-dir`. When the folder exists, add `-2`, `-3`. Start it with `NOTES.md`: the mode `operational`, the integration branch, the date, the goal and a link to `params.md`.
-2. Write the goal line and the deliverable line (form, "The goal"). When no source states the deliverable, ask the user one question and wait.
-3. Read the tracker: each issue of the scope, open or closed inside the window. Use the tracker document, "Map and children". Without the token, or when the tracker fails, write `Tracker: unavailable (<cause>)`. When a requested map cannot be read, ask the user whether to review with no map scope, and wait.
-4. Write `<session>/params.md`: the window as two dates, the scope as one line for each issue (number, title, URL, state, stated deliverable in one line), the integration branch, the main checkout, the goal line, the deliverable line, the tracker line, the scout line (harness, model and thinking level, and their source: words, dialog or fallback), the absent sources, and the forbidden line: each port, service, device and command that no scout may touch, or `none`.
+1. Find the main checkout: the parent of `git rev-parse --git-common-dir`. Make `<main checkout>/.local/ops/<YYYYMMDD>-context-swarm-review/`. Add `-2`, `-3` as needed. Start `NOTES.md` with the mode `operational`, integration branch, date and goal.
+2. Write the goal and deliverable lines (form, "The goal"). When no source states the deliverable, ask the user one question and wait.
+3. Read the window rule in [SCOUTS.md](SCOUTS.md). Read each issue in scope (tracker document, "Map and children"). Without the document or token, or when the tracker fails, record `Tracker: unavailable (<cause>)`. If you cannot read a requested map, ask whether to review without a map scope. Wait for the answer.
 
 ## 3. The swarm
 
-Start the scouts `tracker`, `git`, `built` and `record` in one turn, role `scout`, working directory the main checkout. Without the tracker, start no `tracker` scout. The launch inputs and the commands are in the herdr skill, section B, and `SPAWN.md` sections 3, 3b and 4. The values of this skill:
+Load the context-swarm skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi. In `agy`, read its SKILL.md too. Run it through the digest:
 
-- Harness: the first word, else the harness that the herdr skill infers from the model (section B), else the scout entry of the role models of the owner, else your own. Model and thinking: the words of section 1 and the answer of the scout dialog (section 2). For `pi` or `agy` with no model word: the scout entry for that harness in the role models of the owner, else in `models.json` (read it yourself: `spawn.py` skips it for a named model). Compare the chosen scout inputs (harness, account, model and level) with any role models of the owner in force. When they differ, pass the words of the owner (command words, dialog answer, or both) as `--owner-word "<text>"` (`owner_word` in Pi). Else `spawn.py` exits with 5. An `agy` slug with an effort part carries the level: drop an inherited level, and stop at the check below when a thinking word of section 1 names another level. A scout gathers and does not judge: pass `medium` only when none of these gives a level.
-- Before any pane starts, check the model and the level as the herdr skill says (`SPAWN.md`, "Model and effort" for `agy`). A failed check, or no model for `pi` or `claude`, stops the skill: name it and ask.
-- `claude1`, `claude2` or `claude3`: harness `claude` with account `1`, `2` or `3`.
-- An `agy` scout reads the session folder: `extra_args: ["--add-dir", "<session>"]` in Pi, `-- --add-dir <session>` after the `spawn.py` options in the shell.
-- Prompt, one line: `Read <absolute path of SCOUTS.md> and do the brief of the scout <id>. Parameters: <session>/params.md. Context file: <session>/context/<id>.md. Scratch folder: <session>/scratch/<id>/.`
-- Pi with `herdr_spawn`: one call for each scout, `label` `swarm <id>`, `timeout_seconds` 1800. Else `spawn.py`, then one background `ask.py --timeout 1800` for each scout.
+- **Fixed plan.** Use the main checkout as the working directory. Use only these `scout` slices: `tracker` (only with a tracker), `git`, `built`, `record`. Pass their count and the requested harness, account, model and level.
+- **Plan question.** Keep the slices and count fixed. Replace Smaller and Larger with Sonnet 5.5 high and Opus 5.5 high only for a Claude harness. Otherwise offer other supported levels of the recommended model when you have one. Show each change. Keep the harness and account.
+- **Files.** Put the swarm folder under the review session folder. Link its `PLAN.md` from `NOTES.md`. Apply the review rules in `SCOUTS.md` to the shared instructions and template in the swarm copy of `BRIEF.md`. Append each selected brief under its id.
+- **Digest.** Keep the fact ids. Check every fact needed for the review against its source here, including each `Not tracked` candidate. Give no separate swarm report or `Decide` row for a gap. Apply the next-step rule to section 4 in this session.
 
-Append the name, harness, model and thinking level of each pane to `NOTES.md` and tell the user. The swarm has 3600 seconds from the launch. When a wait ends in a timeout, wait again with no prompt and the time left as the timeout: `herdr_watch_start` with `wait_only` in Pi, `ask.py <name> --wait-only --timeout <left>` in the shell.
+Use the swarm's `PLAN.md` as the only plan. Include these review fields before the scouts start:
 
-When a scout replies, check that its context file exists, and read its result block: `Files or commands touched` names the file, and the first line of `Relevant findings` is `DONE` or `PARTIAL: <reason>`. A `PARTIAL` is a gap under Sources. Then close the pane: the `close:` line of the notification in Pi, `close.py <name>` in the shell. A scout that does not start, ends with another status than a reply (herdr skill, section A2), writes no file or block, or still works at 3600 seconds is a gap: name it under Sources, do what A2 says for its status, leave its pane open, and give the user its name. Put no other model in its place unless the user says so.
+- Window: start and end dates. Scope: one line per issue with number, title, URL, state and stated deliverable.
+- Integration branch (`git config kit.integration`, else `main`) and main checkout.
+- Goal, deliverable and first version in dev (form, "The goal").
+- Tracker: available or the unavailable line from section 2. Name absent sources.
+- Scouts: harness, account, model, level and their source (request or answer).
+- Forbidden: each port, service, device and command the scouts must not touch, or `none`.
 
 ## 4. The review
 
-Read the context files that exist. Check each fact that a verdict rests on against its source. Write `<session>/REVIEW.md` (form, "REVIEW.md", "The status", "The score", "The verdict of a scope-creep entry"):
+For all four steps, read `DIGEST.md` and the available `context/<id>.md` files in the swarm folder. Use only facts the digest confirms. Cite their ids. Put each gap and unchecked claim under Sources. Write `<session>/REVIEW.md` (form, "REVIEW.md", "The status", "The score", "The verdict of a scope-creep entry"):
 
 1. **Match.** For each `Not tracked` candidate, read the issue that it names and reject a pull request, else search the issue list with `state=all&type=issues&q=<words>`, all pages. Match by links, titles, branches and merge evidence; an empty result alone proves nothing. It is then `in scope` (it joins the row of its issue), `tracked outside scope` (dropped, the issue under Sources), `untracked` (scope creep) or `not resolved` when the tracker is unavailable, the search fails or the match is uncertain (under Sources, no create).
 2. **Position.** One row for each issue of the scope.

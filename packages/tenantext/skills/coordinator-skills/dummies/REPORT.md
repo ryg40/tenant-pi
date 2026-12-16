@@ -18,7 +18,7 @@ When its output starts with `dummies: off`, stop: use no part of this file. The 
 
 ## 3. The report
 
-With `format: detailed`, read `DETAILED.md` beside this file and use its form and its syntax in place of sections 3 and 6; sections 1, 2, 4 and 5 still apply. With `format: compact`, use this section and section 6. In both forms, never give planned work as done.
+With `format: detailed`, read `DETAILED.md` beside this file. Use its form and syntax in place of sections 3 and 6. Keep sections 1, 2, 4 and 5 and the context bullets below. With `format: compact`, use this section and section 6. In both forms, never give planned work as done.
 
 A turn is one reply to the user. End its last message with one report: a harness can shorten text between tool calls. Claude Code, Pi and `agy` use the same compact form: plain Markdown lines with no table and no code fence. Each line follows section 6.
 
@@ -34,6 +34,8 @@ A turn is one reply to the user. End its last message with one report: a harness
 
 **Next:**
 - **[a]** Owner decides, after the macOS check passes: Make the release entry, or hold the release.
+    - The release entry lists the changes for the public tag.
+    - Your approval lets the agent publish the entry after the check passes.
 - **[b]** Agent: Read the log of the failed check and find the cause.
 
 A new run of the check uses the same tag. Do not move the tag by hand.
@@ -66,6 +68,19 @@ A new run of the check uses the same tag. Do not move the tag by hand.
 - Teach a junior developer: short full sentences in Simplified English, with each article and each verb. Give a new term its meaning.
 - Panes: Name a pane as `<repo>/<role><n>` (`tenant-pi/worker1`, `tenant-pi/coordinator`): copy the `say` field of the Herdr scripts. With no such field, build it from the pane name `<repo>-<role>-<n>`. Write an address such as `t17m` only in a command.
 
+### Context bullets for both forms
+
+Put two bullets directly under each Owner row in every report and outcome. Include both `Decide` and `Do` rows (`Owner decides` and `Owner` in the compact form), even with a condition. Give an Agent row the same bullets only for a short reference. Examples are `E2`, a row of another report or a ticket number.
+
+In agy, put the action text of each Owner row in one inline code span without inner backticks: all text after the colon that ends the actor and any condition. A URL of the row follows the span as plain text.
+
+Start each bullet with four spaces, a hyphen and one space. Leave no empty line before or between the bullets. Write one sentence of at most 20 words per bullet. Use no label from another report and no new short name.
+
+1. Explain each named thing in plain words. When the row uses a short name, start with that name in bold.
+2. Say what you ask the owner and what the answer starts or stops.
+
+In Claude Code and Pi, use only the labeled row as the question (rule 8 of `DETAILED.md`). Leave the condition and bullets in the report. Both tools can remind you once to rewrite a report with missing Owner bullets. In agy, the rule applies without a reminder.
+
 ### Report numbers and action labels
 
 1. Number the main items `1`, `2`, through `N`, in order. Restart at `1` in every report and outcome.
@@ -95,7 +110,7 @@ When the work is complete, read `LOG.md` beside this file before your last messa
 
 This is the chat contract of the report and outcome. `LOG.md` and report readers cite it by this name. The page `DUMMIES` keeps its own schema in `LOG.md`.
 
-Compatibility: syntax 2 replaces syntax 1. Programs reject legacy uppercase-subject reports and mixed forms as ambiguous; they use no fallback. Historical chat and log pages stay unchanged. No action label is converted into an item number.
+Compatibility: syntax 2 replaces syntax 1. Programs reject legacy uppercase-subject reports and mixed forms as ambiguous; they use no fallback. Historical chat and log pages stay unchanged. No action label is converted into an item number. An older reader calls a report with `context` lines ambiguous.
 
 A program reads only the last assistant message of the session. It skips each line in a code fence and each line that starts with `>`: these are examples and quotes. Only a quote line that matches `^> \*\*Warning:\*\* ` outside a fence still counts as a warning. A fence line starts with three or more backticks or three or more tildes, after at most three spaces. The fence closes at the next line that holds only the same character, at least as many times, after at most three spaces and before spaces only; with no such line, the fence runs to the end of the message. The program skips both fence lines and every line between them.
 
@@ -108,12 +123,15 @@ item     ^- \*\*\[([1-9][0-9]*)\]\*\* (Done|Failed|Unverified|Running|Blocked|Pr
 warning  ^\*\*Warning:\*\* \S(?:.*\S)?$
 next     ^\*\*Next:\*\*$
 action   ^- \*\*\[([a-z]+)\]\*\* (Agent|Owner decides|Owner)(?:, ([^:]+))?: (\S(?:.*\S)?)$
+context  ^ {4}- (\S(?:.*\S)?)$
 none     ^\*\*Next:\*\* None\. \S(?:.*\S)?$
 ```
 
 - The block in order: one `report` or `outcome` line, the `item` lines, the `warning` lines, then one `next` line or one `none` line. Empty lines can separate these groups. An empty line holds nothing or spaces only.
 - One or more `item` lines are required. One or more `action` lines follow the `next` line without an empty line between them.
-- The block ends at the first empty line after the last `action` line or after the `none` line, or at the end of the message. The prose follows that empty line. A program reads no block line from it, but a warning line there still counts (next section).
+- A `context` line follows an `action` line or another `context` line of that action directly. A reader keeps all captured texts in order in the optional list `context` of the action. With no bullets, the field is absent. A program shows at most the first two. The label, actor, condition and text stay the same.
+- The block ends at the first empty line after its last `action`, `context` or `none` line, or at the end of the message. A bullet with the `context` pattern separated from its action by empty lines makes the report ambiguous. A wrong indent or a bullet without an action matches no pattern in the block. A warning in the prose after the block still counts.
+- The unsafe character rule covers the bullets. They neither select an action nor enter the draft.
 - The first `action` line of each actor group is the recommendation: the first `Owner` or `Owner decides` line, and the first `Agent` line. The order of the groups is a rule for the writer: a program accepts the `Agent` lines before or after the owner lines. The capture groups of an `action` line give the action label, actor, optional condition and action text, not a subject reference.
 - Validate both sequences independently: item numbers start at `1` and increase by one; action labels follow section 3 from `a`.
 - Missing: no `report` or `outcome` line, or no `next` or `none` line after it.

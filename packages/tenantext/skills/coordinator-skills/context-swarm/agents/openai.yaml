@@ -1,0 +1,3 @@
+interface:
+  display_name: "Context Swarm"
+  short_description: "Gather facts in Herdr panes and check them in one digest"

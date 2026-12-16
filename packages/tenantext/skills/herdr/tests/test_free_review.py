@@ -116,6 +116,10 @@ class FreeReview(unittest.TestCase):
             self.assertEqual(f.read(), verdict)
 
     def test_the_derived_task_names_the_free_result_and_not_the_main_result(self):
+        with open(self.task, "a", encoding="utf-8") as f:
+            f.write("## Scope\nDocs only.\n  ## Swarm grant\nModel: sample\n"
+                    "Load the context-swarm skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi. "
+                    "In `agy`, read its SKILL.md too.\nNo edits.\n## Checks\nRead the diff.\n")
         code, out = self.free({"role": "coordinator", "free_review": ON}, "task", *self.paths())
         self.assertEqual(code, 0)
         derived = json.loads(out)["task"]
@@ -123,6 +127,7 @@ class FreeReview(unittest.TestCase):
             text = f.read()
         self.assertNotIn(self.main_result, text)
         self.assertIn(self.free_result, text)
+        self.assertIn("## Scope\nDocs only.\nNo edits.\n## Checks\nRead the diff.\n", text)
         self.assertNotEqual(os.path.realpath(derived), os.path.realpath(self.task))
 
     def test_the_strict_free_reviewer_of_the_successor_follows_the_old_coordinator_and_no_copy_in_the_notes(self):

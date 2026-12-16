@@ -131,6 +131,7 @@ The page of an item:
 - The server keeps the last 512 events of its run.
 - An event can arrive up to 2 seconds after the change, plus the time of one read of the store. The server reads its sources every 2 seconds while a client is connected, and one time at each connect. So a client that comes back also gets the changes from the time when no client was connected.
 - A change that starts and ends between two reads shows only its end state. For example, an artifact that is added and deleted in one second gives no event.
+- A Compare session that the user archives or deletes on the Walkr page gives no event; the next state message has the new counts. A restore gives `compare.waiting` for an open session or `compare.submitted` for a submitted session. Only a submitted session with a receipt also gives `compare.received`.
 - A title has at most 200 characters. A message has at most 16 KiB; a larger one loses its title and its session list, never its counts or identifiers.
 
 ## Limits

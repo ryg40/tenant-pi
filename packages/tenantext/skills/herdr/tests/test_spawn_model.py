@@ -117,7 +117,8 @@ class StartupQuestion(unittest.TestCase):
             out, err = io.StringIO(), io.StringIO()
             with mock.patch.dict(os.environ, {"HOME": home, "XDG_CONFIG_HOME": os.path.join(home, "config")}), \
                     mock.patch.multiple(spawn, require_herdr_env=lambda: None, ensure_layout=lambda quiet: self.ME,
-                                        live_agents=lambda: [], place=lambda r, me, cwd: ("w1:p9", "new tab"), herdr=herdr,
+                                        live_agents=lambda **kw: [], panes=lambda ws, **kw: [], herdr=herdr,
+                                        place=lambda *args: ("w1:p9", "new tab", False),
                                         write_record=lambda *a: None, set_agent_meta=lambda p, r: False,
                                         system_prompt=lambda r, cfg=None: "prompt"), \
                     mock.patch.object(spawn._common, "herdr", read), mock.patch.object(spawn.time, "sleep"), \

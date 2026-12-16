@@ -94,7 +94,7 @@ test("layout v4 row budget: maximumRows 3 keeps the model row, the directory row
   assert.equal(small.join("\n").match(/\+\d/g)?.length, 1, "only the last quota row has +N");
   assert.deepEqual(small.slice(3), layouts.v3(five, contextStub(), { ...settings, maximumRows: 5 }, 160, plainPaint, NOW).below.slice(1), "as in v3");
 });
-test("family rows: three Codex and three Claude accounts share one row per family at a wide width; a narrow width wraps between accounts, keeps every account and chip, and lines up the first chips", () => {
+test("family rows: three Codex accounts share one row at a wide width and three Claude accounts stand one below the other; a narrow width wraps between accounts, keeps every account and chip, and lines up the first chips", () => {
   const data = structuredClone(fixtures.find(f => f.name === "three codex, three claude")!.data);
   data.memory = undefined;
   const quota = (width: number) => layouts.v4(data, contextStub(), { ...settings, maximumRows: 12 }, width, plainPaint, NOW).below.slice(3);
@@ -115,6 +115,8 @@ test("family rows: three Codex and three Claude accounts share one row per famil
       // A row starts with an account and holds one family only.
       assert.match(row, /^(Codex|Claude|Copilot)\d?\*? /);
       assert.equal(new Set(row.match(/\b(Codex|Claude|Copilot)(?=\d|\*| )/g)).size, 1, `${width}: ${row}`);
+      // A Claude row holds one account.
+      if (row.startsWith("Claude")) assert.ok(!row.includes(" · "), `${width}: one Claude account on its row: ${row}`);
     }
     // The first chip of each row of one family starts at the same column.
     for (const family of ["Codex", "Claude"]) {
@@ -122,12 +124,62 @@ test("family rows: three Codex and three Claude accounts share one row per famil
     }
   };
   const wide = quota(240);
-  assert.deepEqual(wide.map(row => row.split(" ")[0]), ["Codex1", "Claude1*", "Copilot"], "one row per family");
+  assert.deepEqual(wide.map(row => row.split(" ")[0]), ["Codex1", "Claude1*", "Claude2", "Claude3", "Copilot"], "one Codex row, one row for each Claude account");
   complete(wide, 240);
+  // With and without color the first and the second chips of the Claude rows line up in two columns, also beside the `⚠` of Claude3.
+  for (const paint of [plainPaint, ansiPaint]) {
+    const stack = layouts.v4(data, contextStub(), { ...settings, maximumRows: 12 }, 240, paint, NOW).below.map(stripTerminalSequences).filter(row => row.startsWith("Claude"));
+    assert.equal(stack.length, 3);
+    // The first reset and the second chip start at one column in each row.
+    for (const mark of ["↺", "fable"]) assert.equal(new Set(stack.map(row => row.indexOf(mark))).size, 1, `${paint.color} ${mark} lines up: ${stack.join(" | ")}`);
+  }
   for (const width of [80, 60]) {
     const narrow = quota(width);
     assert.ok(narrow.filter(row => row.startsWith("Codex")).length > 1 && narrow.filter(row => row.startsWith("Claude")).length > 1, `${width}: the Codex and Claude rows wrap`);
     complete(narrow, width);
+  }
+});
+test("the Claude stack fits the row budget whole, else the Claude accounts share one row again: the stack costs no account and no alert", () => {
+  const data = structuredClone(fixtures.find(f => f.name === "three codex, three claude")!.data);
+  const rows = (maximumRows: number, width: number, memory = false) =>
+    layouts.v4({ ...data, memory: memory ? data.memory : undefined }, contextStub(), { ...settings, maximumRows }, width, plainPaint, NOW).below;
+  const claude = (quota: string[]) => quota.filter(row => row.startsWith("Claude"));
+  // Eight rows: the three fixed rows, the Codex row, three Claude rows and Copilot. Beside the memory stack too.
+  assert.equal(claude(rows(8, 200)).length, 3, "the stack fits");
+  const beside = rows(8, 200, true);
+  assert.equal(claude(beside).length, 3, "the stack fits beside the memory stack");
+  for (const memory of ["OpenViking", "OpenKnowledge", "Servr"]) assert.ok(beside.some(row => row.includes(memory)), `${memory} stays`);
+  // Seven rows leave four quota rows: the stack needs five, the shared Claude row fits, and every account shows.
+  const seven = rows(7, 200);
+  assert.deepEqual([seven.length, claude(seven).length], [6, 1], "one shared Claude row");
+  for (const label of ["Codex1", "Codex2", "Codex3", "Claude1*", "Claude2", "Claude3", "Copilot"]) assert.notEqual(accountText(seven, label), "", `${label} shows`);
+  // A low budget drops accounts from the shared rows; the low Claude3 stays with its alert chip.
+  for (const memory of [false, true]) for (const maximumRows of [4, 5, 6]) for (const width of [60, 120, 200]) {
+    const low = rows(maximumRows, width, memory);
+    assert.ok(low.length <= maximumRows, `${maximumRows} ${width}`);
+    assert.match(accountText(low, "Claude3"), /\[⚠ 7d 20%\]/, `${maximumRows} ${width} ${memory}: the alert account stays`);
+  }
+  // A whole stack beside the memory stack can hide alert windows or the route error that the shared Claude row shows: then the shared row stays.
+  const sample = (edit: (d: DashboardSnapshot) => void) => { const d = healthy(); families(d); d.copilot = undefined; edit(d); return d; };
+  const wiki = (model: string) => ({ running: [], state: "ok" as const, model, suggestCapture: true });
+  const windows = sample(d => {
+    d.limits = undefined; d.memory = { ov: { running: [], added: 3 }, wiki: wiki("anthropic/claude-sonnet-4-5-20250929") };
+    const [one, two] = d.anthropic!.accounts;
+    one.windows.pop(); two.windows = ["7d", "sonnet", "fable"].map(name => ({ ...two.windows[0], name, percent: 10 }));
+  });
+  const route = sample(d => {
+    d.memory = { wiki: wiki("x".repeat(41)) };
+    d.limits = limits({ route: { state: "error" }, accounts: [{ ...d.limits!.accounts[0], windows: [{ ...d.limits!.accounts[0].windows[0], percent: 10 }] }] });
+  });
+  for (const [name, data, width, paint, shown] of [["alert windows", windows, 100, plainPaint, /\[✗ sonnet 10%\].*\[✗ fable 10%\]/], ["alert windows", windows, 101, ansiPaint, /✗ sonnet 10%.*✗ fable 10%/],
+    ["route error", route, 100, plainPaint, /route ✗/], ["route error", route, 100, ansiPaint, /route ✗/]] as const) {
+    const out = layouts.v4(data, contextStub(), { ...settings, maximumRows: 7 }, width, paint, NOW).below.map(stripTerminalSequences);
+    assert.match(out.join("\n"), shown, `${name} ${width} ${paint.color}: ${out.join(" | ")}`);
+    assert.ok(!hinted(out[1]), `${name} ${width} ${paint.color}: no report hint`);
+    assert.ok(out.some(row => row.includes("LLM Wiki")), `${name}: the memory row stays`);
+    for (const { label } of [...(data.limits?.accounts ?? []), ...data.anthropic!.accounts]) {
+      assert.notEqual(accountText(out, label), "", `${name}: ${label} stays`);
+    }
   }
 });
 test("a narrow quota row fades an aged alert chip like the wider rows", () => {

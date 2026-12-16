@@ -66,7 +66,7 @@ export function fileSharedStore(path = sharedReadingPath(), account: () => strin
 			const v = load(path), since = now - (finite(v.attemptAt) ?? -Infinity);
 			if (since >= 0 && since < ATTEMPT_MS) return false;
 			// A file that cannot be written does not stop the meter: it then asks on its own poll, as before.
-			try { save(path, { ...v, attemptAt: now }); } catch { /* The shared file is optional. */ }
+			try { save(path, { ...v, attemptAt: now, loginError: false }); } catch { /* The shared file is optional. */ }
 			return true;
 		},
 		write(now, windows) {

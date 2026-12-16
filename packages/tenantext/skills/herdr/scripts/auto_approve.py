@@ -280,7 +280,7 @@ def write_log(log, entry):
     return ""
 
 
-def answer(pane, backend, sleep=time.sleep, clock=time.monotonic):
+def answer(pane, backend, sleep=time.sleep, clock=time.monotonic, *, may_press=None):
     """One check of a blocked pane. Return (outcome, line).
 
     outcome "answered" (the card is gone) or "moved" (the pane waits no more): the wait goes on. "blocked": exit 4.
@@ -312,6 +312,8 @@ def answer(pane, backend, sleep=time.sleep, clock=time.monotonic):
         for _ in range(MAX_PRESSES):
             if backend != "core" and not card_stays(backend, pane, card):
                 pressed, why = False, "the status or the card changed before the key"
+            elif may_press is not None and not may_press(space):
+                return "blocked", None
             else:
                 pressed, why = press_key(backend, pane)
             if not pressed:

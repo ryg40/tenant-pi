@@ -57,7 +57,15 @@ An `agy` pane also gets the first message of `spawn.py`, which names its role pr
 | agy | `agy/neon` (`gemini-4-neon-<thinking level>`, `high` with no level), `agy/opus` (`claude-opus-5-5-<thinking level>`, `medium` with no level), `agy/sonnet` (`claude-sonnet-5-5-<thinking level>`, `high` with no level), on the harness `agy` | `low` to `max` (`agy/neon`); `low` to `high` (`agy/opus`, `agy/sonnet`) |
 | Copilot | `copilot/<id>`, from the Copilot models that Pi of the machine lists, without the `claude-` models and the older Astra versions `gpt-6-astra` and `gpt-6.2-astra` | `minimal` to `max` |
 
-Each role takes only the keys of its list in `scripts/role_set.py` (`ROLE_MODELS`) and the Copilot keys of the machine. `herdr-role-set --models` prints the Copilot models of the machine. It starts no pane and writes no file. A machine gets these models after `/login` for GitHub Copilot in Pi with the kit profile.
+Each role takes only the keys of its list in `scripts/role_set.py` (`ROLE_MODELS`) and the Copilot keys of the machine. `herdr-role-set --models` prints the Copilot models and the model table on the computer of the space. It starts no pane and writes no file. A machine gets the Copilot models after `/login` for GitHub Copilot in Pi with the kit profile.
+
+## Active accounts
+
+Use [`tenant-pi account use`](accounts.md) to change both the session default and the active account in the model table. Reopen Role models to see the change.
+
+When `--models` returns `"set_active":true` in `table`, the Role models panel can offer an account drop-down for each family with multiple accounts. With an older helper, the panel shows the account without a drop-down.
+
+When you pick an account, the panel runs `herdr-role-set --active <family> <account>` with no other options. The helper changes only `active` in the model table and returns the updated table. Later launches that follow this family's active account use your choice in every space on this computer. It does not change running panes. An agent never calls `--active`.
 
 ## Reviewer slots
 

@@ -15,15 +15,15 @@
 	import SessionHead from '../../../lib/SessionHead.svelte';
 	import SessionList from '../../../lib/SessionList.svelte';
 	import WorkspaceHost from '../../../lib/WorkspaceHost.svelte';
-	import { initialChromeState, type ChromeActions, type ChromeState, type SectionsNav, type SessionRowView } from '../../../lib/chrome.ts';
+	import { initialChromeState, type ChromeActions, type ChromeState, type SectionsNav } from '../../../lib/chrome.ts';
 	import { copyToken, firstReadFetch } from '../../../lib/first-read.ts';
-	import { FEEDBACK_MODULE, PREVIEW_MODULE, drawnPage, mountSlot, takeOverDrawnPage } from '../../../lib/page.ts';
+	import { EMPTY_LIST, FEEDBACK_MODULE, PREVIEW_MODULE, drawnPage, mountSlot, takeOverDrawnPage } from '../../../lib/page.ts';
 
 	const hasDrawn = drawnPage(document);
-	const initial = hasDrawn ? { drawn: true, rows: [] as SessionRowView[], sections: null as SectionsNav | null } : takeOverDrawnPage(document);
+	const initial = hasDrawn ? { drawn: true, list: EMPTY_LIST, sections: null as SectionsNav | null } : takeOverDrawnPage(document);
 	let ready = $state(!hasDrawn);
 	let sections = $state<SectionsNav | null>(initial.sections);
-	let chrome = $state<ChromeState>(initialChromeState(window, initial.rows));
+	let chrome = $state<ChromeState>(initialChromeState(window, initial.list));
 	let actions = $state<ChromeActions | null>(null);
 	let queuedSelect: string | null = null;
 	const guides = (node: HTMLElement) => mountSlot(document, 'walkr-guides', node);
@@ -32,7 +32,7 @@
 		copyToken(document);
 		let page: { ready: Promise<void>; load: () => Promise<void>; actions?: ChromeActions; close: () => void } | null = null;
 		let timer: number | undefined;
-		let drawnRows = initial.rows;
+		let drawnList = initial.list;
 		const onEarlyClick = (event: Event) => {
 			const id = (event.target as Element | null)?.closest?.<HTMLElement>('#sessions button[data-session]')?.dataset.session;
 			if (id) queuedSelect = id;
@@ -41,9 +41,9 @@
 			if (hasDrawn) {
 				document.removeEventListener('click', onEarlyClick, true);
 				const taken = takeOverDrawnPage(document);
-				drawnRows = taken.rows;
+				drawnList = taken.list;
 				sections = taken.sections;
-				chrome = initialChromeState(window, drawnRows);
+				chrome = initialChromeState(window, drawnList);
 				ready = true;
 				flushSync();
 			}
@@ -52,7 +52,7 @@
 				feedbackModule: FEEDBACK_MODULE,
 				previewModule: PREVIEW_MODULE,
 				onChrome(next: ChromeState) {
-					chrome = !next.loaded && drawnRows.length > 0 ? { ...next, rows: drawnRows } : next;
+					chrome = !next.loaded && drawnList.rows.length > 0 ? { ...next, ...drawnList } : next;
 				}
 			}) as { ready: Promise<void>; load: () => Promise<void>; actions?: ChromeActions; close: () => void };
 			actions = page.actions ?? null;
@@ -79,7 +79,7 @@
 {#if ready}
 	<div class="cmp-app" id="app" class:is-list-closed={!chrome.listOpen} data-mode={chrome.mode}>
 		<CompareBar {chrome} {sections} {actions} />
-		<SessionList rows={chrome.rows} onSelect={(id) => (actions ? actions.select(id) : (queuedSelect = id))} />
+		<SessionList {chrome} {actions} onSelect={(id) => (actions ? actions.select(id) : (queuedSelect = id))} />
 		<main class="cmp-main">
 			<SessionHead head={chrome.head} />
 			<AlertBanner alert={chrome.alert} onRetry={() => actions?.retryPending()} />

@@ -186,15 +186,16 @@ if "--register" in args:
         sys.exit(2)
     old = [k for k, t in tasks.items() if t.get("pane") == pane]
     if "--wait-only" in args and old:
-        print(json.dumps({"key": old[-1], "rearm": True, "space": "sp0test", "files": tasks[old[-1]]["files"], "ledger": ledger}))
+        row = tasks[old[-1]]
+        print(json.dumps({"key": old[-1], "rearm": True, "space": "sp0test", "result": row["result"], "files": row["files"], "ledger": ledger}))
         sys.exit(0)
     key = "%016x" % (len(tasks) + 1)
     folder = os.path.join(here, "tasks", key)
     os.makedirs(folder)
     files = {name: os.path.join(folder, name + ".txt") for name in ("stdout", "stderr")}
     files.update(outcome=os.path.join(folder, "outcome.json"), prompt=opt("--prompt-file"))
-    update(lambda t: t.update({key: {"pane": pane, "files": files, "state": "sent", "attempt": 0}}))
-    print(json.dumps({"key": key, "space": "sp0test", "files": files, "ledger": ledger}))
+    update(lambda t: t.update({key: {"pane": pane, "result": opt("--result"), "files": files, "state": "sent", "attempt": 0}}))
+    print(json.dumps({"key": key, "space": "sp0test", "result": opt("--result"), "files": files, "ledger": ledger}))
 elif opt("--task"):
     key, wait = opt("--task"), "--wait-only" in args
     attempt = tasks[key]["attempt"] + 1
@@ -280,12 +281,15 @@ test("recovery starts no model turn, no watcher and no input, and a wait answers
 	for (const pane of ["fail-pane", "pane-w", "pane-r"]) await ended(f.run("herdr_watch_start", { pane, wait_only: true }));
 	assert.equal(existsSync(f.answers), false);
 	// Control: a task that this session sent times out; its wait reads the output of its own attempt, finds the card
-	// there and runs the answer step.
-	writeFileSync(join(f.skill, "scripts/wait-spec.json"), JSON.stringify({ reply: "the pane still works", exit: 124 }));
-	await ended(f.start("pane-s", { reply: "TIMED OUT: the pane still works", exit: 124 }));
-	writeFileSync(join(f.skill, "scripts/wait-spec.json"), JSON.stringify({ reply: `${contract.ask.blocked_line_prefix} the pane waits on a permission card\n`, exit: 4 }));
-	await ended(f.run("herdr_watch_start", { pane: "pane-s", wait_only: true }));
-	assert.equal(existsSync(f.answers), true);
+	// there and runs the answer step, with or without a result file.
+	for (const [pane, result_file] of [["pane-s", undefined], ["pane-file", join(f.root, "RESULT.md")]] as const) {
+		writeFileSync(join(f.skill, "scripts/wait-spec.json"), JSON.stringify({ reply: "the pane still works", exit: 124 }));
+		await ended(f.start(pane, { reply: "TIMED OUT: the pane still works", exit: 124 }, { result_file }));
+		writeFileSync(join(f.skill, "scripts/wait-spec.json"), JSON.stringify({ reply: `${contract.ask.blocked_line_prefix} the pane waits on a permission card\n`, exit: 4 }));
+		await ended(f.run("herdr_watch_start", { pane, wait_only: true }));
+		assert.equal(existsSync(f.answers), true);
+		rmSync(f.answers);
+	}
 });
 
 test("a ledger watch notifies the live session; a stop or a collected reply gives no second reply; the watcher outlives the session", async t => {

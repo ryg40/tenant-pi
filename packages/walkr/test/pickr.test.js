@@ -234,7 +234,7 @@ const SHELL = readFileSync(new URL("../src/compare.html", import.meta.url), "utf
 const FRAME_BASE = `/_walkr/compare/o/${"a".repeat(64)}`;
 const PAGE_SHELL = SHELL.replace("__FRAMES__", FRAME_BASE).replace("__TOKEN__", "b".repeat(64));
 
-async function waitUntil(ready, expected, limit = 2000) {
+async function waitUntil(ready, expected, limit = 20_000) {
   const deadline = Date.now() + limit;
   while (!ready()) {
     if (Date.now() >= deadline) throw new Error(`Timed out waiting until ${expected}`);

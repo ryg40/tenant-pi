@@ -11,6 +11,10 @@ const newOnly = document.getElementById("new-only");
 const repo = document.getElementById("repo");
 const views = document.getElementById("views");
 const sort = document.getElementById("sort");
+// The page of an older server has no button "Filters" and no panel.
+const filters = document.getElementById("filters");
+const filtersCount = filters?.querySelector(".filters-count");
+const displayed = (element) => element?.getClientRects().length > 0;
 const body = table.tBodies[0];
 const heads = Array.from(table.querySelectorAll("th[data-column]"));
 const note = document.getElementById("note");
@@ -26,12 +30,26 @@ const save = () => {
   history.replaceState(null, "", location.pathname + (query ? `?${query}` : ""));
 };
 
+// The count on the button "Filters" (a phone shows the panel only when it is open): the settings of the panel that
+// differ from the default, so that a closed panel still tells why the list is short or in another order.
+const signs = () => {
+  if (!filtersCount) return;
+  const count = [newOnly.getAttribute("aria-pressed") === "true", repo.selectedIndex > 0,
+    sort.value !== "updated:desc"].filter(Boolean).length;
+  const spoken = (text) => Object.assign(document.createElement("span"),
+    { className: "hidden-label", textContent: text });
+  filtersCount.hidden = !count;
+  filtersCount.replaceChildren(...(count ? [spoken(", "), String(count), spoken(" active")] : []));
+};
+
 const marks = () => {
   const count = fresh?.size ?? 0;
+  if (!count && document.activeElement === newOnly) repo.focus();
   newOnly.hidden = fresh === null;
   newOnly.disabled = !count;
   newOnly.setAttribute("aria-pressed", String(count > 0 && view.get("new") === "1"));
   newOnly.textContent = `New only (${count})`;
+  signs();
   for (const row of body.rows) {
     const title = row.querySelector("a.title");
     const mark = title.querySelector(".new-mark");
@@ -76,10 +94,27 @@ function unpaged() {
   table.hidden = !count;
 }
 
+const isPaged = (doc) => doc.getElementById("artifactr")?.dataset.page !== undefined
+  || Boolean(doc.querySelector(".pager"));
+
+const syncPager = (page, slot, insert) => {
+  const selector = `.pager[data-pager="${slot}"]`;
+  const current = document.querySelector(selector)
+    ?? (slot === "top" ? document.querySelector(".pager:not([data-pager])") : null);
+  const next = page.querySelector(selector)
+    ?? (slot === "top" ? page.querySelector(".pager:not([data-pager])") : null);
+  if (current && next) {
+    if (!current.isEqualNode(next)) current.replaceWith(next);
+  } else if (next) {
+    insert(next);
+  } else if (current) {
+    current.remove();
+  }
+};
+
 const show = () => {
-  const pager = document.querySelector(".pager");
-  if (!pager) unpaged();
-  const page = pager?.dataset.page ?? "1";
+  if (!isPaged(document)) unpaged();
+  const page = table.dataset.page ?? document.querySelector(".pager")?.dataset.page ?? "1";
   if (page === "1") view.delete("page");
   else view.set("page", page);
   const name = view.get("repo");
@@ -120,29 +155,47 @@ async function refresh() {
     if (request.signal.aborted) return;
     const rows = page.getElementById("artifactr")?.tBodies[0];
     if (!rows) throw new Error();
-    if (!!page.querySelector(".pager") !== !!document.querySelector(".pager")) return location.reload();
+    if (isPaged(page) !== isPaged(document)) return location.reload();
     const changed = page.body.dataset.state !== known;
     known = page.body.dataset.state;
     const active = document.activeElement ?? document.body;
     const slug = active.closest("tr")?.dataset.slug;
+    const activePager = active.closest(".pager");
+    const pagerSlot = activePager?.dataset.pager ?? "";
+    const pagerSide = activePager ? (active.previousElementSibling ? "last" : "first") : "";
     const old = new Map(Array.from(body.rows, (row) => [row.dataset.key, row]));
     body.replaceChildren(...Array.from(rows.rows, (row) => old.get(row.dataset.key) ?? row));
     table.hidden = !body.rows.length;
+    const nextPage = page.getElementById("artifactr")?.dataset.page;
+    if (nextPage === undefined) delete table.dataset.page;
+    else table.dataset.page = nextPage;
     repo.replaceChildren(...page.getElementById("repo").options);
-    for (const selector of [".facts", ".pager", "#empty"]) {
+    for (const selector of ["#list-total", ".facts", "#empty"]) {
       const current = document.querySelector(selector);
       const next = page.querySelector(selector);
       if (current && next && !current.isEqualNode(next)) current.replaceWith(next);
     }
+    syncPager(page, "top", (el) => document.getElementById("empty").before(el));
+    syncPager(page, "bottom", (el) => table.after(el));
     note.hidden = true;
     show();
     // A new picture can replace even the row that holds keyboard focus.
     if (slug && active.classList.length) {
       const row = Array.from(body.rows).find((row) => row.dataset.slug === slug);
       row?.querySelector(`.${CSS.escape(active.classList[0])}`)?.focus({ preventScroll: true });
-    } else if (active.closest(".pager") && !active.isConnected) {
-      const side = active.previousElementSibling ? "last" : "first";
-      document.querySelector(`.pager a:${side}-child`)?.focus({ preventScroll: true });
+    } else if (tools.hidden && (activePager || tools.contains(active))) {
+      // An empty store removes the pagers and hides the whole toolbar, unlike a filter with no matches.
+      document.getElementById("empty").focus();
+    } else if (activePager && !active.isConnected) {
+      const scope = pagerSlot ? `.pager[data-pager="${CSS.escape(pagerSlot)}"]` : ".pager";
+      const link = document.querySelector(`${scope} a:${pagerSide}-child`) ?? document.querySelector(`${scope} a`);
+      if (link) link.focus({ preventScroll: true });
+      else {
+        // The list has one page now, so no pager is left: focus the title of the row next to the old pager, or with
+        // no row the button "Filters" (a phone) or the filter field.
+        const row = table.hidden ? null : body.rows[pagerSlot === "bottom" ? body.rows.length - 1 : 0];
+        (row?.querySelector("a.title") ?? [filters, filter].find(displayed))?.focus();
+      }
     }
     if (changed) askBand();
   } catch {
@@ -185,13 +238,25 @@ views.addEventListener("click", (event) => {
   if (button) change("view", button.dataset.view === "gallery" ? "gallery" : null);
 });
 filter.addEventListener("input", () => change("filter", filter.value || null, 150));
+// The panel stays open while the person changes its settings; a second tap on the button or Escape closes it.
+const openPanel = (open) => filters.setAttribute("aria-expanded", String(open));
+filters?.addEventListener("click", () => openPanel(filters.getAttribute("aria-expanded") !== "true"));
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || (event.target === filter && filter.value) || !displayed(filters)
+    || filters.getAttribute("aria-expanded") !== "true") return;
+  const inside = document.getElementById("filter-panel").contains(document.activeElement);
+  openPanel(false);
+  if (inside) filters.focus();
+});
 newOnly.addEventListener("click", () => change("new", view.get("new") === "1" ? null : "1"));
 repo.addEventListener("change", () => change("repo", repo.selectedIndex === 0 ? null : repo.value));
 body.addEventListener("click", (event) => {
   const button = event.target.closest("button.repo");
   if (button) change("repo", button.textContent);
 });
-window.addEventListener("hashchange", () => {
+// A browser fires popstate for a fragment link and for each Back or Forward in this document. It fires hashchange only
+// for some of them, always together with popstate, so a second listener would only load the list twice.
+window.addEventListener("popstate", () => {
   view = params();
   refresh();
 });

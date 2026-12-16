@@ -25,6 +25,7 @@ import argparse
 import ast
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import itertools
 import json
 import math
 import os
@@ -371,10 +372,21 @@ def checks(root, tier, jobs, shard_timeout=900, everything=False):
             return "FAILED", f"timed out after {shard_timeout:g}s\n"
         return "passed" if result.returncode == 0 else "FAILED", result.stdout + result.stderr
 
+    workers = itertools.count()
+
+    def share_cpus():
+        # On Linux, Node uses the CPUs it inherits from this thread to set its test file limit.
+        try:
+            cpus = sorted(os.sched_getaffinity(0))
+            first = next(workers) % len(cpus)
+            os.sched_setaffinity(0, cpus[first::jobs])
+        except (AttributeError, OSError):
+            pass  # No CPU sets on this host, or the host does not allow changes.
+
     tests = skipped_tests = 0
     # Only a run of everything needs a test module; a selection can hold none.
     passed = bool(modules) or changed is not None
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
+    with ThreadPoolExecutor(max_workers=jobs, initializer=share_cpus) as pool:
         # The parts start first: a package suite is the longest one.
         pending = [pool.submit(part, work) for _, work in parts]
         for module, result in zip(modules, pool.map(shard, modules)):

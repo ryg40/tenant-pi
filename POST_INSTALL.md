@@ -41,10 +41,10 @@ Run `./install.sh --new <name> --shell bash --with none --yes`, or answer its pr
 
 ## Remove the kit
 
-For the last profile, remove the kit alias blocks from the startup file. Remove only the kit commands in `~/.local/bin`: the named launcher, `pi` link and `pi-core` wrapper. Remove the kit links in `~/.local/share/tenant-pi/profile-bin`. Leave the underlying Pi executable and `~/.pi/core` in place.
+For the last profile, remove the kit alias blocks from the startup file. Remove only the kit commands in `~/.local/bin`: the named launcher, `pi` link and `pi-core` wrapper. Remove `~/.local/bin/herdr-role-set` only if it links to `<clone>/packages/tenantext/skills/herdr/scripts/role_set.py`. Remove the kit links in `~/.local/share/tenant-pi/profile-bin`. Leave the underlying Pi executable and `~/.pi/core` in place.
 
 1. Remove the links of the kit in `~/.claude/skills`. Each one points into `<clone>/packages/tenantext/skills`.
-2. Remove the Claude Code plugin of the kit: `claude plugin uninstall tenantext@tenantext --scope user`, then `claude plugin marketplace remove tenantext`.
+2. If you installed the Claude Code plugin of the kit, remove it: `claude plugin uninstall tenantext@tenantext --scope user`, then `claude plugin marketplace remove tenantext`.
 3. Remove the profile directory, or remove `<clone>/packages/tenantext` from the `packages` list of its `settings.json`.
 
 Warning: the profile directory holds the login (`auth.json`), the sessions and the memory of its modules. Removing it deletes them.

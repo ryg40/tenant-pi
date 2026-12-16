@@ -1,4 +1,4 @@
-import type { SectionsNav, SessionRowView } from './chrome.ts';
+import type { DrawnList, RowAction, SectionsNav, SessionRowView } from './chrome.ts';
 
 /**
  * The Feedback code of the page, as the Walkr server sends it for the classic page: bootCompare imports it after the
@@ -45,10 +45,29 @@ export function readDrawnRows(doc: Document): SessionRowView[] {
 			title: el.querySelector('.cmp-row-title')?.textContent ?? '',
 			origin: el.querySelector('.cmp-row-origin')?.textContent ?? '',
 			meta: el.querySelector('.cmp-row-meta')?.textContent ?? '',
-			label: el.getAttribute('aria-label') ?? ''
+			label: el.getAttribute('aria-label') ?? '',
+			question: '',
+			actions: [...(el.parentElement?.querySelectorAll<HTMLElement>('button[data-act]') ?? [])].map((one) => ({
+				act: one.dataset.act as RowAction['act'],
+				label: one.textContent ?? '',
+				name: one.getAttribute('aria-label') ?? ''
+			}))
 		});
 	}
 	return rows;
+}
+
+/** The list before the server or the page code gave any row. */
+export const EMPTY_LIST: DrawnList = { rows: [], rowCount: '', canMore: false };
+
+/** The drawn rows with the line below them and the Load more button. */
+function readDrawnList(doc: Document): DrawnList {
+	const more = doc.getElementById('more');
+	return {
+		rows: readDrawnRows(doc),
+		rowCount: doc.getElementById('rowCount')?.textContent ?? '',
+		canMore: more !== null && !more.hidden
+	};
 }
 
 /**
@@ -79,15 +98,15 @@ export function readSections(doc: Document): SectionsNav | null {
  * Take over the server-drawn first view synchronously during mount: read the drawn rows and sections, then remove the
  * server-drawn DOM nodes so Svelte inserts its own components in the same turn with no duplicate IDs and no flash.
  */
-export function takeOverDrawnPage(doc: Document): { drawn: boolean; rows: SessionRowView[]; sections: SectionsNav | null } {
+export function takeOverDrawnPage(doc: Document): { drawn: boolean; list: DrawnList; sections: SectionsNav | null } {
 	const sections = readSections(doc);
 	const drawn = drawnPage(doc);
-	if (!drawn) return { drawn: false, rows: [], sections };
-	const rows = readDrawnRows(doc);
+	if (!drawn) return { drawn: false, list: EMPTY_LIST, sections };
+	const list = readDrawnList(doc);
 	doc.getElementById('app')?.remove();
 	doc.getElementById('pickrPop')?.remove();
 	for (const guide of doc.querySelectorAll('.walkr-root > template[data-guide]')) guide.remove();
-	return { drawn: true, rows, sections };
+	return { drawn: true, list, sections };
 }
 
 /** Clone the content of a server-filled `<template id={slotId}>` into `host`. */

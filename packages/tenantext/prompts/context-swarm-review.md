@@ -1,5 +1,5 @@
 ---
-description: Start four scout panes, then review each map and ticket against what is built, judge the scope creep and realign the work
+description: Use a context swarm to review maps and tickets against what is built, judge scope creep and realign the work
 argument-hint: "[pi|claude|claude1|claude2|claude3|agy] [<model>] [<thinking>] [<n>d] [<map number>] [no-walkr]"
 ---
 The user typed the context-swarm-review command. It is not a shell command.

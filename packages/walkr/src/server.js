@@ -62,7 +62,7 @@ function startAppPages() {
 }
 
 /** `appPages`: the switch of the app page. `appReader`: the reader of its build (tests give a fixture build). */
-export function createServer({ ownFiles = [], publicSite = startPublicOrigin(), root = compareRoot(), feedbackRoot: fbRoot = feedbackRoot(), socketPoll = null, appPages = startAppPages(), appReader = null } = {}) {
+export function createServer({ ownFiles = [], publicSite = startPublicOrigin(), root = compareRoot(), feedbackRoot: fbRoot = feedbackRoot(), socketPoll = null, appPages = startAppPages(), appReader = null, firstViewLimitMs } = {}) {
   /**
    * Random per-run secret of the agent. The Compare and Feedback APIs require it or the token of the private page, so a
    * web page that sends blind cross-origin requests to 127.0.0.1 cannot read or write a session. The CLI reads it from
@@ -79,7 +79,7 @@ export function createServer({ ownFiles = [], publicSite = startPublicOrigin(), 
   const app = appPages ? appReader ?? createAppReader({ log: (line) => console.error(line) }) : null;
   const compare = createCompareHandler({
     token, root, hosted, page: sharedPage, extraHistoryRows: feedback.historyRows,
-    onSocketActivity: () => { lastActivity = Date.now(); }, socketPoll, app,
+    onSocketActivity: () => { lastActivity = Date.now(); }, socketPoll, app, firstViewLimitMs,
   });
 
   const json = (res, code, payload) => {

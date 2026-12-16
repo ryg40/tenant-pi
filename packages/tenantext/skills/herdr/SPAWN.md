@@ -175,7 +175,7 @@ In `models.json`, the slots go in `roles.reviewer.slots`, with the keys `"1"` to
   }}}}
 ```
 
-- A slot needs `harness` and `model`. `account` is `1` or `2` and applies only to `claude`.
+- A slot needs `harness` and `model`. `account` is `1`, `2` or `3` and applies only to `claude`.
 - A file without `slots` reads as before: its reviewer entry is slot 1 only.
 - Slot 1 of the file gives the model and the thinking level of a reviewer on its harness and account. It comes before the entry of that harness.
 - The role models line, the `roles=` value of the handoff command and the section "Role models of the owner" name slot 1 `reviewer` and slots 2 to 4 `reviewer2` to `reviewer4`. Examples: `reviewer2: --harness agy --model gemini-4-neon-medium --thinking medium` in a line, `reviewer2:agy:gemini-4-neon-medium:medium` in a `roles=` value. A text without these keys parses as before.
@@ -249,9 +249,13 @@ with a control character or a lone surrogate, and the constants `NaN` and `Infin
   the harness chooses. An exact ID with no level takes the level of `models.json` the same way when the role models in
   force name a table name with no level. An agy row with no level exits with 2.
 - Active account: the root value `active` gives one account per account family, for example
-  `{"claude": "2", "codex": "2"}`. A row with one account needs no entry. Only the owner changes it, by hand or with
-  `python3 $S/model_table.py active <family> <account>`; `python3 $S/model_table.py active` shows it. The command
-  changes only that value. No program switches the account by itself.
+  `{"claude": "2", "codex": "2"}`. A row with one account needs no entry. Only the owner changes the active account.
+  The owner can edit the file, run `python3 $S/model_table.py active <family> <account>` or use the Role models panel of the Herdr app.
+  The panel runs `herdr-role-set --active` when the owner picks an account. Both commands change only `active`.
+  `python3 $S/model_table.py active` shows the active accounts. No program switches the account by itself.
+  An agent never calls `--active`. Only the owner runs `tenant-pi account login`, `adopt` or `use`.
+  `login` uses `model_table.py add` to add a missing slot to matching rows without changing `active`.
+  `use` changes the session default and the active account together. See [Accounts](../../docs/accounts.md).
 - `--account N` selects account N of the row for one launch, also with no `--model` when the role models in force or
   `models.json` name a table name, and for Pi. A role slot whose row has no account N is no match. An empty
   `--account` exits with 2.
@@ -286,7 +290,7 @@ with a control character or a lone surrogate, and the constants `NaN` and `Infin
   each launch, also one with no model. The `active` command waits at most 10 seconds for a lock file beside the
   table, refuses a file that changed while it ran or that has a duplicate key, and keeps the line endings. The lock
   keeps `active` commands apart; an editor does not take it, so an editor save in the same moment can be displaced.
-  Directly before the replace, `model-table.json.prev` gets the file from before the command.
+  The helper saves the current table as `model-table.json.prev` just before the replacement, even if the replacement fails.
 - Output: the JSON line and the pane record carry the field `table` (the name, the row, the account and the level).
 
 ## 3. Start
@@ -324,6 +328,10 @@ Standard error reports `model: <name> (from <model_source>)`, for example `(from
 The name is the handle for `ask.py` and `close.py`. Tell the user
 the name, harness, role, model and thinking level.
 
+You can start several panes of one role at once. All spaces share one pane creation lock per backend
+(`locks/spawn-<backend>.lock` in the state folder). Each launch waits up to 60 seconds for the lock.
+If the wait expires, `spawn.py` exits with 1 before it creates a pane. A dry run takes no lock.
+
 Before the agent starts, `spawn.py` sets the variables of the session in the shell
 of the new pane, so the agent and each command that it runs inherit them.
 `session_env` in the output shows them.
@@ -358,6 +366,9 @@ path needs only `hc` (or `herdr-core`), not `herdr-app`.
 On the `hc run` path the inputs, the name, the role prompt and the output line
 are the same. These points differ:
 
+- If `hc run` refuses a name with `name_taken` and gives no address, `spawn.py`
+  reads the names again and tries once more with a higher number.
+  `delegate.py` shows both names on standard error. The task goes only to the ready pane, once.
 - The new terminal gets the labels `herdr.space` and `herdr.tab`, so the app
   shows it as a pane in the space of the caller. Each role has one tab in a
   space, and a coordinator goes into the tab of the caller (`LAYOUT.md`,
@@ -872,7 +883,7 @@ An overview for people, with a picture of the Herdr app, is in
   meter cache, and prints one JSON line:
 
   ```json
-  {"version":1,"ok":true,"providers":{"copilot":{"models":["copilot/<id>"],"thinking":["minimal","low","medium","high","xhigh","max"]}},"table":{"version":1,"status":"ok","error":null,"active":{},"rows":[],"left_out":[],"labels":{}}}
+  {"version":1,"ok":true,"providers":{"copilot":{"models":["copilot/<id>"],"thinking":["minimal","low","medium","high","xhigh","max"]}},"table":{"version":1,"status":"ok","error":null,"active":{},"rows":[],"left_out":[],"labels":{},"set_active":true}}
   ```
 
   `models` holds each `github-copilot` model of the listing as `copilot/<id>`,
@@ -885,6 +896,9 @@ An overview for people, with a picture of the Herdr app, is in
     fault, one line of at most 300 characters). With `none` and `invalid`,
     `active`, `rows`, `left_out` and `labels` are empty. A helper with `table`
     accepts table labels and follows old labels.
+  - `table.set_active` is `true` for all three statuses. It tells the panel that
+    the helper supports `--active`. With an older helper that omits this field,
+    the panel shows the account without a drop-down.
   - `active` is the root `active` of the table. `rows` has one object per row
     with a label shape, in table order: `{"label","name","harness","family",
     "levels","needs_level","account","accounts","model","problem"}`. `levels`
@@ -900,6 +914,18 @@ An overview for people, with a picture of the Herdr app, is in
     the default effort of an `agy` label; `cause` says why `row` is `null`.
     The entry has room for one row. A label that follows two rows at other
     levels gives the first of them in table order, with its levels only.
+- `herdr-role-set --active <family> <account>` saves the owner's choice on the
+  computer of the space. An agent never calls `--active`. Only the owner runs
+  `tenant-pi account login`, `adopt` or `use`. An agent can read `tenant-pi account status`.
+  The command takes no other argument, not even `--dry-run`.
+  It uses the same lock and `.prev` file as `model_table.py active` (section
+  "Model table"). It lists no Copilot models, calls no `hc` command and starts
+  no pane. It reads the table again and prints one JSON line:
+  `{"version":1,"ok":true,"table":{...}}` (exit `0`). The `table` field has
+  the same form as in `--models`. Bad arguments or a table error leave the
+  table unchanged: `{"version":1,"ok":false,"error":"<one line>"}` (exit `2`).
+  With any other exit code or no answer, the helper may already have saved the
+  choice. Read the table again with `--models`.
 - `herdr-role-set --coordinator-tokens` is read-only. In one call (bounded by a
   20-second deadline) it lists live local terminals across all spaces, picks
   each space's coordinator (an explicit coordinator wins; otherwise the newest
@@ -920,6 +946,24 @@ An overview for people, with a picture of the Herdr app, is in
   Unverified ownership, unreadable descriptors or child listings, zero or
   multiple presence locks, a missing transcript, or no `/proc` (such as macOS)
   gives `null`.
+  For a Pi coordinator, the live `desktop-chat` child record of the terminal
+  (app `pi`, title the session ID, msg the session file) wins over the saved
+  session link when live `hc` agent metadata names Pi, the foreground
+  program is `pi`, and the foreground `argv` names no other agent. The `argv`
+  check reads the program of `argv[0]`, or the script after `node`, `nodejs`
+  or `bun`, as the Herdr app does. It does not read shell wrappers such as
+  `bash -lc`. The count comes from that one file: a regular file, not a link,
+  under `sessions` of a Pi agent directory, whose header has that ID and an
+  absolute working directory with the same real path as an absolute working
+  directory of the terminal. A record that is `null`, that
+  fails a check, or whose file has no turn after its last compaction gives
+  `null`. Without the record or the live Pi evidence, the saved-link count
+  stays. This count is for display only: `--coordinator-tokens`, and
+  `coordinator_tokens` and the preview of `--dry-run`. A real `--set` does not
+  read the record. The handoff decision, the notice and the revalidation use
+  the saved-link count only. A preview line that names a handoff or its skip
+  reason shows the saved-link count, marked `saved` when the display count
+  differs.
   `--set` and its `--dry-run` use the same coordinator fallback rule for
   `coordinator_tokens`, and require a single fallback candidate for handoff and
   role-models notice (two or more fallback candidates of any harness suppress
@@ -1018,7 +1062,15 @@ A handoff with no `--roles` carries no role models to the new coordinator. Use a
 
 A file of an earlier `handoff.py` can leave a code fence of the notes open to its end. In such a file, the readers read only the generated tail. The tail starts at the last heading "Open panes at the handoff" after which each fence closes. The sections "Role models of the owner" and "Free review" count only directly before that heading, with the whole lines of that writer. A closed example in the notes never counts. Neither does a section with other text, for example a state line with more text after `State: on.`. An example with exactly the lines of that writer, directly before that heading, counts: its text is the same as generated text. Without such a heading, the open fence hides each section.
 
-On herdr-core (Linux), `handoff.py` first scans your pane for long commands. A long command whose output the pane holds makes it wait `--job-wait` seconds (default 10). Then it exits 9, names each command with its PID and starts nothing. To wait for a build, give a larger `--job-wait`. A stdio tool server of Pi (an MCP server) is no long command: Pi holds the other end of its stdin and its stdout, and it ends with Pi. Pass `--allow-jobs <pid,...>` with `--owner-word "<words>"` only when the owner said, after that refusal, that the named commands can end with the pane. A PID that the job scan of the retry does not list exits 2. So does the PID of a file-output job that a ready watchdog keeps after the handoff: it does not end with the pane. The handoff can wait for the other commands before it learns this.
+On herdr-core, `handoff.py` first checks your pane for jobs. On Linux it waits for commands that need the pane to read their output. On macOS it waits for possible jobs, including commands that write to files. It skips `/usr/bin/caffeinate` without a command and stdio tool servers from the user configuration. This includes wrappers and children that share their streams. Two `/usr/sbin/lsof` checks must confirm that Pi or Claude Code holds both other ends of the same two pipes or sockets. Servers listed only in the project configuration still count as jobs. If jobs remain after `--job-wait` seconds (default 10), it exits 9, lists each command and process ID (PID), and starts nothing.
+
+On macOS, collect or stop tasks or name running watcher jobs (`delegate.py`, `watch.py`, Pi) with `--allow-jobs`; the ledger and result files stay.
+
+To wait for a build, give a larger `--job-wait`. After a refusal, ask the owner before letting any listed job end with the pane. For those jobs only, retry with `--allow-jobs <pid,...> --owner-word "<words>"`. A PID missing from the new scan gives exit 2. On Linux, a PID that a ready watchdog keeps also gives exit 2. The handoff can wait for other jobs before it learns this.
+
+Warning: If the macOS scan fails, the handoff stops with exit 9. Closing the pane can end jobs that the scan missed.
+
+Only if the owner accepts that risk after the refusal, retry with `--allow-jobs unknown --owner-word "<words>"`. If the scan now succeeds, that option gives exit 2. Check the jobs before trying again.
 
 Before the run, check that your pane runs no long command: a long command belongs in a worker pane (coordinator role, rule 2). Put each open question for the owner into the handoff file, in a section for the new coordinator, and open no question dialog in your last message before the run: the new coordinator gets the questions, not the owner.
 
@@ -1044,10 +1096,11 @@ On herdr-core (a pane of the Herdr app) the steps and the exits are the same, wi
 - Exclusion: before recording acceptance, the script checks your terminal identity, sets and verifies `skill.role=retired-coordinator`, then removes your local coordinator record. A retirement failure sends no work. If the journal append fails, the script attempts to close the verified candidate. It restores the old role only after confirming candidate closure and old identity. If either check fails, inspect both panes and the journal before taking action.
 - Task panes: directly after the recorded acceptance, the task panes of your terminal move to the new coordinator: `hc label <t> skill.coordinator=<new>` (`LAYOUT.md`, "Coordinator link"). Before the acceptance and in a rollback no link changes. A failed move prints one warning and changes neither the exit code, the journal nor the next step.
 - Questions: the successor owns any unanswered question. A blocked screen needs a successful, nonempty capture in the handoff file. If status, capture, or writing fails, the script keeps the original pane and directs the successor there. It does not send the question to the owner.
-- Long commands (Linux): the scan checks visible detached jobs under the verified terminal agent. An unreadable scan refuses before spawn. The script treats a process as a stdio tool server of Pi, and no job, when it is a direct child of Pi in a session of its own, and its stdin and stdout are two sockets whose other ends Pi holds. The processes in its session count as part of it. The script does not check what the server does. An interactive shell parent or a job with unverified output needs the bounded wait before spawn. Only existing regular-file or `/dev/null` outputs with `/dev/null` input qualify for retention. The script does not capture output. The scan excludes skill commands and in-session pipe-input helper trees. It does not cover later starts, same-session jobs, or jobs outside the visible ancestry.
-- Platform limit: the core handoff refuses an unsupported job scan, including native macOS without Linux `/proc`. This is not a verified empty scan. Herdr 1 uses its own pane protocol without this job check.
-- File-output jobs: a child checks the sender and terminal before confirming readiness. If preparation fails, jobs wait before spawn. A dead watcher with remaining jobs before commitment triggers candidate rollback. After commitment, the script stops only a verified terminal-root agent for retention. Failed protection keeps the job details and withholds automatic closure. The child waits for the handoff timeout plus bounded overhead, at most one day. No delivery result means no closure. With a result, it checks retirement before acknowledging. It requests closure at job end or after `--job-limit` seconds. An acknowledgment does not prove eventual closure.
-- Ordinary closure lets the running agent use its exit hooks. A failed kill permits another attempt only after a fresh identity check. A verified retry helper with no jobs waits up to 60 seconds for the sender to exit. If it cannot verify exit, it does not kill. Live harness cleanup may end the helper.
+- Long commands (Linux): the scan checks visible detached jobs under the verified terminal agent. An unreadable scan refuses before spawn. A stdio tool server must be a direct child of Pi and lead its own session. Normally Pi holds the other ends of two distinct sockets on stdin and stdout. Some servers move these sockets to private descriptors that close on exec. For this case, stdin must point to `/dev/null`, and stdout and stderr must share a third socket. Pi must hold all three peers. On native little-endian Linux x86-64 and arm64, the scan also checks for one thread reading the first private socket. Missing or unstable proof leaves the process on the job list. The scan checks the transport, not the messages. Processes in the server session count as part of it. Descendants in separate sessions remain jobs. An interactive shell parent or a job with unverified output needs the bounded wait before spawn. Only existing regular-file or `/dev/null` outputs with `/dev/null` input qualify for retention. The script does not capture output. The scan excludes skill commands and in-session pipe-input helper trees. It does not cover later starts, same-session jobs, or jobs outside the visible ancestry.
+- Jobs (macOS): `/bin/ps` lists the processes under the terminal root, including jobs under an interactive shell. The scan excludes the handoff, its ancestors, its own scan and processes that have ended. It cannot see later starts or processes outside that tree. It keeps no jobs after the handoff.
+- Other platforms: the core handoff refuses an unsupported job scan. Herdr 1 uses its own pane protocol without this job check.
+- File-output jobs (Linux): a child checks the sender and terminal before confirming readiness. If preparation fails, jobs wait before spawn. A dead watcher with remaining jobs before commitment triggers candidate rollback. After commitment, the script stops only a verified terminal-root agent for retention. Failed protection keeps the job details and withholds automatic closure. The child waits for the handoff timeout plus bounded overhead, at most one day. No delivery result means no closure. With a result, it checks retirement before acknowledging. It requests closure at job end or after `--job-limit` seconds. An acknowledgment does not prove eventual closure.
+- Ordinary closure lets the running agent use its exit hooks. A failed kill permits another attempt only after a fresh identity check. On Linux, a verified retry helper with no jobs waits up to 60 seconds for the sender to exit. If it cannot verify exit, it does not kill. Live harness cleanup may end the helper.
 - To show a pane to the user, use `hc read <address>` in place of `herdr agent read`.
 
 The command closes your own pane after a confirmed handoff; do not close it yourself. No later turn follows, so before you run it, close each task pane that is done and whose result you have (`python3 $S/close.py <name>`), except a pane that the user said to keep ("leave open", "HITL" or "I'll review"). When the state check of `dummies` shows `log: on`, add the page entry of your session before the run, as `dummies/LOG.md` says. Stop your own background waits on the other task panes before you run it, or let the new coordinator collect those replies with `ask.py <pane-id> --wait-only`. Your last message before the close is a short report in the active report format, with its Next block.
@@ -1327,7 +1380,7 @@ wait; tail -n +1 /tmp/scout.out /tmp/reviewer.out
 
 `spawn.py` starts each claude session in the `auto` permission mode. In that
 mode the agent decides on most commands itself. A model without that mode (for
-example Haiku) asks before each shell command. When an agent asks, it shows the
+example Haiku 4.5) asks before each shell command. When an agent asks, it shows the
 status `blocked`, and `ask.py` exits with 4. Show the question to the user and
 wait.
 

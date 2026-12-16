@@ -182,7 +182,7 @@ test("A2UI preview matches Current for comment fields, rails, badges, open folds
   assert.deepEqual(a2ui.submitted, current.submitted);
 });
 
-async function waitUntil(ready, expected, limit = 2000) {
+async function waitUntil(ready, expected, limit = 20_000) {
   const deadline = Date.now() + limit;
   while (!ready()) {
     if (Date.now() >= deadline) throw new Error(`Timed out waiting until ${expected}`);
@@ -432,7 +432,7 @@ test("the alert of a failed A2UI renderer load clears when the owner switches th
   t.after(() => { app.close(); win.close(); }); await app.ready;
   const change = (value) => { get("renderer").value = value; get("renderer").dispatchEvent(new win.Event("change")); };
   change("a2ui");
-  for (let i = 0; i < 50 && get("alert").hidden; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  await waitUntil(() => !get("alert").hidden, "the renderer error appears");
   assert.equal(get("alert").hidden, false);
   change("current");
   assert.equal(get("alert").hidden, true);

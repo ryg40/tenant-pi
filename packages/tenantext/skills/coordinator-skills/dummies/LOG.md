@@ -24,6 +24,8 @@ When you added the page entry, give its `added:` line above the outcome report. 
 
 **Next:**
 - **[a]** Owner decides: Approve the new profile, or ask for changes.
+    - The profile lets the service handle eight requests at once.
+    - Your approval lets the agent change the live service and check its health.
 - **[b]** Agent, after the owner approves the new profile: Change the profile and run the health check.
 
 Tell the users of the service about the wait before the change.
@@ -32,7 +34,7 @@ Tell the users of the service about the wait before the change.
 - `OUTCOME`: the result at the end of the session, in 12 words or less. It is also the `--summary` text of the page entry.
 - Items: include the subjects of the session with their final states. Restart item numbers at `1` and independent next-action labels at `a`, as `REPORT.md` says. Neither sequence has a count cap.
 - Each item names its real resources (a repository, an endpoint, an external tool, a URL) and the most important fact about them.
-- `**Warning:**`, `**Next:**`, the prose after the block and the URL rules are as in the report. Use no table at the end of the work.
+- `**Warning:**`, `**Next:**` with its context bullets, the prose after the block and the URL rules are as in the report. Use no table at the end of the work.
 
 ## The log page
 

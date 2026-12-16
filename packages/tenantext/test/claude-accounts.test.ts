@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
+import { fileEnv } from "./claude-file-fixture.ts";
 import test from "node:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
 import { meterState, setMeter } from "../shared/quota-meters.mjs";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountsRoot, AccountError, adopt, status, use } from "../shared/claude-accounts.mjs";
+import { accountsRoot, AccountError, adopt, login, status, use } from "../shared/claude-accounts.mjs";
 import { createAnthropicMeter } from "../extensions/anthropic-usage/accounts.ts";
 import { parseAnthropicSettings } from "../extensions/anthropic-usage/settings.ts";
 import { fileSharedStore, sharedReadingPath } from "../extensions/anthropic-usage/shared.ts";
@@ -20,7 +23,7 @@ const account = (name: string) => ({ accountUuid: `uuid-${name}`, emailAddress: 
 
 function fixtureHome() {
 	const home = mkdtempSync(join(tmpdir(), "claude-accounts-"));
-	const env = { HOME: home } as NodeJS.ProcessEnv;
+	const env = { HOME: home, ...fileEnv } as NodeJS.ProcessEnv;
 	mkdirSync(join(home, ".claude"), { recursive: true });
 	const credentials = join(home, ".claude", ".credentials.json"), claudeJson = join(home, ".claude.json");
 	const write = (path: string, value: unknown) => { mkdirSync(join(path, ".."), { recursive: true }); writeFileSync(path, JSON.stringify(value), { mode: 0o600 }); };
@@ -47,6 +50,11 @@ test("use saves the live login to its slot first, then changes only claudeAiOaut
 		assert.deepEqual(f.read(f.claudeJson), { oauthAccount: account("two"), projects: { kept: 1 }, theme: "dark" });
 		assert.equal(statSync(f.credentials).mode & 0o777, 0o600);
 		assert.equal(statSync(f.claudeJson).mode & 0o777, 0o600);
+
+		use("1", f);
+		f.write(f.credentials, { claudeAiOauth: { accessToken: renewed.accessToken } });
+		use("2", f);
+		assert.deepEqual(f.read(f.slot("1", ".credentials.json")).claudeAiOauth, renewed, "an incomplete live login does not replace the saved login");
 	} finally { f.done(); }
 });
 
@@ -71,6 +79,48 @@ test("use 3 saves the live login back to its own slot first, then makes slot 3 l
 	} finally { f.done(); }
 });
 
+test("a Claude sign-in respects the live slot at completion and protects both logins on cancellation or a duplicate", t => {
+	const f = fixtureHome();
+	t.after(f.done);
+	f.write(f.credentials, { claudeAiOauth: oauth("old"), kept: true });
+	f.write(f.claudeJson, { oauthAccount: account("one"), kept: true });
+	adopt("1", f);
+	f.write(f.slot("2", ".credentials.json"), { claudeAiOauth: oauth("two") });
+	f.write(f.slot("2", ".claude.json"), { oauthAccount: account("two") });
+	const signIn = (id: string, mode = "new") => login("1", { ...f, run: (_program, _args, { env }: { env: NodeJS.ProcessEnv }) => {
+		const dir = env.CLAUDE_CONFIG_DIR!;
+		assert.deepEqual(listFiles(dir), []);
+		f.write(join(dir, ".credentials.json"), { claudeAiOauth: oauth(mode) });
+		f.write(join(dir, ".claude.json"), { oauthAccount: { ...account(id), updated: true } });
+		if (mode === "switch") {
+			assert.throws(() => use("2", f), AccountError);
+			// An external client can still change the live account while the browser is open.
+			f.write(f.credentials, { claudeAiOauth: oauth("two") });
+			f.write(f.claudeJson, { oauthAccount: account("two") });
+			f.write(join(accountsRoot(f.env, f.home), "state.json"), { active: "2" });
+		}
+		return { status: mode === "cancel" ? 1 : 0 };
+	} });
+	f.write(f.credentials, { claudeAiOauth: oauth("renewed"), kept: true });
+	assert.equal(signIn("one").status, 0);
+	assert.deepEqual(f.read(f.claudeJson), { oauthAccount: { ...account("one"), updated: true }, kept: true });
+	assert.deepEqual(f.read(f.credentials), { claudeAiOauth: oauth("new"), kept: true });
+	assert.deepEqual(f.read(f.slot("1", ".credentials.json.prev")).claudeAiOauth, oauth("renewed"));
+	use("1", f);
+	assert.deepEqual(f.read(f.slot("1", ".credentials.json")).claudeAiOauth, oauth("new"));
+	assert.deepEqual(f.read(f.credentials), { claudeAiOauth: oauth("new"), kept: true });
+	const before = homeFiles(f.home);
+	assert.notEqual(signIn("one", "cancel").status, 0);
+	assert.deepEqual(homeFiles(f.home), before);
+	assert.throws(() => signIn("two", "duplicate"), AccountError);
+	assert.deepEqual(homeFiles(f.home), before);
+	assert.equal(signIn("one", "switch").status, 0);
+	assert.deepEqual(f.read(f.slot("1", ".credentials.json")).claudeAiOauth, oauth("switch"));
+	assert.deepEqual(f.read(f.credentials).claudeAiOauth, oauth("two"));
+	assert.deepEqual(f.read(f.claudeJson).oauthAccount, account("two"));
+	assert.equal(status(f).stateActive, "2");
+});
+
 test("use refuses with no write when the live login belongs to no slot", () => {
 	const f = fixtureHome();
 	try {
@@ -93,6 +143,7 @@ test("use refuses with no write when the live login belongs to no slot", () => {
 const snapshot = (paths: string[]) => paths.map(path => [path, readFileSync(path, "utf8")]);
 /** The names of every entry under a folder, sorted. A link is not followed. */
 const listFiles = (dir: string): string[] => readdirSync(dir, { recursive: true }).map(String).sort();
+const homeFiles = (home: string) => snapshot(listFiles(home).map(name => join(home, name)).filter(path => lstatSync(path).isFile()));
 
 test("use refuses with no write when the live files name different accounts", () => {
 	const f = fixtureHome();
@@ -142,10 +193,13 @@ test("use and adopt refuse with no write when CLAUDE_CONFIG_DIR is a slot folder
 	} finally { f.done(); }
 });
 
-test("adopt refuses over a slot, active or not, that holds another account", () => {
+test("adopt refuses a missing live account ID or a slot that holds another account", () => {
 	const f = fixtureHome();
 	try {
 		f.write(f.credentials, { claudeAiOauth: oauth("one") });
+		const incomplete = homeFiles(f.home);
+		assert.throws(() => adopt("1", f), AccountError);
+		assert.deepEqual(homeFiles(f.home), incomplete);
 		f.write(f.claudeJson, { oauthAccount: account("one") });
 		adopt("1", { env: f.env, home: f.home, now: NOW });
 		f.write(f.slot("2", ".credentials.json"), { claudeAiOauth: oauth("two") });
@@ -233,6 +287,77 @@ test("status reports real slot entries that also exist in ~/.claude as unshared,
 		assert.equal(serialized.includes("shared-secret-marker"), false);
 		assert.equal(serialized.includes("own-content-never-printed"), false);
 	} finally { f.done(); }
+});
+
+function commandHome() {
+	const f = fixtureHome();
+	const profile = join(f.home, "demo");
+	const env = { ...f.env, PI_CODING_AGENT_DIR: profile, PATH: process.env.PATH };
+	const runtime = fileURLToPath(new URL("bundle/cli.js", import.meta.resolve("@earendil-works/pi-coding-agent")));
+	const script = join(import.meta.dirname, "../scripts/account.mjs");
+	const select = (family: string, slot: string) => spawnSync(process.execPath, [script, runtime, "demo", "use", family, slot], { env });
+	const table = join(f.home, ".config/herdr-skill/model-table.json");
+	const rows = ["claude", "codex"].map(family => ({ alias: family, family, harness: family === "claude" ? family : "pi",
+		thinking: ["high"], accounts: { "1": { model: "first" }, "2": { model: "second" } } }));
+	f.write(table, { active: { claude: "1", codex: "1" }, rows });
+	f.write(f.credentials, { claudeAiOauth: oauth("one") });
+	f.write(f.claudeJson, { oauthAccount: account("one") });
+	adopt("1", f);
+	f.write(f.slot("2", ".credentials.json"), { claudeAiOauth: oauth("two") });
+	f.write(f.slot("2", ".claude.json"), { oauthAccount: account("two") });
+	for (const family of ["claude", "codex"] as const) setMeter(family, "2", false, f.home);
+	return { ...f, env, profile, select, table, rows };
+}
+
+test("account use changes just one family's default, meter and Role models selection at a time", t => {
+	const f = commandHome();
+	t.after(f.done);
+	const settings = join(f.profile, "settings.json"), auth = join(f.profile, "auth.json");
+	const original = { defaultProvider: "openai-codex", defaultModel: "sample", enabledModels: ["other"], kept: true };
+	f.write(settings, original);
+	const provider = "openai-codex-2";
+	const credentials = { [provider]: { type: "oauth", access: part("access"), refresh: part("renew"), expires: NOW, accountId: part("two") } };
+	f.write(auth, credentials);
+	assert.equal(f.select("claude", "2").status, 0);
+	assert.deepEqual(f.read(f.credentials).claudeAiOauth, oauth("two"));
+	assert.deepEqual(f.read(f.table), { active: { claude: "2", codex: "1" }, rows: f.rows });
+	assert.deepEqual(f.read(settings), original);
+	assert.equal(meterState("claude", "2", f.home), "enabled");
+	assert.equal(meterState("codex", "2", f.home), "disabled");
+	const before = snapshot([f.credentials, f.claudeJson, f.slot("1", ".credentials.json"), auth]);
+	assert.equal(f.select("codex", "2").status, 0);
+	assert.deepEqual(f.read(settings), { ...original, defaultProvider: provider, enabledModels: ["other", provider + "/sample"] });
+	assert.deepEqual(f.read(f.table), { active: { claude: "2", codex: "2" }, rows: f.rows });
+	assert.equal(meterState("codex", "2", f.home), "enabled");
+	assert.deepEqual(snapshot([f.credentials, f.claudeJson, f.slot("1", ".credentials.json"), auth]), before);
+});
+
+test("account use refuses an incomplete login, invalid table or running Claude slot before writing", async t => {
+	const f = commandHome();
+	t.after(f.done);
+	const check = () => {
+		const before = homeFiles(f.home);
+		assert.equal(f.select("claude", "2").status, 2);
+		assert.deepEqual(homeFiles(f.home), before);
+	};
+	const path = f.slot("2", ".credentials.json");
+	rmSync(path);
+	check();
+	f.write(path, { claudeAiOauth: oauth("two") });
+	f.write(f.slot("2", ".claude.json"), {});
+	check();
+	f.write(f.slot("2", ".claude.json"), { oauthAccount: account("two") });
+	const valid = f.read(f.table);
+	f.write(f.table, { rows: [], active: false });
+	check();
+	if (process.platform !== "linux") return;
+	f.write(f.table, valid);
+	const fake = join(f.home, "claude");
+	symlinkSync("/bin/sleep", fake);
+	const child = spawn(fake, ["30"], { env: { ...f.env, CLAUDE_CONFIG_DIR: f.slot("2", "") } });
+	t.after(() => child.kill());
+	await once(child, "spawn");
+	check();
 });
 
 test("account links control only the requested meter; Claude use enables it only after success", t => {

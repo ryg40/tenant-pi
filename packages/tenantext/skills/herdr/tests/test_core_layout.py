@@ -10,8 +10,10 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -59,7 +61,7 @@ class FakeCore:
         self.calls.append(args)
         if args[0] == "ls":
             want = [args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "--label"]
-            shown = [{"address": a} for a, t in self.terminals.items()
+            shown = [{"address": a, "name": t.get("name")} for a, t in self.terminals.items()
                      if (self.list_all or t["state"] == "live") and all(t["labels"].get(k) == v for k, v in want)]
             return 0, {"terminals": shown}, ""
         if args[0] == "get":
@@ -72,7 +74,12 @@ class FakeCore:
             self.terminals[args[1]]["labels"][k] = v
             return 0, {}, ""
         if args[0] == "run":
-            return 0, {"address": "t99"}, ""
+            name = args[args.index("--name") + 1]
+            if any(t.get("name") == name and _common.core_local(a) for a, t in self.terminals.items()):
+                return 1, {"error": {"kind": "name_taken"}}, "name_taken"
+            address = f"t{98 + len(self.did('run'))}"
+            self.terminals[address] = dict(terminal(address, name=name), created_ms=int(time.time() * 1000))
+            return 0, self.terminals[address], ""
         return 0, {}, ""
 
     def did(self, command):
@@ -142,6 +149,44 @@ class SayName(CoreCase):
         code, _ = self.spawn_run(terminal("t1"), "worker")
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(self.spawn_out)["say"], "proj/worker1")
+
+
+class ParallelLaunch(CoreCase):
+    def test_two_scouts_get_two_names_and_two_panes_fifty_times(self):
+        callers = (terminal("t1", space="sp1"), terminal("t2", space="sp2"))
+        r = dict(harness="claude", role="scout", model="m", model_source="request", thinking=None,
+                 session="subagent", access="read", web=False)
+        opts = dict(dry_run=False, start_timeout=5)
+        meet = threading.Barrier(2, timeout=5)
+
+        def launch(me):
+            meet.wait()  # both callers reach the name step together
+            spawn.spawn_in_app(me, r, opts, self.home, build)
+
+        def ready(*args, **kwargs):
+            meet.wait()  # the other caller must be able to create its pane before this agent is ready
+            return "idle"
+
+        with ThreadPoolExecutor(2) as pool, contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()), mock.patch.multiple(
+                    spawn, app_wait=ready, STATE_DIR=_common.STATE_DIR, system_prompt=lambda *args: "prompt"):
+            build = spawn.prepare_command(r, {}, self.home, unattended=False, extra=(), write=True)
+            for _ in range(50):
+                core = FakeCore(*callers, terminal("far/t2", name="proj-scout-7"))
+                with mock.patch.object(spawn, "hc", core), mock.patch.object(_common, "hc", core):
+                    pair = [pool.submit(launch, me) for me in callers]
+                    for call in pair:
+                        call.result()
+                self.assertEqual([c[0] for c in core.calls], ["ls", "run", "ls", "run"])
+                self.assertEqual({core.terminals[p]["name"] for p in ("t99", "t100")}, {"proj-scout-1", "proj-scout-2"})
+
+    def test_a_busy_space_times_out_before_creation(self):
+        me = terminal("t1")
+        core = FakeCore(me)
+        with spawn.creation_lock("core", False), mock.patch.object(spawn, "SPAWN_LOCK_SECONDS", 0):
+            code, run = self.spawn_run(me, "scout", core=core)
+        self.assertEqual(code, spawn.EXIT["failed"])
+        self.assertIsNone(run)
 
 
 class CoordinatorLink(CoreCase):

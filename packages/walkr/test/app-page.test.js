@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { brotliCompressSync, gunzipSync, gzipSync } from "node:zlib";
+import { JSDOM } from "jsdom";
 import { listen, request, useScratchDir } from "./server-fixtures.js";
 import { createAppReader, sourceHash } from "../src/app-files.js";
 import { tmpRoot } from "./tmp-root.js";
@@ -47,8 +48,8 @@ async function fixture(t, { build = true } = {}) {
   return { ...scratch, root: path.join(dir, "walkr", "compare"), feedbackRoot: path.join(dir, "walkr", "feedback"), reader: createAppReader({ root, appDir, srcDir }) };
 }
 
-async function serve(t, f, appPages) {
-  const s = await listen(t, f, { HUMAN_REVIEW_COMPARE_ROOT: f.root, HUMAN_REVIEW_FEEDBACK_ROOT: f.feedbackRoot }, { appPages, appReader: f.reader });
+async function serve(t, f, appPages, firstViewLimitMs) {
+  const s = await listen(t, f, { HUMAN_REVIEW_COMPARE_ROOT: f.root, HUMAN_REVIEW_FEEDBACK_ROOT: f.feedbackRoot }, { appPages, appReader: f.reader, firstViewLimitMs });
   const page = (await s.api("/_walkr/compare/api/page")).json.path;
   const shell = page.split("/").pop();
   return { ...s, page, shell, get: (route, headers = {}) => request(s.port, route, { headers }) };
@@ -87,8 +88,11 @@ test("the app page: the fallback page with the values of this run and the hash o
   assert.equal(normal(brOnly, s.shell), normal(answer, s.shell));
 });
 
+// These two tests need the server to draw the rows. Give the read the full test timeout.
+const ROW_READ_LIMIT_MS = 60_000;
+
 test("the app page draws the session list with each value escaped: a title is user content", async (t) => {
-  const s = await serve(t, await fixture(t), true);
+  const s = await serve(t, await fixture(t), true, ROW_READ_LIMIT_MS);
   const title = `<img src=x onerror="alert(1)"> & 'it'`;
   const options = [{ optionId: "a", label: "A", format: "text", content: "A" }, { optionId: "b", label: "B", format: "text", content: "B" }];
   const created = await s.api("/_walkr/compare/api/sessions", { method: "POST", body: { actionId: "escape-1", workflow: "cfn-options", title, brief: "A title.", options } });
@@ -96,6 +100,23 @@ test("the app page draws the session list with each value escaped: a title is us
   const list = /<ol id="sessions">([\s\S]*?)<\/ol>/.exec((await s.get(s.page)).text)?.[1] ?? "";
   assert.equal(/<span class="cmp-row-title">([^<]*)<\/span>/.exec(list)?.[1], "&lt;img src=x onerror=&quot;alert(1)&quot;&gt; &amp; &#39;it&#39;");
   assert.doesNotMatch(list, /<img|<script|\sstyle=/i);
+});
+
+test("the app page draws at most 20 rows of the session list, with the count and Load more", async (t) => {
+  const s = await serve(t, await fixture(t), true, ROW_READ_LIMIT_MS);
+  const options = [{ optionId: "a", label: "A", format: "text", content: "A" }, { optionId: "b", label: "B", format: "text", content: "B" }];
+  const create = (n) => s.api("/_walkr/compare/api/sessions", { method: "POST", body: { actionId: `many-${n}`, workflow: "cfn-options", title: `Session ${n}`, brief: "One of many.", options } });
+  const checkList = async (total, moreHidden) => {
+    const page = JSDOM.fragment((await s.get(s.page)).text);
+    assert.deepEqual(Array.from(page.querySelectorAll(".walkr-root script"), (script) => script.textContent), [SCRIPT]);
+    assert.equal(page.querySelectorAll("#sessions > li").length, 20);
+    assert.match(page.querySelector("#rowCount").textContent, new RegExp(`^20 of ${total}\\b`));
+    assert.equal(page.querySelector("#more").hidden, moreHidden);
+  };
+  for (let n = 1; n <= 20; n += 1) assert.equal((await create(n)).status, 200);
+  await checkList(20, true);
+  assert.equal((await create(21)).status, 200);
+  await checkList(21, false);
 });
 
 test("the app files: immutable names cached for a year, a stored encoding when accepted, nothing outside the map", async (t) => {

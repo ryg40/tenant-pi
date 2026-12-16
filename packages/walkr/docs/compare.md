@@ -28,13 +28,13 @@ A code change with no visual output works for other code too. The agent then use
 
 ## The page
 
-There is one page for all sessions. Its list is the history of the Compare sessions: see [The session list](#the-session-list).
+There is one page for all sessions. Its list shows the saved Compare and Feedback sessions: see [The session list](#the-session-list).
 The private URL belongs to one server run. A page that is open shows a new session without a new URL.
 
 | Part | Content |
 | --- | --- |
-| Bar | The foot logo and the theme-coloured `walkr` wordmark, Sessions, the session type, title and state, Newer, Older, Workflow, Renderer, View, Show all, Pickr on / Pickr off (for open Compare sessions in both Current and A2UI, and Feedback sessions with an open component preview) and Theme |
-| Session list | Every saved session of every type, the newest first: type, title, a short muted line `Herdr: <workspace> · Repo: <name>` when set (each part omitted when absent), time and state. A Compare row also shows your pick, New until you open it, and Round 2 or higher for a later round. The session header beside the workflow chip shows `Herdr space <workspace>` and `Repository <name> at <revision>` when set. |
+| Bar | The foot logo and the theme-coloured `walkr` wordmark, Sessions, the session type, title and state, Previous, Next, Workflow, Renderer, View, Show all, Pickr on / Pickr off (for open Compare sessions in both Current and A2UI, and Feedback sessions with an open component preview) and Theme |
+| Session list | The saved sessions of every type, those that need your answer first, 20 rows at a time, with a search field, `Load more` and the view `Archived` (see [The session list](#the-session-list)). A row has type, title, a short muted line `Herdr: <workspace> · Repo: <name>` when set (each part omitted when absent), time and state. A Compare row also shows your pick, New until you open it, and Round 2 or higher for a later round. The session header beside the workflow chip shows `Herdr space <workspace>` and `Repository <name> at <revision>` when set. |
 | Round line | Above the brief of a linked session: "Round 2. Earlier round:" and the title of the earlier session, and a "Next round:" line for each later round, oldest first. A title selects that session. See [Next rounds](#next-rounds). |
 | Stage | The options in their original order. Side by side adds Fold left, Fold right and Solo to each option head. |
 | Folded rail | A narrow button in the option's place, with its label and pick mark. Select it to open that option again. |
@@ -45,7 +45,7 @@ The private URL belongs to one server run. A page that is open shows a new sessi
 - In a window wider than 900 px, the bar stays at the top. When the area below the bar is at least 1244 px wide, the decision panel stands in a side column of 380 px on the right of the options. This is a window of at least 1268 px with a closed session list, or 1548 px with an open one. The options and the side column fill the height below Brief and answers. The side column scrolls on its own; the page does not scroll.
 - In a narrower area, the side column stands below the options: the stacked layout. Each option column then keeps at least 280 px of content height. When the window is too short for the columns and the side column together, the area below the bar scrolls; a taller window does not scroll. A window of 900 px or less also stacks the option columns, keeps no minimum height for a column body, and scrolls the whole page, the bar too.
 - The row of the note and the two buttons stays at the bottom of the side column (in the stacked layout, of the area below the bar) while the panel is in view. The note grows to at most 30 % of the window height, also when you drag its corner, so this row never covers all the cards; a longer note scrolls inside the field.
-- Workflow shows only the sessions of one workflow in the list, for example `logo-options`, or `All workflows`.
+- Workflow shows only the sessions of one workflow in the list, for example `logo-options`, or `All workflows`. It applies together with the search.
 - View changes the display: Side by side, or One option (with one tab for each option).
 - A 4-option session in Side by side shows the four options in a 2 x 2 grid on windows wider than 900 px (scrolling vertically inside the stage beside the side column in the wide layout, and scrolling with the main area below that). Folding any option (`Fold left`, `Fold right`, or `Solo`) switches to a single row of columns with narrow vertical rails; `Show all` restores the 2 x 2 grid. On a window of 900 px or less, all four options stack in one column. `One option` shows four tabs with the active option at full width.
 - Fold left and Fold right close one column into a rail with its label facing that direction. Open columns share the free width.
@@ -54,7 +54,7 @@ The private URL belongs to one server run. A page that is open shows a new sessi
 - On a narrow screen, options stack vertically only when none is folded. With folds, the rails and open options share one row.
 - A text session has a folded box with the original text above the options. Open it to compare. Current shows each version as clean text.
   The browser saves the view for each type.
-- Newer and Older step through the list.
+- `Previous` and `Next` step through the matching sessions in list order. They include sessions that the list does not draw yet.
 - Brief, answers and original shows the request, your answers before the start, the original text and the outcome of the agent.
 
 ### The app page (optional)
@@ -65,7 +65,7 @@ The same page can also come from a build of the SvelteKit app in `app/` of this 
 - The build: run `walkr build`. It needs Node.js 24; the server runs on Node.js 20.19.0 or newer. `WALKR_NODE` names a Node.js 24 executable; else `walkr build` uses this Node.js when it is version 24, then `node` on `PATH`, then the folders of nvm, fnm, Volta and asdf and the Homebrew `node@24`. It runs `npm ci --ignore-scripts --include=dev` in `app/` only when `app/node_modules` does not match `app/package-lock.json`. `walkr build --if-needed` does nothing when the current build is a build of the source. `walkr build --no-install` never runs npm.
 - The build folder is `app/build/`. Each build goes in a folder with the hash of its source as its name: the files of `app/` and the page code of `src/` that the app loads. The link `current` names the build that the server sends, and `previous` the build before it, so an open page still loads its files after a new build. A build removes only the older build folders that no link names. One build runs at a time; a second `walkr build` stops at once and changes nothing.
 - The load chain: the app is one JS file and one CSS file, and the fallback page names both, so the browser asks for the whole first view at once. `walkr build` adds a preload link for each entry and page node of the Vite client manifest, its static imports and its CSS, that the fallback page does not name yet. A script at the top of the fallback page, before the stylesheets, restores the saved theme and starts the first read of the sessions while the page loads, and the page code takes that answer once. The build stops with exit 3 when the manifest is missing, names no entry, or names an entry with no file.
-- The first view: the server draws the markup of `src/compare.html` with the rows of the session list into the fallback page, at the marker `<!--walkr-page-->`. The browser paints it when the stylesheets are in, before the JS. After the bundle evaluates, the route reads the drawn rows, removes the static copy and mounts the Svelte components with those rows in one frame so there is no flash and no second largest paint. With no session, or a read that fails or exceeds its time limit, the server draws nothing and the app draws the page. The time of a row is in the local time of the server until the JS draws it in the local time of the browser.
+- The first view: the server draws the markup of `src/compare.html` with the first 20 rows of the session list into the fallback page, at the marker `<!--walkr-page-->`. The browser paints it when the stylesheets are in, before the JS. After the bundle evaluates, the route reads the drawn rows, removes the static copy and mounts the Svelte components with those rows in one frame so there is no flash and no second largest paint. With no session, or a read that fails or exceeds its time limit, the server draws nothing and the app draws the page. The time of a row is in the local time of the server until the JS draws it in the local time of the browser.
 - The Feedback view and the A2UI preview renderer are not in the bundle: when a Feedback session opens or the user switches Renderer to A2UI, the page code loads `/_walkr/compare/feedback.js` or `/_walkr/compare/compare-a2ui.js`, the same files as the classic page.
 - Exit codes of `walkr build`: 0 done, 2 a wrong argument, 3 a failed build (the current build stays), 4 no Node.js 24 or no npm.
 - The fallback: with the switch off, with no build, or with a build that the server cannot read or that is not a build of the source, the server sends the classic page at that request. The server checks the source hash of the current build again at most each 2 seconds, so after a `git pull` that changes the source and no new build, the classic page comes back within that time. `install.sh` of the kit and of this package run `walkr build --if-needed`. To go back to the classic page, set `HUMAN_REVIEW_APP=0` (or remove `walkr` from `appPages`) and restart the server.
@@ -90,14 +90,25 @@ Zoom changes only the display. The levels are 25%, 33%, 50%, 67%, 75% and 100%.
 
 ## The session list
 
-The list shows the saved Compare sessions of the Compare root, the newest first. A session is one saved record.
+The list shows the saved Compare and Feedback sessions. A session is one saved record.
+The sessions that wait for your answer come first. The other sessions follow.
+Each group shows the newest session first, by creation time. The search, the workflow filter and the view `Archived` keep this order.
+
+The page checks for changes every 2 seconds. A new round can move an old Feedback session into the first group.
+When you answer, the session moves into the second group. The page keeps your selection and focus.
 
 - A session keeps pick, comment and submit.
+- The list starts with up to 20 rows. `Load more` below the list adds the next 20. If a change moves the row with keyboard focus past the last visible row, the list extends to include it. The line beside it says how many rows the list draws, for example `20 of 45 sessions`.
+- The search field above the list finds each session, also one that the list does not draw. Each word of the search must be in the title, the origin (the Herdr space or the repository), the workflow or the session ID. The case has no effect.
+- `Archive` on a row takes the session out of the list and out of the waiting count. The record does not change, and a direct link still opens the session. An agent that waits for the session still gets your answer. A new round of an archived Feedback session puts it back in the list.
+- `Archived` above the list shows the archived sessions. `Restore` puts a session back in the list. `Delete` removes it from the disk for good. The question names the title or, for an unreadable record, the session ID. Only an archived session has `Delete`.
+- The page asks before it archives a session that still needs an answer or waits for the agent. An agent may still wait for the session. When you delete such a session, the `wait` command of the agent ends with exit code 1 and the error `NOT_FOUND`. The text tells the agent not to create the session again.
+- The [mirror](../mirror/README.md) is read-only: its rows have no action.
 - With no session, the page shows how to start one.
-- The page reads only the Compare root. A record that it cannot read, for example of a newer schema, gives one row with its error code; the page changes no record.
+- The page reads only the Compare root and the Feedback root. For a record that Walkr cannot read, the row shows the error code. Both `Archive` and `Delete` ask first and warn that Walkr cannot read the record.
 - A saved record of a retired mode (the Core state file, the Double archive, a Trainer dataset) stays on disk untouched. No Walkr code reads it, so it gives no row and no error.
 
-The page shows each time in the local time of your browser, as `YYYY-MM-DD HH:MM`. The list sorts by the creation time of the session.
+The page shows each time in the local time of your browser, as `YYYY-MM-DD HH:MM`.
 
 ## Pick, comment and submit
 
@@ -421,7 +432,7 @@ For tests only, not a setting: `SERVR_SSH_COMMAND` replaces the program `ssh`, a
 
 ## Data contract
 
-One record for each session: `<root>/sessions/<session-id>/session.json`.
+One record for each session: `<root>/sessions/<session-id>/session.json`, or `<root>/archive/<session-id>/session.json` for an archived session.
 The record is JSON with `schema: "walkr-compare-session"`, `version: 1`, and a `checksum` of the rest of the record.
 
 | Field | Content |
@@ -441,18 +452,23 @@ The record is JSON with `schema: "walkr-compare-session"`, `version: 1`, and a `
 - Default root: `~/.local/.walkr/compare`. `HUMAN_REVIEW_COMPARE_ROOT` overrides it. Tests and trials use a disposable directory.
 - The root must be a canonical absolute path. Missing root directories are created with mode 0700.
   The root must belong to the current user and must not be group or world writable.
-- The root, its ancestors, the `sessions` directory and each session directory must not be symlinks.
+- The root, its ancestors, the `sessions` and `archive` directories and each session directory must not be symlinks.
   Directories need mode 0700. Records need mode 0600 and one hard link.
-- Session IDs are `YYYYMMDDTHHMMSSZ-<12 hex>`, so the list order is the time order.
+- Session IDs start with the creation time: `YYYYMMDDTHHMMSSZ-<12 hex>`.
 - Writes go to a temporary file in the session directory, then `fsync`, `rename`, and a directory `fsync`.
-- Records are never deleted. A session directory without a record is an interrupted create; it is kept.
+- Archive and restore move the session directory between `sessions` and `archive` with one `rename`. The record keeps its bytes, so it has no field for the archive.
+- Only `Delete` of the page removes a record, and only from `archive`. The directory first gets the name `.deleted-<session-id>`, so no reader finds it while its files go.
+- A session directory without a record is an interrupted create; it is kept.
 
 ### Idempotency and recovery
 
-- Each mutation carries an `actionId`. The same action and request returns the first result. The same action with another request returns `ACTION_CONFLICT`.
+- `create`, `submit` and `outcome` carry an `actionId`. The same action and request returns the first result. The same action with another request returns `ACTION_CONFLICT`.
 - A second Submit for a submitted session, from any action, returns `outcome: "already-submitted"` with the first result.
-- `COMMIT_UNCERTAIN`, network loss, or an unreadable answer leave a request unresolved.
+- For Submit, Expand and Respond, `COMMIT_UNCERTAIN`, network loss or an unreadable answer leave the request unresolved.
   The page keeps it in browser storage and offers a retry of the same request. Reload never sends it automatically.
+- Archive, Restore and Delete send `{}` without an action ID. The page reads the list again and keeps no request for a retry.
+  If the session already sits in the requested place, Archive or Restore returns `replay: true`. After a successful Delete, a repeat returns `NOT_FOUND`.
+- A repeated `create` with the same action ID also finds an archived session. After a delete, the action ID is free: the same request makes a new session.
 - A server restart keeps every session. After a restart, `walkr-compare open` prints the new page URL.
 
 ## A public origin behind a reverse proxy
@@ -472,7 +488,7 @@ A request with the public host (the name, and the port only when the key names o
 
 - It reaches only the Compare and Feedback routes and the theme files. `/health` answers 403.
 - The agent token is never valid. `api/capabilities`, `api/page`, `POST api/sessions`, `received` and `outcome` answer 401 also with the right agent token, and a view gives no page path.
-- A page write (Compare: `seen`, `submit`; Feedback: `seen`, `expand`, `respond`) needs an `Origin` header equal to the public origin. A write with no `Origin` or another origin gets 403.
+- A page write (Compare: `seen`, `submit`, `archive`, `restore`, `delete`; Feedback: `seen`, `expand`, `respond`, `archive`, `restore`, `delete`) needs an `Origin` header equal to the public origin. A write with no `Origin` or another origin gets 403.
 - The policy of an HTML option names the public origin with `https` in `frame-ancestors`.
 - With the key `publicOrigin`, the page has the links of the sections of servr and `Log out` in its bar, as through servr on loopback. With only the old key, it has none.
 - The page secret in the page address is valid for one run of the Walkr server. After a restart, an old page address fails; `/walkr` gives the new one.
@@ -482,18 +498,22 @@ A page of the public origin shows all sessions, as the local page does.
 
 ## HTTP interface
 
-All Compare routes sit under `/_walkr/compare/` and refuse query strings. The Host must be loopback or an exact `HUMAN_REVIEW_ALLOWED_HOSTS` entry. A loopback connection peer may send a loopback Host (`127.0.0.1`, `localhost`, `[::1]`) with any port for the Compare and Feedback routes and the theme files `/theme.css` and `/theme.js`, so a local front such as servr or a Sheprd tunnel can pass the page with its own Host. The health check `/health` still needs the port of the Walkr server in the Host. Feedback uses `/_walkr/feedback/`. A request that only this any-port rule admits has one more rule for the page writes `seen` and `submit`: after the credential check, an `Origin` header that is present must be an HTTP origin with the host name and the port of the Host (compared in lower case, with a numeric port), or the write gets 403. A write without `Origin` passes. A request that the own port or an allowed host admits has no Origin check. A request with the host of the public origin has the rules of [A public origin behind a reverse proxy](#a-public-origin-behind-a-reverse-proxy). With the old variable `HUMAN_REVIEW_HOSTED=1`, each Compare route answers 403 `HOSTED_UNSUPPORTED`: hosted mode is retired.
+All Compare routes sit under `/_walkr/compare/` and refuse query strings. The Host must be loopback or an exact `HUMAN_REVIEW_ALLOWED_HOSTS` entry. A loopback connection peer may send a loopback Host (`127.0.0.1`, `localhost`, `[::1]`) with any port for the Compare and Feedback routes and the theme files `/theme.css` and `/theme.js`, so a local front such as servr or a Sheprd tunnel can pass the page with its own Host. The health check `/health` still needs the port of the Walkr server in the Host. Feedback uses `/_walkr/feedback/`. A request that only this any-port rule admits has one more rule for the page writes (`seen`, `submit`, `archive`, `restore` and `delete`): after the credential check, an `Origin` header that is present must be an HTTP origin with the host name and the port of the Host (compared in lower case, with a numeric port), or the write gets 403. A write without `Origin` passes. A request that the own port or an allowed host admits has no Origin check. A request with the host of the public origin has the rules of [A public origin behind a reverse proxy](#a-public-origin-behind-a-reverse-proxy). With the old variable `HUMAN_REVIEW_HOSTED=1`, each Compare route answers 403 `HOSTED_UNSUPPORTED`: hosted mode is retired.
 
 | Route | Credential | Purpose |
 | --- | --- | --- |
 | `GET api/capabilities` | Agent | `{ compare: 1, rootId }` |
 | `GET api/page` | Agent | The private page path of this server run |
 | `POST api/sessions` | Agent | Create a session; returns the page path with the session ID as the fragment |
-| `GET api/sessions` | Agent or page | The session list, oldest first |
+| `GET api/sessions` | Agent or page | The session list, oldest first, without the archived sessions |
 | `GET api/sessions/<id>` | Agent or page | One record |
-| `GET api/history` | Agent or page | `{ rows }`: one row for each Compare session, newest first. A row has `ref` (the session ID), `type` (`compare`), `title`, `time` and the fields of the session list. A record that cannot be read gives a row with `error` and `state`. |
+| `GET api/history` | Agent or page | `{ rows }`: one row for each Compare and Feedback session that is not archived. Sessions that wait for the owner come first, then the others. Each group shows the newest session first. The mirror adds `readOnly: true`. A row has `ref` (the session ID), `type` (`compare` or `feedback`), `title`, `time` and the fields of the session list. A record that cannot be read gives a row with `error` and `state`. |
 | `POST api/sessions/<id>/seen` | Page only | `{}`; saves the first look |
 | `POST api/sessions/<id>/submit` | Page only | `{ actionId, pick, comments?, note?, nextRound?, pickr? }`. `nextRound` is `@feedback`, or a `roundId` of the `nextRounds` of the session; leave it out to end the comparison. A session of round 20 refuses each `nextRound`. `pickr` holds up to 50 part marks on options of the session. |
+| `GET api/archive` | Agent or page | The same rows for the archived sessions |
+| `POST api/sessions/<id>/archive` | Page only | `{}`; moves the session to the archive. A repeat answers with `replay: true`. |
+| `POST api/sessions/<id>/restore` | Page only | `{}`; moves the session back to the list. A repeat answers with `replay: true`. |
+| `POST api/sessions/<id>/delete` | Page only | `{}`; deletes an archived session for good. A session in the list gets 409 `INVALID_TRANSITION`. Each later call for the session gets 404. |
 | `POST api/sessions/<id>/received` | Agent | `{}`; saves `receivedAt` one time and returns `{ receivedAt, replay }`. A later call returns the same time. An open session gets 409 `INVALID_TRANSITION`; the page credential gets 403. |
 | `POST api/sessions/<id>/outcome` | Agent | `{ actionId, summary }`; only after a submitted result, once |
 | `GET g/<capability>` | None (capability URL) | The page |
@@ -501,7 +521,7 @@ All Compare routes sit under `/_walkr/compare/` and refuse query strings. The Ho
 | `GET o/<capability>/<id>/<optionId>` | None (capability URL) | The document of one HTML option, for its frame and the frame of its preview |
 | `GET o/<capability>/<id>/next/<roundId>` | None (capability URL) | The document of the HTML `preview` of one next round, for the frame of its preview |
 
-The agent credential cannot submit or mark a session as seen.
+The agent credential cannot submit, mark a session as seen, archive, restore or delete.
 It can confirm that it received a submitted result (`received`) and save its outcome. The page credential cannot send these two writes.
 The agent relays the page URL to you, so it can reach the page credential.
 This split guards against mistakes, not against a hostile or steered agent. Option content is untrusted and can try to steer the agent.
@@ -512,9 +532,9 @@ The policy also has `frame-ancestors 'self'` and the origin of the request, so o
 
 ### The A2UI socket
 
-`GET /_walkr/compare/a/<capability>` upgrades to an RFC 6455 WebSocket (`Sec-WebSocket-Version: 13`, no extension, no subprotocol) so a local panel can draw the decision surface of each open Compare session and send the owner's submit.
+`GET /_walkr/compare/a/<capability>` upgrades to an RFC 6455 WebSocket (`Sec-WebSocket-Version: 13`, no extension, no subprotocol). A local panel can draw the decision surface of each open Compare session outside the archive and send the owner's submit.
 
-- **What it shows**: on connect, one A2UI v1.0 `createSurface` per open session of the root, newest first. Each surface uses the session ID as its `surfaceId` (at most 64 characters) and the content of `decisionMessages()` with its size fallback plus one `Text` component bound to `/status` for error messages. While at least one socket is open, one shared poll reads open sessions once a second; a new open session gets `createSurface` within 2 seconds, and a session that closes (a submit on the page or another socket, or a removal) gets `deleteSurface` within 2 seconds. After `deleteSurface`, a surface ID needs a new `createSurface` before any update.
+- **What it shows**: on connect, one A2UI v1.0 `createSurface` per open session outside the archive, newest first. Each surface uses the session ID as its `surfaceId` (at most 64 characters) and the content of `decisionMessages()` with its size fallback plus one `Text` component bound to `/status` for error messages. While a socket is open, one shared poll reads the list once a second. A new or restored open session gets `createSurface` within 2 seconds. A submit, archive or removal gives `deleteSurface` within 2 seconds. After `deleteSurface`, a surface ID needs a new `createSurface` before any update.
 - **Local only**: the upgrade listener admits only a loopback `Host` with this server's port and a loopback peer. A local front `Host` of another port, a host in `HUMAN_REVIEW_ALLOWED_HOSTS`, the host of the public origin, `HUMAN_REVIEW_HOSTED=1`, the read-only mirror, any query or fragment, and any `Origin` header are refused with a plain HTTP error response and never reach the request handlers.
 - **Capability**: `<capability>` is the secret of the private page path `g/<capability>` of this server run, compared in constant time. A wrong capability gets the same 404 as a wrong page path. The socket has submit rights only (never create, `received`, `outcome` or `seen`); the agent token is not a socket credential.
 - **Limits**: at most 4 open sockets (a fifth upgrade gets 503), a 10-second handshake timeout, a 1 MiB send queue per socket (a slower client is closed with 1008), at most 8 live surfaces per connection, at most 4 new surfaces, 8 messages and 64 KB of UTF-8 per server frame (each checked with `checkA2uiMessages()` before sending), and masked client text frames with `FIN` only of at most 16 KiB (over 16 KiB closes with 1009 before reading the payload; binary, continuation, fragmented and unmasked frames close with 1003/1002). Open sockets count as server use and keep the server alive past the 45-minute idle exit; server shutdown closes each socket with 1001.
@@ -551,6 +571,8 @@ refused create requests, the frame policy, hosted refusal, and the page with its
 - The agent can reach the page credential through the URL that it relays.
 - One page credential reads and submits every session of the root. There is no per-session page.
 - One server process owns a root. Two servers on the same root are not supported; the record check refuses outside changes but is not a lock.
+- The page reads the rows of all sessions at each poll and draws a part of them, so the answer of `api/history` grows with the list. An archived session is not in that answer.
+- A delete has no undo.
 - A result is final after Submit. There is no edit and no second round in the same session. A new round is still a new session, now linked to the earlier one through `previous`.
 - Rendering of a template or a diagram is the work of the agent. Walkr does not parse CloudFormation and does not check that a diagram matches its template.
 - The background server stops after the idle time of `HUMAN_REVIEW_IDLE_MS` (default 45 minutes) when no page is open. A `/health` check does not count as use. The server also stops when its state directory or its `server-entry.js` file is deleted. The page URL then changes.

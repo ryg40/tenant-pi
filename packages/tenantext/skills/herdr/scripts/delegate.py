@@ -235,20 +235,27 @@ def show(panes):
         print(f"close: {pane['close']}")
 
 
-def ledger_register(address, opts):
+def ledger_register(pane, opts):
     """Record the task in the task ledger of the space, claimed for this process in the same write (--held): this
     process sends and waits, so no row asks for a second send (herdr-core)."""
     if not os.environ.get("HC_TERMINAL_ID"):
         return
-    code, out = run(["watch.py", "--register", "--pane", address, "--prompt-file", opts["task"], "--result",
+    code, out = run(["watch.py", "--register", "--pane", pane["pane_id"], "--prompt-file", opts["task"], "--result",
                      opts["result"], "--timeout", str(opts["timeout"]), "--held"], timeout=60)
     data = spawned(out or "")
-    if code != 0 or not isinstance(data.get("key"), str) or not isinstance(data.get("space"), str) \
-            or not isinstance(data.get("files"), dict):
+    watcher = data.get("watcher")
+    registered = (code == 0 and isinstance(data.get("key"), str) and isinstance(data.get("space"), str)
+                  and isinstance(data.get("files"), dict))
+    if sys.platform == "darwin" and not (registered and isinstance(watcher, dict) and watcher.get("pid") == os.getpid()
+                                        and watcher.get("boot") and watcher.get("start") and watcher.get("host")):
+        fail("send", "watch.py", code or EXIT["error"], out, [pane],
+             "nothing was sent. Check the task ledger before trying again.", sent=False)
+    if not registered:
         print("ledger: the task has no record in the task ledger of the space, so another coordinator cannot "
               "collect it. The flow goes on.", file=sys.stderr, flush=True)
         return
-    LEDGER.update(key=data["key"], space=data["space"], files=data["files"], watcher=this_process())
+    LEDGER.update(key=data["key"], space=data["space"], files=data["files"],
+                  watcher=watcher if sys.platform == "darwin" else this_process())
 
 
 def ledger_publish(code):
@@ -403,7 +410,7 @@ def flow():
         fail("spawn", "spawn.py", code if code != 0 else EXIT["error"], out,
              [pane] if address else launched(out, STATE["spawn_err"]), nxt, sent=False)
 
-    ledger_register(address, opts)
+    ledger_register(pane, opts)
     try:
         send_and_wait(address, pane, opts)
     except SystemExit as end:
@@ -456,13 +463,12 @@ def send_and_wait(address, pane, opts):
     # wait
     STATE["step"] = "wait"
     code, out = run(["watch.py", "--pane", address, "--file", opts["result"], "--timeout", str(opts["timeout"]),
-                     "--blocked"], timeout=opts["timeout"] + GRACE)
+                     "--blocked", *ledger], timeout=opts["timeout"] + GRACE)
     if code != 0:
         nxt = {
             EXIT["timeout"]: f"the result file is not ready yet. Run watch.py again with the same file: `{watch}`.",
-            EXIT["blocked"]: "show the screen text to the user; do not answer it yourself (in a space with "
-                             "auto-approval on, the watcher answers agy permission cards, so this screen is not one "
-                             f"that it answers). After the decision, wait again with `{watch}`.",
+            EXIT["blocked"]: "show the screen text to the user; do not answer it yourself. "
+                             f"After the decision, wait again with `{watch}`.",
         }.get(code, f"read the error of watch.py, then wait with `{watch}`.")
         fail("wait", "watch.py", code, out, [pane], nxt)
 

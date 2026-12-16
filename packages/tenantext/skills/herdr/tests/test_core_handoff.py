@@ -12,6 +12,7 @@ import json
 import os
 import select
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,8 @@ class FakeScripts:
         self.sent = []  # (target, prompt) of each ask.py call
 
     def Popen(self, cmd, **kwargs):
+        if cmd[0] == "/bin/ps":
+            return self.core.ps
         # The intermediate process that starts the helper and exits.
         self.helpers.append(types.SimpleNamespace(address=cmd[-1], space=cmd[-2],
                                                   after_kill=bool(self.core.did("kill"))))
@@ -55,6 +58,8 @@ class FakeScripts:
         return types.SimpleNamespace(wait=lambda timeout=None: 0)
 
     def run(self, cmd, **kwargs):
+        if cmd[0] == "/usr/sbin/lsof":
+            return subprocess.CompletedProcess(cmd, 0, self.core.channels, b"")
         script = os.path.basename(cmd[1])
         self.calls.append(script)
         if script == "spawn.py":
@@ -760,8 +765,63 @@ class CoreHandoff(CoreCase):
                 self.assertNotIn("diagnostic-marker", text)
                 self.assertNotIn(handoff.QUESTION_SECTION, text)
 
+    def mac_transfer(self, ps, *extra, channels=b""):
+        coordinator_record("t1")
+        core = FakeCore(dict(terminal("t1", role="coordinator"), pid=95681))
+        core.channels = channels
+        core.ps = mock.MagicMock()
+        core.ps.__enter__.return_value = types.SimpleNamespace(pid=95685, returncode=0, communicate=lambda **_: (ps, b""))
+        with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(os, "getpid", return_value=95684), \
+                mock.patch.object(os, "kill", return_value=None):
+            code, _ = self.handoff(core, extra=("--job-wait", "1", *extra))
+        return code, any(call[1] == "t1" for call in core.did("kill"))
+
+    def test_mac_approval_for_a_shell_does_not_end_its_child_job(self):
+        # macOS 27.3 ps: the handoff and a shell are siblings. The shell has another process under it.
+        ps = (b"95681 1 Ss   Python\n95682 95681 S    bash\n95683 95682 S    sleep\n"
+              b"95684 95681 S    Python\n95685 95684 R    ps\n")
+        owner = ("--owner-word", "end the listed jobs")
+        self.assertEqual(self.mac_transfer(ps, "--allow-jobs", "95682", *owner), (EXIT["jobs_running"], False))
+        self.assertEqual(self.mac_transfer(ps, "--allow-jobs", "unknown", *owner), (EXIT["usage"], False))
+        self.assertEqual(self.mac_transfer(ps, "--allow-jobs", "95682,95683", *owner), (EXIT["done"], True))
+
+    def test_mac_incomplete_scan_does_not_end_unseen_jobs_without_permission(self):
+        ps = b"95681 1 Ss   Python\n95684 95681 S    Python\n95685 95684 R    ps\n"
+        disconnected = ps + b"95683 95682 S    sleep\n"
+        for broken in (ps.split(b"95684", 1)[0], ps.replace(b"95681 1", b"95689 1"),
+                       ps + b"95682 95681\n", disconnected):
+            self.assertEqual(self.mac_transfer(broken), (EXIT["jobs_running"], False))
+            self.assertEqual(self.mac_transfer(broken, "--allow-jobs", "unknown", "--owner-word", "accept the risk"),
+                             (EXIT["done"], True))
+        self.assertEqual(self.mac_transfer(disconnected, "--allow-jobs", "unknown"), (EXIT["usage"], False))
+
+    def test_mac_piped_job_stays_protected_unless_verified_as_a_user_stdio_server(self):
+        # macOS 27.3, Pi StdioTransport: the wrapper and child share the two socket ends.
+        ps = (b"95681 1 S    claude\n95682 95681 Ss   bash\n95683 95682 S    cat\n"
+              b"95684 95681 S    Python\n95685 95684 R    ps\n")
+        streams = (b"f0\0tunix\0d0x7e98560853868480\0n->0x20a4da2aebfc780e\0\n"
+                   b"f1\0tunix\0d0x405ecd7e5bebc12d\0n->0x8f42a735fe8ab61d\0\n")
+        channels = (b"p95681\0\nf12\0tunix\0d0x20a4da2aebfc780e\0n->0x7e98560853868480\0\n"
+                    b"f14\0tunix\0d0x8f42a735fe8ab61d\0n->0x405ecd7e5bebc12d\0\n"
+                    b"p95682\0\n" + streams + b"p95683\0\n" + streams)
+        parents = {95681: 1, 95682: 95681, 95683: 95682}
+        launch = {95681: ("/bin/claude", ("claude",)),
+                  95682: (os.path.realpath("/bin/bash"), ("/bin/bash", "-c", "cat; :"))}
+        server = {"mcpServers": {"probe": {"command": "/bin/bash", "args": ["-c", "cat; :"]}}}
+        project = {"mcpServers": {"other": {"command": "/bin/bash", "args": ["-c", "other; :"]}},
+                   "projects": {os.getcwd(): server}}
+        with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=self.home), \
+                mock.patch.multiple(handoff, mac_launch=launch.get, _mac_process=lambda pid: (parents[pid], "1797408256.703103")), \
+                mock.patch.object(os, "getsid", return_value=95682):
+            for scope, config, expected in (("project", project, (EXIT["jobs_running"], False)),
+                                            ("user", server, (EXIT["done"], True))):
+                with self.subTest(scope=scope):
+                    with open(os.path.join(self.home, ".claude.json"), "w") as f:
+                        json.dump(config, f)
+                    self.assertEqual(self.mac_transfer(ps, channels=channels), expected)
+
     def test_unknown_and_unsupported_scans_refuse_before_spawn(self):
-        for platform, coverage in (("linux", "unknown"), ("darwin", "unsupported")):
+        for platform, coverage in (("linux", "unknown"), ("freebsd", "unsupported")):
             coordinator_record("t1")
             with mock.patch.object(handoff.sys, "platform", platform), \
                     mock.patch.object(handoff, "long_commands", self.real_scan):
@@ -1208,6 +1268,79 @@ class LongCommands(CoreCase):
                 with mock.patch.object(handoff.os, "listdir", side_effect=only_fixture_processes):
                     jobs = handoff.long_commands(self.ident(agent))
                 self.assertCountEqual([j["pid"] for j in jobs], [kids[i] for i in expected])
+
+    @unittest.skipUnless(sys.platform == "linux" and os.uname().machine in ("x86_64", "aarch64")
+                         and sys.maxsize > 2**32, "requires a supported Linux read syscall")
+    def test_diverted_stdio_needs_a_private_reader_and_three_live_pi_peers(self):
+        # This process holds Pi's ends. The child saves the wire in SDK order, away from standard fds.
+        code = '''
+import fcntl, os, socket, sys, threading, time
+mode = sys.argv[1]
+local = socket.socketpair()
+request, reply = [fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 11) for fd in (0, 1)]
+os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+os.dup2(2, 1)
+if mode == 'inherited': os.set_inheritable(reply, True)
+if mode == 'extra': os.dup(reply)
+def reader():
+    os.write(2, f'{threading.get_native_id()} {request} {reply}\\n'.encode())
+    if mode != 'idle': os.read(reply if mode == 'reverse' else request, 1)
+threading.Thread(target=reader, daemon=True).start()
+time.sleep(60)
+'''
+        agent = (os.getpid(), handoff.proc_stat(os.getpid())[4])
+        visible = [str(agent[0])]
+        listdir = os.listdir
+        comm = handoff.proc_comm
+
+        def scan():
+            with mock.patch.object(os, 'listdir', lambda p: visible if p == '/proc' else listdir(p)), \
+                    mock.patch.object(handoff, 'proc_comm', lambda p: 'pi' if p == agent[0] else comm(p)):
+                return handoff.scan_jobs(agent)
+
+        expected = {}
+        for mode in ('server', 'idle', 'reverse', 'inherited', 'extra', 'closed'):
+            with self.subTest(mode=mode):
+                pairs = [socket.socketpair() for _ in range(3)]
+                for parent, child in pairs:
+                    self.addCleanup(parent.close)
+                    self.addCleanup(child.close)
+                p = self.proc([sys.executable, '-c', code, mode], start_new_session=True,
+                              stdin=pairs[0][1], stdout=pairs[1][1], stderr=pairs[2][1])
+                for _, child in pairs:
+                    child.close()
+                pairs[2][0].settimeout(5)
+                with pairs[2][0].makefile('rb') as ready:
+                    tid, request, reply = map(int, ready.readline().split())
+                visible.append(str(p.pid))
+                denied = False
+                if mode != 'idle':
+                    # The announcement precedes read. Check the kernel independently of the scanner.
+                    fd = reply if mode == 'reverse' else request
+                    read_nr = {'x86_64': '0', 'aarch64': '63'}[os.uname().machine]
+                    deadline = time.monotonic() + 5
+                    while True:
+                        try:
+                            with open(f'/proc/{p.pid}/task/{tid}/syscall') as syscall:
+                                fields = syscall.read().split()
+                        except PermissionError:
+                            denied = True
+                            break
+                        if len(fields) == 9 and fields[0] == read_nr and int(fields[1], 16) == fd:
+                            break
+                        if time.monotonic() >= deadline:
+                            self.fail(f'{mode}: thread {tid} did not enter read({fd})')
+                if mode == 'server' and not denied:
+                    self.assertEqual(scan(), ('no_jobs', [], ''))
+                else:
+                    if mode == 'closed':
+                        pairs[1][0].close()
+                    expected[p.pid] = 'gate'
+                    status, jobs, detail = scan()
+                    self.assertEqual((status, detail), ('jobs_found', ''))
+                    self.assertEqual({j['pid']: j['plan'] for j in jobs}, expected)
+                    if mode == 'server':
+                        self.skipTest('kernel denied thread syscall access; verified gate only')
 
     def test_freeze_stops_only_the_owned_child_of_the_given_start(self):
         child = self.proc(["sleep", "30"])

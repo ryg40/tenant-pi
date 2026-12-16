@@ -1347,6 +1347,9 @@ main.chat > .chat { display: flex; flex: 1 1 auto; flex-direction: column; min-h
   gap: 9px;
   width: 100%;
 }
+.chat .owner-rail-slot [data-a2ui-id^="open_text_"] {
+  white-space: pre-wrap;
+}
 .chat .owner-rail-slot [data-a2ui-id="left"] > [data-a2ui-id^="open_text_"] {
   font-weight: 600;
 }

@@ -81,7 +81,7 @@ async function flushAsync() {
 }
 
 describe('Walkr app chrome behaviors', () => {
-	it('filters sessions by workflow, switches sessions, steps with Newer/Older, toggles the list and switches option tabs', async () => {
+	it('filters sessions by workflow, switches sessions, steps with Previous and Next, toggles the list and switches option tabs', async () => {
 		const s1 = makeSession(S1, 'cfn-options', 'Older CFN session');
 		const s2 = makeSession(S2, 'text-revision', 'Newer text session');
 		const rows = [
@@ -107,8 +107,8 @@ describe('Walkr app chrome behaviors', () => {
 		const app = mount(Page, { target });
 		await flushAsync();
 
-		// Both sessions listed, newest first.
-		const sessionButtons = () => [...document.querySelectorAll('#sessions button')] as HTMLButtonElement[];
+		// Both sessions wait for an answer. The newest comes first.
+		const sessionButtons = () => [...document.querySelectorAll('#sessions li > button')] as HTMLButtonElement[];
 		expect(sessionButtons().map((b) => b.dataset.session)).toEqual([S2, S1]);
 
 		// Selecting the newest session updates aria-current, URL hash, and session head.
@@ -120,7 +120,7 @@ describe('Walkr app chrome behaviors', () => {
 		expect((document.getElementById('newer') as HTMLButtonElement).disabled).toBe(true);
 		expect((document.getElementById('older') as HTMLButtonElement).disabled).toBe(false);
 
-		// Older steps to S1; Newer steps back to S2.
+		// Next steps to S1. Previous steps back to S2.
 		(document.getElementById('older') as HTMLButtonElement).click();
 		await flushAsync();
 		expect(window.location.hash).toBe(`#${S1}`);
@@ -167,6 +167,39 @@ describe('Walkr app chrome behaviors', () => {
 		expect(tabs[1].getAttribute('aria-selected')).toBe('true');
 		expect(document.querySelector('#stage > [data-option="b"]')).not.toBeNull();
 
+		unmount(app);
+	});
+
+	it('connects Load more, search and the Archive question to the session list', async () => {
+		const id = (n: number) => `20261208T1000${String(n).padStart(2, '0')}Z-${String(n).padStart(12, '0')}`;
+		const row = (n: number) => ({ ref: id(n), sessionId: id(n), type: 'compare', workflow: 'cfn-options', title: `Session ${n}.`, time: '2026-12-08T11:00:00.000Z', status: 'open', isNew: false, updatedAt: 'x' });
+		const listed = Array.from({ length: 21 }, (_, at) => row(at + 1));
+		const posts: string[] = [];
+		window.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			if (init?.method === 'POST') posts.push(String(input));
+			return { ok: true, status: 200, json: async () => ({ rows: listed }) } as Response;
+		}) as typeof fetch;
+		document.body.innerHTML =
+			'<template id="walkr-sections"></template><template id="walkr-guides"></template><div class="walkr-root"></div>';
+		const app = mount(Page, { target: document.querySelector('.walkr-root') as HTMLElement });
+		const rows = () => document.querySelectorAll('#sessions [data-session]');
+		const act = (name: string) => document.querySelector(`#sessions [data-act="${name}"]`) as HTMLButtonElement;
+		await vi.waitFor(() => expect(rows()).toHaveLength(20));
+		(document.getElementById('more') as HTMLButtonElement).click();
+		flushSync();
+		expect(rows()).toHaveLength(21);
+
+		const search = document.getElementById('search') as HTMLInputElement;
+		search.value = 'Session 21.';
+		search.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		expect(rows()).toHaveLength(1);
+		act('archive').click();
+		flushSync();
+		expect(document.querySelector('.cmp-row-question')?.textContent).toMatch(/\bagent\b/i);
+		expect(posts).toEqual([]);
+		act('confirm').click();
+		await vi.waitFor(() => expect(posts).toEqual([`/_walkr/compare/api/sessions/${id(21)}/archive`]));
 		unmount(app);
 	});
 

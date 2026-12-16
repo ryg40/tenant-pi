@@ -2,8 +2,11 @@
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,6 +43,26 @@ class ScratchTests(unittest.TestCase):
             with self.subTest(folder=str(folder)):
                 self.refused(folder)
         self.assertFalse((self.home / '.human-review').exists())
+
+    @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('node'), 'requires macOS and Node')
+    def test_stop_ends_the_scratch_server_and_spares_the_wrong_process_in_its_record(self):
+        scratch = walkr_phone.check_scratch(str(self.base / 'new'), home=self.home)
+        env = walkr_phone.form_env(scratch, 'classic', walkr_phone.free_port(), app=False)
+        env['HUMAN_REVIEW_IDLE_MS'] = '15000'  # Bound cleanup on failure, beyond the wait for stop.
+        record = Path(env['HUMAN_REVIEW_STATE_DIR']) / 'server.json'
+        with subprocess.Popen(['node', walkr_phone.WALKR / 'src/server-entry.js'], env=env) as server, \
+                subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'],
+                                 env=env, stdin=subprocess.PIPE) as other:
+            for _ in range(100):
+                if record.is_file() and record.stat().st_size:
+                    break
+                time.sleep(0.05)
+            data = json.loads(record.read_text())
+            self.assertEqual(server.pid, data['pid'])
+            record.write_text(json.dumps({**data, 'pid': other.pid}))
+            walkr_phone.stop(env, scratch, False)
+            self.assertEqual(0, server.wait(timeout=5))
+            self.assertIsNone(other.poll())
 
     def test_a_new_folder_is_marked_and_a_child_environment_outside_it_is_refused(self):
         scratch = walkr_phone.check_scratch(str(self.base / 'new'), home=self.home)

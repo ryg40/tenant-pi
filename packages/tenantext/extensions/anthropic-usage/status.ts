@@ -1,6 +1,7 @@
+import { AccountError } from "../../shared/claude-accounts.mjs";
 import { detectAnthropicCredentials, SOURCE_LABELS, type AnthropicCredential, type AnthropicPlan, type AnthropicSourceId, type DetectOptions } from "./detect.ts";
 import type { AnthropicUsageSettings } from "./settings.ts";
-import type { SharedStore } from "./shared.ts";
+import { ATTEMPT_MS, type SharedStore } from "./shared.ts";
 import { fetchAnthropicUsage, type AnthropicUsageResult, type AnthropicWindow } from "./usage.ts";
 
 export const ANTHROPIC_STATUS_EVENT = "tenantext:anthropic:status";
@@ -38,9 +39,13 @@ export type Fetcher = (credential: AnthropicCredential, signal: AbortSignal) => 
 
 /** Try each active credential until one is accepted. Any failure but a refused login stops the walk: the next token would fail the same way. */
 export async function probeAnthropic(detect: DetectOptions, signal: AbortSignal, fetcher: Fetcher = fetchAnthropicUsage): Promise<AnthropicProbe> {
+	return probeCredentials(detectAnthropicCredentials(detect), signal, fetcher);
+}
+
+async function probeCredentials(credentials: AnthropicCredential[], signal: AbortSignal, fetcher: Fetcher = fetchAnthropicUsage): Promise<AnthropicProbe> {
 	const tried: AnthropicProbe["tried"] = [];
 	let last: AnthropicProbe = { tried };
-	for (const credential of detectAnthropicCredentials(detect)) {
+	for (const credential of credentials) {
 		if (signal.aborted) break;
 		const result = await fetcher(credential, signal);
 		tried.push({ source: credential.source, detail: credential.detail, error: result.success ? undefined : result.error });
@@ -68,7 +73,7 @@ export function createAnthropicStatus(options: AnthropicStatusOptions) {
 	let lastGood: AnthropicStatusSnapshot | undefined;
 	let pending: Promise<AnthropicStatusSnapshot> | undefined;
 	let controller: AbortController | undefined;
-	let stopped = false;
+	let stopped = false, retryAt = 0;
 	// `shared`: the windows came from the shared reading. `waiting`: another client asked less than five minutes ago.
 	let fromShared = false, waiting = false;
 	const publish = () => { if (!stopped) options.emit(ANTHROPIC_STATUS_EVENT, structuredClone(snapshot)); };
@@ -81,8 +86,20 @@ export function createAnthropicStatus(options: AnthropicStatusOptions) {
 		}
 		if (pending) return pending;
 		const now = clock(), pollMs = settings.pollSeconds * 1000;
-		// The shared reading belongs to the Claude Code login. A meter that uses the Pi login asks on its own.
-		const login = options.shared ? detectAnthropicCredentials({ ...options.detect(), sources: settings.sources, now })[0] : undefined;
+		// A render or an early turn must not prompt for Keychain access.
+		if (!force && (now < retryAt || (snapshot.checkedAt && now - snapshot.checkedAt < (minimumMs ?? pollMs)))) {
+			publish(); return Promise.resolve(snapshot);
+		}
+		let credentials: AnthropicCredential[];
+		try { credentials = detectAnthropicCredentials({ ...options.detect(), sources: settings.sources, now }); }
+		catch (error) {
+			if (!(error instanceof AccountError)) throw error;
+			probe = undefined; fromShared = waiting = false;
+			retryAt = clock() + pollMs;
+			snapshot = { checkedAt: clock(), staleAfter: pollMs * 2, state: "error", windows: [], error: error.message };
+			publish(); return Promise.resolve(snapshot);
+		}
+		const login = credentials[0];
 		const shared = login?.source === "claude-code" ? options.shared : undefined;
 		if (shared && login) {
 			const reading = shared.read();
@@ -95,13 +112,17 @@ export function createAnthropicStatus(options: AnthropicStatusOptions) {
 		const age = now - snapshot.checkedAt;
 		if (!force && snapshot.checkedAt && age < (minimumMs ?? pollMs)) { publish(); return Promise.resolve(snapshot); }
 		// Only one client asks in five minutes. The others take its reading on a later refresh.
-		if (shared && !shared.claim(now)) { waiting = true; publish(); return Promise.resolve(snapshot); }
+		if (shared && !shared.claim(now)) {
+			waiting = true;
+			retryAt = (shared.read().attemptAt ?? now) + ATTEMPT_MS;
+			publish(); return Promise.resolve(snapshot);
+		}
 		waiting = false;
 		controller = new AbortController();
 		const signal = controller.signal;
 		pending = (async () => {
 			try {
-				probe = await probeAnthropic({ ...options.detect(), sources: settings.sources, now: clock() }, signal, options.fetcher);
+				probe = await probeCredentials(credentials, signal, options.fetcher);
 				if (stopped || signal.aborted) return snapshot;
 				const staleAfter = settings.pollSeconds * 2000;
 				fromShared = false;

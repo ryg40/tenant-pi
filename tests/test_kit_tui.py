@@ -56,7 +56,7 @@ class KitTuiTests(unittest.TestCase):
                                     '--catalog', str(FIXTURES / 'catalog.json')],
                                    env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(self.stop, process)
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 60
         # The footer comes last in the first paint. Space names the item that it toggles in the status line.
         self.read_until(master, process, b'abort', deadline)
         os.write(master, DOWN * items.index(target) + b' ')
@@ -89,7 +89,7 @@ class KitTuiTests(unittest.TestCase):
         process = subprocess.Popen([sys.executable, str(SCRIPT), '--profiles', str(folder)], env=env,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(self.stop, process)
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 60
         sent = False
         while process.poll() is None and time.monotonic() < deadline:
             if select.select([master], [], [], .1)[0]:

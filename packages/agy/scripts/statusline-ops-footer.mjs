@@ -8,7 +8,7 @@
  *   - the model row (antigravity/<model> and the effort, the token totals and the cost of the session)
  *   - the folder and Git row (cwd, branch, changed files, worktrees, agent state, duration)
  *   - the context bar (sys, prompt, assistant, think, tools, free, the threshold marks)
- *   - the quota rows of the active Pi profile, one row per provider family (Codex, Claude, Copilot, Antigravity)
+ *   - the quota rows of the active Pi profile, one row per provider family (Codex, Claude, Copilot, Antigravity), one row for each Claude account
  *   - the memory and service rows (OpenViking, OpenKnowledge through okknow, servr)
  *   - while ask.py or watch.py of the herdr skill waits on another pane for this pane: one row that names each wait
  *     (see watchLine)
@@ -379,6 +379,10 @@ function spawnScript(args) {
 
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const USAGE_ATTEMPT_MS = 5 * 60_000;
+const usageInterval = () => clamp(
+    profileSettings("anthropic-usage")?.pollSeconds ?? readJson(join(PI_AGENT, "anthropic-usage", "settings.json"))?.pollSeconds,
+    60, 3600, 3600,
+  ) * 1000;
 const usagePath = (slot, dir = CACHE) => join(dir, slot ? `usage-${slot}.json` : "usage.json");
 const quotaPath = name => join(CACHE, `${name}.json`);
 const quotaDue = (now, stored, pollMs) => {
@@ -409,14 +413,17 @@ function profileExtension(name) {
 }
 
 async function accountStore() {
+  const store = await load("shared/claude-accounts.mjs").catch(() => load("claude-code/scripts/claude-accounts.mjs")).catch(() => undefined);
+  if (!store) return;
   try {
-    // A tenantext checkout of before the shared/ folder has the module in claude-code/scripts/.
-    const store = await load("shared/claude-accounts.mjs").catch(() => load("claude-code/scripts/claude-accounts.mjs"));
     const root = store.accountsRoot();
     const sources = store.slotSources(root);
     const live = sources?.find(s => s.active);
-    return live ? { store, root, sources, live, switchedAt: store.readState(root)?.switchedAt ?? 0 } : undefined;
-  } catch { return undefined; }
+    return sources ? { store, root, sources, live, switchedAt: store.readState(root)?.switchedAt ?? 0 } : undefined;
+  } catch {
+    // Never fall back to the unnumbered cache during an interrupted switch.
+    return { sources: [] };
+  }
 }
 
 function ownReading(source, dir = CACHE) {
@@ -431,6 +438,11 @@ const usageDue = (now, at, pollMs, limits, own) =>
 export function slotLimits(source, now, pollMs, active = false, cacheDir = CACHE) {
   const slot = source?.slot, own = ownReading(source, cacheDir);
   const at = num(own?.at), limits = Array.isArray(own?.limits) ? own.limits : [];
+  if (own?.loginError) {
+    if (now - own.attemptAt >= Math.max(pollMs, USAGE_ATTEMPT_MS)) spawnScript(["--refresh-usage", ...(slot ? [slot] : [])]);
+    const label = slot ? `Claude${slot}${active ? "*" : ""}` : "Claude";
+    return { state: "error", checkedAt: own.attemptAt, account: { label, order: 900 + Number(slot ?? 0), state: "error", windows: [] } };
+  }
   if (usageDue(now, at ?? -Infinity, pollMs, limits, own)) spawnScript(["--refresh-usage", ...(slot ? [slot] : [])]);
   if (at === undefined || now - at > 24 * 3_600_000) return undefined;
   const windows = limits.map(l => {
@@ -452,6 +464,10 @@ export function slotLimits(source, now, pollMs, active = false, cacheDir = CACHE
 async function anthropicRows(now, pollMs) {
   if (!profileExtension("anthropic-usage")) return undefined;
   const accounts = await accountStore();
+  if (accounts && !accounts.sources.length) return {
+    state: "error", summary: "error", checkedAt: now, staleAfter: 2 * pollMs, source: "claude-code", route: { state: "unknown" },
+    accounts: [{ label: "Claude", order: 900, state: "error", windows: [] }],
+  };
   if (!accounts) {
     const one = slotLimits(undefined, now, pollMs, false);
     if (!one) return undefined;
@@ -465,7 +481,7 @@ async function anthropicRows(now, pollMs) {
   if (!items.length) return undefined;
   const rows = items.map(i => i.account).sort((a, b) => a.order - b.order);
   const checkedAt = Math.min(...items.map(i => i.checkedAt));
-  const state = rows.some(a => a.state === "ok") ? "ok" : "unknown";
+  const state = rows.some(a => a.state === "error") ? "error" : rows.some(a => a.state === "ok") ? "ok" : "unknown";
   return {
     state, summary: state, checkedAt, staleAfter: 2 * pollMs + USAGE_ATTEMPT_MS,
     source: "claude-code", route: { state: "unknown" }, accounts: rows,
@@ -497,15 +513,21 @@ async function refreshUsage(slot) {
   if (slot && !source) return;
   await withLock(slot ? `usage-${slot}` : "usage", async () => {
     const previous = ownReading(source) ?? {};
-    if (Date.now() - (num(previous.attemptAt) ?? 0) < USAGE_ATTEMPT_MS) return;
-    writeJson(usagePath(slot), { ...previous, attemptAt: Date.now() });
+    const minimum = previous.loginError ? Math.max(USAGE_ATTEMPT_MS, usageInterval()) : USAGE_ATTEMPT_MS;
+    if (Date.now() - (num(previous.attemptAt) ?? 0) < minimum) return;
+    writeJson(usagePath(slot), { ...previous, attemptAt: Date.now(), loginError: false });
     const { detectAnthropicCredentials } = await load("extensions/anthropic-usage/detect.ts");
     const env = source && !source.active ? { ...process.env, CLAUDE_CONFIG_DIR: source.configDir } : process.env;
-    let credential = detectAnthropicCredentials({ sources: ["claude-code"], env })[0];
-    if (!credential && source?.renewable) {
-      if (accounts.store.claimRenew(CACHE, slot, Date.now())) await accounts.store.renewSlot(source.configDir);
-      credential = detectAnthropicCredentials({ sources: ["claude-code"], env })[0];
+    let credential, inactive = false;
+    try {
+      credential = detectAnthropicCredentials({ sources: ["claude-code"], env, onInactiveClaude: () => { inactive = true; } })[0];
+    } catch {
+      writeJson(usagePath(slot), { attemptAt: Date.now(), loginError: true, account: source?.accountKey });
+      return;
     }
+    // Only the official client renews. Read the result on the next poll, not a second time now.
+    if (inactive && source?.renewable && accounts.store.claimRenew(CACHE, slot, Date.now()))
+      await accounts.store.renewSlot(source.configDir);
     if (!credential) return;
     const response = await fetch(USAGE_URL, {
       method: "GET",
@@ -882,10 +904,7 @@ async function collect(input, now, modules, cache) {
     criticalPercent: num(meterFile.criticalPercent) ?? 90,
     systemPromptWarningTokens: Number(process.env.PI_FOOTER_SYS_WARN) || 60_000,
   };
-  const usagePollMs = clamp(
-    profileSettings("anthropic-usage")?.pollSeconds ?? readJson(join(PI_AGENT, "anthropic-usage", "settings.json"))?.pollSeconds,
-    60, 3600, 3600,
-  ) * 1000;
+  const usagePollMs = usageInterval();
 
   cache.scan = typeof input.transcript_path === "string" && input.transcript_path
     ? scanTranscript(input.transcript_path, cache.scan) : freshScan("");

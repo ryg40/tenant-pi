@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { renderFakeCursor } from "@earendil-works/pi-tui";
 import { createNextPrompt, type Dependencies } from "../extensions/next-prompt/index.ts";
-import { acceptedText, parseReport, suggestFromBranch, suggestFromReport } from "../extensions/next-prompt/report.ts";
+import { acceptedText, type Action, parseReport, suggestFromBranch, suggestFromReport } from "../extensions/next-prompt/report.ts";
 import { SETTINGS_EVENT } from "../src/next-prompt-settings.ts";
 
 const REPORT = [
@@ -176,13 +176,15 @@ test("detailed report syntax 1 gives the first Agent action only when no restric
   }
 });
 
-interface ReaderCase { name: string; text: string; class: "report" | "ambiguous" | "missing"; draft?: string | null; dialog?: string }
+interface ReaderCase { name: string; text: string; class: "report" | "ambiguous" | "missing"; draft?: string | null; dialog?: string; actions?: Action[] }
 
 test("the report reader gives the class of the case table, and the draft of a report follows its actions", () => {
   const { cases } = JSON.parse(readFileSync(new URL("./report-reader-cases.json", import.meta.url), "utf8")) as { cases: ReaderCase[] };
   assert.ok(cases.length > 0);
   for (const entry of cases) {
-    const status = parseReport(entry.text).status;
+    const parsed = parseReport(entry.text);
+    const { status } = parsed;
+    if (entry.actions) assert.deepEqual(parsed.status === "next" && parsed.actions, entry.actions, entry.name);
     assert.equal(status === "next" || status === "none" ? "report" : status, entry.class, entry.name);
     // A dialog entry: the report that opened the question tool, the answer, then the final message.
     const branch = entry.dialog === undefined ? [user("go"), assistant(entry.text)] : [user("go"),

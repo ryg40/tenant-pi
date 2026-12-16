@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { fileEnv } from "./claude-file-fixture.ts";
 import test from "node:test";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,7 +36,7 @@ function fixtureHome(active: string, slots: string[] = ["1", "2"]) {
 	const seen = join(home, "seen");
 	write(join(home, "fakebin", "claude"), `#!/bin/sh\nprintf '%s\\n%s\\n' "\${CLAUDE_CONFIG_DIR-unset}" "\${CLAUDE_ACCOUNT_SLOT-}" > '${seen}'\n`, 0o755);
 	const makeEnv = (extra: Record<string, string> = {}) => {
-		const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, PATH: `${join(home, "fakebin")}:${process.env.PATH}`, ...extra };
+		const env: NodeJS.ProcessEnv = { ...process.env, ...fileEnv, HOME: home, PATH: `${join(home, "fakebin")}:${process.env.PATH}`, ...extra };
 		delete env.XDG_STATE_HOME;
 		if (!("CLAUDE_CONFIG_DIR" in extra)) delete env.CLAUDE_CONFIG_DIR;
 		return env;
@@ -58,7 +60,7 @@ function fixtureHome(active: string, slots: string[] = ["1", "2"]) {
 		const [configDir, slot] = readFileSync(seen, "utf8").split("\n");
 		return { configDir, slot };
 	};
-	return { home, store, seen, write, json, start, startAs, run, runAs, done: () => rmSync(home, { recursive: true, force: true }) };
+	return { home, store, seen, write, json, start, startAs, run, runAs, makeEnv, done: () => rmSync(home, { recursive: true, force: true }) };
 }
 
 test("the other slot keeps its own login and account, keeps a real file, and starts claude in the slot folder", () => {
@@ -147,19 +149,20 @@ test("claude3 refuses when slot 3 has no login, and it changes no file", () => {
 	} finally { f.done(); }
 });
 
-test("with slot 3 active, the launchers of slots 1 and 2 each run in their own slot folder", () => {
+test("with slot 3 active, parallel launches of slots 1 and 2 each run in their own slot folder", async () => {
 	const f = fixtureHome("3", ["1", "2", "3"]);
 	try {
 		const dir1 = join(f.store, "1"), dir2 = join(f.store, "2");
 		const creds1Before = readFileSync(join(dir1, ".credentials.json"), "utf8");
 		const creds2Before = readFileSync(join(dir2, ".credentials.json"), "utf8");
 
-		const seen1 = f.runAs("claude1", ["auth", "status"]);
-		assert.equal(seen1.configDir, dir1);
-		assert.equal(seen1.slot, "1");
-		const seen2 = f.runAs("claude2", ["auth", "status"]);
-		assert.equal(seen2.configDir, dir2);
-		assert.equal(seen2.slot, "2");
+		f.write(join(f.home, "fakebin", "claude"), '#!/bin/sh\nprintf "%s:%s" "$CLAUDE_ACCOUNT_SLOT" "$CLAUDE_CONFIG_DIR"\n', 0o755);
+		const start = async (slot: string) => {
+			const link = join(f.home, "fakebin", "claude" + slot);
+			symlinkSync(script, link);
+			return (await promisify(execFile)(link, ["auth", "status"], { env: f.makeEnv() })).stdout;
+		};
+		assert.deepEqual(await Promise.all([start("1"), start("2")]), [`1:${dir1}`, `2:${dir2}`]);
 
 		assert.equal(readFileSync(join(dir1, ".credentials.json"), "utf8"), creds1Before);
 		assert.equal(readFileSync(join(dir2, ".credentials.json"), "utf8"), creds2Before);

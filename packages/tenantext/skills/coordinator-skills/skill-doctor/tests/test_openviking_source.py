@@ -192,10 +192,11 @@ class OpenVikingSourceTest(unittest.TestCase):
         self.assertEqual([], [header for _, header in elsewhere.seen if header])
 
     def test_without_an_answering_server_the_default_run_uses_the_local_files_and_openviking_fails(self):
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
-        self.configure(port)
+        # Hold the port without listening so both runs get a connection refusal.
+        probe = socket.socket()
+        self.addCleanup(probe.close)
+        probe.bind(("127.0.0.1", 0))
+        self.configure(probe.getsockname()[1])
         project = self.tmp / "claude" / "projects" / "project"
         project.mkdir(parents=True)
         records = [

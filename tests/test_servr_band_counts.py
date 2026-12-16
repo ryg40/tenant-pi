@@ -69,6 +69,13 @@ class WalkrCountTests(unittest.TestCase):
             # A waiting session that is then submitted no longer counts.
             write_session(compare, 1, {'status': 'submitted'})
             self.assertEqual(1, waiting.count())
+            # An archived session leaves the count: Walkr moves its folder out of sessions/ (store-archive.js).
+            (compare / 'archive').mkdir()
+            write_session(compare, 6, {'status': 'open'})
+            self.assertEqual(2, waiting.count())
+            name = f'{SESSION_ID}{6:012x}'
+            (compare / 'sessions' / name).rename(compare / 'archive' / name)
+            self.assertEqual(1, waiting.count())
             # A malformed Feedback record does not drop the count of the valid sessions.
             write_session(feedback, 5, {'status': 'open', 'items': 1})
             self.assertEqual(1, waiting.count())

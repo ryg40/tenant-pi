@@ -14,6 +14,10 @@ The scripts apply these rules. You do not set tabs, panes or names by hand.
 - `project` is the workspace label in lower case. Each character outside `a-z0-9` becomes `-`. It is cut to 17 characters, so that the name of each role has 32 characters or less and all names of a project start with the same word.
 - `role` is the full role word. It is the same word as the `--role` input and the tab label.
 - `n` starts at 1. A new agent gets the highest live number for its project and role, plus 1. For coordinators, `n` is the generation: `-2` took the handoff from `-1`.
+- `spawn.py` waits up to 60 seconds for the user's pane creation lock for the backend.
+  It holds the lock across all spaces while it reads the names, chooses a name and creates the pane.
+  On Herdr 1 the pane record reserves the name and shell during agent startup outside the lock, for up to ten minutes.
+  On herdr-core the lock ends when `hc run --bg` returns, before the wait for the agent.
 - The agent name is the handle for `ask.py`, `last-reply.py` and `close.py`. It is unique on the Herdr server.
 - The first word of a pane label is always the agent name. The second word is for the human reader.
 
@@ -62,5 +66,6 @@ For the scripts of the skill the record is the proof of the role; the label `ski
 
 | Path | Content |
 | --- | --- |
+| `~/.local/state/herdr-skill/locks/spawn-<backend>.lock` | One pane creation lock per backend (`core` or `herdr1`) |
 | `~/.local/state/herdr-skill/panes/<pane>.json` | One record for each pane that the skill named or started |
 | `~/.local/state/herdr-skill/prompts/<name>.md` | The role prompt that the agent got at its start |

@@ -131,6 +131,8 @@ curl -fsS -X PATCH -H "Authorization: token $GITEA_TOKEN" -H "Content-Type: appl
 
 Build a JSON body with a JSON tool when the text has quotes or line breaks. Do not build it by hand in the shell.
 
+To read a job log on Forgejo 17.0.1, send `Authorization: token $GITEA_TOKEN` with each request. List recent runs with `GET $API/actions/runs?limit=<n>`. Use the run’s `id`, not `index_in_repo`, in `GET $API/actions/runs/<run id>/jobs`. Use the job’s `id`, not `task_id`, in `GET $API/actions/jobs/<job id>/logs`.
+
 ## Labels
 
 This table is the complete list of labels that a skill can apply. Do not apply a label that is not in the table. Do not create a label outside the table without owner approval.

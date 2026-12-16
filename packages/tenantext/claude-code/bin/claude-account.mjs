@@ -9,7 +9,7 @@ import { meterState, setMeter } from "../scripts/quota-meters.mjs";
 const HELP = `Usage: claude-account <command> [slot]
 
   adopt <slot>      Save the live Claude login into the slot and mark it active.
-  login <slot>      Run "claude auth login" in the slot folder. The live login is not touched.
+  login <slot>      Sign in privately. For the live slot, also update the live login.
   use <slot>        Switch the live login, then enable its meter.
   activate <slot>   Enable this meter only. No login change.
   deactivate <slot> Hide this meter and stop its quota polls. No login change.
@@ -50,13 +50,14 @@ try {
 		}
 	} else if (command === "status" && (args.length === 0 || (args.length === 1 && args[0] === "--email"))) {
 		const report = status({ email: args[0] === "--email" });
-		if (!report.store) console.log("No account store. Start with: claude-account adopt 1");
+		if (report.recovery) console.log(report.recovery);
+		else if (!report.store) console.log("No account store. Start with: claude-account adopt 1");
 		for (const s of report.slots) {
 			const token = s.token === "none" ? "no token" : `token ${s.token}${s.expiresAt ? ` (expires ${when(s.expiresAt)})` : ""}`;
 			console.log(`slot ${s.slot}${s.active ? " (active)" : ""}: ${s.login ? `login, plan ${s.plan ?? "unknown"}, ${token}` : "no login"}, meter ${meterState("claude", s.slot)}${s.email ? `, ${s.email}` : ""}`);
 			if (s.unshared.length) console.log(`  not shared (real in slot and in ~/.claude): ${s.unshared.join(", ")}`);
 		}
-		if (!report.liveSaved) console.log("The live login is saved in no slot. Save it with: claude-account adopt <slot>");
+		if (!report.recovery && !report.liveSaved) console.log("The live login is saved in no slot. Save it with: claude-account adopt <slot>");
 	} else if ((command === "help" || command === "--help") && !args.length) {
 		console.log(HELP);
 	} else {
@@ -65,5 +66,5 @@ try {
 	}
 } catch (error) {
 	console.error(error instanceof AccountError ? error.message : `claude-account failed: ${error?.code ?? "error"}. Nothing more was changed.`);
-	process.exitCode = 2;
+	process.exitCode = error.partial ? 3 : 2;
 }

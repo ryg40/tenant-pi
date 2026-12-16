@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import time
 from urllib.parse import urlsplit
 
@@ -260,6 +261,132 @@ def adapter_spec():
 def is_adapter(entry, spec):
     source = entry.get("source") if isinstance(entry, dict) else entry
     return isinstance(source, str) and source.rsplit("@", 1)[0] == spec
+
+
+def adapter_npm_edit(path, name):
+    """New bytes for a changed manifest or lock, or None. Keep other packages and their private copies."""
+    def table(value):
+        if not isinstance(value, dict):
+            raise Refusal(f"expected a JSON object in {path}")
+        return value
+
+    def check_adapter(entry):
+        # A v2 lock also lists the package record under top-level dependencies.
+        if isinstance(entry, dict):
+            if entry.get("name", name) != name:
+                raise Refusal(f"the {name} entry in {path.name} names another package")
+            entry = entry.get("version", "")
+        if not isinstance(entry, str):
+            raise Refusal(f"invalid dependency for {name} in {path.name}")
+        if entry.lstrip().lower().startswith("npm:"):
+            raise Refusal(f"{path.name} uses an npm alias for {name}")
+
+    def mentions_adapter(value):
+        # Be conservative across both lock formats. v2 also nests requires and dependencies.
+        if isinstance(value, dict):
+            return name in value or any(map(mentions_adapter, value.values()))
+        if isinstance(value, list):
+            return any(map(mentions_adapter, value))
+        return isinstance(value, str) and (value == name or value.split("@", 1)[0] == "npm:" + name)
+
+    data = table(read_source(path))
+    packages = {}
+    if path.name != "package.json":
+        if data.get("lockfileVersion") not in (2, 3):
+            raise Refusal(f"{path.name} is not a version 2 or 3 lock file")
+        packages = table(data.get("packages"))
+
+    # Remove only the direct dependency and its own subtree from the proposed file.
+    changed = False
+    for root in (data, table(packages.get("", {}))):
+        deps = table(root.get("dependencies", {}))
+        if name in deps:
+            check_adapter(deps.pop(name))
+            changed = True
+    key = "node_modules/" + name
+    for entry in list(packages):
+        package = table(packages[entry])
+        table(package.get("dependencies", {}))
+        if entry == key:
+            check_adapter(package)
+        if entry == key or entry.startswith(key + "/"):
+            del packages[entry]
+            changed = True
+    if mentions_adapter(data):
+        raise Refusal(f"another entry in {path.name} lists the adapter")
+    return render(data).encode() if changed else None
+
+
+def remove_adapter_npm(profile, dry_run=False):
+    """Installer only. A skipped or interrupted cleanup must not stop an upgrade."""
+    name = "pi-mcp-adapter"
+    try:
+        _remove_adapter_npm(profile, name, dry_run)
+    except Refusal as error:
+        print(f"mcp-codemode: skipping {name} cleanup: {error}")
+    except (ValueError, RecursionError):
+        print(f"mcp-codemode: skipping {name} cleanup: invalid npm data")
+    except OSError as error:
+        print(f"mcp-codemode: could not finish {name} cleanup: {error.strerror}")
+
+
+def _remove_adapter_npm(profile, name, dry_run):
+    # npm uninstall can change unrelated packages. Plan the exact changes before writing anything.
+    npm = profile / "npm"
+    modules = npm / "node_modules"
+    package = modules / name
+    command = modules / ".bin" / name
+    backups = profile / BACKUPS
+    if not os.path.lexists(npm):
+        return
+    for folder in (profile, npm, modules, package, command.parent, backups):
+        if folder.is_symlink() or folder.exists() and not folder.is_dir():
+            raise Refusal(f"expected a real folder: {folder}")
+
+    locks = (npm / "package-lock.json", npm / "npm-shrinkwrap.json")
+    if not any(map(os.path.lexists, locks)):
+        raise Refusal("no package-lock.json or npm-shrinkwrap.json in the profile npm folder")
+    edits = {}
+    moves = []
+    installed = package / "package.json"
+    for path in (npm / "package.json", *locks, modules / ".package-lock.json", installed):
+        if not os.path.lexists(path):
+            if path == installed and package.is_dir():
+                raise Refusal(f"missing package.json in {package}")
+            continue
+        if path.is_symlink() or not path.is_file():
+            raise Refusal(f"expected a regular file: {path}")
+        if path == installed:
+            data = read_source(path)
+            if not isinstance(data, dict) or data.get("name") != name:
+                raise Refusal(f"the installed package does not have the name {name}")
+            moves.append(package)
+            continue
+        edit = adapter_npm_edit(path, name)
+        if edit is not None:
+            edits[path] = edit
+
+    if os.path.lexists(command):
+        if not command.is_symlink() or os.path.normpath(command.parent / command.readlink()) != str(package / "cli.js"):
+            raise Refusal(f"not the adapter command link: {command}")
+        moves.append(command)
+    if not edits and not moves:
+        return
+    if dry_run:
+        print(f"mcp-codemode: back up and remove {name} from " + ", ".join(map(str, [*edits, *moves])))
+        return
+    backups.mkdir(mode=0o700, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix="mcp-npm-", dir=backups))
+    print(f"mcp-codemode: npm backup: {folder}")
+    for path in [*edits, *moves]:
+        saved = folder / path.relative_to(npm)
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        if path in edits:
+            write_new(saved, path.read_bytes())
+    for path, data in edits.items():
+        replace(path, data, path.stat().st_mode & 0o777)
+    for path in moves:
+        path.rename(folder / path.relative_to(npm))
 
 
 def switch_settings(settings):

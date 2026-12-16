@@ -5,12 +5,12 @@
 
 /* ---- Session list rows (the left rail) ---- */
 #app[data-mode="feedback"] .cmp-list {
-  padding: 10px 8px;
+  --list-side: 8px;
   border-right: 1px solid var(--hair);
   background: var(--rail);
 }
 #app[data-mode="feedback"] .cmp-list ol { gap: 2px; }
-#app[data-mode="feedback"] .cmp-list button {
+#app[data-mode="feedback"] .cmp-list :where(li) > button {
   gap: 4px;
   padding: 8px 10px;
   border: 0;
@@ -18,11 +18,11 @@
   background: transparent;
   box-shadow: none;
 }
-#app[data-mode="feedback"] .cmp-list button:hover {
+#app[data-mode="feedback"] .cmp-list :where(li) > button:hover {
   background: var(--soft);
   box-shadow: none;
 }
-#app[data-mode="feedback"] .cmp-list button[aria-current="true"] {
+#app[data-mode="feedback"] .cmp-list :where(li) > button[aria-current="true"] {
   border: 0;
   background: var(--accent-soft);
   box-shadow: none;

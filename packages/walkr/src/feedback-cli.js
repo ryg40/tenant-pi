@@ -242,7 +242,10 @@ export async function runFeedback(argv) {
   }
   const deadline = Date.now() + options.seconds * 1000;
   for (;;) {
-    const { view } = await request(server, session);
+    const { view } = await request(server, session).catch((error) => {
+      if (error.code === "NOT_FOUND") fail(`${error.message} The owner can delete a session on the Walkr page. Stop the wait, and do not create this session again without the word of the owner.`);
+      throw error;
+    });
     if (view.pendingExpands?.length) {
       return json({
         status: "expand",

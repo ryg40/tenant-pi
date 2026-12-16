@@ -74,6 +74,10 @@ if (location.pathname === "/artifactr/archive") {
     bindAction(archive, "restore", () => location.reload());
   }
   watch("/api/state", (state) => {
-    if ((state.archiveState ?? state.state) !== document.body.dataset.state) location.reload();
+    if ((state.archiveState ?? state.state) !== document.body.dataset.state) return location.reload();
+    for (const [id, text] of [["live-count", state.liveText], ["retention", state.retention]]) {
+      const field = document.getElementById(id);
+      if (field && text != null && field.textContent !== text) field.textContent = text;
+    }
   });
 }

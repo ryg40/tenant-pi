@@ -417,41 +417,6 @@
         }
       ]
     },
-    "side-browser": {
-      "source": {
-        "kind": "tree",
-        "path": "packages/tenantext"
-      },
-      "status": "unverified",
-      "requires": [
-        "core"
-      ],
-      "owner": "tenantext",
-      "license": "MIT",
-      "resources": {
-        "extensions": [],
-        "skills": [
-          "skills/side-browser"
-        ],
-        "prompts": [],
-        "themes": []
-      },
-      "env": [],
-      "gaps": [
-        {
-          "code": "host_tool_required",
-          "fact": "The skill calls mods/browser/side-browser in the app home of the Herdr app. It needs a Herdr app built with the servo feature on Linux, its browser mod (scripts/mods-local install --with-browser in the herdr-app checkout), node, and herdr-app on PATH or in HERDR_APP_BIN. The kit does not install or check them."
-        },
-        {
-          "code": "pi_line_unqualified",
-          "fact": "No test in this repository loads the component with the kit pin."
-        },
-        {
-          "code": "kit_test_missing",
-          "fact": "No unit test of the kit loads the component. The profile-load step of scripts/pi_update.py qualify resolves it in a profile of install.sh, with the Pi of the qualification."
-        }
-      ]
-    },
     "command-rules": {
       "source": {
         "kind": "tree",
@@ -507,6 +472,33 @@
         "TENANTEXT_LIMITS_MODEL",
         "TENANTEXT_PANE_COMPACT_AT_TOKENS"
       ],
+      "gaps": [
+        {
+          "code": "pi_line_unqualified",
+          "fact": "No test in this repository loads the component with the kit pin."
+        }
+      ]
+    },
+    "report-colors": {
+      "source": {
+        "kind": "tree",
+        "path": "packages/tenantext"
+      },
+      "status": "unverified",
+      "requires": [
+        "core"
+      ],
+      "owner": "tenantext",
+      "license": "MIT",
+      "resources": {
+        "extensions": [
+          "extensions/report-colors/index.ts"
+        ],
+        "skills": [],
+        "prompts": [],
+        "themes": []
+      },
+      "env": [],
       "gaps": [
         {
           "code": "pi_line_unqualified",
@@ -631,7 +623,7 @@
         },
         {
           "code": "report_contract_dependency",
-          "fact": "The suggestion reads Compact report syntax 2 of the dummies skill in coordinator-skills. Without that skill, or with dummies off, the component shows nothing."
+          "fact": "The suggestion reads compact and detailed report syntax 2 of the dummies skill in coordinator-skills, and detailed syntax 1. Context bullets stay out of the draft. Without that skill, or with dummies off, the component shows nothing."
         },
         {
           "code": "owner_acceptance_open",
@@ -711,6 +703,7 @@
           "skills/coordinator-skills/retro",
           "skills/coordinator-skills/get-status",
           "skills/coordinator-skills/dummies",
+          "skills/coordinator-skills/context-swarm",
           "skills/coordinator-skills/context-swarm-review",
           "skills/coordinator-skills/skill-doctor",
           "skills/coordinator-skills/tenant-design",
@@ -732,7 +725,7 @@
         },
         {
           "code": "host_tool_required",
-          "fact": "On Pi the grilling skill asks through the ask_user_question tool of the questions component, and in plain text without it; a search, a research task, a prototype task, get-status, the council skill and the context-swarm-review skill need the herdr skill and the herdr CLI; the wayfinder, research, prototype and get-status skills name host tools that the kit does not install or check (OpenViking, OpenKnowledge with the okknow skill, the LLM-WIKI tools, the walkr skill, pidesktop, an artifact server). The tenant-design skill reads a folder of design preferences in OpenViking and names the walkr-compare skill; the kit does not install or check them, and without OpenViking the skill uses its own tables. The dummies skill keeps its log page through the okknow command of OpenKnowledge and reads the role of a pane from the herdr CLI; the kit does not install or check them, and without the okknow command the skill writes no log. The to-spec, to-tickets and context-swarm-review skills need a Gitea issue tracker as the origin remote and a token in GITEA_TOKEN; the kit does not install or check them. The context-swarm-review skill shows its review through the walkr-feedback command of the optional walkr module, and in the chat without it."
+          "fact": "On Pi the grilling and context-swarm skills ask through the ask_user_question tool of the questions component, and in plain text without it. A search, a research task, a prototype task, get-status, council, context-swarm and context-swarm-review need the herdr skill and the herdr CLI. The wayfinder, research, prototype and get-status skills name host tools that the kit does not install or check (OpenViking, OpenKnowledge with the okknow skill, the LLM-WIKI tools, the walkr skill, pidesktop, an artifact server). The tenant-design skill reads a folder of design preferences in OpenViking and names the walkr-compare skill; the kit does not install or check them, and without OpenViking the skill uses its own tables. The dummies skill keeps its log page through the okknow command of OpenKnowledge and reads the role of a pane from the herdr CLI; the kit does not install or check them, and without the okknow command the skill writes no log. The to-spec, to-tickets and context-swarm-review skills need a Gitea issue tracker as the origin remote and a token in GITEA_TOKEN; the kit does not install or check them. The context-swarm-review skill shows its review through the walkr-feedback command of the optional walkr module, and in the chat without it."
         },
         {
           "code": "kit_test_missing",

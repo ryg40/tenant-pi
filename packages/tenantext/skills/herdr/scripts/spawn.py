@@ -1286,7 +1286,7 @@ def system_prompt(r, cfg=None):
     return text
 
 
-def native_args(r, cfg, unattended, name, write=True):
+def native_args(r, cfg, unattended, name, write=True, *, resources=None, prompt=None):
     """Build the harness arguments.
 
     Default: no tool is removed, except the desktop tools of the computer-use module for read
@@ -1294,13 +1294,16 @@ def native_args(r, cfg, unattended, name, write=True):
     With strict: read roles lose the edit tools, and a role with web access gets only
     the MCP servers of the catalog. The catalog ships no MCP server; the machine file adds one.
     """
-    resources = load_catalog()
+    if resources is None:
+        resources = load_catalog()
+    if write and prompt is None:
+        prompt = system_prompt(r, cfg)
     paths = load_launch(cfg)
     sub = r["session"] == "subagent"
     strict = r.get("strict")
     if r["harness"] == "agy":
         # No permission flag and no prompt flag: the role prompt file goes in the first message (agy_first_message).
-        write_prompt(r, cfg, name, write)
+        write_prompt(name, prompt)
         a = ["--model", r["model"]] if r["model"] else []
         return a + (["--effort", r["effort"]] if r.get("effort") else [])
     if r["harness"] == "pi":
@@ -1358,7 +1361,7 @@ def native_args(r, cfg, unattended, name, write=True):
             allowed += [f"mcp__{n}" for n in servers]
         if allowed:
             a += ["--allowedTools", " ".join(allowed)]
-    prompt_file = write_prompt(r, cfg, name, write)
+    prompt_file = write_prompt(name, prompt)
     a += ["--append-system-prompt" if r["harness"] == "pi" else "--append-system-prompt-file", prompt_file]
     return a
 
@@ -1367,13 +1370,13 @@ def prompt_path(name):
     return os.path.join(STATE_DIR, "prompts", f"{name}.md")
 
 
-def write_prompt(r, cfg, name, write):
+def write_prompt(name, prompt):
     """Write the role prompt file of the agent and return its path. Herdr refuses arguments with line breaks."""
     prompt_file = prompt_path(name)
-    if write:
+    if prompt is not None:
         os.makedirs(os.path.dirname(prompt_file), mode=0o700, exist_ok=True)
         with open(prompt_file, "w", encoding="utf-8") as f:
-            f.write(system_prompt(r, cfg) + "\n")
+            f.write(prompt + "\n")
     return prompt_file
 
 
@@ -1449,6 +1452,39 @@ def require_model(r):
              "No pane was started.")
 
 
+SPAWN_LOCK_SECONDS = 60
+
+
+@contextlib.contextmanager
+def creation_lock(backend, dry_run):
+    """A dry run reserves nothing. A live launch releases the lock as soon as the pane has a name."""
+    if dry_run:
+        yield
+        return
+    try:
+        folder = os.path.join(_common.STATE_DIR, "locks")
+        with _common.locked_file(folder, f"spawn-{backend}.lock", f"{backend} pane creation lock", SPAWN_LOCK_SECONDS):
+            yield
+    except (_common.LedgerError, _common.HerdrListError) as exc:
+        fail(f"{exc}. No pane was started.", EXIT["failed"])
+
+
+def launch_in_progress(record):
+    """On Herdr 1 reserve the name until spawn exits, at most the ten minutes delegate.py allows."""
+    owner = record.get("launcher") if isinstance(record, dict) else None
+    if not isinstance(owner, dict) or not isinstance(owner.get("pid"), int) or owner["pid"] <= 1:
+        return False
+    if not isinstance(created := record.get("created_at_epoch"), (int, float)) or not 0 <= time.time() - created <= 600:
+        return False
+    if owner.get("start") is not None or sys.platform == "darwin":
+        return _common.process_alive(owner) is not False
+    try:  # no recorded process start
+        os.kill(owner["pid"], 0)
+        return True
+    except (OSError, OverflowError):
+        return False
+
+
 def split_direction(rect):
     # A terminal cell is about twice as high as it is wide.
     return "right" if rect["width"] > 2.2 * rect["height"] else "down"
@@ -1474,41 +1510,41 @@ def is_free_shell(pane):
         return False
 
 
-def place(r, me, cwd):
-    """Return (pane_id, how). Creates the tab or the split. See LAYOUT.md."""
+def place(r, me, cwd, workspace, starting, agents):
+    """Return (pane_id, how, reused). Creates the tab or the split. See LAYOUT.md."""
     ws, role = me["workspace_id"], r["role"]
-    role_tab = next((t for t in tabs(ws) if t.get("label") == role), None)
+    role_tab = next((t for t in tabs(ws, strict=True) if t.get("label") == role), None)
 
     if role_tab is None:
         code, data, raw = herdr("tab", "create", "--workspace", ws, "--cwd", cwd, "--label", role, "--no-focus")
         if code != 0 or not data or error_code(data):
             fail(f"could not create the tab '{role}': {raw[:300]}", EXIT["failed"])
         place_role_tab(ws, data["result"]["tab"]["tab_id"], role)
-        return data["result"]["root_pane"]["pane_id"], f"new tab '{role}'"
+        return data["result"]["root_pane"]["pane_id"], f"new tab '{role}'", False
 
-    in_tab = [p for p in panes(ws) if p["tab_id"] == role_tab["tab_id"]]
+    in_tab = [p for p in workspace if p["tab_id"] == role_tab["tab_id"]]
+    if not in_tab:
+        fail(f"could not find a pane to split in tab '{role}'", EXIT["failed"])
     if role == "coordinator":
         # A handoff: the next coordinator goes below the active coordinator.
         if me["tab_id"] == role_tab["tab_id"]:
             target = me["pane_id"]
         else:
-            named = [(a.get("name") or "", a["pane_id"]) for a in live_agents()
+            named = [(a.get("name") or "", a["pane_id"]) for a in agents
                      if a["pane_id"] in {p["pane_id"] for p in in_tab}]
             target = sorted(named)[-1][1] if named else in_tab[-1]["pane_id"]
         direction = "down"
     else:
-        free = next((p for p in in_tab if is_free_shell(p)), None)
+        free = next((p for p in in_tab if p["pane_id"] not in starting and is_free_shell(p)), None)
         if free:
-            herdr("pane", "run", free["pane_id"], f"cd {json.dumps(cwd)} && clear")
-            time.sleep(1)
-            return free["pane_id"], f"free pane in tab '{role}'"
+            return free["pane_id"], f"free pane in tab '{role}'", True
         rects = tab_rects(in_tab[0]["pane_id"])
         target = max(rects, key=lambda k: rects[k]["width"] * rects[k]["height"]) if rects else in_tab[-1]["pane_id"]
         direction = split_direction(rects[target]) if rects else "down"
     code, data, raw = herdr("pane", "split", "--pane", target, "--direction", direction, "--cwd", cwd, "--no-focus")
     if code != 0 or not data or error_code(data):
         fail(f"could not split pane {target}: {raw[:300]}", EXIT["failed"])
-    return data["result"]["pane"]["pane_id"], f"split {direction} of {target} in tab '{role}'"
+    return data["result"]["pane"]["pane_id"], f"split {direction} of {target} in tab '{role}'", False
 
 
 def main():
@@ -1560,35 +1596,47 @@ def main():
         with open(opts["handoff_file"], encoding="utf-8", errors="replace") as f:
             if free_review.section_on(f.read()):
                 r["free_review"] = free_review.carried()  # the successor gets the free review on (both backends)
+    if not app:
+        require_herdr_env()
+        me = ensure_layout(quiet=False) if not opts["dry_run"] else ensure_layout_readonly()
+        if not me:
+            fail("could not read your pane from Herdr", EXIT["failed"])
+    build = prepare_command(r, cfg, cwd, unattended=opts["unattended"], extra=extra, write=not opts["dry_run"])
     if app:
-        return spawn_in_app(app, r, cfg, opts, extra, cwd)
-    require_herdr_env()
-    me = ensure_layout(quiet=False) if not opts["dry_run"] else ensure_layout_readonly()
-    if not me:
-        fail("could not read your pane from Herdr", EXIT["failed"])
-    name = make_name(me["workspace"], r["role"], live_agents())
-    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", name):
-        fail(f"could not build a valid name from the workspace label: {name}", EXIT["failed"])
-    label = pane_label(name, program(r), r["model"], r["thinking"])
-    # The check of the model follows the catalog check of native_args, so a bad catalog keeps its own error.
-    executable, args, _ = build_command(r, cfg, name, cwd, unattended=opts["unattended"], extra=extra,
-                                        write=bool(r["model"] or r["harness"] == "agy") and not opts["dry_run"])
-    shown = [x if len(x) < 100 else x[:60].replace("\n", " ") + f"... ({len(x)} chars)" for x in args]
-    summary = dict(r, name=name, say=say_name(name), pane_label=label, tab=r["role"], cwd=cwd, workspace=me["workspace"],
-                   executable=executable, session_env=session_env(r))
-    if r["harness"] == "agy":
-        summary["first_message"] = agy_first_message(name, r["role"], r["session"])
+        return spawn_in_app(app, r, opts, cwd, build)
 
-    print(model_message(r), file=sys.stderr)
-    if opts["dry_run"]:
-        print(json.dumps(dict(summary, dry_run=True, command=[executable] + shown)))
-        return
+    with creation_lock("herdr1", opts["dry_run"]):
+        # Names span all workspaces, but placement stays in the caller's workspace.
+        all_panes = [] if opts["dry_run"] else panes(None, strict=True)
+        workspace = [p for p in all_panes if p["workspace_id"] == me["workspace_id"]]
+        # Read reservations first: a launcher that exits during the read has already published its agent.
+        starting = {p["pane_id"]: rec for p in all_panes if launch_in_progress(rec := read_record(p["pane_id"]))}
+        # Placement uses the same list so no agent read can fail after we write the prompt.
+        agents = live_agents() if opts["dry_run"] else live_agents(strict=True)
+        name = make_name(me["workspace"], r["role"], [*starting.values(), *agents])
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", name):
+            fail(f"could not build a valid name from the workspace label: {name}", EXIT["failed"])
+        label = pane_label(name, program(r), r["model"], r["thinking"])
+        executable, args, _ = build(name)
+        summary = dict(r, name=name, say=say_name(name), pane_label=label, tab=r["role"], cwd=cwd, workspace=me["workspace"],
+                       executable=executable, session_env=session_env(r))
+        if r["harness"] == "agy":
+            summary["first_message"] = agy_first_message(name, r["role"], r["session"])
 
-    pane, how = place(r, me, cwd)
-    herdr("pane", "rename", pane, label)
-    write_record(pane, dict(summary, pane_id=pane, owner_pane_id=me["pane_id"],
-                            workspace_id=me["workspace_id"], created_at_epoch=time.time()))
+        print(model_message(r), file=sys.stderr)
+        if opts["dry_run"]:
+            shown = [x if len(x) < 100 else x[:60].replace("\n", " ") + f"... ({len(x)} chars)" for x in args]
+            print(json.dumps(dict(summary, dry_run=True, command=[executable] + shown)))
+            return
 
+        pane, how, reused = place(r, me, cwd, workspace, starting, agents)
+        herdr("pane", "rename", pane, label)
+        write_record(pane, dict(summary, pane_id=pane, owner_pane_id=me["pane_id"], launcher=_common.this_process(),
+                                workspace_id=me["workspace_id"], created_at_epoch=time.time()))
+
+    if reused:
+        herdr("pane", "run", pane, f"cd {json.dumps(cwd)} && clear")
+        time.sleep(1)
     time.sleep(1)  # let the shell reach its prompt
     # The shell of the pane exports the variables of a task session, so the agent that the `pi` function starts
     # inherits them; `herdr agent start` has no option for the environment.
@@ -1694,16 +1742,28 @@ def native_pi_limit_conflict(r, extra):
 def build_command(r, cfg, name, cwd, *, unattended=False, extra=(), write=True):
     """Build (executable, args, argv) for a resolved agent launch.
 
-    The check of the model follows the catalog check of native_args, so a bad catalog keeps its own error.
+    The catalog check comes first, so a bad catalog keeps its own error.
     `argv` is the `env ... <launcher> <args>` vector shared by spawn.py and role_set.py.
     """
-    # Check after the role-model guard (exit 5). A native override could switch into or out of a limited row.
+    build = prepare_command(r, cfg, cwd, unattended=unattended, extra=extra, write=write)
+    return build(name)
+
+
+def prepare_command(r, cfg, cwd, *, unattended, extra, write):
+    """Check the model and render the prompt (which can probe URLs) before the name lock."""
+    # Check after the role-model guard (exit 5). A native override must not switch into or out of a limited row.
     if r["harness"] == "pi" and TABLE and native_pi_limit_conflict(r, extra):
         fail("Pi token limits may apply. Give the model and provider in --model before --.")
-    args = native_args(r, cfg, unattended, name, write=write) + list(extra)
+    resources = load_catalog()  # a bad catalog keeps its own error before the missing-model check
     require_model(r)
     executable = pi_executable() if r["harness"] == "pi" else program(r)
-    return executable, args, launch_argv(r, executable, args, cwd)
+    prompt = system_prompt(r, cfg) if write else None
+
+    def build(name):
+        args = native_args(r, cfg, unattended, name, write, resources=resources, prompt=prompt) + list(extra)
+        return executable, args, launch_argv(r, executable, args, cwd)
+
+    return build
 
 
 def app_command(r, executable, args, cwd):
@@ -1760,31 +1820,30 @@ def app_wait(address, seconds, agy=False):
         time.sleep(1)
 
 
-def spawn_in_app(me, r, cfg, opts, extra, cwd):
-    """Start the agent as a herdr-core terminal with the labels of the space and the tab."""
+def app_name(project, role, handoff, taken):
+    """Choose from a fresh list of local terminals, also counting any name just refused by hc run."""
     code, data, raw = hc("ls", "--json", timeout=20)
     if code != 0 or not isinstance(data, dict):
         fail(f"could not list the herdr-core terminals: {raw[:300]}", EXIT["failed"])
-    project = core_project(me)
     # Only the terminals of this machine: `hc ls` also lists other machines, whose names are not ours.
     local = [t for t in data.get("terminals") or [] if isinstance(t, dict) and core_local(t.get("address"))]
-    handoff = r["role"] == "coordinator" and core_role(me) == "coordinator"
+    if taken:
+        local.append({"name": taken})
     if handoff:
         # A handoff: the first coordinator of a space has no terminal name (the core has no rename), so it
         # counts as number 1 and the new coordinator gets 2 or higher.
         local = local + [{"name": make_name(project, "coordinator", [])}]
-    name = make_name(project, r["role"], local)
+    name = make_name(project, role, local)
     if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", name):
         fail(f"could not build a valid name from the place of the pane: {name}", EXIT["failed"])
-    executable, args, _ = build_command(r, cfg, name, cwd, unattended=opts["unattended"], extra=extra,
-                                        write=bool(r["model"] or r["harness"] == "agy") and not opts["dry_run"])
+    return name
+
+
+def spawn_in_app(me, r, opts, cwd, build):
+    """Start the agent as a herdr-core terminal with the labels of the space and the tab."""
+    project = core_project(me)
+    handoff = r["role"] == "coordinator" and core_role(me) == "coordinator"
     tab, how = app_tab(me, r["role"])
-    summary = dict(r, name=name, say=say_name(name), pane_label=pane_label(name, program(r), r["model"], r["thinking"]),
-                   tab=r["role"],
-                   cwd=cwd, workspace=project, executable=executable, session_env=session_env(r), backend="herdr-core")
-    if r["harness"] == "agy":
-        summary["first_message"] = agy_first_message(name, r["role"], r["session"])
-    command = app_command(r, executable, args, cwd)
     labels = {"herdr.space": me["labels"]["herdr.space"], "herdr.tab": tab, "herdr.seen": "0", "skill.role": r["role"]}
     if r["role"] != "coordinator":
         # The Herdr app names a NEW tab after this label and never renames a tab that exists (LAYOUT.md).
@@ -1811,19 +1870,38 @@ def spawn_in_app(me, r, cfg, opts, extra, cwd):
         level = r.get("effort") if r["harness"] == "agy" else r["thinking"]
         if level:
             labels["agent.thinking"] = level
-    run = ["run", "--json", "--bg", "--keep", "--outlive-parent", "--name", name, "--cwd", cwd]
-    for key, value in labels.items():
-        run += ["--label", f"{key}={value}"]
-
-    print(model_message(r), file=sys.stderr)
-    if opts["dry_run"]:
-        shown = [x if len(x) < 100 else x[:60].replace("\n", " ") + f"... ({len(x)} chars)" for x in command]
-        print(json.dumps(dict(summary, dry_run=True, command=["hc", *run, "--", *shown])))
-        return
-    code, data, raw = hc(*run, "--", *command, timeout=60)
-    address = data.get("address") if isinstance(data, dict) else None
-    if code != 0 or not address:
-        fail(f"hc run started no terminal: {raw[:400]}", EXIT["failed"])
+    # hc run --bg creates the named terminal. The wait for its agent and all sends are outside the lock.
+    with creation_lock("core", opts["dry_run"]):
+        taken = None
+        while True:
+            name = app_name(project, r["role"], handoff, taken)
+            executable, args, _ = build(name)
+            summary = dict(r, name=name, say=say_name(name), pane_label=pane_label(name, program(r), r["model"], r["thinking"]),
+                           tab=r["role"],
+                           cwd=cwd, workspace=project, executable=executable, session_env=session_env(r), backend="herdr-core")
+            if r["harness"] == "agy":
+                summary["first_message"] = agy_first_message(name, r["role"], r["session"])
+            command = app_command(r, executable, args, cwd)
+            run = ["run", "--json", "--bg", "--keep", "--outlive-parent", "--name", name, "--cwd", cwd]
+            for key, value in labels.items():
+                run += ["--label", f"{key}={value}"]
+            if taken:
+                print(f"spawn.py: name_taken for {taken}; retrying with {name}.", file=sys.stderr)
+            else:
+                print(model_message(r), file=sys.stderr)
+            if opts["dry_run"]:
+                shown = [x if len(x) < 100 else x[:60].replace("\n", " ") + f"... ({len(x)} chars)" for x in command]
+                print(json.dumps(dict(summary, dry_run=True, command=["hc", *run, "--", *shown])))
+                return
+            code, data, raw = hc(*run, "--", *command, timeout=60)
+            address = data.get("address") if isinstance(data, dict) else None
+            if code == 0 and address:
+                break
+            if not taken and 0 < code < 124 and not address and _common.core_error_kind(data) == "name_taken":
+                taken = name
+                continue
+            fail(f"hc run gave {address or 'no address'} for {name}. "
+                 f"Look for {name} in `hc ls` before you try again. {raw[:400]}", EXIT["failed"])
     created = data.get("created_ms")
     if not isinstance(created, int):
         state, term = core_get(address)

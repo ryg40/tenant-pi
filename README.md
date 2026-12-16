@@ -1,6 +1,6 @@
 # tenant-pi
 
-tenant-pi is a kit for a Pi profile. `install.sh` writes a settings template and a models template into a profile directory of your own, and Pi loads `packages/tenantext` of the clone as a local package. An update is `git pull` and `/reload` in Pi. The kit never writes into `~/.pi/agent` and stores no credential.
+tenant-pi is a kit for a Pi profile. `install.sh` writes a settings template and a models template into a profile directory of your own, and Pi loads `packages/tenantext` of the clone as a local package. An update is `git pull` and `/reload` in Pi. The installer never writes into `~/.pi/agent` and stores no credential.
 
 Status: portable release candidate. Linux is the first target. The offline stages are tested. Not verified: a complete live run on a clean client, with authentication and a model reply. No optional module is `ready` in this release. macOS, Windows, browser-hosted Pi and Pi inside Herdr are not qualified; see [the release checklist](docs/guides/release-checklist.md#platforms-that-are-not-qualified). See [the module guide](docs/guides/modules.md#status-labels) for the labels.
 
@@ -23,8 +23,13 @@ Two editions publish from one source tree:
 
 ```sh
 git clone <kit repository URL> ~/tenant-pi && cd ~/tenant-pi
-PI_CODING_AGENT_DIR="$HOME/.pi/profiles/main" ./install.sh
-env -u PI_CODING_AGENT_SESSION_DIR PI_CODING_AGENT_DIR="$HOME/.pi/profiles/main" pi
+```
+
+From the clone, install Pi as shown in [the prerequisites](INSTALL.md#prerequisites). For this example, select `main` and either Bash or zsh in the installer.
+
+```sh
+./install.sh
+"$HOME/.local/bin/main"
 ```
 
 ## Guides
@@ -68,9 +73,9 @@ The kit uses the MIT license in [LICENSE](LICENSE).
 
 - `config/manifest.json` holds the Pi pin, the accepted Pi range and the source of each module. `scripts/validate.py` checks it offline.
 - The core install is `packages/tenantext` and the question extension at an exact version. The models template has no provider: a provider in `models.json` needs a literal base URL.
-- Each optional module is one `pi install` line of [the optional modules](INSTALL.md#optional-modules). Nothing is captured until you install a memory module.
+- Some [optional modules](INSTALL.md#optional-modules), including `servr` and `walkr`, use `install.sh` instead of `pi install`. Nothing is captured until you install a memory module.
 - No pi-subagents module exists. Agent fan-out uses the Herdr skill of `packages/tenantext`. The Herdr application is a host tool that the kit does not install.
-- The official computer-use module for Linux is `computer-use`: agent-sh `computer-use-linux` 0.7.64. The module for macOS is `computer-use-macos`: `@amaster.ai/pi-computer-use` 0.1.46 with Cua Driver 0.65.0, not verified on a Mac. See [computer use](docs/guides/modules.md#computer-use) and [computer use on macOS](docs/guides/modules.md#computer-use-on-macos).
+- The official computer-use module for Linux is `computer-use`: agent-sh `computer-use-linux` 0.7.64. The module for macOS is `computer-use-macos`: `@amaster.ai/pi-computer-use` 0.1.46 with Cua Driver 0.65.0. Not verified on a Mac: desktop control and the required permissions. See [computer use](docs/guides/modules.md#computer-use) and [computer use on macOS](docs/guides/modules.md#computer-use-on-macos).
 - `packages/` holds the in-tree packages. See [the in-tree packages](docs/packages.md).
 - A source pin does not prove that a clean client can use a module.
 - `scripts/publish_portable.py` publishes the reviewed publish set as a portable snapshot branch.

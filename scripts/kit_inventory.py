@@ -1520,7 +1520,9 @@ def launcher_state(inv, runtime, shell=None):
                 '      set -- --extension "$tenant_chat_extension" "$@"']
     if runtime is not None:
         credsync = shlex.quote(str(inv.kit / "packages/tenantext/skills/herdr/scripts/credsync-launch.sh"))
-        expected += [kit_commands.path_line(inv.home, runtime),
+        account = shlex.quote(str(inv.kit / "packages/tenantext/scripts/account.mjs"))
+        expected += [kit_commands.path_line(inv.home, runtime), "  account)",
+                     "    exec node " + account + " " + shlex.quote(str(runtime)) + " " + inv.name + ' "$@" ;;',
                      "  exec /bin/sh " + credsync + " " + shlex.quote(str(runtime)) + ' "$@"',
                      "exec " + shlex.quote(str(runtime)) + ' "$@"']
     defaults = runtime is not None and kit_commands.current(inv.home, inv.name, runtime)

@@ -171,14 +171,14 @@ PASSED = (
                       r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}\.(?:js|mjs|css|json|svg|png|ico|woff2|webmanifest)')),
     # An HTML option, or with next/ the HTML preview of a Next round card: an optionId and a roundId have one rule.
     (READ, re.compile(r'/_walkr/compare/o/[a-f0-9]{64}/' + SESSION + r'/(?:next/)?[A-Za-z0-9][A-Za-z0-9._-]{0,63}')),
-    (READ, re.compile(r'/_walkr/compare/api/history')),
+    (READ, re.compile(r'/_walkr/compare/api/(?:history|archive)')),
     (READ, re.compile(r'/_walkr/compare/api/sessions/' + SESSION)),
-    (('POST',), re.compile(r'/_walkr/compare/api/sessions/' + SESSION + r'/(?:seen|submit)')),
+    (('POST',), re.compile(r'/_walkr/compare/api/sessions/' + SESSION + r'/(?:seen|submit|archive|restore|delete)')),
     (READ, re.compile(r'/_walkr/feedback/(?:feedback\.js|feedback\.css)')),
     # Sandboxed Feedback HTML frame: component preview or option concept overview.
     (READ, re.compile(r'/_walkr/feedback/o/[a-f0-9]{64}/' + SESSION + r'/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}')),
     (READ, re.compile(r'/_walkr/feedback/api/sessions/' + SESSION)),
-    (('POST',), re.compile(r'/_walkr/feedback/api/sessions/' + SESSION + r'/(?:seen|expand|respond)')),
+    (('POST',), re.compile(r'/_walkr/feedback/api/sessions/' + SESSION + r'/(?:seen|expand|respond|archive|restore|delete)')),
 )
 # One deadline covers the probe, the connect, the request and the whole answer, so a live server that stops or answers byte by
 # byte cannot hold a thread of the front longer.

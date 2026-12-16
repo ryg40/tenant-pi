@@ -1,6 +1,30 @@
     {
-  "about": "Report messages for the report reader extensions/next-prompt/report.ts (test/next-prompt.test.ts) and for the class in the Travelr reader packages/servr/server/travelr_job.py (tests/test_travelr_job.py). It gives the class: report, ambiguous or missing. For a report, draft is the label of the next-prompt draft, or null for no draft. dialog is the text of an earlier assistant message that opened the question tool before the final message.",
+  "about": "Report messages for the report reader extensions/next-prompt/report.ts (test/next-prompt.test.ts) and for the class in the Travelr reader packages/servr/server/travelr_job.py (tests/test_travelr_job.py). It gives the class: report, ambiguous or missing. For a report, draft is the label of the next-prompt draft, or null for no draft. actions gives the expected rows when present. dialog is the text of an earlier assistant message that opened the question tool before the final message.",
   "cases": [
+    {
+      "name": "detailed syntax 2 with context on a conditional Owner action",
+      "text": "The editor is ready for a second test.\n\n---\n\n## Owner\n\n- **[A]** *Before any E2 run:* Decide: The accounts, the inputs and the cost cap.\n    - **E2** is the second live test of the editor, with real accounts and real cost.\n    - Your answer lets the agent start the first E2 run.\n\n## Agent\n\n- **[B]** Start one fix worker in a new topic worktree and a reviewer after it.",
+      "class": "report",
+      "draft": null,
+      "actions": [{"label":"A","actor":"Owner decides","condition":"Before any E2 run","text":"The accounts, the inputs and the cost cap.","context":["**E2** is the second live test of the editor, with real accounts and real cost.","Your answer lets the agent start the first E2 run."]},{"label":"B","actor":"Agent","text":"Start one fix worker in a new topic worktree and a reviewer after it."}]
+    },
+    {
+      "name": "compact syntax 2 with context on the Agent draft",
+      "text": "**REPORT 2** The notes are ready\n- **[1]** Done: Wrote the notes.\n**Next:**\n- **[a]** Agent: Start E2.\n    - **E2** tests the editor with real accounts.\n    - Your answer starts the test.",
+      "class": "report",
+      "draft": "a",
+      "actions": [{"label":"a","actor":"Agent","text":"Start E2.","context":["**E2** tests the editor with real accounts.","Your answer starts the test."]}]
+    },
+    {
+      "name": "detailed syntax 2 with a detached context bullet",
+      "text": "Work waits.\n\n---\n\n## Owner\n\n- **[A]** Do: Start E2.\n\n    - E2 tests the editor.",
+      "class": "ambiguous"
+    },
+    {
+      "name": "compact syntax 2 with a two-space bullet",
+      "text": "**REPORT 2** The notes are ready\n- **[1]** Done: Wrote the notes.\n**Next:**\n- **[a]** Agent: Start E2.\n  - E2 tests the editor.",
+      "class": "ambiguous"
+    },
     {
       "name": "valid detailed report with one unconditional Agent action",
       "text": "The notes are ready, and the check passes (12 pass, 0 fail).\n\n## Next\n\n- **[A]** Agent: Read the notes.",

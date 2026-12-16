@@ -36,8 +36,9 @@ An HTML option shows in a sandboxed frame without scripts and without network. I
 and data: images work. Text and Markdown show as plain text. With a source, the page can mark the changed words.
 
 Sessions are saved under HUMAN_REVIEW_COMPARE_ROOT, default ~/.local/.walkr/compare, as
-<root>/sessions/<timestamped-session-id>/session.json. Records are never deleted.
-The page lists every session, the newest first, and marks a session as new until the owner opens it.
+<root>/sessions/<timestamped-session-id>/session.json. The page shows sessions that wait for the owner first.
+The owner can archive a session on the page, then restore or delete it in Archived.
+The page marks a session as new until the owner opens it.
 Only the private page of the owner records the pick and the comments.
 Relay the page URL to the owner; never open it or pick.
 Retry an uncertain request with the exact same file and action ID.
@@ -218,7 +219,10 @@ export async function runCompare(argv) {
   }
   const deadline = Date.now() + options.seconds * 1000;
   for (;;) {
-    const { view } = await request(server, session);
+    const { view } = await request(server, session).catch((error) => {
+      if (error.code === "NOT_FOUND") fail(`${error.message} The owner can delete a session on the Walkr page. Stop the wait, and do not create this session again without the word of the owner.`);
+      throw error;
+    });
     if (view.result) {
       const { actionId, requestSha256, ...result } = view.result;
       const picked = view.options.find((option) => option.optionId === result.pick);

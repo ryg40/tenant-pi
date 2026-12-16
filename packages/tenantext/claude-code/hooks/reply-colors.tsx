@@ -7,11 +7,10 @@ import type { Part, Span, Split } from './reply-split'
 
 // The accent colors of the Pi themes dark and light. Pi's own converter (pi-tui 1.6.0) gives these hex
 // values for the okhsl values of mdHeading, mdCode and mdListBullet and mdCodeBlock (block). Each light value
-// has a contrast of at least 4.5 to 1 on white. Body text has no color and the muted parts are dim: both use
-// the default foreground of the terminal, so they stay readable on each background.
-type Palette = { heading: string; code: string; mark: string; block: string }
-const DARK: Palette = { heading: '#cd9a22', code: '#a798d7', mark: '#a798d7', block: '#68b78d' }
-const LIGHT: Palette = { heading: '#8f6802', code: '#7459b4', mark: '#7459b4', block: '#337e58' }
+// has a contrast of at least 4.5 to 1 on white. The kit supplies the context colors for both harnesses.
+type Palette = { heading: string; code: string; mark: string; block: string; context: string }
+const DARK: Palette = { heading: '#cd9a22', code: '#a798d7', mark: '#a798d7', block: '#68b78d', context: '#868c98' }
+const LIGHT: Palette = { heading: '#8f6802', code: '#7459b4', mark: '#7459b4', block: '#337e58', context: '#677176' }
 
 // The theme of the session decides the palette. `auto` and a custom theme give no palette: the mod
 // cannot know the background, so the engine draws the reply. For a theme `dark*` or `light*`, the variable
@@ -105,15 +104,22 @@ export const registerReplyColors: Register = on => {
           return <Text> </Text>
         case 'heading':
           return <Text bold color={colors.heading}>{runs(part.spans, colors.heading)}</Text>
-        case 'item':
-          // The mark sits in its own column, so a long item wraps under its text. A bullet mark is bold: a thin
-          // `-` in the list color looks gray.
+        case 'item': {
+          // A long context line can squeeze out the gap after the mark. Reserve the whole prefix.
+          const base = part.context === 'action' ? colors.context : undefined
+          const dim = part.context === 'list'
+          const mark = (
+            <Text dimColor={dim} color={part.context ? base : colors.mark} bold={!part.context && part.marker === '-'}>
+              {part.indent + part.marker + part.gap}
+            </Text>
+          )
           return (
             <Box flexDirection="row">
-              <Text color={colors.mark} bold={/\d/.test(part.marker) ? false : true}>{part.indent + part.marker + part.gap}</Text>
-              <Box flexShrink={1}><Text>{runs(part.spans)}</Text></Box>
+              {part.context === 'action' ? <Box flexShrink={0}>{mark}</Box> : mark}
+              <Box flexShrink={1}><Text dimColor={dim}>{runs(part.spans, base)}</Text></Box>
             </Box>
           )
+        }
         case 'paragraph':
           return part.indent ? (
             <Box flexDirection="row">
@@ -146,7 +152,8 @@ export const registerReplyColors: Register = on => {
             </Box>
           )
         case 'markdown':
-          return <Markdown text={part.text} />
+          // Markdown trims the empty row above the action rule.
+          return <Box flexDirection="column" marginBottom={1}><Markdown text={part.text} /></Box>
       }
     }
 

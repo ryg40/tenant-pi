@@ -48,7 +48,7 @@ entry of `contract.json`. Report the line to the user.
 | "the pane to the right", "the other pane", "that session", "the existing agent", "use the pane" | A. Use a pane that exists. Do not start a pane. |
 | "read the pane", "what is that agent doing" | A, steps A1 and A3 only. Send no input. |
 | "spawn", "launch", "start", "new pane", "delegate", "fan out", "task session", "herdr fable", "herdr opus" | B. Start a new agent. |
-| "handoff to a new <model> coordinator", "hand off" | Use `/handoff_coordinator`. For the steps, their order and the exits of `handoff.py --check-caller`, read `SPAWN.md`, "Coordinator handoff". On herdr-core (Linux) `handoff.py` ends your terminal after a confirmed handoff (the app then closes its pane), and it waits before the start (exit 9) for unsupported long commands. |
+| "handoff to a new <model> coordinator", "hand off" | Use `/handoff_coordinator`. For the steps, their order and the exits of `handoff.py --check-caller`, read `SPAWN.md`, "Coordinator handoff". On Linux and macOS, `handoff.py` checks for jobs before it starts a new herdr-core terminal. On macOS, verified stdio tool servers and `/usr/bin/caffeinate` without a command do not stop the handoff. Exit 9 means it started nothing. It ends your terminal after a confirmed handoff. |
 | "solo", "no task sessions", "do it yourself" | Neither. Do the work yourself. |
 
 A direction ("right", "left", "below") or the name of a pane always points to a
@@ -248,7 +248,7 @@ python3 $S/watch.py --ack <KEY:OUTCOME,...>   # the --ack line that the page pri
 
 Each page gives the ledger (requested, done with proof, running, blocked with the decision, next check) and the finished replies that fit; a long reply comes as its path, its size and a part. A reply counts as collected after the acknowledgment; without it, the next page shows it again. `watch.py --show <key>` (Pi: `herdr_collect` with `show`) shows a collected reply again for 7 days. Collect sends no input. It reads a task for the coordinator that started it, for its accepted successor in the handoff journal, and, after that coordinator terminal ended, for a coordinator of the same space. A pane whose live terminal does not match its record (generation, parent, space, role or role label, turn) is blocked, and nothing of it is read.
 
-To wait again on a blocked task: in Pi `herdr_watch_start` with `wait_only: true` and the new `timeout_seconds`; else `watch.py --register --pane <pane> --wait-only --timeout <seconds>`, then `watch.py --task <key> --space <space> --wait-only` in the background. A turn whose task is collected or stopped gets no new wait. A task whose send was refused gets no wait: send the prompt again, as a new task. Stop a task with `herdr_watch_stop` or `watch.py --stop <key>`.
+To wait again on a blocked task: in Pi `herdr_watch_start` with `wait_only: true` and the new `timeout_seconds`; else `watch.py --register --pane <pane> --wait-only --timeout <seconds>`, then `watch.py --task <key> --space <space> --wait-only` in the background. A turn whose task is collected or stopped gets no new wait. A task whose send was refused gets no wait: send the prompt again, as a new task. Stop a task with `herdr_watch_stop` or `watch.py --stop <key>`. On macOS, `--stop` lets the watcher finish or time out, and `--collect` skips any late reply.
 
 A coordinator that the owner starts by hand takes over the tasks of an ended coordinator in these steps:
 

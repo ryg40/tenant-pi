@@ -13,18 +13,31 @@ Words used below:
 
 `runtime` in `config/manifest.json` holds the required versions: `nodeRange`, `pythonRange`, `piAcceptedRange` and the tested Pi version `piVersion`. Python runs the checks of the kit. Git can be any current version. Linux is the first target. macOS is not qualified; see [the macOS adaptation](docs/guides/macos.md).
 
-Install Pi at the tested version. Run the command in the clone, after the next step:
+### Clone
+
+```sh
+git clone <kit repository URL> ~/tenant-pi
+cd ~/tenant-pi
+```
+
+Keep the clone in its place. The profile names `packages/tenantext` inside it.
+
+### Install Pi
+
+Warning: a global install can replace a runtime that your profiles use. Keep its directory separate from `~/.local/bin`.
+
+For a separate install, put `--prefix "$HOME/.npm-global"` **before** the `--` in the command below. Use this option if you cannot write to the global npm directory.
+
+Run this command in the clone to install the tested version:
 
 ```sh
 pin="$(python3 -c 'import json; print(json.load(open("config/manifest.json"))["runtime"]["piVersion"])')" && \
   npm install --global -- @earendil-works/pi-coding-agent@"${pin:?}"
 ```
 
-Warning: a global install can replace a runtime that your profiles use. Keep its directory separate from `~/.local/bin`.
+If you used that prefix, run `export PATH="$HOME/.npm-global/bin:$PATH"` before the version check. Keep this line in your shell startup file, after the line that selects Node.
 
-When the user cannot write the global npm prefix, add `--prefix "$HOME/.npm-global"` to the `npm install` command. Then put `"$HOME/.npm-global/bin"` on `PATH`.
-
-The command can print `npm warn deprecated` and `npm warn install-scripts` lines. They are expected output, not a failure.
+The `npm install` command can print `npm warn deprecated` and `npm warn install-scripts` lines. They are expected output, not a failure.
 
 Check the versions:
 
@@ -34,18 +47,9 @@ python3 scripts/check_runtime.py
 
 The script compares the installed Pi, Node and Python with `runtime` of the manifest. It does not open a live profile. For a status other than `match`, see [troubleshooting](docs/guides/troubleshooting.md#check_runtimepy-reports-mismatch-or-missing).
 
-## Clone
-
-```sh
-git clone <kit repository URL> ~/tenant-pi
-cd ~/tenant-pi
-```
-
-Keep the clone in its place. The profile names `packages/tenantext` inside it.
-
 ## Run install.sh
 
-`install.sh` installs the question package, so the first start installs nothing.
+`install.sh` installs the question package, so Pi does not install it on the first start. Pi can still download `fd` and `ripgrep` (`rg`) if they are not on `PATH`.
 
 ```sh
 ./install.sh
@@ -79,7 +83,7 @@ On a Mac, in zsh:
 - When `~/.claude` exists and the `claude` command is on `PATH`, the Claude Code plugin of the module needs a separate yes: `--claude-plugin`, or a yes to its own question. `--yes` does not give it. See [the Claude Code plugin](docs/guides/modules.md#claude-code-plugin).
 - The AWS rows add the skills of the [Agent Toolkit for AWS](docs/guides/aws-agent-toolkit.md) from one clone at the pinned commit. With `aws-core` and `mcp` or `mcp-codemode`, they also add the server `aws-mcp`, unsigned by default. They need `git` and network access, and `aws-mcp` needs `uv`. The plugin rows need `aws-core`. On an upgrade, the AWS rows follow the selection. A row that the selection leaves out is turned off. The run removes only the parts of the kit: the skills entries that name the kit clone, and the parts that a kit record names. The Claude Code parts of the AWS rows need their own yes: `--claude-aws`, or a yes to their question. `--yes` does not give it. `--adopt-aws` makes an AWS entry of your own the kit's and moves it to the kit pin.
 
-`--dummies` turns on DUMMIES reports for the profile: a coordinator session ends each reply with a compact report for a junior developer, and `next-prompt` drafts the next action. It needs its own yes: `--dummies`, or a yes to its question. The question comes after the module question or after [the screen](#choose-on-one-screen). A run with `--with` on the command line needs `--dummies`. `--yes` does not give it, and a no changes nothing. See [DUMMIES](docs/guides/modules.md#dummies).
+`--dummies` turns on DUMMIES reports for the profile: a coordinator session ends each reply with a compact report for a junior developer, and `next-prompt` drafts the next action. It needs its own yes: `--dummies`, or a yes to its question. The question comes after the module question or after [the screen](#choose-on-one-screen). When you use `--with`, add `--dummies` only if you want to turn on these reports. `--yes` does not give it, and a no changes nothing. See [DUMMIES](docs/guides/modules.md#dummies).
 
 The script writes absent templates from `config/`. It refuses the live profile `~/.pi/agent` and each directory inside the clone. The settings template names `<clone>/packages/tenantext` as a local package and the question extension. It sets `"theme": "dark"`, the built-in Pi theme with the reply colors of the kit: amber headings and violet inline code. The models template has no provider.
 
@@ -230,9 +234,9 @@ The script prints one line for each manifest that it corrects, and nothing when 
 | `hermes` | Write [the Hermes config file](docs/memory-modules.md#the-hermes-config-file); without it, the package defaults make model calls of their own. | Stores memory of the sessions in `<profile>/pi-hermes-memory/`. |
 | `wiki` | Read [an existing vault](docs/memory-modules.md#an-existing-vault). | Uses the personal vault `~/.llm-wiki` of the account, or `$WIKI_HOME/.llm-wiki`. An existing vault stays as it is. With the default settings, text of the vault goes into each prompt and so to the model provider. |
 | `computer-use` | Read [computer use](docs/guides/modules.md#computer-use). The module needs Linux, a graphical session with AT-SPI accessibility, and network access for its binary download. | The official computer-use module of the kit for Linux. Its tools read the accessibility tree, take screenshots and send input to your desktop. Screen content goes into the conversation and so to the model provider. |
-| `computer-use-macos` | Read [computer use on macOS](docs/guides/modules.md#computer-use-on-macos). The module needs macOS 13 or later. Status: not verified on a Mac. Cua Driver sends telemetry by default; see the [open gaps](docs/guides/modules.md#open-gaps). | The computer-use module of the kit for macOS: Cua Driver through a Pi extension. Its tools read the accessibility tree, take screenshots and send input to your Mac. Screen content and typed text go into the conversation and so to the model provider. macOS asks for the grants at the first tool call. |
+| `computer-use-macos` | Read [computer use on macOS](docs/guides/modules.md#computer-use-on-macos). The module needs macOS 13 or later. Not verified: desktop control and the macOS grants. Cua Driver sends telemetry by default; see the [open gaps](docs/guides/modules.md#open-gaps). | The computer-use module of the kit for macOS: Cua Driver through a Pi extension. Its tools read the accessibility tree, take screenshots and send input to your Mac. Screen content and typed text go into the conversation and so to the model provider. macOS asks for the grants at the first tool call. |
 | `okknow` | An OpenKnowledge server of your own, and `OPENKNOWLEDGE_USERNAME` and `OPENKNOWLEDGE_PASSWORD` in your shell. Install it with `install.sh --with okknow`; it has no `pi install` line. See [okknow](docs/guides/modules.md#okknow). | The skill and the CLI `okknow` for that one server, over MCP first, then the CLI. The kit skills `dummies`, `research`, `to-spec`, `to-tickets`, `wayfinder`, `retro` and `get-status` use it. |
-| `servr` | Python 3. Install it with `install.sh --with servr`; it has no `pi install` line. See [servr](docs/guides/modules.md#servr). | The skill and the CLI `artifactr`: an agent stores an HTML or Markdown file in the local store after a secret scan and gives you the view link. `/servr start` (the skill and the CLI `servr`) shows the pages on `127.0.0.1`: a root page, `/artifactr` and the Walkr page `/walkr`. |
+| `servr` | Python 3 with `hashlib.scrypt`. Install it with `install.sh --with servr`; it has no `pi install` line. See [servr](docs/guides/modules.md#servr). | The skill and the CLI `artifactr`: an agent stores an HTML or Markdown file in the local store after a secret scan and gives you the view link. `/servr start` (the skill and the CLI `servr`) shows the pages on `127.0.0.1`: a root page, `/artifactr` and the Walkr page `/walkr`. |
 | `heliumpublic` | Python 3.11 or later, `ssh` and a remote Helium browser seat (a remote computer you provide) configured in `~/.config/heliumpublic/config.json`. Install it with `install.sh --with heliumpublic`; it has no `pi install` line. See [heliumpublic](docs/guides/modules.md#heliumpublic). | The skill and the CLI `heliumpublic`: drives `agent-browser` over CDP (the Chrome DevTools Protocol) in the seat, copies screenshots back to the caller and runs seat Pi `screen-task` prompts over key-only SSH. |
 | `confluence` | The `confluence` command of confluence-cli, which you install: `npm install -g confluence-cli@2.31.6` (Node.js 20 or later). A Confluence account with `CONFLUENCE_DOMAIN`, `CONFLUENCE_AUTH_TYPE`, `CONFLUENCE_EMAIL` and `CONFLUENCE_API_TOKEN` in your shell, or the config of `confluence init`. Install it with `install.sh --with confluence`; it has no `pi install` line. `--with all` leaves it out. See [confluence](docs/guides/modules.md#confluence). | The skill and the wrapper `confluence-kit`: the agent reads and searches Confluence pages. The wrapper runs `confluence` read-only and refuses each change and delete unless its environment holds `TENANT_CONFLUENCE_WRITES=1`. The skill tells the agent never to set that variable and never to call `confluence` directly; this guards against mistakes and is not a security boundary. For a hard limit, give the session a Confluence account or API token that can only read. The read commands `export`, `attachments --download`, `convert -o` and `edit -o` write local files, also over an existing file. Pages go into the conversation and so to the model provider. |
 | `memory` | The `servr` module, Node 24 and the `npm` command. Install it with `install.sh --with servr,memory`; it has no `pi install` line. See [memory](docs/guides/modules.md#memory). | The memory viewer: a read-only page for the memories of your memory systems, as the section `/memory/` of servr, the local server. With a settings file it shows private memory behind the login of servr. |

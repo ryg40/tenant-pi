@@ -370,7 +370,11 @@ def checks(root, tier, jobs, shard_timeout=900, everything=False):
             result = run(*work, env, timeout=shard_timeout)
         except subprocess.TimeoutExpired:
             return "FAILED", f"timed out after {shard_timeout:g}s\n"
-        return "passed" if result.returncode == 0 else "FAILED", result.stdout + result.stderr
+        detail = result.stdout + result.stderr
+        if result.returncode and not detail.strip():
+            reason = f"signal {-result.returncode}" if result.returncode < 0 else f"exit code {result.returncode}"
+            return f"FAILED ({reason})", ""
+        return "passed" if result.returncode == 0 else "FAILED", detail
 
     workers = itertools.count()
 

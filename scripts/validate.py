@@ -102,7 +102,6 @@ REVIEWED_SOURCES = {
     # A tree component has no upstream pin: its anchor is the tree of this kit. The `openviking`
     # memory module is one of them: `packages/openviking-pi` is a vendored copy.
     **{cid: {"kind": "tree", "path": path} for cid, (path, _, _) in TREE_COMPONENTS.items()},
-    "mcp": {"kind": "npm", "name": "pi-mcp-adapter"},
     "hermes": {"kind": "npm", "name": "pi-hermes-memory"},
     "wiki": {"kind": "npm", "name": "@zosmaai/pi-llm-wiki"},
     "questions": {"kind": "npm", "name": "@juicesharp/rpiv-ask-user-question"},

@@ -31,8 +31,8 @@ Inputs
                  when no model is named, or for a table name with no level (in the request or in the role models in
                  force; also its name with a level for the same row), else the harness chooses
   --interactive  the user works in this session: no task session result format. coordinator implies it
-  --strict       apply hard tool limits: read roles cannot edit files, and a role with web
-                 access gets only the MCP servers of the catalog (see SPAWN.md). Without it,
+  --strict       apply hard tool limits: read roles cannot edit files, and Claude Code web
+                 roles get only the MCP servers of the catalog. Pi keeps its servers. Without it,
                  the role prompt gives an order of preference with fallbacks and removes no tool,
                  except the desktop tools of the computer-use module for read roles (SPAWN.md)
   --unattended   claude write roles only: allow edits in advance.
@@ -1291,14 +1291,13 @@ def native_args(r, cfg, unattended, name, write=True, *, resources=None, prompt=
 
     Default: no tool is removed, except the desktop tools of the computer-use module for read
     roles. The role prompt gives the order of preference.
-    With strict: read roles lose the edit tools, and a role with web access gets only
+    With strict: read roles lose the edit tools, and only Claude Code limits web roles to
     the MCP servers of the catalog. The catalog ships no MCP server; the machine file adds one.
     """
     if resources is None:
         resources = load_catalog()
     if write and prompt is None:
         prompt = system_prompt(r, cfg)
-    paths = load_launch(cfg)
     sub = r["session"] == "subagent"
     strict = r.get("strict")
     if r["harness"] == "agy":
@@ -1318,8 +1317,6 @@ def native_args(r, cfg, unattended, name, write=True, *, resources=None, prompt=
             a += ["--no-skills", "--skill", SKILL, "--no-prompt-templates"]
             if r["access"] == "read":
                 excluded = ["edit", "write", *excluded]
-            if r["web"] and paths.get("pi_mcp_config_strict"):
-                a += ["--mcp-config", paths["pi_mcp_config_strict"]]
         if excluded:
             a += ["--exclude-tools", ",".join(excluded)]
     else:

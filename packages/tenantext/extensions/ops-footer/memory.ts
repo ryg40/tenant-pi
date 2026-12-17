@@ -39,8 +39,9 @@ export function wikiStatus(value?: string): { state: "ok" | "error" | "unknown";
   return { state: "unknown" };
 }
 
-/** An okknow MCP call: a direct tool `okknow_<tool>`, or the adapter proxy `mcp({ tool: "okknow_<tool>" })` or `mcp({ connect: "okknow" })`. */
+/** Native Pi MCP, direct tools and calls from older profiles. */
 export function okknowOperation(name: string, args?: unknown): string | undefined {
+  if (name.startsWith("mcp__okknow__")) name = "okknow_" + name.slice("mcp__okknow__".length);
   const input = args && typeof args === "object" ? args as { tool?: unknown; connect?: unknown } : {};
   const tool = name.startsWith("okknow_") ? name : name === "mcp" && typeof input.tool === "string" && input.tool.startsWith("okknow_") ? input.tool : undefined;
   if (tool) { const op = tool.slice("okknow_".length); return /^[a-z][a-z_]{0,23}$/.test(op) ? op.replace(/_/g, " ") : "call"; }

@@ -5,13 +5,17 @@ This mode never writes the named launcher or runs Pi.
 """
 import argparse
 from contextlib import ExitStack
+import filecmp
 import hashlib
 import os
 from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
+import sys
 import tempfile
+import uuid
 
 
 LAUNCHER_MARK = "# tenant-pi launcher: "
@@ -300,14 +304,91 @@ def plan(home, name, shell, runtime, *, named=False, replace=False):
     return startup, changes, clash, block
 
 
+def matches_backup(path, backup):
+    if backup is None:
+        return not os.path.lexists(path)
+    if backup.is_symlink():
+        return path.is_symlink() and os.readlink(path) == os.readlink(backup)
+    return not path.is_symlink() and filecmp.cmp(path, backup, shallow=False)
+
+
+def backup_file(path):
+    # A hard link captures even an in-place save after the last comparison.
+    backup = path.with_name(path.name + ".backup-" + uuid.uuid4().hex)
+    try:
+        os.link(path, backup, follow_symlinks=False)
+    except (OSError, NotImplementedError):
+        if path.is_symlink():
+            backup.symlink_to(os.readlink(path))
+        else:
+            fd, filename = tempfile.mkstemp(prefix=path.name + ".backup-", dir=path.parent)
+            os.close(fd)
+            backup = Path(filename)
+            shutil.copy2(path, backup, follow_symlinks=False)
+    return backup
+
+
+def file_content(path, info):
+    return os.readlink(path) if stat.S_ISLNK(info.st_mode) else path.read_bytes()
+
+
+def restore_file(source, path):
+    # Never replace a new save that appeared after moving the installed file aside.
+    if source.is_symlink():
+        path.symlink_to(os.readlink(source))
+    else:
+        # A copy would expose an empty file and could overwrite a concurrent save.
+        os.link(source, path, follow_symlinks=False)
+
+
+def rollback_file(path, backup, installed, content):
+    # Identity alone cannot detect an in-place edit to a file we installed.
+    try:
+        unchanged = os.path.samestat(installed, path.lstat()) and file_content(path, installed) == content
+    except OSError:
+        unchanged = False
+    note = f"; kept backup: {backup}" if backup is not None else ""
+    if not unchanged:
+        print(f"rollback skipped: {path} changed or unavailable{note}", file=sys.stderr)
+        return
+
+    # A writer can still save through an open file even after rollback finishes.
+    fd, filename = tempfile.mkstemp(prefix=path.name + ".rollback-", dir=path.parent)
+    displaced = Path(filename)
+    try:
+        os.replace(path, displaced)
+    except OSError:
+        # A writer can save to the reservation even after an empty-file check.
+        print(f"rollback skipped: {path} changed or unavailable; kept reservation: {displaced}{note}", file=sys.stderr)
+        return
+    finally:
+        os.close(fd)
+    if not os.path.samestat(installed, displaced.lstat()):
+        print(f"rollback skipped: {path} changed; kept it in {displaced}", file=sys.stderr)
+        backup = displaced
+    elif stat.S_ISLNK(installed.st_mode):
+        # The private command directory can contain only the two command links.
+        displaced.unlink()
+    else:
+        print(f"rollback moved {path} to {displaced}", file=sys.stderr)
+    if backup is not None:
+        try:
+            restore_file(backup, path)
+        except FileExistsError:
+            print(f"rollback skipped: {path} changed; kept {backup}", file=sys.stderr)
+        except (OSError, NotImplementedError) as error:
+            print(f"rollback failed: cannot restore {path}: {error}; kept backup: {backup}", file=sys.stderr)
+
+
 def apply(changes):
-    """Stage on each destination filesystem. Restore prior files and links on a failed rename."""
+    """Stage on each destination filesystem. Restore prior files, links and modes on failure."""
     with ExitStack() as stack:
-        staged, backups, written = {}, {}, []
+        staged, modes = {}, []
         for path, content in changes.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             folder = stack.enter_context(tempfile.TemporaryDirectory(dir=path.parent))
-            temp = staged[path] = Path(folder) / path.name
+            temp = Path(folder) / "new"
+            snapshot = None
             if isinstance(content, Path):
                 temp.symlink_to(content)
             else:
@@ -317,26 +398,37 @@ def apply(changes):
                 else:
                     temp.chmod(0o700)
             if os.path.lexists(path):
-                fd, filename = tempfile.mkstemp(prefix=path.name + ".backup-", dir=path.parent)
-                os.close(fd)
-                backup = backups[path] = Path(filename)
-                if path.is_symlink():
-                    backup.unlink()
-                    backup.symlink_to(os.readlink(path))
-                else:
-                    shutil.copy2(path, backup)
-                print("backup: " + filename)
-        try:
-            for path, temp in staged.items():
+                old = path.lstat()
+                if (not isinstance(content, Path) and stat.S_ISREG(old.st_mode)
+                        and filecmp.cmp(path, temp, shallow=False)):
+                    # Repair the original file in place. Never overwrite an edit made after comparison.
+                    mode = temp.stat().st_mode
+                    if old.st_mode != mode:
+                        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+                        stack.callback(os.close, fd)
+                        if not os.path.samestat(old, os.fstat(fd)):
+                            raise OSError("file changed during setup: " + str(path))
+                        modes.append((fd, stat.S_IMODE(old.st_mode), stat.S_IMODE(mode)))
+                    continue
+                snapshot = Path(folder) / "before"
+                shutil.copy2(path, snapshot, follow_symlinks=False)
+            staged[path] = temp, snapshot
+        with ExitStack() as rollback:
+            for fd, old_mode, mode in modes:
+                os.chmod(fd, mode)
+                rollback.callback(os.chmod, fd, old_mode)
+            for path, (temp, snapshot) in staged.items():
+                # Record the staged inode, not a possible editor save just after the rename.
+                installed = temp.lstat()
+                content = file_content(temp, installed)
+                if not matches_backup(path, snapshot):
+                    raise OSError("file changed during setup: " + str(path))
+                backup = backup_file(path) if snapshot is not None else None
                 os.replace(temp, path)
-                written.append(path)
-        except OSError:
-            for path in reversed(written):
-                if path in backups:
-                    os.replace(backups[path], path)
-                else:
-                    path.unlink()
-            raise
+                rollback.callback(rollback_file, path, backup, installed, content)
+                if backup is not None:
+                    print("backup: " + str(backup))
+            rollback.pop_all()
 
 
 def main():

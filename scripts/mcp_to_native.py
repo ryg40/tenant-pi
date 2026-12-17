@@ -27,6 +27,7 @@ import time
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
+ADAPTER = "pi-mcp-adapter"
 COPIED = ("command", "args", "env", "url", "headers", "cwd", "description")
 NATIVE_TYPES = ("stdio", "http", "streamable-http")
 # The fields where the adapter expands variables and Pi does not.
@@ -253,14 +254,9 @@ def replace(path, data, mode):
     os.replace(temporary, path)
 
 
-def adapter_spec():
-    manifest = json.loads((ROOT / "config/manifest.json").read_text())
-    return "npm:" + manifest["components"]["mcp"]["source"]["spec"].rsplit("@", 1)[0]
-
-
-def is_adapter(entry, spec):
+def is_adapter(entry):
     source = entry.get("source") if isinstance(entry, dict) else entry
-    return isinstance(source, str) and source.rsplit("@", 1)[0] == spec
+    return isinstance(source, str) and source.rsplit("@", 1)[0] == "npm:" + ADAPTER
 
 
 def adapter_npm_edit(path, name):
@@ -319,7 +315,7 @@ def adapter_npm_edit(path, name):
 
 def remove_adapter_npm(profile, dry_run=False):
     """Installer only. A skipped or interrupted cleanup must not stop an upgrade."""
-    name = "pi-mcp-adapter"
+    name = ADAPTER
     try:
         _remove_adapter_npm(profile, name, dry_run)
     except Refusal as error:
@@ -402,9 +398,8 @@ def switch_settings(settings):
         raise Refusal("settings packages and extensions must be lists")
     if tools is not None and not isinstance(tools, list):
         raise Refusal("settings defaultTools must be a list")
-    spec = adapter_spec()
-    if any(is_adapter(entry, spec) for entry in packages):
-        settings["packages"] = [entry for entry in packages if not is_adapter(entry, spec)]
+    if any(map(is_adapter, packages)):
+        settings["packages"] = [entry for entry in packages if not is_adapter(entry)]
     if {"-builtin:mcp", "-builtin:codemode"} & {entry for entry in extensions if isinstance(entry, str)}:
         settings["extensions"] = [entry for entry in extensions if entry not in ("-builtin:mcp", "-builtin:codemode")]
     if tools is None:
@@ -483,13 +478,21 @@ def plan_switch(profile, required):
     if backups.is_symlink() or backups.exists() and not backups.is_dir():
         raise Refusal(f"{backups} is not a folder")
     adapter = profile / "mcp-adapter.json"
-    if not adapter.is_file():
-        raise Refusal("the profile has no mcp-adapter.json")
     native = profile / "mcp.json"
     again = native.exists() and written_here(profile)
     if native.exists() and not again:
         raise Refusal("mcp.json exists and does not hold the bytes that the last switch of this tool wrote; move it"
                       " aside or keep the adapter profile")
+    settings_path = profile / "settings.json"
+    old = read_source(settings_path) if settings_path.exists() else {}
+    new = switch_settings(old)
+    settings = None if new == old and settings_path.exists() else render(new).encode()
+    if not adapter.exists():
+        if required or not any(map(is_adapter, old.get("packages", []))):
+            raise Refusal("the profile has no mcp-adapter.json")
+        warning = "warning: no mcp-adapter.json; servers from other adapter files are not converted"
+        empty = render({"mcpServers": {}}).encode()
+        return native.read_bytes() if again else empty, settings, [warning], None
     data = read_source(adapter)
     try:
         document, lines, lost = convert(data)
@@ -498,24 +501,27 @@ def plan_switch(profile, required):
     servers = data["mcpServers"]
     recorded = aws_record(profile)
     aws = recorded.get("mcp-adapter.json") == servers.get("aws-mcp") and "aws-mcp" in servers
-    if again and "aws-mcp" not in servers:
-        # After the first switch the kit step took its aws-mcp entry out of mcp-adapter.json; mcp.json keeps it.
-        current = read_source(native).get("mcpServers", {}).get("aws-mcp")
-        if current is not None and recorded.get("mcp.json") == current:
-            document["mcpServers"]["aws-mcp"] = current
-            servers = {**servers, "aws-mcp": current}
-            aws = True
+    if again:
+        # The installer can remove migrated entries from the adapter file. Keep the last switch's servers first.
+        current = read_source(native)["mcpServers"]
+        converted = document["mcpServers"]
+        for name in servers:
+            if name in current and converted.get(name) != current[name]:
+                raise Refusal(f"server {name} in mcp-adapter.json conflicts with mcp.json; resolve the conflict first")
+            if name not in current and name in converted:
+                current[name] = converted[name]
+        document["mcpServers"] = current
     kit = kit_servers(servers, aws)
     for name in dict.fromkeys([*kit, *required]):
-        if name not in servers:
-            raise Refusal(f"required server {name} is not in mcp-adapter.json")
         if name in lost:
             raise Refusal(f"required server {name} would be lost: {lost[name]}; repair the entry or keep the adapter"
                           " profile")
-    settings_path = profile / "settings.json"
-    old = read_source(settings_path) if settings_path.exists() else {}
-    new = switch_settings(old)
-    settings = None if new == old and settings_path.exists() else render(new).encode()
+        entry = document["mcpServers"].get(name)
+        if entry is None:
+            raise Refusal(f"required server {name} is not in mcp-adapter.json or mcp.json")
+        # A previous switch can leave a disabled server after its adapter entry and loss reason are gone.
+        if name in required and entry.get("enabled") is False:
+            raise Refusal(f"required server {name} is disabled in mcp.json")
     record = None
     if "aws-mcp" in kit:
         # The kit keeps its aws-mcp entry: the record names the converted entry in mcp.json.

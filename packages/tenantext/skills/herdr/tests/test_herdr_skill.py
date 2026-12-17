@@ -309,7 +309,7 @@ class Launch(IsolatedConfig):
             self.assertNotIn("--mcp-config", spawn.native_args(r, CFG, False, "t-worker-1", write=False))
             r = spawn.resolve(opts(harness="pi", role="researcher", strict=True), CFG)
             args = spawn.native_args(r, CFG, False, "t-researcher-1", write=False)
-            self.assertEqual(args[args.index("--mcp-config") + 1], os.path.expanduser("~/.pi/agent/mcp-researcher.json"))
+            self.assertNotIn("--mcp-config", args)
             r = spawn.resolve(opts(harness="pi", role="researcher"), CFG)
             self.assertNotIn("--mcp-config", spawn.native_args(r, CFG, False, "t-researcher-1", write=False))
 
@@ -403,14 +403,14 @@ class Launch(IsolatedConfig):
             json.dump({"resources": {"local-services": {"remove": True},
                                      "harness-web": {"group": "web", "order": 5, "title": "Mine"},
                                      "extra": {"group": "local", "order": 1, "title": "Extra"}},
-                       "launch": {"pi_mcp_config_strict": "~/mine.json"}}, f)
+                       "launch": {"pi_executable": "~/bin/pi"}}, f)
         merged = _common.load_catalog(path)
         self.assertNotIn("local-services", merged)
         self.assertEqual(merged["harness-web"]["title"], "Mine")
         self.assertIn("extra", merged)
         self.assertIn("local-search", merged)
         self.assertIn("local-services", _common.load_catalog("/nonexistent/herdr-skill-test.json"))
-        self.assertEqual(_common.load_launch(CFG, path), {"pi_mcp_config_strict": os.path.expanduser("~/mine.json")})
+        self.assertEqual(_common.load_launch(CFG, path), {"pi_executable": os.path.expanduser("~/bin/pi")})
 
     def test_the_shipped_catalog_holds_no_machine_entry(self):
         shipped = _common.load_catalog("/nonexistent/herdr-skill-test.json")

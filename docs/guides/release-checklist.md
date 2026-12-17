@@ -70,9 +70,37 @@ A release note names each optional module, route and service with its result. Th
 
 - `wiki`: not run.
 - Gateway route: blocked, no key on the test client.
-- `mcp`, server `example`: not run.
+- `mcp-codemode`, server `example`: not run.
 
 Do not write "all modules work" when only the core trial ran. Do not describe a documentation review or an offline qualification as a live installation.
+
+### Downstream VM trial
+
+Use the full edition on an Apple silicon Mac with Python 3.11+, devvm 0.2.0-rc.1, Lima and Colima.
+This optional trial tests Linux releases, not macOS or the clean install of gate 6.
+With Homebrew, run `brew tap devvmhq/tap` before you install `devvm-rc`.
+Keep Colima `default` and other devvm VMs stopped.
+Set `publisher` to the trusted GitHub account for `litellm-gateway`, `openviking` and `tenant-pi-core`.
+Set `domain` to your home domain. Repeat `--home-host` for other names or addresses.
+
+Warning: A fresh install uses the caller's `OPENROUTER_API_KEY` for paid model calls through LiteLLM.
+The guest user can read the gateway file. Keep the VM private.
+
+Warning: `reset` deletes the VM, its disk, the key copy and the test data.
+
+```sh
+python3 scripts/core_test_vm.py up --github-owner "$publisher"
+python3 scripts/core_test_vm.py test --home-host "$domain"
+python3 scripts/core_test_vm.py reset
+```
+
+`status` and each command's `--dry-run` print the plan without starting a VM.
+Use `up --help` for the default tags and the `--litellm`, `--openviking` and `--core` options.
+Reset before changing tags or retrying a partial install.
+`test` repeats the checks after a restart. It reports cumulative LiteLLM cost and sampled memory use.
+On failure, `test` saves filtered Pi sessions and recent OpenViking logs in `~/vms/core-test-logs/<UTC time>-<run>/` when safe.
+`reset` keeps these private logs. The owner deletes them after review.
+Type `core-test` to confirm deletion or use `reset --yes` for unattended cleanup.
 
 ## Platforms that are not qualified
 

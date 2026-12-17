@@ -13,7 +13,7 @@ Actions:
   clone   make the clone or move it to the pin; refuse a link in its path, a clone with local changes, untracked
           files, hidden files or a local git config key that the kit does not write, a clone of another URL, and
           a HEAD that differs from the pin after the checkout
-  mcp     write or remove the kit entry `aws-mcp` in mcp-adapter.json (mcp) or mcp.json (mcp-codemode)
+  mcp     manage the kit entry `aws-mcp` in mcp.json and remove old kit entries from mcp-adapter.json
   claude  with the yes only (--claude): the folder marketplace, the plugins of the chosen rows, the kit server
           `aws-mcp` of Claude Code, and the skill link of aws-emulator; turn off the kit parts of the rows that are off
   claude-installed  exit 0 when the Claude Code record of the kit names a part, else 1
@@ -461,16 +461,16 @@ def upstream_entry(clone):
     return entry
 
 
-def kit_entry(clone, native):
+def kit_entry(clone):
     """The kit entry: the kit launcher with the arguments of the pinned entry (kit_aws_proxy.py). The native entry has
     codemode exposure, as each entry of scripts/mcp_to_native.py: scripts can call its tools, the prompt lists none."""
     entry = upstream_entry(clone)
-    found = {"command": "python3", "args": [str(LAUNCHER), *entry["args"]], "description": KIT_DESCRIPTION}
-    return {**found, "exposure": "codemode"} if native else {**found, "lifecycle": "lazy"}
+    return {"command": "python3", "args": [str(LAUNCHER), *entry["args"]], "description": KIT_DESCRIPTION,
+            "exposure": "codemode"}
 
 
 def mcp_files(profile):
-    return {"mcp": Path(profile) / "mcp-adapter.json", "mcp-codemode": Path(profile) / "mcp.json"}
+    return Path(profile) / "mcp.json", Path(profile) / "mcp-adapter.json"
 
 
 def mcp_records(profile):
@@ -510,13 +510,9 @@ def mcp_plan(profile, clone, modules, adopt, commit=None):
     With `commit`, a clone at another commit gives no entry: the run reads the entry after the clone step."""
     files = mcp_files(profile)
     record, pending = mcp_records(profile)
-    target = "mcp-codemode" if "mcp-codemode" in modules else "mcp" if "mcp" in modules else None
-    core = "aws-core" in modules
-    if core and target is None:
-        return [(None, None, None, "aws-core: no mcp or mcp-codemode in this run, so no aws-mcp entry")]
     steps = []
-    for key, path in files.items():
-        wanted = core and key == target
+    for path in files:
+        wanted = "aws-core" in modules and path.name == "mcp.json"
         if not wanted and not path.is_file():
             continue
         try:
@@ -532,7 +528,7 @@ def mcp_plan(profile, clone, modules, adopt, commit=None):
             if not (Path(clone) / "plugins/aws-core/mcp.json").is_file() or commit and head_of(clone) != commit:
                 steps.append((path, None, None, f"aws-core: MCP entry {SERVER} in {path}, from the pinned clone"))
                 continue
-            entry = kit_entry(clone, key == "mcp-codemode")
+            entry = kit_entry(clone)
             if old == entry and mine:
                 steps.append((path, None, None, f"aws-core: MCP entry {SERVER} unchanged"))
             elif old is None or mine:
@@ -761,7 +757,7 @@ def denied_entries(clone, plugins):
 
 def claude_server(clone):
     """The user-scope server aws-mcp of the kit in Claude Code: the kit launcher, as in Pi."""
-    entry = kit_entry(clone, True)
+    entry = kit_entry(clone)
     return {"type": "stdio", "command": entry["command"], "args": entry["args"]}
 
 

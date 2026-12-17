@@ -116,7 +116,7 @@ For optional commands such as `servr` and `okknow`, add `export PATH="$PATH:$HOM
 
 Run only the lines for the [optional modules](../../INSTALL.md#optional-modules) that you want.
 
-For `aws-core` with `mcp` or `mcp-codemode`, run `brew install uv` first. The [AWS MCP server](aws-agent-toolkit.md) starts with `uvx`, which `uv` provides.
+For `aws-core`, run `brew install uv` first. The [AWS MCP server](aws-agent-toolkit.md) starts with `uvx`, which `uv` provides.
 
 Use `computer-use-macos` instead of the Linux-only `computer-use`. On macOS, `install.sh --with computer-use` stops before its first write. Read [computer use on macOS](modules.md#computer-use-on-macos) first.
 
@@ -125,7 +125,7 @@ Warning: the model provider receives screenshots, accessibility text and typed t
 The install asks for no macOS grant. The first desktop tool call can prompt for Accessibility and Screen Recording for `CuaDriver.app`.
 Not verified: the desktop tools and the macOS grants.
 
-Warning: The upgrade examples below turn off AWS modules that the kit installed. Include each AWS module you want to keep in `--with`. Include `mcp` or `mcp-codemode` to keep the AWS MCP server.
+Warning: The upgrade examples below turn off AWS modules that the kit installed. Include each AWS module you want to keep in `--with`. Keep `aws-core` for the AWS MCP server.
 
 Install the module into an existing profile in zsh:
 
@@ -145,7 +145,7 @@ export OPENKNOWLEDGE_PASSWORD='<password>'
 ./install.sh --upgrade main --with okknow
 ```
 
-Add `mcp` to `--with` (`--with mcp,okknow`) for the MCP server `okknow` of the profile. The installer links `~/.local/bin/okknow` and runs `okknow setup`, which probes the origin and writes `~/.config/okknow/config.json`. Without `OKKNOW_ORIGIN`, the wizard asks for the origin in the terminal. Then run `okknow doctor`; its last line must be `doctor: PASS`. See [okknow](modules.md#okknow). Not verified on macOS: the interactive wizard and the `okknow` CLI with credentials.
+`--with okknow` adds the `okknow` server to the profile file `mcp.json`. The installer links `~/.local/bin/okknow` and runs `okknow setup`, which probes the origin and writes `~/.config/okknow/config.json`. Without `OKKNOW_ORIGIN`, the wizard asks for the origin in the terminal. Then run `okknow doctor`; its last line must be `doctor: PASS`. See [okknow](modules.md#okknow). Not verified on macOS: the interactive wizard and the `okknow` CLI with credentials.
 
 The packages `pi-hermes-memory` and `wiki` use the native module `better-sqlite3`. Observed with `better-sqlite3` 13.0.3 and npm 11.19.0 on Linux x64: the package holds prebuilt binaries for `darwin-arm64`, `darwin-x64`, Linux and Windows. It has no install script, so npm compiles nothing. The binaries use Node-API, so one binary loads in Node 24 (`NODE_MODULE_VERSION` 137) and in the Node 26 of Pi-Bolt 1.0.4 to 1.0.6 (147). Not verified on macOS: the `darwin-arm64` binary of 13.0.3.
 

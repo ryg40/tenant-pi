@@ -27,7 +27,7 @@
  *               copilot-usage.json, one probe per `pollSeconds` of that file.
  *   Antigravity <profile>/ops-footer/settings.json `antigravityUsage` not `off`, `agy` on the PATH and, in `auto`, its
  *               sign-in file. Shared reading: antigravity-usage.json, the file of the Pi footer, with its claim rules.
- *   OpenRouter  <profile>/ops-footer/settings.json `openrouterUsage` not `off`, and OPENROUTER_API_KEY in the environment
+ *   OpenRouter  <profile>/ops-footer/settings.json `openrouterUsage` set to `auto` (the full edition default), and OPENROUTER_API_KEY in the environment
  *               (the Pi footer can also take the key of the Pi `openrouter` provider; this script reads no login file for it).
  *               Shared reading: openrouter-usage.json, the file of the Pi footer, with its claim rules.
  *   Claude      the logic below; <profile>/anthropic-usage/settings.json `mode` `off` removes the row.
@@ -636,13 +636,19 @@ async function refreshAntigravity() {
   // checkAntigravity keeps every rule of the Pi footer: the gate, the back-off and the claim `attemptAt` of the shared file.
   await withLock("antigravity-usage", () => ag.checkAntigravity(undefined, { usage: setting === "on" ? "on" : "auto" }));
 }
+async function openrouterSource() {
+  if (!profileExtension("ops-footer")) return;
+  const { parseSettings } = await load("extensions/ops-footer/settings.ts");
+  if (parseSettings(profileSettings("ops-footer")).openrouterUsage === "off") return;
+  return load("extensions/ops-footer/openrouter.ts");
+}
 /**
  * The OpenRouter row from the shared reading of the Pi footer, for the key of OPENROUTER_API_KEY only: a reading of another
  * key (another hash) is not shown. A due reading starts a background run of `checkOpenRouter` itself.
  */
 async function openrouterRows(now, adapters, footer) {
-  if (!profileExtension("ops-footer") || profileSettings("ops-footer")?.openrouterUsage === "off") return undefined;
-  const or = await load("extensions/ops-footer/openrouter.ts");
+  const or = await openrouterSource();
+  if (!or) return undefined;
   const key = or.openrouterEnvKey(process.env);
   if (!key) return undefined;
   const stored = or.readStored(or.openrouterReadingPath(process.env));
@@ -652,8 +658,8 @@ async function openrouterRows(now, adapters, footer) {
   return adapters.openrouterStatus({ kind: "reading", at: stored.at, reading: stored.reading }, quotaFloor(footer.healthPollSeconds));
 }
 async function refreshOpenRouter() {
-  if (!profileExtension("ops-footer") || profileSettings("ops-footer")?.openrouterUsage === "off") return;
-  const or = await load("extensions/ops-footer/openrouter.ts");
+  const or = await openrouterSource();
+  if (!or) return;
   // checkOpenRouter keeps every rule of the Pi footer: the key gate and the claim `attemptAt` of the shared file.
   await withLock("openrouter-usage", () => or.checkOpenRouter(undefined, {}));
 }

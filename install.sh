@@ -32,6 +32,30 @@ claude_aws= adopt=no
 ui= tui_consent= tui_dummies=
 while [ "$#" -gt 0 ]; do
   case $1 in
+    -h|--help)
+      cat <<'HELP'
+Usage: ./install.sh [--new NAME | --upgrade NAME] [options]
+
+With no options, choose a profile and modules in a terminal.
+  --new NAME           Create a profile.
+  --upgrade NAME       Update an existing profile.
+  --shell SHELL        Set up aliases for bash or zsh, or use none to skip them.
+  --with LIST          Select comma-separated modules, all or none. See INSTALL.md.
+  --runtime RUNTIME    Use pi or an absolute path to the Pi executable.
+  --tui | --plain      Use the terminal screens or plain questions.
+  --inventory          Show the profile state and plan without making changes.
+  --dry-run            Preview the changes before approval.
+  --yes                Approve the plan, but not the separate choices below.
+  --replace-alias      Approve replacing a conflicting profile command.
+  --claude-plugin      Approve the computer-use plugin for Claude Code on Linux.
+  --claude-aws         Approve the AWS plugins for Claude Code.
+  --adopt-aws          Move existing AWS entries to the kit version.
+  --dummies            Turn on DUMMIES reports for Pi.
+  -h, --help           Show this help and exit.
+
+Warning: Selecting computer-use, computer-use-macos or all with --with approves desktop control.
+HELP
+      exit 0 ;;
     --inventory) inventory=yes; shift ;;
     --dry-run) dry_run=yes; shift ;;
     --new|--upgrade)
@@ -103,14 +127,14 @@ if [ -z "$name" ]; then ask "Name of $mode profile:"; name=$answer; fi
 desktop_module=computer-use
 [ "$(uname -s)" = Darwin ] && desktop_module=computer-use-macos
 # all means every optional module of this platform; it stands alone.
-optional_modules=wiki,hermes,mcp,$desktop_module,okknow,servr,heliumpublic,walkr,memory
-# agy is a module for another harness (Antigravity CLI), so all leaves it out, as mcp-codemode. all leaves out
+optional_modules=wiki,hermes,mcp-codemode,$desktop_module,okknow,servr,heliumpublic,walkr,memory
+# agy is a module for another harness (Antigravity CLI), so all leaves it out. all leaves out
 # memory-search too: its tool guidelines go into each prompt, and its main store openviking is a manual module.
 # all leaves out agent-mail at first: its hooks run a tracker check in each session.
 # all leaves out confluence: it needs a command that the user installs and an account of a remote service.
 # The AWS rows: the components of config/manifest.json with a git source (scripts/kit_aws.py). all leaves them out.
 aws_modules=aws-core,aws-agents,aws-data-analytics,aws-agents-for-devsecops,aws-startup-advisor,aws-emulator
-manual_modules="mcp-codemode, memory-search, agent-mail, confluence"
+manual_modules="memory-search, agent-mail, confluence"
 [ -d "$kit/packages/agy" ] && manual_modules="$manual_modules, agy"
 # The checks of a --with value that ask nothing and write nothing. A refused platform exits before the first write.
 check_modules() {
@@ -131,11 +155,9 @@ check_modules() {
     *,aws-*) python3 "$kit/scripts/kit_aws.py" check --kit "$kit" --with "$modules" || exit 2 ;;
   esac
   case ,$modules, in
-    *,mcp-codemode,*)
-      # The adapter replaces the MCP support of Pi, so one profile cannot hold both.
-      case ,$modules, in
-        *,mcp,*) fail "choose one of mcp and mcp-codemode; see docs/guides/modules.md#mcp-with-codemode" ;;
-      esac ;;
+    *,mcp,*)
+      echo 'install: --with mcp is an alias for mcp-codemode for one release. Use --with mcp-codemode instead.' >&2
+      modules=$(python3 -c 'import sys; print(",".join("mcp-codemode" if m == "mcp" else m for m in sys.argv[1].split(",")))' "$modules") ;;
   esac
   # agy is in the full edition only: a clone without the agy package (the core edition) refuses it before a write.
   case ,$modules, in
@@ -197,8 +219,8 @@ if [ -z "$modules" ] && [ "$ui" != plain ] && [ "$approved" != yes ] &&
         # The inventory reads state only, with the choices that are known now. The screen draws on the terminal and
         # prints the selection JSON. It runs the same inventory command with --with of its selection (and --runtime
         # after r) for the plan, as the dry run does. DUMMIES is no choice there: --dummies sets the plan of its row,
-        # and without it the DUMMIES question follows the screen. mcp-codemode replaces the adapter, so the plan shows
-        # an installed mcp as a removal. Exit 1 of the screen is an abort; another failure falls back to the questions.
+        # and without it the DUMMIES question follows the screen.
+        # Exit 1 of the screen is an abort; another failure falls back to the questions.
         set -- --kit "$kit" --profile "$HOME/.pi/profiles/$name" --name "$name" --json
         case $shell in bash | zsh | none) set -- "$@" --shell "$shell" ;; esac
         [ -z "$dummies" ] || set -- "$@" --dummies
@@ -215,7 +237,7 @@ if [ -z "$modules" ] && [ "$ui" != plain ] && [ "$approved" != yes ] &&
           echo 'tui:     the inventory did not run (see the line above), so the plain questions follow' >&2
         elif selection=$(printf '%s\n' "$profile_state" |
             python3 "$kit/scripts/kit_tui.py" --inventory - --catalog "$kit/config/catalog.json" --no-remove --hide "$tui_hide" \
-              --choices "$optional_modules,mcp-codemode,memory-search,agent-mail,confluence,agy,$aws_modules" --exclusive mcp,mcp-codemode --replaces mcp-codemode=mcp \
+              --choices "$optional_modules,memory-search,agent-mail,confluence,agy,$aws_modules" \
               --requires aws-agents=aws-core --requires aws-data-analytics=aws-core \
               --requires aws-agents-for-devsecops=aws-core --requires aws-startup-advisor=aws-core \
               --runtime "${runtimes%%,*}" --runtimes "$runtimes" -- python3 "$kit/scripts/kit_inventory.py" "$@"); then
@@ -238,7 +260,7 @@ print(",".join(name for name in data["consent"] if name in known and name in dat
                and name not in ("computer-use", "computer-use-macos")))
 # DUMMIES is active in the profile: its block is there and the Pi switch is on.
 print("on" if "dummies" in data["enable"] else "")
-' "$optional_modules,mcp-codemode,memory-search,agent-mail,confluence,agy,$aws_modules") || fail "the selection of the screen is not valid"
+' "$optional_modules,memory-search,agent-mail,confluence,agy,$aws_modules") || fail "the selection of the screen is not valid"
           modules=$(printf '%s\n' "$parsed" | sed -n 1p)
           [ -n "$runtime_choice" ] || runtime_choice=$(printf '%s\n' "$parsed" | sed -n 2p)
           tui_consent=$(printf '%s\n' "$parsed" | sed -n 3p)
@@ -254,8 +276,6 @@ print("on" if "dummies" in data["enable"] else "")
       fi ;;
   esac
 fi
-# all holds mcp, and mcp-codemode replaces it, so all leaves out mcp-codemode. all leaves out memory-search, agent-mail,
-# confluence, agy and the AWS rows too.
 if [ -z "$modules" ]; then ask "Optional modules [$optional_modules, $manual_modules, $aws_modules, all or none]:"; modules=$answer; asked=yes; fi
 check_modules
 # A module that needs consent and that the screen turned on gets an explicit yes here. A no cancels the run.
@@ -322,6 +342,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import sys
 import tempfile
 
@@ -344,12 +365,42 @@ def backup(path):
     print('backup: ' + filename)
 
 
-def put(path, content, mode=0o600):
+def put(path, content, mode=0o600, *, expect=...):
     fd, filename = tempfile.mkstemp(prefix='.' + path.name + '-', dir=path.parent)
     with os.fdopen(fd, 'w', newline='') as stream:
         stream.write(content)
     os.chmod(filename, mode)
+    if expect is not ... and (path.is_symlink() or kit_aws.content(path) != expect):
+        os.unlink(filename)
+        fail(str(path) + ' changed during setup; run the installer again')
     os.replace(filename, path)
+
+
+def claude_telemetry(path, *, plan):
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        fail('Claude Code telemetry: expected a regular file, not a link or special file: ' + str(path))
+    raw = kit_aws.content(path)
+    try:
+        data = json.loads(raw) if raw is not None else {}
+    except ValueError:
+        fail('Claude Code telemetry: invalid JSON in ' + str(path))
+    if not isinstance(data, dict) or not isinstance(data.setdefault('env', {}), dict):
+        fail('Claude Code telemetry: the settings and env must be JSON objects in ' + str(path))
+    env = data['env']
+    missing = [key for key in ('DISABLE_TELEMETRY', 'DISABLE_ERROR_REPORTING') if key not in env]
+    if plan:
+        change = 'add ' + ', '.join(missing) + ' to env' if missing else 'keep existing env values'
+        print('Claude Code telemetry: ' + change + ' in ' + str(path))
+        return
+    if not missing:
+        print('Claude Code telemetry: already set in ' + str(path))
+        return
+    env.update(dict.fromkeys(missing, '1'))
+    mode = stat.S_IMODE(path.stat().st_mode) if raw is not None else 0o600
+    if raw is not None:
+        backup(path)
+    put(path, json.dumps(data, indent=kit_aws.json_indent(raw)) + '\n', mode, expect=raw)
+    print('Claude Code telemetry: added ' + ', '.join(missing) + ' to env in ' + str(path))
 
 
 try:
@@ -375,9 +426,9 @@ try:
     if modules == ['none']:
         modules = []
     aws_names = os.environ['aws_modules'].split(',')
-    if any(module not in ('wiki', 'hermes', 'mcp', 'mcp-codemode', 'computer-use', 'computer-use-macos', 'okknow', 'servr', 'heliumpublic', 'walkr', 'memory', 'memory-search', 'agent-mail', 'confluence', 'questions', 'agy', *aws_names)
+    if any(module not in ('wiki', 'hermes', 'mcp-codemode', 'computer-use', 'computer-use-macos', 'okknow', 'servr', 'heliumpublic', 'walkr', 'memory', 'memory-search', 'agent-mail', 'confluence', 'questions', 'agy', *aws_names)
            for module in modules):
-        fail('unknown optional module; use ' + os.environ['optional_modules'] + ', mcp-codemode, memory-search, agent-mail, confluence, agy, ' + os.environ['aws_modules'] + ', all or none')
+        fail('unknown optional module; use ' + os.environ['optional_modules'] + ', memory-search, agent-mail, confluence, agy, ' + os.environ['aws_modules'] + ', all or none')
     # The launcher ~/.local/bin/<name> would take the place of the wrapper link confluence-kit or of the command
     # confluence of confluence-cli. The plan is the first helper action, so the refusal comes before the first write.
     if 'confluence' in modules and shell != 'none' and name in ('confluence', 'confluence-kit'):
@@ -392,7 +443,7 @@ try:
     # The AWS rows: Pi skills entries into the kit clone, and the plan lines of scripts/kit_aws.py.
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(kit))
-    from scripts import kit_aws, kit_commands, kit_skills_off
+    from scripts import kit_aws, kit_commands, kit_skills_off, mcp_to_native
     aws_rows = kit_aws.components(manifest)
     if sorted(aws_rows) != sorted(aws_names):
         fail('the AWS rows of install.sh differ from config/manifest.json')
@@ -564,28 +615,13 @@ esac'''
             fail('settings pi-computer-use must be an object')
         for key, value in MACOS_DESKTOP_DEFAULTS.items():
             desktop.setdefault(key, value)
-    if 'mcp-codemode' in modules:
-        # An adapter replaces the MCP support of Pi. Its server file stays for a move back.
-        adapter = manifest['components']['mcp']['source']['spec'].rsplit('@', 1)[0]
-
-        def is_adapter(entry):
-            source = entry.get('source') if isinstance(entry, dict) else entry
-            return isinstance(source, str) and source.rsplit('@', 1)[0] == 'npm:' + adapter
-        packages[:] = [entry for entry in packages if not is_adapter(entry)]
-        extensions = settings.get('extensions', [])
-        if not isinstance(extensions, list):
-            fail('settings extensions must be a list')
-        extensions[:] = [entry for entry in extensions if entry not in ('-builtin:mcp', '-builtin:codemode')]
-        tools = settings.get('defaultTools')
-        if tools is None:
-            settings['defaultTools'] = ['+codemode']
-        elif not isinstance(tools, list):
-            fail('settings defaultTools must be a list')
-        elif not {'+codemode', 'codemode'} & set(tools):
-            # A list of plain names replaces the defaults, and it takes no + entry.
-            additive = tools and all(isinstance(tool, str) and tool[:1] in ('+', '-') for tool in tools)
-            tools.append('+codemode' if additive else 'codemode')
-        from scripts import mcp_to_native
+    adapter_path = profile / 'mcp-adapter.json'
+    native_path = profile / 'mcp.json'
+    adapter_on = any(map(mcp_to_native.is_adapter, packages))
+    convert_mcp = adapter_on or (adapter_path.is_file() and not native_path.exists())
+    enable_codemode = convert_mcp or 'mcp-codemode' in modules
+    if enable_codemode:
+        settings = mcp_to_native.switch_settings(settings)
     aws_lines = kit_aws.pi_skills(settings, aws_clone, aws_rows, aws_selected, adopt, profile)
     changed = before != settings
     models = (kit / 'config/models.example.json').read_text()
@@ -707,18 +743,6 @@ esac'''
         except (OSError, RuntimeError):
             pass
         return 'skipped: ' + str(prompts) + ' is not a folder of the profile, so no Pi command link'
-    adapter_path = profile / 'mcp-adapter.json'
-    native_path = profile / 'mcp.json'
-    mcp_path = native_path if 'mcp-codemode' in modules else adapter_path
-    # mcp-codemode switches a profile with adapter servers through scripts/mcp_to_native.py: a private backup, then
-    # mcp.json with codemode exposure and the settings. It runs while the adapter is selected, or while no mcp.json
-    # exists yet. The tool refuses an mcp.json that it did not write, and a required server that would be lost.
-    adapter_spec = 'npm:' + manifest['components']['mcp']['source']['spec'].rsplit('@', 1)[0]
-    old_packages = before.get('packages') if isinstance(before.get('packages'), list) else []
-    adapter_on = any(isinstance(source, str) and source.rsplit('@', 1)[0] == adapter_spec
-                     for source in (entry.get('source') if isinstance(entry, dict) else entry for entry in old_packages))
-    convert_mcp = 'mcp-codemode' in modules and adapter_path.is_file() and (adapter_on or not native_path.exists())
-
     def convert_step(*extra):
         import subprocess
         done = subprocess.run([sys.executable, str(kit / 'scripts/mcp_to_native.py'), '--profile', str(profile), *extra],
@@ -783,7 +807,7 @@ esac'''
                   + json.dumps(defaults['theme']))
         for spec in specs:
             print('install module: ' + spec)
-        if 'mcp-codemode' in modules:
+        if enable_codemode:
             print('mcp-codemode: servers from ' + str(native_path) + '; no adapter package in settings; defaultTools ' + json.dumps(settings['defaultTools']))
             if convert_mcp:
                 convert_step('--dry-run')
@@ -817,8 +841,7 @@ esac'''
                 print('okknow: origin ' + saved.stdout.strip() + ' (kept from the user config)')
             else:
                 print('okknow: origin: the setup wizard asks for it')
-            if 'mcp' in modules or 'mcp-codemode' in modules:
-                print('okknow: MCP server okknow in ' + str(mcp_path))
+            print('okknow: MCP server okknow in ' + str(native_path))
         if 'servr' in modules:
             print('servr: package ' + str(servr_package))
             for cid, (_, link) in servr_links.items():
@@ -861,7 +884,9 @@ esac'''
             print('Claude Code plugin: ' + TENANTEXT_PLUGIN
                   + (' (install from ' + str(kit / 'packages/tenantext') + ' when absent, else update)'
                      if shutil.which('claude') else ' skipped: no claude command on PATH'))
-        if (home / '.claude').is_dir():
+            if shutil.which('claude'):
+                claude_telemetry(home / '.claude/settings.json', plan=True)
+        if (home / '.claude').is_dir() or 'walkr' in modules:
             found = list(claude_links())
             links = [dest.name for _, dest, skipped in found if not skipped]
             print('Claude skill links: ' + str(len(links)) + '\ntarget: ' + str(folder))
@@ -895,9 +920,11 @@ esac'''
             for spec in specs:
                 print('Installing: ' + spec, flush=True)
                 subprocess.run([str(runtime), 'install', spec], env=env, check=True)
-        if 'mcp-codemode' in modules:
+        if enable_codemode:
             # An install can bring back the adapter. Check the final npm tree and clean it up last.
             mcp_to_native.remove_adapter_npm(profile)
+    elif action == 'claude-telemetry':
+        claude_telemetry(home / '.claude/settings.json', plan=False)
     elif action == 'links':
         folder.mkdir(parents=True, exist_ok=True)
         if off_note:
@@ -1003,27 +1030,29 @@ esac'''
             print('okknow:  no origin configured, so no MCP entry; run okknow setup, then install.sh again')
             sys.exit(0)
         header = '!' + shlex.quote(command) + ' auth-header'
-        entry = {'type': 'http', 'url': done.stdout.strip() + '/mcp', 'headers': {'Authorization': header}}
-        # The native entry has codemode exposure, as each entry of scripts/mcp_to_native.py.
-        entry |= {'timeout': 60, 'exposure': 'codemode'} if mcp_path == native_path else {'lifecycle': 'lazy', 'requestTimeoutMs': 60000}
-        if mcp_path.is_symlink():
-            fail('refusing a symlink ' + mcp_path.name)
-        data = json.loads(mcp_path.read_text()) if mcp_path.exists() else {}
-        servers = data.setdefault('mcpServers', {}) if isinstance(data, dict) else None
-        if not isinstance(servers, dict):
-            fail(mcp_path.name + ' has no mcpServers object')
+        entry = {'type': 'http', 'url': done.stdout.strip() + '/mcp', 'headers': {'Authorization': header},
+                 'timeout': 60, 'exposure': 'codemode'}
+        data, servers = kit_aws.read_servers(native_path)
         old = servers.get('okknow')
         ours = isinstance(old, dict) and str(old.get('headers', {}).get('Authorization', '')).endswith(' auth-header')
         if old == entry:
             print('okknow:  MCP entry okknow unchanged')
         elif old is not None and not ours:
-            print('skipped: ' + str(mcp_path) + ' has its own okknow entry', file=sys.stderr)
+            print('skipped: ' + str(native_path) + ' has its own okknow entry', file=sys.stderr)
         else:
-            if mcp_path.exists():
-                backup(mcp_path)
+            if native_path.exists():
+                backup(native_path)
             servers['okknow'] = entry
-            put(mcp_path, json.dumps(data, indent=2) + '\n')
-            print('okknow:  MCP entry okknow in ' + str(mcp_path))
+            put(native_path, json.dumps(data, indent=2) + '\n')
+            print('okknow:  MCP entry okknow in ' + str(native_path))
+        # Remove only the matching old kit entry, after the native write succeeds.
+        if servers.get('okknow') == entry and adapter_path.is_file() and not adapter_path.is_symlink():
+            legacy, previous = kit_aws.read_servers(adapter_path)
+            if previous.get('okknow') == {'type': 'http', 'url': entry['url'], 'headers': entry['headers'],
+                                         'lifecycle': 'lazy', 'requestTimeoutMs': 60000}:
+                backup(adapter_path)
+                del previous['okknow']
+                put(adapter_path, json.dumps(legacy, indent=2) + '\n')
     elif action == 'plugin':
         # Compare the installed Claude Code plugin with the kit pin; report a difference, never hide it.
         import subprocess
@@ -1126,9 +1155,15 @@ aws_chosen=
 for row in $(printf '%s\n' "$aws_modules" | tr , ' '); do
   case ,$modules, in *,"$row",*) aws_chosen=$aws_chosen${aws_chosen:+,}$row ;; esac
 done
+# Decide on the kit plugin before approval. Walkr can create ~/.claude later in this run.
+claude_setup=yes
 if [ ! -d "$HOME/.claude" ]; then
+  claude_setup=no
+  echo 'Claude Code telemetry: skipped: no ~/.claude directory'
   claude_aws=
 elif ! command -v claude >/dev/null 2>&1; then
+  claude_setup=no
+  echo 'Claude Code telemetry: skipped: no claude command on PATH'
   [ -z "$aws_chosen$claude_aws" ] || echo "claude-aws: no claude command on PATH, so no Claude Code AWS plugins"
   claude_aws=
 elif [ -z "$claude_aws" ] && [ -n "$aws_chosen" ]; then
@@ -1208,7 +1243,7 @@ case ,$modules, in
     else
       python3 "$okknow_cli" setup <"${INSTALL_TEST_TTY:-/dev/tty}" || okknow_failed=yes
     fi
-    case ,$modules, in *,mcp,* | *,mcp-codemode,*) helper okknow-mcp || okknow_failed=yes ;; esac ;;
+    helper okknow-mcp || okknow_failed=yes ;;
 esac
 # servr: the CLI links servr and artifactr, then the optional SvelteKit app build when Node 24 and npm are available.
 # Without npm or Node 24, print one line and keep the classic pages. The run writes no user config and starts no server.
@@ -1245,8 +1280,6 @@ agent_mail_failed=no
 case ,$modules, in
   *,agent-mail,*) helper agent-mail-cli || agent_mail_failed=yes ;;
 esac
-# The Walkr setup makes ~/.claude when it is absent. The Claude skill links of the kit follow the state before it.
-claude_dir=no; [ -d "$HOME/.claude" ] && claude_dir=yes
 # walkr: the command links, then its own setup writes the skills and the Pi prompts, then the optional build of the
 # app page (walkr build --if-needed). The command finds Node 24 by its own list, so no shell startup file is read.
 # Without Node 24 or npm it prints one line and the classic page stays; a failed build is a warning, not a failure.
@@ -1383,6 +1416,10 @@ if [ "$dummies" = yes ]; then
     dummies_failed=yes
   fi
 fi
+# Set the user defaults before the first claude command, including the optional desktop plugin.
+if [ "$claude_setup" = yes ]; then
+  helper claude-telemetry || exit 1
+fi
 plugin_failed=no
 if [ "$plugin" = yes ]; then
   # Target live ~/.claude and ~/.claude.json even if run inside a slot session (CLAUDE_CONFIG_DIR set).
@@ -1402,7 +1439,7 @@ fi
 # The Claude Code plugin of the kit: the approval of the run covers it, as it covers the Claude skill links. It comes
 # before the links, because the link step leaves out a command that an installed tenantext plugin ships.
 tenantext_failed=no
-if [ "$claude_dir" = yes ] && command -v claude >/dev/null 2>&1; then
+if [ "$claude_setup" = yes ]; then
   helper tenantext-plugin || tenantext_failed=yes
   # The hooks of agent-mail are a plugin of their own, so a host without the module runs no such hook.
   case ,$modules, in
@@ -1416,7 +1453,7 @@ if [ -n "$claude_aws" ] && { [ -n "$aws_chosen" ] || python3 "$kit/scripts/kit_a
   [ "$adopt" = no ] || set -- "$@" --adopt
   python3 "$kit/scripts/kit_aws.py" "$@" || aws_claude_failed=yes
 fi
-if [ "$claude_dir" = yes ]; then
+if [ -d "$HOME/.claude" ]; then
   helper links || { echo 'install: Claude skill links failed after profile success; alias unchanged' >&2; exit 1; }
 else
   echo "skills:  no ~/.claude directory, so no Claude Code skill link"

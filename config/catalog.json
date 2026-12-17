@@ -326,7 +326,7 @@
       "group": "skills",
       "title": "OpenKnowledge client",
       "description": "The okknow skill and command for one OpenKnowledge server of yours.",
-      "when_on": "The agent reads and writes pages on that server. The user name and password come from the environment and go only to the configured origin (the scheme, host and port of the server address). The setup probes the origin and writes a user config and local backups. The installer links the command and the Claude Code skill, and can add an MCP entry.",
+      "when_on": "The agent reads and writes pages on that server. The user name and password come from the environment and go only to the configured origin (the scheme, host and port of the server address). The setup probes the origin and writes a user config and local backups. The installer links the command and the Claude Code skill, and adds the server to mcp.json.",
       "when_off": "Pi does not load the skill. The command and other harnesses still work.",
       "default": "ask",
       "needs": ["consent", "credentials"],
@@ -478,23 +478,12 @@
       "docs": "docs/guides/modules.md#agy"
     },
     {
-      "name": "mcp",
-      "group": "mcp",
-      "title": "MCP adapter",
-      "description": "Connects MCP servers through pi-mcp-adapter. MCP is a standard connection between the agent and tool servers.",
-      "when_on": "It starts the commands of your server file or connects to its endpoints, and configured credential and header helpers can run. OAuth and bearer tokens go to the keyring of the system, and large results can go to temporary files. What a server does and costs depends on its configuration. The adapter replaces the MCP support of Pi.",
-      "when_off": "No MCP servers through the adapter. The -builtin:mcp entry that the adapter wrote can stay and keep the MCP support of Pi off.",
-      "default": "ask",
-      "needs": [],
-      "docs": "docs/guides/modules.md"
-    },
-    {
       "name": "mcp-codemode",
       "group": "mcp",
       "title": "MCP with codemode",
-      "description": "The MCP client of Pi and its codemode tool, without the adapter. In codemode, the model writes scripts that call the tools, and the prompt lists no MCP tool.",
-      "when_on": "The installer adds +codemode to defaultTools and removes the adapter entry, -builtin:mcp and -builtin:codemode. With mcp-adapter.json, it first saves the adapter file, the settings, mcp.json, mcp-onboarding.json and kit-aws.json to a private folder <profile>/backups/mcp-native-<UTC time>, then converts the servers to mcp.json with codemode exposure (scripts/mcp_to_native.py --profile). A server that needs a field with no native equal gets enabled false; a kit server that would be lost stops the run before a change. scripts/mcp_to_native.py --restore <folder> puts the old files back. At session start, Pi connects to each enabled server of mcp.json; a server with \"enabled\": false gets no connection. The servers get the credentials of their configuration: environment values, headers, OAuth tokens or a provider login. A script that the model writes runs when the model calls the codemode tool, and it can call each tool of the connected servers. What a server does with the data and what it costs depends on the server.",
-      "when_off": "The installer changes nothing. Pi still turns codemode on for an enabled server with codemode exposure (the server setting that makes its tools callable only from codemode scripts, the default), and its MCP client stays on unless -builtin:mcp is set.",
+      "description": "Pi connects to Model Context Protocol (MCP) servers. With codemode, the model can call tools from scripts.",
+      "when_on": "The installer enables built-in MCP and adds codemode to defaultTools. Pi connects to enabled servers in mcp.json at session start. Servers can run commands or receive credentials and tool arguments. Their actions and costs depend on the server.",
+      "when_off": "Pi can still activate codemode for a server. Every upgrade converts an installed adapter to native MCP with codemode. It backs up the profile files first and stops before a change if conversion would lose a kit server.",
       "default": "off",
       "needs": [],
       "docs": "docs/guides/modules.md#mcp-with-codemode"
@@ -559,7 +548,7 @@
       "group": "aws",
       "title": "AWS core skills and MCP server",
       "description": "The aws-core plugin of the Agent Toolkit for AWS: skills for infrastructure as code, core services, databases, observability, messaging, the AWS SDKs, cost and Well-Architected reviews, and the AWS MCP Server. The other AWS plugin rows need it.",
-      "when_on": "install.sh clones the upstream repository at the pinned commit into ~/.local/share/tenant-pi/git, which needs git and network access, and adds the skills folder of the plugin to the profile settings. With mcp or mcp-codemode, it adds the server aws-mcp. The kit launcher starts the AWS proxy with uvx, and the proxy sends tool calls to the AWS MCP endpoint. The calls are unsigned: the launcher closes each credential source of the proxy, the AWS and Boto variables, the shared, config and Boto files, and instance metadata. AWS_MCP_PROXY_PROFILES names a profile that signs. The skills guide the agent to run AWS commands with your AWS access, which can change resources and cost money. The installer writes no AWS profile and no credential.",
+      "when_on": "install.sh clones the upstream repository at the pinned commit into ~/.local/share/tenant-pi/git, which needs git and network access, and adds the skills folder of the plugin to the profile settings. It adds the server aws-mcp to mcp.json. The kit launcher starts the AWS proxy with uvx, and the proxy sends tool calls to the AWS MCP endpoint. The calls are unsigned: the launcher closes each credential source of the proxy, the AWS and Boto variables, the shared, config and Boto files, and instance metadata. AWS_MCP_PROXY_PROFILES names a profile that signs. The skills guide the agent to run AWS commands with your AWS access, which can change resources and cost money. The installer writes no AWS profile and no credential.",
       "when_off": "No AWS skills and no aws-mcp entry from the kit. The run removes only the entries that the kit wrote; the clone and your own entries stay. The other AWS plugin rows go off with it.",
       "default": "off",
       "needs": [

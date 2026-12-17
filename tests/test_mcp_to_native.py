@@ -56,7 +56,7 @@ class ProfileSwitchTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.profile = Path(temp.name) / 'profile'
         self.profile.mkdir()
-        spec = 'npm:' + json.loads((ROOT / 'config/manifest.json').read_text())['components']['mcp']['source']['spec']
+        spec = 'npm:pi-mcp-adapter@7.0.1'
         self.files = {
             'settings.json': json.dumps({'packages': [spec, 'own-package'], 'extensions': ['-builtin:mcp', '-builtin:own'],
                                          'own': {'kept': True}}, indent=4).encode(),
@@ -138,6 +138,31 @@ class ProfileSwitchTest(unittest.TestCase):
         native.write_text(json.dumps(document))
         before = self.snapshot()
         self.assertEqual(2, self.run_script('--profile', str(self.profile)).returncode)
+        self.assertEqual(before, self.snapshot())
+
+    def test_a_second_switch_keeps_native_servers_and_adds_new_adapter_servers(self):
+        adapter = self.profile / 'mcp-adapter.json'
+        native = self.profile / 'mcp.json'
+        okknow = {'type': 'http', 'url': 'http://127.0.0.1:9/mcp', 'headers': {'Authorization': '!okknow auth-header'},
+                  'lifecycle': 'lazy', 'requestTimeoutMs': 60000}
+        adapter.write_text(json.dumps({'mcpServers': {'okknow': okknow, 'own': {'command': 'my-server'}}}))
+        self.assertEqual(0, self.run_script('--profile', str(self.profile)).returncode)
+        before = json.loads(native.read_text())['mcpServers']
+        # The installer removed the legacy okknow entry. Only a new server remains in the adapter file.
+        adapter.write_text(json.dumps({'mcpServers': {'new': {'command': 'new-server'}}}))
+        self.assertEqual(0, self.run_script('--profile', str(self.profile)).returncode)
+        after = json.loads(native.read_text())['mcpServers']
+        self.assertEqual(before['okknow'], after['okknow'])
+        self.assertEqual(before['own'], after['own'])
+        self.assertEqual('new-server', after['new']['command'])
+
+    def test_a_second_switch_refuses_a_disabled_required_server_only_in_mcp_json(self):
+        self.assertEqual(0, self.run_script('--profile', str(self.profile)).returncode)
+        native = json.loads((self.profile / 'mcp.json').read_text())
+        self.assertIs(False, native['mcpServers']['signin']['enabled'])
+        (self.profile / 'mcp-adapter.json').write_text(json.dumps({'mcpServers': {}}))
+        before = self.snapshot()
+        self.assertEqual(2, self.run_script('--profile', str(self.profile), '--require', 'signin').returncode)
         self.assertEqual(before, self.snapshot())
 
     def test_the_kit_aws_entry_is_backed_up_kept_and_required(self):

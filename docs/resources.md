@@ -193,7 +193,7 @@ Off: the component sets `enabled: false` on the entry `mcpServers.<name>` in the
 
 On: the component deletes the `enabled` key. An entry without the key is enabled. The exception is a project override (see "Project override").
 
-Some hosts have a `disabledMcpServers` block from `pi-mcp-adapter`. The component shows those servers as disabled. When you turn such a server on, the component moves the entry to `mcpServers`. It does not move an entry that you do not change.
+Older profiles can have a `disabledMcpServers` block. The component shows those servers as disabled. When you turn such a server on, the component moves the entry to `mcpServers`. It does not move an entry that you do not change.
 
 #### Project override
 
@@ -232,7 +232,7 @@ The package tests compare the rows with the result of `loadMcpConfig()` of the l
 Not modeled:
 
 - The other checks of Pi on an entry. Examples are a server name with a character that is not permitted, and two names that differ only in `-` and `_`. A bad `exposure` value and a bad `url` are two more. Pi ignores such an entry. The component shows it as a row. For a full project server, the component tests only that the entry has `command` or `url`, and that an entry with `url` has no `auth`.
-- An installed extension that registers `/mcp`, such as `pi-mcp-adapter`. It replaces the built-in MCP support while `builtin:mcp` can still show as on. From 5.0.0 the adapter reads `.pi/mcp.json` outside its exclusive mode, but it skips an entry without `command` or `url`, so an override entry has no effect there (source reading of 5.4.0 and 6.0.0, `config.ts`).
+- Another extension that registers `/mcp`. It replaces native MCP even when `builtin:mcp` shows as on.
 - In the menu, an override row keeps its state until the write. After a change of a user row in memory, the override row of the same server can show the old state.
 
 A profile with `-builtin:mcp` in its `extensions` list and no `mcp.json` gets no effect from the native override. A profile without that entry keeps the built-in MCP extension. There the override applies when `<agent dir>/mcp.json` exists. A `+builtin:mcp` entry in the settings of a trusted project turns the native path on again, unless an installed extension registers `/mcp` (not verified at runtime).

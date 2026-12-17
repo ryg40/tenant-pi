@@ -146,7 +146,7 @@ Each job installs Node, the package dependencies and Pi at `runtime.piVersion` o
 The workflow makes no model request, uploads no artifact and references no repository secret. It never publishes a snapshot or proposes a Pi update. The workflow file holds the action pins as full commit hashes.
 
 The maintainer creates the release entry of a tag only after both jobs of the run on its snapshot pass ([publish steps](guides/release-checklist.md#publish-steps)).
-The GitHub workflow runs both OS jobs. The maintainer's development repository runs only the Linux job, from a workflow file that this snapshot does not hold.
+The development repository runs Linux checks on pushes and pull requests. It runs macOS checks only on pushes to its own `main` branch. Both editions exclude the two development workflows.
 The stamp of `check.py --all` is the check of development `main`. A CI run does not replace that stamp.
 
 A rerun uses the workflow from the original commit. A development change does not change an existing snapshot tag.

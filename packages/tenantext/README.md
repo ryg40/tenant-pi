@@ -8,7 +8,7 @@ The Pi extensions that `pi.extensions` of `package.json` lists form the installa
 - **codex-accounts**: Isolated Codex OAuth accounts, subscription limits, and optional LiteLLM automatic routing.
 - **context-window**: At session start and on model selection, `TENANTEXT_CONTEXT_WINDOW` can lower the window only for `TENANTEXT_LIMITS_MODEL` (`provider/model`). Other models keep their configured windows. Switching back restores the pane limits. Neither setting changes the profile.
 - **context-meter**: Full-width context-source visualization, transition guidance, and system-prompt warnings.
-- **ops-footer**: A multi-row session dashboard with context, quotas, Git worktrees, and integration health. It runs `agy -p "/usage"` for an `Antigravity` quota row when `agy` is on the `PATH` (setting `antigravityUsage`). It asks the OpenRouter key endpoint for an `OpenRouter` row of the money left (the balance on a $25 scale) when `OPENROUTER_API_KEY` or the Pi `openrouter` provider has a key (setting `openrouterUsage`). The setting `timeZone` sets the zone of every shown time.
+- **ops-footer**: A multi-row session dashboard with context, quotas, Git worktrees, and integration health. It runs `agy -p "/usage"` for an `Antigravity` quota row when `agy` is on the `PATH` (setting `antigravityUsage`). `openrouterUsage` defaults to `"off"` in `tenant-pi-core` and `"auto"` in `tenant-pi`. With `"auto"`, the footer asks OpenRouter for the balance when `OPENROUTER_API_KEY` or the Pi `openrouter` provider has a key. The row shows the balance on a $25 scale. The setting `timeZone` sets the zone of every shown time.
 - **copilot-usage**: A GitHub Copilot quota meter that finds a local credential by itself and feeds the footer.
 - **anthropic-usage**: An Anthropic subscription quota meter that reads an active Claude Code or Pi login and feeds the footer.
 - **doctor**: `/tenantext-doctor` checks what this machine has and writes the matching settings.
@@ -756,7 +756,7 @@ Observed with Claude Code 2.1.335. Not verified: copy with the mouse and the cli
 
 By default, the script locates `packages/tenantext` relative to its own real path (`import.meta.url`). Setting `PI_FOOTER_TENANTEXT` overrides that path.
 
-The quota rows are the rows of the Pi footer of that profile. The `OpenRouter` row needs `OPENROUTER_API_KEY` in the environment of Claude Code; the script reads no login file for it. The shown times use `timeZone` of the profile's footer settings, else of `~/.pi/agent/ops-footer/settings.json`, else the system zone. An unknown name in the file that sets it gives the system zone, as in Pi.
+The quota rows are the rows of the Pi footer of that profile. The `OpenRouter` row needs `openrouterUsage` set to `"auto"` and `OPENROUTER_API_KEY` in the environment of Claude Code. The script reads no login file for it. The shown times use `timeZone` of the profile's footer settings, else of `~/.pi/agent/ops-footer/settings.json`, else the system zone. An unknown name in the file that sets it gives the system zone, as in Pi.
 
 The script keeps one cache file per session at `<XDG_CACHE_HOME or ~/.cache>/claude-pi-footer/session-<id>.json` with `version` (`1`), `scan` and `alerts`. When finite positive numbers are available, it also writes `input.context_window` (`context_window_size` and the computed `used_tokens`) with `inputAt` (epoch milliseconds), matching the `agy` status line shape so external readers can draw a context meter. Older version-1 cache files without `input` or `inputAt` continue to load.
 

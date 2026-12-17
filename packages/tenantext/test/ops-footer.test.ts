@@ -22,6 +22,7 @@ import { ANTHROPIC_STATUS, CODEX_REFRESH, CODEX_STATUS, COPILOT_STATUS, INTEGRAT
 import { cwdLabel, formatRelative, formatWhen, gitFacts, memoryGroups, quotaView, serviceGroups } from "../extensions/ops-footer/view.ts";
 import { quotaChip } from "../extensions/ops-footer/widgets.ts";
 import { accountText, anthropic, contextStub, contextUnknown, copilot, families, fixtures, healthy, HOUR, integration, limits, NOW } from "./footer-fixtures.ts";
+import { meterHome } from "./meter-home.ts";
 
 const widths = [8, 12, 20, 30, 40, 50, 80, 120, 138, 160, 200];
 const settings = { ...defaults, healthUrls: {} };
@@ -1073,6 +1074,7 @@ async function runQuota(source: ReturnType<typeof codexSource>, seconds: number,
 }
 const codexRow = (h: ReturnType<typeof harness>) => h.footer(160).split("\n").find(row => row.includes("Codex1")) ?? "";
 test("an idle footer shows no stale quota while one refresh a poll works, then stale after two polls and one fetch", async t => {
+  meterHome(t);
   withColorEnv(t);
   mock.timers.enable({ apis: ["setInterval", "Date"], now: idleStart });
   try {
@@ -1112,6 +1114,7 @@ test("the footer gives a Claude and a Copilot reading its floor: no stale before
   }
 });
 test("a long footer poll shows no stale quota while the refresh works", async t => {
+  meterHome(t);
   withColorEnv(t);
   mock.timers.enable({ apis: ["setInterval", "Date"], now: idleStart });
   try {

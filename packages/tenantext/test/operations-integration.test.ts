@@ -16,6 +16,7 @@ import type { GitAdapter } from "../extensions/ops-footer/git.ts";
 import { languageStatus } from "../extensions/ops-footer/adapters.ts";
 import { formatDay } from "../extensions/ops-footer/view.ts";
 import { contextStub } from "./footer-fixtures.ts";
+import { meterHome } from "./meter-home.ts";
 
 test("suite language status preserves only fixed public fields", () => {
   assert.equal(languageStatus("STE on · guard passed"), "STE on guard passed");
@@ -24,7 +25,8 @@ test("suite language status preserves only fixed public fields", () => {
   assert.equal(languageStatus("STE on · guard passed\n"), undefined);
 });
 
-for (const longPath of [false, true]) for (const reverse of [false, true]) test(`real meter, footer and Codex bus compose in ${reverse ? "reverse" : "suite"} order (${longPath ? "long" : "short"} path)`, async () => {
+for (const longPath of [false, true]) for (const reverse of [false, true]) test(`real meter, footer and Codex bus compose in ${reverse ? "reverse" : "suite"} order (${longPath ? "long" : "short"} path)`, async t => {
+  meterHome(t);
   // Hexadecimal UUIDs avoid the adapter's credential-name redaction patterns.
   const dir = join(tmpdir(), `tenantext-suite-${longPath ? "x".repeat(140) : ""}${randomUUID()}`);
   mkdirSync(dir);
@@ -163,7 +165,8 @@ for (const longPath of [false, true]) for (const reverse of [false, true]) test(
   }
 });
 
-test("each Codex period end reaches only its own account through the real collector, bus, footer and report", async () => {
+test("each Codex period end reaches only its own account through the real collector, bus, footer and report", async t => {
+  meterHome(t);
   const dir = join(tmpdir(), `tenantext-period-${randomUUID()}`);
   mkdirSync(join(dir, "codex-accounts"), { recursive: true });
   const previous = process.env.PI_CODING_AGENT_DIR, previousFetch = globalThis.fetch;

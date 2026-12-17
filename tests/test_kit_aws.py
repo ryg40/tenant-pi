@@ -193,14 +193,14 @@ class AwsRowTests(unittest.TestCase):
         return kit_aws.expected_skills(self.clone, ROWS[cid])[0]
 
     def test_the_claude_code_plugins_need_their_own_yes(self):
-        self.success(self.install("mcp,aws-core"))
+        self.success(self.install("aws-core"))
         # --yes and no terminal: no claude command of the AWS rows changes Claude Code.
         self.assertEqual([], self.changes())
-        self.success(self.install("mcp,aws-core", "--claude-aws", mode="upgrade"))
+        self.success(self.install("aws-core", "--claude-aws", mode="upgrade"))
         self.assertEqual({"aws-core@agent-toolkit-for-aws"}, set(self.plugins()))
         # Claude Code gets the kit launcher as in Pi, and the server of the plugin stays off.
         kit_server = self.claude_file(".claude.json")["mcpServers"]["aws-mcp"]
-        self.assertEqual(self.read("mcp-adapter.json")["mcpServers"]["aws-mcp"]["args"], kit_server["args"])
+        self.assertEqual(self.read("mcp.json")["mcpServers"]["aws-mcp"]["args"], kit_server["args"])
         self.assertEqual([{"serverCommand": PLUGIN_COMMAND}],
                          self.claude_file(".claude/settings.json")["deniedMcpServers"])
         # The installer starts no MCP server.
@@ -209,39 +209,39 @@ class AwsRowTests(unittest.TestCase):
     def test_an_aws_entry_of_the_user_stays_without_the_adopt_flag(self):
         self.profile.mkdir(parents=True)
         theirs = "/elsewhere/agent-toolkit-for-aws/plugins/aws-core/skills"
-        own_server = {"url": "https://mcp.example.invalid/mcp", "lifecycle": "lazy"}
+        own_server = {"url": "https://mcp.example.invalid/mcp", "exposure": "direct"}
         self.write("settings.json", {"skills": [theirs]})
-        self.write("mcp-adapter.json", {"mcpServers": {"aws-mcp": own_server}})
+        self.write("mcp.json", {"mcpServers": {"aws-mcp": own_server}})
         markets = self.home / ".claude/plugins"
         markets.mkdir(parents=True)
         user_market = {"agent-toolkit-for-aws": {"source": {"source": "directory", "path": "/elsewhere/agent-toolkit-for-aws"}}}
         (markets / "known_marketplaces.json").write_text(json.dumps(user_market))
-        self.success(self.install("mcp,aws-core", "--claude-aws", mode="upgrade"))
+        self.success(self.install("aws-core", "--claude-aws", mode="upgrade"))
         self.assertEqual([theirs], self.read("settings.json")["skills"])
-        self.assertEqual({"aws-mcp": own_server}, self.read("mcp-adapter.json")["mcpServers"])
+        self.assertEqual({"aws-mcp": own_server}, self.read("mcp.json")["mcpServers"])
         self.assertEqual(user_market, self.claude_file(".claude/plugins/known_marketplaces.json"))
         self.assertEqual([], self.changes())
         # The adopt flag moves each of them to the kit pin.
-        self.success(self.install("mcp,aws-core", "--claude-aws", "--adopt-aws", mode="upgrade"))
+        self.success(self.install("aws-core", "--claude-aws", "--adopt-aws", mode="upgrade"))
         self.assertEqual([self.kit_skill("aws-core")], self.read("settings.json")["skills"])
-        self.assertEqual(kit_aws.kit_entry(self.clone, False), self.read("mcp-adapter.json")["mcpServers"]["aws-mcp"])
+        self.assertEqual(kit_aws.kit_entry(self.clone), self.read("mcp.json")["mcpServers"]["aws-mcp"])
         market = self.claude_file(".claude/plugins/known_marketplaces.json")["agent-toolkit-for-aws"]
         self.assertEqual(str(self.clone), market["source"]["path"])
         self.assertEqual({"aws-core@agent-toolkit-for-aws"}, set(self.plugins()))
 
     def test_an_edited_kit_entry_or_one_without_a_record_is_the_users(self):
-        self.success(self.install("mcp,aws-core"))
-        adapter = self.read("mcp-adapter.json")
-        edited = {**adapter["mcpServers"]["aws-mcp"], "command": "own-proxy", "args": ["--own"]}
-        adapter["mcpServers"]["aws-mcp"] = edited
-        self.write("mcp-adapter.json", adapter)
-        self.success(self.install("mcp", mode="upgrade"))
+        self.success(self.install("aws-core"))
+        native = self.read("mcp.json")
+        edited = {**native["mcpServers"]["aws-mcp"], "command": "own-proxy", "args": ["--own"]}
+        native["mcpServers"]["aws-mcp"] = edited
+        self.write("mcp.json", native)
+        self.success(self.install("none", mode="upgrade"))
         # The edited entry keeps the kit description, but it differs from the record: it stays.
-        self.assertEqual(edited, self.read("mcp-adapter.json")["mcpServers"]["aws-mcp"])
+        self.assertEqual(edited, self.read("mcp.json")["mcpServers"]["aws-mcp"])
         self.assertEqual({}, self.read("kit-aws.json")["mcp"])
         # An entry with the kit description and no record is not replaced either.
-        self.success(self.install("mcp,aws-core", mode="upgrade"))
-        self.assertEqual(edited, self.read("mcp-adapter.json")["mcpServers"]["aws-mcp"])
+        self.success(self.install("aws-core", mode="upgrade"))
+        self.assertEqual(edited, self.read("mcp.json")["mcpServers"]["aws-mcp"])
 
     def test_a_user_plugin_in_the_kit_marketplace_stays(self):
         self.success(self.install("aws-core"))
@@ -275,13 +275,13 @@ class AwsRowTests(unittest.TestCase):
                       self.claude_file(".claude/settings.json").get("deniedMcpServers", []))
 
     def test_turning_a_row_off_removes_only_what_the_kit_wrote(self):
-        self.success(self.install("mcp,aws-core,aws-agents,aws-emulator", "--claude-aws"))
+        self.success(self.install("aws-core,aws-agents,aws-emulator", "--claude-aws"))
         settings = self.read("settings.json")
         settings["skills"].append("/elsewhere/own-skills")
         self.write("settings.json", settings)
-        adapter = self.read("mcp-adapter.json")
-        adapter["mcpServers"]["own"] = {"command": "own-server"}
-        self.write("mcp-adapter.json", adapter)
+        native = self.read("mcp.json")
+        native["mcpServers"]["own"] = {"command": "own-server"}
+        self.write("mcp.json", native)
         records = self.home / ".claude/plugins/installed_plugins.json"
         data = json.loads(records.read_text())
         data["plugins"]["aws-core@claude-plugins-official"] = [{"scope": "user"}]
@@ -289,9 +289,9 @@ class AwsRowTests(unittest.TestCase):
         claude_settings = self.claude_file(".claude/settings.json")
         claude_settings["deniedMcpServers"].append({"serverName": "own"})
         (self.home / ".claude/settings.json").write_text(json.dumps(claude_settings))
-        self.success(self.install("mcp", "--claude-aws", mode="upgrade"))
+        self.success(self.install("none", "--claude-aws", mode="upgrade"))
         self.assertEqual(["/elsewhere/own-skills"], self.read("settings.json")["skills"])
-        self.assertEqual({"own": {"command": "own-server"}}, self.read("mcp-adapter.json")["mcpServers"])
+        self.assertEqual({"own": {"command": "own-server"}}, self.read("mcp.json")["mcpServers"])
         self.assertEqual({"aws-core@claude-plugins-official"}, set(self.plugins()))
         self.assertEqual([{"serverName": "own"}], self.claude_file(".claude/settings.json")["deniedMcpServers"])
         self.assertEqual({}, self.claude_file(".claude.json").get("mcpServers"))

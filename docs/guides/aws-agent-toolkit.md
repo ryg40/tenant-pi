@@ -8,7 +8,7 @@ The pin is commit `2b762874f54913b9b43d1aa59a464b67486fbd85` of 2026-11-16, with
 
 | Row | Pi | Claude Code, after the yes |
 | --- | --- | --- |
-| `aws-core` | The skills of the plugin `aws-core`: infrastructure as code, core services, databases, observability, messaging, the AWS SDKs, cost and Well-Architected reviews. With `mcp` or `mcp-codemode`, the server `aws-mcp`. | The plugin `aws-core`: the skills and its hook `secret-safety.py`. The kit server `aws-mcp` replaces the server of the plugin. |
+| `aws-core` | The skills of the plugin `aws-core`: infrastructure as code, core services, databases, observability, messaging, the AWS SDKs, cost and Well-Architected reviews. The server `aws-mcp`. | The plugin `aws-core`: the skills and its hook `secret-safety.py`. The kit server `aws-mcp` replaces the server of the plugin. |
 | `aws-agents` | The skills of the plugin `aws-agents`: AI agents with Amazon Bedrock AgentCore. | The plugin, with its MCP server `awsknowledge`. |
 | `aws-data-analytics` | The skills of the plugin `aws-data-analytics`: data lakes, AWS Glue, Athena, Amazon Redshift, OpenSearch, Amazon MSK, Flink and Amazon MWAA. | The plugin. The kit turns off its own server `aws-mcp`. |
 | `aws-agents-for-devsecops` | The skills of the plugin `aws-agents-for-devsecops`: AWS DevOps Agent and AWS Security Agent. | The plugin, with its MCP server `aws-devops-agent`. That server needs a token in `DEVOPS_AGENT_TOKEN`; the kit sets no token. |
@@ -35,7 +35,7 @@ The kit never makes, changes or removes these links. So `<profile>/kit-aws.json`
 `--with all` leaves the AWS rows out. Name them in `--with`:
 
 ```sh
-./install.sh --new aws --shell bash --with mcp,aws-core,aws-agents --yes
+./install.sh --new aws --shell bash --with aws-core,aws-agents --yes
 ```
 
 ## Needs
@@ -67,7 +67,7 @@ Each git command of the installer runs without hooks and without code from the g
 
 ## The server aws-mcp in Pi
 
-With `aws-core` and `mcp`, the installer adds the server `aws-mcp` to `<profile>/mcp-adapter.json`. With `mcp-codemode`, it adds it to `<profile>/mcp.json`. Without one of them, it writes no entry and says so. The arguments come from `plugins/aws-core/mcp.json` of the pinned clone. The command is the launcher `scripts/kit_aws_proxy.py` of this kit; `<kit>` is the folder of the kit:
+With `aws-core`, the installer adds `aws-mcp` to `<profile>/mcp.json`. It removes only the recorded kit entry from the old adapter file. The arguments come from `plugins/aws-core/mcp.json` of the pinned clone. The command is the launcher `scripts/kit_aws_proxy.py` of this kit; `<kit>` is the folder of the kit:
 
 ```json
 {
@@ -77,7 +77,7 @@ With `aws-core` and `mcp`, the installer adds the server `aws-mcp` to `<profile>
       "args": ["<kit>/scripts/kit_aws_proxy.py", "mcp-proxy-for-aws-cli==1.8.0",
                "https://aws-mcp.us-east-1.api.aws/mcp", "--skip-auth", "--metadata", "INSTALL_SOURCE=agent-toolkit-core"],
       "description": "AWS MCP Server of the Agent Toolkit for AWS: AWS documentation, Regions and AWS API calls (tenant-pi kit entry)",
-      "lifecycle": "lazy"
+      "exposure": "codemode"
     }
   }
 }
@@ -168,7 +168,7 @@ On an upgrade, the AWS rows follow the selection. A row that the kit installed a
 Your own entries, the marketplace and the clone stay. Without `--claude-aws`, the Claude Code parts stay, and the plan says so.
 
 ```sh
-./install.sh --upgrade aws --shell bash --with mcp,aws-core --yes --claude-aws
+./install.sh --upgrade aws --shell bash --with aws-core --yes --claude-aws
 ```
 
 A pin move is a change of `source.commit` of the six rows in `config/manifest.json`, by the pin rule of [the module versions](../../UPDATE.md#the-module-versions). The six rows must name one commit. Before a move, read the diff of the upstream repository: the skill lists, the hooks and the MCP entries. Then an upgrade moves the clone and the Claude Code plugins.

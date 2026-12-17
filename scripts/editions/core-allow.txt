@@ -25,6 +25,7 @@ install.sh names-removed-path agy-skills # guarded full-edition memory-search sk
 install.sh names-removed-path packages/agy-codemode/ # guarded full-edition codemode install
 
 # Runtime existence guards and script constants
+packages/tenantext/extensions/ops-footer/settings.ts names-removed-path openrouter-auto.txt # existsSync selects off when the marker is absent
 packages/memory/lib/web.mjs names-removed-path phone_routes.py # PHONE_ROUTES_PATH existence check
 packages/walkr/src/compare-server.js names-removed-path phone_routes.py # PHONE_ROUTES_PATH existence check
 packages/tenantext/extensions/herdr-watch/index.ts names-removed-path auto_approve.py # AUTO_APPROVE_SCRIPT constant guarded by existsSync

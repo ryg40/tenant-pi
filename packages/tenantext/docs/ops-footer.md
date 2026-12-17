@@ -161,7 +161,7 @@ At narrower widths, memory gets separate right-aligned rows within `maximumRows`
 | `suggest wiki_retro` | Manual advice after a successful `write` or `edit`, or a wiki capture reminder |
 | `OpenKnowledge ✓ connected` (narrow: `OK ✓ connected`) | `okknow --json doctor` passed: the configured origin answered MCP with the credentials |
 | `OK ⚠ no credentials`, `OK ✗ unreachable`, `OK ✗ auth failed`, `OK ✗ error` | The `state` word of the doctor. No row when okknow has no origin or no CLI |
-| `OK · search running`, `exec returned` | Observed `okknow_*` MCP calls, direct or through the `mcp` proxy tool |
+| `OK · search running`, `exec returned` | Observed `mcp__okknow__*` calls and legacy `okknow_*` calls, direct or through the `mcp` proxy tool |
 
 The OpenKnowledge row comes from the `okknow` CLI (on `PATH`, else `~/.local/bin/okknow`). The footer runs `okknow --json doctor` in the background at the external poll, at most once in 5 minutes, and stops a run after 30 seconds. It reads only the `state` word. The CLI sends the credentials only to its configured origin; the footer sends no request of its own and shows no origin or credential.
 
@@ -329,7 +329,7 @@ Reports use local UI notifications. They do not create session entries or model 
 
 ## Settings
 
-The default file is `~/.pi/agent/ops-footer/settings.json`. `PI_CODING_AGENT_DIR` changes the directory for isolated profiles, as in Pi; a leading `~` expands to the home directory. Startup fills a missing or blank file with the defaults below. It writes `settings.example.jsonc` beside it with commented option names and allowed values. Existing nonempty files and examples remain unchanged. The main settings file under `~/.pi/agent/tenantext/` follows the same rule.
+The default file is `~/.pi/agent/ops-footer/settings.json`. `PI_CODING_AGENT_DIR` changes the directory for isolated profiles, as in Pi; a leading `~` expands to the home directory. Startup fills a missing or blank file with the edition defaults. The example shows the full edition. The core edition changes only `openrouterUsage` to `"off"`. It writes `settings.example.jsonc` beside it with commented option names and allowed values. Existing nonempty files and examples remain unchanged. The main settings file under `~/.pi/agent/tenantext/` follows the same rule.
 
 ```json
 {
@@ -358,7 +358,7 @@ The default file is `~/.pi/agent/ops-footer/settings.json`. `PI_CODING_AGENT_DIR
 - `"on"`: the footer runs `agy` without the file check. The back-off of [Antigravity limits](#antigravity-limits) still applies.
 - `"off"`: the footer shows no row and starts no `agy` process.
 
-`openrouterUsage` is `"auto"` (the default) or `"off"`. `"auto"` shows the `OpenRouter` row when a key exists (see [OpenRouter money left](#openrouter-money-left)). `"off"` shows no row and sends no request. There is no `"on"`: without a key the footer has nothing to ask.
+`openrouterUsage` defaults to `"off"` in `tenant-pi-core` and `"auto"` in `tenant-pi`. Both the Pi footer and the Claude Code status line use this default. A saved value takes precedence, even if an earlier version wrote it. `"auto"` shows the `OpenRouter` row when a key exists (see [OpenRouter money left](#openrouter-money-left)). `"off"` shows no row and sends no request. There is no `"on"`: without a key the footer has nothing to ask.
 
 `timeZone` is an IANA time zone name, for example `"America/New_York"`. Every date and time that the footer and its report show uses it: the period ends, the reset times of the report and the local times of the report lines. The ISO times of the report stay in UTC. With no value, or an empty one, the times stay in the system zone. A name that the runtime does not know also gives the system zone; it never hides the footer. The [Claude Code status line](../README.md#claude-code-status-line) and the `agy` status line take `timeZone` from the footer settings of their Pi profile, else from `~/.pi/agent/ops-footer/settings.json`. An unknown name in the file that sets it gives the system zone.
 

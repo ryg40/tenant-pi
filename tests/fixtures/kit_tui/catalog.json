@@ -354,23 +354,12 @@
       "docs": "docs/herdr-setup.md"
     },
     {
-      "name": "mcp",
-      "group": "mcp",
-      "title": "MCP adapter",
-      "description": "Connects MCP servers through pi-mcp-adapter. MCP is a standard connection between the agent and tool servers.",
-      "when_on": "It starts the commands of your server file or connects to its endpoints, and configured credential and header helpers can run. OAuth and bearer tokens go to the keyring of the system, and large results can go to temporary files. What a server does and costs depends on its configuration. The adapter replaces the MCP support of Pi.",
-      "when_off": "No MCP servers through the adapter. The -builtin:mcp entry that the adapter wrote can stay and keep the MCP support of Pi off.",
-      "default": "ask",
-      "needs": [],
-      "docs": "docs/guides/modules.md"
-    },
-    {
       "name": "mcp-codemode",
       "group": "mcp",
       "title": "MCP with codemode",
-      "description": "The MCP client of Pi and its codemode tool, without the adapter. In codemode, the model writes scripts that call the tools. For a comparison profile.",
-      "when_on": "The installer adds +codemode to defaultTools and removes the adapter entry, -builtin:mcp and -builtin:codemode. It does not convert the server file of the adapter. At session start, Pi connects to each enabled server of mcp.json; a server with \"enabled\": false gets no connection. The servers get the credentials of their configuration: environment values, headers, OAuth tokens or a provider login. A script that the model writes runs when the model calls the codemode tool, and it can call each tool of the connected servers. What a server does with the data and what it costs depends on the server.",
-      "when_off": "The installer changes nothing. Pi still turns codemode on for an enabled server with codemode exposure (the server setting that makes its tools callable only from codemode scripts, the default), and its MCP client stays on unless -builtin:mcp is set.",
+      "description": "Pi connects to Model Context Protocol (MCP) servers. With codemode, the model can call tools from scripts.",
+      "when_on": "The installer enables built-in MCP and adds codemode to defaultTools. Pi connects to enabled servers in mcp.json at session start. Servers can run commands or receive credentials and tool arguments. Their actions and costs depend on the server.",
+      "when_off": "Pi can still activate codemode for a server. Every upgrade converts an installed adapter to native MCP with codemode. It backs up the profile files first and stops before a change if conversion would lose a kit server.",
       "default": "off",
       "needs": [],
       "docs": "docs/guides/modules.md#mcp-with-codemode"

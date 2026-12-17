@@ -55,7 +55,7 @@ The JSON form, the contract of the installer TUI (scripts/kit_tui.py):
   item that is off can get upgrade: the run repairs it, and it stays off (`active: false`). keep: the
   item is installed, active (or has no on/off state) and the run leaves it as it is. skip: the run leaves the
   item absent or off; an installed item whose switch is off and that the run does not change is skip, not keep.
-  remove: the run takes the item out: mcp, when mcp-codemode is selected; an AWS row (a component with a git
+  remove: the run takes the item out: an AWS row (a component with a git
   source) that the kit installed and that the selection leaves out; claude-aws-plugins with --claude-aws and no
   AWS row. A removal takes out only the parts that the kit wrote (scripts/kit_aws.py).
 - The TUI initializes each selection from `active` only: true is selected, false and null are not. It does not
@@ -90,7 +90,7 @@ from scripts.validate import Invalid, load, manifest as checked_manifest, npm_pa
 PLANS = ("install", "upgrade", "keep", "remove", "skip")
 # The --with names of install.sh. questions is in the core install; its old --with name stays valid.
 # agy is in the full edition only: a clone without the agy package (the core edition) has no agy module.
-MODULES = tuple(one for one in ("wiki", "hermes", "mcp", "mcp-codemode", "computer-use", "computer-use-macos", "okknow",
+MODULES = tuple(one for one in ("wiki", "hermes", "mcp-codemode", "computer-use", "computer-use-macos", "okknow",
                                 "servr", "heliumpublic", "walkr", "memory", "memory-search", "agent-mail", "confluence",
                                 "questions", "agy", "aws-core", "aws-agents", "aws-data-analytics",
                                 "aws-agents-for-devsecops", "aws-startup-advisor", "aws-emulator")
@@ -869,8 +869,6 @@ def npm_state(inv, cid, component):
     rows = [inv.pi.find(kind, [folder / file]) for kind, file in files]
     found = [row for one in rows for row in one]
     sources = ([inv.settings_path] if entry is not None else []) + ([folder / "package.json"] if have else [])
-    if cid == "mcp" and (inv.profile / "mcp-adapter.json").is_file():
-        sources.append(inv.profile / "mcp-adapter.json")
     if entry is None:
         # Files without a package entry: Pi does not load them.
         installed, active = ("partial", False) if folder.is_dir() else (False, None)
@@ -1309,7 +1307,7 @@ def aws_state(inv, cid, component):
             record = kit_aws.recorded_mcp(inv.profile)
         except kit_aws.Refusal:
             record = {}
-        for target, path in kit_aws.mcp_files(inv.profile).items():
+        for path in kit_aws.mcp_files(inv.profile):
             data = read_json(path)
             entry = data.get("mcpServers", {}).get(kit_aws.SERVER) if isinstance(data, dict) and isinstance(
                 data.get("mcpServers"), dict) else None
@@ -1317,7 +1315,7 @@ def aws_state(inv, cid, component):
                 mcp_kit = True
                 sources.append(path)
                 try:
-                    mcp_change |= entry != kit_aws.kit_entry(clone, target == "mcp-codemode")
+                    mcp_change |= path.name != "mcp.json" or entry != kit_aws.kit_entry(clone)
                 except kit_aws.Refusal:
                     mcp_change = True
         found, total = found + mcp_kit, total + mcp_kit
@@ -1431,7 +1429,7 @@ def codemode_state(inv):
     elif isinstance(tools, list) and not {"+codemode", "codemode"} & {one for one in tools if isinstance(one, str)}:
         additive = tools and all(isinstance(one, str) and one[:1] in ("+", "-") for one in tools)
         after_tools = tools + ["+codemode" if additive else "codemode"]
-    adapter = inv.npm_entry(npm_parts(inv.components["mcp"]["source"]["spec"])[0])[0] is not None
+    adapter = any(map(mcp_to_native.is_adapter, inv.settings.get("packages", [])))
     adapter_file = inv.profile / "mcp-adapter.json"
     convert = adapter_file.is_file() and (adapter or not native.exists())
     after_config = config
@@ -1443,9 +1441,9 @@ def codemode_state(inv):
     after = codemode_of(after_tools, after_extensions, after_config, str(inv.profile))
     sources = ([inv.settings_path] if tools is not None or extensions else []) + ([native] if native.is_file() else [])
     sources += [adapter_file] if convert else []
-    return state(installed, active, sources=sources,
-                 change=after_tools != tools or after_extensions != extensions or adapter or convert,
-                 installs=after[1] is True)
+    return {**state(installed, active, sources=sources,
+                    change=after_tools != tools or after_extensions != extensions or adapter or convert,
+                    installs=after[1] is True), "migrate": adapter or convert}
 
 
 def plugin_state(inv):
@@ -1554,7 +1552,7 @@ def modules_of(text, rows=None):
     desktop = "computer-use-macos" if platform.system() == "Darwin" else "computer-use"
     names = [one for one in text.split(",")]
     if names == ["all"]:
-        return ["wiki", "hermes", "mcp", desktop, "okknow", "servr", "heliumpublic", "walkr", "memory"]
+        return ["wiki", "hermes", "mcp-codemode", desktop, "okknow", "servr", "heliumpublic", "walkr", "memory"]
     if "all" in names:
         raise Refusal("all stands alone")
     if names == ["none"]:
@@ -1562,8 +1560,6 @@ def modules_of(text, rows=None):
     unknown = [one for one in names if one not in MODULES]
     if unknown:
         raise Refusal("unknown optional module: " + ", ".join(unknown))
-    if "mcp" in names and "mcp-codemode" in names:
-        raise Refusal("choose one of mcp and mcp-codemode")
     if rows:
         try:
             kit_aws.check(rows, [one for one in names if one in rows])
@@ -1656,8 +1652,6 @@ def inventory(kit, profile, home, name, env, modules=None, shell=None, dummies=F
     if modules is None:
         # Without --with: an upgrade that keeps the optional modules of the profile.
         modules = [one for one in MODULES if one != "questions" and states[one]["installed"] is not False]
-        if "mcp" in modules and "mcp-codemode" in modules:
-            modules.remove("mcp-codemode")
     # The Claude Code AWS plugins follow the AWS rows of the run.
     states["claude-aws-plugins"] = aws_claude_state(inv, modules)
     # The aws-mcp entry that the run of these modules writes (the rule of kit_aws.mcp_plan) is a change of aws-core.
@@ -1674,6 +1668,8 @@ def inventory(kit, profile, home, name, env, modules=None, shell=None, dummies=F
                  if component["source"] == {"kind": "tree", "path": "packages/tenantext"}}
     for module in modules:
         selected.update(MODULE_ITEMS.get(module, (module,)))
+    if states["mcp-codemode"]["migrate"]:
+        selected.add("mcp-codemode")
     if dummies:
         selected.add("dummies")
     if plugin and "computer-use" in modules and inv.claude.is_dir() and shutil.which("claude"):
@@ -1684,9 +1680,8 @@ def inventory(kit, profile, home, name, env, modules=None, shell=None, dummies=F
         selected.add("claude-aws-plugins")
     if shell in ("bash", "zsh"):
         selected |= {"shell-rc", "launcher"}
-    removed = {"mcp"} if "mcp-codemode" in modules else set()
     # An AWS row that the kit installed and that an explicit selection leaves out: the run removes its kit parts.
-    removed |= {cid for cid in aws_rows if explicit and cid not in modules and states[cid].get("owned")}
+    removed = {cid for cid in aws_rows if explicit and cid not in modules and states[cid].get("owned")}
     if claude_aws and not any(one in modules for one in aws_rows):
         removed.add("claude-aws-plugins")
     items = []

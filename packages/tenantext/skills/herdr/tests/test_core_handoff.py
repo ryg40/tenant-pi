@@ -377,6 +377,40 @@ class CoreHandoff(CoreCase):
         cmd = self.spawns[-1]
         self.assertEqual(cmd[cmd.index("--cwd") + 1], "/work/agent")
 
+    def test_a_background_claude_handoff_starts_in_the_agent_folder(self):
+        # The owner changed folders after opening the shell. Neither the shell nor the daemon started in the repo.
+        repo = os.path.join(self.home, "repo")
+        host = os.path.join(self.home, "pty")
+        os.mkdir(repo)
+        os.mkdir(host)
+        record = dict(terminal("t1"), argv=["/bin/bash"], pid=41, cwd="/work/shell")
+        found = {"backend": "core", "record": record}
+        # PID: (comm, command, cwd). Each process is the parent of the next one.
+        chain = {
+            41: ("bash", "/bin/bash", record["cwd"]),
+            42: ("claude", "claude", repo),
+            43: ("claude", "claude daemon run", self.home),
+            44: ("2.1.346", "claude bg-pty-host", host),
+            45: ("2.1.346", "claude bg-spare", repo),
+            46: ("python3", "python3 handoff.py", "/work/subfolder"),
+        }
+
+        def proc_file(path, *args, **kwargs):
+            pid, field = path.split("/")[-2:]
+            name, command, _ = chain[int(pid)]
+            if field == "comm":
+                return io.StringIO(name + "\n")
+            return io.BytesIO(("\0".join(command.split()) + "\0").encode())
+
+        with mock.patch.object(handoff, "open", proc_file, create=True), \
+                mock.patch.object(handoff, "parent_pid", lambda pid: pid - 1), \
+                mock.patch.object(os, "getpid", return_value=46), \
+                mock.patch.object(os, "readlink", lambda path: chain[int(path.split("/")[-2])][2]):
+            self.assertEqual(handoff.start_folder(found, "t1"), repo)
+            # Without a known agent, stop at the host instead of taking a folder from either outer Claude.
+            chain[45] = ("2.1.346", "claude unknown", repo)
+            self.assertEqual(handoff.start_folder(found, "t1"), record["cwd"])
+
     def test_a_failed_list_of_the_terminals_starts_nothing(self):
         coordinator_record("t1")
         with open(self.file, encoding="utf-8") as f:

@@ -114,13 +114,13 @@ class InventoryTests(unittest.TestCase):
         base_extension = tenantext / "extensions/tenantext/index.ts"
         # demo: the launcher, the alias block, links, DUMMIES and npm entries.
         demo = self.profile("demo", {
-            "packages": ["npm:" + "@".join(pin("wiki")), f"npm:{pin('mcp')[0]}@5.3.0",
+            "packages": ["npm:" + "@".join(pin("wiki")), f"npm:{pin('questions')[0]}@5.3.0",
                          "npm:" + "@".join(pin("hermes")), "/missing/kit/packages/servr"],
             # The codemode tool of defaultTools without the MCP client of Pi.
             "extensions": ["-builtin:mcp"], "defaultTools": ["+codemode"]})
         self.npm(demo, "wiki")
         # The registered spec is old and the files are new.
-        self.npm(demo, "mcp")
+        self.npm(demo, "questions")
         self.write(demo / "AGENTS.md", f"{kit_inventory.DUMMIES_BEGIN}\nx\n{kit_inventory.DUMMIES_END}\n")
         self.write(self.home / ".config/dummies-skill/state.json", {"pi": "off"})
         local_bin = self.home / ".local/bin"
@@ -213,10 +213,10 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(("partial", False, "upgrade"), self.states(npm_only)["questions"])
         with self.subTest("stale npm spec and missing package folder"):
             found = self.states(demo)
-            self.assertStates({"mcp": (True, True, "upgrade"), "hermes": ("partial", False, "upgrade"),
+            self.assertStates({"questions": (True, True, "upgrade"), "hermes": ("partial", False, "upgrade"),
                                "wiki": (True, True, "keep")}, found)
-            mcp = next(item for item in json.loads(self.inventory(demo))["items"] if item["name"] == "mcp")
-            self.assertEqual((pin("mcp")[1], pin("mcp")[1]), (mcp["version_installed"], mcp["version_pinned"]))
+            questions = next(item for item in json.loads(self.inventory(demo))["items"] if item["name"] == "questions")
+            self.assertEqual((pin("questions")[1], pin("questions")[1]), (questions["version_installed"], questions["version_pinned"]))
         with self.subTest("OpenViking dir source"):
             self.assertEqual(("partial", False, "skip"), self.states(directory)["openviking"])
         with self.subTest("explicit top-level extension"):
@@ -229,7 +229,8 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual((False, None, "skip"), self.states(tools_off, "--with", "mcp-codemode")["mcp-codemode"])
             self.assertEqual((True, True, "keep"), self.states(tools_on)["mcp-codemode"])
             self.assertEqual((True, True, "upgrade"), self.states(native)["mcp-codemode"])
-            self.assertEqual((True, False, "skip"), self.states(demo)["mcp-codemode"])
+            self.assertEqual((True, False, "upgrade"), self.states(demo)["mcp-codemode"])
+            self.assertEqual((True, False, "skip"), self.states(demo, "--with", "none")["mcp-codemode"])
         with self.subTest("disabled symlink precedence"):
             self.assertEqual((True, False, "skip"), self.states(alias_off)["tenantext"])
             self.assertEqual((True, True, "keep"), self.states(alias_on)["tenantext"])
@@ -271,9 +272,9 @@ class InventoryTests(unittest.TestCase):
                 "launcher": (True, False, "skip")}, self.states(demo))
         with self.subTest("plan of a selection"):
             chosen = self.states(demo, "--with", "mcp-codemode", "--shell", "bash", "--dummies")
-            self.assertEqual({"mcp": "remove", "mcp-codemode": "upgrade", "hermes": "skip", "wiki": "keep",
+            self.assertEqual({"mcp-codemode": "upgrade", "hermes": "skip", "wiki": "keep",
                               "dummies": "upgrade", "launcher": "upgrade", "shell-rc": "upgrade"},
-                             {name: chosen[name][2] for name in ("mcp", "mcp-codemode", "hermes", "wiki", "dummies",
+                             {name: chosen[name][2] for name in ("mcp-codemode", "hermes", "wiki", "dummies",
                                                                  "launcher", "shell-rc")})
         with self.subTest("plain table"):
             self.assertNotIn("\x1b[", self.inventory(demo, "--plain"))
@@ -287,26 +288,25 @@ class InventoryTests(unittest.TestCase):
         self.write(clone / ".git/HEAD", source["commit"] + "\n")
         self.write(clone / "plugins/aws-core/mcp.json", {"mcpServers": {"aws-mcp": {"command": "uvx", "args": [
             "mcp-proxy-for-aws-cli==1.8.0", "https://example.invalid/mcp"]}}})
-        demo = self.profile("demo", {"skills": [], "packages": ["npm:" + "@".join(pin("mcp"))]})
-        self.npm(demo, "mcp")
+        demo = self.profile("demo", {"skills": []})
         # No link and no skills entry: the row is absent.
         self.assertEqual((False, None), self.states(demo)["aws-core"][:2])
         store = demo / "projects-memory/demo-repo/skills"
         store.mkdir(parents=True)
         (store / "aws-demo").symlink_to(skill)
         # The links and a kit-owned aws-mcp entry, no skills entry: a run without --with keeps the row and the entry.
-        entry = kit_inventory.kit_aws.kit_entry(clone, False)
-        self.write(demo / "mcp-adapter.json", {"mcpServers": {"aws-mcp": entry}})
-        self.write(demo / "kit-aws.json", {"mcp": {"mcp-adapter.json": entry}})
+        entry = kit_inventory.kit_aws.kit_entry(clone)
+        self.write(demo / "mcp.json", {"mcpServers": {"aws-mcp": entry}})
+        self.write(demo / "kit-aws.json", {"mcp": {"mcp.json": entry}})
         before = tree(self.base)
         self.assertEqual((True, True, "keep"), self.states(demo)["aws-core"])
         self.assertEqual(before, tree(self.base))
         # A run with aws-core off removes the kit entry; the links stay. The next run without --with keeps it off.
         done = subprocess.run([sys.executable, str(ROOT / "scripts/kit_aws.py"), "mcp", "--kit", str(ROOT),
-                               "--profile", str(demo), "--with", "mcp"], env=self.env, text=True, capture_output=True,
+                               "--profile", str(demo), "--with", "none"], env=self.env, text=True, capture_output=True,
                               timeout=60)
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertNotIn("aws-mcp", json.loads((demo / "mcp-adapter.json").read_text())["mcpServers"])
+        self.assertNotIn("aws-mcp", json.loads((demo / "mcp.json").read_text())["mcpServers"])
         self.assertTrue((store / "aws-demo").is_symlink())
         installed, active, plan = self.states(demo)["aws-core"]
         self.assertNotEqual(True, active)

@@ -556,20 +556,32 @@ def spawned_terminal(record):
 
 
 def agent_folder(root, pid=None):
-    """The working folder of the agent process: the nearest ancestor of `pid` (default: this process), up to the
-    terminal process `root`, whose program is a harness. None when there is none, or without /proc (macOS)."""
+    """The working folder of the nearest agent up to the terminal process `root`.
+    Return None without a clear match or without /proc, so start_folder uses the terminal record."""
     pid = os.getpid() if pid is None else pid
     seen = set()
     while isinstance(pid, int) and pid > 1 and pid not in seen:
         seen.add(pid)
-        try:
-            with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as f:
-                name = f.read().strip()
-            if name in HARNESSES:
+        name = proc_comm(pid)
+        if not name:
+            return None
+        # Claude Code gives both the background agent and its PTY host a version number as comm.
+        # The host, the daemon and the original Claude above them do not own this session.
+        if name == "claude" or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", name):
+            argv = proc_argv(pid)
+            if not argv:
+                return None
+            command = argv[1] if len(argv) > 1 else None
+            if command in ("bg-pty-host", "daemon"):
+                return None
+            if command == "bg-spare" and os.path.basename(argv[0]) == "claude":
+                name = "claude"
+        if name in HARNESSES:
+            try:
                 folder = os.readlink(f"/proc/{pid}/cwd")
-                return folder if os.path.isdir(folder) else None  # a deleted folder starts nothing
-        except OSError:
-            return None  # no /proc (macOS), or the process is not readable: the caller keeps the folder of `hc get`
+            except OSError:
+                return None
+            return folder if os.path.isdir(folder) else None  # a deleted folder starts nothing
         if pid == root:
             return None
         pid = parent_pid(pid)
@@ -2021,7 +2033,9 @@ def transfer(opts, found, me, workspace, own_harness):
         if pane:
             closed = rollback(found, workspace, me, pane, name, started)
             if not closed:
-                print(f"Cannot verify rollback of {pane}. Inspect both panes and the journal; do not retry.", flush=True)
+                candidate = f"{pane} ({name})" if name else pane
+                print(f"Warning: cannot verify rollback. Candidate {candidate} may still be open. "
+                      f"Inspect it, pane {me} and the journal. Do not retry.", flush=True)
             else:
                 if retirement_attempted and not excluded:
                     # The core may have applied the label before a timeout. Check before reporting recovery.

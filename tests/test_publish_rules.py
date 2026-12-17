@@ -216,6 +216,43 @@ class RuleTests(unittest.TestCase):
             self.assertEqual("publish_tracked: git metadata required", str(stop.exception))
 
 
+@needs_folder("packages/tenantext")
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class FooterEditionTests(unittest.TestCase):
+    def check_settings(self, edition, default, override):
+        files = repository_files(ROOT)
+        if edition == "full" and not publish_check.excluded_files(files, publish_check.edition_excludes("core")):
+            self.skipTest("a core checkout cannot build the full edition")
+        with tempfile.TemporaryDirectory() as temp:
+            for name in publish_check.publish_files(files, edition=edition):
+                if name.startswith(("packages/tenantext/extensions/ops-footer/", "packages/tenantext/src/")):
+                    dest = Path(temp) / name
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(ROOT / name, dest)
+            probe = """
+                import { readFileSync, writeFileSync } from "node:fs";
+                import { ensureSettings, loadSettings } from "./packages/tenantext/extensions/ops-footer/settings.ts";
+                const path = "settings.json";
+                await ensureSettings(path);
+                const initial = JSON.parse(readFileSync(path, "utf8")).openrouterUsage;
+                writeFileSync(path, "{}");
+                const missing = (await loadSettings(path)).openrouterUsage;
+                writeFileSync(path, JSON.stringify({openrouterUsage: process.argv[1]}));
+                await ensureSettings(path);
+                console.log(JSON.stringify([initial, missing, (await loadSettings(path)).openrouterUsage]));
+            """
+            result = subprocess.run(["node", "--input-type=module", "-e", probe, override], cwd=temp,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), [default, default, override])
+
+    def test_core_openrouter_defaults_off_unless_enabled(self):
+        self.check_settings("core", "off", "auto")
+
+    def test_full_openrouter_defaults_auto_unless_disabled(self):
+        self.check_settings("full", "auto", "off")
+
+
 # Synthetic values of each class of the public reader rules. Each value is built at run time
 # from parts, so that this file holds no match of a rule (it is in the publish set too).
 WORD, TICKET, DATE = "iss" + "ue", "tick" + "et", "20" + "30-01-02"

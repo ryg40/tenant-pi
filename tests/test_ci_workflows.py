@@ -18,7 +18,26 @@ class Workflows(unittest.TestCase):
     def test_no_development_workflows(self):
         self.assertFalse((ROOT / ".gitea").exists())
 
-    def load(self):
+    def test_development_mac_only_on_main_push(self):
+        directory = ROOT / ".forgejo/workflows"
+        if not directory.exists() and not (ROOT / "scripts/dev-only-files.txt").exists():
+            self.skipTest("The snapshot excludes the development workflows.")
+        guard = "forgejo.event_name == 'push' && forgejo.ref == 'refs/heads/main' && forgejo.event.repository.id == 83 && forgejo.event.repository.fork == false"
+        found = False
+        for path in directory.rglob("*"):
+            if path.suffix not in (".yml", ".yaml"):
+                continue
+            workflow = self.load(path)
+            for job in workflow["jobs"].values():
+                runners = job.get("runs-on"), job.get("strategy", {}).get("matrix")
+                if '"macos-' not in json.dumps(runners).lower():
+                    continue
+                found = True
+                self.assertEqual(workflow["on"], {"push": {"branches": ["main"]}}, path)
+                self.assertEqual(job["if"], guard, path)
+        self.assertTrue(found)
+
+    def load(self, path=ROOT / WORKFLOW):
         def unique(pairs):
             result = {}
             for key, value in pairs:
@@ -26,7 +45,8 @@ class Workflows(unittest.TestCase):
                 result[key] = value
             return result
         # JSON is a strict subset of YAML 1.2. Refuse duplicate keys too.
-        return json.loads((ROOT / WORKFLOW).read_text(), object_pairs_hook=unique)
+        body = "\n".join(line for line in path.read_text().splitlines() if not line.startswith("#"))
+        return json.loads(body, object_pairs_hook=unique)
 
     def test_yaml_and_repository_commands(self):
         workflow = self.load()

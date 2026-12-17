@@ -1,0 +1,2 @@
+The full edition includes this file to select "auto" as the default for openrouterUsage.
+The core edition omits it. A saved setting takes precedence in both editions.

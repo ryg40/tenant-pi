@@ -147,7 +147,7 @@ if sys.argv[1:2] == ['install']:
 
     def test_optional_npm_modules_install_an_exact_version(self):
         # npm keeps the range of the profile for a spec without a version; an exact one replaces it.
-        names = ('mcp', 'hermes', 'wiki')
+        names = ('hermes', 'wiki')
         self.profile.mkdir(parents=True)
         self.success(self.install(mode='upgrade', shell='none', modules=','.join(names)))
         calls = [json.loads(line)['args'] for line in (self.profile / 'calls.jsonl').read_text().splitlines()]
@@ -157,15 +157,10 @@ if sys.argv[1:2] == ['install']:
             self.assertIn(spec, requested)
             self.assertRegex(spec, r'@\d+\.\d+\.\d+$')
 
-    def test_mcp_with_mcp_codemode_is_refused_before_a_write(self):
-        before = self.snapshot()
-        self.assertNotEqual(0, self.install(modules='mcp,mcp-codemode').returncode)
-        self.assertEqual(before, self.snapshot())
-
     def adapter_profile(self):
         """A profile of the adapter: its package, -builtin:mcp, servers with tool overrides, a disabled server and one
         with a sign-in field that Pi does not have."""
-        spec = 'npm:' + MANIFEST['components']['mcp']['source']['spec']
+        spec = 'npm:pi-mcp-adapter@7.0.1'
         self.profile.mkdir(parents=True)
         files = {
             'settings.json': json.dumps({'packages': [spec], 'extensions': ['-builtin:mcp', '-builtin:codemode',
@@ -190,10 +185,10 @@ if sys.argv[1:2] == ['install']:
         servers = json.loads((self.profile / 'mcp.json').read_text())['mcpServers']
         self.assertEqual({'okknow'}, set(servers))
         self.assertEqual('codemode', servers['okknow'].get('exposure'))
-        # An upgrade of an adapter profile converts its servers and leaves the adapter settings.
+        # Even with no modules selected, an upgrade converts the servers and removes the adapter.
         shutil.move(str(self.profile), str(self.base / 'fresh-profile'))
         spec, _ = self.adapter_profile()
-        self.success(self.install(mode='upgrade', shell='none', modules='mcp-codemode'))
+        self.success(self.install(mode='upgrade', shell='none', modules='none'))
         self.assertEqual({'direct', 'some', 'off', 'signin'},
                          set(json.loads((self.profile / 'mcp.json').read_text())['mcpServers']))
         settings = json.loads((self.profile / 'settings.json').read_text())
@@ -209,7 +204,7 @@ if sys.argv[1:2] == ['install']:
 
     def test_mcp_codemode_removes_only_the_adapter_left_by_an_earlier_switch(self):
         # The old switch removed the settings entry but left the package. Isolate cleanup from the selected installs.
-        name, version = MANIFEST['components']['mcp']['source']['spec'].rsplit('@', 1)
+        name, version = 'pi-mcp-adapter', '7.0.1'
         questions = MANIFEST['components']['questions']['source']['spec']
         other, pin = questions.rsplit('@', 1)
         npm = self.profile / 'npm'
@@ -234,14 +229,11 @@ if sys.argv[1:2] == ['install']:
             self.assertNotIn('node_modules/' + name, entries)
             self.assertEqual({'version': 'older'}, entries['node_modules/' + other])
         self.assertEqual('kept', (modules / other / 'index.ts').read_text())
-        inventory = subprocess.check_output([sys.executable, str(ROOT / 'scripts/kit_inventory.py'),
-                                             '--profile', str(self.profile), '--with', 'mcp-codemode'], env=self.env)
-        item = next(row for row in json.loads(inventory)['items'] if row['name'] == 'mcp')
-        self.assertEqual((False, 'skip'), (item['installed'], item['plan']))
+        self.assertFalse((modules / name).exists())
 
     def test_mcp_codemode_keeps_an_unidentified_adapter_folder(self):
         npm = self.profile / 'npm'
-        folder = npm / 'node_modules' / MANIFEST['components']['mcp']['source']['spec'].rsplit('@', 1)[0]
+        folder = npm / 'node_modules' / 'pi-mcp-adapter'
         folder.mkdir(parents=True)
         (folder / 'own').write_text('kept')
         (npm / 'package-lock.json').write_text(json.dumps({'lockfileVersion': 3, 'packages': {'': {}}}))
@@ -254,7 +246,7 @@ if sys.argv[1:2] == ['install']:
         _, files = self.adapter_profile()
         (self.profile / 'mcp.json').write_bytes(b'{"mcpServers": {}}\n')
         before = self.snapshot()
-        self.assertNotEqual(0, self.install(mode='upgrade', shell='none', modules='mcp-codemode').returncode)
+        self.assertNotEqual(0, self.install(mode='upgrade', shell='none', modules='wiki').returncode)
         self.assertEqual(before, self.snapshot())
         shutil.move(str(self.profile / 'mcp.json'), str(self.base / 'own-mcp.json'))
         self.success(self.install(mode='upgrade', shell='none', modules='mcp-codemode'))
@@ -263,6 +255,19 @@ if sys.argv[1:2] == ['install']:
         for name, data in files.items():
             self.assertEqual(data, (folder / name).read_bytes())
             self.assertEqual(0o600, stat.S_IMODE((folder / name).stat().st_mode))
+
+    def test_upgrade_preserves_the_profile_if_conversion_would_lose_a_kit_server(self):
+        self.adapter_profile()
+        path = self.profile / 'mcp-adapter.json'
+        data = json.loads(path.read_text())
+        server = {'command': 'proxy', 'includeTools': ['read']}
+        data['mcpServers']['aws-mcp'] = server
+        path.write_text(json.dumps(data))
+        record = {'mcp': {'mcp-adapter.json': server}}
+        (self.profile / 'kit-aws.json').write_text(json.dumps(record))
+        before = self.snapshot()
+        self.assertNotEqual(0, self.install(mode='upgrade', shell='none', modules='none').returncode)
+        self.assertEqual(before, self.snapshot())
 
     def test_mcp_codemode_restore_gives_back_the_adapter_profile(self):
         spec, files = self.adapter_profile()
@@ -275,13 +280,10 @@ if sys.argv[1:2] == ['install']:
             self.assertEqual(data, (self.profile / name).read_bytes())
         # The new native file is in the backup folder, so the adapter does not import it.
         self.assertFalse(os.path.lexists(self.profile / 'mcp.json'))
-        # The adapter selection works again: an upgrade with mcp keeps the adapter and its -builtin:mcp entry.
-        self.success(self.install(mode='upgrade', shell='none', modules='mcp'))
         settings = json.loads((self.profile / 'settings.json').read_text())
         self.assertIn(spec, settings['packages'])
         self.assertIn('-builtin:mcp', settings['extensions'])
         self.assertNotIn('defaultTools', settings)
-        self.assertFalse(os.path.lexists(self.profile / 'mcp.json'))
 
     def test_bash_alias_launcher_forwarding_and_repeat(self):
         rc = self.home / '.bashrc'
@@ -306,6 +308,32 @@ if sys.argv[1:2] == ['install']:
         self.assertEqual(str(self.profile), call['profile'])
         self.assertIsNone(call['session'])
         self.assertIn(str(self.bin), call['path'].split(os.pathsep))
+
+    def test_shell_setup_backs_up_only_changed_files(self):
+        rc = self.home / '.bashrc'
+        original = b'# existing settings\r\n'
+        rc.write_bytes(original)
+        self.success(self.install())
+        backups = set(self.home.glob('.bashrc.backup-*'))
+        self.assertIn(original, [path.read_bytes() for path in backups])
+
+        self.success(self.install(mode='upgrade'))
+        self.assertEqual(backups, set(self.home.glob('.bashrc.backup-*')))
+        self.assertFalse(list((self.home / '.local/bin').glob('*.backup-*')))
+
+    def test_launcher_mode_repair_preserves_file(self):
+        from scripts import kit_commands
+        launcher = self.home / 'demo'
+        launcher.write_bytes(b'original')
+        launcher.chmod(0o644)
+        inode = launcher.stat().st_ino
+
+        kit_commands.apply({launcher: 'original'})
+
+        self.assertEqual(inode, launcher.stat().st_ino)
+        self.assertEqual(b'original', launcher.read_bytes())
+        self.assertEqual(0o700, stat.S_IMODE(launcher.stat().st_mode))
+        self.assertFalse(list(self.home.glob('demo.backup-*')))
 
     def test_default_commands_use_raw_pi_on_upgrade_and_nested_calls(self):
         self.success(self.install())
@@ -739,6 +767,7 @@ if sys.argv[1:2] == ['install']:
         # The AWS rows of each run: the plan, the skills entries and the aws-mcp step.
         (kit / 'scripts').mkdir()
         shutil.copy(ROOT / 'scripts/kit_aws.py', kit / 'scripts/kit_aws.py')
+        shutil.copy(ROOT / 'scripts/mcp_to_native.py', kit / 'scripts/mcp_to_native.py')
         shutil.copy(ROOT / 'scripts/kit_commands.py', kit / 'scripts/kit_commands.py')
         # The off record of the Configuratr page, which the Claude link step reads.
         shutil.copy(ROOT / 'scripts/kit_skills_off.py', kit / 'scripts/kit_skills_off.py')
@@ -859,7 +888,7 @@ if sys.argv[1:2] == ['install']:
                                           modules='all', env={'OKKNOW_ORIGIN': 'http://127.0.0.1:1'}))
                 calls = [json.loads(line)['args'] for line in (self.profile / 'calls.jsonl').read_text().splitlines()]
                 requested = {args[1] for args in calls if args[0] == 'install'}
-                for name in ('wiki', 'hermes', 'mcp', desktop):
+                for name in ('wiki', 'hermes', desktop):
                     self.assertIn('npm:' + MANIFEST['components'][name]['source']['spec'], requested)
                 self.assertNotIn('npm:' + MANIFEST['components'][other]['source']['spec'], requested)
                 # all leaves out memory-search: no package entry of the memory chain.
@@ -1010,9 +1039,13 @@ if sys.argv[1:2] == ['install']:
         walkr = ROOT / 'packages/walkr'
         env = {'PATH': self.env['PATH'] + ':' + str(Path(shutil.which('node')).parent), 'INSTALL_SKIP_PACKAGES': '1'}
         self.success(self.install(shell='none', modules='walkr', env=env))
-        # The Walkr setup made ~/.claude; this run adds no skill link of the kit to an account that had none.
-        self.assertEqual(sorted(MANIFEST['components']['walkr']['resources']['skills']),
-                         sorted('skills/' + p.name for p in (self.home / '.claude/skills').iterdir()))
+        # Walkr creates ~/.claude. The same run links the kit skills alongside the Walkr files.
+        for name in MANIFEST['components']['walkr']['resources']['skills']:
+            self.assertTrue((self.home / '.claude' / name / 'SKILL.md').is_file())
+        skill = ROOT / 'packages/tenantext' / DECLARED_SKILL
+        link = self.home / '.claude/skills' / skill.name
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(skill, link.resolve())
         # The state of an install from before the retirement of the other Walkr modes: a link of the kit for a retired
         # command, and a file of another owner with a retired name. The upgrade removes only its own link.
         own = self.home / '.local/bin/walkr-core'
@@ -1187,6 +1220,29 @@ if sys.argv[1:2] == ['install']:
         self.success(self.run_install('--upgrade', 'demo', '--shell', 'none', '--with', 'computer-use',
                                       '--yes', '--claude-plugin'))
         self.assertIn('computer-use-linux', (self.home / 'claude-calls').read_text())
+
+    def test_claude_telemetry_keeps_existing_settings_and_env_values(self):
+        self.command('claude', 'echo "[]"\n')
+        path = self.home / '.claude/settings.json'
+        path.parent.mkdir()
+        settings = {'env': {'DISABLE_TELEMETRY': 'true', 'EDITOR': 'vi'},
+                    'permissions': {'allow': ['Read']}, 'enabledPlugins': {'local': False}}
+        path.write_text(json.dumps(settings))
+        path.chmod(0o640)
+        self.success(self.install())
+        settings['env']['DISABLE_ERROR_REPORTING'] = '1'
+        self.assertEqual(settings, json.loads(path.read_text()))
+        self.assertEqual(0o640, stat.S_IMODE(path.stat().st_mode))
+
+    def test_no_claude_settings_without_claude_setup(self):
+        path = self.home / '.claude/settings.json'
+        self.command('claude', 'echo "[]"\n')
+        self.success(self.install())
+        self.assertFalse(path.exists())
+        (self.bin / 'claude').rename(self.bin / 'unused')
+        path.parent.mkdir(exist_ok=True)
+        self.success(self.install(mode='upgrade'))
+        self.assertFalse(path.exists())
 
     def test_tenantext_plugin_is_installed_or_updated_for_the_user(self):
         (self.home / '.claude').mkdir()

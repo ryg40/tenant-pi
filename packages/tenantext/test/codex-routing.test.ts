@@ -14,6 +14,7 @@ import { canonicalCodexProvider } from "../extensions/codex-accounts/openai-code
 import { CODEX_REFRESH_EVENT, CODEX_REFRESH_MIN_MS, CODEX_STALE_AFTER_MS, CODEX_STATUS_EVENT, createCodexStatus, NO_LOGIN_ERROR, type AccountLimits, type CodexStatusSnapshot } from "../extensions/codex-accounts/status.ts";
 import codexAccounts from "../extensions/codex-accounts/index.ts";
 import { parseCodexLimits, parseCodexUsage } from "../extensions/codex-accounts/parse-limits.ts";
+import { meterHome } from "./meter-home.ts";
 
 const accounts = [{ provider: "openai-codex", label: "Codex 1" }, { provider: "openai-codex-2", label: "Codex 2" }];
 const emptyCredential = { type: "api_key" as const, key: "" };
@@ -498,7 +499,8 @@ test("cancelling an HTTP retry stops before the next request", async () => {
 	assert.equal(result.stopReason, "aborted");
 });
 
-test("status bus stays idle, coalesces requests, shares command results and aborts shutdown", async () => {
+test("status bus stays idle, coalesces requests, shares command results and aborts shutdown", async (t) => {
+	meterHome(t);
 	const h = harness();
 	let calls = 0;
 	let resolve!: (results: AccountLimits) => void;
@@ -533,6 +535,7 @@ test("status bus stays idle, coalesces requests, shares command results and abor
 });
 
 test("collection deadline aborts an unresponsive collector", async (t) => {
+	meterHome(t);
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const h = harness();
 	let signal!: AbortSignal;
@@ -560,7 +563,8 @@ test("Pi runtime lists supported aliases with saved provider authentication", as
 	assert.equal(result.stopReason, "toolUse");
 });
 
-test("an early footer request waits for session_start", async () => {
+test("an early footer request waits for session_start", async (t) => {
+	meterHome(t);
 	const h = harness();
 	let calls = 0;
 	createCodexStatus(h.api, accounts, async () => { calls++; return []; });
@@ -572,6 +576,7 @@ test("an early footer request waits for session_start", async () => {
 });
 
 test("one request a minute gives one fetch each, and a request inside the skip time gives none", async (t) => {
+	meterHome(t);
 	t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-01-01T00:00:00Z") });
 	const h = harness();
 	let calls = 0;
@@ -604,7 +609,8 @@ test("one request a minute gives one fetch each, and a request inside the skip t
 	await h.fire("session_shutdown");
 });
 
-test("status errors omit raw errors, custom account labels, and unknown quota values", async () => {
+test("status errors omit raw errors, custom account labels, and unknown quota values", async (t) => {
+	meterHome(t);
 	const h = harness();
 	const states: CodexStatusSnapshot[] = [];
 	h.bus.on(CODEX_STATUS_EVENT, (state) => states.push(state));
@@ -621,7 +627,8 @@ test("status errors omit raw errors, custom account labels, and unknown quota va
 	await h.fire("session_shutdown");
 });
 
-test("a credential failure keeps the last good windows until a reset passes or a day ends", async () => {
+test("a credential failure keeps the last good windows until a reset passes or a day ends", async (t) => {
+	meterHome(t);
 	const h = harness();
 	const states: CodexStatusSnapshot[] = [];
 	h.bus.on(CODEX_STATUS_EVENT, (state) => states.push(state));
@@ -646,7 +653,8 @@ test("a credential failure keeps the last good windows until a reset passes or a
 	await h.fire("session_shutdown");
 });
 
-test("an account with no login publishes login false, with no last reading and no error", async () => {
+test("an account with no login publishes login false, with no last reading and no error", async (t) => {
+	meterHome(t);
 	const h = harness();
 	const states: CodexStatusSnapshot[] = [];
 	h.bus.on(CODEX_STATUS_EVENT, (state) => states.push(state));
@@ -665,7 +673,8 @@ test("an account with no login publishes login false, with no last reading and n
 	await h.fire("session_shutdown");
 });
 
-test("status publishes each account's own plan and reported windows, and a refresh replaces a changed plan", async () => {
+test("status publishes each account's own plan and reported windows, and a refresh replaces a changed plan", async (t) => {
+	meterHome(t);
 	const h = harness();
 	const states: CodexStatusSnapshot[] = [];
 	h.bus.on(CODEX_STATUS_EVENT, (state) => states.push(state));
@@ -709,7 +718,8 @@ test("status publishes each account's own plan and reported windows, and a refre
 	await h.fire("session_shutdown");
 });
 
-test("a credential failure keeps the last good plan with its windows; another failure drops both", async () => {
+test("a credential failure keeps the last good plan with its windows; another failure drops both", async (t) => {
+	meterHome(t);
 	const h = harness();
 	const states: CodexStatusSnapshot[] = [];
 	h.bus.on(CODEX_STATUS_EVENT, (state) => states.push(state));
@@ -734,16 +744,7 @@ test("a credential failure keeps the last good plan with its windows; another fa
 });
 
 function meterProfile(t: TestContext) {
-	const home = mkdtempSync(join(tmpdir(), "meter-"));
-	const old = { HOME: process.env.HOME, XDG_CACHE_HOME: process.env.XDG_CACHE_HOME };
-	t.after(() => {
-		for (const [key, value] of Object.entries(old)) {
-			if (value === undefined) delete process.env[key]; else process.env[key] = value;
-		}
-		rmSync(home, { recursive: true, force: true });
-	});
-	process.env.HOME = home;
-	delete process.env.XDG_CACHE_HOME;
+	const home = meterHome(t);
 	const profile = join(home, ".pi/profiles/tenant-pi");
 	mkdirSync(profile, { recursive: true });
 	return { home, profile };

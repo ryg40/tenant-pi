@@ -89,7 +89,6 @@ optional. Add them to the machine file when the machine has them:
 | --- | --- | --- |
 | A search MCP server, for example `donsetch` in the example file | `kind` with the value `mcp`, a `url` location, and `mcp_server` when the server name is not the id of the entry. An optional `headers_helper` shell command supplies dynamic HTTP headers; use a helper that reads credentials from the environment. An `order` below 30 puts it before `harness-web`. | The role prompt lists it. For Claude Code, `spawn.py` writes an MCP configuration with each such server for a role with web access, includes `headersHelper` when `headers_helper` is set, and allows its tools as `mcp__<server>`. |
 | A desktop browser skill, for example `desktop-browser` in the example file | `kind` with the value `skill` and a `file` location of the skill on the machine | The role prompt lists it with its location. |
-| `launch.pi_mcp_config_strict` | The path of an MCP configuration file of pi, for example `~/.pi/agent/mcp-researcher.json` | With `--strict`, a pi session with web access starts with `--mcp-config <path>`. Not set: `spawn.py` adds no MCP option. |
 
 With no MCP entry, `spawn.py` gives Claude Code no MCP configuration and allows
 no MCP tool. The session keeps the MCP servers of the user.
@@ -134,8 +133,7 @@ integration or no `HERDR_SOCKET_PATH`, Herdr knows no transcript path of it.
 
 The DonSeTch example uses `headers_helper` to read `DONSETCH_HTTP_TOKEN` when
 Claude Code connects or reconnects. The generated MCP configuration stores only
-the helper command, not the token. The desktop browser and
-`mcp-researcher.json` path are also optional machine settings, as in
+the helper command, not the token. The desktop browser is also an optional machine setting, as in
 `resources.local.example.json`.
 
 The source of truth is `roles.json`, `roles/<role>.md` and `resources.json` in this directory. A role sets no model. `contract.json` holds the exit codes of `ask.py` and `spawn.py` for the programs that start them.
@@ -1139,13 +1137,9 @@ of the user.
 `spawn.py` sets the role prompt and the result format. Do not add them to the
 task file.
 
-`--strict` applies hard tool limits: read roles cannot edit files, and a role
-with web access gets only the MCP servers of the catalog. For Claude Code these
-are the `mcp` entries; with none, the session has no MCP server. With no MCP
-entry, a Claude researcher under `--strict` has no web tool, because
-`WebSearch` and `WebFetch` are also disallowed. For pi it is
-the file in `launch.pi_mcp_config_strict`; with none, pi keeps its MCP
-servers. Use `--strict` only when the user asks for hard limits.
+Use `--strict` only when the user asks for hard limits. Read roles lose the edit tools.
+Pi keeps the MCP servers of the profile and trusted project. Claude Code web roles get only the `mcp` entries of the catalog.
+Without an entry, a strict Claude researcher has no web tool. The role also excludes `WebSearch` and `WebFetch`.
 
 ## 3b. The agy harness
 

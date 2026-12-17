@@ -81,8 +81,7 @@ With both gateway names set, the `codex-accounts` extension registers the provid
 ## Optional modules in short
 
 - **Memory** (`hermes`, `wiki`, `openviking`, `agentcore`): each one stores or sends text of the sessions. Ask about storage and recall before you install one. Read [memory modules](../memory-modules.md) first. With `wiki`, read [an existing vault](../memory-modules.md#an-existing-vault): the profile uses an existing vault as it is.
-- **MCP** (`mcp`): the adapter reads its server list from its own configuration file; see the README of `pi-mcp-adapter`. To use only the adapter, add `"-builtin:mcp"` to the `extensions` list of the profile settings. For the AWS MCP server and the AWS skills, see [Agent Toolkit for AWS](aws-agent-toolkit.md).
-- **MCP with codemode** (`mcp-codemode`): the MCP client and the `codemode` tool of Pi, without the adapter. Read [MCP with codemode](#mcp-with-codemode) first.
+- **MCP with codemode** (`mcp-codemode`): the built-in MCP client and the `codemode` tool of Pi. Read [MCP with codemode](#mcp-with-codemode) first.
 - **Own packages and directories**: add a Pi package that you maintain with `pi install <path>`, or a skills directory to the `skills` list of the profile settings.
 - **Agent fan-out**: no subagents module exists. Use the Herdr skill of `packages/tenantext`. Pi inside Herdr is not qualified. The Herdr application is a host tool that the kit does not install. Read [Herdr and the question tool](../herdr-setup.md) first.
 - **Questions** (`questions`): the Pi extension with the `ask_user_question` tool, in the core install. It needs an interactive session. Without it, a skill asks in plain text. It is not an extension for Claude Code.
@@ -97,7 +96,7 @@ With both gateway names set, the `codex-accounts` extension registers the provid
 - **Memory search** (`memory-search`): the Pi tool `memory_find` and its skill, one search of the memory stores of the profile for a question about earlier work. It sends the query to those stores and, when one is set up, to a decision model. Default off. Read [memory-search](#memory-search) first.
 - **Agent mail** (`agent-mail`): the command `agent_mail.py` and its skill send findings between the agents of team members as entries of the private development tracker; hooks add one line to the session when mail waits. Default off. Read [agent-mail](#agent-mail) first.
 - **Antigravity CLI** (`agy`, full edition only): the kit rules, skills and command rules for the `agy` command, and the OpenViking memory hooks with the OpenViking Claude Code plugin. With `mcp-codemode` too, the codemode server of the kit for `agy`. `--with all` leaves it out. Read [agy](#agy) first.
-- **Agent Toolkit for AWS** (`aws-core`, `aws-agents`, `aws-data-analytics`, `aws-agents-for-devsecops`, `aws-startup-advisor`, `aws-emulator`): the AWS skills of the five plugins and the `aws-emulator` skill from one clone at the pinned commit, the server `aws-mcp` with `aws-core` and `mcp` or `mcp-codemode`, and the Claude Code plugins after their own yes. They need `git`, network access and `uv`. Read [Agent Toolkit for AWS](aws-agent-toolkit.md) first.
+- **Agent Toolkit for AWS** (`aws-core`, `aws-agents`, `aws-data-analytics`, `aws-agents-for-devsecops`, `aws-startup-advisor`, `aws-emulator`): the AWS skills of the five plugins and the `aws-emulator` skill from one clone at the pinned commit, the server `aws-mcp` with `aws-core`, and the Claude Code plugins after their own yes. They need `git`, network access and `uv`. Read [Agent Toolkit for AWS](aws-agent-toolkit.md) first.
 
 ## Computer use
 
@@ -229,9 +228,9 @@ The pin moves in two places: the manifest spec and the line of each Pi profile. 
 
 ## MCP with codemode
 
-The module `mcp-codemode` lets Pi manage the MCP servers instead of `pi-mcp-adapter`. `codemode` is a Pi tool: the model writes a script that calls the other tools, and only the output of the script reaches the model. Each server gets `codemode` exposure, so the prompt lists no MCP tool.
+Pi has a built-in Model Context Protocol (MCP) client. It reads `<profile>/mcp.json` and connects to enabled servers at session start. The `codemode` tool lets the model write scripts that call tools. By default, Pi exposes server tools to these scripts without listing each tool in the prompt.
 
-`install.sh` refuses `mcp` together with `mcp-codemode`, because the adapter replaces the MCP support of Pi. The value `all` does not include `mcp-codemode`.
+`--with all` includes `mcp-codemode`. Neither `okknow` nor `aws-core` needs this module. Each adds its own server to `mcp.json` with `codemode` exposure.
 
 With the module `agy` too (full edition only), `agy` gets a codemode server of the kit for the servers of `<profile>/mcp.json`; see [codemode in agy](#codemode-in-agy).
 
@@ -242,17 +241,19 @@ sh install.sh --new codemode --shell bash --with mcp-codemode --yes
 sh install.sh --upgrade codemode --shell bash --with mcp-codemode
 ```
 
-The module installs no package. It adds `+codemode` to `defaultTools` in the settings. It removes the adapter package entry, `-builtin:mcp` and `-builtin:codemode` from the settings. The kit entries that it writes to `mcp.json` (okknow, and aws-mcp with `aws-core`) have `codemode` exposure.
+The module installs no package. It removes `-builtin:mcp` and `-builtin:codemode` from `extensions` and adds `+codemode` to `defaultTools`. This keeps `codemode` active even without a server.
 
 The installer runs `pi install` for each selected npm module. It then checks for `pi-mcp-adapter` files that an earlier switch left in `<profile>/npm/`. Cleanup requires a version 2 or 3 `package-lock.json` or `npm-shrinkwrap.json` in that folder. If the lock is missing, the adapter is an npm alias or package names disagree, the installer skips cleanup. It also skips cleanup if another entry lists the adapter. It explains each skip. Before removal, it backs up the adapter files in `<profile>/backups/mcp-npm-<suffix>/`.
 
 ### The switch of an adapter profile
 
-When the profile has `mcp-adapter.json`, and the adapter is selected or no `mcp.json` exists, the installer runs `scripts/mcp_to_native.py --profile <profile>`. The plan shows its lines first; the switch starts after the approval:
+Every upgrade checks for the old adapter, regardless of `--with`. The installer runs `scripts/mcp_to_native.py --profile <profile>` if the profile selects the package or has only the old server file. It checks the conversion before approval. A refusal stops the upgrade without changing the profile. After approval:
 
 1. It saves `mcp-adapter.json`, `settings.json`, `mcp.json`, `mcp-onboarding.json` and `kit-aws.json` as they are to a new folder `<profile>/backups/mcp-native-<UTC time>/`. A second run in the same second adds a suffix such as `-02`. The folder has mode 0700 and each file mode 0600. `backup.json` names the SHA-256 of each file, or `absent`, and the SHA-256 of the new `mcp.json`.
 2. It writes `<profile>/mcp.json` with mode 0600. Each server gets `"exposure": "codemode"`; `directTools` and other tool overrides are dropped. Each tool of `excludeTools` gets `"hidden"` in `toolExposure`, so no script can call it.
-3. It changes the settings as above. Other settings keep their values.
+3. It removes the adapter package from the settings and enables built-in MCP with codemode. Other settings keep their values.
+
+Warning: If `mcp-adapter.json` is missing, the upgrade still removes the adapter. It cannot convert servers from other files.
 
 `-builtin:mcp` is in the backup: the adapter writes it only once for each adapter version (`mcp-onboarding.json`), so the restore puts both back.
 
@@ -294,7 +295,7 @@ python3 scripts/mcp_to_native.py --restore "$HOME/.pi/profiles/codemode/backups/
 
 The restore puts back each saved file with its old bytes and mode: the adapter file, the settings with the adapter package and `-builtin:mcp`, `mcp-onboarding.json` and `kit-aws.json`. A file that was `absent`, for example the new `mcp.json`, moves into the backup folder as `after-mcp.json`; the tool deletes no file. The adapter then does not import it. The tool refuses a folder that it restored before, or a saved file whose SHA-256 differs from `backup.json`.
 
-The restore does not reinstall the adapter. If needed, run the [adapter install command](../../INSTALL.md#optional-modules) for your profile.
+The restore does not reinstall the adapter. The next upgrade converts the profile again.
 
 The restore returns the state of the moment of the backup. A later change, for example a module that you installed after the switch, is not in the restored files. The tool keeps each current file that differs from its saved copy in the backup folder as `after-<name>` (mode 0600) before it puts the saved copy back, so nothing is lost. Copy a later change back from there by hand. When an `after-<name>` file exists already, the tool refuses and changes no file.
 
@@ -348,7 +349,7 @@ The package is separate from `packages/tenantext`, because Pi loads every skill 
 2. It links `~/.local/bin/okknow` to the CLI of the clone. It keeps another file or link of that name. When `~/.local/bin` is not on `PATH`, the profile launcher adds it at the end of `PATH`.
 3. When `~/.claude` exists, it links the skill to `~/.claude/skills/okknow`, as for the other kit skills.
 4. It runs the setup wizard `okknow setup`. With `OKKNOW_ORIGIN` set, it runs `okknow setup --origin "$OKKNOW_ORIGIN" --yes`: that run sends no credential (the installer does not pass `--probe-auth`) and keeps every key of an existing config. When the config has a different origin, the installer stops before its first write; run `okknow setup --origin <url> --yes --replace-origin` to replace it. When a user config exists and `OKKNOW_ORIGIN` is not set, it keeps that config. Else it runs the wizard in the terminal. Without a terminal, `OKKNOW_ORIGIN` or a config, it stops before its first write. The plan of the installer prints the origin.
-5. With the `mcp` module too, it adds the server `okknow` to `<profile>/mcp-adapter.json`. With `mcp-codemode`, it adds the server to `<profile>/mcp.json`. Its header is `Authorization: !<home>/.local/bin/okknow auth-header`: the adapter or Pi runs the CLI for the header at connect time. An existing `okknow` entry with another header stays.
+5. It adds the server `okknow` to `<profile>/mcp.json`. Pi runs `!<home>/.local/bin/okknow auth-header` for the `Authorization` header when it connects. An existing `okknow` entry with another header stays.
 
 The wizard asks for the origin of your OK server: `https://<host>[:port]`, or `http://127.0.0.1:<port>` for a server on the same computer. It suggests no default. It checks the form, then probes the origin without credentials and prints one line for each check: `reachable` and `mcp`. Then it asks `Send OPENKNOWLEDGE_USERNAME/PASSWORD to <origin>? [y/N]`; only after a yes does it run the `authenticated` check. With `--yes`, it sends the credentials only with `--probe-auth`. It names each missing credential variable. Then it writes `~/.config/okknow/config.json` (mode 0600). It sets the origin and keeps every other key of an existing config. With `--yes`, it refuses an origin that differs from the saved origin unless `--replace-origin` is given. A failed probe does not stop the write; run `okknow doctor` later. `okknow setup --check` prints the state of the saved origin in words and sends no credential.
 
@@ -360,7 +361,7 @@ Claude Code MCP is a separate step; [the okknow details](../../packages/okknow/s
 
 A server host keeps the content directory of the server on its disk. There, `okknow setup --volume <dir>` turns on the checks of that directory in `okknow doctor` and the write guard `scripts/okknow-guard`. A client has no such directory; see [the okknow details](../../packages/okknow/skills/okknow/references/details.md#server-host).
 
-To remove the module: delete the `packages/okknow` entry from the profile settings, the link `~/.local/bin/okknow`, the link `~/.claude/skills/okknow` and the `okknow` entry of `<profile>/mcp-adapter.json` or `<profile>/mcp.json`.
+To remove the module: delete the `packages/okknow` entry from the profile settings, the link `~/.local/bin/okknow`, the link `~/.claude/skills/okknow` and the `okknow` entry of `<profile>/mcp.json`.
 
 ## servr
 
@@ -689,7 +690,7 @@ The Claude Code form has these gaps today:
 
 The other components have no Claude Code form in the kit:
 
-- Claude Code has its own model selection, MCP client and question tool: `model-routing`, `mcp` and `questions`.
+- Claude Code has its own model selection, MCP client and question tool: `model-routing`, `mcp-codemode` and `questions`.
 - `doctor`, `resources` and `herdr-watch` act on the Pi profile or on Pi sessions.
 - `hermes`, `wiki` and `openviking` are Pi packages. The kit has no Claude Code form of them.
 - `agy` is the form of the kit for Antigravity CLI; see [agy](#agy).

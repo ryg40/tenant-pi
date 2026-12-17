@@ -806,27 +806,6 @@
         }
       ]
     },
-    "mcp": {
-      "source": {
-        "kind": "npm",
-        "spec": "pi-mcp-adapter@7.0.1"
-      },
-      "status": "tested",
-      "requires": [
-        "core"
-      ],
-      "owner": "pi-mcp-adapter",
-      "license": "MIT",
-      "resources": {
-        "extensions": [
-          "index.ts"
-        ],
-        "skills": [],
-        "prompts": [],
-        "themes": []
-      },
-      "env": []
-    },
     "questions": {
       "source": {
         "kind": "npm",
@@ -1172,7 +1151,7 @@
         },
         {
           "code": "mcp_header_unverified",
-          "fact": "The mcp-adapter.json entry uses the header command form !<path> auth-header, read in the source of pi-mcp-adapter 7.0.0 and unchanged in 7.0.1 (the kit pin): a leading ! runs the command in a shell with a 10-second limit and uses its trimmed output. No session with that adapter connected to the server through that entry."
+          "fact": "The native mcp.json entry runs !<path> auth-header to supply the Authorization header. Not verified: a Pi session with this entry and a real OpenKnowledge server."
         },
         {
           "code": "pi_line_unqualified",

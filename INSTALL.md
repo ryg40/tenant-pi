@@ -13,6 +13,26 @@ Words used below:
 
 `runtime` in `config/manifest.json` holds the required versions: `nodeRange`, `pythonRange`, `piAcceptedRange` and the tested Pi version `piVersion`. Python runs the checks of the kit. Git can be any current version. Linux is the first target. macOS is not qualified; see [the macOS adaptation](docs/guides/macos.md).
 
+### Debian 12
+
+On a clean system, run these commands as root:
+
+```sh
+apt-get update
+apt-get install git python3 curl ca-certificates xz-utils
+```
+
+Continue as your regular user. Debian 12 does not include Node 24 in its default repositories.
+One option is Node Version Manager (`nvm`). Follow the Bash installation instructions from the `nvm-sh/nvm` project.
+Open a new Bash shell and run:
+
+```sh
+nvm install 24
+node --version
+```
+
+Check that the version starts with `v24.`.
+
 ### Clone
 
 ```sh
@@ -55,9 +75,9 @@ The script compares the installed Pi, Node and Python with `runtime` of the mani
 ./install.sh
 ```
 
-The script offers an upgrade of an existing named profile or a new alternate profile in `~/.pi/profiles/<name>`. It asks for shell setup and optional modules, then shows the proposed changes for approval. In a terminal, the optional modules and the runtime come on [one screen](#choose-on-one-screen). The inherited `PI_CODING_AGENT_DIR` is only a suggestion. Without a terminal, supply every choice through the flags in `install.sh`.
+The script offers an upgrade of an existing named profile or a new alternate profile in `~/.pi/profiles/<name>`. It asks for shell setup and optional modules, then shows the proposed changes for approval. In a terminal, the optional modules and the runtime come on [one screen](#choose-on-one-screen). The inherited `PI_CODING_AGENT_DIR` is only a suggestion. Without a terminal, supply every choice through flags. Run `./install.sh --help` to see the flags.
 
-The module question and `--with` accept `wiki`, `hermes`, `mcp`, `mcp-codemode`, `computer-use`, `computer-use-macos`, `okknow`, `servr`, `heliumpublic`, `walkr`, `memory`, `memory-search`, `agent-mail`, `confluence`, `agy` (full edition only) and the six AWS rows (`aws-core`, `aws-agents`, `aws-data-analytics`, `aws-agents-for-devsecops`, `aws-startup-advisor`, `aws-emulator`), separated by commas, or `all` or `none`. `all` means every optional module of your platform, without `mcp-codemode`, without `memory-search`, without `agent-mail`, without `confluence`, without `agy` and without the AWS rows: `computer-use` on Linux, `computer-use-macos` on macOS. Without a terminal, `--with all` needs the okknow origin, as `--with okknow` does. Use `all` and `none` alone, not with other names:
+The module question and `--with` accept `wiki`, `hermes`, `mcp-codemode`, `computer-use`, `computer-use-macos`, `okknow`, `servr`, `heliumpublic`, `walkr`, `memory`, `memory-search`, `agent-mail`, `confluence`, `agy` (full edition only) and the six AWS rows (`aws-core`, `aws-agents`, `aws-data-analytics`, `aws-agents-for-devsecops`, `aws-startup-advisor`, `aws-emulator`), separated by commas, or `all` or `none`. `all` means every optional module of your platform, without `memory-search`, without `agent-mail`, without `confluence`, without `agy` and without the AWS rows: `computer-use` on Linux, `computer-use-macos` on macOS. Without a terminal, `--with all` needs the okknow origin, as `--with okknow` does. Use `all` and `none` alone, not with other names:
 
 ```sh
 ./install.sh --new main --shell bash --with computer-use --yes
@@ -81,7 +101,7 @@ On a Mac, in zsh:
 - `heliumpublic` adds the package `<clone>/packages/heliumpublic` to the profile and links the CLI to `~/.local/bin/heliumpublic`. It asks nothing, writes no configuration and makes no SSH connection. See [heliumpublic](docs/guides/modules.md#heliumpublic).
 - `confluence` adds the package `<clone>/packages/confluence` to the profile and links the wrapper to `~/.local/bin/confluence-kit`. It asks nothing, installs no `confluence` command, writes no configuration and sends no request. `--with all` leaves it out. See [confluence](docs/guides/modules.md#confluence).
 - When `~/.claude` exists and the `claude` command is on `PATH`, the Claude Code plugin of the module needs a separate yes: `--claude-plugin`, or a yes to its own question. `--yes` does not give it. See [the Claude Code plugin](docs/guides/modules.md#claude-code-plugin).
-- The AWS rows add the skills of the [Agent Toolkit for AWS](docs/guides/aws-agent-toolkit.md) from one clone at the pinned commit. With `aws-core` and `mcp` or `mcp-codemode`, they also add the server `aws-mcp`, unsigned by default. They need `git` and network access, and `aws-mcp` needs `uv`. The plugin rows need `aws-core`. On an upgrade, the AWS rows follow the selection. A row that the selection leaves out is turned off. The run removes only the parts of the kit: the skills entries that name the kit clone, and the parts that a kit record names. The Claude Code parts of the AWS rows need their own yes: `--claude-aws`, or a yes to their question. `--yes` does not give it. `--adopt-aws` makes an AWS entry of your own the kit's and moves it to the kit pin.
+- The AWS rows add the skills of the [Agent Toolkit for AWS](docs/guides/aws-agent-toolkit.md) from one clone at the pinned commit. With `aws-core`, they also add the server `aws-mcp`, unsigned by default. They need `git` and network access, and `aws-mcp` needs `uv`. The plugin rows need `aws-core`. On an upgrade, the AWS rows follow the selection. A row that the selection leaves out is turned off. The run removes only the parts of the kit: the skills entries that name the kit clone, and the parts that a kit record names. The Claude Code parts of the AWS rows need their own yes: `--claude-aws`, or a yes to their question. `--yes` does not give it. `--adopt-aws` makes an AWS entry of your own the kit's and moves it to the kit pin.
 
 `--dummies` turns on DUMMIES reports for the profile: a coordinator session ends each reply with a compact report for a junior developer, and `next-prompt` drafts the next action. It needs its own yes: `--dummies`, or a yes to its question. The question comes after the module question or after [the screen](#choose-on-one-screen). When you use `--with`, add `--dummies` only if you want to turn on these reports. `--yes` does not give it, and a no changes nothing. See [DUMMIES](docs/guides/modules.md#dummies).
 
@@ -114,7 +134,7 @@ The installer reserves `pi` and `pi-core` for shell setup. It refuses unrelated 
 
 Only the named profile can override an existing definition. Use `--replace-alias` or answer yes to the conflict question. Upgrades keep this approval in the named alias block. If the startup file defines the name directly, changes outside the two blocks require fresh approval. The installer still checks for conflicting files and commands on `PATH`.
 
-Bash uses `~/.bashrc`. Zsh uses `${ZDOTDIR:-$HOME}/.zshrc`. The installer backs up that file and puts the named alias and default command blocks at the end. After you append startup commands, repeat setup and open a fresh shell. Reloading the file in a running shell can leave old aliases in effect or break new function definitions. For programs that do not read aliases, put `~/.local/bin` before the Pi installation on `PATH`. The installer does not change the global Pi installation.
+Bash uses `~/.bashrc`. Zsh uses `${ZDOTDIR:-$HOME}/.zshrc`. The installer puts the named alias and default command blocks at the end. It backs up the startup file and launchers only when their contents change. After you append startup commands, repeat setup and open a fresh shell. Reloading the file in a running shell can leave old aliases in effect or break new function definitions. For programs that do not read aliases, put `~/.local/bin` before the Pi installation on `PATH`. The installer does not change the global Pi installation.
 
 To keep an existing custom launcher, preview only the default commands with the following command. Use the absolute path of the underlying Pi executable. Add `--apply` to write the links, core wrapper and default alias block without reinstalling the profile or changing its launcher. This preserves the launcher bytes, including any `PATH` changes inside a custom or older launcher. Its child processes can still find raw Pi first.
 
@@ -128,7 +148,9 @@ The link `~/.local/bin/pi` selects `~/.local/bin/<name>`. A newly generated laun
 
 Only the first argument can be a launcher option. `pi --help` or `<name> -h` prints the profile, kit and runtime before the Pi help. `<name> --setup` runs `install.sh --upgrade <name>` with the remaining arguments. It reuses the installed shell unless you supply `--shell`. Upgrade after moving Pi or Node.
 
-When `~/.claude` exists, the installer also links kit skills into `~/.claude/skills`. These are the skills that `config/manifest.json` declares for `packages/tenantext`, the skills of the Pi profile. A folder with a `SKILL.md` that the manifest does not declare gets no link. The installer keeps folders and links to other sources. A skill that you turned off on the Configuratr page of `servr` gets no link: the page keeps that choice in `~/.local/share/tenant-pi/skills-off.json`, for Claude Code and for `agy`, and the plan names the skill. See [the Configuratr page](packages/servr/README.md#skills-that-stay-off-after-an-install). These links are the default form of the kit skills in Claude Code. The `tenantext` plugin for Claude Code is for the Simplified English hook, `/ste`, `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator` and `/tenantext:free-review`. When the `claude` command is on `PATH` too, the installer installs this plugin for your user, or updates an installed one; the approval of the run covers this step. When you have the links, skip the skill build of the plugin. The plugin skills are for a host that does not keep the kit clone. See [Claude Code](docs/guides/modules.md#claude-code).
+When `~/.claude` exists, the installer also links kit skills into `~/.claude/skills`. This includes the first run that creates `~/.claude` through `walkr`. These are the skills that `config/manifest.json` declares for `packages/tenantext`, the skills of the Pi profile. A folder with a `SKILL.md` that the manifest does not declare gets no link. The installer keeps folders and links to other sources. A skill that you turned off on the Configuratr page of `servr` gets no link: the page keeps that choice in `~/.local/share/tenant-pi/skills-off.json`, for Claude Code and for `agy`, and the plan names the skill. See [the Configuratr page](packages/servr/README.md#skills-that-stay-off-after-an-install). These links are the default form of the kit skills in Claude Code. The `tenantext` plugin for Claude Code is for the Simplified English hook, `/ste`, `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator` and `/tenantext:free-review`. If `~/.claude` exists at the start and `claude` is on `PATH`, the installer installs or updates this plugin for your user. The approval of the run covers this step. When you have the links, skip the skill build of the plugin. The plugin skills are for a host that does not keep the kit clone. See [Claude Code](docs/guides/modules.md#claude-code).
+
+Before it installs or updates `tenantext` for Claude Code, the installer turns off usage telemetry and error reports by default. It adds `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING` to `env` in `~/.claude/settings.json`, each with the value `"1"`. It keeps existing values and backs up the file before a change. To turn both services back on, remove both keys from `env`. The next Claude Code setup adds missing keys again.
 
 The installer links the commands of the herdr skill into `<profile>/prompts`: `/handoff_coordinator`, `/spawn_agent` and `/free-review`, each also as `/tenantext:<command>`, the name in the Claude Code plugin. Pi loads one prompt for each real file, so the `tenantext:` link points to the command file of the plugin. It replaces a link into the clone and keeps each other file or link. See [the commands of the herdr skill](docs/herdr-setup.md#the-commands-of-the-herdr-skill).
 
@@ -168,12 +190,11 @@ In a terminal, `install.sh` shows one screen (`--tui`). The screen replaces the 
 - `Inst` is `yes`, `part` (partly installed) or `no`. `Act` is `on`, `off` or `-` (no switch). `Plan` is `+install`, `^upgrade`, `=keep`, `-remove` or `off` (the run leaves the item absent or off).
 - `[x]` is on and `[ ]` is off. `[?]` is on and waits for your consent. `[!]` needs another platform and stays off. `(x)` and `( )` are set by the installer, not a choice of this run.
 - Colors repeat the glyphs. With `NO_COLOR` set, or on a terminal without color, the glyphs and bold, dim and underlined text remain.
-- Up and Down move one row, and PgUp and PgDn move one page. Space turns a module on or off. `a` turns on each module, except a module that needs your consent, another platform or a one-of choice (`mcp` or `mcp-codemode`). `n` turns off each module. `?` shows the help with the installed version and the pin of Pi, Node and Python.
+- Up and Down move one row, and PgUp and PgDn move one page. Space turns a module on or off. `a` turns on each module, except a module that needs your consent or another platform. `n` turns off each module. `?` shows the help with the installed version and the pin of Pi, Node and Python.
 - The plan comes from `scripts/kit_inventory.py` with the selection of the screen, as in the dry run. It includes each resource that a module brings, for example `artifactr` and `servr-prompt` with `servr`. The screen asks for it when you stop for a moment after a change, and before it shows the plan table. When the planner fails, the screen shows its error, and Enter in the plan table asks it again instead of a confirmation.
 - `r` switches the runtime. The screen then reads the state of the profile again for that runtime, and the state and the plan of each row change. Your module selection stays. An upgrade keeps the runtime that its launcher records, so the screen offers no other runtime for a profile with a launcher. To switch, run the upgrade with `--runtime`.
 - When the details do not fit, the mark `d more 1/2` shows in the border of the right pane. `d` shows the next page.
 - `p` and Enter show the plan as a table: the modules to install, upgrade, keep and remove, and the runtime. Up and Down scroll a long table, and a mark such as `rows 1-17 of 20` shows the position. Enter there confirms the plan. `q` aborts, and the script writes nothing.
-- A profile with both `mcp` and `mcp-codemode` starts with `mcp` on and `mcp-codemode` off.
 - An AWS plugin row needs `aws-core`: Space on the row turns `aws-core` on too, and Space on `aws-core` turns the plugin rows off. The Claude Code question of the AWS rows follows the screen.
 
 A row starts on only when the item is active in the profile (`Act` is `on`). The plan never turns a row on. An installed item with its own switch off starts off, also when its plan is `^upgrade`. Then the run repairs the item and leaves its switch off. In the drawing, `ops-footer` is installed with its switch off, so its row starts off and the run leaves it off.
@@ -184,7 +205,7 @@ The consent rule: a module with `consent` in its `needs` in `config/catalog.json
 
 DUMMIES is not a choice on the screen. Its mark shows the state of the profile: on only when the profile has the autostart block and the switch is on for Pi. The switch is shared by all your profiles, so a profile without the block shows off. With `--dummies`, the plan of the row shows that the run turns DUMMIES on or keeps it on. The mark does not change. Without `--dummies`, the DUMMIES question follows the screen. When DUMMIES is on in the profile already, the script prints one `DUMMIES:` line in place of the question and keeps it on. Then the selection takes the path of `--with`.
 
-The installer removes no module that you turn off. An installed module that you turn off stays installed, and the plan shows `=keep`. Two exceptions. `mcp-codemode` replaces the MCP adapter: with `mcp-codemode` on, an installed `mcp` shows `-remove`, the run takes the adapter package out of `settings.json`, and its server file stays. An AWS row that the kit installed and that you turn off shows `-remove`: the run takes out only the entries that the kit wrote, and the clone stays. To remove another module, see [the optional modules](#optional-modules).
+An upgrade keeps installed modules that you turn off, except for AWS rows. Every upgrade converts an installed adapter to [native MCP](docs/guides/modules.md#mcp-with-codemode). An AWS row that the kit installed and that you turn off shows `-remove`: the run takes out only the entries that the kit wrote, and the clone stays. To remove another module, see [the optional modules](#optional-modules).
 
 `--plain` keeps the questions. `--yes`, `--with` or no terminal skip the screen, also with `--tui`. Without `scripts/kit_inventory.py` or `config/catalog.json`, the script prints one `tui:` line and asks the questions. When the inventory fails, or the screen stops with an error, the script prints the error and one `tui:` line. Then it asks the questions. An unknown terminal type and an unexpected error in the screen take this path. An abort on the screen with `q` or Ctrl-C cancels the run. On a terminal smaller than 80x24, the screen asks you to make the terminal larger, or to press `q` to abort.
 
@@ -200,7 +221,7 @@ The table has one box for each group of `config/catalog.json`. A row shows wheth
 
 ```sh
 ./install.sh --upgrade main --shell bash --dry-run
-./install.sh --upgrade main --shell bash --with wiki,mcp --dry-run
+./install.sh --upgrade main --shell bash --with wiki,mcp-codemode --dry-run
 ```
 
 Both flags work without a terminal when the flags give each choice. `python3 scripts/kit_inventory.py --kit <clone> --profile <profile>` prints the same state as JSON. The top of the script describes the JSON form.
@@ -210,7 +231,6 @@ Both flags work without a terminal when the flags give each choice. `python3 scr
 The examples assume that `main` is the default profile or that `pi` is the raw executable. A kit launcher overrides an inherited `PI_CODING_AGENT_DIR`. To select another profile, use `~/.local/bin/<name> install <spec>`. Run only the lines of the modules that you want.
 
 ```sh
-PI_CODING_AGENT_DIR="$HOME/.pi/profiles/main" pi install npm:pi-mcp-adapter@7.0.1
 PI_CODING_AGENT_DIR="$HOME/.pi/profiles/main" pi install npm:pi-hermes-memory@0.11.0
 PI_CODING_AGENT_DIR="$HOME/.pi/profiles/main" pi install npm:@zosmaai/pi-llm-wiki@0.13.1
 PI_CODING_AGENT_DIR="$HOME/.pi/profiles/main" pi install npm:@agent-sh/computer-use-linux@0.7.64
@@ -229,8 +249,7 @@ The script prints one line for each manifest that it corrects, and nothing when 
 
 | Module | Before the line | What it does |
 | --- | --- | --- |
-| `mcp` | Read the README of `pi-mcp-adapter` for its server file. | Connects MCP servers through the adapter. Pi has a built-in MCP client too; to use only the adapter, add `"-builtin:mcp"` to the `extensions` list of `<profile>/settings.json`. |
-| `mcp-codemode` | Install it with `install.sh --with mcp-codemode`, in a second profile; it has no `pi install` line. `--with all` leaves it out, and `install.sh` refuses it together with `mcp`. See [MCP with codemode](docs/guides/modules.md#mcp-with-codemode). | Connects MCP servers through Pi itself and activates `codemode`, for a comparison with the adapter. An upgrade removes the adapter package from the settings. |
+| `mcp-codemode` | Use `--with mcp-codemode` or `--with all`. See [MCP with codemode](docs/guides/modules.md#mcp-with-codemode). | Enables the built-in MCP client and keeps `codemode` active even without a server. |
 | `hermes` | Write [the Hermes config file](docs/memory-modules.md#the-hermes-config-file); without it, the package defaults make model calls of their own. | Stores memory of the sessions in `<profile>/pi-hermes-memory/`. |
 | `wiki` | Read [an existing vault](docs/memory-modules.md#an-existing-vault). | Uses the personal vault `~/.llm-wiki` of the account, or `$WIKI_HOME/.llm-wiki`. An existing vault stays as it is. With the default settings, text of the vault goes into each prompt and so to the model provider. |
 | `computer-use` | Read [computer use](docs/guides/modules.md#computer-use). The module needs Linux, a graphical session with AT-SPI accessibility, and network access for its binary download. | The official computer-use module of the kit for Linux. Its tools read the accessibility tree, take screenshots and send input to your desktop. Screen content goes into the conversation and so to the model provider. |
@@ -246,7 +265,7 @@ The script prints one line for each manifest that it corrects, and nothing when 
 | `agy` | Full edition only. The `agy` command of Antigravity CLI: run it one time and sign in, so that `~/.gemini/config` exists. Install it with `install.sh --with agy`. It has no `pi install` line. `--with all` leaves it out. See [agy](docs/guides/modules.md#agy). | Links the kit rules and skills into `~/.gemini/config` and sets the kit command rules for `agy`. With the skills `herdr`, `dummies`, `okknow`, `heliumpublic`, `memory-search` and `agent-mail`, it adds sandbox rules: these let the Herdr pane scripts, `page.py`, three read-only `okknow` commands, the five allowed command prefixes of `heliumpublic` (`tab`, `get`, `snapshot`, `screenshot` and `open`) the `memory-search` command and the mail check `python3 <home>/.local/share/tenant-pi/agent-mail/agent_mail.py check` leave the `agy` terminal sandbox with no question. `tab` also opens and closes a tab, `open` navigates, and `screenshot` writes a local file. With the OpenViking Claude Code plugin, it adds the OpenViking memory hooks. These hooks send the conversation to your OpenViking server. The kit never installs `agy` and never reads its login. |
 | `openviking` | `npm ci --ignore-scripts` in `<clone>/packages/openviking-pi`, and an OpenViking server that you set up. | Sends session content to that server and recalls it. See [OpenViking](docs/memory-modules.md#openviking-what-the-vendored-source-does). |
 | `agentcore` | `npm ci --ignore-scripts` in `<clone>/packages/agentcore-memory-core`, and the AWS resources of the owner. | Recalls and proposes memories in AWS AgentCore Memory. Start Pi with `AGENTCORE_MEMORY_CONFIG_FILE`; see [start and setup](docs/memory-modules.md#start-and-setup). |
-| `aws-core`, `aws-agents`, `aws-data-analytics`, `aws-agents-for-devsecops`, `aws-startup-advisor`, `aws-emulator` | `git`, network access, and `uv` for the server `aws-mcp`. AWS access for real AWS work. Install them with `install.sh --with`; they have no `pi install` line. `--with all` leaves them out. The Claude Code plugins need `--claude-aws` or a yes. See [Agent Toolkit for AWS](docs/guides/aws-agent-toolkit.md). | The skills of the five plugins of the Agent Toolkit for AWS and the `aws-emulator` skill, from one clone at the pinned commit. `aws-core` with `mcp` or `mcp-codemode` adds the AWS MCP server `aws-mcp`, unsigned unless AWS credentials are found. The skills guide the agent to run AWS commands with your access. |
+| `aws-core`, `aws-agents`, `aws-data-analytics`, `aws-agents-for-devsecops`, `aws-startup-advisor`, `aws-emulator` | `git`, network access, and `uv` for the server `aws-mcp`. AWS access for real AWS work. Install them with `install.sh --with`; they have no `pi install` line. `--with all` leaves them out. The Claude Code plugins need `--claude-aws` or a yes. See [Agent Toolkit for AWS](docs/guides/aws-agent-toolkit.md). | The skills of the five plugins of the Agent Toolkit for AWS and the `aws-emulator` skill, from one clone at the pinned commit. `aws-core` adds the AWS MCP server `aws-mcp`, unsigned unless AWS credentials are found. The skills guide the agent to run AWS commands with your access. |
 
 - Each `npm:` line has the exact version that the kit reviewed, the `source.spec` of the module in `config/manifest.json`. The question extension of the core install has an exact version too. `pi update --extensions` does not move an exact version; see [the module versions](UPDATE.md#the-module-versions).
 - The `computer-use` line can print an `npm warn install-scripts` line that names `npm/install.js`. Observed with version 0.7.24: the script still ran and downloaded the binary.
@@ -269,12 +288,21 @@ env -u PI_CODING_AGENT_SESSION_DIR PI_CODING_AGENT_DIR="$HOME/.pi/profiles/main"
 - `install.sh` installed the question extension, so the first start does not install it.
 - Pi can download `fd` and `ripgrep` into `<profile>/bin/` when they are not on `PATH`.
 - Log in with `/login` and select a model with `/model`. Pi stores the login in `<profile>/auth.json`. The kit writes no credential.
-- For the Tenantext gateway, export `TENANTEXT_LITELLM_BASE_URL` (the gateway URL, usually with `/v1`) and `TENANTEXT_LITELLM_API_KEY` in the shell that starts Pi. The `codex-accounts` extension then registers the provider `litellm-codex`. Its models are in `packages/tenantext/docs/codex-routing.md`.
+- For the Tenantext gateway, export `TENANTEXT_LITELLM_BASE_URL` and `TENANTEXT_LITELLM_API_KEY` in the shell that starts Pi. The base URL usually ends in `/v1`. With these variables, `codex-accounts` registers only the Codex routes of `litellm-codex`. See `packages/tenantext/docs/codex-routing.md`.
+- For a non-Codex gateway model, [register a provider](docs/guides/providers.md#the-registration-file) in `<profile>/models.json`. Set `api` to `openai-completions` and `baseUrl` to the gateway base URL. Use `"apiKey": "$TENANTEXT_LITELLM_API_KEY"` and the exact model alias as the model `id`.
 - For a direct provider, such as llama-swap or vLLM, add it to `<profile>/models.json`. See [the provider guide](docs/guides/providers.md).
 - A non-interactive SSH command, a browser terminal, a desktop launcher or a service does not always read your startup file. Check a key in the shell that starts Pi, without printing it: `test -n "${TENANTEXT_LITELLM_API_KEY:-}" && echo set || echo unset`.
 - In Claude Code, start a new session to load the linked skills.
 
-Done when Pi starts with no extension error, and the chosen model replies to a prompt.
+The install is complete when Pi starts without an extension error and the chosen model replies to a prompt.
+
+With `-p --mode json`, exit status 0 does not prove that the model replied. For example, run:
+
+```sh
+pi -p --mode json 'What is 17 plus 26? Reply with the number only.'
+```
+
+Find the last `message_end` event with `message.role` set to `assistant`. Check that `message.stopReason` is `stop` and the text in `message.content` is `43`. A `stopReason` of `error` means the request failed.
 
 ## Updates
 

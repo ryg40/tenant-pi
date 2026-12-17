@@ -59,6 +59,7 @@ An agent that installs the kit for a user reads [INSTALL.md](INSTALL.md) and `sk
 | `scripts/check_runtime.py` | Compares the installed Pi, Node and Python with the pins. | [INSTALL.md](INSTALL.md#prerequisites) |
 | `scripts/pi_update.py` | Detects new Pi releases, qualifies one in isolation, reads its notes and moves the pin. | [Pi update checks](docs/pi-update.md) |
 | `scripts/check.py` | Runs the offline checks of the kit. | [Update](UPDATE.md#checks) |
+| `scripts/core_test_vm.py` | Tests the downstream Linux stack on an Apple silicon Mac (full edition only). | [Release trial](docs/guides/release-checklist.md#downstream-vm-trial) |
 
 The Python scripts of the table print their options with `--help`. `python3 scripts/doc_check.py` checks the links, the JSON examples and the environment names of the published documents. The unit tests run the same check. See [the documentation check](docs/guides/troubleshooting.md#the-documentation-check-fails).
 

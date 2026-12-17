@@ -110,7 +110,7 @@ class ContractTests(unittest.TestCase):
         self.check_error(data, "core_runtime_pin")  # the core spec keeps the tested version
         self.assertEqual(("@zosmaai/pi-llm-wiki", None), npm_parts("@zosmaai/pi-llm-wiki"))
         self.assertEqual(("@zosmaai/pi-llm-wiki", "0.12.4"), npm_parts("@zosmaai/pi-llm-wiki@0.12.4"))
-        self.assertEqual(("pi-mcp-adapter", "3.2.0"), npm_parts("pi-mcp-adapter@3.2.0"))
+        self.assertEqual(("pi-hermes-memory", "3.2.0"), npm_parts("pi-hermes-memory@3.2.0"))
         data = kit_manifest()
         data["components"]["codex-accounts"]["requires"] = ["not-listed"]
         self.check_error(data, "undeclared_dependency")
@@ -138,7 +138,7 @@ class ContractTests(unittest.TestCase):
         manifest(changed)
         for cid, src in (("model-routing", {"kind": "npm", "spec": "fake@1.0.0"}),
                          ("codex-accounts", {"kind": "builtin"}),
-                         ("mcp", {"kind": "npm", "spec": "fake@3.1.0"})):
+                         ("hermes", {"kind": "npm", "spec": "fake@3.1.0"})):
             changed = copy.deepcopy(data)
             changed["components"][cid]["source"] = src
             self.check_error(changed, "reviewed_source")

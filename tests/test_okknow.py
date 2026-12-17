@@ -92,13 +92,13 @@ class OkknowTests(unittest.TestCase):
         (self.home / '.claude').mkdir()
         # A closed loopback port: the probe of the wizard fails at once, and nothing leaves the host.
         result = subprocess.run(['sh', str(ROOT / 'install.sh'), '--new', 'demo', '--shell', 'bash',
-                                 '--with', 'mcp,okknow', '--yes'],
+                                 '--with', 'okknow', '--yes'],
                                 env=self.env | {'PATH': str(bin_dir) + ':/usr/bin:/bin', 'OKKNOW_ORIGIN': 'http://127.0.0.1:1',
                                                 'INSTALL_TEST_TTY': str(self.home / 'absent-tty')},
                                 stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=60)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        adapter = json.loads((self.home / '.pi/profiles/demo/mcp-adapter.json').read_text())
-        self.assertTrue(adapter['mcpServers']['okknow']['headers']['Authorization'].startswith('!'))
+        native = json.loads((self.home / '.pi/profiles/demo/mcp.json').read_text())
+        self.assertTrue(native['mcpServers']['okknow']['headers']['Authorization'].startswith('!'))
         canaries = [USER, PASSWORD, base64.b64encode(f'{USER}:{PASSWORD}'.encode()).decode()]
         for path in self.home.rglob('*'):
             if path.is_file() and not path.is_symlink():

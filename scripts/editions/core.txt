@@ -1,7 +1,10 @@
-# The paths that leave the core edition: the agy parts, the phone parts of servr and the Claude dialog hook.
+# The paths that leave the core edition.
 # One repository-relative file path or directory prefix ending in / per line.
 # Blank lines and lines starting with # are ignored.
 # scripts/edition_check.py reads this list. The core edition keeps servr without its phone parts.
+
+# The footer defaults to off for OpenRouter without the full edition marker.
+packages/tenantext/extensions/ops-footer/openrouter-auto.txt
 
 # The end-of-turn dialog: core keeps the Pi extension and the shared report reader.
 packages/tenantext/claude-code/scripts/end-turn-dialog.mjs
@@ -58,6 +61,10 @@ packages/servr/app/src/lib/client/chat.ts
 packages/servr/app/src/routes/chat/
 packages/servr/app/src/service-worker.ts
 packages/servr/app/tests/chat.test.ts
+
+# The full edition drives the downstream release trial.
+scripts/core_test_vm.py
+tests/test_core_test_vm.py
 
 # phone tools and their tests
 scripts/servr_phone.py

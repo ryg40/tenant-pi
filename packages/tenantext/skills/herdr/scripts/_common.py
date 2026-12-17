@@ -1925,11 +1925,11 @@ def load_catalog(machine_file=None):
 
 
 def load_launch(cfg, machine_file=None):
-    """Return the launch files of roles.json, with the machine file on top. A value that is not set is left out."""
+    """Return the Pi executable override, if set. The machine file takes precedence."""
     launch = dict(cfg.get("launch") or {})
     launch.update(machine_file_data(machine_file).get("launch") or {})
     return {k: os.path.expanduser(v.replace("{skill}", SKILL_DIR))
-            for k, v in launch.items() if k != "comment" and isinstance(v, str) and v.strip()}
+            for k, v in launch.items() if k == "pi_executable" and isinstance(v, str) and v.strip()}
 
 
 def mcp_servers(resources, group="web"):

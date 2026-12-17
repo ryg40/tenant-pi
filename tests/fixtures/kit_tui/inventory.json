@@ -366,16 +366,6 @@
       "plan": "upgrade"
     },
     {
-      "name": "mcp",
-      "group": "mcp",
-      "installed": false,
-      "active": null,
-      "version_installed": null,
-      "version_pinned": "7.0.1",
-      "state_source": [],
-      "plan": "skip"
-    },
-    {
       "name": "mcp-codemode",
       "group": "mcp",
       "installed": false,

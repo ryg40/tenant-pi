@@ -425,8 +425,8 @@ def cmd_call(a, origin, auth):
 
 
 def cmd_auth_header(a, origin, auth):
-    # For agent harness header helpers only (Claude Code headersHelper, pi-mcp-adapter "!cmd").
-    # Claude Code names the server URL; pi-mcp-adapter names none, so there only the pipe rule holds.
+    # For agent harness header helpers only (Claude Code headersHelper, Pi "!cmd").
+    # Claude Code names the server URL; Pi names none, so there only the pipe rule holds.
     # The header is always for the configured origin. See references/details.md.
     if sys.stdout.isatty():
         raise OkError("auth-header writes a credential; it only writes to a pipe read by an agent harness.", 2)

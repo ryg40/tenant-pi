@@ -61,7 +61,7 @@
    "color": "#b39dff"
   },
   "comp-mcp": {
-   "label": "MCP module",
+   "label": "Native MCP",
    "color": "#ff8fc7"
   },
   "comp-herdr": {
@@ -609,7 +609,7 @@
      "label": "Selected profile settings",
      "sub": "{{profile}}/settings.json",
      "kind": "output",
-     "summary": "Settings hold package sources, filters and defaults. install.sh writes settings.json and models.json from the templates of the kit when they are absent; after that the files belong to you. Optional mcp-adapter.json and hermes-memory-config.json live beside them. models.json registers direct inference.",
+     "summary": "Settings hold package sources, filters and defaults. install.sh writes settings.json and models.json from the templates of the kit when they are absent; after that the files belong to you. Optional mcp.json and hermes-memory-config.json live beside them. models.json registers direct inference.",
      "doc": "INSTALL.md",
      "files": [
       "{{profile}}/settings.json",
@@ -622,7 +622,7 @@
      "label": "Profile-owned runtime state",
      "sub": "auth.json; sessions/; npm/; caches",
      "kind": "output",
-     "summary": "These files belong to this profile. A second profile starts without its login, sessions, installed npm modules or Hermes store. MCP can spill output to the temporary directory outside the profile.",
+     "summary": "These files belong to this profile. A second profile starts without its login, sessions, installed npm modules or Hermes store. Pi stores MCP logins in mcp-auth.json.",
      "doc": "docs/guides/modules.md",
      "files": [
       "{{profile}}/auth.json",
@@ -834,13 +834,13 @@
     {
      "id": "r-mcp",
      "group": "r-clients",
-     "label": "MCP adapter",
-     "sub": "Only when selected and configured",
+     "label": "Native MCP",
+     "sub": "Built into Pi",
      "kind": "comp-mcp",
-     "summary": "MCP means Model Context Protocol. The adapter exposes tools from configured servers. Exclusive mode uses the profile definitions and disables built-in MCP. Lazy servers connect on use; eager servers can connect at startup. OAuth can use the shared OS keyring.",
+     "summary": "MCP means Model Context Protocol. Pi connects to enabled servers at startup. The mcp-codemode module also activates codemode without a server.",
      "doc": "docs/guides/modules.md",
      "files": [
-      "{{profile}}/mcp-adapter.json"
+      "{{profile}}/mcp.json"
      ]
     },
     {
@@ -909,7 +909,7 @@
      "label": "Configured MCP servers",
      "sub": "{{mcp_servers}}",
      "kind": "service",
-     "summary": "The adapter passes tool arguments to the selected server and returns its results to Pi. A server can run as a local stdio process or a remote HTTP service. Disabled definitions never connect.",
+     "summary": "Pi sends tool arguments to the selected server and reads the results. A server can run as a local stdio process or a remote HTTP service. Disabled definitions never connect.",
      "doc": "docs/guides/modules.md",
      "tags": [
       "optional"
@@ -1421,16 +1421,6 @@
      "y": 774,
      "cols": 1,
      "tone": "private",
-     "nodeW": 320
-    },
-    {
-     "id": "g-c-mcp",
-     "label": "MCP",
-     "sub": "npm pi-mcp-adapter",
-     "x": 430,
-     "y": 1176,
-     "cols": 1,
-     "tone": "service",
      "nodeW": 320
     },
     {
@@ -2042,20 +2032,6 @@
      ]
     },
     {
-     "id": "mcp",
-     "component": "mcp",
-     "group": "g-c-mcp",
-     "label": "mcp",
-     "kind": "comp-mcp",
-     "summary": "The MCP adapter with definitions from a private input file. It disables the native Pi MCP and runs in exclusive mode.",
-     "inputs": "inputs.mcpFile and that file under --local-dir",
-     "consent": "none",
-     "doc": "docs/guides/modules.md",
-     "tags": [
-      "not a detected installation"
-     ]
-    },
-    {
      "id": "computer-use",
      "component": "computer-use",
      "group": "g-c-desktop",
@@ -2089,7 +2065,7 @@
      "group": "g-c-aws",
      "label": "aws-core",
      "kind": "comp-skills",
-     "summary": "Optional: the skills of the upstream plugin aws-core from the kit clone at the pinned commit, and with mcp or mcp-codemode the server aws-mcp (uvx mcp-proxy-for-aws-cli at the pinned version). The other AWS plugin rows need it.",
+     "summary": "Optional: the skills of the upstream plugin aws-core from the kit clone at the pinned commit, and the server aws-mcp (uvx mcp-proxy-for-aws-cli at the pinned version). The other AWS plugin rows need it.",
      "inputs": "git and network access for the clone; AWS access of your own for real AWS work; uv for aws-mcp",
      "consent": "your agreement to AWS commands with your access, and a separate yes for the Claude Code plugins",
      "doc": "docs/guides/aws-agent-toolkit.md",

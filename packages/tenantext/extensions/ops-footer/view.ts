@@ -1,7 +1,7 @@
 import { nextMoveChip } from "../context-meter/next-move.ts";
 import type { ContextState } from "../context-meter/snapshot.ts";
 import { periodState, type PeriodState } from "../../src/period-end.ts";
-import { freshness } from "./adapters.ts";
+import { currentGoogle, freshness } from "./adapters.ts";
 import type { PaintKind } from "./paint.ts";
 import type { Settings } from "./settings.ts";
 import type { DashboardSnapshot, GitSnapshot, IntegrationSnapshot, LimitsSnapshot, SessionSnapshot, StatusState } from "./types.ts";
@@ -118,12 +118,12 @@ export function cwdLabel(cwd: string, startedIn: string, root?: string, home = p
   return `cwd ${cwd}`;
 }
 /**
- * Codex accounts, the Claude account, the Copilot account, the Antigravity account and the OpenRouter account as one quota group in identity order.
+ * Codex accounts, the Claude account, the Copilot account, the Google account, the Antigravity account and the OpenRouter account as one quota group in identity order.
  * The route belongs to Codex; staleness to whichever source is stale.
  */
 export function combinedLimits(data: DashboardSnapshot, now: number): LimitsSnapshot | undefined {
   const codex = data.limits;
-  const sources = [codex, data.anthropic, data.copilot, data.antigravity, data.openrouter].filter((s): s is LimitsSnapshot => s !== undefined);
+  const sources = [codex, data.anthropic, data.copilot, currentGoogle(data.google, now), data.antigravity, data.openrouter].filter((s): s is LimitsSnapshot => s !== undefined);
   if (sources.length < 2) return sources[0];
   const base = sources[0];
   // A later stale source wins, so a stale Copilot or Claude reading marks the group.

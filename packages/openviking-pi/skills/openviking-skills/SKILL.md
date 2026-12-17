@@ -88,7 +88,7 @@ when the `ov` CLI is installed, otherwise tell the user.
      survive in the frontmatter. Put anything else (version, author, ...)
      under `metadata:` or it is dropped.
 2. Check the name on the target root with
-   `read(uris="<root>/<name>/SKILL.md")`, where `<root>` is
+   `read(uri="<root>/<name>/SKILL.md")`, where `<root>` is
    `viking://~/skills`, or `viking://agent/skills` when sharing. If it
    exists, `add_skill` replaces it without asking: show the user what would
    change and install only after they confirm, or pick another name.
@@ -192,7 +192,7 @@ of that skill.
   skill files on your own.
 - Never put credentials in a SKILL.md; the shared root is visible to the whole
   account.
-- Memory search and writing are covered by the `openviking-memory` skill.
+- Searching and writing memories and resources are covered by the `openviking-memory` skill.
 - If the server has no `add_skill` tool (an older OpenViking), use
   `ov skills add` when the CLI is installed; otherwise tell the user the server
   needs an upgrade. Do not fall back to `write`, `edit`, or `add_resource`:

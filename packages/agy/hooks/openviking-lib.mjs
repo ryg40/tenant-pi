@@ -6,6 +6,7 @@
 // them with agy data. This file has no OpenViking import at the top, so the agy
 // transcript conversion stays testable without the plugin.
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -94,12 +95,14 @@ export async function pluginRoot() {
 
 export async function loadPlugin() {
 	const root = await pluginRoot();
-	const load = (name) => import(pathToFileURL(join(root, "scripts", "shared", name)).href);
+	// Match kit_agy.py: never mix modules from two plugin layouts.
+	const required = ["agent-hook-runtime.mjs", "session-model.mjs", "capture-utils.mjs", "input-filters.mjs"];
+	const folder = [join(root, "lib"), join(root, "scripts", "shared")].find((dir) =>
+		required.every((name) => statSync(join(dir, name), { throwIfNoEntry: false })?.isFile()));
+	if (!folder) throw new Error("OpenViking hook modules not found");
+	const load = (name) => import(pathToFileURL(join(folder, name)).href);
 	const [runtime, sessionModel, captureUtils, inputFilters, pendingQueue] = await Promise.all([
-		load("agent-hook-runtime.mjs"),
-		load("session-model.mjs"),
-		load("capture-utils.mjs"),
-		load("input-filters.mjs"),
+		...required.map(load),
 		load("pending-queue.mjs").catch(() => ({})),
 	]);
 	// From the pending queue only the replay of the commit sweep.

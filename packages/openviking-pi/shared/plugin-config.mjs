@@ -1,4 +1,4 @@
-// GENERATED FROM examples/memory-plugin-shared/lib. DO NOT EDIT.
+// GENERATED FROM examples/agent-hook-plugin/lib. DO NOT EDIT.
 /**
  * Per-harness plugin settings from ovcli.conf.
  *
@@ -26,10 +26,10 @@
  * this module decides which files supply them and what is derived from them.
  */
 
-import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { HARNESS_KEYS, KNOBS, harnessKey, knobDefault, resolveKnobs } from "./config-schema.mjs";
+import { userOvDir } from "./home.mjs";
 import {
   buildUserAgent,
   loadCredentialFiles,
@@ -200,7 +200,7 @@ export function buildPluginConfig(harness, {
 } = {}) {
   const name = String(harness || "");
   const key = harnessKey(name);
-  const workspaceCwd = str(cwd) || process.cwd();
+  const workspaceCwd = cwd === null ? "" : str(cwd) || process.cwd();
   const files = loadCredentialFiles(env);
   // The version answers two questions: what the User-Agent reports, and whether
   // a workspace file asking for a newer client gets to say so.
@@ -263,7 +263,7 @@ export function buildPluginConfig(harness, {
     recallCompressTimeoutMs: settings.recallCompressTimeoutMs
       || Math.max(1000, settings.recallTimeoutMs - 10000),
     debugLogPath: settings.debugLogPath
-      || (logFile ? join(homedir(), ".openviking", "logs", logFile) : ""),
+      || (logFile ? join(userOvDir(), "logs", logFile) : ""),
 
     // The spellings these fields carried before every harness shared a loader.
     endpoint: baseUrl,

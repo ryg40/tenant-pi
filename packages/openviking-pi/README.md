@@ -1,34 +1,34 @@
-# OpenViking Memory Extension for Pi Coding Agent
+# OpenViking Context Extension for Pi Coding Agent
 
-> Vendored from a fork of OpenViking's `examples/pi-coding-agent-extension`: fork commit `5f25a844` (`5f25a8445fe0c36db4ca72cc5430bd3ed1166914`), merged by the kit with upstream commit `a07c02cd2` (`a07c02cd25f597e5806759c272d367f1d6b0132f`, package version 0.4.21) and then with upstream tag `v0.5.2` (`7f3ae1af822d936c1d0b070537772b0f1d59122f`), package version 0.4.22. The fork commit is not a commit of the public `volcengine/OpenViking` repository. Its upstream merge base is `df32bf6e` (`df32bf6e50a40843438f9491a26069ca4bd08f1f`, package version 0.4.9). The 11 fork-edited files and four behaviour changes appear in [Local fork: differences](#local-fork-differences).
+> The kit vendors `examples/pi-coding-agent-extension` version 0.4.42 from the OpenViking fork at tag `portable-v0.10.0`, commit `145ad19b451aaf0e08fd6ddbd00795ab6ff5396f`. The fork records upstream base `v0.5.9` (`bcb3127477e645ac2d3198b7ece9f1f28a9520b2`) in `scripts/upstream-base`. See [Local fork: differences](#local-fork-differences) for its capture and takeover changes.
 >
-> The upstream `examples/` directory uses Apache-2.0; its `LICENSE` is vendored here. The OpenViking repository root uses AGPL-3.0. The `shared/` directory contains generated copies from `examples/memory-plugin-shared/lib/` at upstream tag `v0.5.2`, with a generated-file header on each file. Kit changes are this banner, README link and licence corrections, the shortened fork section, and the added `LICENSE`. The kit also guards user-only recall in `index.ts` for Pi 1.2.0, adds `tests/lifecycle.test.mjs`, updates user-event fixtures in `tests/handshake-once.test.mjs`, and makes the loopback helper in `tests/recall-deferred.test.mjs` local. It pins `@modelcontextprotocol/client` 2.4.0 in `package.json` and `package-lock.json`. At the merge with upstream 0.4.21 the kit keeps `resumeArchiveInject` on unless a configuration layer sets it (`loadLocalConfig` in `config.ts`), and adds two test stubs that the fork's own upstream merge also uses: a `getSession` stub in `tests/sync-barrier.test.mjs` and the Working Memory acknowledgement in `tests/takeover-session-manager.test.mjs`. At the merge with upstream 0.4.22 the kit passes the branch to both `restoreWatermark` calls in `index.ts`, so the additive watermark of the fork also detects a sibling branch of the same length. The kit also edits the bundled skill `skills/ov-experience-memory/SKILL.md`: an empty or not-found first Experience search of a session, or a busy-server error, ends Experience retrieval for that session. Its fork source is `examples/skills/ov-experience-memory/SKILL.md`, and `sync.mjs` copies that file over `skills/` at a refresh, so carry the edit over. Update through the kit; see its `docs/memory-modules.md`. The kit profile declares this package, so the upstream installation steps below do not apply to the kit copy. The upstream prerequisite "Node.js 22.19.0+" below is not the range of this copy: the `engines` field of `package.json` is `>=24.0.0`.
+> The kit loads `index.ts` directly. Use [the kit refresh steps](../../docs/memory-modules.md#refresh-the-vendored-copy), not the standalone installer or doctor below. The doctor expects a copy in the agent's extensions folder. References in `DESIGN.md`, issue numbers and `examples/` paths refer to OpenViking.
 >
-> `DESIGN.md` is the unchanged upstream design document. Its relative links, `examples/...` paths, issue numbers, release references and repository references refer to the public `volcengine/OpenViking` repository. Its line 17 ("default on") describes upstream context takeover; this fork defaults takeover and tool-result capture off, not automatic turn capture. Bare issue and pull request numbers elsewhere in this package also refer to that upstream repository.
+> The kit keeps user-only recall in `index.ts`, enables archive overviews on resume by default in `config.ts`, and filters tools with `OPENVIKING_PI_TOOLS` in `tools.ts` and `index.ts`. It pins the MCP client in `package.json` and `package-lock.json`. It keeps the lifecycle and tool tests, user-event fixtures and local test-home helpers.
 >
-> The default relay URL in `scripts/e2e-live.mjs` is an upstream value; the kit does not run the live-server scripts. The fixture date `2026-09-21` in `tests/fixtures/mcp-tools-list.json` records an upstream capture, not a kit host observation.
+> The fork's `sync.mjs` generates `shared/` from `examples/agent-hook-plugin/lib/` and `skills/` from `examples/skills/`. The kit changes `skills/ov-experience-memory/SKILL.md` after generation. An empty or missing first result, a busy server or an open circuit breaker ends Experience searches for that session. The kit also checks for root key errors with a case-insensitive string search in `shared/doctor-core.mjs`. This README uses paths in the fork instead of links to a fork account. The kit includes the Apache-2.0 licence from `examples/LICENSE`. The repository root uses AGPL-3.0.
+>
+> The kit also patches Pi's MCP tool-call timeout. Calls use `mcpToolCallTimeoutMs`, which defaults to 60 seconds and can be set in `plugin.pi` or with `OPENVIKING_MCP_TOOL_CALL_TIMEOUT_MS`. This timeout does not change REST request timeouts.
 
-> **Working memory is now opt-in.** Update installed plugins separately from the OV server, then restart the host. Existing explicit settings still take precedence. The upstream guide `docs/en/guides/working-memory-default-off.md` in the OpenViking repository covers native history, re-enabling WM, and old-conversation handoffs.
+> **Working memory is now opt-in.** Update installed plugins separately from the OV server, then restart the host. Existing explicit settings still take precedence. See the fork guide `docs/en/guides/working-memory-default-off.md` for native history, re-enabling WM, and old-conversation handoffs.
 
-Long-term semantic memory and context takeover for [pi](https://github.com/earendil-works/pi) sessions, powered by [OpenViking](https://github.com/volcengine/OpenViking). Recall happens automatically before every prompt, capture happens after every turn, and OpenViking can own long-term context by replacing committed history with an archive overview in pi's `context` hook.
+OpenViking context for [pi](https://github.com/earendil-works/pi) sessions: automatic recall of memories and skills, session capture and commit, and optional context takeover, powered by [OpenViking](https://github.com/volcengine/OpenViking). Recall happens automatically before every prompt, capture happens after every turn, and, when takeover is turned on (it is off by default), OpenViking can own long-term context by replacing committed history with an archive overview in pi's `context` hook.
 
-> **Requires an OpenViking server with `viking://~` home-alias support.** Recall targets the
-> caller's own context space through `viking://~/memories` and `viking://~/skills`; the uid-less
-> `viking://user/memories` shorthand is rejected by newer servers.
+> **Requires an OpenViking server with `viking://~` home-alias support.** Recall targets the caller's own context space through `viking://~/memories` and `viking://~/skills`; the uid-less `viking://user/memories` shorthand is rejected by newer servers.
 
-> Design informed by lessons from all three OpenViking agent plugins: synchronous recall from OpenClaw, production-hardened capture/ranking from Claude Code, and anti-patterns dodged from Hermes's stale prefetch approach. See [DESIGN.md](./DESIGN.md) for the module-by-module design, including the context-takeover layer.
+In the fork, see `docs/en/agent-integrations/11-pi.md` for the Pi user guide. See `docs/en/agent-integrations/16-capability-reference.md` for shared behavior and `docs/en/configuration/02-client.md` for shared settings. See [DESIGN.md](./DESIGN.md) for the modules and context takeover.
 
 ## Quick Start
 
 ### Prerequisites
 
 - **pi coding agent** installed (`npm i -g @earendil-works/pi-coding-agent`)
-- **Node.js 22.19.0+** and **npm**
+- **Node.js 24.0.0+** and **npm** (local fork: the `engines` field of `package.json` requires `>=24.0.0`)
 - **An OpenViking server** reachable — local or remote
 
 ### 1. Have an OpenViking server reachable
 
-Either run one locally or point at a remote one. The upstream quickstart guide is `docs/en/getting-started/02-quickstart.md` in the OpenViking repository. Default port is `1933`; local mode runs without authentication.
+Either run one locally or point at a remote one. The fork guide `docs/en/getting-started/02-quickstart.md` walks through both options. Default port is `1933`; local mode runs without authentication.
 
 Verify it's up:
 
@@ -38,17 +38,23 @@ curl http://localhost:1933/health   # or your remote URL
 
 ### 2. Install the extension
 
-pi shares the unified installer with the other memory plugins. It asks which harnesses to install and for your OpenViking credentials:
+pi shares the unified installer with the other OpenViking plugins. It asks which harnesses to install and for your OpenViking credentials:
 
 ```bash
 curl -fsSL https://openviking.ai/install | bash
 ```
 
-From a repository checkout, `bash examples/memory-plugin-shared/install.sh --harness pi` installs the checkout's extension instead.
+On Windows (Beta), in PowerShell:
+
+```powershell
+irm https://openviking.ai/install.ps1 | iex
+```
+
+From a repository checkout, `bash examples/memory-plugin-shared/install.sh --harness pi` installs the checkout's extension instead; on Windows, run `node examples\memory-plugin-shared\installer\install.mjs --harness pi`.
 
 The installer installs the locked npm dependencies in a temporary directory before replacing the extension at `~/.pi/agent/extensions/openviking`, which is one of pi's auto-discovery roots, so pi loads it on the next `pi` invocation — no `packages` entry is needed. (Registering the same path with `pi install` would load it twice, so the installer avoids that and clears any stale entry left by older versions.)
 
-For a manual copy from an upstream checkout, run these commands from the OpenViking repository root:
+For a manual copy, generate the shared runtime first, copy the extension, and install its dependencies:
 
 ```bash
 node examples/memory-plugin-shared/sync.mjs
@@ -65,65 +71,23 @@ Credentials are resolved from `OPENVIKING_*` environment variables, `~/.openviki
 node ~/.pi/agent/extensions/openviking/scripts/setup.mjs
 ```
 
-Behaviour and peer-scoping knobs live in `~/.openviking/ovcli.conf` beside the credentials, in the shared `plugin` section or in the `plugin.pi` override. The extension has no configuration file of its own:
+Settings live in `~/.openviking/ovcli.conf` beside the credentials, in the shared `plugin` section or in the `plugin.pi` override (which wins for pi). The extension has no configuration file of its own:
 
 ```json
 {
   "url": "http://127.0.0.1:1933",
   "api_key": "your-api-key-here",
   "plugin": {
-    "recallLimit": 6,
     "pi": {
       "enabled": true,
       "autoCapture": true,
-      "peerId": "",
-      "workspacePeer": true,
-      "recallPeerScope": "all",
-      "recallTokenBudget": 2000,
-      "scoreThreshold": 0.35,
-      "minQueryLength": 3,
-      "profileTokenBudget": 10000,
-      "skillCatalog": true,
-      "skillCatalogTokenBudget": 1200,
-      "resumeContextBudget": 32000,
-      "commitTokenThreshold": 20000,
-      "takeoverEnabled": false,
-      "takeoverTokenThreshold": 30000,
-      "takeoverKeepRecentTurns": 3,
-      "takeoverOverviewBudget": 3000,
-      "takeoverOverviewPollMs": 2000,
-      "takeoverOverviewPollMax": 15
+      "takeoverEnabled": false
     }
   }
 }
 ```
 
-Keys in `plugin` apply to every harness; keys in `plugin.pi` apply to this extension and override them. Resolution is `OPENVIKING_*` environment variables → the workspace's `.openviking/config.json`, `.openviking/config.local.json` and machine registry entry → `plugin.pi` → `plugin` → built-in defaults. Every knob, with its type, default, range, environment variable and accepted older spellings, is declared in [`shared/config-schema.mjs`](./shared/config-schema.mjs); `syncTurns` still works wherever `autoCapture` is written above.
-
-Credential environment variables:
-
-| Env Var | Meaning |
-|---------|---------|
-| `OPENVIKING_URL` | OpenViking server URL |
-| `OPENVIKING_API_KEY` / `OPENVIKING_BEARER_TOKEN` | Bearer token |
-| `OPENVIKING_ACCOUNT` | Trusted-mode account |
-| `OPENVIKING_USER` | Trusted-mode user |
-| `OPENVIKING_PEER_ID` | Actor peer id |
-| `OPENVIKING_WORKSPACE_PEER` | Derive an actor peer from the workspace's git identity by default; set `0` to send no peer |
-| `OPENVIKING_RECALL_PEER_SCOPE` | `all` recalls other project memories with a score penalty; `actor` only sees global plus the current project |
-| `OPENVIKING_DEBUG_LOG` | Write JSON Lines debug records to this path. `OV_DEBUG_LOG` is a deprecated alias kept for existing setups |
-
-`OPENVIKING_PI_TOOLS` is a Pi-only allowlist for the registered OpenViking tools: a comma-separated list of server tool names without the `openviking_` prefix, for example `OPENVIKING_PI_TOOLS=find,read,search,remember,rule_search,list`. Unset or empty registers all tools. An unknown name is logged once (with `OPENVIKING_DEBUG_LOG`) and is not an error. The `viking://` guard of the built-in file tools names `openviking_read`, `openviking_grep`, `openviking_glob`, `openviking_list`, `openviking_write` and `openviking_edit` in its hint; keep the tools in the list that you want that hint to offer.
-
-Recall asks the server to assemble the context block in one request
-(`POST /api/v1/search/search` with `mode="context"`), so token budgeting, detail
-tiers and cross-turn dedup are shared with every other harness. Deployments
-without that endpoint fall back to `/api/v1/search/recall`, and that outcome is
-cached so only the first turn pays for the probe.
-
-API keys are sent as `Authorization: Bearer ...`. By default the extension derives a peer from the git identity of the process workspace path: the normalized `origin` URL of the repository the workspace sits in, else that repository's root path. Outside a git repository no peer is sent at all, and what is remembered there goes to the user-level space `viking://user/<you>/memories`. `git@github.com:volcengine/OpenViking.git` becomes `github.com-volcengine-openviking`; the path fallback keeps the older naming rule where every non-letter-or-digit character becomes `-`, so `/Users/x/Dev/OpenViking` becomes `-Users-x-Dev-OpenViking`. One repository therefore keeps one peer across subdirectories, worktrees, clones and machines, while a fork's different origin keeps it separate. The extension reads the workspace's `.openviking/config.json`, so a `peer.id` or `peer.source` written there applies. The effective peer is sent as `X-OpenViking-Actor-Peer` and stored as `peer_id` on captured session messages. `OPENVIKING_PEER_ID` takes precedence over every file; below it, a workspace `peer.id` or the `plugin` section's `peerId` takes precedence over `ovcli.conf`'s `actor_peer_id` and `ov.conf`'s `pi.peerId`; and a peer from any of those takes precedence over workspace derivation. Memories written under the older path-derived peer stay reachable under the default broad recall, which sweeps every peer under the user.
-
-Recall defaults to the broad mode: global memory, the current workspace, and other workspace memories can all be recalled, with other workspaces penalized and rendered later. Set `OPENVIKING_RECALL_PEER_SCOPE=actor` for the isolation mode, which only sees global memory plus the current workspace. In deployments where one bot serves multiple real people, such as zouk, vikingbot, or AstrBot, use the isolation mode with an explicit actor peer so one person's memories are not recalled into another person's session.
+Resolution order, identity headers, peers, recall isolation and every shared setting are described in the fork's `docs/en/configuration/02-client.md`; every knob is declared in [`shared/config-schema.mjs`](./shared/config-schema.mjs). `syncTurns` still works wherever `autoCapture` is written. `OPENVIKING_DEBUG_LOG` writes JSON Lines debug records to that path (`OV_DEBUG_LOG` is a deprecated alias kept for existing setups).
 
 ### 4. Start Pi
 
@@ -135,121 +99,67 @@ The extension shows an `[OpenViking]` status line on startup. The server's own M
 
 ## Configuration Reference
 
-### Tuning fields
-
-All fields below live in `ovcli.conf`'s `plugin` section, or in the `plugin.pi` override. Defaults are shown.
+The settings below are specific to pi or behave differently on pi. They live in `ovcli.conf`'s `plugin` section, or in the `plugin.pi` override. Defaults are shown. Shared recall, capture, commit and session-start settings are listed in the **Plugin settings** section of the fork's `docs/en/configuration/02-client.md`.
 
 | Field                    | Default    | Description                                                              |
 |--------------------------|------------|--------------------------------------------------------------------------|
-| `enabled`                | `true`     | Set `false` to disable the extension entirely                            |
-| `autoCapture`            | `true`     | Enable auto-capture of conversation turns. `syncTurns` is the older name and still works |
-
-### Peer scoping
-
-| Field                    | Default    | Description                                                              |
-|--------------------------|------------|--------------------------------------------------------------------------|
-| `peerId`                 | `""`      | Local explicit peer fallback; shared credential sources take precedence  |
-| `workspacePeer`          | `true`     | Derive a peer from the workspace's git identity when no explicit peer is set; `false` sends no peer |
-| `recallPeerScope`        | `"all"`   | Use `"actor"` for strict current-peer recall or `"all"` for broad recall |
-
-### Recall tuning
-
-| Field                    | Default    | Description                                                              |
-|--------------------------|------------|--------------------------------------------------------------------------|
-| `recallTokenBudget`      | `2000`     | Token budget for inline recall content                                   |
-| `recallMaxContentChars`  | `500`      | Per-item content cap for search results                                  |
-| `recallPreferAbstract`   | `true`     | Prefer L0 abstract over L2 full body when available                      |
-| `recallLimit`            | `10`       | Legacy quota-scaling input converted to six coding quotas, not a final cap |
-| `scoreThreshold`         | `0.35`     | Min relevance score (0–1)                                                |
-| `minQueryLength`         | `3`        | Skip recall for queries shorter than N characters                        |
-| `recallQueryFilters`     | `[]`       | sed-style rules applied to the prompt before recall (`s///`, `d//`, `k//`) |
-| `recallExcludeUris`      | `[]`       | URIs the recall search must never return (sent as `exclude_uris`)        |
 | `recallLedger`           | `true`     | Persist injected blocks and re-apply them to historical user messages so provider prompt-prefix caches keep hitting |
+| `captureMode`            | `"semantic"` | `"semantic"` (always capture) or `"keyword"` (a turn is kept only when its own text matches a durable-memory trigger; local fork, `lib/capture-utils-local.mjs`) |
+| `captureToolResults`     | `false`    | Local fork: tool result output is dropped from captured turns unless this is `true`, then bounded by `captureToolMaxChars`. Tool inputs and outputs have common credential fields, bearer values and `--api-key`-style arguments redacted either way |
+| `commitTokenThreshold`   | `100000`   | Pending-token threshold the server commits at (set as the session's auto-commit policy); not used with takeover on |
+| `logLevel`               | `"error"`  | `"silent"`, `"error"`, or `"info"`                                      |
+| `debugLogPath`           | `""`       | Write JSON Lines debug records to this path; empty disables the log      |
+| `mcpToolCallTimeoutMs`   | `60000`     | MCP tool-call timeout in milliseconds. Env: `OPENVIKING_MCP_TOOL_CALL_TIMEOUT_MS` |
 
 ### Recall injection ledger
 
-Pi's `context` hook hands extensions a deep copy of the session messages, so
-an injected `<openviking-context>` block is never written back to session
-storage. Without compensation, every request's history diverges from what the
-provider saw last turn, and strict-prefix prompt caches (DeepSeek and other
-OpenAI-compatible providers) miss from the first injected message onward
-(upstream issue `#4137`). The ledger records exactly which block was injected into which user
-message (keyed by stable Pi entry id + content hash) in
-`~/.openviking/pi-recall-ledger/<session>.json` and re-applies them on every
-request, keeping the prefix byte-identical across turns while the newest
-message still gets fresh, current-query recall. Disable with
-`"recallLedger": false` or `OPENVIKING_RECALL_LEDGER=0`. Losing the ledger
-file only costs one cache miss; alignment resumes on the next turn. Stable
-entry ids let compacted retained messages and `/tree` branches recover their
-own original blocks even when active-context positions change.
-
-Explicit `recallLimit` values from 1 through 5 produce an effective total
-quota of 6 because each coding category keeps one retrieval slot. Direct API
-integrations should configure category `quotas` when they need exact ceilings.
-
-### Capture tuning
-
-| Field                    | Default    | Description                                                              |
-|--------------------------|------------|--------------------------------------------------------------------------|
-| `captureMode`            | `"semantic"` | `"semantic"` (always capture) or `"keyword"` (a turn is kept only when it matches a durable-memory trigger; local fork, `lib/capture-utils-local.mjs`) |
-| `captureMaxLength`       | `24000`    | Max sanitized text length for the capture decision                       |
-| `captureAssistantTurns`  | `true`     | Include assistant turns (text + tool USE inputs)                         |
-| `captureToolResults`     | `false`    | Local fork: tool result output is dropped from captured turns unless this is `true`. Tool inputs and outputs have common credential fields, bearer values and `--api-key`-style arguments redacted either way |
-| `captureToolMaxChars`    | `1000000`  | Guard cap on one tool part's `tool_output`; the server externalizes oversized output |
-| `commitTokenThreshold`   | `20000`    | Pending-token threshold for client-driven commit                         |
-| `commitKeepRecentCount`  | `10`       | Not read: commits outside takeover archive every captured message (`keep_recent_count` 0); takeover sends the exact message count of the turns it keeps |
+Pi's `context` hook hands extensions a deep copy of the session messages, so an injected `<openviking-context>` block is never written back to session storage. Without compensation, every request's history diverges from what the provider saw last turn, and strict-prefix prompt caches (DeepSeek and other OpenAI-compatible providers) miss from the first injected message onward (#4137). The ledger records exactly which block was injected into which user message (keyed by stable Pi entry id + content hash) in `~/.openviking/pi-recall-ledger/<session>.json` and re-applies them on every request, keeping the prefix byte-identical across turns while the newest message still gets fresh, current-query recall. Disable with `"recallLedger": false` or `OPENVIKING_RECALL_LEDGER=0`. Losing the ledger file only costs one cache miss; alignment resumes on the next turn. Stable entry ids let compacted retained messages and `/tree` branches recover their own original blocks even when active-context positions change.
 
 ### Context takeover
 
-Takeover is disabled by default; Pi manages compaction. When explicitly enabled, OpenViking commits archived history, reads the
-overview of that exact archive, then the `context` hook replaces covered
-conversation turns with a synthetic `[OpenViking Session Context]` user message
-while keeping the recent live tail. The boundary advances only after every
-captured message in the cut has reached the server and the new archive has a
-non-empty overview. Permanent capture gaps leave the local history with Pi.
+Takeover is disabled by default; Pi manages compaction. Only an explicit configuration setting, `takeoverEnabled` or `OPENVIKING_TAKEOVER`, turns it on. When enabled, OpenViking commits archived history, reads the overview of that exact archive, then the `context` hook replaces covered conversation turns with a synthetic `[OpenViking Session Context]` user message while keeping the recent live tail. The boundary advances only after every captured message in the cut has reached the server and the new archive has a non-empty overview. Permanent capture gaps leave the local history with Pi.
 
-Takeover never waits for the summary inside a turn: pi hosts cap each extension
-event handler at 30s, so a summary that is not ready yet is checked once per
-later turn and before the next prompt. An archive the server marks finished
-or failed without a summary (for example with Working Memory disabled) is
-dropped instead of being checked forever.
+Takeover never waits for the summary inside a turn: pi hosts cap each extension event handler at 30s, so a summary that is not ready yet is checked once per later turn and before the next prompt. An archive the server marks finished or failed without a summary (for example with Working Memory disabled) is dropped instead of being checked forever.
 
-When `openviking_list` and `openviking_read` are active, the injected overview
-also includes the archive URI and a short recovery instruction. `openviking_list`
-locates the archive and `openviking_read` reads `messages.jsonl` in `offset` /
-`limit` chunks. This file contains captured historical messages; semantic search
-does not return the archive source verbatim, and capture may have sanitized,
-filtered or truncated the original Pi transcript.
+When `openviking_list` and `openviking_read` are active, the injected overview also includes the archive URI and a short recovery instruction. `openviking_list` locates the archive and `openviking_read` reads `messages.jsonl` in `offset` / `limit` chunks. This file contains captured historical messages; semantic search does not return the archive source verbatim, and capture may have sanitized, filtered or truncated the original Pi transcript.
 
 | Field                    | Default    | Description                                                              |
 |--------------------------|------------|--------------------------------------------------------------------------|
-| `takeoverEnabled`        | `false`    | Let OpenViking own long-term context through the `context` hook. Env: `OPENVIKING_TAKEOVER` |
+| `takeoverEnabled`        | `false`     | Let OpenViking own long-term context through the `context` hook, only with an explicit opt-in. Env: `OPENVIKING_TAKEOVER` |
 | `takeoverTokenThreshold` | `30000`    | Synced-token pressure that triggers commit and boundary advance           |
 | `takeoverKeepRecentTurns`| `3`        | Recent user turns retained in full fidelity                              |
 | `takeoverOverviewBudget` | `3000`     | Token budget for the injected archive overview                           |
 | `takeoverOverviewPollMs` | `2000`     | Delay between overview reads while answering pi's compaction             |
 | `takeoverOverviewPollMax`| `15`       | Max overview reads for pi's compaction; capped by the 25s handler budget |
 
-### Injection tuning
+### Session-start context on pi
+
+The kit sets `resumeArchiveInject` to `true` unless a configuration layer sets it. With takeover off, the latest archive overview can accompany the profile after a resume or compaction.
+
+The profile block is built at session start and added to pi's system prompt on every turn. The model reads a skill's `SKILL.md` with `openviking_read` before following it.
+
+`bypassSessionPatterns` globs follow the shared matcher: `*` stops at a path separator and `**` crosses them, so a bare path does not match its subdirectories; write `"/tmp/scratch**"` to cover a directory tree.
+
+### Secret sealing
 
 | Field                    | Default    | Description                                                              |
 |--------------------------|------------|--------------------------------------------------------------------------|
-| `profileTokenBudget`     | `10000`    | Token budget for user profile block                                      |
-| `skillCatalog`           | `true`     | Add the `<available-skills>` catalog to the profile block. Env: `OPENVIKING_SKILL_CATALOG` |
-| `skillCatalogTokenBudget`| `1200`     | Separate token budget for the skill catalog (0–20000; `0` turns it off). Env: `OPENVIKING_SKILL_CATALOG_TOKEN_BUDGET` |
-| `resumeContextBudget`    | `32000`    | Token budget for archive overview on session resume                      |
+| `sealSecrets`            | `false`    | Keep secrets the OpenViking server knows out of what the model sees, and give tools the real values. Env: `OPENVIKING_SEAL_SECRETS` |
+| `enrollToolSecrets`      | `false`    | With `sealSecrets` on, also store new secrets found in tool results (not only in what you type). Env: `OPENVIKING_ENROLL_TOOL_SECRETS` |
 
-The profile block is built at session start and added to pi's system prompt on every turn. Its `<available-skills>` catalog comes from one `GET /api/v1/skills`: your own skills first, then the ones shared under `viking://agent/skills`, leaving out a shared skill that has the same name as one of yours, with each description cut to about 40 tokens. When the descriptions do not fit `skillCatalogTokenBudget`, the catalog lists names only (with a `... +N more` tail if even the names do not all fit), and when not even one name fits, a one-line count. With no skills, or on a server without that endpoint, it is left out. The model reads a skill's `SKILL.md` with `viking_read` before following it.
+None has a workspace key, so a repository's committed `.openviking/config.json` cannot turn them off; set them in `ovcli.conf`'s `plugin.pi` (or `plugin`) section or through the environment. Sealing needs OpenViking server 0.5.7 or newer (a development build such as `0.5.7.dev44` counts as 0.5.7): on the first hook that needs it, the extension reads the server's version from `/health` once for the session and compares it with the feature table it ships (`shared/server-features.json`).
 
-### Misc
+With `sealSecrets` on, the extension calls the server at three points:
 
-| Field                    | Default    | Description                                                              |
-|--------------------------|------------|--------------------------------------------------------------------------|
-| `bypassSessionPatterns`  | `[]`       | Glob patterns matched against the cwd; a hit skips all OpenViking work for the session. `bypassPatterns` is the older name and still works. Env: `OPENVIKING_BYPASS_SESSION_PATTERNS` (CSV), `OPENVIKING_BYPASS_SESSION=1` |
-| `logLevel`               | `"error"`  | `"silent"`, `"error"`, or `"info"`                                      |
-| `debugLogPath`           | `""`       | Write JSON Lines debug records to this path; empty disables the log      |
+- **What you type** (`input`): registered secrets are replaced with their references (`{{ov_privacy:…}}`), and tokens the server's detector recognises are stored under `viking://~/privacy/auto/…` and replaced too. pi stores and sends the sealed text. When a new secret was stored this way, the model gets a note for that turn telling it to save the secret under a proper name. Empty input is left alone; text starting with `/` is sealed as well, because everything that reaches `input` (skill and template arguments included) goes to the model. When sealing cannot be done, the message is not sent and you are told why.
+- **Tool results** (`tool_result`): every text block, the persisted `details` and `structuredContent` are sealed (with `enroll` only when `enrollToolSecrets` is on); images are left as they are. When sealing cannot be done, the result is replaced with a short "withheld" text and marked as an error, so the model never sees the original.
+- **Tool arguments** (`tool_call`): a reference the model wrote is replaced with the real value for the tool that runs, after the server resolved it and a round trip through the seal endpoint gave the same reference back. pi keeps what the model wrote in the session. OpenViking's own tools (`openviking_*`), agent-spawning tools (`subagent`, `agent`) and any string containing an `ov privacy` command get the references as written. A reference the server does not know is left as it is; any other failure blocks the call with a reason.
 
-Bypass now runs through the same matcher every other OpenViking harness uses, so the patterns are real globs: `*` stops at a path separator and `**` crosses them. A bare path used to match its subdirectories as a prefix, and no longer does — write `"/tmp/scratch**"` where `"/tmp/scratch"` used to be enough.
+Sealing cannot be done when the server is older than 0.5.7, its `/health` fails (the version is unknown), or a seal or resolve call fails (unreachable, an error, a bad answer, a timeout). Each of these stops at the points above. The message pi shows names the reason (for a version, the required and the actual one) and what to do: upgrade or reach the server, or turn `sealSecrets` off. To a server that is too old or whose version is unknown, no seal or resolve call is made at all. The version is read again for the next message, so sealing resumes once the server can seal.
+
+The model is also told, in the system prompt of every turn, how references work. The session file holds references, not the values.
+
+Not covered, because it reaches the model without passing these events: the system prompt and context files (`AGENTS.md`), the text of skills and prompt templates (`/skill:…`, `/template` expand after `input`), recall blocks injected from OpenViking, compaction and branch summaries pi asks the model for, and history written before sealing was turned on. A bypassed directory does no sealing either. A tool this extension did not register counts as OpenViking's only when its name contains `openviking`, so an OpenViking MCP server bridged in under another name gets the values in place of the references in its arguments.
 
 ## Architecture
 
@@ -263,10 +173,10 @@ Bypass now runs through the same matcher every other OpenViking harness uses, so
          │                  │           │
          │  ┌───────────────▼───────────▼────────┐
          │  │   extension modules (.ts)           │        OpenViking
-         │  │   client / sync / recall / takeover │──────►  REST API
+         │  │   host / recall / takeover → flow   │──────►  REST API
          │  └─────────────────────────────────────┘        (recall, session
-         │                                                  sync, takeover,
-         │                                                  health)
+         │                                                  capture, commit,
+         │                                                  takeover)
          │  ┌──────────────────────────────────────┐
          └──►  tools.ts + lib/mcp-bridge.mjs       │──────►  OpenViking
             │  the server's own tools/list,        │         /mcp endpoint
@@ -274,22 +184,33 @@ Bypass now runs through the same matcher every other OpenViking harness uses, so
             └──────────────────────────────────────┘
 ```
 
-The extension's TypeScript files are loaded by pi's `jiti` transpiler without a build step. Recall, session sync, context takeover and the startup health check use the REST API. Model-facing tools use the official `@modelcontextprotocol/client` SDK over Streamable HTTP and mirror the server's `/mcp` catalogue. Configuration and identity headers reuse the shared library.
+The extension's TypeScript files are loaded by pi's `jiti` transpiler without a build step. Capture, commits, recall and the session opening run through the shared flow every OpenViking harness runs; context takeover also uses the REST API directly. Model-facing tools use the official `@modelcontextprotocol/client` SDK over Streamable HTTP and mirror the server's `/mcp` catalogue. Configuration and identity headers reuse the shared library.
 
-MCP initialization and tool discovery share a 5-second deadline. Each tool call uses `timeoutMs` (15 seconds by default), including any reconnection. Credentials and connection settings are reloaded before calls; a transport failure is returned immediately and the next call reconnects. Calls are never automatically replayed. Cancellation ends the client's wait and cannot undo a write already accepted by the server.
+The kit pins the MCP client to `2.4.0` to fix [GHSA-6prh-2h8m-c8cw](https://github.com/advisories/GHSA-6prh-2h8m-c8cw).
+Its default redirect policy blocks requests to a different origin (scheme, host, or port), including identity headers, session identifiers, and tool arguments.
+Configure the final MCP URL if a server redirects to another origin. Do not enable `redirectPolicy: 'follow'`; it restores the exposure.
+Update installed extensions separately, then restart Pi. A server update alone does not replace the extension's dependencies.
 
-Arguments are checked against the server's original schema before pi's own validation. Invalid nulls, scalar-to-array substitutions and stringified JSON are rejected rather than repaired. Text results share a 50 KiB / 2000-line limit across all content blocks.
+The local HTTP tests in `tests/mcp-redirect-security.test.mjs` check blocked cross-origin redirects, redirect chains, and allowed same-origin redirects.
+These tests use synthetic credentials and no live OpenViking server.
+
+MCP initialization and tool discovery share a 5-second deadline. Each tool call uses `mcpToolCallTimeoutMs` (60 seconds by default), including any reconnection. REST calls continue to use `timeoutMs`. Set the tool-call timeout in `plugin.pi.mcpToolCallTimeoutMs` or with `OPENVIKING_MCP_TOOL_CALL_TIMEOUT_MS`. Credentials and connection settings are reloaded before calls; a transport failure is returned immediately and the next call reconnects. Calls are never automatically replayed. Cancellation ends the client's wait and cannot undo a write already accepted by the server.
+
+When the model calls `openviking_session_history` without `session`, the extension fills it with the current session's OV id. Arguments are checked against the server's original schema before pi's own validation. Invalid nulls, scalar-to-array substitutions and stringified JSON are rejected rather than repaired. Text results share a 50 KiB / 2000-line limit across all content blocks.
 
 ### Event Flow
 
 | Pi Event               | Extension Action                                                                 |
 |------------------------|----------------------------------------------------------------------------------|
-| `session_start`        | Health check → derive OV session → build profile context → restore takeover state |
-| `before_agent_start`   | Idempotent startup for `pi -c` + queue the current prompt for recall              |
+| `session_start`        | Derive OV session → restore takeover state → flow session start (queue replay, profile) |
+| `input`                | With `sealSecrets`: seal the typed text; stop it when sealing fails              |
+| `before_agent_start`   | Idempotent startup for `pi -c` + queue the current prompt for recall; with `sealSecrets`, add the sealing paragraph and the turn's enrollment note |
 | `context`              | Run current-prompt recall after UI rendering, then inject takeover and recall context |
-| `turn_end`             | Extract branch entries → write or pending-queue OV messages → maybe advance boundary |
-| `session_before_compact`| Takeover mode returns OV overview as pi compaction summary; otherwise commits pending messages |
-| `session_shutdown`     | Persist takeover state or final non-takeover commit                              |
+| `tool_call`            | URI guard, then with `sealSecrets`: put the real values in for references         |
+| `tool_result`          | With `sealSecrets`: seal the result (or withhold it), then the viking:// notice   |
+| `turn_end`             | Flow capture of the branch (sent or queued) → maybe advance boundary              |
+| `session_before_compact`| Takeover mode returns OV overview as pi compaction summary; otherwise the flow captures and commits |
+| `session_shutdown`     | Persist takeover state, or the flow's final capture and commit                   |
 
 ### Recall: Synchronous, Not Stale
 
@@ -299,24 +220,13 @@ Unlike Hermes's stale prefetch (recall from previous turn's query, injected one 
 - **Topic switches** within a session get correct recall
 - No waiting for the next turn to see relevant memories
 
-### Memory Pollution Prevention
-
-Before pushing turns to OpenViking, shared capture sanitization strips injected context blocks such as `<openviking-context>` to prevent a self-referential pollution loop where recall context is captured back as user messages.
-
-In takeover mode the adapter uses faithful capture: acknowledgments and short
-turns are retained because they may later be represented only through the OV
-archive overview. Empty text, slash commands, and OpenViking status messages
-remain filtered.
-
-### Tool Use Preservation
-
-Tool capture preserves structured tool parts with bounded inputs and outputs. The memory extractor sees what the agent did without indexing unbounded raw output.
-
 ## LLM Tools
 
 The extension keeps no tool catalogue of its own. At session start it asks the server's `/mcp` endpoint for `tools/list` and registers one pi tool per descriptor it gets back, named `openviking_` + the server's own name, with the server's description and argument schema. A server that gains, drops or re-documents a tool changes pi's tool surface at the next session, with no extension release.
 
-Against a current server, that is these 16:
+`OPENVIKING_PI_TOOLS` is a Pi-only allowlist for the registered OpenViking tools: a comma-separated list of server tool names without the `openviking_` prefix, for example `OPENVIKING_PI_TOOLS=find,read,search,remember,rule_search,list`. Unset or empty registers all tools. An unknown name is logged once (with `OPENVIKING_DEBUG_LOG`) and is not an error. The `viking://` guard of the built-in file tools names `openviking_read`, `openviking_grep`, `openviking_glob`, `openviking_list`, `openviking_write` and `openviking_edit` in its hint; keep the tools in the list that you want that hint to offer.
+
+One server returned these tools:
 
 | Tool                        | Description                                                             |
 |-----------------------------|-------------------------------------------------------------------------|
@@ -339,19 +249,15 @@ Against a current server, that is these 16:
 
 That table is a snapshot of one server, not a contract; `/viking` reports how many tools registered against your own.
 
-The extension also ships the `openviking-memory`, `openviking-skills`, and `ov-experience-memory` skills, which tell the model when to use which of these tools. It adds them through pi's `resources_discover` event, and leaves them out when `mcpEnabled` is `false`.
+The extension also ships the `openviking-memory`, `openviking-skills`, `ov-experience-memory`, and `openviking-rule-search` skills, which tell the model when to use which of these tools, and `ov-memory-doctor`, which runs the extension's doctor. It adds them through pi's `resources_discover` event, and leaves them out when `mcpEnabled` is `false`.
 
-The canonical `/viking` command (type `/viking` in pi's chat) displays connection status, session info, how many tools registered — or the handshake error when none did — and accepts `commit` for manual synchronous commit.
+On a server advertising `rule_search`, `openviking_rule_search` takes `task_context` and an optional `rule_probability_threshold` (default `0.65`). It returns complete compiled Rules for a constraint check before a planned action or response. Rule results share the 50 KiB / 2,000-line inline budget. Delivery stops between complete Rule blocks so no condition or exception is cut off; omitted Rules are explicitly marked with `delivery.complete=false` and a retrieval URI when available. Check remaining Rules before acting. Reconnect after a server upgrade to refresh the tools.
+
+The canonical `/viking` command (type `/viking` in pi's chat) displays session info, how many tools registered — or the handshake error when none did — and accepts `commit` for manual synchronous commit.
 
 ## Upgrading from 0.3.x
 
-0.4.2 makes context takeover conservative: it keeps Pi's system/tool state,
-anchors the trim boundary on a Pi entry id, waits for confirmed capture
-delivery, reads the overview belonging to the exact new archive without
-blocking a turn on it, and exposes a paginated archive-recovery hint when the
-required MCP tools are active. Sessions with a permanent capture gap stay on
-Pi's native compaction. A boundary saved by 0.4.1 or earlier is converted on
-the first request.
+0.4.2 makes context takeover conservative: it keeps Pi's system/tool state, anchors the trim boundary on a Pi entry id, waits for confirmed capture delivery, reads the overview belonging to the exact new archive without blocking a turn on it, and exposes a paginated archive-recovery hint when the required MCP tools are active. Sessions with a permanent capture gap stay on Pi's native compaction. A boundary saved by 0.4.1 or earlier is converted on the first request.
 
 0.4.0 replaces the seven hand-written `viking_*` REST tools with the server's own MCP tool surface. There is no alias period: the old names are gone.
 
@@ -363,59 +269,46 @@ the first request.
 - **`add_resource` and local files.** For a filesystem path the server answers with a one-time upload URL, and the model has to POST the file there with `bash`. Remote URLs still ingest directly. This is how every other MCP harness behaves.
 - **A ROOT api key now leaves the session with no tools.** Root keys are refused on `/mcp` with 403. Before, the REST tools registered and every call came back empty; now nothing registers, the status line shows `tools ✗`, and `/viking` names the 403. Create a user or admin key and put that in `ovcli.conf`.
 - **`mcpEnabled: false` now applies to pi.** The shared key in `ovcli.conf`'s `plugin` section already turned the MCP surface off for other harnesses. Set for pi it means no handshake and no tools — and that is not reported as a failure; recall, capture and takeover carry on.
-- **Using native Pi MCP?** Do not also add OpenViking to `mcp.json`. The same tools would then appear twice in one session under two different names.
+- **Already running pi-mcp-adapter?** Do not also point it at OpenViking. The same tools would then appear twice in one session under two different names.
 
 A failed handshake never fails startup: recall, session sync and takeover keep working, the session simply has no OpenViking tools. The bridge retries on a later turn, so a server started after pi is picked up without restarting pi.
 
 ## Local fork: differences
 
-The fork commit `5f25a844` differs from upstream merge base `df32bf6e` in 11 files, relative to `examples/pi-coding-agent-extension/`:
+This branch is a local fork of the upstream extension. It differs from
+upstream in four points:
 
-- `README.md`
-- `config.ts`
-- `index.ts`
-- `lib/capture-adapter.mjs`
-- `lib/capture-utils-local.mjs`
-- `package-lock.json`
-- `package.json`
-- `sync.ts`
-- `tests/capture-adapter.test.mjs`
-- `tests/config.test.mjs`
-- `tests/sync-barrier.test.mjs`
-
-The fork changes four behaviours:
-
-- `takeoverEnabled` stays `false` unless a configuration layer or
-  `OPENVIKING_TAKEOVER` turns it on (`loadLocalConfig` in `config.ts`). Since
-  upstream 0.4.10 the shared default is `false` too. `loadConfig` itself stays
-  equal to the shared loader.
+- `index.ts` loads its settings with `loadLocalConfig` in `config.ts`. It sets
+  `takeoverEnabled` to `false` unless a configuration layer or
+  `OPENVIKING_TAKEOVER` sets it. The shared schema default is also `false`
+  (upstream v0.5.0 and later), so the result equals the upstream result today.
+  The guard keeps takeover off if a later shared default changes. `loadConfig`
+  itself stays equal to the shared loader.
 - Tool result output is not captured unless `captureToolResults` is `true`, and
   credential fields and values in tool inputs and outputs are redacted
-  (`lib/capture-utils-local.mjs`, used by `lib/capture-adapter.mjs`). Since
-  upstream 0.4.21, `s` rules of `captureFilters` also rewrite tool inputs and
-  outputs.
-- `captureMode: "keyword"` keeps a turn only when it matches a durable-memory
-  trigger (`lib/capture-utils-local.mjs`).
-- Additive mode (takeover off) persists its capture watermark as an
-  `ov-sync-watermark` custom entry, so a `pi -c` process does not resend the
-  whole branch, and `ensureSession` reads the session with `auto_create` and
-  fails closed when the server cannot create or read it (`sync.ts`, `index.ts`).
+  (`lib/capture-utils-local.mjs`, used by `decode.mjs`). Only ordinary text and
+  the tool parts that the shared extractor recognizes are captured; every other
+  block is dropped. The shared flow itself captures every tool part.
+  The redaction of tool text is best effort: it covers the fields of JSON text,
+  `key=value`, common flags and Bearer values. Other forms, such as JSON inside
+  a longer text, pass, so `captureToolResults` stays off by default.
+- `captureMode: "keyword"` keeps a turn only when its own text matches a
+  durable-memory trigger (`lib/capture-utils-local.mjs`). The shared flow keeps
+  or drops a whole batch by the user's messages. With takeover on, every turn is
+  captured.
+- Legacy additive `ov-sync-watermark` entries migrate into the flow's capture
+  cursor on an unforked branch (`decode.mjs`). Modern `ov-capture` checkpoints
+  take precedence, and forked sessions capture their own inherited history.
+  `ensureSession` reads the session with `auto_create` and fails closed when
+  the server cannot create or read it (`index.ts`).
 
-The kit adds one default at the merge with upstream 0.4.21:
-`resumeArchiveInject` stays `true` unless a configuration layer or
-`OPENVIKING_RESUME_ARCHIVE_INJECT` sets it (`loadLocalConfig` in `config.ts`).
-In additive mode the newest archive overview is then still added to the prompt
-after a resume or a compaction, as in package version 0.4.9. The upstream
-default is `false`.
-
-The extension discovers three bundled skills through `resources_discover` when
-`mcpEnabled` is on; this is upstream behaviour.
-
-The fork also raises the Node minimum to 24 and pins `@modelcontextprotocol/client` to an exact version in `package.json`.
-That client follows a redirect of the `/mcp` endpoint only within the same origin, so the configured address must be the final one. The REST calls use the redirect rules of `fetch`.
-
-The kit copy of this extension is updated through the kit, not by a copy into
-`~/.pi/agent/extensions/`; see `docs/memory-modules.md` of the kit.
+Since the extension uses the shared flow, `captureMaxLength` and the filter for
+short confirmations (such as `ok`) and slash commands no longer act on Pi
+capture. This is the upstream behavior, not a local change: such turns are sent,
+and long text is sent whole. Only the local `captureMode: "keyword"` check still uses
+them, to decide if a turn is kept: it leaves out a user's slash command and looks
+for a trigger in the truncated text. It does not cut the text of a turn that it
+keeps.
 
 ## Compared to Pi's Built-in Memory
 
@@ -430,20 +323,6 @@ Pi has a built-in `MEMORY.md` file system. This extension **complements** it:
 | Extraction   | Manual rules                      | LLM-powered entity / preference / event extraction|
 | Subagents    | Same as parent                    | Isolated session + typed agent namespace          |
 
-## Compared to Claude Code Plugin
-
-Both plugins share the same core design (informed by each other):
-
-| Feature             | Claude Code Plugin                     | Pi Extension                           |
-|---------------------|----------------------------------------|----------------------------------------|
-| Architecture        | Hook scripts (.mjs) + MCP delegation   | Native TypeScript extension            |
-| Recall timing       | Synchronous (UserPromptSubmit hook)     | Synchronous (context event)            |
-| Tool delivery       | OV server's MCP endpoint (count follows the server) | Official MCP client, published through pi.registerTool() (same count) |
-| Write path          | Detached worker (async)                 | Async promise (pi's event loop)        |
-| Installation        | `claude plugin install` + setup script  | Copy directory → auto-discovered       |
-| Memory index        | Shared profile block (memories + skills), injected at session start | Same block, folded into the system prompt every turn |
-| Subagent isolation  | Explicit hook management                | Natural process-level isolation        |
-
 ## Extension Structure
 
 See [DESIGN.md](./DESIGN.md) for what each module is responsible for, how the modules meet pi's events, and the design ancestry shared with the other OpenViking plugins.
@@ -452,15 +331,18 @@ See [DESIGN.md](./DESIGN.md) for what each module is responsible for, how the mo
 pi-coding-agent-extension/
 ├── config.ts            # Config loader (shared schema + ovcli.conf layers)
 ├── client.ts            # OpenViking HTTP client (fetch + response envelope)
-├── sync.ts              # Turn capture, write queue, session lifecycle
-├── recall.ts            # Synchronous recall with ranking + budget
+├── host.mjs             # What pi's events and payloads mean to the shared flow
+├── decode.mjs           # A pi branch -> captured turns, and the cursor
+├── recall.ts            # Places the flow's recall block in each request
 ├── takeover.ts          # Thin pi binding around lib/takeover-core.mjs
 ├── tools.ts             # Publishes the server's MCP tools as pi tools
 ├── lib/mcp-bridge.mjs   # Official SDK connection lifecycle
 ├── lib/mcp-result.mjs   # pi content conversion and output limit
 ├── lib/takeover-core.mjs # Pure context-takeover state machine
 ├── lib/recall-ledger.mjs # Injected recall blocks, replayed to keep prompt caches warm
+├── lib/seal-adapter.mjs # Secret sealing on input, tool_call and tool_result (shared/seal-core.mjs)
 ├── index.ts             # Extension entry point (event handlers + /viking command)
+├── scripts/ov-memory-doctor.mjs # Client-side doctor (install, config, connection)
 ├── skills/              # generated by memory-plugin-shared/sync.mjs
 ├── package.json         # Name and version (the User-Agent's, and the release gate's)
 ├── DESIGN.md            # Module-by-module design, including context takeover
@@ -470,6 +352,12 @@ pi-coding-agent-extension/
 TypeScript is loaded directly by pi's jiti transpiler. The official MCP client is installed from the committed npm lockfile; node_modules is not bundled in marketplace archives.
 
 ## Troubleshooting
+
+Run the doctor first. It checks the extension install, the client configuration, and the server connection, and lists a fix for every problem it finds (`--json`, `--offline`, `--timeout <ms>`, `--no-color`); the `ov-memory-doctor` skill runs it from inside a session:
+
+```bash
+node ~/.pi/agent/extensions/openviking/scripts/ov-memory-doctor.mjs
+```
 
 | Symptom                                 | Cause                                                | Fix                                                         |
 |-----------------------------------------|------------------------------------------------------|-------------------------------------------------------------|
@@ -483,4 +371,4 @@ TypeScript is loaded directly by pi's jiti transpiler. The official MCP client i
 
 ## License
 
-Apache-2.0 covers the upstream OpenViking `examples/` directory; its licence is included as [LICENSE](./LICENSE). The OpenViking repository root uses AGPL-3.0.
+[Apache-2.0](./LICENSE) covers the OpenViking examples, including this package.

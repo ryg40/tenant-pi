@@ -30,7 +30,11 @@ export function registerMcpTools(pi: any, bridge: McpBridge, options: RegisterOp
   const selected = allow ? catalogue.filter((tool) => allow.has(tool.name)) : catalogue;
   return selected.map((tool) => {
     const name = TOOL_NAME_PREFIX + tool.name;
-    const validate = validator.getValidator(tool.inputSchema);
+    // MCP's wire type allows arbitrary JSON in schema keywords. AJV compiles
+    // and checks the schema here before any tool can be registered or invoked.
+    const validate = validator.getValidator(
+      tool.inputSchema as Parameters<AjvJsonSchemaValidator["getValidator"]>[0],
+    );
     pi.registerTool({
       name,
       label: "OpenViking " + tool.name,

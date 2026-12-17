@@ -11,7 +11,6 @@ import {
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { MCP_PROTOCOL_VERSION } from "../lib/mcp-bridge.mjs";
-import { RecallManager } from "../recall.ts";
 
 const extensionDir = dirname(dirname(fileURLToPath(import.meta.url)));
 const extensionUrl = pathToFileURL(extensionDir + "/").href;
@@ -66,7 +65,6 @@ async function fixture(t) {
 
   const searches = [];
   const captures = [];
-  const queued = [];
   const starts = [];
   const requests = [];
   const gate = { start: null };
@@ -99,12 +97,6 @@ async function fixture(t) {
     }
     return json({ status: "ok", result });
   });
-  const queueSearch = RecallManager.prototype.queueSearch;
-  t.mock.method(RecallManager.prototype, "queueSearch", function (prompt) {
-    queued.push(prompt);
-    return queueSearch.call(this, prompt);
-  });
-
   const { default: extension } = await import(join(extensionDir, "index.ts"));
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: "off",
@@ -143,8 +135,10 @@ async function fixture(t) {
     stream.end(message);
     return stream;
   };
+  // The shared flow fetches an archive only on resume or after compaction.
+  session.sessionManager.appendMessage({ role: "user", content: "earlier", timestamp: 1 });
   await session.bindExtensions({ onError: (error) => assert.fail(JSON.stringify(error)) });
-  return { session, starts, requests, queued, searches, captures, gate };
+  return { session, starts, requests, searches, captures, gate };
 }
 
 const completion = (content = "background job completed") => ({ customType: "background-completion", content, display: true });
@@ -162,7 +156,6 @@ test("idle custom completion runs startup and static additions without prompt re
   assert.equal(f.starts.length, 1);
   assert.deepEqual({ ...f.starts[0], prompt: undefined }, { messageType: "custom", hasPrompt: false, idle: false, prompt: undefined });
   assertStatic(f.starts[0].prompt);
-  assert.deepEqual(f.queued, []);
   assert.deepEqual(f.searches, []);
   assert.equal(f.requests.length, 1);
   assert.ok(f.requests[0].messages.some((message) => text(message) === "background job completed"));
@@ -173,8 +166,7 @@ test("user recall waits for context and custom completion preserves the same sta
   f.gate.start = { entered: deferred(), release: deferred() };
   const run = f.session.prompt("project conventions");
   await f.gate.start.entered.promise;
-  assert.deepEqual(f.queued, ["project conventions"]);
-  assert.deepEqual(f.searches, [], "before_agent_start queues recall without searching");
+  assert.deepEqual(f.searches, [], "recall must wait for context");
   f.gate.start.release.resolve();
   await run;
   f.gate.start = null;
@@ -183,7 +175,6 @@ test("user recall waits for context and custom completion preserves the same sta
   assertStatic(f.starts[0].prompt);
   await f.session.sendCustomMessage(completion(), { triggerTurn: true });
   assert.equal(f.starts[1].prompt, f.starts[0].prompt, "static additions keep their text and order on custom turns");
-  assert.deepEqual(f.queued, ["project conventions"]);
   assert.equal(f.searches.length, 1, "custom completions must not search the last user's prompt again");
 });
 
@@ -202,7 +193,6 @@ for (const messageType of ["user", "custom"]) for (const deliverAs of ["steer", 
     await run;
     assert.equal(f.starts.length, 1, "busy startup must not start a nested custom or user run");
     const expectedQueries = messageType === "user" ? ["starting user prompt"] : [];
-    assert.deepEqual(f.queued, expectedQueries);
     assert.deepEqual(f.searches.map((body) => body.query), expectedQueries);
     assert.ok(f.requests.length >= 2, "the queued messages must reach an offline provider request");
     const finalText = f.requests.at(-1).messages.map(text).join("\n");

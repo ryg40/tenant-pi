@@ -1,4 +1,4 @@
-// GENERATED FROM examples/memory-plugin-shared/lib. DO NOT EDIT.
+// GENERATED FROM examples/agent-hook-plugin/lib. DO NOT EDIT.
 import type { OvHttpRequestOptions } from "./ov-http.mjs";
 
 export type ContextSearchBody = {
@@ -49,13 +49,13 @@ export type RecallFetchJSON = (
 
 export type RecallOptions = {
   actorPeerId?: string;
+  strictPeerScope?: boolean;
   legacyPeerId?: string;
   sessionId?: string;
   log?: (stage: string, data?: any) => void;
   localCompressorAvailable?: boolean;
   runCompressor?: ((prompt: string) => Promise<string | null>) | null;
   digestCachePath?: string;
-  legacyCachePath?: string;
 };
 
 export type DetailedRecall = {
@@ -63,7 +63,8 @@ export type DetailedRecall = {
   contentCount: number;
   hintCount: number;
   budgetUsed: number;
-  stage: "server_assembled" | "ranked" | "no_results" | "filtered_out";
+  stage: "server_assembled" | "ranked" | "no_results" | "filtered_out" | "request_rejected";
+  error?: string;
 };
 
 export function buildRecallBlockDetailed(

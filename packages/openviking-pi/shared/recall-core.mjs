@@ -1,7 +1,9 @@
-// GENERATED FROM examples/memory-plugin-shared/lib. DO NOT EDIT.
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+// GENERATED FROM examples/agent-hook-plugin/lib. DO NOT EDIT.
+import { mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+
+import { writeFileAtomic } from "./atomic-write.mjs";
+import { userOvDir } from "./home.mjs";
 
 import { compressRecallContext } from "./recall-compress-core.mjs";
 
@@ -129,8 +131,8 @@ export function buildContextSearchBody(cfg = {}, options = {}) {
   if (limitConfigured) body.quotas = codingQuotas(limit);
   if (maxTokensConfigured) body.max_tokens = maxTokens;
   if (cfg.recallPeerScope === "actor") body.peer_scope = "actor";
-  const decayProtection = String(cfg.recallEventsDecayProtection || "").trim();
-  if (decayProtection) body.events_time_decay_protection = decayProtection;
+  const decayProtection = String(cfg.recallEventsDecayProtection ?? "").trim();
+  if (decayProtection && decayProtection !== "off") body.events_time_decay_protection = decayProtection;
 
   const sessionId = String(options.sessionId || "").trim();
   if (sessionId) {
@@ -414,9 +416,9 @@ function formatFallback(items, cfg, log = () => {}) {
 
 const LEGACY_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
-function stateFile(name) {
-  const override = String(process.env.OPENVIKING_STATE_DIR || "").trim();
-  return override ? join(override, name) : join(homedir(), ".openviking", "state", name);
+function stateFile(name, cfg = {}) {
+  const override = String(cfg.stateDir || process.env.OPENVIKING_STATE_DIR || "").trim();
+  return override ? join(override, name) : join(userOvDir(), "state", name);
 }
 
 async function readJsonFile(path) {
@@ -426,30 +428,14 @@ async function readJsonFile(path) {
 async function writeJsonFile(path, value) {
   try {
     await mkdir(dirname(path), { recursive: true });
-    const tmp = `${path}.tmp`;
-    await writeFile(tmp, JSON.stringify(value));
-    await rename(tmp, path);
+    await writeFileAtomic(path, JSON.stringify(value));
   } catch { /* best effort */ }
 }
 
 /**
- * Hooks are one-shot processes, so "this server has no context face" has to be
- * remembered on disk or every turn pays for a rejected request.
- */
-export async function isContextFaceLegacy(path = stateFile("context-face.json"), now = Date.now()) {
-  const cached = await readJsonFile(path);
-  return Boolean(cached?.legacyUntil && Number(cached.legacyUntil) > now);
-}
-
-export async function markContextFaceLegacy(path = stateFile("context-face.json"), now = Date.now()) {
-  await writeJsonFile(path, { legacyUntil: now + LEGACY_CACHE_TTL_MS });
-}
-
-/**
- * A `peer_scope` the server rejects is remembered the same way, but unlike the
- * context face this one is not a silent capability probe: dropping the field
- * widens recall from the caller's own peer to the whole user root, so doctor
- * reads this file back and warns.
+ * Remember when the server rejects `peer_scope`. Dropping the field widens
+ * recall from the caller's own peer to the whole user root, so doctor reads
+ * this file back and warns.
  */
 export function peerScopeMemoPath() {
   return stateFile("peer-scope.json");
@@ -479,7 +465,7 @@ function looksLikeUnknownField(res) {
 // may cite an internal decision as external evidence or industry practice.
 export const RECALL_CONTEXT_TEMPLATE = [
   "<openviking-context>",
-  "Relevant memory from OpenViking. It is this user's own saved history (past conversations, meetings, notes) as recorded then: internal context, not an external source or established fact. Use the search/read MCP tools to expand URIs.",
+  "Relevant context from OpenViking. It is this user's own saved history (past conversations, meetings, notes) as recorded then: internal context, not an external source or established fact. Use the search/read MCP tools to expand URIs.",
   "{context}",
   "</openviking-context>",
 ].join("\n");
@@ -497,6 +483,7 @@ function wrapContext(body) {
  * Server-assembled context: the context face when the deployment has it, else
  * the deprecated /recall preset. Returns the injection block, "" when there was
  * nothing relevant, or null when no server-side path was usable at all.
+ * A validation error is returned as { error }.
  */
 export async function buildServerAssembledBlock(fetchJSON, cfg, query, options = {}) {
   const actorPeerId = options.actorPeerId ?? cfg.peerId ?? "";
@@ -508,15 +495,12 @@ export async function buildServerAssembledBlock(fetchJSON, cfg, query, options =
 }
 
 /**
- * Raw server-assembled context, or null when the deployment has no context face.
- * Returns `{ rendered, entries, digest, stats }` — callers that need the entries
- * (their own compression, their own envelope) use this instead of the block
- * builders below.
+ * Raw server-assembled context, null when a fallback can be tried, or
+ * { error } when the server rejects the request parameters.
  */
 export async function fetchAssembledContext(fetchJSON, cfg, query, options = {}) {
   const actorPeerId = options.actorPeerId || "";
   const log = options.log || (() => {});
-  if (await isContextFaceLegacy(options.legacyCachePath)) return null;
 
   const body = buildContextSearchBody(cfg, options);
   body.query = query;
@@ -527,12 +511,12 @@ export async function fetchAssembledContext(fetchJSON, cfg, query, options = {})
 
   if (!res.ok) {
     const status = res.status || 0;
-    if ((status === 400 || status === 422) && looksLikeUnknownField(res)) {
-      await markContextFaceLegacy(options.legacyCachePath);
-      log("recall_context_face_unsupported", { status });
-    } else {
-      log("recall_context_face_error", { status });
+    if ((options.strictPeerScope && body.peer_scope === "actor") || status === 400 || status === 422) {
+      const message = typeof res.error === "string" ? res.error : res.error?.message;
+      log("recall_context_request_rejected", { status, message });
+      return { error: `OpenViking auto recall failed (HTTP ${status}): ${message || "Invalid request parameters"}` };
     }
+    log("recall_context_face_error", { status });
     return null;
   }
 
@@ -596,7 +580,7 @@ async function finalizeRecall(result, cfg, query, options, log, shortContext) {
     const compression = await compressRecallContext({
       query, rendered: input, shortContext: shortContext ?? (rendered || fallback),
       entries, cfg, runCompressor: options.runCompressor,
-      cachePath: options.digestCachePath || stateFile("recall-digest.json"), now: Date.now(),
+      cachePath: options.digestCachePath || stateFile("recall-digest.json", cfg), now: Date.now(),
     });
     log("recall_local_compression", { status: compression.status });
     if (compression.status === "ok") return compression.context;
@@ -609,7 +593,7 @@ async function finalizeRecall(result, cfg, query, options, log, shortContext) {
 
 async function recallViaContextFace(fetchJSON, cfg, query, options, log) {
   const assembled = await fetchAssembledContext(fetchJSON, cfg, query, { ...options, log });
-  if (assembled === null) return null;
+  if (assembled === null || assembled.error) return assembled;
   const text = await finalizeRecall(assembled, cfg, query, options, log);
   return text ? wrapContext(text) : "";
 }
@@ -620,8 +604,11 @@ async function recallViaEndpoint(fetchJSON, cfg, query, options, log) {
   if (wantsLocalCompression(cfg, options)) {
     body.max_chars = Math.max(1000, Number(cfg.recallCompressMaxInputChars || 18000));
   }
-  const res = await postRecall(fetchJSON, body, { actorPeerId: options.actorPeerId, log });
+  const res = await postRecall(fetchJSON, body, { actorPeerId: options.actorPeerId, strictPeerScope: options.strictPeerScope, peerScopeMemoPath: options.peerScopeMemoPath || stateFile("peer-scope.json", cfg), log });
   if (!res.ok) {
+    if (options.strictPeerScope && body.peer_scope === "actor") {
+      return { error: `OpenViking actor recall failed (HTTP ${res.status || 0})` };
+    }
     log("recall_endpoint_fallback", { status: res.status || 0 });
     return null;
   }
@@ -634,10 +621,11 @@ export async function postRecall(fetchJSON, body, opts = {}) {
   const log = opts.log || (() => {});
   const memoPath = opts.peerScopeMemoPath;
   const request = { ...body };
+  const strict = opts.strictPeerScope && request.peer_scope === "actor";
 
   // A remembered downgrade is still a downgrade: recall runs wider than the
   // caller asked for, so the memo doubles as the doctor's evidence.
-  if (request.peer_scope && await readPeerScopeDowngrade(memoPath)) {
+  if (!strict && request.peer_scope && await readPeerScopeDowngrade(memoPath)) {
     delete request.peer_scope;
   }
 
@@ -645,7 +633,7 @@ export async function postRecall(fetchJSON, body, opts = {}) {
     method: "POST",
     body: JSON.stringify(request),
   }, { actorPeerId });
-  if (!request.peer_scope || (res.status !== 400 && res.status !== 422)) {
+  if (strict || !request.peer_scope || (res.status !== 400 && res.status !== 422)) {
     return res;
   }
   // Only an unknown-field rejection means "this server predates peer_scope".
@@ -683,6 +671,7 @@ export async function postRecall(fetchJSON, body, opts = {}) {
  */
 export async function buildRecallBlockDetailed(fetchJSON, cfg, query, options = {}) {
   const primary = await recallForPeer(fetchJSON, cfg, query, options);
+  if (primary.stage === "request_rejected") return primary;
 
   const legacyPeerId = String(options.legacyPeerId || "").trim();
   const actorPeerId = options.actorPeerId ?? cfg.peerId ?? "";
@@ -690,6 +679,7 @@ export async function buildRecallBlockDetailed(fetchJSON, cfg, query, options = 
 
   const log = options.log || (() => {});
   const legacy = await recallForPeer(fetchJSON, cfg, query, { ...options, actorPeerId: legacyPeerId });
+  if (legacy.error) return { ...(primary.block ? primary : legacy), error: legacy.error };
   if (!legacy.block) return primary;
   log("recall_legacy_peer_hit", { legacyPeerId });
   return {
@@ -701,9 +691,10 @@ export async function buildRecallBlockDetailed(fetchJSON, cfg, query, options = 
   };
 }
 
-/** The block alone, or null when nothing was injectable. */
+/** The block alone, with request errors reported to stderr. */
 export async function buildRecallBlock(fetchJSON, cfg, query, options = {}) {
-  const { block } = await buildRecallBlockDetailed(fetchJSON, cfg, query, options);
+  const { block, error } = await buildRecallBlockDetailed(fetchJSON, cfg, query, options);
+  if (error) console.error(error);
   return block || null;
 }
 
@@ -717,13 +708,13 @@ async function recallForPeer(fetchJSON, cfg, query, options = {}) {
   const trimmed = String(query || "").trim();
   if (!trimmed) return emptyRecall("no_results");
 
-  // Assembly happens server-side when the deployment offers the context face;
-  // older servers fall through to /recall, then to raw find.
+  // When Context is unavailable, fall back to /recall and then raw find.
   const serverBlock = await buildServerAssembledBlock(fetchJSON, cfg, trimmed, {
     ...options,
     actorPeerId,
     log,
   });
+  if (serverBlock?.error) return { ...emptyRecall("request_rejected"), error: serverBlock.error };
   if (serverBlock !== null) {
     if (!serverBlock) return emptyRecall("no_results");
     // The server rendered one budgeted unit, so nothing here degraded to a

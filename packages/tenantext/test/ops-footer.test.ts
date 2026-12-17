@@ -3,7 +3,7 @@ import { mock, test } from "node:test";
 import { chmod, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createCodexStatus } from "../extensions/codex-accounts/status.ts";
@@ -1293,6 +1293,49 @@ async function signInFile(home: string, time: number): Promise<string> {
   await utimes(path, time / 1000, time / 1000);
   return path;
 }
+async function agyLoginFixture(dir: string) {
+  const bin = await fakeAgy(dir, "bin", join(dir, "runs"), `
+    case "$*" in
+      "login --no-browser") exit "$LOGIN_EXIT" ;;
+      "login --status") echo PRIVATE; echo PRIVATE >&2; exit "$STATUS_EXIT" ;;
+      "-p /usage --output-format json") echo '${JSON.stringify(agyTwoPools)}' ;;
+      *) exit 99 ;;
+    esac`);
+  const tty = join(dir, "tty.mjs");
+  await writeFile(tty, 'for (const stream of [process.stdin, process.stdout]) Object.defineProperty(stream, "isTTY", { value: true });');
+  const env = { HOME: dir, PATH: bin, XDG_CACHE_HOME: join(dir, "cache"), PI_CODING_AGENT_DIR: join(dir, "profile") };
+  const path = join(env.XDG_CACHE_HOME, "claude-pi-footer", "antigravity-usage.json");
+  await mkdir(dirname(path), { recursive: true });
+  const now = Date.now();
+  const before = JSON.stringify({ attemptAt: now, backoffAt: now, backoffUntil: now + 6 * HOUR });
+  await writeFile(path, before);
+  const login = (loginExit: number, statusExit: number) => spawnSync(process.execPath, ["--import", tty,
+    join(import.meta.dirname, "../scripts/account.mjs"), "unused", "demo", "login", "antigravity", "--no-browser"],
+    { encoding: "utf8", env: { ...env, LOGIN_EXIT: String(loginExit), STATUS_EXIT: String(statusExit) } });
+  return { login, path, before, now };
+}
+test("account login antigravity replaces a recent claim and back-off with one shared rail reading", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "agy-login-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { login, path, now } = await agyLoginFixture(dir);
+  const result = login(0, 0);
+  assert.equal(result.status, 0);
+  assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE/);
+  const stored = JSON.parse(await readFile(path, "utf8"));
+  assert.ok(stored.attemptAt > now && stored.at >= stored.attemptAt);
+  assert.deepEqual(stored, { attemptAt: stored.attemptAt, at: stored.at,
+    windows: [{ name: "7d", percent: 37, resetsAt: Date.parse("2026-09-23T07:00:00Z") }],
+    other: [{ name: "Claude and GPT models", windows: [{ name: "7d", percent: 99.5, resetsAt: Date.parse("2026-09-28T07:00:00Z") }] }] });
+});
+test("account login antigravity leaves the cache untouched on cancellation or an unconfirmed login", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "agy-cancel-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { login, path, before } = await agyLoginFixture(dir);
+  assert.equal(login(130, 0).status, 2);
+  assert.equal(await readFile(path, "utf8"), before);
+  assert.equal(login(0, 1).status, 2);
+  assert.equal(await readFile(path, "utf8"), before);
+});
 test("antigravity runtime: off starts no agy; no agy on PATH or exit code 2 gives no row and no alert", async () => {
   const dir = await mkdtemp(join(tmpdir(), "agy-runtime-"));
   try {

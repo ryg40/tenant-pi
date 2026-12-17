@@ -1,4 +1,4 @@
-// GENERATED FROM examples/memory-plugin-shared/lib. DO NOT EDIT.
+// GENERATED FROM examples/agent-hook-plugin/lib. DO NOT EDIT.
 export interface OvHttpConfig {
   baseUrl?: string;
   endpoint?: string;
@@ -11,6 +11,7 @@ export interface OvHttpConfig {
 }
 
 export interface OvHttpRequestOptions {
+  signal?: AbortSignal;
   timeoutMs?: number;
   actorPeerId?: string;
 }
@@ -36,6 +37,7 @@ export function createOvHttp(
   cfg?: OvHttpConfig,
   options?: {
     defaultTimeoutMs?: number;
+    minTimeoutMs?: number;
     resolveActorPeerId?: () => string;
     identityHeaders?: boolean;
     extraHeaders?: Record<string, string>;

@@ -717,7 +717,7 @@ class UpdateTests(unittest.TestCase):
         package = run / "packages/openviking-pi"
         update.link_packages(run, package)
         (package / "tests").mkdir()
-        names = ["recall-deferred.test.mjs", "lifecycle.test.mjs", "future.test.mjs"]
+        names = ["host.test.mjs", "lifecycle.test.mjs", "future.test.mjs"]
         for name in names:
             (package / "tests" / name).touch()
         update.openviking_check(steps, package, env)

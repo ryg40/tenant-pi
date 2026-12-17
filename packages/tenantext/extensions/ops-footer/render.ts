@@ -1,6 +1,6 @@
 import { contextBar, freeBase, ink, segmentBar, type TextPart } from "../context-meter/bar.ts";
 import type { ContextState } from "../context-meter/snapshot.ts";
-import { freshness, safeText } from "./adapters.ts";
+import { currentGoogle, freshness, safeText } from "./adapters.ts";
 import { plainPaint, type Paint } from "./paint.ts";
 import type { Settings } from "./settings.ts";
 import type { ContextService, DashboardSnapshot, IntegrationSnapshot, StatusSnapshot } from "./types.ts";
@@ -64,6 +64,7 @@ export function quotaCandidates(quota: QuotaView, paint: Paint, aged: Aged, now:
     if (a.alert) return `${name} ${paintAlert(paint, a.alert, aged, "✗ error")}`;
     // A configured account with no login: dim text, never an alert. The low-only level drops it.
     if (a.login === false) return onlyLow ? undefined : `${name} ${paint.fg("dim", NO_LOGIN)}`;
+    if (a.state === "unknown" && a.label.trim() === "Google") return onlyLow ? undefined : `${name} ${paint.fg("dim", "unknown")}`;
     const windows = a.windows.filter(w => !onlyLow || w.alert);
     if (!windows.length) return undefined;
     // `padChips`: without color a chip before a later chip pads to the cells of the color chip, so a glyph moves no later chip.
@@ -130,7 +131,7 @@ function routeHome(quota: QuotaView, accounts: QuotaView["accounts"]): number {
 }
 /**
  * One quota row per provider family, in identity order: all Codex accounts on one row, then the Claude accounts, then Copilot,
- * Antigravity and OpenRouter. Only configured providers have accounts, so a Copilot-only machine gets one row.
+ * Google, Antigravity and OpenRouter. Only configured providers have accounts, so a Copilot-only machine gets one row.
  * With `stack` (the default) each Claude account has a row of its own, one below the other. Without it the Claude accounts share one row.
  * The accounts of a family share their row in identity order, ` · ` apart. Each account has the level of form that it has alone
  * on a row of that width. A family that does not fit wraps at an account boundary to a next row, so no account and no chip is cut.
@@ -536,7 +537,7 @@ export function detailedReport(data: DashboardSnapshot, context: ContextService,
   try { contextReport = context.report().split("\n").map(safeText).join("\n"); }
   catch { contextReport = "CTX report unavailable"; }
   const freshnessLine = (name: string, snapshot: StatusSnapshot) => `${name}: ${marker(snapshot, now)}; checked:${snapshot.checkedAt || "never"}; lifetime:${snapshot.staleAfter}ms; ${snapshot.summary}`;
-  const limits = data.limits;
+  const limits = data.limits, google = currentGoogle(data.google, now);
   const iso = (epoch: number) => new Date(epoch).toISOString();
   // Every configured Codex account gets a period line. The date is cached evidence: the line never names it a billing or renewal date.
   const periodLine = (a: NonNullable<typeof limits>["accounts"][number]) => {
@@ -567,6 +568,7 @@ export function detailedReport(data: DashboardSnapshot, context: ContextService,
       ...data.anthropic.accounts.map(a => `${a.label}: ${a.state}; ${windows(a) || "no windows"}`)].join("\n") : "ANTHROPIC not detected (see /anthropic-usage)",
     data.copilot ? [freshnessLine("COPILOT", data.copilot), `source:${data.copilot.source ?? "n/a"}; plan:${data.copilot.plan ?? "n/a"}`,
       ...data.copilot.accounts.map(a => `${a.label}: ${a.state}; ${a.windows.map(w => w.unavailable ? `${w.name} n/a` : `${w.name} ${Math.round(w.percent ?? 0)}%${w.entitlement !== undefined && w.remaining !== undefined ? ` (${Math.round(w.entitlement - w.remaining)}/${Math.round(w.entitlement)} used)` : ""}${w.resetsAt ? ` resets ${new Date(w.resetsAt).toISOString()} (in ${formatRelative(w.resetsAt - now)})` : ""}`).join("; ") || "no windows"}`)].join("\n") : "COPILOT not detected (see /copilot-usage)",
+    google ? [freshnessLine("GOOGLE", google), ...google.accounts.map(a => `${a.label}: ${a.state === "unknown" ? "unknown" : windows(a)}`)].join("\n") : "GOOGLE not detected",
     data.antigravity ? [freshnessLine("ANTIGRAVITY", data.antigravity), ...data.antigravity.accounts.map(a => `${a.label}: ${a.state}; ${windows(a) || "no windows"}`),
       ...data.antigravity.other.map(g => `Antigravity group ${safeText(g.name)}: ${windows(g) || "no windows"}`)].join("\n") : antigravityAbsentLine(data.antigravityAbsent, timeZone),
     data.openrouter ? [freshnessLine("OPENROUTER", data.openrouter), ...data.openrouter.accounts.map(a => `${a.label}: ${a.state}; ${windows(a) || "no windows"}${a.note ? `; ${a.note.full}` : ""}`)].join("\n")

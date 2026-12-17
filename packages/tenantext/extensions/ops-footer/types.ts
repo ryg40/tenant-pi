@@ -31,7 +31,7 @@ export interface IntegrationSnapshot extends StatusSnapshot {
 }
 export interface LimitsWindow {
   name: string; percent?: number; unavailable: boolean; resetsAt?: number; remaining?: number; entitlement?: number;
-  /** The text of a money chip in place of the percent, for example `$18.18` (OpenRouter). */ amount?: string;
+  /** Display text in place of the rounded percent, for example `$18.18` or `99.9%`. */ amount?: string;
 }
 /**
  * The saved subscription period end of a Codex account: cached evidence, never a billing date. `endsAt` is absent when the source
@@ -96,7 +96,9 @@ export interface DashboardSnapshot {
   copilot?: LimitsSnapshot & { source?: string; plan?: string };
   /** Anthropic subscription quota, one `Claude` account after every Codex account and before Copilot. Absent when no active credential gave a reading. */
   anthropic?: LimitsSnapshot & { source?: string; plan?: string };
-  /** Antigravity quota, one `Antigravity` account after Copilot: the Gemini group. `other`: the groups that only the report shows. Absent with no reading. */
+  /** Google AI Ultra's monthly allowance, separate from the weekly Antigravity pool. */
+  google?: LimitsSnapshot;
+  /** Antigravity quota, one `Antigravity` account after Google: the Gemini group. `other`: the groups that only the report shows. Absent with no reading. */
   antigravity?: LimitsSnapshot & { other: { name: string; windows: LimitsWindow[] }[] };
   /** Why the footer shows no `Antigravity` row; only `/ops-footer report` shows it. Absent with a row, or with no known reason. */
   antigravityAbsent?: AntigravityAbsence;
@@ -115,5 +117,7 @@ export const CODEX_STATUS = "tenantext:codex:status";
 export const CODEX_REFRESH = "tenantext:codex:refresh";
 export const COPILOT_STATUS = "tenantext:copilot:status";
 export const COPILOT_REFRESH = "tenantext:copilot:refresh";
+export const GOOGLE_STATUS = "tenantext:google-ultra:status";
+export const GOOGLE_REFRESH = "tenantext:google-ultra:refresh";
 export const ANTHROPIC_STATUS = "tenantext:anthropic:status";
 export const ANTHROPIC_REFRESH = "tenantext:anthropic:refresh";

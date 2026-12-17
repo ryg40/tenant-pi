@@ -2,6 +2,7 @@ import type { AnthropicStatusSnapshot } from "../anthropic-usage/status.ts";
 import { SLOTS as CLAUDE_ACCOUNT_SLOTS } from "../../shared/claude-accounts.mjs";
 import type { CodexStatusSnapshot } from "../codex-accounts/status.ts";
 import type { CopilotStatusSnapshot } from "../copilot-usage/status.ts";
+import type { GoogleStatus } from "../google-ultra-usage/status.ts";
 import { CLOCK_SKEW_MS, parseZonedTimestamp } from "../../src/period-end.ts";
 import { ANTIGRAVITY_POLL_MS, checkAntigravity, type AntigravityOptions, type AntigravityResult } from "./antigravity.ts";
 import { checkOpenRouter, dollars, OPENROUTER_POLL_MS, type OpenRouterOptions, type OpenRouterResult } from "./openrouter.ts";
@@ -157,6 +158,34 @@ export function codexStatus(value: unknown, now = Date.now(), lifetimeFloor = 0)
   if (!accounts.length && severity === "ok") severity = "unknown";
   return { state: severity, summary: severity, accounts, route, ...times(v, now, MAX_QUOTA_LIFETIME_MS, lifetimeFloor) };
 }
+/** No model names or free text cross the bus into the Google row. */
+export function googleStatus(value: unknown, now = Date.now()): LimitsSnapshot | undefined {
+  const v = record(value);
+  if (!v || (v.state !== "ok" && v.state !== "unknown")) return;
+  const status = value as Exclude<GoogleStatus, { state: "absent" }>;
+  const checkedAt = number(status.checkedAt, now) ?? 0;
+  const percent = status.state === "ok" ? number(status.remaining, 100) : undefined;
+  const resetsAt = status.state === "ok" ? number(status.resetsAt, 8.64e15) : undefined;
+  const available = checkedAt > 0 && percent !== undefined && resetsAt !== undefined && resetsAt > now;
+  const window: LimitsWindow = available
+    ? { name: "month", percent, amount: `${percent.toFixed(1)}%`, resetsAt, unavailable: false }
+    : { name: "month", unavailable: true };
+  const severity = available ? percent <= 10 ? "warning" : "ok" : "unknown";
+  return { state: severity, summary: severity, checkedAt, staleAfter: 300_000,
+    accounts: [{ label: "Google", order: 1050, state: available ? "ok" : "unknown", windows: [window] }],
+    route: { state: "unknown" } };
+}
+
+/** A poll can fall just before the five-minute limit. Show the age until the next poll, never cross a reset. */
+export function currentGoogle(snapshot: LimitsSnapshot | undefined, now: number): LimitsSnapshot | undefined {
+  if (!snapshot || snapshot.state === "unknown") return snapshot;
+  const account = snapshot.accounts[0], window = account.windows[0];
+  if ((window.resetsAt ?? 0) <= now) return googleStatus({ state: "unknown", checkedAt: snapshot.checkedAt }, now);
+  if (freshness(snapshot, now) === "fresh") return snapshot;
+  const minutes = Math.floor((now - snapshot.checkedAt) / 60_000);
+  return { ...snapshot, accounts: [{ ...account, windows: [{ ...window, amount: `${window.amount} (${minutes}m old)` }] }] };
+}
+
 /** Copilot quota as one `Copilot` account after the Codex accounts. `absent` or a malformed value clears the meter. */
 export function copilotStatus(value: unknown, now = Date.now(), lifetimeFloor = 0): (LimitsSnapshot & { source?: string; plan?: string }) | undefined {
   const v = record(value);

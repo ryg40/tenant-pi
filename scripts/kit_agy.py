@@ -226,6 +226,8 @@ AGENT_MAIL_COPY = Path(".local", "share", "tenant-pi", "agent-mail", "agent_mail
 SANDBOX_SKILLS = ("herdr", "dummies", "okknow", "heliumpublic", "memory-search", "agent-mail")
 PLUGIN_CACHE = Path(".claude", "plugins", "cache", "openviking", "openviking-memory")
 PROXY = Path("servers", "mcp-proxy.mjs")
+# The hook loader needs one complete module set. The pending queue is optional.
+OV_MODULES = ("agent-hook-runtime.mjs", "session-model.mjs", "capture-utils.mjs", "input-filters.mjs")
 # The OpenViking hooks: (event, file, timeout in seconds).
 OV_HOOKS = (("SessionStart", "openviking-session-start.mjs", 20),
             ("PreInvocation", "openviking-prompt-recall.mjs", 20),
@@ -433,7 +435,7 @@ def compare_versions(a, b):
 
 
 def plugin_root(home):
-    """The OpenViking Claude Code plugin folder with its MCP proxy, or None."""
+    """The OpenViking Claude Code plugin folder with its proxy and hook modules, or None."""
     if os.environ.get("AGY_OV_PLUGIN_ROOT"):
         root = Path(os.environ["AGY_OV_PLUGIN_ROOT"])
     else:
@@ -446,7 +448,11 @@ def plugin_root(home):
         if not versions:
             return None
         root = base / versions[-1]
-    return root if (root / PROXY).is_file() else None
+    if (root / PROXY).is_file():
+        for folder in (root / "lib", root / "scripts" / "shared"):
+            if all((folder / name).is_file() for name in OV_MODULES):
+                return root
+    return None
 
 
 def base_dir(env, name, fallback):

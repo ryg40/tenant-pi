@@ -18,6 +18,7 @@ export interface OVConfig {
   /** The pre-git workspace id, when it differs — recall still reaches it. */
   legacyPeerId: string;
   userAgent: string;
+  mcpToolCallTimeoutMs: number;
   harness: string;
   workspacePeer: boolean;
   recallPeerScope: "actor" | "all";
@@ -39,8 +40,8 @@ export interface OVConfig {
   skillCatalogTokenBudget: number;
   resumeContextBudget: number;
   resumeArchiveInject: boolean;
+  sessionHistoryPointer: boolean;
   commitTokenThreshold: number;
-  commitKeepRecentCount: number;
   takeoverEnabled: boolean;
   takeoverTokenThreshold: number;
   takeoverKeepRecentTurns: number;

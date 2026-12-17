@@ -68,7 +68,7 @@ The approval card of a `codemode` call shows only `codemode/codemode`. Press `ct
 ## Preconditions
 
 - The folder `~/.gemini/config` exists. It exists after `agy` ran one time and the user signed in. Without it, the installer prints one line and creates nothing.
-- The OpenViking parts need the OpenViking Claude Code plugin: `~/.claude/plugins/cache/openviking/openviking-memory/<version>/servers/mcp-proxy.mjs`. The installer takes the newest version folder. Without the plugin, it writes no OpenViking part, removes its own older ones, and prints one line. The kit does not install the plugin.
+- The OpenViking parts need the OpenViking Claude Code plugin: `~/.claude/plugins/cache/openviking/openviking-memory/<version>/servers/mcp-proxy.mjs`. The installer takes the newest version folder. The installer and hooks look for the hook modules in `lib/` first, then in `scripts/shared/`. They require one complete set in one folder. Without the plugin, it writes no OpenViking part, removes its own older ones, and prints one line. The kit does not install the plugin.
 
 ## Remove
 

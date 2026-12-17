@@ -78,3 +78,12 @@ test("OPENVIKING_PI_TOOLS registers only the named tools; no list registers all"
     assert.deepEqual(register(tools, { env }).names, tools.map((tool) => "openviking_" + tool.name));
   }
 });
+
+test("rejects malformed wire schemas when compiling the catalogue", () => {
+  for (const schema of [
+    { type: "object", properties: { value: null } },
+    { type: "object", required: "value" },
+  ]) {
+    assert.throws(() => register([{ name: "broken", inputSchema: schema }]));
+  }
+});

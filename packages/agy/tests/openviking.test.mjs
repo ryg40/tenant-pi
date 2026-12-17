@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
-	COMMIT_MISS_LIMIT, filteredState, parseTranscript, stepsToTurns, sweepIdleCommits, withStateLock, writeState,
+	COMMIT_MISS_LIMIT, filteredState, loadPlugin, parseTranscript, stepsToTurns, sweepIdleCommits, withStateLock, writeState,
 } from "../hooks/openviking-lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -40,6 +40,28 @@ test("transcript conversion keeps the user text and the final assistant text of 
 			{ user: "Third prompt, still running.", assistant: null },
 		],
 	);
+});
+
+test("OpenViking loads lib first and falls back to scripts/shared in an older plugin", async () => {
+	const root = await mkdtemp(join(tmpdir(), "agy-ov-layout-"));
+	const saved = process.env.AGY_OV_PLUGIN_ROOT;
+	process.env.AGY_OV_PLUGIN_ROOT = root;
+	try {
+		for (const layout of ["scripts/shared", "lib"]) {
+			const dir = join(root, layout);
+			await mkdir(dir, { recursive: true });
+			const modules = ["agent-hook-runtime", "session-model", "capture-utils", "input-filters"];
+			for (const [index, name] of modules.entries()) {
+				await writeFile(join(dir, name + ".mjs"), `export const source${index} = "${layout}";\n`);
+			}
+			const plugin = await loadPlugin();
+			for (const index of modules.keys()) assert.equal(plugin[`source${index}`], layout);
+		}
+	} finally {
+		if (saved === undefined) delete process.env.AGY_OV_PLUGIN_ROOT;
+		else process.env.AGY_OV_PLUGIN_ROOT = saved;
+		await rm(root, { recursive: true, force: true });
+	}
 });
 
 test("each OpenViking hook fails open when the plugin folder is gone", async () => {

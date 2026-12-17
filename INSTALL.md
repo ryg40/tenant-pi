@@ -173,17 +173,17 @@ In a terminal, `install.sh` shows one screen (`--tui`). The screen replaces the 
 │ (x) context-meter        yes  on  =keep    ││       request can cost money.  │
 │ ( ) ops-footer           yes  off  off     ││       Pi writes sessions and   │
 │ (x) copilot-usage        yes  on  =keep    ││       logins into the profile  │
-│ (x) anthropic-usage      yes  on  =keep    ││       and can download a       │
-│ (x) doctor               yes  on  =keep    ││       missing search tool. The │
-│ (x) resources            yes  on  =keep    ││       installer does not       │
-│ (x) command-rules        yes  on  =keep    ││       install Pi; install it   │
-│ (x) next-prompt          yes  on  =keep    ││       at the pin first.        │
-│ (x) cross-session-recall yes  on  =keep    ││ Off   No Pi session starts     │
-│─ Memory ───────────────────────────────────││       with this profile. Core  │
-│ [ ] hermes               no   -    off     ││       cannot be turned off.    │
-│ [ ] wiki                 no   -    off     ││ State installed, active        │
+│ (x) google-ultra-usage   yes  on  =keep    ││       and can download a       │
+│ (x) anthropic-usage      yes  on  =keep    ││       missing search tool. The │
+│ (x) doctor               yes  on  =keep    ││       installer does not       │
+│ (x) resources            yes  on  =keep    ││       install Pi; install it   │
+│ (x) command-rules        yes  on  =keep    ││       at the pin first.        │
+│ (x) next-prompt          yes  on  =keep    ││ Off   No Pi session starts     │
+│ (x) cross-session-recall yes  on  =keep    ││       with this profile. Core  │
+│─ Memory ───────────────────────────────────││       cannot be turned off.    │
+│ [ ] hermes               no   -    off     ││ State installed, active        │
 └──────────────────────────────────────────v─┘└─────────────────── d more 1/2 ─┘
- +install 0  ^upgrade 1  =keep 20  -remove 0  off 19
+ +install 0  ^upgrade 1  =keep 21  -remove 0  off 19
  Up/Dn move  Space toggle  a all  n none  ? help  Enter plan  q abort
 ```
 

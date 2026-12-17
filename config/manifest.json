@@ -200,7 +200,7 @@
         },
         {
           "code": "sibling_extension_imports",
-          "fact": "The only runtime import is a file import of context-meter/service.ts. The imports of codex-accounts, copilot-usage and anthropic-usage files are type imports. The two extensions ops-footer and context-meter exchange ownership events. The requirement of context-meter is a safe choice, not a proven need."
+          "fact": "The only runtime import is a file import of context-meter/service.ts. The imports of codex-accounts, copilot-usage, google-ultra-usage and anthropic-usage files are type imports. The two extensions ops-footer and context-meter exchange ownership events. The requirement of context-meter is a safe choice, not a proven need."
         },
         {
           "code": "kit_test_missing",
@@ -226,6 +226,37 @@
       "resources": {
         "extensions": [
           "extensions/copilot-usage/index.ts"
+        ],
+        "skills": [],
+        "prompts": [],
+        "themes": []
+      },
+      "env": [],
+      "gaps": [
+        {
+          "code": "pi_line_unqualified",
+          "fact": "No test in this repository loads the component with the kit pin."
+        },
+        {
+          "code": "kit_test_missing",
+          "fact": "No unit test of the kit loads the component. The profile-load step of scripts/pi_update.py qualify resolves it in a profile of install.sh, with the Pi of the qualification."
+        }
+      ]
+    },
+    "google-ultra-usage": {
+      "source": {
+        "kind": "tree",
+        "path": "packages/tenantext"
+      },
+      "status": "unverified",
+      "requires": [
+        "core"
+      ],
+      "owner": "tenantext",
+      "license": "MIT",
+      "resources": {
+        "extensions": [
+          "extensions/google-ultra-usage/index.ts"
         ],
         "skills": [],
         "prompts": [],
@@ -307,7 +338,7 @@
         },
         {
           "code": "sibling_extension_imports",
-          "fact": "The checks import files of codex-accounts, copilot-usage and anthropic-usage and report on extensions that are not enabled."
+          "fact": "The checks import files of codex-accounts, copilot-usage, google-ultra-usage and anthropic-usage and report on extensions that are not enabled."
         },
         {
           "code": "kit_test_missing",
@@ -922,7 +953,7 @@
         },
         {
           "code": "server_required",
-          "fact": "The extension needs an OpenViking server with viking://~ home alias support. The endpoint and the key resolve from OPENVIKING_* variables, ~/.openviking/ovcli.conf or ~/.openviking/ov.conf; the kit writes none of them and has no field for them. Context takeover, off by default, trims history only when the server confirms Working Memory for the commit; OpenViking v0.5.0 and later do. OpenViking v0.5.2 and later answer a root key on /mcp with HTTP 403, so the openviking_* tools need a user or admin key."
+          "fact": "The extension needs an OpenViking server with viking://~ home alias support. The endpoint and the key resolve from OPENVIKING_* variables, ~/.openviking/ovcli.conf or ~/.openviking/ov.conf; the kit writes none of them and has no field for them. Context takeover, off by default, trims history only when the server confirms Working Memory for the commit; OpenViking v0.5.0 and later do. OpenViking rejects root keys on /mcp (HTTP 403 since v0.5.2), so the openviking_* tools need a user or admin key. Optional secret sealing needs server v0.5.7 or later."
         },
         {
           "code": "package_runtime_unverified",

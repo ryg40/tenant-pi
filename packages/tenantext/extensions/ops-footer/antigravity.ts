@@ -129,14 +129,17 @@ function read(path: string): Stored {
   return { at, attemptAt: finite(v.attemptAt), backoffAt: finite(v.backoffAt), backoffUntil: finite(v.backoffUntil),
     ...(at !== undefined ? { reading: { windows: storedWindows(v.windows), other } } : {}) };
 }
-/** A rename replaces the file in one step, so a reader never sees half a file. A file that cannot be written does not stop the row. */
-function save(path: string, value: unknown): void {
+/** Replace the file in one step. A failed write stops a login refresh but not the regular footer row. */
+function save(path: string, value: unknown, required: boolean): void {
   const temporary = `${path}.${process.pid}.tmp`;
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 });
     renameSync(temporary, path);
-  } catch { try { unlinkSync(temporary); } catch { /* no temporary file */ } }
+  } catch (error) {
+    try { unlinkSync(temporary); } catch { /* no temporary file */ }
+    if (required) throw error;
+  }
 }
 const plain = (windows: LimitsWindow[]) => windows.map(w => ({ name: w.name, percent: w.percent, ...(w.resetsAt !== undefined ? { resetsAt: w.resetsAt } : {}) }));
 /** The good reading of the shared file, without a back-off. */
@@ -148,8 +151,9 @@ const readingPart = (stored: Stored) => stored.reading && stored.at !== undefine
  * both start the back-off.
  */
 type RunResult = { code?: number; stdout: string; signIn: boolean } | undefined;
+type Track = (stop: () => void) => () => void;
 /** Run `agy` with no shell. A sign-in request on stderr stops it at once; the browser of `agy` may have opened by then. */
-function runAgy(command: string, env: NodeJS.ProcessEnv, track: (stop: () => void) => () => void): Promise<RunResult> {
+function runAgy(command: string, env: NodeJS.ProcessEnv, track: Track): Promise<RunResult> {
   return new Promise(resolve => {
     let untrack = () => {}, disposed = false, signIn = false, seen = "";
     const child = execFile(command, ["-p", "/usage", "--output-format", "json"], { timeout: AGY_RUN_MS, maxBuffer: 256 * 1024, windowsHide: true, env }, (error, stdout, stderr) => {
@@ -176,19 +180,28 @@ export interface AntigravityOptions {
   /** The setting `antigravityUsage`. `auto` (the default) runs `agy` only when its sign-in file exists; `on` skips that check. */
   usage?: "auto" | "on";
 }
+/** A new login invalidates even a recent reading. Replace it and any back-off with the new claim in one write. */
+export function refreshAntigravity(): Promise<AntigravityResult> {
+  return pollAntigravity(() => () => {}, { usage: "on" }, true);
+}
+
 /**
  * The Antigravity reading, through the shared file. In `auto`, no sign-in file gives no run. A back-off in the shared file gives
  * no row and no run, until it ends or the sign-in file changes after its start. A claim `attemptAt` younger than
  * `ANTIGRAVITY_POLL_MS` gives the last reading with no run; otherwise this session claims the run. `track` receives a stop
  * function so dispose can end a running `agy`.
  */
-export async function checkAntigravity(track: (stop: () => void) => () => void = () => () => {}, options: AntigravityOptions = {}): Promise<AntigravityResult> {
+export function checkAntigravity(track: Track = () => () => {}, options: AntigravityOptions = {}): Promise<AntigravityResult> {
+  return pollAntigravity(track, options, false);
+}
+
+async function pollAntigravity(track: Track, options: AntigravityOptions, afterLogin: boolean): Promise<AntigravityResult> {
   const env = options.env ?? process.env, clock = options.now ?? Date.now, home = homeOf(env, options.home);
   const command = agyCommand(env);
   if (!command) return { kind: "none", reason: "no-agy" };
   const signedIn = antigravitySignInMtime(home);
   if ((options.usage ?? "auto") === "auto" && signedIn === undefined) return { kind: "none", reason: "no-sign-in" };
-  const path = antigravityReadingPath(env, home), stored = read(path), now = clock();
+  const path = antigravityReadingPath(env, home), stored: Stored = afterLogin ? {} : read(path), now = clock();
   const { backoffAt, backoffUntil } = stored;
   // A back-off from a clock that went back, or longer than the back-off time, does not hold.
   if (backoffAt !== undefined && backoffUntil !== undefined && backoffAt <= now && now < backoffUntil && backoffUntil - backoffAt <= ANTIGRAVITY_BACKOFF_MS
@@ -200,22 +213,24 @@ export async function checkAntigravity(track: (stop: () => void) => () => void =
   if (!ended && since >= 0 && since < ANTIGRAVITY_POLL_MS) {
     return last.kind === "failed" && since < AGY_CLAIM_RUNNING_MS ? { kind: "failed", retryMs: ANTIGRAVITY_RETRY_MS } : last;
   }
-  save(path, { ...readingPart(stored), attemptAt: now });
+  save(path, { ...readingPart(stored), attemptAt: now }, afterLogin);
   const result = await runAgy(command, env, track);
   const done = clock();
+  // Do not publish a result from before a newer login.
+  if ((read(path).attemptAt ?? now) > now) return { kind: "failed" };
   if (result?.signIn) {
     // A sign-in request, or no answer in time: no session runs `agy` again before the back-off ends, so no new browser tab opens.
-    save(path, { attemptAt: now, backoffAt: now, backoffUntil: now + ANTIGRAVITY_BACKOFF_MS });
+    save(path, { attemptAt: now, backoffAt: now, backoffUntil: now + ANTIGRAVITY_BACKOFF_MS }, afterLogin);
     return { kind: "none", reason: "back-off", until: now + ANTIGRAVITY_BACKOFF_MS };
   }
   if (result?.code === AGY_NO_ACCOUNT) {
     // An API-key sign-in has no account quota: an empty reading, so every session drops the row.
-    save(path, { attemptAt: now, at: done, windows: [], other: [] });
+    save(path, { attemptAt: now, at: done, windows: [], other: [] }, afterLogin);
     return { kind: "none", reason: "api-key" };
   }
   let reading: AntigravityReading | undefined;
   if (result?.code === 0) try { reading = parseAntigravityUsage(JSON.parse(result.stdout)); } catch { /* not JSON */ }
   if (!reading) return last;
-  save(path, { attemptAt: now, at: done, windows: plain(reading.windows), other: reading.other.map(g => ({ name: g.name, windows: plain(g.windows) })) });
+  save(path, { attemptAt: now, at: done, windows: plain(reading.windows), other: reading.other.map(g => ({ name: g.name, windows: plain(g.windows) })) }, afterLogin);
   return { kind: "reading", at: done, reading };
 }

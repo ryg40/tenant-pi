@@ -129,10 +129,10 @@ class SafetyTests(unittest.TestCase):
     def mutations(self):
         return [(args, cwd) for name, args, cwd, _ in self.calls if name == "devvm" and args[0] != "ls"]
 
-    def fail_verification(self):
+    def fail_verification(self, home_host="example"):
         (self.home / "rules").write_text(json.dumps([host + ":443" for host in vm.HOSTS]))
         (self.home / "guest-verify").touch()
-        self.assertNotEqual(self.invoke("test", "--home-host", "example"), 0)
+        self.assertNotEqual(self.invoke("test", "--home-host", home_host), 0)
 
     def test_failed_guest_names_check(self):
         self.fail_verification()
@@ -145,12 +145,24 @@ class SafetyTests(unittest.TestCase):
         scanner.chmod(0o700)
         rules = self.home / "tenant-pi/scripts/host-values.regex"
         rules.parent.mkdir(parents=True)
-        rules.touch()
+        home_host = "home-marker"
+        private_address = ".".join(str(part) for part in (10, 22, 33, 44))
+        rules.write_text(f"private marker {private_address}\n")
         key = secrets.token_hex(32)
         escaped = "".join(f"\\u{ord(c):04x}" for c in key)
         encoded = base64.b64encode(bytes(range(224, 256))).decode()
-        message = dict(role="toolResult", toolName="openviking_remember",
-                       content=[dict(type="text", text=key), dict(type="text", text=encoded)])
+        tool_secret = "sk-" + secrets.token_hex(16)
+        error_text = f"request failed for {home_host} at {private_address}: {tool_secret}"
+        safe_error = vm.Guest.sanitize_tool_error(
+            error_text, (home_host,), (vm.re.compile(private_address),))
+        diagnostic = "guest: turn.tool duplicate=False expected=True error=True error_text="
+        self.assertTrue(vm.Guest.diagnostic(diagnostic + safe_error, (home_host,),
+                                            (vm.re.compile(private_address),)))
+        self.assertFalse(vm.Guest.diagnostic(diagnostic + error_text, (home_host,),
+                                             (vm.re.compile(private_address),)))
+        message = dict(role="toolResult", toolName="openviking_remember", isError=True,
+                       content=[dict(type="text", text=error_text), dict(type="text", text=key),
+                                dict(type="text", text=encoded)])
         line = json.dumps(dict(type="message", message=message)).replace(key, escaped)
         (self.home / "trial.jsonl").write_text(line + "\n")
         (self.home / "openviking").mkdir()
@@ -160,13 +172,130 @@ class SafetyTests(unittest.TestCase):
         docker = self.home / "docker"
         docker.write_text("#!" + sys.executable + f"\nprint({server!r})\n")
         docker.chmod(0o700)
-        self.fail_verification()
+        self.fail_verification(home_host)
         logs = self.home / "vms/core-test-logs"
         saved = b"".join(path.read_bytes() for path in logs.rglob("*") if path.is_file())
         self.assertIn(b"openviking_remember", saved)
         self.assertIn(b"extraction_failed", saved)
         self.assertIn(b"degraded", saved)
-        self.assertFalse(any(value.encode() in saved for value in (key, escaped, encoded)))
+        self.assertIn(b"tool_error", saved)
+
+        # The Mac-side save must filter an untrusted guest record itself.
+        raw_record = json.dumps({
+            "type": "message",
+            "timestamp": "2026-12-16T00:00:00.123Z",
+            "role": "toolResult",
+            "toolName": "openviking_remember",
+            "isError": True,
+            "text_lengths": [len(error_text)],
+            "tool_error": error_text,
+        })
+        host_trial = vm.Trial()
+        host_trial.folder = self.folder
+        host_trial.home_hosts = (home_host,)
+        host_trial.verified_config = vm.vm_config(self.row)
+        host_trial.inventory = lambda: ([self.row], self.row)
+        host_trial.sample = lambda: None
+        host_trial.guest = lambda *args: json.dumps([raw_record])
+        host_trial.host_address_patterns = lambda: [vm.re.compile(vm.re.escape(private_address))]
+        clean_run = secrets.token_hex(4)
+        host_trial.save_logs(clean_run)
+        clean_path = next((self.home / "vms/core-test-logs").glob(f"*-{clean_run}/openviking.log"))
+        clean_record = json.loads(clean_path.read_text())
+        self.assertTrue(clean_record.get("tool_error"))
+
+        host_trial.host_address_patterns = lambda: None
+        closed_run = secrets.token_hex(4)
+        host_trial.save_logs(closed_run)
+        closed_path = next((self.home / "vms/core-test-logs").glob(f"*-{closed_run}/openviking.log"))
+        self.assertNotIn("tool_error", json.loads(closed_path.read_text()))
+
+        saved = b"".join(path.read_bytes() for path in logs.rglob("*") if path.is_file())
+        leaked = [label for label, value in zip(
+            ("key", "escaped", "encoded", "home", "address", "token"),
+            (key, escaped, encoded, home_host, private_address, tool_secret), strict=True)
+                  if value.encode() in saved]
+        self.assertFalse(leaked, leaked)
+
+    def test_memory_diagnostics_keep_only_allowlisted_fields(self):
+        task_result = {
+            "memory_extraction": {
+                "skipped": 1,
+                "skipped_operations": [{
+                    "memory_type": "preferences", "reason_code": "parse_error",
+                    "reason": "do not save free text", "uri": "private reference marker", "page_id": 412,
+                }],
+            },
+            "archive_uri": "viking://archive-marker",
+            "code": "INTERNAL",
+        }
+        memory_diff = {
+            "trace_id": "private identity marker",
+            "operations": {
+                "adds": [{"after": "private memory text", "uri": "private path marker"}],
+                "updates": [{"before": "old free text", "after": "new free text"}],
+                "deletes": [],
+            },
+        }
+        guest = object.__new__(vm.Guest)
+        with patch.object(vm.Guest, "openviking_get", autospec=True,
+                          side_effect=[{"status": "failed", "result": task_result}, json.dumps(memory_diff)]) as get:
+            diagnostic = guest.memory_commit_diagnostic("task_id=task-marker")
+        raw = json.dumps({"type": "memory_diagnostic", **diagnostic})
+        saved = vm.Guest.filter_log(raw, vm.Guest.session_record)
+        self.assertEqual(json.loads(saved), {
+            "type": "memory_diagnostic",
+            "skipped": 1,
+            "skipped_ops": [{"kind": "preferences", "reason": "parse_error"}],
+            "diff": {"add": 1, "edit": 1, "delete": 0},
+            "task_status": "failed",
+            "task_error_code": "INTERNAL",
+        })
+        spend = {
+            "type": "spend_diagnostic",
+            "models": [
+                {"alias": "pilot", "requests": 3, "failures": 1,
+                 "errors": [{"class": "APIError", "status": 429, "count": 1}]},
+                {"alias": "archivist", "requests": 2, "failures": 0, "errors": []},
+                {"alias": "vector", "requests": "unavailable", "failures": "unavailable",
+                 "errors": "unavailable"},
+            ],
+        }
+        self.assertEqual(json.loads(vm.Guest.filter_log(json.dumps(spend))), spend)
+        self.assertTrue(vm.Guest.diagnostic(
+            "guest: memory_check.remember memories_extracted=0 timeout=False skipped=1 "
+            "skipped_ops=preferences:parse_error diff=add:1,edit:1,delete:0"))
+
+    def test_extraction_retries_keep_only_known_fields_in_both_filters(self):
+        logger = "openviking.session.memory.extract_loop"
+        header = f"2026-12-16T00:00:00.123Z INFO {logger} pid=42 request_id=- trace_id=- message="
+        retry = "memory operations parse failed; retrying"
+        exhausted = "memory operations parse exhausted; returning empty result"
+        exhausted_detail = "memory operations parse exhausted error_code=budget_exhausted attempt=3 retry_limit=3"
+
+        def filtered(message):
+            raw = header + json.dumps(message) + " degraded=true"
+            guest = vm.Guest.filter_log(raw, vm.Guest.server_record)
+            self.assertNotIn("private", guest)
+            saved = vm.Guest.filter_log(guest)
+            self.assertNotIn("private", saved)
+            return json.loads(saved)
+
+        row = filtered(f"{retry} error_code=parse_error attempt=2 retry_limit=4 private detail")
+        self.assertEqual((row["logger"], row["message"]), (logger, retry))
+        self.assertEqual((row["error_code"], row["attempt"], row["retry_limit"]), ("parse_error", 2, 4))
+        row = filtered(exhausted)
+        self.assertEqual((row["logger"], row["message"]), (logger, exhausted))
+        row = filtered(exhausted_detail + " private detail")
+        self.assertEqual((row["logger"], row["message"]), (logger, exhausted))
+        self.assertEqual((row["error_code"], row["attempt"], row["retry_limit"]),
+                         ("budget_exhausted", 3, 3))
+        self.assertNotIn("error_code", filtered(f"{retry} error_code=private attempt=1 retry_limit=2"))
+        task_log = ("2026-12-16T00:00:00.123Z ERROR openviking.session.session "
+                    "pid=42 request_id=- trace_id=- "
+                    'message="session memory extraction failed session_hash=marker error_type=RuntimeError"')
+        task = json.loads(vm.Guest.filter_log(task_log, vm.Guest.server_record))
+        self.assertEqual((task["event"], task["error"]), ("extraction_failed", "RuntimeError"))
 
     def test_key_only_on_receiver_stdin_even_on_failure(self):
         marker = secrets.token_hex(24)

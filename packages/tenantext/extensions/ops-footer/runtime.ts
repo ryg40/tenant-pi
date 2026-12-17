@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { antigravityStatus, anthropicStatus, codexStatus, copilotStatus, HealthAdapter, openrouterStatus, integrationStatus, languageStatus, publicStatuses, unknown } from "./adapters.ts";
+import { antigravityStatus, anthropicStatus, codexStatus, copilotStatus, googleStatus, HealthAdapter, openrouterStatus, integrationStatus, languageStatus, publicStatuses, unknown } from "./adapters.ts";
 import { collectSession } from "./collector.ts";
 import { GitAdapter } from "./git.ts";
 import { MemoryTracker, vikingCounters } from "./memory.ts";
@@ -13,7 +13,7 @@ import { themePaint } from "./paint.ts";
 import { defaultLayout, hasRowsAbove, isLayoutName, layoutNames, layouts, type LayoutName } from "./layouts/index.ts";
 import { detailedReport, FooterRenderer } from "./render.ts";
 import { defaults, ensureSettings, loadSettings, saveSettings, settingsPath, type Settings } from "./settings.ts";
-import { ANTHROPIC_REFRESH, ANTHROPIC_STATUS, CODEX_REFRESH, CODEX_STATUS, COPILOT_REFRESH, COPILOT_STATUS, INTEGRATION_STATUS, OWNERSHIP, OWNERSHIP_QUERY,
+import { ANTHROPIC_REFRESH, ANTHROPIC_STATUS, CODEX_REFRESH, CODEX_STATUS, COPILOT_REFRESH, COPILOT_STATUS, GOOGLE_REFRESH, GOOGLE_STATUS, INTEGRATION_STATUS, OWNERSHIP, OWNERSHIP_QUERY,
   type AgentState, type ServrServer, type ContextService, type DashboardSnapshot, type IntegrationSnapshot, type IntegrationSource, type OkknowState } from "./types.ts";
 
 export interface RuntimeDependencies {
@@ -89,7 +89,7 @@ export function installOpsFooter(pi: ExtensionAPI, dependencies: RuntimeDependen
   function refreshLocal() {
     if (!ctx || closed) return;
     const session = collectSession(pi, ctx, currentState(), startedIn ?? ctx.cwd);
-    data = { session, git: git?.snapshot ?? data?.git ?? unknown("not checked"), limits: data?.limits, copilot: data?.copilot, anthropic: data?.anthropic, antigravity: data?.antigravity,
+    data = { session, git: git?.snapshot ?? data?.git ?? unknown("not checked"), limits: data?.limits, copilot: data?.copilot, google: data?.google, anthropic: data?.anthropic, antigravity: data?.antigravity,
       antigravityAbsent: data?.antigravityAbsent, openrouter: data?.openrouter, openrouterAbsent: data?.openrouterAbsent,
       integrations: [], extensionStatuses: data?.extensionStatuses ?? 0, conflict: data?.conflict ?? false };
     refreshStatuses();
@@ -142,6 +142,7 @@ export function installOpsFooter(pi: ExtensionAPI, dependencies: RuntimeDependen
     lastExternal = Date.now();
     pi.events.emit(CODEX_REFRESH, undefined);
     pi.events.emit(COPILOT_REFRESH, undefined);
+    pi.events.emit(GOOGLE_REFRESH, undefined);
     pi.events.emit(ANTHROPIC_REFRESH, undefined);
     const currentGeneration = generation;
     const adapter = health;
@@ -290,6 +291,10 @@ export function installOpsFooter(pi: ExtensionAPI, dependencies: RuntimeDependen
     if (!started || closed || !data) return;
     // A malformed or `absent` snapshot clears the meter; the footer never shows a Copilot group it cannot fill.
     data.copilot = copilotStatus(value, Date.now(), quotaLifetimeFloor(settings)); bump();
+  }));
+  cleanups.push(pi.events.on(GOOGLE_STATUS, value => {
+    if (!started || closed || !data) return;
+    data.google = googleStatus(value); bump();
   }));
   cleanups.push(pi.events.on(ANTHROPIC_STATUS, value => {
     if (!started || closed || !data) return;

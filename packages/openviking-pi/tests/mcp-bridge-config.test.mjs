@@ -1,5 +1,7 @@
 /** MCP and REST share the resolved server, credentials and actor peer. */
 
+// First: the modules below read the home as they load.
+import "./testing/temp-home.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -8,7 +10,7 @@ import { tmpdir } from "node:os";
 
 import { loadConfig, buildBridgeProxyConfig } from "../config.ts";
 import { OVClient } from "../client.ts";
-import { toMcpProxyConfig } from "../shared/mcp-proxy-config.mjs";
+import { MCP_PROXY_ENV_VARS, toMcpProxyConfig } from "../shared/mcp-proxy-config.mjs";
 
 const MANAGED_ENV = [
   "OPENVIKING_CREDENTIAL_SOURCE",
@@ -29,6 +31,7 @@ const MANAGED_ENV = [
   "OPENVIKING_DEBUG_LOG",
   "OV_DEBUG_LOG",
   "OPENVIKING_TIMEOUT_MS",
+  "OPENVIKING_MCP_TOOL_CALL_TIMEOUT_MS",
   "OPENVIKING_EXTRA_HEADERS",
 ];
 
@@ -66,9 +69,6 @@ async function withConfig({ env = {}, plugin = {} } = {}, fn) {
 
 /**
  * What `OVClient` sends for one request, as the server would see it.
- *
- * `health()` is the first call `start()` makes and the one every session makes,
- * so it is the honest sample of the REST side of the connection.
  */
 async function restRequest(cfg) {
   const originalFetch = globalThis.fetch;
@@ -81,7 +81,7 @@ async function restRequest(cfg) {
     });
   };
   try {
-    assert.equal(await new OVClient(cfg).health(), true);
+    assert.equal((await new OVClient(cfg).fetchJSON("/health")).ok, true);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -93,7 +93,7 @@ async function restRequest(cfg) {
 // Server
 // ---------------------------------------------------------------------------
 
-test("the bridge's MCP URL is the REST client's base URL plus /mcp", async () => {
+test("the bridge resolves its MCP URL and tool-call timeout", async () => {
   // The trailing slash is the interesting part: the REST client trims it and
   // `buildMcpProxyConfig` trims it again, so neither side can end up with a
   // doubled separator that a strict reverse proxy would 404.
@@ -104,6 +104,22 @@ test("the bridge's MCP URL is the REST client's base URL plus /mcp", async () =>
     assert.equal(rest.url, "http://127.0.0.1:1933/health");
     assert.equal(bridge.mcpUrl, `${rest.baseUrl}/mcp`);
     assert.equal(bridge.mcpUrl, "http://127.0.0.1:1933/mcp");
+    assert.equal(cfg.mcpToolCallTimeoutMs, 60000);
+    assert.equal(bridge.mcpToolCallTimeoutMs, 60000);
+    assert.ok(MCP_PROXY_ENV_VARS.includes("OPENVIKING_MCP_TOOL_CALL_TIMEOUT_MS"));
+  });
+
+  await withConfig({ plugin: { mcpToolCallTimeoutMs: 42000 } }, async (cfg) => {
+    assert.equal(cfg.mcpToolCallTimeoutMs, 42000);
+    assert.equal(buildBridgeProxyConfig(cfg).mcpToolCallTimeoutMs, 42000);
+  });
+
+  await withConfig({
+    plugin: { mcpToolCallTimeoutMs: 42000 },
+    env: { OPENVIKING_MCP_TOOL_CALL_TIMEOUT_MS: "30000" },
+  }, async (cfg) => {
+    assert.equal(cfg.mcpToolCallTimeoutMs, 30000);
+    assert.equal(buildBridgeProxyConfig(cfg).mcpToolCallTimeoutMs, 30000);
   });
 });
 

@@ -132,6 +132,7 @@ OWN_SWITCHES = {"context-meter": ("context-meter/settings.json", "enabled", Fals
                 "ops-footer": ("ops-footer/settings.json", "enabled", False, None),
                 "next-prompt": ("next-prompt/settings.json", "enabled", False, None),
                 "copilot-usage": ("copilot-usage/settings.json", "mode", "off", "TENANTEXT_COPILOT_USAGE"),
+                "google-ultra-usage": ("google-ultra-usage/settings.json", "enabled", False, None),
                 "anthropic-usage": ("anthropic-usage/settings.json", "mode", "off", "TENANTEXT_ANTHROPIC_USAGE")}
 MODES = ("auto", "on", "off")
 NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")

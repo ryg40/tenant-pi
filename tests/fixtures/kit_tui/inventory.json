@@ -102,6 +102,18 @@
       "plan": "keep"
     },
     {
+      "name": "google-ultra-usage",
+      "group": "tenantext",
+      "installed": true,
+      "active": true,
+      "version_installed": "1.0.0",
+      "version_pinned": "1.0.0",
+      "state_source": [
+        "/home/user/.pi/profiles/demo/settings.json"
+      ],
+      "plan": "keep"
+    },
+    {
       "name": "anthropic-usage",
       "group": "tenantext",
       "installed": true,
@@ -199,7 +211,7 @@
       "installed": false,
       "active": null,
       "version_installed": null,
-      "version_pinned": "0.4.22",
+      "version_pinned": "0.4.42",
       "state_source": [],
       "plan": "skip"
     },

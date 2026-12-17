@@ -90,6 +90,17 @@
       "docs": "docs/guides/modules.md"
     },
     {
+      "name": "google-ultra-usage",
+      "group": "tenantext",
+      "title": "Google AI Ultra monthly allowance",
+      "description": "Shows the monthly allowance for the Google AI Ultra login in this Pi profile.",
+      "when_on": "The footer and /usage send the Pi access token to Google to read the allowance. Pi can refresh the login. The meter needs a google-ai-ultra login.",
+      "when_off": "No Google allowance requests, Google footer row or /usage command from this meter.",
+      "default": "on",
+      "needs": ["credentials", "consent"],
+      "docs": "docs/guides/modules.md"
+    },
+    {
       "name": "anthropic-usage",
       "group": "tenantext",
       "title": "Claude quota meter",

@@ -10,6 +10,7 @@ The Pi extensions that `pi.extensions` of `package.json` lists form the installa
 - **context-meter**: Full-width context-source visualization, transition guidance, and system-prompt warnings.
 - **ops-footer**: A multi-row session dashboard with context, quotas, Git worktrees, and integration health. It runs `agy -p "/usage"` for an `Antigravity` quota row when `agy` is on the `PATH` (setting `antigravityUsage`). `openrouterUsage` defaults to `"off"` in `tenant-pi-core` and `"auto"` in `tenant-pi`. With `"auto"`, the footer asks OpenRouter for the balance when `OPENROUTER_API_KEY` or the Pi `openrouter` provider has a key. The row shows the balance on a $25 scale. The setting `timeZone` sets the zone of every shown time.
 - **copilot-usage**: A GitHub Copilot quota meter that finds a local credential by itself and feeds the footer.
+- **google-ultra-usage**: A monthly allowance meter for the Google AI Ultra login in Pi.
 - **anthropic-usage**: An Anthropic subscription quota meter that reads an active Claude Code or Pi login and feeds the footer.
 - **doctor**: `/tenantext-doctor` checks what this machine has and writes the matching settings.
 - **resources**: `/resources` lists extensions, skills, prompts and MCP servers, with enable controls and saved profiles.
@@ -75,6 +76,7 @@ The suite loads these stable resources:
 | context-meter | `extensions/context-meter/index.ts` |
 | ops-footer | `extensions/ops-footer/index.ts` |
 | copilot-usage | `extensions/copilot-usage/index.ts` |
+| google-ultra-usage | `extensions/google-ultra-usage/index.ts` |
 | anthropic-usage | `extensions/anthropic-usage/index.ts` |
 | doctor | `extensions/doctor/index.ts` |
 | resources | `extensions/resources/index.ts` |
@@ -101,6 +103,7 @@ Every default is generic. Nothing names a host, an account, or a service. Meters
 | --- | --- |
 | Codex | An `openai-codex` or `openai-codex-N` login exists in Pi's `auth.json` |
 | Copilot | Pi has a Copilot provider: a `github-copilot` login, `COPILOT_GITHUB_TOKEN`, or a `github-copilot` default provider or enabled model (see [Copilot usage](docs/copilot-usage.md)) |
+| Google | Pi has a `google-ai-ultra` login (see [Google AI Ultra usage](docs/google-ultra-usage.md)) |
 | Claude | An active Anthropic subscription login exists: the Claude Code login file or a Pi `anthropic` OAuth login (see [Anthropic usage](docs/anthropic-usage.md)) |
 | Health (OK, OV) | A health URL is set in the footer settings or the environment |
 | Codex automatic routing | `TENANTEXT_LITELLM_BASE_URL` is set |
@@ -212,7 +215,7 @@ Estimates use 4 characters per token, the same heuristic Pi uses. The skills row
 
 ## Codex accounts
 
-The profile launcher includes [`tenant-pi account`](docs/accounts.md) for Claude and Codex sign-in, new session defaults and Herdr Role models.
+The profile launcher includes [`tenant-pi account`](docs/accounts.md) for Claude and Codex sign-in, new session defaults and Herdr Role models. `tenant-pi account login antigravity` signs in on this host and refreshes the quota rail.
 
 `codex-accounts` keeps the primary Codex login on Pi's built-in `openai-codex` provider. It registers each additional account as a separate provider.
 
@@ -319,6 +322,12 @@ Paid plans show `premium 83%`. The free plan shows `chat` and `compl`. Unlimited
 | `/copilot-usage refresh` | Same, and update the footer |
 
 Tokens never leave the request header. Reports name the source, not the value. See [Copilot usage](docs/copilot-usage.md) for settings and failure rules.
+
+## Google AI Ultra usage
+
+After `/login google-ai-ultra`, run `/reload`. The `Google` footer row shows the monthly allowance left and the time until reset.
+Run `/usage` for the used and remaining percentages, local reset time and each model's share of usage.
+See [Google AI Ultra usage](docs/google-ultra-usage.md) for the request schedule and the off switch.
 
 ## Anthropic usage
 

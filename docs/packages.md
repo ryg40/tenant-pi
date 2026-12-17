@@ -77,7 +77,7 @@ See [the command interface and safety boundaries](../packages/tenantext/README.m
 
 ### Claude accounts
 
-The profile launcher includes [`tenant-pi account`](../packages/tenantext/docs/accounts.md). It selects a Claude or Codex account for this host and updates Herdr Role models.
+The profile launcher includes [`tenant-pi account`](../packages/tenantext/docs/accounts.md). It selects a Claude or Codex account for this host and updates Herdr Role models. `tenant-pi account login antigravity` signs in on this host and refreshes the quota rail.
 
 `claude-account` keeps the logins of up to three Claude subscription accounts and switches the live login of Claude Code. It changes only the login data, so all accounts share one set of memory, settings and sessions. Install its link from the kit root:
 
@@ -289,7 +289,7 @@ A vendored copy of the OpenViking memory extension for Pi. It sends session turn
 | License | Apache-2.0 covers upstream `examples/`; its `examples/LICENSE` is vendored as `packages/openviking-pi/LICENSE`. The OpenViking repository root uses AGPL-3.0. |
 | Node | The `engines` range of the package is wider than the kit range. |
 | Dependency | `@modelcontextprotocol/client` at the exact version of `package.json`, from the committed `package-lock.json` |
-| `shared/` | Committed source: the output of `examples/memory-plugin-shared/sync.mjs` at the same commit. It is not build output, and no rule of `scripts/publish_check.py` treats it as build output. |
+| `shared/` | Committed source: `examples/memory-plugin-shared/sync.mjs` copies `examples/agent-hook-plugin/lib/`, including `flow/`, at the same commit. It is not build output, and no rule of `scripts/publish_check.py` treats it as build output. |
 | Kit module | `openviking`; fields, consent, outputs and the refresh steps are in [the memory modules](memory-modules.md#openviking-what-the-vendored-source-does) |
 
 The banner also separates the fork changes from the kit changes, the vendored licence and the generated shared files.
@@ -307,7 +307,7 @@ The package has a test suite under `tests/`; `package.json` has no `test` script
 Use `scripts/pi_update.py qualify` from the kit root to install isolated candidate dependencies and run every package test.
 The lifecycle tests need the candidate Pi SDK, beyond the one runtime dependency installed above.
 The qualifier selects candidate session and transcript helpers explicitly. It excludes no test file.
-The recall test includes its own loopback helper and needs no external checkout.
+The tests use local copies of the fork’s temporary home helpers. They need no external checkout.
 
 The files under `scripts/` are not repository checks: `e2e-live.mjs` and `e2e-live.sh` need a live server, a Pi and a model.
 `setup.mjs` writes credentials to `~/.openviking/`.

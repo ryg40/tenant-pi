@@ -1,6 +1,7 @@
 // The profile launcher supplies its Pi executable, name and PI_CODING_AGENT_DIR. Never load a project's extensions.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as claude from "../shared/claude-accounts.mjs";
@@ -8,6 +9,8 @@ import { meterEnabled, setMeter } from "../shared/quota-meters.mjs";
 import { assertUniqueAccountIdentity } from "../extensions/codex-accounts/identity.ts";
 import { DEFAULT_CODEX_ACCOUNTS as accounts, PRIMARY_CODEX_PROVIDER, validateCodexAccounts } from "../extensions/codex-accounts/settings.ts";
 import { codexAccountsSettingsPath } from "../extensions/codex-accounts/config.ts";
+import { agyCommand, antigravityReadingPath, antigravitySignInMtime, refreshAntigravity } from "../extensions/ops-footer/antigravity.ts";
+import { loadLocalSettings, settingsPath } from "../extensions/ops-footer/settings.ts";
 
 const [runtime, name, ...args] = process.argv.slice(2);
 const [verb = "status", family, slot, option] = args;
@@ -15,12 +18,14 @@ const profile = process.env.PI_CODING_AGENT_DIR;
 const command = `${name} account`;
 const help = `Usage: ${command} [status]
        ${command} login <claude|codex> <1|2|3> [--no-browser]
+       ${command} login antigravity [--no-browser]
        ${command} use <claude|codex> <1|2|3>
        ${command} adopt claude <1|2|3>
        ${command} help
 
 Only the owner runs login, use and adopt. Changes apply on this host only.
-Use --no-browser only with Codex. Sign in to Codex 1 first.
+Use --no-browser with Codex or Antigravity. Sign in to Codex 1 first.
+Antigravity has one login per host. Sign in at a terminal to refresh the quota rail.
 The use command selects the account for new sessions, enables its meter and updates Herdr Role models.`;
 const { AccountError, SLOTS } = claude;
 const account = accounts[Number(slot) - 1];
@@ -147,6 +152,50 @@ function registerCodex() {
 	claude.writeAtomic(realpathSync(path), raw);
 }
 
+function agyStatus(agy) {
+	return spawnSync(agy, ["login", "--status"], { stdio: "ignore", timeout: 15_000, killSignal: "SIGKILL" }).status;
+}
+
+function antigravityStatus() {
+	const agy = agyCommand();
+	const code = agy && agyStatus(agy);
+	const state = !agy ? "agy not on PATH" : code === null ? "status unavailable" : code === 0 ? "signed in" : "no login";
+	let at;
+	try { at = JSON.parse(readFileSync(antigravityReadingPath(), "utf8"))?.at; } catch { /* No usable reading. */ }
+	const age = Number.isFinite(at) && at > 0 ? Date.now() - at : -1;
+	const reading = age < 0 ? "no reading" : `last reading ${Math.floor(age / 1000)}s ago`;
+	console.log(`Antigravity: ${state}, ${reading}`);
+}
+
+function quotaResult(result) {
+	if (result.kind === "reading") {
+		const percent = result.reading.windows[0]?.percent;
+		return percent === undefined ? "agy reported no Gemini 7-day quota." : `Gemini 7d: ${Math.round(percent)}% left.`;
+	}
+	if (result.reason === "back-off") return `Quota checks back off until ${new Date(result.until).toISOString()}.`;
+	if (result.reason === "api-key") return "An API key has no account quota.";
+	if (result.reason === "no-agy") return "Cannot read quota without agy on PATH.";
+	return "agy returned no usable quota reading.";
+}
+
+async function loginAntigravity() {
+	if (!process.stdin.isTTY || !process.stdout.isTTY) throw new AccountError("Run login in an interactive terminal.");
+	const agy = agyCommand();
+	if (!agy) throw new AccountError("Cannot find agy on PATH.");
+	const login = spawnSync(agy, ["login", ...args.slice(2)], { stdio: "inherit" });
+	if (login.status !== 0) throw new AccountError("Antigravity sign-in failed or was cancelled.");
+	if (agyStatus(agy) !== 0) throw new AccountError("agy could not confirm the Antigravity sign-in.");
+	try {
+		console.log(`Signed in. ${quotaResult(await refreshAntigravity())}`);
+	} catch {
+		console.error(`Signed in. Cannot save the quota reading to ${antigravityReadingPath()}.`);
+		process.exitCode = 3;
+	}
+	if (antigravitySignInMtime(homedir()) === undefined && (await loadLocalSettings()).antigravityUsage === "auto") {
+		console.log(`Without a sign-in file, the footer reads Antigravity only with "antigravityUsage": "on" in ${settingsPath()}.`);
+	}
+}
+
 async function status() {
 	const active = JSON.parse(table("active", "--check"));
 	const report = claude.status();
@@ -169,6 +218,7 @@ async function status() {
 		}
 		if (local && selected && local !== selected) console.log(`${label} accounts differ. To use ${local} in both places: ${command} use ${family} ${local}`);
 	}
+	antigravityStatus();
 	if (!report.recovery && !report.liveSaved) console.log(`Save the live Claude login first: ${command} adopt claude <slot>`);
 	if (!current) console.log("New Pi sessions do not default to direct Codex.");
 	if (!active) console.log("This host has no Herdr model table.");
@@ -179,6 +229,12 @@ async function main() {
 	if (["help", "--help"].includes(verb) && args.length === 1) return console.log(help);
 	if (!profile || !isAbsolute(profile)) throw new AccountError("Run this command from the profile launcher.");
 	if (verb === "status" && args.length <= 1) return status();
+	if (family === "antigravity") {
+		if (verb !== "login" || args.length !== (slot === "--no-browser" ? 3 : 2)) {
+			throw new AccountError(`Antigravity has one login per host and no slots. Run: ${command} login antigravity [--no-browser]`);
+		}
+		return loginAntigravity();
+	}
 	const browserOption = verb === "login" && family === "codex" && option === "--no-browser";
 	if (!SLOTS.includes(slot) || !["claude", "codex"].includes(family) || args.length !== (browserOption ? 4 : 3)) throw new AccountError(help);
 	if (verb === "adopt" && family === "claude") {

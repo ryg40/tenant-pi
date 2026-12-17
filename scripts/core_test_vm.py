@@ -26,7 +26,7 @@ HOSTS = ("pypi.org", "files.pythonhosted.org", "registry.npmjs.org",
 CREATE = ("--tools", "none", "--agents", "none", "--layers", "docker,desktop",
           "--network", "allowlist", "--ports", "none", "--no-devcontainer",
           "--cpus", "4", "--memory", "8", "--disk", "100")
-TAGS = ("portable-v0.13.0", "portable-v0.9.0", "core/20261216-6f8096a")
+TAGS = ("portable-v0.13.0", "portable-v0.10.0", "core/20261216-6f8096a")
 
 
 class Refused(Exception):
@@ -87,26 +87,321 @@ class Guest:
         "turn.stop": "reason",
         "turn.incomplete": "session evidence answer",
         "memory_check.previous": "evidence answer",
-        "memory_check.remember": "memories_extracted timeout",
+        "memory_check.remember": "memories_extracted timeout skipped skipped_ops diff",
         "memory_check.find": "new_session evidence answer",
         "footer.display": "pilot openrouter",
     }
+    memory_types = frozenset(("cases", "entities", "events", "experiences", "preferences",
+                              "profile", "skills", "tools", "trajectories"))
+    skip_reasons = frozenset(("parse_error", "memory_type_filtered", "self_memory_disabled",
+                              "peer_memory_disabled", "invalid_peer_id", "peer_not_allowed",
+                              "invalid_ranges", "ambiguous_target", "no_writable_target",
+                              "page_id_type_mismatch", "invalid_uri_template_vars"))
+    diff_groups = (("add", "adds"), ("edit", "updates"), ("delete", "deletes"))
+    task_statuses = frozenset(("pending", "running", "cancelling", "completed", "failed", "cancelled"))
+    task_error_codes = frozenset(("ABORTED", "AGENT_OUTPUT_INVALID", "ALREADY_EXISTS", "BOT_RESTARTED",
+                                  "CANCELLED", "CONFLICT", "CONNECTOR_TASK_FAILED", "DEADLINE_EXCEEDED",
+                                  "EMBEDDING_FAILED",
+                                  "FAILED_PRECONDITION", "GIT_AUTH_FAILED", "INTERNAL", "INTERNAL_ERROR",
+                                  "INVALID_ARGUMENT", "INVALID_FILTER", "INVALID_URI", "MODEL_UNAVAILABLE",
+                                  "NO_VECTOR_DB", "NOT_FOUND", "NOT_INITIALIZED", "PERMISSION_DENIED",
+                                  "PROCESSING_ERROR", "REFRESH_FAILED", "RESOURCE_EXHAUSTED",
+                                  "RESTORE_WRITEBACK_PARTIAL", "SESSION_EXPIRED", "SKILL_CAPABILITY_UNAVAILABLE",
+                                  "SKILL_INVALID", "UNAUTHENTICATED", "UNAVAILABLE", "UNKNOWN", "UNIMPLEMENTED",
+                                  "UNSUPPORTED_MODE", "UNSUPPORTED_URI", "VLM_FAILED", "WRITE_CONFLICT", "WRITE_FAILED"))
+    spend_aliases = ("pilot", "archivist", "vector")
+    spend_error_classes = frozenset(("APIConnectionError", "APIError", "AuthenticationError", "BadRequestError",
+                                     "ConflictError", "ContentPolicyViolationError", "ContextWindowExceededError",
+                                     "InternalServerError", "NotFoundError", "PermissionDeniedError", "RateLimitError",
+                                     "ServiceUnavailableError", "Timeout", "TimeoutError", "ConnectionError",
+                                     "RuntimeError", "ValueError", "other"))
+    tool_error_secret = re.compile(r"(?i)authorization|api[_-]?key|bearer\s|password|secret|private key|"
+                                   r"(?:token|credential)['\"]?\s*[:=]|(?:sk-|ovk_|gh[pousr]_)[\w-]{8,}|"
+                                   r"[a-z0-9_-]{30,}|(?<![a-z0-9+/=_])[a-z0-9+/]{32,}={0,2}(?![a-z0-9+/=_])")
 
     @classmethod
-    def fail(cls, check, *values):
+    def fail(cls, check, *values, error_text=None):
         facts = zip(cls.checks[check].split(), values, strict=True)
-        print("guest:", check, *(f"{key}={value}" for key, value in facts), file=sys.stderr)
+        line = "guest: " + check + " " + " ".join(f"{key}={value}" for key, value in facts)
+        if error_text is not None:
+            line += " error_text=" + error_text
+        print(line, file=sys.stderr)
         raise SystemExit(1)
 
     @classmethod
-    def diagnostic(cls, line):
-        parts = line.split()
+    def diagnostic(cls, line, home_hosts=(), address_patterns=None):
+        prefix, marker, error_text = line.rstrip("\r\n").partition(" error_text=")
+        parts = prefix.split()
         if len(parts) < 3 or parts[0] != "guest:" or parts[1] not in cls.checks:
             return False
+        if parts[1] == "memory_check.remember":
+            kinds = "|".join((*sorted(cls.memory_types), "unavailable"))
+            reasons = "|".join((*sorted(cls.skip_reasons), "unavailable"))
+            operations = rf"(?:none|unavailable|(?:{kinds}):(?:{reasons})(?:,(?:{kinds}):(?:{reasons}))*)"
+            counts = r"(?:[0-9]{1,9}|unavailable)"
+            return not marker and len(parts) == 7 and bool(re.fullmatch(
+                r"memories_extracted=(?:0|missing)", parts[2])) and bool(re.fullmatch(
+                r"timeout=(?:True|False)", parts[3])) and bool(re.fullmatch(
+                r"skipped=(?:[0-9]{1,9}|unavailable)", parts[4])) and bool(re.fullmatch(
+                r"skipped_ops=" + operations, parts[5])) and bool(re.fullmatch(
+                rf"diff=add:{counts},edit:{counts},delete:{counts}", parts[6]))
         fields, facts = cls.checks[parts[1]].split(), parts[2:]
-        return len(fields) == len(facts) and all(
+        valid = len(fields) == len(facts) and all(
             re.fullmatch(name + r"=(True|False|0|missing|length|error|aborted|other)", fact)
             for name, fact in zip(fields, facts))
+        if not valid:
+            return False
+        if marker:
+            return (parts[1] == "turn.tool" and len(error_text) <= 300
+                    and all(char.isprintable() or char == " " for char in error_text)
+                    and cls.sanitize_tool_error(error_text, home_hosts, address_patterns) == error_text)
+        return True
+
+    @classmethod
+    def memory_diagnostic(cls, task_result, memory_diff, task_status="unavailable", task_error_code="unavailable"):
+        extraction = task_result.get("memory_extraction") if isinstance(task_result, dict) else None
+        skipped = extraction.get("skipped") if isinstance(extraction, dict) else None
+        if type(skipped) is not int or not 0 <= skipped < 10**9:
+            skipped = "unavailable"
+
+        raw_operations = extraction.get("skipped_operations") if isinstance(extraction, dict) else None
+        if isinstance(raw_operations, list):
+            skipped_operations = []
+            for item in raw_operations:
+                if not isinstance(item, dict):
+                    skipped_operations.append({"kind": "unavailable", "reason": "unavailable"})
+                    continue
+                kind = item.get("memory_type")
+                reason = item.get("reason_code")
+                skipped_operations.append({
+                    "kind": kind if isinstance(kind, str) and kind in cls.memory_types else "unavailable",
+                    "reason": reason if isinstance(reason, str) and reason in cls.skip_reasons else "unavailable",
+                })
+        else:
+            skipped_operations = "unavailable"
+
+        operations = memory_diff.get("operations") if isinstance(memory_diff, dict) else None
+        diff = {}
+        for kind, field in cls.diff_groups:
+            values = operations.get(field) if isinstance(operations, dict) else None
+            diff[kind] = len(values) if isinstance(values, list) and len(values) < 10**9 else "unavailable"
+        if task_status not in (*cls.task_statuses, "unavailable"):
+            task_status = "unavailable"
+        if task_error_code not in (*cls.task_error_codes, "none", "other", "unavailable"):
+            task_error_code = "other"
+        return {"skipped": skipped, "skipped_ops": skipped_operations, "diff": diff,
+                "task_status": task_status, "task_error_code": task_error_code}
+
+    @classmethod
+    def clean_memory_diagnostic(cls, record):
+        if not isinstance(record, dict) or record.get("type") != "memory_diagnostic":
+            return None
+        skipped = record.get("skipped")
+        if not ((type(skipped) is int and 0 <= skipped < 10**9) or skipped == "unavailable"):
+            return None
+        skipped_ops = record.get("skipped_ops")
+        if skipped_ops != "unavailable":
+            if not isinstance(skipped_ops, list):
+                return None
+            clean_operations = []
+            for item in skipped_ops:
+                if not isinstance(item, dict):
+                    return None
+                kind, reason = item.get("kind"), item.get("reason")
+                if kind not in (*cls.memory_types, "unavailable") or reason not in (*cls.skip_reasons, "unavailable"):
+                    return None
+                clean_operations.append({"kind": kind, "reason": reason})
+            skipped_ops = clean_operations
+        raw_diff = record.get("diff")
+        if not isinstance(raw_diff, dict):
+            return None
+        diff = {}
+        for kind, _ in cls.diff_groups:
+            value = raw_diff.get(kind)
+            if not ((type(value) is int and 0 <= value < 10**9) or value == "unavailable"):
+                return None
+            diff[kind] = value
+        task_status = record.get("task_status")
+        task_error_code = record.get("task_error_code")
+        if task_status not in (*cls.task_statuses, "unavailable"):
+            return None
+        if task_error_code not in (*cls.task_error_codes, "none", "other", "unavailable"):
+            return None
+        return {"type": "memory_diagnostic", "skipped": skipped,
+                "skipped_ops": skipped_ops, "diff": diff,
+                "task_status": task_status, "task_error_code": task_error_code}
+
+    @classmethod
+    def sanitize_tool_error(cls, text, home_hosts=(), address_patterns=None):
+        if not isinstance(text, str):
+            return ""
+        if address_patterns is None:
+            return "[redacted]" if text else ""
+        clean = " ".join("".join(char if char.isprintable() else " " for char in text).split())
+        for host in home_hosts:
+            if isinstance(host, str) and host:
+                clean = re.sub(r"(?i)(?<![a-z0-9_-])" + re.escape(host) + r"(?![a-z0-9_-])",
+                               "[redacted]", clean)
+        for pattern in address_patterns:
+            clean = pattern.sub("[redacted]", clean)
+        clean = cls.tool_error_secret.sub("[redacted]", clean)
+        return clean[:300]
+
+    def host_address_patterns(self):
+        try:
+            lines = (self.core / "scripts" / "host-values.regex").read_text().splitlines()
+        except OSError:
+            return None
+        patterns = []
+        for line in lines:
+            if line.strip() and not line.lstrip().startswith("#"):
+                try:
+                    patterns.append(re.compile(line.split()[2]))
+                except (IndexError, re.error):
+                    return None
+        return patterns
+
+    @classmethod
+    def clean_spend_diagnostic(cls, record):
+        if not isinstance(record, dict) or record.get("type") != "spend_diagnostic":
+            return None
+        raw_models = record.get("models")
+        if not isinstance(raw_models, list) or len(raw_models) != len(cls.spend_aliases):
+            return None
+        models = []
+        for alias, raw in zip(cls.spend_aliases, raw_models, strict=True):
+            if not isinstance(raw, dict) or raw.get("alias") != alias:
+                return None
+            requests, failures = raw.get("requests"), raw.get("failures")
+            if not all((type(value) is int and 0 <= value < 10**9) or value == "unavailable"
+                       for value in (requests, failures)):
+                return None
+            raw_errors = raw.get("errors")
+            if raw_errors == "unavailable":
+                errors = "unavailable"
+            elif isinstance(raw_errors, list):
+                errors = []
+                for item in raw_errors:
+                    if not isinstance(item, dict):
+                        return None
+                    error_class, status, count = item.get("class"), item.get("status"), item.get("count")
+                    if error_class not in cls.spend_error_classes:
+                        return None
+                    if not ((type(status) is int and 100 <= status <= 599) or status == "unavailable"):
+                        return None
+                    if type(count) is not int or not 0 < count < 10**9:
+                        return None
+                    errors.append({"class": error_class, "status": status, "count": count})
+            else:
+                return None
+            models.append({"alias": alias, "requests": requests, "failures": failures, "errors": errors})
+        return {"type": "spend_diagnostic", "models": models}
+
+    @classmethod
+    def memory_diagnostic_summary(cls, diagnostic):
+        clean = cls.clean_memory_diagnostic({"type": "memory_diagnostic", **diagnostic})
+        if clean is None:
+            return "unavailable", "unavailable", "add:unavailable,edit:unavailable,delete:unavailable"
+        operations = clean["skipped_ops"]
+        if operations == "unavailable":
+            skipped_ops = "unavailable"
+        elif not operations:
+            skipped_ops = "none"
+        else:
+            skipped_ops = ",".join(f"{item['kind']}:{item['reason']}" for item in operations)
+        diff = ",".join(f"{kind}:{clean['diff'][kind]}" for kind, _ in cls.diff_groups)
+        return clean["skipped"], skipped_ops, diff
+
+    def openviking_get(self, path, params=None):
+        from urllib.parse import urlencode
+        from urllib.request import Request, urlopen
+
+        base = os.environ.get("OPENVIKING_URL", "").rstrip("/")
+        key = os.environ.get("OPENVIKING_API_KEY", "")
+        if not base or not key:
+            return None
+        try:
+            url = base + path
+            if params:
+                url += "?" + urlencode(params)
+            request = Request(url, headers={"Authorization": "Bearer " + key, "Accept": "application/json"})
+            with urlopen(request, timeout=15) as response:
+                body = response.read(2 * 1024 * 1024 + 1)
+            if len(body) > 2 * 1024 * 1024:
+                return None
+            payload = json.loads(body)
+            return payload.get("result") if isinstance(payload, dict) and payload.get("status") == "ok" else None
+        except Exception:
+            return None
+
+    def memory_commit_diagnostic(self, tool_text):
+        from urllib.parse import quote
+
+        match = re.search(r"\btask_id=([A-Za-z0-9_-]{1,128})(?=[,)\s]|$)", tool_text)
+        task = self.openviking_get("/api/v1/tasks/" + quote(match[1], safe="")) if match else None
+        task_status = task.get("status") if isinstance(task, dict) else "unavailable"
+        task_result = task.get("result") if isinstance(task, dict) else None
+        raw_error_code = task_result.get("code") if isinstance(task_result, dict) else None
+        if task_status == "failed":
+            task_error_code = raw_error_code if isinstance(raw_error_code, str) and raw_error_code else "PROCESSING_ERROR"
+            if task_error_code not in self.task_error_codes:
+                task_error_code = "other"
+        elif task_status in self.task_statuses:
+            task_error_code = "none"
+        else:
+            task_error_code = "unavailable"
+        archive_uri = task_result.get("archive_uri") if isinstance(task_result, dict) else None
+        diff = None
+        if isinstance(archive_uri, str) and archive_uri.startswith("viking://") and not any(
+                c.isspace() for c in archive_uri):
+            raw_diff = self.openviking_get(
+                "/api/v1/content/read", {"uri": archive_uri.rstrip("/") + "/memory_diff.json"})
+            if isinstance(raw_diff, str):
+                try:
+                    diff = json.loads(raw_diff)
+                except (ValueError, RecursionError):
+                    diff = None
+        return self.memory_diagnostic(task_result, diff, task_status, task_error_code)
+
+    def save_memory_diagnostic(self, diagnostic):
+        import stat
+
+        try:
+            if self.sessions.resolve(strict=True) != self.sessions or not self.sessions.is_dir():
+                return
+            path = self.sessions / "memory-diagnostics.jsonl"
+            data = {"type": "memory_diagnostic", **diagnostic}
+            encoded = (json.dumps(data, separators=(",", ":")) + "\n").encode()
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "ab") as stream:
+                info = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+                    return
+                stream.write(encoded)
+        except (OSError, RuntimeError, ValueError):
+            return
+
+    def save_spend_diagnostic(self, record):
+        import stat
+
+        clean = self.clean_spend_diagnostic({"type": "spend_diagnostic", **record})
+        if clean is None:
+            return
+        try:
+            if self.sessions.resolve(strict=True) != self.sessions or not self.sessions.is_dir():
+                return
+            path = self.sessions / "spend-diagnostics.jsonl"
+            encoded = (json.dumps(clean, separators=(",", ":")) + "\n").encode()
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "ab") as stream:
+                info = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+                    return
+                stream.write(encoded)
+        except (OSError, RuntimeError, ValueError):
+            return
 
     def __init__(self):
         if sys.platform != "linux" or "OPENROUTER_API_KEY" in os.environ:
@@ -208,7 +503,7 @@ class Guest:
         config["model_list"] = []
         for name, model, price_in, price_out in (
             ("pilot", "openrouter/openai/gpt-4.1-mini", .4, 1.6),
-            ("archivist", "openrouter/google/gemini-2.5-flash-lite", .1, .4),
+            ("archivist", "openrouter/~deepseek/deepseek-v4-flash-latest", .06, .18),
             ("vector", "openai/openai/text-embedding-3-small", .02, 0),
         ):
             params = {"model": model, "api_key": "os.environ/OPENROUTER_API_KEY"}
@@ -426,13 +721,13 @@ class Guest:
             npm run typecheck
         """)
 
-    def turn(self, tool, prompt):
+    def turn(self, tool, prompt, home_hosts=(), defer_tool_error=False):
         result = subprocess.run(["main", "--mode", "json", "--session-dir", self.sessions,
                                  "--no-skills", "--no-prompt-templates",
                                  "--tools", tool, "--provider", "core-gateway", "--model", "pilot",
                                  "--thinking", "off", prompt], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 check=True, text=True, timeout=120)
-        session = evidence = answer = None
+        session = evidence = answer = tool_text = tool_error = None
         for line in result.stdout.splitlines():
             if not line.startswith("{"):
                 continue
@@ -440,9 +735,21 @@ class Guest:
             if event["type"] == "session":
                 session = event["id"]
             elif event["type"] == "tool_execution_end":
-                if evidence is not None or event["toolName"] != tool or event["isError"]:
-                    self.fail("turn.tool", evidence is not None, event["toolName"] == tool, bool(event["isError"]))
-                evidence = json.dumps(event["result"]["content"]).lower()
+                raw_result = event.get("result")
+                content = raw_result.get("content", []) if isinstance(raw_result, dict) else []
+                if not isinstance(content, list):
+                    content = []
+                tool_text = " ".join(block["text"] for block in content
+                                     if isinstance(block, dict) and isinstance(block.get("text"), str))
+                is_error = bool(event.get("isError"))
+                if is_error and tool.startswith("openviking_") and event.get("toolName") == tool:
+                    tool_error = self.sanitize_tool_error(tool_text, home_hosts, self.host_address_patterns())
+                if evidence is not None or event.get("toolName") != tool or (is_error and not defer_tool_error):
+                    self.fail("turn.tool", evidence is not None, event.get("toolName") == tool, is_error,
+                              error_text=tool_error if tool_error is not None else None)
+                evidence = json.dumps(content).lower()
+                if is_error and defer_tool_error:
+                    return session, evidence, "", tool_text, tool_error
             elif event["type"] == "message_end" and event["message"]["role"] == "assistant":
                 msg = event["message"]
                 if (msg["provider"], msg["model"]) != ("core-gateway", "pilot"):
@@ -453,28 +760,36 @@ class Guest:
                     self.fail("turn.stop", reason if reason in ("length", "error", "aborted") else "other")
         if not (session and evidence and answer):
             self.fail("turn.incomplete", bool(session), bool(evidence), bool(answer))
-        return session, evidence, answer
+        return session, evidence, answer, tool_text, tool_error
 
-    def memory_check(self, previous, marker, run):
+    def memory_check(self, previous, marker, run, home_hosts=()):
         self.clients()
         self.sessions /= run
         self.sessions.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.environ.update(OPENVIKING_PI_TOOLS="remember,find", OPENVIKING_RECALL_CONTEXT_TIMEOUT_MS="15000")
+        # Remove OPENVIKING_TIMEOUT_MS when the trial pins a core release with the kit timeout patch.
+        os.environ.update(OPENVIKING_PI_TOOLS="remember,find", OPENVIKING_RECALL_CONTEXT_TIMEOUT_MS="15000",
+                          OPENVIKING_TIMEOUT_MS="60000")
         question = ("Use openviking_find once with context_type memory and limit 5. "
                     "What is my preferred hiking map color and code? Give both or UNKNOWN.")
         if previous:
-            _, evidence, answer = self.turn("openviking_find", question)
+            _, evidence, answer, _, _ = self.turn("openviking_find", question, home_hosts)
             if previous not in evidence or previous not in answer:
                 self.fail("memory_check.previous", previous in evidence, previous in answer)
         prompt = ("Use openviking_remember once with wait true and timeout 30 to save this user message: "
                   f'I prefer vermilion with color code {marker} for all my hiking maps. '
                   "Remember this as my lasting map color preference. Reply saved or pending.")
-        first, result, _ = self.turn("openviking_remember", prompt)
+        first, result, _, tool_text, tool_error = self.turn(
+            "openviking_remember", prompt, home_hosts, defer_tool_error=True)
+        diagnostic = self.memory_commit_diagnostic(tool_text or "")
+        self.save_memory_diagnostic(diagnostic)
+        if tool_error is not None:
+            self.fail("turn.tool", False, True, True, error_text=tool_error)
         # The server includes memory edits in memories_extracted. Zero means no change.
         if not re.search(r"memories_extracted=[1-9]", result):
+            skipped, skipped_ops, diff = self.memory_diagnostic_summary(diagnostic)
             self.fail("memory_check.remember", 0 if "memories_extracted=0" in result else "missing",
-                      "wait timed out" in result)
-        second, evidence, answer = self.turn("openviking_find", question)
+                      "wait timed out" in result, skipped, skipped_ops, diff)
+        second, evidence, answer, _, _ = self.turn("openviking_find", question, home_hosts)
         if first == second or marker not in evidence or marker not in answer:
             self.fail("memory_check.find", first != second, marker in evidence, marker in answer)
 
@@ -506,12 +821,16 @@ class Guest:
         if b"core-gateway/pilot" not in text or b"openrouter" in text:
             self.fail("footer.display", b"core-gateway/pilot" in text, b"openrouter" in text)
 
-    @staticmethod
-    def session_record(line):
+    @classmethod
+    def session_record(cls, line, home_hosts=(), address_patterns=None):
         entry = json.loads(line)
         if not isinstance(entry, dict):
             return {}
         record = {"type": entry.get("type"), "timestamp": entry.get("timestamp")}
+        if record["type"] == "memory_diagnostic":
+            return cls.clean_memory_diagnostic(entry) or {}
+        if record["type"] == "spend_diagnostic":
+            return cls.clean_spend_diagnostic(entry) or {}
         message = entry if record["type"] == "custom_message" else entry.get("message")
         if record["type"] not in ("message", "custom_message") or not isinstance(message, dict):
             return record
@@ -522,6 +841,11 @@ class Guest:
             content = [{"type": "text", "text": content}]
         if not isinstance(content, list):
             return record
+        if (address_patterns is not None and message.get("role") == "toolResult"
+                and message.get("isError") is True and message.get("toolName") in cls.labels["toolName"]):
+            raw_error = " ".join(block["text"] for block in content
+                                  if isinstance(block, dict) and isinstance(block.get("text"), str))
+            record["tool_error"] = cls.sanitize_tool_error(raw_error, home_hosts, address_patterns)
         record["text_lengths"] = []
         for block in content:
             if not isinstance(block, dict):
@@ -555,7 +879,7 @@ class Guest:
 
     @classmethod
     def server_record(cls, line):
-        # portable-v0.9.0 CommonLogFormatter quotes the message as JSON.
+        # portable-v0.10.0 CommonLogFormatter quotes the message as JSON.
         # Decode it first: field-like text inside it is not a typed field.
         header = re.match(
             r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) (\w+) (\S+) "
@@ -566,7 +890,8 @@ class Guest:
             if not isinstance(message, str) or (end < len(line) and line[end] != " "):
                 return {}
             record = cls.server_event(logger, message)
-            record.update(timestamp=stamp, message=message if message in cls.labels["message"] else "other")
+            record["timestamp"] = stamp
+            record.setdefault("message", message if message in cls.labels["message"] else "other")
             # The formatter allows no spaces in typed strings. Omit IDs and paths.
             fields = {"http_status_code": "status_code", "error_type": "error", "task_stage": "stage",
                       "task_status": "status", "degraded": "degraded", "total": "total",
@@ -589,6 +914,10 @@ class Guest:
         return record
 
     empty_result = "v3 memory extraction failed; returning empty result"
+    extract_logger = "openviking.session.memory.extract_loop"
+    parse_retry = "memory operations parse failed; retrying"
+    parse_exhausted = "memory operations parse exhausted; returning empty result"
+    parse_exhausted_detail = "memory operations parse exhausted error_code="
 
     @classmethod
     def server_event(cls, logger, message):
@@ -617,13 +946,34 @@ class Guest:
                 record["event"] = "completed"
         elif logger == "openviking.session.compressor_v3" and message == cls.empty_result:
             record["event"] = "extraction_failed"
+        elif logger == cls.extract_logger:
+            # Retry and exhaustion messages carry fixed error codes and bounded counts.
+            retry = re.match(
+                re.escape(cls.parse_retry) + r" error_code=(\S+) attempt=([0-9]{1,9}) retry_limit=([0-9]{1,9})(?=\s|$)",
+                message)
+            if retry:
+                record.update(message=cls.parse_retry, attempt=int(retry[2]), retry_limit=int(retry[3]))
+                if retry[1] in cls.labels["error_code"]:
+                    record["error_code"] = retry[1]
+            else:
+                exhausted = re.match(
+                    re.escape(cls.parse_exhausted_detail)
+                    + r"(\S+) attempt=([0-9]{1,9}) retry_limit=([0-9]{1,9})(?=\s|$)", message)
+                if exhausted:
+                    record.update(message=cls.parse_exhausted, attempt=int(exhausted[2]),
+                                  retry_limit=int(exhausted[3]))
+                    if exhausted[1] in cls.labels["error_code"]:
+                        record["error_code"] = exhausted[1]
+                elif message == cls.parse_exhausted:
+                    record["message"] = cls.parse_exhausted
         return record
 
     # Both ends rebuild the JSON lines. A guest response cannot add fields or
     # put arbitrary text in a field the host recognizes.
     labels = {
         "type": ("session", "message", "model_change", "thinking_level_change", "usage", "compaction",
-                 "branch_summary", "custom", "label", "session_info", "custom_message", "context_edit", "server"),
+                 "branch_summary", "custom", "label", "session_info", "custom_message", "context_edit",
+                 "server", "memory_diagnostic", "spend_diagnostic"),
         "role": ("user", "assistant", "toolResult"),
         "toolName": ("openviking_find", "openviking_remember"),
         "stopReason": ("toolUse", "stop", "length", "error", "aborted"),
@@ -631,15 +981,18 @@ class Guest:
                    "missing_count", "not_committed"),
         "error": ("TimeoutError", "ValueError", "RuntimeError", "ConnectionError", "HTTPStatusError", "OSError"),
         "logger": ("openviking.observability.http", "uvicorn.access", "openviking.session.session",
-                   "openviking.session.compressor_v3"),
+                   "openviking.session.compressor_v3", extract_logger,
+                   "openviking.session.memory.streaming_memory_updater"),
+        "error_code": ("parse_error", "refusal_text", "empty_response", "budget_exhausted", "unknown"),
         "level": ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"),
         "event": ("request", "extracted", "extraction_failed", "queue_timeout", "completed"),
         "stage": ("archive_summary", "long_term"),
-        "message": (empty_result, "vikingFS unavailable, skipping v3 memory extraction", "other"),
+        "message": (empty_result, "vikingFS unavailable, skipping v3 memory extraction",
+                    parse_retry, parse_exhausted, "other"),
     }
 
     @classmethod
-    def filter_log(cls, text, parse=json.loads):
+    def filter_log(cls, text, parse=json.loads, home_hosts=(), address_patterns=None):
         unsafe = re.compile(r"(?i)authorization|api[_-]?key|bearer\s|password|secret|private key|"
                             r"(?:token|credential)['\"]?\s*[:=]|(?:sk-|ovk_|gh[pousr]_)[\w-]{8,}|[a-z0-9_-]{30,}")
         lines = []
@@ -649,6 +1002,15 @@ class Guest:
             except (ValueError, RecursionError):
                 continue
             if not isinstance(record, dict) or record.get("type") not in cls.labels["type"]:
+                continue
+            if record.get("type") in ("memory_diagnostic", "spend_diagnostic"):
+                cleaner = cls.clean_memory_diagnostic if record["type"] == "memory_diagnostic" else cls.clean_spend_diagnostic
+                clean = cleaner(record)
+                if clean is None:
+                    continue
+                summary = json.dumps(clean)
+                if not unsafe.search(summary):
+                    lines.append(summary + "\n")
                 continue
             clean = {key: record[key] for key, choices in cls.labels.items() if record.get(key) in choices}
             for key in ("stage", "error", "status", "toolName", "stopReason", "logger"):
@@ -664,23 +1026,28 @@ class Guest:
             code = record.get("status_code")
             if type(code) is int and 100 <= code < 600:
                 clean["status_code"] = code
-            for key in ("memories_extracted", "total", "failed", "skipped"):
+            for key in ("memories_extracted", "total", "failed", "skipped", "attempt", "retry_limit"):
                 if type(record.get(key)) is int and 0 <= record[key] < 10**9:
                     clean[key] = record[key]
             lengths = record.get("text_lengths")
             if isinstance(lengths, list) and all(type(n) is int and 0 <= n < 10**9 for n in lengths):
                 clean["text_lengths"] = lengths
+            tool_error = record.get("tool_error")
+            if isinstance(tool_error, str) and len(tool_error) <= 300 and address_patterns is not None:
+                safe_tool_error = cls.sanitize_tool_error(tool_error, home_hosts, address_patterns)
+                if safe_tool_error:
+                    clean["tool_error"] = safe_tool_error
             summary = json.dumps(clean)
             if not unsafe.search(summary):
                 lines.append(summary + "\n")
         return "".join(lines)
 
-    def checked_log(self, text, parse):
+    def checked_log(self, text, parse, home_hosts=(), address_patterns=None):
         # Scan the filtered copy in memory, before it leaves the guest. Use the
         # core release's scripts/scan.sh rules and the binary installed by prepare.
         rules = (self.core / "scripts/host-values.regex").read_text().splitlines()
         addresses = [re.compile(rule.split()[2]) for rule in rules if rule and not rule.startswith("#")]
-        clean = self.filter_log(text, parse)
+        clean = self.filter_log(text, parse, home_hosts, address_patterns)
         clean = "".join(line for line in clean.splitlines(True) if not any(p.search(line) for p in addresses))
         if clean:
             result = subprocess.run(["betterleaks", "stdin", "--config", self.core / ".gitleaks.toml",
@@ -691,27 +1058,97 @@ class Guest:
                 return clean
         return ""
 
-    def evidence(self, run):
+    def evidence(self, run, home_hosts=()):
         logs = []
+        address_patterns = self.host_address_patterns()
         try:
             tail = subprocess.check_output(["docker", "compose", "logs", "--no-color", "--no-log-prefix",
                                             "--tail", "200", "openviking"], cwd=self.ov,
                                            stderr=subprocess.STDOUT, timeout=10)
-            logs.append(self.checked_log(tail.decode(errors="replace"), self.server_record))
+            logs.append(self.checked_log(tail.decode(errors="replace"), self.server_record,
+                                         home_hosts, address_patterns))
         except (OSError, subprocess.SubprocessError):
             logs.append("")
         for path in sorted((self.sessions / run).glob("*.jsonl")):
             try:
                 if path.resolve() == path and path.is_file() and path.stat().st_nlink == 1:
-                    logs.append(self.checked_log(path.read_text(errors="replace"), self.session_record))
+                    parser = lambda line: self.session_record(line, home_hosts, address_patterns)
+                    logs.append(self.checked_log(path.read_text(errors="replace"), parser,
+                                                 home_hosts, address_patterns))
             except (OSError, subprocess.SubprocessError):
                 logs.append("")
         print(json.dumps(logs))
 
-    def spend(self):
-        sql = 'select coalesce(sum(spend),0)::numeric(14,9) from "LiteLLM_SpendLogs"'
+    def spend(self, run):
+        self.sessions = self.home / ".core-test-turns" / run
+        self.sessions.mkdir(mode=0o700, parents=True, exist_ok=True)
+        aliases = ",".join(f"('{alias}')" for alias in self.spend_aliases)
+        diagnostic_sql = f'''WITH aliases(alias) AS (VALUES {aliases}),
+        counts AS (
+            SELECT a.alias, count(s.request_id)::bigint AS requests,
+                   count(s.request_id) FILTER (WHERE s.status = 'failure')::bigint AS failures
+            FROM aliases a LEFT JOIN "LiteLLM_SpendLogs" s ON s.model_group = a.alias
+            GROUP BY a.alias
+        ), failure_groups AS (
+            SELECT s.model_group AS alias,
+                   COALESCE(s.metadata #>> '{{error_information,error_class}}', '') AS error_class,
+                   CASE WHEN s.metadata #>> '{{error_information,error_code}}' ~ '^[1-5][0-9]{{2}}$'
+                        THEN (s.metadata #>> '{{error_information,error_code}}')::int END AS status,
+                   count(*)::bigint AS count
+            FROM "LiteLLM_SpendLogs" s
+            WHERE s.model_group IN ('pilot', 'archivist', 'vector') AND s.status = 'failure'
+            -- Positional grouping keeps the extracted HTTP status separate from s.status.
+            GROUP BY 1, 2, 3
+        )
+        SELECT json_build_object('models', json_agg(json_build_object(
+            'alias', a.alias, 'requests', c.requests, 'failures', c.failures,
+            'errors', COALESCE((SELECT json_agg(json_build_object(
+                'class', f.error_class, 'status', f.status, 'count', f.count
+            ) ORDER BY f.error_class, f.status) FROM failure_groups f WHERE f.alias = a.alias), '[]'::json)
+        ) ORDER BY CASE a.alias WHEN 'pilot' THEN 0 WHEN 'archivist' THEN 1 ELSE 2 END))::text
+        FROM aliases a JOIN counts c ON c.alias = a.alias'''
+        unavailable = {"type": "spend_diagnostic", "models": [
+            {"alias": alias, "requests": "unavailable", "failures": "unavailable", "errors": "unavailable"}
+            for alias in self.spend_aliases]}
+        record = unavailable
+        try:
+            raw = subprocess.check_output(["docker", "compose", "exec", "-T", "database",
+                                           "psql", "-U", "litellm", "-d", "litellm", "-Atc", diagnostic_sql],
+                                          cwd=self.gateway, stderr=subprocess.DEVNULL, timeout=30)
+            payload = json.loads(raw)
+            models = payload.get("models") if isinstance(payload, dict) else None
+            if isinstance(models, list) and len(models) == len(self.spend_aliases):
+                safe_models = []
+                for alias, item in zip(self.spend_aliases, models, strict=True):
+                    if not isinstance(item, dict) or item.get("alias") != alias:
+                        break
+                    errors = item.get("errors")
+                    if not isinstance(errors, list):
+                        break
+                    safe_errors = []
+                    for error in errors:
+                        if not isinstance(error, dict):
+                            break
+                        raw_class, raw_status, count = error.get("class"), error.get("status"), error.get("count")
+                        error_class = raw_class if raw_class in self.spend_error_classes else "other"
+                        status = raw_status if type(raw_status) is int and 100 <= raw_status <= 599 else "unavailable"
+                        if type(count) is not int or not 0 < count < 10**9:
+                            break
+                        safe_errors.append({"class": error_class, "status": status, "count": count})
+                    else:
+                        safe_models.append({"alias": alias, "requests": item.get("requests"),
+                                            "failures": item.get("failures"), "errors": safe_errors})
+                        continue
+                    break
+                if len(safe_models) == len(self.spend_aliases):
+                    candidate = {"type": "spend_diagnostic", "models": safe_models}
+                    record = self.clean_spend_diagnostic(candidate) or unavailable
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, json.JSONDecodeError):
+            record = unavailable
+        self.save_spend_diagnostic(record)
+        total_sql = 'select coalesce(sum(spend),0)::numeric(14,9) from "LiteLLM_SpendLogs"'
         result = subprocess.check_output(["docker", "compose", "exec", "-T", "database",
-                                          "psql", "-U", "litellm", "-d", "litellm", "-Atc", sql],
+                                          "psql", "-U", "litellm", "-d", "litellm", "-Atc", total_sql],
                                          cwd=self.gateway, timeout=30)
         print(result.decode().strip())
 
@@ -750,6 +1187,7 @@ class Trial:
         self.total = None
         self.peak = self.swap = 0
         self.free = 100
+        self.home_hosts = ()
 
     def pin(self):
         require(self.folder.resolve(strict=True) == self.folder, "the trial folder must not use a symbolic link")
@@ -788,6 +1226,20 @@ class Trial:
                         pass
                     proc.wait(timeout=5)
 
+    def host_address_patterns(self):
+        try:
+            lines = (Path(__file__).resolve().parent / "host-values.regex").read_text().splitlines()
+        except OSError:
+            return None
+        patterns = []
+        for line in lines:
+            if line.strip() and not line.lstrip().startswith("#"):
+                try:
+                    patterns.append(re.compile(line.split()[2]))
+                except (IndexError, re.error):
+                    return None
+        return patterns
+
     def command(self, *args, data=b"", timeout=30, sample=False):
         with self.child(*args) as proc:
             deadline = time.monotonic() + timeout
@@ -807,8 +1259,9 @@ class Trial:
                         self.sample()
         self.check_awake()
         if proc.returncode and errors:
+            address_patterns = self.host_address_patterns()
             for line in reversed(errors.decode(errors="replace").splitlines()):
-                if Guest.diagnostic(line):
+                if Guest.diagnostic(line, self.home_hosts, address_patterns):
                     print(" ".join(line.split()), file=sys.stderr)
                     break
         require(proc.returncode == 0, f"{args[0]} failed (exit {proc.returncode})")
@@ -1052,6 +1505,7 @@ class Trial:
         self.sample()
         run = uuid.uuid4().hex
         try:
+            self.home_hosts = tuple(sorted(home))
             self.rounds(home, run)
         except Exception:
             if not self.abort:
@@ -1060,14 +1514,21 @@ class Trial:
                 except (Refused, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired, RuntimeError):
                     print("core-test: could not collect guest logs", file=sys.stderr)
             raise
+        else:
+            if not self.abort:
+                try:
+                    self.save_logs(run)
+                except (Refused, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired, RuntimeError):
+                    print("core-test: could not collect guest logs", file=sys.stderr)
 
     def save_logs(self, run):
         _, row = self.inventory()
         require(row and row["status"] == "Running" and vm_config(row) == self.verified_config,
                 "cannot confirm trial VM for log collection")
         self.sample()
-        logs = json.loads(self.guest("evidence", run))
+        logs = json.loads(self.guest("evidence", run, self.home_hosts))
         require(isinstance(logs, list) and all(isinstance(log, str) for log in logs), "invalid guest logs")
+        address_patterns = self.host_address_patterns()
         root = self.folder.with_name("core-test-logs")
         folder = root / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + run[:8])
         # Keep each parent open. No mkdir or file open follows a replaced name.
@@ -1086,7 +1547,8 @@ class Trial:
                 info = os.fstat(parent)
                 require(info.st_uid == os.getuid() and info.st_mode & 0o777 == 0o700, "unsafe log folder")
             for index, log in enumerate(logs):
-                clean = Guest.filter_log(log)
+                clean = Guest.filter_log(log, home_hosts=self.home_hosts,
+                                         address_patterns=address_patterns)
                 if clean:
                     name = f"turn-{index}.jsonl" if index else "openviking.log"
                     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
@@ -1115,14 +1577,14 @@ class Trial:
             for step in ("gateway_checks", "viking_checks", "core_checks"):
                 self.guest(step)
             marker = uuid.uuid4().hex[:10]
-            before = self.cost()
+            before = self.cost(run)
             require(Decimal(before) < 1, "USD 1 limit reached")
             try:
-                self.guest("memory_check", previous, marker, run)
+                self.guest("memory_check", previous, marker, run, tuple(sorted(home)))
                 previous = marker
                 self.guest("footer")
             finally:
-                self.total = None if self.abort else self.cost()
+                self.total = None if self.abort else self.cost(run)
             require(Decimal(before) < Decimal(self.total) < 1, "missing spend or USD 1 limit reached")
             self.proxy(home)
 
@@ -1131,8 +1593,8 @@ class Trial:
               f"guest peak {self.peak // 1024} MiB, swap {self.swap // 1024} MiB; "
               f"Mac minimum free {self.free}%")
 
-    def cost(self):
-        amount = self.guest("spend")
+    def cost(self, run):
+        amount = self.guest("spend", run)
         require(re.fullmatch(r"[0-9]+\.[0-9]{9}", amount), "invalid spend total")
         return amount
 

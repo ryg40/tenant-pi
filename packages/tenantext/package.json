@@ -1,7 +1,7 @@
 {
   "name": "tenantext",
   "version": "1.0.0",
-  "description": "Pi extension suite with language rules, Codex routing, Copilot, Anthropic and Codex quota meters, context warnings, an operations dashboard, and a setup doctor.",
+  "description": "Pi extension suite with language rules, Codex routing, Copilot, Google AI Ultra, Anthropic and Codex quota meters, context warnings, an operations dashboard, and a setup doctor.",
   "license": "MIT",
   "type": "module",
   "private": true,
@@ -26,6 +26,7 @@
       "./extensions/context-meter/index.ts",
       "./extensions/ops-footer/index.ts",
       "./extensions/copilot-usage/index.ts",
+      "./extensions/google-ultra-usage/index.ts",
       "./extensions/anthropic-usage/index.ts",
       "./extensions/doctor/index.ts",
       "./extensions/resources/index.ts",

@@ -527,7 +527,7 @@ try:
         '    printf \'%s\\n\' ' + ' '.join(shlex.quote(line) for line in (
             'tenant-pi profile: ' + name, '  kit:      ' + str(kit), '  runtime:  ' + choice,
             '  --setup   open the installer screen and', '            change the settings of this profile',
-            '  account   show or switch Claude and Codex accounts (account help)', '')) + ' ;;',
+            '  account   sign in to Claude, Codex or Antigravity; switch Claude or Codex accounts (account help)', '')) + ' ;;',
         'esac']
     chat_extension = r'''# Keep Pi's help, metadata and commands that need the first argument unchanged.
 case ${1-} in

@@ -14,7 +14,7 @@ All rows are the Pi footer below the editor. Layout v4 sets no widget. In layout
 | 2 Model | `example-provider/example-model · high` on the left: provider muted, model in text weight, thinking level bold. Usage and costs stay on the right | From 40 columns |
 | 3 Location and repository | Directory name, branch, original `pwd`, changed `cwd`, and Git facts on the left. Right: agent state, `queued`, duration, session name, `@host`, and the `/ops-footer report` hint (on a narrow row its short cue `report`) | From 40 columns |
 | 4 Context bar | Proportional `sys`, `prompt`, `assistant`, `think`, `tools`, and `free` blocks; threshold markers; totals inside the bar | Always |
-| 5 and later: Quota | One row per provider family: all Codex accounts (`Codex1 · Codex2 · ...`) on one row, then one row for each Claude account, then `Copilot`, `Antigravity` and `OpenRouter`. A Copilot-only machine has one Copilot row | When quotas exist and the row budget permits |
+| 5 and later: Quota | One row per provider family: all Codex accounts (`Codex1 · Codex2 · ...`) on one row, then one row for each Claude account, then `Copilot`, `Google`, `Antigravity` and `OpenRouter`. A Copilot-only machine has one Copilot row | When quotas exist and the row budget permits |
 | Right of the quota rows: Memory | OpenViking connectivity and activity; LLM Wiki status, assigned model, and manual capture advice below it; OpenKnowledge (okknow) state and activity below that; the servr state below OpenKnowledge. In layout v3 this place is directly below the costs | When an integration is present or the `servr` CLI reports a state |
 | Last: Services and alerts | Failed or stale services, MCP problems, pending prompts, blocked work, reviews, deployments, flagged output, footer conflict | When it has content |
 
@@ -60,7 +60,7 @@ An alert appears only for actionable or threshold-crossed state. Steady healthy 
 
 ### Quota rows
 
-Each provider family has one row, except Claude: all Codex accounts on one row, then one row for each Claude account, then one row each for `Copilot`, `Antigravity` and `OpenRouter`. The families keep the identity order below. On a row with two or more accounts, the accounts stand in identity order with ` · ` between them:
+Each provider family has one row, except Claude: all Codex accounts on one row, then one row for each Claude account, then one row each for `Copilot`, `Google`, `Antigravity` and `OpenRouter`. The families keep the identity order below. On a row with two or more accounts, the accounts stand in identity order with ` · ` between them:
 
 ```text
 Codex1   [7d 80%] ↺ 6d 5h  end 10-05 · Codex2 [7d 60%] ↺ 5d 5h  ◂ routed · Codex3 [7d 45%] ↺ 2d 5h
@@ -68,6 +68,7 @@ Claude1* [7d 41%]   ↺ 4d 5h   [fable 78%] ↺ 4d 5h
 Claude2  [7d 70%]   ↺ 4d 5h   [fable 90%] ↺ 4d 5h
 Claude3  [⚠ 7d 20%] ↺ 4d 5h   [fable 50%] ↺ 4d 5h
 Copilot  [premium 83%] ↺ 8d 17h
+Google   [month 99.9%] ↺ 15d 6h
 ```
 
 The Claude accounts stand one below the other, so their chips line up in columns: the first chip, its reset and the second chip. With full account labels, the minimum chip width is ten cells. With short labels, it can drop to eight. Color chips always use at least the minimum width. Without color, the footer pads each chip before a later chip to that width when the row has room. With full labels, `[7d 41%]` and `[⚠ 7d 20%]` then take the same width. A chip wider than the minimum, for example `[✗ sonnet 10%]`, moves the later chips of its row, with and without color. One Claude account takes one row, as before. The stack has no setting. When the row budget cannot hold the stack, the Claude accounts share one row again; see [Row budget for quota rows](#row-budget-for-quota-rows).
@@ -78,7 +79,7 @@ The first account of each row pads its label to one width, and pads a relative r
 
 A shared row that is wider than the terminal continues on the next row. The row breaks only between two accounts, so no chip is cut. Each account has the form that it has alone on a row of that width: a break never makes the form of an account shorter. Only the period end changes: on a row with two or more accounts it has its short form, see [Subscription period end](#subscription-period-end). A new family always starts a new row.
 
-Accounts appear in identity order: Codex accounts (`Codex1`, then `Codex2`, then later Codex accounts), then Claude accounts, then `Copilot` (short form `CP`), then `Antigravity` (short form `AG`), then `OpenRouter` (short form `OR`). Without an account store of `claude-account`, the Claude account is `Claude` (short form `CL`). With that store, the Claude accounts are `Claude1`, `Claude2` and `Claude3` (short forms `CL1`, `CL2`, `CL3`), and `*` marks the active account; see [Claude accounts](claude-accounts.md#meters). An account appears only when this machine has it: a Codex account needs a `tokenFile` or a stored login, a Claude account needs an Anthropic login that gives a reading, Copilot needs a credential the usage endpoint accepts, Antigravity needs `agy` on the `PATH` with an account sign-in (see [Antigravity limits](#antigravity-limits)), and OpenRouter needs an API key with a budget limit (see [OpenRouter money left](#openrouter-money-left)). The `Antigravity` row shows two weekly chips: `Gemini 7d` from the first group of `agy` whose name starts with `Gemini` ("Gemini Models"), and `Claude 7d` from the first group whose name starts with `Claude` ("Claude and GPT models"). Five-hour buckets are left out; other groups show only in `/ops-footer report`. Severity, remaining quota, reset time, route, and refresh order never reorder accounts. Every window of an account follows its name.
+Accounts appear in identity order: Codex accounts (`Codex1`, then `Codex2`, then later Codex accounts), then Claude accounts, then `Copilot` (short form `CP`), then `Google`, then `Antigravity` (short form `AG`), then `OpenRouter` (short form `OR`). Without an account store of `claude-account`, the Claude account is `Claude` (short form `CL`). With that store, the Claude accounts are `Claude1`, `Claude2` and `Claude3` (short forms `CL1`, `CL2`, `CL3`), and `*` marks the active account; see [Claude accounts](claude-accounts.md#meters). An account appears only when this machine has it: a Codex account needs a `tokenFile` or a stored login, a Claude account needs an Anthropic login that gives a reading, Copilot needs a credential the usage endpoint accepts, Google needs a Pi `google-ai-ultra` login, Antigravity needs `agy` on the `PATH` with an account sign-in (see [Antigravity limits](#antigravity-limits)), and OpenRouter needs an API key with a budget limit (see [OpenRouter money left](#openrouter-money-left)). The `Antigravity` row shows two weekly chips: `Gemini 7d` from the first group of `agy` whose name starts with `Gemini` ("Gemini Models"), and `Claude 7d` from the first group whose name starts with `Claude` ("Claude and GPT models"). Five-hour buckets are left out; other groups show only in `/ops-footer report`. Severity, remaining quota, reset time, route, and refresh order never reorder accounts. Every window of an account follows its name.
 
 | Chip | Fill | Text |
 | --- | --- | --- |
@@ -417,7 +418,7 @@ interface StatusSnapshot {
 
 `checkedAt` uses epoch milliseconds. `staleAfter` is the lifetime in milliseconds.
 
-The footer caps a lifetime from the bus: two hours for a quota source on the bus (Codex, Claude, Copilot), which is two times the longest poll time of a source, and one hour for the other sources. For a quota source the footer also applies its own floor, `2 x healthPollSeconds + 33` seconds.
+The footer caps a lifetime from the bus: two hours for a quota source on the bus (Codex, Claude, Copilot), which is two times the longest poll time of a source, and one hour for the other sources. For these quota sources the footer also applies its own floor, `2 x healthPollSeconds + 33` seconds.
 
 ### Integrations and work
 
@@ -500,6 +501,13 @@ The footer consumes `tenantext:anthropic:status` from `anthropic-usage` and requ
 ### Copilot limits
 
 The footer consumes `tenantext:copilot:status` from `copilot-usage` and requests `tenantext:copilot:refresh` with the Codex refresh. The adapter accepts only the window labels `premium`, `chat`, and `compl`, numeric percents and counts, an ISO reset time, the source id, and the plan id. An `absent` snapshot, or a plan whose every quota is unlimited, removes the Copilot group. The detailed report adds `COPILOT` freshness, the source, the plan, and used against entitlement per window.
+
+### Google AI Ultra limits
+
+The footer requests `tenantext:google-ultra:refresh` with the other meters.
+[google-ultra-usage](google-ultra-usage.md) sends `tenantext:google-ultra:status` with the remaining percentage, reset time and check time.
+The Google row shows the age of readings from five minutes onward. It shows `unknown` after an error or at reset.
+The usual minimum lifetime does not apply to this row.
 
 ### Antigravity limits
 

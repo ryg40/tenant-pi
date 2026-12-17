@@ -63,9 +63,7 @@ class KitAgy(unittest.TestCase):
     def test_apply_then_remove_keeps_foreign_data(self):
         config = self.gemini / "config"
         cli = self.gemini / "antigravity-cli"
-        plugin = self.home / ".claude/plugins/cache/openviking/openviking-memory/1.2.0"
-        (plugin / "servers").mkdir(parents=True)
-        (plugin / "servers/mcp-proxy.mjs").write_text("// fake proxy\n")
+        self.fake_plugin("1.2.0", "lib")
         fake_herdr = self.bin / "herdr"
         fake_herdr.write_text("#!/bin/sh\necho installed\n")
         fake_herdr.chmod(0o755)
@@ -155,9 +153,7 @@ class KitAgy(unittest.TestCase):
 
     def test_foreign_entries_with_kit_names_survive(self):
         config = self.gemini / "config"
-        plugin = self.home / ".claude/plugins/cache/openviking/openviking-memory/1.0.0"
-        (plugin / "servers").mkdir(parents=True)
-        (plugin / "servers/mcp-proxy.mjs").write_text("// fake proxy\n")
+        self.fake_plugin()
         (config / "rules").mkdir(parents=True)
         (config / "rules/style.md").write_text("my own style\n")
         second = self.home / "mylink"
@@ -385,10 +381,13 @@ class KitAgy(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.read_json(settings)["permissions"]["allow"], allow)
 
-    def fake_plugin(self):
-        plugin = self.home / ".claude/plugins/cache/openviking/openviking-memory/1.0.0"
+    def fake_plugin(self, version="1.0.0", modules="scripts/shared"):
+        plugin = self.home / ".claude/plugins/cache/openviking/openviking-memory" / version
         (plugin / "servers").mkdir(parents=True)
         (plugin / "servers/mcp-proxy.mjs").write_text("// fake proxy\n")
+        (plugin / modules).mkdir(parents=True)
+        for name in ("agent-hook-runtime", "session-model", "capture-utils", "input-filters"):
+            (plugin / modules / (name + ".mjs")).touch()
 
     def test_a_rule_of_the_user_equal_to_a_kit_rule_stays(self):
         (self.gemini / "config").mkdir(parents=True)

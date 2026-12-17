@@ -1,4 +1,4 @@
-// GENERATED FROM examples/memory-plugin-shared/lib. DO NOT EDIT.
+// GENERATED FROM examples/agent-hook-plugin/lib. DO NOT EDIT.
 /**
  * The per-machine workspace registry, `~/.openviking/workspaces/`.
  *
@@ -12,15 +12,13 @@
  */
 
 import { createHash } from "node:crypto";
-import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
+import { ovHome } from "./home.mjs";
 import { readWorkspaceFile } from "./workspace-config.mjs";
 
 export function registryDir(env = process.env) {
-  const home = String(env.OPENVIKING_HOME || "").trim();
-  const base = home ? home.replace(/^~(?=$|\/)/, homedir()) : join(homedir(), ".openviking");
-  return join(base, "workspaces");
+  return join(ovHome(env), "workspaces");
 }
 
 /**

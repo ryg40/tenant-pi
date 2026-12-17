@@ -1,4 +1,4 @@
-// GENERATED FROM examples/memory-plugin-shared/lib. DO NOT EDIT.
+// GENERATED FROM examples/agent-hook-plugin/lib. DO NOT EDIT.
 /**
  * Shared config shaping for the stdio MCP proxy entrypoints.
  *
@@ -9,12 +9,13 @@
  * timeout clamping, and the watch list.
  */
 
-import { homedir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 
 import { CONNECTION_ENV_VARS, CREDENTIAL_ENV_VARS } from "./credentials.mjs";
+import { expandHome, userOvDir } from "./home.mjs";
 
 export const DEFAULT_PROXY_TIMEOUT_MS = 15000;
+export const DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS = 60000;
 const MIN_PROXY_TIMEOUT_MS = 1000;
 
 /**
@@ -29,6 +30,7 @@ export const MCP_PROXY_ENV_VARS = [
   "OPENVIKING_STATE_DIR",
   "OPENVIKING_RECALL_PEER_SCOPE",
   "OPENVIKING_TIMEOUT_MS",
+  "OPENVIKING_MCP_TOOL_CALL_TIMEOUT_MS",
   "OPENVIKING_DEBUG",
   "OPENVIKING_DEBUG_LOG",
   "OPENVIKING_EXTRA_HEADERS",
@@ -70,9 +72,8 @@ export function trimSlash(value) {
 export function normalizeConfigPath(value) {
   const raw = String(value || "").trim();
   if (!raw) return "";
-  if (raw === "~") return homedir();
-  if (raw.startsWith("~/")) return resolvePath(join(homedir(), raw.slice(2)));
-  return resolvePath(raw);
+  // `~`, `~/x`, and on Windows `~\x` too.
+  return resolvePath(expandHome(raw));
 }
 
 /**
@@ -83,8 +84,8 @@ export function defaultCredentialPaths(env = process.env) {
   return [
     normalizeConfigPath(env.OPENVIKING_CLI_CONFIG_FILE),
     normalizeConfigPath(env.OPENVIKING_CONFIG_FILE),
-    join(homedir(), ".openviking", "ovcli.conf"),
-    join(homedir(), ".openviking", "ov.conf"),
+    join(userOvDir(), "ovcli.conf"),
+    join(userOvDir(), "ov.conf"),
   ].filter(Boolean);
 }
 
@@ -208,6 +209,7 @@ export function buildMcpProxyConfig({
   peerId = "",
   userAgent = "",
   timeoutMs,
+  mcpToolCallTimeoutMs = DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS,
   debug = false,
   debugLogPath = "",
   credentialSource = "auto",
@@ -231,6 +233,10 @@ export function buildMcpProxyConfig({
       MIN_PROXY_TIMEOUT_MS,
       Number(timeoutMs) || DEFAULT_PROXY_TIMEOUT_MS,
     ),
+    mcpToolCallTimeoutMs: Math.min(600000, Math.max(
+      MIN_PROXY_TIMEOUT_MS,
+      Number(mcpToolCallTimeoutMs) || DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS,
+    )),
     debug: debug === true,
     debugLogPath,
     credentialSource: credentialSource || "auto",
@@ -260,12 +266,14 @@ export function toMcpProxyConfig(cfg, {
     baseUrl: cfg.baseUrl,
     mcpUrl: cfg.mcpUrl,
     apiKey: cfg.apiKey,
+    extraHeaders: cfg.extraHeaders,
     account: cfg.account,
     user: cfg.user,
     sendIdentityHeaders: cfg.sendIdentityHeaders,
     peerId: peerId === undefined ? resolveMcpActorPeerId(cfg) : peerId,
     userAgent: cfg.userAgent,
     timeoutMs: cfg.timeoutMs,
+    mcpToolCallTimeoutMs: cfg.mcpToolCallTimeoutMs,
     debug,
     debugLogPath,
     credentialSource: cfg.credentialSource,

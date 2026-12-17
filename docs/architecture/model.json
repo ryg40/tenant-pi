@@ -1674,6 +1674,20 @@
      ]
     },
     {
+     "id": "google-ultra-usage",
+     "component": "google-ultra-usage",
+     "group": "g-c-tenantext",
+     "label": "google-ultra-usage",
+     "kind": "comp-tenantext",
+     "summary": "The footer and /usage read the monthly allowance from Google with the Google AI Ultra login of the Pi profile.",
+     "inputs": "none",
+     "consent": "none",
+     "doc": "docs/guides/modules.md",
+     "tags": [
+      "not a detected installation"
+     ]
+    },
+    {
      "id": "anthropic-usage",
      "component": "anthropic-usage",
      "group": "g-c-tenantext",
@@ -2168,6 +2182,13 @@
     },
     {
      "from": "copilot-usage",
+     "to": "ops-footer",
+     "label": "usage readings",
+     "style": "optional",
+     "detailOnly": true
+    },
+    {
+     "from": "google-ultra-usage",
      "to": "ops-footer",
      "label": "usage readings",
      "style": "optional",

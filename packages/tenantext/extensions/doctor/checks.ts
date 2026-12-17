@@ -4,6 +4,8 @@ import { dirname, join, resolve } from "node:path";
 import { agentDir } from "../../src/agent-dir.ts";
 import { readAnthropicMeter } from "../anthropic-usage/reader.ts";
 import { readCodexMeter } from "../codex-accounts/reader.ts";
+import { hasGoogleLogin, PROVIDER as GOOGLE_PROVIDER } from "../google-ultra-usage/detect.ts";
+import { googleUsageEnabled } from "../google-ultra-usage/settings.ts";
 import { readCopilotMeter } from "../copilot-usage/reader.ts";
 import { computerUseChecks, macosComputerUseChecks } from "./computer-use.ts";
 import { herdrChecks, type CommandRunner } from "./herdr.ts";
@@ -128,6 +130,10 @@ export async function runChecks(options: DoctorOptions = {}): Promise<Check[]> {
 		add("copilot", "ok", `Copilot meter: ${source.label}${copilot.plan ? `, plan ${copilot.plan}` : ""}, ${windows}.`, fix);
 	} else if (!copilot.tried.length) add("copilot", "warn", `Copilot provider configured (${copilot.provider}), but no credential was found. Use /login github-copilot.`);
 	else add("copilot", "warn", `Copilot provider configured (${copilot.provider}), but the usage endpoint refused every local credential (${copilot.tried.join("; ")}). The footer shows an error chip.`);
+	// Only Pi can resolve and refresh the Google login. The shell doctor stays local.
+	if (!googleUsageEnabled(dir)) add("google-ultra", "info", "The Google AI Ultra meter is off.");
+	else if (!hasGoogleLogin(readCredential(GOOGLE_PROVIDER))) add("google-ultra", "info", "No Google AI Ultra login. Use /login google-ai-ultra and /reload.");
+	else add("google-ultra", "ok", "Pi has a Google AI Ultra login. Use /usage to check the monthly allowance.");
 	// Anthropic: probe every active local login read-only and report which one the meter uses. No refresh, no write.
 	const anthropic = await readAnthropicMeter({ dir, env, home: options.home ?? env.HOME, readCredential: () => readCredential("anthropic"), readClaudeFile: options.readClaudeFile, fetcher: options.fetcher });
 	if (anthropic.settings.mode === "off") add("anthropic", "info", "The Anthropic meter is off (settings file or TENANTEXT_ANTHROPIC_USAGE).");

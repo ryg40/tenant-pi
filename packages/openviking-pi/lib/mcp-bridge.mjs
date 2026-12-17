@@ -4,7 +4,7 @@ import { buildOvHeaders } from "../shared/ov-http.mjs";
 import { toPiResult } from "./mcp-result.mjs";
 
 export const MCP_PROTOCOL_VERSION = "2025-06-18";
-export const DEFAULT_TIMEOUT_MS = 15000;
+export const DEFAULT_TIMEOUT_MS = 60000;
 export const DEFAULT_HANDSHAKE_BUDGET_MS = 5000;
 
 // connect() also sends an initialized notification, which has no SDK timeout.
@@ -77,7 +77,7 @@ export function createMcpBridge({ readConfig, clientInfo = { name: "openviking-p
   async function callTool(name, args, { signal } = {}) {
     signal?.throwIfAborted();
     const cfg = readConfig();
-    const timeout = cfg.timeoutMs || DEFAULT_TIMEOUT_MS;
+    const timeout = cfg.mcpToolCallTimeoutMs || DEFAULT_TIMEOUT_MS;
     const deadline = AbortSignal.timeout(timeout);
     const callSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
     const current = open(cfg, Math.min(timeout, DEFAULT_HANDSHAKE_BUDGET_MS));

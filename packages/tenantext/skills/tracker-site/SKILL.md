@@ -1,6 +1,6 @@
 ---
 name: tracker-site
-description: Keep a short restart brief for a repository - where work stands, what changed, what is active, the approval gates and one recommended next session. Use for a long-session wrap-up, a catch-up after days away, a handoff near the context limit, an incremental refresh of the brief, or a request to publish the brief page. Start with the no-network `status` command.
+description: Keep a short restart brief for a repository - where work stands, what changed, what is active, the approval gates and one recommended next session. Use for a long-session wrap-up, a request to read the stored brief, a handoff near the context limit, an incremental refresh of the brief, or a request to publish the brief page. Start with the no-network `status` command.
 ---
 
 # tracker-site
@@ -41,11 +41,9 @@ PYTHONPATH=<tenantext root> python3 -m tracker handoff <brief file>
 
 The prompt is a proposal. Give it to the user. Do not start the session from it unless the user asks.
 
-## 2. Catch-up after days away
+## 2. Read the stored brief
 
-1. Run `tracker status` and read the brief.
-2. Summarize the position, the changes, the active items and the approval gates for the user.
-3. Offer a refresh when the snapshot is stale. Run it only when the user agrees.
+Give the snapshot date, position, active items, approval gates and recommended next session from the brief. Distinguish the snapshot from the live state. For a project walk-through since the owner's last message or over a time range, the owner types `/catch-up`.
 
 ## 3. Wrap-up at the end of a long session
 

@@ -35,7 +35,10 @@ same coordinator session and no newer role models line in its transcript gives a
 differ, and a fixed account and a name that follows the active account differ, also with the same launch today). The
 notice line has `action` "role_models"; `times` has `notice`. A dry run has `role_models` and
 `role_models_text`, `table_roles` (the launch now of each table choice) and `start_refusal` (the text of a choice that
-Start cannot carry, or null). A real run with such a choice launches nothing (exit 1, `done` 0).
+Start cannot carry, or null). A real run with such a choice launches nothing (exit 1, `done` 0). In the full edition,
+when the per-space agy_skip switch is on for the space on core, each agy task-role launch (never coordinator or a
+coordinator handoff) gets the same skip-permissions and session-only trustedWorkspaces arguments as spawn.py, and sets
+`agy_skip` to true in its dry-run and real-run launch JSON.
 
 Delivery is best effort by the owner's decision: pre-send checks lower the risk of acting on
 an occupied or changed terminal, but are not proof, and herdr-core performs no shell-prompt or
@@ -276,6 +279,8 @@ _agy_pending = []
 def emit_agy_launch(entry, sent, error=None):
     line = {"version": VERSION, "action": "launch", "terminal": entry["terminal"], "ok": True,
             "role_prompt": spawn.prompt_path(entry["name"]), "first_message": "sent" if sent else "not sent"}
+    if entry.get("agy_skip"):
+        line["agy_skip"] = True
     if error:
         line["first_message_error"] = error
     emit(line)
@@ -1802,7 +1807,7 @@ def build_preview(launch, roles, tokens, do_handoff, *, empty_space=False, hando
     return preview
 
 
-def plan_space(terminals, roles, deadline):
+def plan_space(terminals, roles, deadline, *, space=None):
     """Compute launch plan, skip list, and coordinator handoff details."""
     raw_records = {t["address"]: _read_raw_record(t["address"]) for t in terminals}
     coordinator_tabs = {
@@ -1834,6 +1839,9 @@ def plan_space(terminals, roles, deadline):
             item["thinking"] = spec["thinking"]
         if "account" in spec:
             item["account"] = spec["account"]
+        term_space = space if space is not None else (t.get("labels") or {}).get("herdr.space")
+        if spawn.agy_skip_applies(text_inputs(spec)[0], role, "core", term_space):
+            item["agy_skip"] = True
         launch.append(item)
         launch_sources[addr] = t
 
@@ -2000,28 +2008,49 @@ def resolve_launch(item, spec, cfg, deadline, target=None):
     return resolved
 
 
-def build_shell_launch(terminal, item, resolved, cfg, seen_terminals, deadline):
+def _terminal_cwd(terminal):
+    """The working directory reported for `terminal` (foreground first, then terminal), or None."""
+    fg = terminal.get("foreground")
+    return (fg.get("cwd") if isinstance(fg, dict) else None) or terminal.get("cwd") or None
+
+
+def build_shell_launch(terminal, item, resolved, cfg, seen_terminals, deadline, *, space=None, extra=()):
     """Build the shell command line for launching the resolved agent `resolved` (resolve_launch) using spawn.py's
     shared builder.
 
-    Sets item["harness"], item["name"], item["session"] and item["program"] (the executable that the command starts);
-    for agy, build_command writes the role prompt file of `name`.
+    Sets item["harness"], item["name"], item["session"], item["program"] (the executable that the command starts),
+    and item["agy_skip"] = True when the per-space agy_skip switch applied; for agy, build_command writes the role
+    prompt file of `name`.
     """
     name = make_name(core_project(terminal), item["role"], seen_terminals)
     item["harness"], item["name"] = resolved["harness"], name
     seen_terminals.append({"name": name})
-    try:
-        cwd = (terminal.get("foreground") or {}).get("cwd") or terminal.get("cwd") or os.getcwd()
-    except OSError as exc:
-        raise _ValidationError(f"could not determine working directory: {exc}") from None
+    launch_space = space if space is not None else (terminal.get("labels") or {}).get("herdr.space")
+    term_cwd = _terminal_cwd(terminal)
+    if term_cwd is not None:
+        cwd = term_cwd
+    elif spawn.agy_skip_applies(resolved["harness"], resolved["role"], "core", launch_space,
+                                session=resolved.get("session")):
+        cwd = None
+    else:
+        try:
+            cwd = os.getcwd()
+        except OSError as exc:
+            raise _ValidationError(f"could not determine working directory: {exc}") from None
     _validate_catalog()
     err = io.StringIO()
     try:
         with contextlib.redirect_stderr(err):
             remaining_seconds(deadline)
-            executable, _, argv = spawn.build_command(resolved, cfg, name, cwd, write=True)
+            executable, _, argv = spawn.build_command(
+                resolved, cfg, name, cwd, extra=extra, write=True, backend="core", space=launch_space
+            )
             item["session"] = resolved["session"]
             item["program"] = executable
+            if resolved.get("agy_skip"):
+                item["agy_skip"] = True
+            else:
+                item.pop("agy_skip", None)
     except SystemExit as exc:
         if time.monotonic() >= deadline:
             raise _DeadlineExceeded() from None
@@ -2454,7 +2483,7 @@ def plan_notice(plan, roles):
         return {"refusal": str(exc)}
 
 
-def validate_launch_reread(state, fresh, space, orig_tab, orig_fg, role, raw_record):
+def validate_launch_reread(state, fresh, space, orig_tab, orig_fg, role, raw_record, *, orig_cwd=None):
     """In-memory pre-send check on `fresh` for a launch target; return None if eligible, else a skip reason.
 
     Runs immediately after the final `hc get` using only in-memory data (`raw_record` was read
@@ -2477,6 +2506,8 @@ def validate_launch_reread(state, fresh, space, orig_tab, orig_fg, role, raw_rec
         return shell_err
     if _foreground_identity(fresh) != orig_fg:
         return "terminal foreground changed before launch"
+    if orig_cwd is not None and _terminal_cwd(fresh) != orig_cwd:
+        return "terminal working directory changed before launch"
     return None
 
 
@@ -3259,7 +3290,7 @@ def _run(argv=None):
             return
 
         with timed("plan"):
-            plan = plan_space(terminals, roles, deadline)
+            plan = plan_space(terminals, roles, deadline, space=space)
         launch = plan["launch"]
         launch_sources = plan["launch_sources"]
         skip = plan["skip"]
@@ -3343,14 +3374,17 @@ def _run(argv=None):
             # After `hc get`, validation reads no state file (pane record, job file, transcript), and `hc send`
             # follows directly.
             try:
-                cmd_line = build_shell_launch(orig_terminal, item, resolved[addr], cfg, seen_terminals, deadline)
+                cmd_line = build_shell_launch(orig_terminal, item, resolved[addr], cfg, seen_terminals, deadline,
+                                              space=space)
             except (_ValidationError, OSError) as exc:
                 fail_run(f"could not build launch for {addr}: {exc}", done)
+            orig_cwd = _terminal_cwd(orig_terminal) if item.get("agy_skip") else None
             raw_record = _read_raw_record(addr)
             state, fresh = bounded_core_get(addr, deadline)
             if state == "error":
                 fail_run(f"could not read terminal {addr}: {str(fresh)[:200]}", done)
-            skip_reason = validate_launch_reread(state, fresh, space, orig_tab, orig_fg, item["role"], raw_record)
+            skip_reason = validate_launch_reread(state, fresh, space, orig_tab, orig_fg, item["role"], raw_record,
+                                                 orig_cwd=orig_cwd)
             if skip_reason is not None:
                 log_skip(addr, skip_reason)
                 continue
@@ -3359,8 +3393,11 @@ def _run(argv=None):
                 fail_run(detail, done)
             done += 1
             if item.get("harness") == "agy":
-                _agy_pending.append({"terminal": addr, "name": item["name"], "program": item["program"],
-                                     "role": item["role"], "session": item["session"]})
+                entry = {"terminal": addr, "name": item["name"], "program": item["program"],
+                         "role": item["role"], "session": item["session"]}
+                if item.get("agy_skip"):
+                    entry["agy_skip"] = True
+                _agy_pending.append(entry)
             else:
                 emit({"version": VERSION, "action": "launch", "terminal": addr, "ok": True})
         end_step("launch")

@@ -83,14 +83,23 @@ This repository does not depend on the upstream package.
 
 ## `t3dotgg/tstack`
 
-The skill `skills/coordinator-skills/council/` is adapted from the `council` skill of `t3dotgg/tstack`, with the changes that its `CREDITS.md` lists.
+The kit adapts `council` and part of `catch-up` from this project. Each `CREDITS.md` lists the changes.
 
 - Project: https://github.com/t3dotgg/tstack
-- Upstream path: `skills/council/SKILL.md`
-- Upstream commit: `11e37a74d0a6868c121cd0910ab2b3bd9873b92a`
+- `skills/council/SKILL.md` at `11e37a74d0a6868c121cd0910ab2b3bd9873b92a`
+- `skills/catch-up/SKILL.md` at `2b470e96`
 - License: MIT
 - Copyright: 2026 Theo Browne
 
 The full upstream license text is in [`licenses/tstack-MIT.txt`](licenses/tstack-MIT.txt).
 
-This repository does not depend on the upstream package. It ships only the `council` skill.
+## `ketchup` from `takurot/poteto-skills`
+
+The kit adapts part of `skills/coordinator-skills/catch-up/` from `ketchup`. Its `CREDITS.md` lists the changes.
+
+- Distribution: `takurot/poteto-skills`, `skills/codex/ketchup/SKILL.md` at `bc3a4e32`
+- Upstream: `cursor/plugins`, `pstack/skills/ketchup/SKILL.md` at `aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb`
+- License: MIT
+- Copyright: 2026 Lauren Tan
+
+The full upstream license text is in [`licenses/ketchup-MIT.txt`](licenses/ketchup-MIT.txt).

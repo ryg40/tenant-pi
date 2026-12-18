@@ -1,5 +1,5 @@
 {
-  "comment": "The contract of the scripts of this skill: the exit codes of ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, role_set.py and (in the full edition) the agy auto-approval helper with a short meaning, the marker lines of ask.py (on exit 3 or 4, a line that starts with not_sent_line_prefix: the prompt was not sent; on exit 4, a line that starts with blocked_line_prefix: the prompt was sent, then the target stopped on a question or an approval), and the backend refusal codes of each script. ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, role_set.py, the agy auto-approval helper (full edition) and the herdr-watch extension read this file. The roles are in roles.json. The tables in SKILL.md and SPAWN.md tell an agent what to do for each code.",
+  "comment": "The contract of the scripts of this skill: the exit codes of ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, role_set.py and (in the full edition) the agy auto-approval helper and the agy skip-permissions switch with a short meaning, the marker lines of ask.py (on exit 3 or 4, a line that starts with not_sent_line_prefix: the prompt was not sent; on exit 4, a line that starts with blocked_line_prefix: the prompt was sent, then the target stopped on a question or an approval), and the backend refusal codes of each script. ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, role_set.py, the agy auto-approval helper (full edition), the agy skip-permissions switch (full edition) and the herdr-watch extension read this file. The roles are in roles.json. The tables in SKILL.md and SPAWN.md tell an agent what to do for each code.",
   "ask": {
     "exit": {
       "reply": { "code": 0, "meaning": "reply" },
@@ -106,9 +106,17 @@
       "blocked": { "code": 4, "meaning": "answer: the pane waits on a question or an approval that the auto-approval does not answer, read the screen" }
     }
   },
+  "agy_skip": {
+    "comment": "Full edition only: the per-space switch that makes spawn.py and herdr-role-set start agy task panes (worker, reviewer, scout, researcher; never coordinator or --interactive) with --dangerously-skip-permissions and a session-only trustedWorkspaces entry for the real cwd. on needs the words of the owner. State lives in <state folder>/agy-skip/spaces/<backend>+<space>.json. Each line that on and off print starts with line_prefix.",
+    "line_prefix": "agy-skip:",
+    "exit": {
+      "done": { "code": 0, "meaning": "done" },
+      "usage": { "code": 2, "meaning": "usage error, a missing owner word, or the backend refusal; nothing was changed" }
+    }
+  },
   "backend": {
-    "comment": "Each script selects its backend before any terminal action. herdr1: Herdr 1 (`herdr`). core: herdr-core (`herdr-core` or `hc`) with the Herdr app; spawn.py (hc run), init.py, panes.py, ask.py, last-reply.py, close.py, handoff.py, delegate.py, the agy auto-approval helper (full edition) and watch.py --blocked are ported to it, in a terminal with the labels herdr.space and herdr.tab. With no HC_TERMINAL_ID the backend is herdr1. Else each candidate must be live and an ancestor of the calling process; when both are valid, the candidate with the nearer root (the inner one) wins; equal roots or neither: refuse. On a refusal, each script does nothing and exits with its code below. A ported script on a core terminal without these labels also refuses with its code.",
+    "comment": "Each script selects its backend before any terminal action. herdr1: Herdr 1 (`herdr`). core: herdr-core (`herdr-core` or `hc`) with the Herdr app; spawn.py (hc run), init.py, panes.py, ask.py, last-reply.py, close.py, handoff.py, delegate.py, the agy auto-approval helper (full edition), the agy skip-permissions switch (full edition) and watch.py --blocked are ported to it, in a terminal with the labels herdr.space and herdr.tab. With no HC_TERMINAL_ID the backend is herdr1. Else each candidate must be live and an ancestor of the calling process; when both are valid, the candidate with the nearer root (the inner one) wins; equal roots or neither: refuse. On a refusal, each script does nothing and exits with its code below. A ported script on a core terminal without these labels also refuses with its code.",
     "names": ["herdr1", "core"],
-    "refusal_exit": { "ask": 2, "spawn": 2, "handoff": 2, "init": 1, "panes": 1, "close": 1, "last-reply": 1, "delegate": 2, "watch": 2, "free_review": 2, "auto_approve": 2 }
+    "refusal_exit": { "ask": 2, "spawn": 2, "handoff": 2, "init": 1, "panes": 1, "close": 1, "last-reply": 1, "delegate": 2, "watch": 2, "free_review": 2, "auto_approve": 2, "agy_skip": 2 }
   }
 }

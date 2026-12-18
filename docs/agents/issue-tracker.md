@@ -97,7 +97,7 @@ curl -fsS -H "Authorization: token $GITEA_TOKEN" "$API/issues?state=open&type=is
 
 The `labels` parameter takes label names, separated by commas. With more than one name, this tracker version returns the issues that carry all of the names. A name that does not exist is ignored, so the result then holds every open issue. Thus confirm that each name exists, and check the `labels` field of each result on the client.
 
-Comment:
+Comment (see [Publication safety](#publication-safety) for the footer and checks):
 
 ```sh
 curl -fsS -X POST -H "Authorization: token $GITEA_TOKEN" -H "Content-Type: application/json" \
@@ -233,7 +233,7 @@ Before you close a retired blocker, list its open dependents. A kept dependent i
 
 ### Claim
 
-Claim a ticket before work starts. A claim is an assignment to the account of the token and a claim comment.
+Claim a ticket before work starts. A claim is an assignment to the account of the token and a claim comment. The example shows only the first line of the comment. See [Publication safety](#publication-safety) for the footer and checks.
 
 ```sh
 curl -fsS -H "Authorization: token $GITEA_TOKEN" "${API%/repos/*}/user"
@@ -263,3 +263,15 @@ The tracker renders Mermaid code blocks in issue comments and in a pull request 
 - After an unclear network result, read the tracker before a second create. Do not repeat a POST blindly.
 - Do not overwrite an issue body that differs from the expected text. Report the difference.
 - Publication of a map or of tickets does not assign a ticket and does not start a worker.
+
+For tracker comments:
+
+- End each comment that an agent writes with a footer. Start the footer with an empty line, then put `---` on its own line. Use this final line: `harness: <harness> | model: <model> | pane: <pane name>`.
+- Take the model name from the harness. If the harness gives no name, write `model: unknown`. Never guess the name.
+- Leave host names and emoji out of the footer.
+- Omit the footer when the owner asks you to post text word for word.
+- Keep `Claimed: ...` on the first line of a [claim comment](#claim).
+- Before posting, read the whole comment, including quotes and attachments, for secrets and private details.
+- After posting, read the comment back.
+
+These rules adapt the `leaving-pr-comments` skill from `tstack` ([MIT licence](../../packages/tenantext/licenses/tstack-MIT.txt), Copyright (c) 2026 Theo Browne).

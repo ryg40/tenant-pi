@@ -18,7 +18,10 @@ export const STORE_TOOLS = Object.freeze(STORE_CALLS.map((item) => item.tool));
 // A store string is cut before parsing: 6,000 characters hold 8 OpenViking hits; longer results reach 51,000.
 export const MAX_STORE_CHARS = 6000;
 // The start of an OpenViking hit record. Its cut ends before the last record that starts inside the limit.
-const OV_HEADER = /^- \[\w+ \d+%\] viking:\/\//gm;
+// List hits use percentages. Item search prints the raw score with Python's :g format.
+const OV_PREFIX = String.raw`^- \[\w+ (?:\d+%|score -?\d+(?:\.\d+)?(?:e[+-]\d+)?)\] `;
+const OV_HEADER = new RegExp(OV_PREFIX + "viking://", "gm");
+const OV_HIT = new RegExp(OV_PREFIX + String.raw`(viking://\S+?)(?: tags=\[.*\])?\s*$`, "s");
 // Output limits: a title, an id that is still a useful lookup target, the text sent to the ranker, the whole result.
 export const MAX_TITLE = 120;
 export const MAX_ID = 300;
@@ -39,14 +42,14 @@ function hash(s) {
 	return h.toString(16).padStart(8, "0");
 }
 
-/** OpenViking: "- [memory 85%] viking://...\n    text" for each hit. */
+/** OpenViking 0.5.9 appends a JSON tag list to the URI, even when the list is empty. */
 export function parseOpenViking(t, out) {
 	const raw = [];
 	let hit = null;
 	for (const line of t.split("\n")) {
-		const m = /^- \[(\w+) \d+%\] (viking:\/\/\S+)\s*$/.exec(line);
+		const m = OV_HIT.exec(line);
 		if (m) {
-			hit = { id: m[2], lines: [] };
+			hit = { id: m[1], lines: [] };
 			raw.push(hit);
 		} else if (hit) hit.lines.push(line.trim());
 	}

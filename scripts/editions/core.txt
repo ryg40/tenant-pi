@@ -23,9 +23,11 @@ packages/memory-chain/agy-rules/
 # agy rule of agent-mail
 packages/agent-mail/agy-rules/
 
-# agy auto-approval of the herdr skill and its tests
+# agy auto-approval and skip-permissions switch of the herdr skill and their tests
 packages/tenantext/skills/herdr/scripts/auto_approve.py
+packages/tenantext/skills/herdr/scripts/agy_skip.py
 packages/tenantext/skills/herdr/tests/test_auto_approve.py
+packages/tenantext/skills/herdr/tests/test_agy_skip.py
 packages/tenantext/skills/herdr/tests/test_agy_harness.py
 packages/tenantext/skills/herdr/tests/agy-cards/
 

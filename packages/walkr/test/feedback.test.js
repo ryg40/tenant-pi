@@ -10,7 +10,7 @@ import { JSDOM } from "jsdom";
 import { listen, request, useScratchDir } from "./server-fixtures.js";
 import { A2UI_LIMITS, checkA2uiMessages } from "../src/a2ui.js";
 import { feedbackSurfaceMessages, itemMessages, layoutMessages, tileOrder, tileWidthOf } from "../src/feedback.js";
-import { FeedbackStore } from "../src/feedback-store.js";
+import { FeedbackStore, normalizeCreate, normalizeRoundContent } from "../src/feedback-store.js";
 import { hash } from "../src/store-files.js";
 import { tmpRoot } from "./tmp-root.js";
 
@@ -2032,4 +2032,41 @@ test("Feedback server grants same-origin CSP without scripts to current-round op
   assert.equal(curR2.status, 200);
   assert.deepEqual(sandboxTokens(curR2.headers["content-security-policy"]), ["allow-same-origin"]);
   assert.doesNotMatch(curR2.headers["content-security-policy"], /allow-scripts/);
+});
+
+test("normalizeCreate and normalizeRoundContent validate Feedback requests offline", () => {
+  const normalized = normalizeCreate({
+    actionId: "offline-check-1",
+    workflow: "grill-me",
+    title: "Offline validation check",
+    brief: "Confirm offline validation requires no server or store directory.",
+    items: [
+      {
+        itemId: "status",
+        kind: "component",
+        title: "Status",
+        actions: "accept-only",
+        tileWidth: "full",
+        preview: { format: "html", content: "<!doctype html><div>Ready</div>" },
+      },
+      {
+        itemId: "call-1",
+        kind: "decision",
+        title: "Release now?",
+        prompt: "Pick one option.",
+        actions: "submit-revise",
+        recommended: "opt-1",
+        tileWidth: "half",
+        options: [
+          { optionId: "opt-1", label: "Release", summary: "Ship now.", overview: { format: "html", content: "<!doctype html><p>Ship</p>", height: 220 } },
+          { optionId: "opt-2", label: "Hold", summary: "Wait.", overview: { format: "html", content: "<!doctype html><p>Hold</p>", height: 220 } },
+        ],
+      },
+    ],
+  });
+  assert.equal(normalized.items.length, 2);
+  assert.equal(tileWidthOf(normalized.items[1]), "half");
+  assert.throws(() => normalizeCreate({ actionId: "bad", workflow: "grill-me", title: "Bad", brief: "Empty", items: [] }), { code: "INVALID_REQUEST" });
+  const round = normalizeRoundContent(normalized.items[0], { itemId: "status", preview: { format: "html", content: "<!doctype html><div>Updated</div>" } });
+  assert.equal(round.preview.format, "html");
 });

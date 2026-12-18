@@ -304,21 +304,25 @@ function ensureSlotDir(root, slot) {
 function withLock(dir, action, wait = false) {
 	const fd = openSync(dir, "r");
 	try {
-		const options = { stdio: ["ignore", "ignore", "ignore", fd], env: {}, timeout: wait ? 8000 : 3000 };
+		const waitSeconds = wait ? 5 : 0;
+		const options = startMs => ({ stdio: ["ignore", "ignore", "ignore", fd], env: {}, timeout: startMs + waitSeconds * 1000 });
 		let helper = "/usr/bin/flock";
-		let lock = spawnSync(helper, ["-E", "42", ...(wait ? ["-w", "5"] : ["-n"]), "3"], options);
+		let lock = spawnSync(helper, ["-E", "42", ...(wait ? ["-w", String(waitSeconds)] : ["-n"]), "3"], options(3000));
 		if (lock.error?.code === "ENOENT") {
 			helper = "/usr/bin/python3";
+			// The first Python start on macOS can take several seconds before the lock wait begins.
 			lock = spawnSync(helper, ["-IS", "-c", `import fcntl, time
-deadline = time.monotonic() + ${wait ? 5 : 0}
+deadline = time.monotonic() + ${waitSeconds}
 while True:
     try:
         fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)
         break
     except BlockingIOError:
         if time.monotonic() >= deadline: raise SystemExit(42)
-        time.sleep(0.05)`], options);
+        time.sleep(0.05)`], options(15_000));
 		}
+		if (lock.error?.code === "ETIMEDOUT" || lock.signal === "SIGTERM")
+			throw new AccountError(`The Claude account lock helper ${helper} did not answer in time.`);
 		if (lock.status === 42) throw new AccountError("Another Claude account command is running. Wait for it to finish.");
 		if (lock.error || lock.status !== 0) throw new AccountError(`Cannot lock the Claude accounts with ${helper}. Check the helper and file system.`);
 		return action();

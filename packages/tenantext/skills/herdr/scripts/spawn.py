@@ -64,6 +64,9 @@ Placement and names are fixed; see LAYOUT.md. The name is <project>-<role>-<n>.
 On the herdr-core backend (a pane of the Herdr app) the agent starts through `hc run`; see SPAWN.md.
 agy has no flag for a role prompt: spawn.py writes the role prompt file, and when the pane is ready it sends one
 first message through ask.py that tells the session to read the file. The pane counts as ready after that turn.
+In the full edition, when the per-space agy_skip switch is on for the space of the new pane, agy task panes
+(researcher, scout, worker, reviewer; never coordinator or --interactive) start with --dangerously-skip-permissions
+and a session-only trustedWorkspaces setting for the real --cwd, and the JSON line sets agy_skip to true.
 Prints one JSON line. Exit codes: 0 ready | 2 bad input
   4 the agent stopped at a startup question | 1 start failed (the new pane is closed again)
   5 the inputs differ from the role models in force, nothing was started
@@ -1202,6 +1205,130 @@ def check_listed_window(model, context):
                      f"the listed context window of {model} ({context})")
 
 
+AGY_GO_TRUE = ("1", "t", "T", "true", "TRUE", "True")
+AGY_SKIP_ROLES = TASK_ROLES + EXTRA_SLOTS
+
+
+def agy_skip_on(backend, space):
+    """True when the full-edition agy skip-permissions switch is present and turned on for (backend, space)."""
+    if not backend or not space:
+        return False
+    try:
+        import agy_skip
+    except ModuleNotFoundError as exc:
+        if exc.name != "agy_skip":
+            raise
+        return False
+    return agy_skip.is_on(backend, space)
+
+
+def agy_skip_applies(harness, role, backend, space, *, session="subagent", interactive=False):
+    """True when the per-space agy_skip switch applies to a launch.
+
+    Covers only agy task roles (worker, reviewer and its slots, scout, researcher) in a non-interactive subagent
+    session; never coordinator or --interactive, and never pi or claude.
+    """
+    return (harness == "agy" and role in AGY_SKIP_ROLES and session == "subagent"
+            and not interactive and agy_skip_on(backend, space))
+
+
+def resolve_agy_skip(r, backend, space, cwd, extra=(), *, interactive=False):
+    """Apply agy_skip to `extra` when eligible; return (extra_args, applied) and set r['agy_skip'] = True.
+
+    Shared by spawn.py and role_set.py so eligibility, real-cwd checks, duplicate avoidance, inline --settings
+    merging and conflict refusals live in one place.
+    """
+    if not agy_skip_applies(r["harness"], r["role"], backend, space,
+                            session=r.get("session"), interactive=interactive):
+        return list(extra), False
+    if not isinstance(cwd, str) or not cwd or "\x00" in cwd or not os.path.isabs(cwd) or not os.path.isdir(cwd):
+        fail(f"agy_skip needs an existing absolute working directory, got {cwd!r}. No pane was started.")
+    real_cwd = os.path.realpath(cwd)
+    new_extra = apply_agy_skip(list(extra), real_cwd)
+    r["agy_skip"] = True
+    return new_extra, True
+
+
+def _agy_flag(arg):
+    """(name, has_eq, value) for a single- or double-dash Go flag, else (None, False, None)."""
+    if arg.startswith("--") and len(arg) > 2 and not arg.startswith("---"):
+        body = arg[2:]
+    elif arg.startswith("-") and len(arg) > 1 and not arg.startswith("--"):
+        body = arg[1:]
+    else:
+        return None, False, None
+    name, eq, value = body.partition("=")
+    return name, bool(eq), value
+
+
+def merge_agy_settings(raw, cwd):
+    """Merge `cwd` into `trustedWorkspaces` of an inline JSON object for agy `--settings`."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        fail(f"agy_skip conflicts with caller --settings ({raw!r}): only an inline JSON object can be merged with "
+             "trustedWorkspaces (a file path or invalid JSON is refused). Pass an inline JSON object or turn "
+             "agy_skip off for this space. No pane was started.")
+    if not isinstance(data, dict):
+        fail("agy_skip conflicts with caller --settings: the value must be an inline JSON object, not a "
+             f"{type(data).__name__}. No pane was started.")
+    if "trustedWorkspaces" not in data:
+        data["trustedWorkspaces"] = [cwd]
+    else:
+        trusted = data["trustedWorkspaces"]
+        if not isinstance(trusted, list) or not all(isinstance(item, str) for item in trusted):
+            fail("agy_skip conflicts with caller --settings: trustedWorkspaces must be a JSON array of paths. "
+                 "No pane was started.")
+        if cwd not in trusted:
+            data["trustedWorkspaces"] = [*trusted, cwd]
+    return json.dumps(data, separators=(",", ":"))
+
+
+def apply_agy_skip(extra, cwd):
+    """Add `--dangerously-skip-permissions` and session-only `trustedWorkspaces` for `cwd` to agy extra arguments."""
+    has_skip = False
+    settings_count = 0
+    out = []
+    i = 0
+    while i < len(extra):
+        arg = extra[i]
+        if arg == "--":
+            out.extend(extra[i:])
+            break
+        name, has_eq, value = _agy_flag(arg)
+        if name == "dangerously-skip-permissions":
+            if has_eq and value not in AGY_GO_TRUE:
+                fail(f"agy_skip conflicts with caller argument {arg!r}: turn agy_skip off for this space or "
+                     "remove the argument. No pane was started.")
+            has_skip = True
+            out.append(arg)
+            i += 1
+            continue
+        if name == "settings":
+            settings_count += 1
+            if settings_count > 1:
+                fail("agy_skip conflicts with multiple caller --settings arguments: pass one inline JSON object "
+                     "or turn agy_skip off for this space. No pane was started.")
+            if has_eq:
+                raw = value
+                i += 1
+            else:
+                if i + 1 >= len(extra):
+                    fail("agy_skip conflicts with caller --settings: missing value. No pane was started.")
+                raw = extra[i + 1]
+                i += 2
+            out.extend(["--settings", merge_agy_settings(raw, cwd)])
+            continue
+        out.append(arg)
+        i += 1
+    prefix = []
+    if not has_skip:
+        prefix.append("--dangerously-skip-permissions")
+    if settings_count == 0:
+        prefix.extend(["--settings", json.dumps({"trustedWorkspaces": [cwd]}, separators=(",", ":"))])
+    return prefix + out
+
+
 def agy_refused(arg):
     """True for a native argument that starts a mode of agy that the skill never starts, in each spelling.
 
@@ -1301,7 +1428,7 @@ def native_args(r, cfg, unattended, name, write=True, *, resources=None, prompt=
     sub = r["session"] == "subagent"
     strict = r.get("strict")
     if r["harness"] == "agy":
-        # No permission flag and no prompt flag: the role prompt file goes in the first message (agy_first_message).
+        # No prompt flag: the role prompt file goes in the first message (agy_first_message); agy_skip flags come via extra.
         write_prompt(name, prompt)
         a = ["--model", r["model"]] if r["model"] else []
         return a + (["--effort", r["effort"]] if r.get("effort") else [])
@@ -1598,7 +1725,10 @@ def main():
         me = ensure_layout(quiet=False) if not opts["dry_run"] else ensure_layout_readonly()
         if not me:
             fail("could not read your pane from Herdr", EXIT["failed"])
-    build = prepare_command(r, cfg, cwd, unattended=opts["unattended"], extra=extra, write=not opts["dry_run"])
+    space_backend = "core" if app else "herdr1"
+    space_id = app["labels"]["herdr.space"] if app else me.get("workspace_id")
+    build = prepare_command(r, cfg, cwd, unattended=opts["unattended"], extra=extra, write=not opts["dry_run"],
+                            backend=space_backend, space=space_id, interactive=opts["interactive"])
     if app:
         return spawn_in_app(app, r, opts, cwd, build)
 
@@ -1736,23 +1866,27 @@ def native_pi_limit_conflict(r, extra):
     return not PI_IDS or (provider, model) not in PI_IDS or f"{provider}/{model}" in limited
 
 
-def build_command(r, cfg, name, cwd, *, unattended=False, extra=(), write=True):
+def build_command(r, cfg, name, cwd, *, unattended=False, extra=(), write=True,
+                  backend=None, space=None, interactive=False):
     """Build (executable, args, argv) for a resolved agent launch.
 
     The catalog check comes first, so a bad catalog keeps its own error.
     `argv` is the `env ... <launcher> <args>` vector shared by spawn.py and role_set.py.
     """
-    build = prepare_command(r, cfg, cwd, unattended=unattended, extra=extra, write=write)
+    build = prepare_command(r, cfg, cwd, unattended=unattended, extra=extra, write=write,
+                            backend=backend, space=space, interactive=interactive)
     return build(name)
 
 
-def prepare_command(r, cfg, cwd, *, unattended, extra, write):
+def prepare_command(r, cfg, cwd, *, unattended, extra, write,
+                    backend=None, space=None, interactive=False):
     """Check the model and render the prompt (which can probe URLs) before the name lock."""
     # Check after the role-model guard (exit 5). A native override must not switch into or out of a limited row.
     if r["harness"] == "pi" and TABLE and native_pi_limit_conflict(r, extra):
         fail("Pi token limits may apply. Give the model and provider in --model before --.")
     resources = load_catalog()  # a bad catalog keeps its own error before the missing-model check
     require_model(r)
+    extra, _ = resolve_agy_skip(r, backend, space, cwd, extra, interactive=interactive)
     executable = pi_executable() if r["harness"] == "pi" else program(r)
     prompt = system_prompt(r, cfg) if write else None
 

@@ -393,7 +393,7 @@ function runSpawn(script: string, args: string[], cwd: string, limitSeconds: num
 }
 
 /** The facts of a started pane from the JSON line of spawn.py. */
-export interface SpawnFacts { name: string; say?: string; harness?: string; warning?: string; pane_id: string; model: string | null; model_source: string | null; thinking: string | null; placement: string | null; status: string | null; role_models?: Record<string, unknown> }
+export interface SpawnFacts { name: string; say?: string; harness?: string; warning?: string; pane_id: string; model: string | null; model_source: string | null; thinking: string | null; placement: string | null; status: string | null; agy_skip?: boolean; role_models?: Record<string, unknown> }
 
 function spawnFacts(line: Record<string, unknown> | undefined): SpawnFacts | undefined {
 	const field = (key: string) => typeof line?.[key] === "string" ? line[key] as string : null;
@@ -402,7 +402,7 @@ function spawnFacts(line: Record<string, unknown> | undefined): SpawnFacts | und
 	// role_models: the role models in force and the check of spawn.py (SPAWN.md), when spawn.py reports them.
 	const roleModels = line?.role_models;
 	const audit = roleModels && typeof roleModels === "object" && !Array.isArray(roleModels) ? { role_models: roleModels as Record<string, unknown> } : {};
-	return { name, ...(say ? { say } : {}), ...(harness ? { harness } : {}), ...(warning ? { warning } : {}), pane_id: pane, model: field("model"), model_source: field("model_source"), thinking: field("thinking"), placement: field("placement"), status: field("status"), ...audit };
+	return { name, ...(say ? { say } : {}), ...(harness ? { harness } : {}), ...(warning ? { warning } : {}), pane_id: pane, model: field("model"), model_source: field("model_source"), thinking: field("thinking"), placement: field("placement"), status: field("status"), ...(line?.agy_skip === true ? { agy_skip: true } : {}), ...audit };
 }
 
 interface SpawnParams {
@@ -772,6 +772,7 @@ export default function herdrWatch(pi: ExtensionAPI) {
 		const model = facts.model ? `${facts.model}${facts.model_source ? ` (${facts.model_source})` : ""}` : "not reported";
 		const body = [
 			`Started pane ${facts.pane_id} (${facts.say ? `${facts.name}, say ${facts.say}` : facts.name}): harness ${facts.harness ?? params.harness}, role ${params.role}, model ${model}, thinking ${facts.thinking ?? "harness default"}, placement ${facts.placement ?? "unknown"}.`,
+			...(facts.agy_skip ? ["agy_skip: on (--dangerously-skip-permissions, session-only trustedWorkspaces)."] : []),
 			// The warning of spawn.py, for example an --account override of a bad account of the model table.
 			...(facts.warning ? [`Warning: ${facts.warning}`] : []),
 			...watchLines(watch, timeout),

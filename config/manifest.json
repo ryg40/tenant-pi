@@ -732,7 +732,7 @@
           "skills/coordinator-skills/pr",
           "skills/coordinator-skills/show-me",
           "skills/coordinator-skills/retro",
-          "skills/coordinator-skills/get-status",
+          "skills/coordinator-skills/catch-up",
           "skills/coordinator-skills/dummies",
           "skills/coordinator-skills/context-swarm",
           "skills/coordinator-skills/context-swarm-review",
@@ -756,7 +756,7 @@
         },
         {
           "code": "host_tool_required",
-          "fact": "On Pi the grilling and context-swarm skills ask through the ask_user_question tool of the questions component, and in plain text without it. A search, a research task, a prototype task, get-status, council, context-swarm and context-swarm-review need the herdr skill and the herdr CLI. The wayfinder, research, prototype and get-status skills name host tools that the kit does not install or check (OpenViking, OpenKnowledge with the okknow skill, the LLM-WIKI tools, the walkr skill, pidesktop, an artifact server). The tenant-design skill reads a folder of design preferences in OpenViking and names the walkr-compare skill; the kit does not install or check them, and without OpenViking the skill uses its own tables. The dummies skill keeps its log page through the okknow command of OpenKnowledge and reads the role of a pane from the herdr CLI; the kit does not install or check them, and without the okknow command the skill writes no log. The to-spec, to-tickets and context-swarm-review skills need a Gitea issue tracker as the origin remote and a token in GITEA_TOKEN; the kit does not install or check them. The context-swarm-review skill shows its review through the walkr-feedback command of the optional walkr module, and in the chat without it."
+          "fact": "On Pi the grilling and context-swarm skills ask through the ask_user_question tool of the questions component, and in plain text without it. A search, a research task, a prototype task, catch-up, council, context-swarm and context-swarm-review need the herdr skill and the herdr CLI. The wayfinder, research and prototype skills name host tools that the kit does not install or check (OpenViking, OpenKnowledge with the okknow skill, the LLM-WIKI tools, the walkr skill, pidesktop, an artifact server). The tenant-design skill reads a folder of design preferences in OpenViking and names the walkr-compare skill; the kit does not install or check them, and without OpenViking the skill uses its own tables. The dummies skill keeps its log page through the okknow command of OpenKnowledge and reads the role of a pane from the herdr CLI; the kit does not install or check them, and without the okknow command the skill writes no log. The to-spec, to-tickets and context-swarm-review skills need a Gitea issue tracker as the origin remote and a token in GITEA_TOKEN; the kit does not install or check them. The catch-up skill reads a local transcript with Python 3 and uses okknow when present. It needs the project tracker and its token for ticket changes. It uses optional Walkr Feedback or the harness question tool, then plain text. The context-swarm-review skill shows its review through the walkr-feedback command of the optional walkr module, and in the chat without it."
         },
         {
           "code": "kit_test_missing",

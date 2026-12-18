@@ -46,6 +46,7 @@ packages/tenantext/claude-code/hooks/hooks.json names-removed-path end-turn-dial
 packages/tenantext/skills/herdr/tests/test_task_ledger.py names-removed-path agy-cards # skipUnless guards the test when the agy card folder is absent
 packages/tenantext/test/herdr-watch.test.ts names-removed-path auto_approve.py # fixture writes a fake auto_approve.py into its temporary skill folder
 packages/tenantext/test/claude-code.test.ts names-removed-path auto_approve.py # existsSync test guard
+packages/tenantext/test/claude-code.test.ts names-removed-path agy_skip.py # existsSync test guard
 packages/tenantext/test/claude-panel.test.ts names-removed-path packages/agy/ # guarded agy footer test path and skip reason
 tests/test_edition_check.py names-removed-path scripts/kit_agy.py # edition check unit test fixture
 tests/test_install.py names-removed-path packages/agy/ # HAS_AGY guard and skipUnless decorators

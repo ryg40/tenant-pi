@@ -1,6 +1,6 @@
 # okknow
 
-The optional kit module `okknow`: a skill and a CLI for one OpenKnowledge (OK) server of the user. The kit skills `dummies`, `research`, `to-spec`, `to-tickets`, `wayfinder`, `retro` and `get-status` use it when it is present.
+The optional kit module `okknow`: a skill and a CLI for one OpenKnowledge (OK) server of the user. The kit skills `dummies`, `research`, `to-spec`, `to-tickets`, `wayfinder`, `retro` and `catch-up` use it when it is present.
 
 | Path | What |
 |---|---|

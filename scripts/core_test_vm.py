@@ -26,7 +26,7 @@ HOSTS = ("pypi.org", "files.pythonhosted.org", "registry.npmjs.org",
 CREATE = ("--tools", "none", "--agents", "none", "--layers", "docker,desktop",
           "--network", "allowlist", "--ports", "none", "--no-devcontainer",
           "--cpus", "4", "--memory", "8", "--disk", "100")
-TAGS = ("portable-v0.13.0", "portable-v0.10.0", "core/20261216-6f8096a")
+TAGS = ("portable-v0.13.0", "portable-v0.10.0", "core/20261217-44a8d1d")
 
 
 class Refused(Exception):
@@ -766,9 +766,7 @@ class Guest:
         self.clients()
         self.sessions /= run
         self.sessions.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # Remove OPENVIKING_TIMEOUT_MS when the trial pins a core release with the kit timeout patch.
-        os.environ.update(OPENVIKING_PI_TOOLS="remember,find", OPENVIKING_RECALL_CONTEXT_TIMEOUT_MS="15000",
-                          OPENVIKING_TIMEOUT_MS="60000")
+        os.environ.update(OPENVIKING_PI_TOOLS="remember,find", OPENVIKING_RECALL_CONTEXT_TIMEOUT_MS="15000")
         question = ("Use openviking_find once with context_type memory and limit 5. "
                     "What is my preferred hiking map color and code? Give both or UNKNOWN.")
         if previous:

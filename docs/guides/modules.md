@@ -340,7 +340,7 @@ To compare the two profiles:
 
 The `okknow` module is the in-tree package `packages/okknow`: the skill `okknow` and its CLI `scripts/okknow`, for one OpenKnowledge (OK) server of the user. Its manifest status is `unverified`; the manifest gaps name the open facts. The kit installs no OK server.
 
-Several kit skills use it when it is present: the log page of `dummies` (its script `page.py` runs the `okknow` command), `research`, `to-spec`, `to-tickets`, `wayfinder`, `retro` and `get-status`. Without it, each of them skips the OpenKnowledge step.
+Several kit skills use it when it is present: the log page of `dummies` (its script `page.py` runs the `okknow` command), `research`, `to-spec`, `to-tickets`, `wayfinder`, `retro` and `catch-up`. Without it, each of them skips the OpenKnowledge step.
 
 The package is separate from `packages/tenantext`, because Pi loads every skill of a package entry. A separate package keeps the skill out of a profile without the module.
 

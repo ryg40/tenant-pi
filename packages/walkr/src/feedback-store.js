@@ -194,7 +194,7 @@ function normalizeOptions(itemId, rawOptions, rawRecommended) {
   return { options, recommended };
 }
 
-function normalizeRoundContent(item, raw) {
+export function normalizeRoundContent(item, raw) {
   if (item.kind === "component") {
     if (raw.options !== undefined || raw.recommended !== undefined || raw.prompt !== undefined) {
       fail("INVALID_REQUEST", "A component item takes preview and optional explanation, not options, recommended or prompt.");
@@ -299,7 +299,7 @@ function checkTree(items) {
   for (const item of items) visit(item.itemId);
 }
 
-function normalizeCreate(body) {
+export function normalizeCreate(body) {
   shape(body, ["actionId", "workflow", "title", "brief", "items"], ["layout", "clarifications", "repo", "herdr", "previous"]);
   shortId(body.actionId, "actionId");
   if (typeof body.workflow !== "string" || !WORKFLOW.test(body.workflow)) {

@@ -759,6 +759,17 @@ An overview for people, with a picture of the Herdr app, is in
   `ok: true` and the terminal address, and the run goes on. Check
   `first_message` before a task goes to the pane: for `"not sent"`, read
   the terminal and send the first message by hand if it is needed.
+- In the full edition, when `agy_skip.py` is on for the space on `core`,
+  `herdr-role-set` applies the same skip-permissions rules as `spawn.py`
+  (section 3b) to each `agy` task-role launch (`worker`, `reviewer`, `scout`,
+  `researcher`): `--dangerously-skip-permissions` and session-only
+  `--settings '{"trustedWorkspaces":["<real cwd>"]}'` from the terminal's
+  existing absolute working directory (never the helper's own `cwd`), and sets
+  `"agy_skip": true` on each affected entry in `--dry-run` `launch` and on the
+  real-run `launch` line. A missing, relative or non-directory terminal `cwd`
+  refuses the launch; a working directory change on the pre-send `hc get`
+  skips the terminal. Coordinator launches, coordinator handoffs, and `pi` or
+  `claude` launches do not change.
 - Dry run prints one preview JSON line on stdout (including `launch` and
   `skip`). A real run writes only finished `launch`/`handoff_staged`/`role_models` action lines
   (`ok: true`) and the final summary line on stdout, with one plain line on
@@ -1180,7 +1191,22 @@ python3 $S/spawn.py --harness agy --role worker --thinking high --cwd "$PWD"    
   the one JSON result. `herdr_spawn` reads that stderr line when it stops
   `spawn.py` at its limit (600 seconds for `agy`) or on a cancel, and names
   the pane and its close command.
-- `spawn.py` gives no `--dangerously-skip-permissions` and no `--mode`. Native arguments after
+- By default, `spawn.py` gives no `--dangerously-skip-permissions`, no `--settings` and no `--mode`.
+  In the full edition, when `agy_skip.py` is on for the space of the new pane,
+  `spawn.py` (and `herdr-role-set` on `core`, section "Role set launch") adds `--dangerously-skip-permissions` and
+  `--settings '{"trustedWorkspaces":["<real cwd>"]}'` (session-only, never
+  saved) for `agy` task roles (`worker`, `reviewer`, `scout`, `researcher`;
+  never `coordinator` or `--interactive`), and sets `"agy_skip": true` in the
+  JSON launch object (`SKILL.md`, "Skip permissions on agy task panes"). When the
+  caller already gives `--dangerously-skip-permissions`, `spawn.py` adds no
+  duplicate. When the caller gives `--settings`, `spawn.py` merges
+  `trustedWorkspaces` into an inline JSON object and exits 2 without starting a
+  pane for a file path, invalid JSON or a conflicting setting.
+  Warning: with `--dangerously-skip-permissions`, `agy` runs each command
+  except its built-in denylist, and reads and writes outside the work folder go
+  through without a question; the session-only trust entry also means the owner
+  no longer sees the trust question for task panes in a space with the switch
+  on. Native arguments after
   `--` go to `agy`, for example `-- --mode plan`. `spawn.py` refuses `-p`,
   `--print`, `--prompt`, `-i`, `--prompt-interactive` and `acp`, also after
   `--`: exit 2. It refuses these modes in each spelling (for example
@@ -1254,7 +1280,9 @@ of agy permission cards").
 - Start only the official `agy` program, with its own sign-in.
 - The skill never reads, copies or reuses the Antigravity login. The only
   file under `~/.gemini/` that a script opens is the transcript above: no
-  credential file, no token, no settings file.
+  credential file, no token, no settings file. When `agy_skip.py` is on for a
+  space, `spawn.py` and `herdr-role-set` pass only a session-only `--settings` argument on the
+  command line and still never read or change the saved `agy` settings file.
 - No script of the skill puts `agy -p` (`--print`) or `agy acp` behind a
   model endpoint or uses them at all.
 - The provider does not confirm in words that another agent may type
@@ -1280,6 +1308,9 @@ of agy permission cards").
 - On herdr-core, a handoff from a `claude` coordinator to an `agy` coordinator and back has a live proof
   (`agy` 1.5.18, Linux): each new coordinator accepted, and each old pane closed. A handoff with `agy` on Herdr 1
   and a handoff between `pi` and `agy` are not proven.
+- On herdr-core (`agy` 1.6.0, Linux), `--dangerously-skip-permissions` together with session-only
+  `--settings '{"trustedWorkspaces":["<dir>"]}'` skipped the folder-trust question and permission cards without
+  changing the saved `agy` settings file. The `agy_skip.py` switch on Herdr 1 is not tested live.
 
 ## 4. Give the task and collect the result
 
@@ -1314,7 +1345,9 @@ method, and send it again before you ask the user.
 
 The call returns when `spawn.py` has started the pane (about 10 to 60 seconds,
 at most 180). It names the pane ID, the name, the model and a task ID; its
-details have the field `role_models` of `spawn.py` when `spawn.py` reports it.
+details have the field `role_models` of `spawn.py` when `spawn.py` reports it,
+and `agy_skip: true` (with a line `agy_skip: on` in the reply) when the
+full-edition `agy_skip.py` switch applied to the launch.
 Then the watch runs in the background.
 Tell the user the name, harness, role, model and thinking level. Then continue
 with other work or end the turn. Do not wait, sleep or poll.

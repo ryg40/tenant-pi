@@ -197,9 +197,11 @@ DUMMIES_COMMANDS = ("page.py", "state.py status")
 # The command-line scripts of the herdr skill that get no rule. role_set.py is the Start helper of the Herdr app
 # (herdr-role-set) and runs with no pane terminal. auto_approve.py turns the auto-approval of agy permission cards on
 # with the words of the owner: in an agy pane it keeps the normal approval of agy (watch.py imports it, no command).
+# agy_skip.py turns skip-permissions on for agy task panes with the words of the owner: in an agy pane it keeps the
+# normal approval of agy (spawn.py imports it, no command).
 # model_table.py changes the active account of the model table, which only the owner changes: in an agy pane it keeps
 # the normal approval of agy (spawn.py imports it, no command).
-HERDR_NOT_PANE = ("role_set.py", "auto_approve.py", "model_table.py")
+HERDR_NOT_PANE = ("role_set.py", "auto_approve.py", "agy_skip.py", "model_table.py")
 # The agy command skills of packages/agy/skills/ that belong to the herdr skill.
 HERDR_COMMAND_SKILLS = ("handoff_coordinator", "spawn_agent", "free-review")
 # The agy command skills of packages/agy/skills/ of the core of the component: /ste, /ops-footer and /bash-mode. apply links them

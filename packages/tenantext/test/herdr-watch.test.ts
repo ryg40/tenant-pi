@@ -65,6 +65,8 @@ if not model:
 print("model: " + model + " (from request)", file=sys.stderr)
 facts = {"name": "proj-" + role + "-1", "pane_id": "w7:p3", "model": model, "model_source": "request",
          "thinking": thinking, "placement": "new tab '" + role + "'"}
+if spec.get("agy_skip"):
+    facts["agy_skip"] = True
 if spec.get("exit") == 1:
     print("error: agent start failed and the new pane was closed: no agent", file=sys.stderr)
     sys.exit(1)
@@ -630,6 +632,16 @@ test("herdr_spawn passes account, unattended, strict and extra_args to spawn.py,
 	await until(() => f.messages.length === 1, "the notification");
 	await assert.rejects(f.run("herdr_spawn", spawnTask(f.root, {}, { extra_args: ["--unattended"] })), /--unattended is an option of spawn\.py, not a native argument\. Set unattended to true\./);
 	assert.equal(f.spawnCalls().length, 1);
+});
+
+test("herdr_spawn reports agy_skip when spawn.py sets it", async t => {
+	const f = fixture(t);
+	writeFileSync(join(f.skill, "scripts/spawn-spec.json"), JSON.stringify({ agy_skip: true }));
+	const result = await f.run("herdr_spawn", spawnTask(f.root, { reply: "ok" }, { harness: "agy", model: "gemini-4-neon-xhigh", thinking: undefined }));
+	assert.equal(result.isError, undefined);
+	assert.equal(result.details.spawn.agy_skip, true);
+	assert.ok(result.content[0].text.includes("agy_skip: on (--dangerously-skip-permissions, session-only trustedWorkspaces)."));
+	await until(() => f.messages.length === 1, "the notification");
 });
 
 test("herdr_spawn with no model passes the exit 2 of spawn.py through and starts no watch", async t => {

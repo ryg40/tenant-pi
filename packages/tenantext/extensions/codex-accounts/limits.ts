@@ -32,6 +32,7 @@ export async function fetchCodexLimits(
 	if (signal) signals.push(signal);
 	try {
 		const response = await fetch(CODEX_USAGE_URL, {
+			redirect: "error",
 			headers: {
 				Authorization: `Bearer ${accessToken}`,
 				"ChatGPT-Account-Id": accountId,

@@ -1,4 +1,5 @@
 // GENERATED FROM examples/agent-hook-plugin/lib. DO NOT EDIT.
+// The tenant-pi kit changed this file: Workspace path checks and bounded reads from the same open file. See ../README.md.
 /**
  * Layered workspace configuration.
  *
@@ -21,7 +22,7 @@
  * announced rather than blocked.
  */
 
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 
 import { WORKSPACE_ENUMS, WORKSPACE_KNOB_MAP, WORKSPACE_RANGES } from "./config-schema.mjs";
@@ -187,43 +188,59 @@ export function readWorkspaceFile(path, { root = "", layer = "" } = {}) {
   const warnings = [];
   const empty = { path, layer, exists: false, data: null, warnings };
 
-  let stat;
+  let fd, resolved;
   try {
-    stat = statSync(path);
-  } catch {
-    return empty;
-  }
-  empty.exists = true;
-  if (!stat.isFile()) {
-    warnings.push(`${path} is not a regular file`);
-    return empty;
-  }
-  if (stat.size > MAX_CONFIG_BYTES) {
-    warnings.push(`${path} is larger than ${MAX_CONFIG_BYTES} bytes`);
-    return empty;
-  }
-  // A symlink out of the workspace would let a repository read a file the user
-  // never meant to expose to it.
-  if (root) {
-    try {
-      const rel = relative(realpathSync(root), realpathSync(path));
+    // Resolve in-workspace links, but never follow a replacement link at open.
+    resolved = realpathSync(path);
+    if (root) {
+      const rel = relative(realpathSync(root), resolved);
       if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
         warnings.push(`${path} resolves outside the workspace`);
+        empty.exists = true;
         return empty;
       }
-    } catch {
-      warnings.push(`${path} could not be resolved`);
-      return empty;
     }
+    fd = openSync(resolved, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (err) {
+    if (err?.code !== "ENOENT") warnings.push(`${path} could not be resolved`);
+    return empty;
   }
 
+  empty.exists = true;
   let parsed;
   try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) {
+      warnings.push(`${path} is not a regular file`);
+      return empty;
+    }
+    // O_NOFOLLOW only covers the last component. Check for a replaced parent
+    // and bind the resolved name to the open file before reading any bytes.
+    if (root) {
+      const named = statSync(resolved);
+      if (named.dev !== stat.dev || named.ino !== stat.ino || realpathSync(resolved) !== resolved) {
+        warnings.push(`${path} changed while opening`);
+        return empty;
+      }
+    }
+    const buffer = Buffer.allocUnsafe(MAX_CONFIG_BYTES + 1);
+    let size = 0;
+    while (stat.size <= MAX_CONFIG_BYTES && size < buffer.length) {
+      const count = readSync(fd, buffer, size, buffer.length - size, null);
+      if (!count) break;
+      size += count;
+    }
+    if (stat.size > MAX_CONFIG_BYTES || size > MAX_CONFIG_BYTES) {
+      warnings.push(`${path} is larger than ${MAX_CONFIG_BYTES} bytes`);
+      return empty;
+    }
     // Deliberately bare: no `${VAR}` expansion reaches a workspace file.
-    parsed = JSON.parse(readFileSync(path, "utf-8"));
+    parsed = JSON.parse(buffer.toString("utf8", 0, size));
   } catch (err) {
     warnings.push(`${path} is not valid JSON (${err?.message || err})`);
     return empty;
+  } finally {
+    closeSync(fd);
   }
   if (!isPlainObject(parsed)) {
     warnings.push(`${path} must contain a JSON object`);

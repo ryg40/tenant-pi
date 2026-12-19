@@ -262,11 +262,42 @@ A running job in the coordinator's terminal blocks the handoff until the job end
 
 Warning: To proceed sooner, name the job and agree to let it stop when the terminal closes.
 
+With the Herdr skill in agy, the kit adds a sandbox rule that lets `hc` reach herdr-core.
+On macOS, herdr-core keeps its sockets in its state folder, `<state home>/herdr-core`.
+So on macOS the rule opens the whole state folder of herdr-core: `machines.json`, the exec records and the files.
+On Linux the rule opens only the runtime folder of herdr-core, which holds the sockets.
+
 ## Test
 
 Follow the check of [the first start](../../INSTALL.md#first-start), including the explicit model choice.
 Record checks as passed, failed, blocked or not run. A skipped command is not evidence.
 Not verified: a complete macOS run of these steps.
+
+### Mac check of a commit before its merge
+
+The workflow "Offline checks (macOS)" runs only after a push to `main`. Before a merge, run its steps for a topic commit on a Mac with `scripts/mac_check.py`. Only the development checkout has the script and the workflow file.
+
+Warning: The check runs the commands and the tests of the chosen commit as your Mac user. They can read and change your real home folder and use your Keychain. Run only commits that you trust.
+
+```sh
+python3 scripts/mac_check.py --ref <commit> --host <ssh host of the Mac>
+```
+
+The command copies the committed tree to a new folder under `~/.cache/tenant-pi/mac-check/` on the Mac and runs the steps there under `caffeinate -i`. It prints the last line of the check and exits with its code.
+Exit code 3 means that no check result came back: the host did not answer, the connection broke, or the host did not confirm the end of the run.
+The steps stop at the `timeout-minutes` of the macOS job, or after 60 minutes when the job has none. The command then exits with code 124.
+The log is `check.log` in the `--out` folder, or in a new temporary folder that the command names. A passed run removes its folder on the Mac unless you give `--keep`.
+
+A failed or broken run keeps its run folder on the Mac. A run folder holds about 1 GB.
+The line `mac-check: run folder kept` names the folder. To remove a kept folder, run this command on the Mac with the name from that line:
+
+```sh
+rm -rf ~/.cache/tenant-pi/mac-check/<run folder>
+```
+
+If `rm` reports a permission error, run `chmod -R u+w` on the folder, then run `rm` again.
+
+Warning: Check the folder name before you run the command.
 
 ### Trial with a temporary home directory
 

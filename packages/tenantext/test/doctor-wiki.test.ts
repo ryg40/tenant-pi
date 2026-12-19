@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, mkdtempSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -158,9 +158,11 @@ test("runChecks includes wiki diagnostics and leaves files and vector stores unc
 	try {
 		f.env.OPENVIKING_URL = wiki.embeddingBaseUrl;
 		f.put(join(f.cwd, ".llm-wiki", "meta", "embeddings.json"), { retained: true });
-		const snapshot = (root: string): unknown => Object.fromEntries(readdirSync(root).sort().map(name => {
-			const path = join(root, name);
-			return [name, statSync(path).isDirectory() ? snapshot(path) : readFileSync(path, "utf8")];
+		const snapshot = (root: string): unknown => Object.fromEntries(readdirSync(root, { withFileTypes: true }).map(entry => {
+			const path = join(root, entry.name);
+			if (entry.isDirectory()) return [entry.name, snapshot(path)];
+			const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+			try { return [entry.name, readFileSync(fd, "utf8")]; } finally { closeSync(fd); }
 		}));
 		const before = snapshot(f.home);
 		const checks = await runChecks({ dir: f.dir, cwd: f.cwd, env: f.env, which: async () => true,

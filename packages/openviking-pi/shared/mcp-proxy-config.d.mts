@@ -1,4 +1,5 @@
 // GENERATED FROM examples/agent-hook-plugin/lib. DO NOT EDIT.
+// The tenant-pi kit changed this file: MCP tool-call timeout declarations. See ../README.md.
 import type { Connection } from "./credentials.mjs";
 
 type Env = Record<string, string | undefined>;

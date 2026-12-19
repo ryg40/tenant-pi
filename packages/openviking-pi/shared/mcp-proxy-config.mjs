@@ -1,4 +1,5 @@
 // GENERATED FROM examples/agent-hook-plugin/lib. DO NOT EDIT.
+// The tenant-pi kit changed this file: MCP tool-call timeout validation and default. See ../README.md.
 /**
  * Shared config shaping for the stdio MCP proxy entrypoints.
  *

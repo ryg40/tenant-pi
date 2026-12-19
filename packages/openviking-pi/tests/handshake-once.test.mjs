@@ -1,3 +1,4 @@
+// The tenant-pi kit changed this file: Local test home and user event fixtures. See ../README.md.
 /** Exercise the extension lifecycle with REST available and MCP refused. */
 
 // First: the modules below read the home as they load.

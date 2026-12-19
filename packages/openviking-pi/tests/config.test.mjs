@@ -1,12 +1,15 @@
+// The tenant-pi kit changed this file: Local test home and a concurrent setup edit test. See ../README.md.
 // First: the modules below read the home as they load.
 import "./testing/temp-home.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { PassThrough } from "node:stream";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { loadConfig, loadLocalConfig } from "../config.ts";
 import { isBypassed } from "../shared/session-model.mjs";
+import { runSetupWizard } from "../shared/setup-wizard.mjs";
 
 // The layers, the knobs and the peer order are the shared loader's, and
 // memory-plugin-shared/plugin-config.test.mjs holds this harness to them. What
@@ -72,6 +75,22 @@ async function withPluginSection(body, fn, env = {}, cliConfig = null) {
     await rm(dir, { recursive: true, force: true });
   }
 }
+
+test("setup does not overwrite a config edited while the user answers", async () => {
+  await withPluginSection({}, async (_, dir) => {
+    const path = join(dir, "ovcli.conf");
+    const input = new PassThrough();
+    const setup = runSetupWizard({ input, output: new PassThrough() });
+    const edited = JSON.stringify({ account: "updated" });
+    await writeFile(path, edited);
+    for (const answer of ["1", "", "y"]) {
+      input.write(answer + "\n");
+      await Promise.resolve();
+    }
+    await assert.rejects(setup);
+    assert.equal(await readFile(path, "utf8"), edited);
+  });
+});
 
 test("loadConfig defaults takeover and archive injection off", async () => {
   await withPluginSection({}, (cfg) => {

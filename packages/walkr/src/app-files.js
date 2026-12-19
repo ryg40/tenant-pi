@@ -42,7 +42,8 @@ const TYPES = {
   ".webmanifest": "application/manifest+json",
 };
 // A <script> element of the fallback page: its attributes and its exact text.
-const SCRIPT_ELEMENT = /<script((?:\s[^>]*)?)>([\s\S]*?)<\/script\s*>/gi;
+// As in the HTML tokenizer, an end tag is </script and then ">", or a space, TAB, LF, FF, CR or "/" and any text up to ">".
+const SCRIPT_ELEMENT = /<script((?:\s[^>]*)?)>([\s\S]*?)<\/script(?:[\t\n\f\r /][^>]*)?>/gi;
 // A quoted /_walkr/compare/_app/... path in the fallback page; a query or a fragment is not part of the path.
 const APP_REF = /(["'])(\/_walkr\/compare\/_app\/[^"'\s?#]+)(?:[?#][^"'\s]*)?\1/g;
 // A quoted relative path in a source file: an import of page code, a style or a markup file.

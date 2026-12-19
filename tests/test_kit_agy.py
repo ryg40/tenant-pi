@@ -747,6 +747,28 @@ class KitAgy(unittest.TestCase):
                 self.assertEqual(fields.get("name", "").strip(), name)
                 self.assertTrue(fields.get("description", "").strip())
 
+    def test_herdr_core_runtime_mount_uses_state_home_on_macos_without_xdg_runtime_dir(self):
+        kit = load_kit()
+        (self.gemini / "config").mkdir(parents=True)
+        mac_rule = "write_file(" + str(self.home / ".local/state/herdr-core") + ")"
+        base_env = {"HOME": str(self.home), "PATH": str(self.bin), "LANG": "C.UTF-8", "AGY_OV_PLUGIN_ROOT": ""}
+
+        def write_rules(platform, extra_env=None):
+            buf = io.StringIO()
+            env = {**base_env, **(extra_env or {})}
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(kit.sys, "platform", platform), \
+                    contextlib.redirect_stdout(buf):
+                self.assertEqual(kit.main(["plan", "--skill", str(HERDR), "--gemini", str(self.gemini)]), 0)
+            return re.findall(r"write_file\([^)]+\)", buf.getvalue())
+
+        self.assertIn(mac_rule, write_rules("darwin"))
+        linux_rules = write_rules("linux")
+        self.assertEqual([], [rule for rule in linux_rules if "herdr-core" in rule])
+        runtime = self.home / "run"
+        xdg_rule = "write_file(" + str(runtime / "herdr-core") + ")"
+        self.assertIn(xdg_rule, write_rules("linux", {"XDG_RUNTIME_DIR": str(runtime)}))
+        self.assertIn(xdg_rule, write_rules("darwin", {"XDG_RUNTIME_DIR": str(runtime)}))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -202,7 +202,7 @@ class Ledger(unittest.TestCase):
             path = os.path.join(bin_dir, name)
             with open(path, "w", encoding="utf-8") as f:
                 f.write(FAKE_HC)
-            os.chmod(path, 0o755)
+            os.chmod(path, 0o700)
         os.makedirs(os.path.join(self.root, "asks"))
         self.state_dir = os.path.join(self.root, "state")
         self.hc_state = os.path.join(self.root, "hc.json")

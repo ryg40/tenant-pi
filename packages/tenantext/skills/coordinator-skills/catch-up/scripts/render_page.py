@@ -17,6 +17,27 @@ MAX_PREVIEW_BYTES = 1024 * 1024
 MAX_OVERVIEW_BYTES = 256 * 1024
 APPROVAL_SENTENCE = "Accept approves exactly these ticket changes. Choose Another round to change or refuse them."
 
+FORM_LIMITS = {
+    "min_areas": 2,
+    "max_areas": 4,
+    "max_area_name_words": 4,
+    "max_leaf_items": 18,
+    "max_label_words": 6,
+    "max_children": 5,
+    "max_tree_depth": 1,
+    "max_detail_words": 22,
+    "max_waits_note_words": 25,
+    "max_faster": 5,
+    "min_paths": 3,
+    "max_paths": 5,
+    "max_answer_points": 6,
+    "max_status_diagrams": 1,
+    "max_roadmap_steps": 4,
+    "max_sources": 3,
+    "max_gaps": 4,
+    "max_gates": 2,
+}
+
 SESSION_ID_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$")
 TOKEN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,48}$")
@@ -26,6 +47,20 @@ SKETCH_BLOCK_RE = re.compile(
     r'(<div class="sketch (flow|stack|split)">)(?:<div class="part(?: hi)?">\{\{part\}\}</div>)+</div>'
 )
 SKILL_TEMPLATE_PATH_RE = re.compile(r"`([^`\n]+/skills/walkr-grill-me/templates)`")
+SENTENCE_BREAK_RE = re.compile(
+    r"(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bNo)[.!?][\"'\)\]]*\s+\S"
+)
+LABEL_END_PUNCT_RE = re.compile(r"[.!?][\"'\)\]]*$")
+OTHER_AREA_RE = re.compile(r"\b(?:other|misc|miscellaneous)\b", re.I)
+QUESTION_AREA_RE = re.compile(r"\b(?:question|questions|answer|answers)\b", re.I)
+DATE_RE = re.compile(
+    r"\b(?:\d{4}-\d{2}-\d{2}|\d{2}-\d{2}|"
+    r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+\d{1,2}|"
+    r"\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*)\b",
+    re.I,
+)
+CODE_KEY_RE = re.compile(r"^([A-Z]+)(\d+)$")
+CODE_PREFIX_ORDER = {"C": 0, "G": 1, "F": 2, "H": 3, "S": 4, "R": 5}
 
 COUNTED_STATES = ("done", "running", "failed", "not-proven", "waits")
 STATES = COUNTED_STATES
@@ -497,6 +532,15 @@ h1, h2, h3, p { margin: 0; }
   background: var(--strong); color: #fff; font-size: 10.5px; font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
+.item-code {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0 5px; height: 17px; border-radius: 5px;
+  border: 1px solid var(--line); background: #fff; color: var(--accent);
+  font-size: 10px; font-weight: 800; letter-spacing: .02em;
+  font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0;
+}
+.rm-head, .svg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.svg-head .section-title { margin-bottom: 0; }
 .call-title { font-size: 12.5px; font-weight: 700; color: var(--strong); flex: 1; min-width: 120px; }
 .call-sum { font-size: 11.5px; color: var(--ink); }
 .pbar-wrap { display: flex; flex-direction: column; gap: 3px; margin-top: 2px; }
@@ -939,10 +983,15 @@ def render_svg_flow(diagram, idx, used_states=None):
 
     caption = diagram.get("caption", "")
     cap_html = f'<div class="sub">{esc(caption)}</div>' if caption else ""
+    d_code = diagram.get("code")
+    if d_code:
+        head_html = f'<div class="svg-head"><span class="item-code">{esc(d_code)}</span><div class="section-title">{esc(title)}</div></div>'
+    else:
+        head_html = f'<div class="section-title">{esc(title)}</div>'
     return (
         '<div class="svg-box">'
-        f'<div class="section-title">{esc(title)}</div>'
-        f'<svg viewBox="0 0 {total_w} {total_h}" style="max-width:{total_w}px" role="img" aria-label="{esc(title)}">'
+        + head_html
+        + f'<svg viewBox="0 0 {total_w} {total_h}" style="max-width:{total_w}px" role="img" aria-label="{esc(title)}">'
         + "".join(parts)
         + "</svg>"
         + cap_html
@@ -1023,7 +1072,300 @@ def render_diagrams(diagrams, used_states=None):
     return "".join(out)
 
 
-def render_roadmap(steps, used_states=None):
+class CodeBook:
+    """Give the item codes of one render.
+
+    An item keeps its code from the earlier codes.json, and a new item gets a number never used
+    before, so a code the owner saw names one item only. A call is known by the item id of the
+    facts. Other items, and calls without an id, are known by their label: a changed label is a
+    new item with a new number.
+    """
+
+    def __init__(self, previous=None, *, revising=False):
+        self.revising = revising
+        previous = previous if isinstance(previous, dict) else {}
+        codes = previous.get("codes") if isinstance(previous.get("codes"), dict) else {}
+        self.prior = {
+            code: entry for code, entry in codes.items() if CODE_KEY_RE.fullmatch(code) and isinstance(entry, dict)
+        }
+        self.highest = {}
+        for code in self.prior:
+            self._use(code)
+        highest = previous.get("highest") if isinstance(previous.get("highest"), dict) else {}
+        for prefix, number in highest.items():
+            if isinstance(number, int) and number > self.highest.get(prefix, 0):
+                self.highest[prefix] = number
+        self.codes = {}
+        self.findings = []
+
+    def _use(self, code):
+        prefix, number = CODE_KEY_RE.fullmatch(code).groups()
+        self.highest[prefix] = max(self.highest.get(prefix, 0), int(number))
+
+    def revision_call_id(self, label):
+        """An in-place revision without an id must name exactly one earlier call tile."""
+        matches = [entry.get("itemId") for code, entry in self.prior.items()
+                   if CODE_KEY_RE.fullmatch(code)[1] == "C" and entry.get("label") == label]
+        if not label or len(matches) != 1 or not matches[0] or matches[0] == "waits":
+            raise RenderError(f"Revised call {label!r} needs a unique earlier title or an itemId.")
+        return matches[0]
+
+    def give(self, prefix, *, section, item_id, label, place, key=None, reuse=False, wanted=None):
+        """Return the code of one item.
+
+        `key` is the item id that the facts give, else None. With `reuse`, an item that has a code
+        in this render already keeps it: a waits row names a call of the page. `wanted` is a code
+        that the facts name for the item.
+        """
+        code = None
+        if reuse:
+            # Within this page even a generated id identifies an exact waits row.
+            code = next((c for c, entry in self.codes.items() if CODE_KEY_RE.fullmatch(c)[1] == prefix
+                         and (entry["itemId"] == key if key is not None else entry["label"] == label)), None)
+        if code is None:
+            # Across pages a generated id is only a position. Prefer an explicit
+            # identity over a matching label if the two name different calls.
+            for candidate, entry in self.prior.items():
+                if candidate in self.codes or CODE_KEY_RE.fullmatch(candidate)[1] != prefix:
+                    continue
+                if key is None or entry.get("generatedId"):
+                    if entry.get("label") != label:
+                        continue
+                    if code is None:
+                        code = candidate
+                if key is not None and entry.get("itemId") == key:
+                    code = candidate
+                    break
+            if code is None:
+                code = f"{prefix}{self.highest.get(prefix, 0) + 1}"
+            self._use(code)
+            earlier = self.prior.get(code, {})
+            self.codes[code] = {"section": section, "itemId": item_id or earlier.get("itemId") or "waits",
+                                "label": label, "place": place}
+            if prefix == "C":
+                generated = earlier.get("generatedId", key is None) if self.revising else key is None
+                self.codes[code]["generatedId"] = generated
+        if wanted is not None and wanted != code:
+            if isinstance(wanted, str) and wanted in self.prior:
+                raise RenderError(
+                    f"{place}.code {wanted!r} names another item in codes.json ({self.prior[wanted].get('label')!r})."
+                )
+            self.findings.append(f"form: {place}.code: the item code is {code}, not {wanted!r}")
+        return code
+
+    def document(self, codes=None):
+        """Return the codes.json content: the codes, and the highest number used for each prefix."""
+        order = lambda item: (CODE_PREFIX_ORDER.get(item[0], 99), item[0])
+        return {"codes": sort_codes(self.codes if codes is None else codes),
+                "highest": dict(sorted(self.highest.items(), key=order))}
+
+
+def sort_codes(codes):
+    def key_fn(item):
+        code = item[0]
+        m = CODE_KEY_RE.fullmatch(code)
+        if m:
+            return (CODE_PREFIX_ORDER.get(m.group(1), 99), int(m.group(2)), code)
+        return (99, 0, code)
+
+    return dict(sorted(codes.items(), key=key_fn))
+
+
+def word_count(text):
+    return len(str(text).split())
+
+
+def has_multiple_sentences(text):
+    return bool(SENTENCE_BREAK_RE.search(str(text).strip()))
+
+
+def is_sentence_label(text):
+    cleaned = str(text).strip()
+    return bool(LABEL_END_PUNCT_RE.search(cleaned) or has_multiple_sentences(cleaned))
+
+
+def check_form(data, *, is_revise=False):
+    """Report form limits separately from missing or malformed facts."""
+    findings = []
+
+    def add(place, rule):
+        findings.append(f"form: {place}: {rule}")
+
+    if not isinstance(data, dict):
+        return findings
+
+    mode = data.get("mode", "project")
+    check_waits = (mode == "project" and not is_revise) or (is_revise and data.get("waits") is not None)
+    if check_waits:
+        waits = data.get("waits") if isinstance(data.get("waits"), dict) else {}
+        call_count = None
+        if isinstance(data.get("calls"), list) and (not is_revise or data.get("calls")):
+            call_count = len(data["calls"])
+        elif isinstance(data.get("callsSummary"), list):
+            call_count = len(data["callsSummary"])
+        elif isinstance(waits.get("groups"), list):
+            call_count = sum(len(g.get("calls", [])) for g in waits["groups"] if isinstance(g, dict) and isinstance(g.get("calls"), list))
+
+        gates = waits.get("gates") if isinstance(waits.get("gates"), list) else []
+        if call_count is not None:
+            if call_count > 0 and not gates:
+                add("waits.gates", f"needs gate lines for open calls ({call_count} open, 0 gates)")
+            elif len(gates) > call_count:
+                add("waits.gates", f"at most 1 gate line per open call ({len(gates)} gates for {call_count} open)")
+
+        if waits.get("diagrams"):
+            add("waits.diagrams", "use waits.gates lines instead of custom diagrams in What waits")
+
+        note = waits.get("approvalNote") or ""
+        if note and word_count(note) > FORM_LIMITS["max_waits_note_words"]:
+            add(
+                "waits.approvalNote",
+                f"at most {FORM_LIMITS['max_waits_note_words']} words (got {word_count(note)})",
+            )
+
+        faster = waits.get("faster")
+        if isinstance(faster, list) and len(faster) > FORM_LIMITS["max_faster"]:
+            add("waits.faster", f"at most {FORM_LIMITS['max_faster']} suggestions (got {len(faster)})")
+
+    happened = data.get("happened")
+    if isinstance(happened, dict) and isinstance(happened.get("paths"), list):
+        paths = happened["paths"]
+        if not FORM_LIMITS["min_paths"] <= len(paths) <= FORM_LIMITS["max_paths"]:
+            add("happened.paths", f"must have {FORM_LIMITS['min_paths']} to {FORM_LIMITS['max_paths']} paths (got {len(paths)})")
+        for idx, entry in enumerate(paths):
+            if not isinstance(entry, dict):
+                continue
+            place = f"happened.paths[{idx}]"
+            words = word_count(entry.get("name", ""))
+            if words > FORM_LIMITS["max_label_words"]:
+                add(f"{place}.name", f"at most {FORM_LIMITS['max_label_words']} words (got {words})")
+            for key in ("delivers", "helps"):
+                if has_multiple_sentences(entry.get(key, "")):
+                    add(f"{place}.{key}", "must be 1 sentence")
+
+    answer = data.get("answer")
+    if isinstance(answer, dict):
+        points = answer.get("points")
+        if isinstance(points, list) and len(points) > FORM_LIMITS["max_answer_points"]:
+            add("answer.points", f"at most {FORM_LIMITS['max_answer_points']} points (got {len(points)})")
+        if len(SENTENCE_BREAK_RE.findall(str(answer.get("short", "")))) > 1:
+            add("answer.short", "at most 2 sentences")
+
+    status = data.get("status")
+    if isinstance(status, dict):
+        groups = status.get("groups") if isinstance(status.get("groups"), list) else []
+        if not (FORM_LIMITS["min_areas"] <= len(groups) <= FORM_LIMITS["max_areas"]):
+            add(
+                "status.groups",
+                f"must have {FORM_LIMITS['min_areas']} to {FORM_LIMITS['max_areas']} areas (got {len(groups)})",
+            )
+
+        leaf_count = 0
+
+        def walk_items(items, prefix, depth):
+            nonlocal leaf_count
+            for idx, item in enumerate(items):
+                if not isinstance(item, dict):
+                    continue
+                path = f"{prefix}[{idx}]"
+                label = item.get("label") or ""
+                lw = word_count(label)
+                if lw > FORM_LIMITS["max_label_words"]:
+                    add(f"{path}.label", f"at most {FORM_LIMITS['max_label_words']} words (got {lw})")
+                if is_sentence_label(label):
+                    add(f"{path}.label", "must be a short label, not a sentence")
+
+                detail = item.get("detail") or ""
+                if detail:
+                    dw = word_count(detail)
+                    if dw > FORM_LIMITS["max_detail_words"]:
+                        add(f"{path}.detail", f"at most {FORM_LIMITS['max_detail_words']} words (got {dw})")
+                    if has_multiple_sentences(detail):
+                        add(f"{path}.detail", "must be 1 sentence")
+
+                proof = item.get("proof")
+                source = str(item.get("source") or "").strip()
+                if depth == 0:
+                    if not proof:
+                        add(path, "top item must include proof")
+                    if not source:
+                        add(path, "top item must include source")
+                else:
+                    if proof or source:
+                        add(path, "child item should omit proof and source")
+
+                children = item.get("children")
+                if isinstance(children, list) and children:
+                    if depth >= FORM_LIMITS["max_tree_depth"]:
+                        add(f"{path}.children", "nested children are not allowed")
+                    if len(children) > FORM_LIMITS["max_children"]:
+                        add(
+                            f"{path}.children",
+                            f"at most {FORM_LIMITS['max_children']} children (got {len(children)})",
+                        )
+                    walk_items(children, f"{path}.children", depth + 1)
+                else:
+                    leaf_count += 1
+
+        for g_i, group in enumerate(groups):
+            if not isinstance(group, dict):
+                continue
+            g_name = group.get("name") or ""
+            gw = word_count(g_name)
+            if gw > FORM_LIMITS["max_area_name_words"]:
+                add(
+                    f"status.groups[{g_i}].name",
+                    f"at most {FORM_LIMITS['max_area_name_words']} words (got {gw})",
+                )
+            if OTHER_AREA_RE.search(g_name):
+                add(f"status.groups[{g_i}].name", 'no catch-all area for "other"')
+            if QUESTION_AREA_RE.search(g_name):
+                add(f"status.groups[{g_i}].name", "do not put a free question in a status area")
+            items = group.get("items")
+            if isinstance(items, list):
+                walk_items(items, f"status.groups[{g_i}].items", 0)
+
+        if leaf_count > FORM_LIMITS["max_leaf_items"]:
+            add("status", f"at most {FORM_LIMITS['max_leaf_items']} leaf items (got {leaf_count})")
+
+        s_diagrams = status.get("diagrams") if isinstance(status.get("diagrams"), list) else []
+        if len(s_diagrams) > FORM_LIMITS["max_status_diagrams"]:
+            add(
+                "status.diagrams",
+                f"at most {FORM_LIMITS['max_status_diagrams']} diagram (got {len(s_diagrams)})",
+            )
+
+        roadmap = status.get("roadmap") if isinstance(status.get("roadmap"), list) else []
+        if len(roadmap) > FORM_LIMITS["max_roadmap_steps"]:
+            add(
+                "status.roadmap",
+                f"at most {FORM_LIMITS['max_roadmap_steps']} steps (got {len(roadmap)})",
+            )
+        for r_i, step in enumerate(roadmap):
+            if isinstance(step, dict) and str(step.get("detail") or "").strip():
+                add(f"status.roadmap[{r_i}].detail", "roadmap steps must omit detail")
+
+        sources = status.get("sources") if isinstance(status.get("sources"), list) else []
+        if not sources:
+            add("status.sources", "include at least 1 dated source")
+        elif len(sources) > FORM_LIMITS["max_sources"]:
+            add("status.sources", f"at most {FORM_LIMITS['max_sources']} entries (got {len(sources)})")
+        for s_i, src in enumerate(sources):
+            if isinstance(src, str) and not DATE_RE.search(src):
+                add(f"status.sources[{s_i}]", "include a date on each source entry")
+
+        gaps = status.get("gaps") if isinstance(status.get("gaps"), list) else []
+        if len(gaps) > FORM_LIMITS["max_gaps"]:
+            add("status.gaps", f"at most {FORM_LIMITS['max_gaps']} entries (got {len(gaps)})")
+
+        sgates = status.get("gates") if isinstance(status.get("gates"), list) else []
+        if len(sgates) > FORM_LIMITS["max_gates"]:
+            add("status.gates", f"at most {FORM_LIMITS['max_gates']} entries (got {len(sgates)})")
+
+    return findings
+
+
+def render_roadmap(steps, used_states=None, book=None):
     if not steps:
         return ""
     if not isinstance(steps, list):
@@ -1042,6 +1384,8 @@ def render_roadmap(steps, used_states=None):
             used_states.add(state)
         detail = require_str(step.get("detail", ""), f"roadmap[{idx - 1}].detail", allow_empty=True, max_len=240)
         cost = require_str(step.get("cost", ""), f"roadmap[{idx - 1}].cost", allow_empty=True, max_len=80)
+        code = (book or CodeBook()).give("R", section="status", item_id="status", label=label,
+                                         place=f"status.roadmap[{idx - 1}]")
         cls_parts = ["rm-step"]
         if state == "planned":
             cls_parts.append("rm-planned")
@@ -1053,7 +1397,7 @@ def render_roadmap(steps, used_states=None):
             pills.append(f'<span class="pill">Cost: {esc(cost)}</span>')
         cards.append(
             f'<div class="{" ".join(cls_parts)}">'
-            f'<div class="rm-num">{esc(head_tag)}</div>'
+            f'<div class="rm-head"><span class="item-code">{esc(code)}</span><span class="rm-num">{esc(head_tag)}</span></div>'
             f'<div class="rm-label">{esc(label)}</div>'
             + (f'<div class="rm-detail">{esc(detail)}</div>' if detail else "")
             + f'<div class="pill-row">{"".join(pills)}</div>'
@@ -1068,40 +1412,48 @@ def render_roadmap(steps, used_states=None):
     )
 
 
-def resolve_tree_nodes(items, prefix, counts=None):
-    """Validate tree items, refuse explicit state on parents, derive parent states, and count leaves."""
+def resolve_tree_nodes(items, prefix, counts=None, book=None):
+    """Validate tree items, refuse explicit state on parents, derive parent states, and count leaves.
+
+    With a code book, give each leaf an `S<n>` code.
+    """
     if not isinstance(items, list) or not items:
         raise RenderError(f"{prefix} must be a non-empty list.")
     resolved = []
     for idx, raw in enumerate(items):
         if not isinstance(raw, dict):
             raise RenderError(f"{prefix}[{idx}] must be an object.")
-        label = require_str(raw.get("label"), f"{prefix}[{idx}].label", max_len=160)
-        detail = require_str(raw.get("detail", ""), f"{prefix}[{idx}].detail", allow_empty=True, max_len=300)
-        progress = parse_progress(raw.get("progress"), f"{prefix}[{idx}].progress")
+        path = f"{prefix}[{idx}]"
+        label = require_str(raw.get("label"), f"{path}.label", max_len=160)
+        detail = require_str(raw.get("detail", ""), f"{path}.detail", allow_empty=True, max_len=300)
+        progress = parse_progress(raw.get("progress"), f"{path}.progress")
         proof = raw.get("proof")
         if proof is not None and proof not in PROOFS:
-            raise RenderError(f"{prefix}[{idx}].proof must be one of {', '.join(PROOFS)}.")
-        source = require_str(raw.get("source", ""), f"{prefix}[{idx}].source", allow_empty=True, max_len=160)
+            raise RenderError(f"{path}.proof must be one of {', '.join(PROOFS)}.")
+        source = require_str(raw.get("source", ""), f"{path}.source", allow_empty=True, max_len=160)
 
         children_raw = raw.get("children")
         if children_raw is not None and not isinstance(children_raw, list):
-            raise RenderError(f"{prefix}[{idx}].children must be a list.")
+            raise RenderError(f"{path}.children must be a list.")
+        code = None
         if children_raw:
             if "state" in raw:
                 raise RenderError(
-                    f"{prefix}[{idx}].state is not allowed when children are present; state is derived from its children."
+                    f"{path}.state is not allowed when children are present; state is derived from its children."
                 )
-            children = resolve_tree_nodes(children_raw, f"{prefix}[{idx}].children", counts=counts)
+            children = resolve_tree_nodes(children_raw, f"{path}.children", counts=counts, book=book)
             state = derive_state([child["state"] for child in children])
         else:
             children = []
-            state = require_state(raw.get("state"), f"{prefix}[{idx}].state")
+            state = require_state(raw.get("state"), f"{path}.state")
             if counts is not None:
                 counts[state] += 1
+            if book is not None:
+                code = book.give("S", section="status", item_id="status", label=label, place=path)
 
         resolved.append(
             {
+                "code": code,
                 "label": label,
                 "state": state,
                 "detail": detail,
@@ -1127,9 +1479,10 @@ def render_resolved_tree(nodes, depth=0):
         child_html = ""
         if node["children"]:
             child_html = f'<div class="tree-children">{render_resolved_tree(node["children"], depth + 1)}</div>'
+        code_html = f'<span class="item-code">{esc(node["code"])}</span>' if node.get("code") else ""
         rows.append(
             '<li class="tree-node"><div class="node-box">'
-            f'<div class="node-head"><span class="node-label">{esc(node["label"])}</span>{render_chip(node["state"])}</div>'
+            f'<div class="node-head">{code_html}<span class="node-label">{esc(node["label"])}</span>{render_chip(node["state"])}</div>'
             + (f'<div class="node-detail">{esc(node["detail"])}</div>' if node["detail"] else "")
             + render_progress_bar(node["progress"])
             + (f'<div class="node-meta">{"".join(meta_parts)}</div>' if meta_parts else "")
@@ -1161,7 +1514,38 @@ def format_window_text(window):
     return str(label or start or end)
 
 
-def render_waits_html(waits_raw, calls_all, window, round_info):
+def text_rows(raw, name, fields):
+    """Read flat records with required text fields, without accepting caller-supplied codes."""
+    if not isinstance(raw, list):
+        raise RenderError(f"{name} must be a list.")
+    rows = []
+    for idx, entry in enumerate(raw):
+        place = f"{name}[{idx}]"
+        if not isinstance(entry, dict):
+            raise RenderError(f"{place} must be an object.")
+        rows.append({key: require_str(entry.get(key), f"{place}.{key}") for key in fields})
+    return rows
+
+
+def render_fact_cards(rows, heading, title_key, fields):
+    if not rows:
+        return ""
+    cards = []
+    for row in rows:
+        badge = f'<span class="item-code">{esc(row["code"])}</span>' if "code" in row else ""
+        lines = "".join(
+            f'<p class="node-detail"><strong>{esc(label)}:</strong> {esc(row[key])}</p>' for key, label in fields
+        )
+        cards.append(
+            f'<div class="card"><div class="node-head">{badge}'
+            f'<span class="node-label">{esc(row[title_key])}</span></div>{lines}</div>'
+        )
+    return f'<section class="wrap"><h3 class="card-title">{esc(heading)}</h3><div class="grid">{"".join(cards)}</div></section>'
+
+
+def render_waits_html(waits_raw, calls_all, window, round_info, book=None):
+    """Render What waits. A row keeps the code of its call; see CodeBook."""
+    book = book if book is not None else CodeBook()
     waits = waits_raw if isinstance(waits_raw, dict) else {}
     window_text = format_window_text(window)
     total_calls = len(calls_all)
@@ -1219,7 +1603,8 @@ def render_waits_html(waits_raw, calls_all, window, round_info):
     call_round_map = round_info["call_round_map"] if round_info else {}
     if waits.get("groups") is not None and not isinstance(waits["groups"], list):
         raise RenderError("waits.groups must be a list.")
-    if waits.get("groups"):
+    explicit_groups = bool(waits.get("groups"))
+    if explicit_groups:
         groups = waits["groups"]
     else:
         grouped = {}
@@ -1230,16 +1615,20 @@ def render_waits_html(waits_raw, calls_all, window, round_info):
                 grouped[area] = []
                 order.append(area)
             grouped[area].append((idx, call))
+        # Rows of a revision come from callsSummary; rows of a new page from calls, with their codes.
         groups = [
             {
                 "name": area,
                 "calls": [
                     {
-                        "code": f"C{idx}",
-                        "title": call["title"],
+                        "code": call.get("code"),
+                        "itemId": call.get("itemId"),
+                        "key": call.get("key", call.get("itemId")),
+                        "place": call.get("place", f"callsSummary[{idx - 1}]"),
+                        "title": call.get("title"),
                         "summary": call.get("summary") or call.get("prompt") or "",
                         "state": call.get("state", "waits"),
-                        "round": call_round_map.get(call["itemId"], 1),
+                        "round": call_round_map.get(call.get("itemId"), 1),
                     }
                     for idx, call in grouped[area]
                 ],
@@ -1265,16 +1654,18 @@ def render_waits_html(waits_raw, calls_all, window, round_info):
             for c_i, c in enumerate(g_calls):
                 if not isinstance(c, dict):
                     raise RenderError(f"waits.groups[{g_i}].calls[{c_i}] must be an object.")
-                code = esc(c.get("code", f"C{c_i + 1}"))
                 ctitle = require_str(c.get("title"), f"waits.groups[{g_i}].calls[{c_i}].title", max_len=200)
                 csum = require_str(c.get("summary", ""), f"waits.groups[{g_i}].calls[{c_i}].summary", allow_empty=True, max_len=240)
                 cstate = require_state(c.get("state", "waits"), f"waits.groups[{g_i}].calls[{c_i}].state")
                 used_states.add(cstate)
+                cplace = c.get("place") or f"waits.groups[{g_i}].calls[{c_i}]"
+                code_str = book.give("C", section="calls", item_id=c.get("itemId"), label=ctitle, place=cplace,
+                                     key=c.get("key", c.get("itemId")), reuse=True, wanted=c.get("code"))
                 cround = c.get("round", 1)
                 round_pill = f'<span class="pill accent">Round {cround}</span>' if round_info and round_info["total_rounds"] > 1 and cround > 1 else ""
                 rows_html.append(
                     '<div class="call-row">'
-                    f'<div class="call-row-head"><span class="call-num">{code}</span>'
+                    f'<div class="call-row-head"><span class="call-num">{esc(code_str)}</span>'
                     f'<span class="call-title">{esc(ctitle)}</span>{round_pill}{render_chip(cstate)}</div>'
                     + (f'<div class="call-sum">{esc(csum)}</div>' if csum else "")
                     + "</div>"
@@ -1302,9 +1693,14 @@ def render_waits_html(waits_raw, calls_all, window, round_info):
             g_mid = require_str(gate.get("gate"), f"waits.gates[{gi}].gate", max_len=80)
             g_to = require_str(gate.get("to"), f"waits.gates[{gi}].to", max_len=80)
             g_state = require_state(gate.get("state", "waits"), f"waits.gates[{gi}].state", allow_planned=True)
+            g_title = gate.get("title") or f"Approval gate {gi + 1}"
+            # An untitled gate is known by its line, not by its place.
+            g_code = book.give("G", section="waits", item_id="waits", label=gate.get("title") or f"{g_from} / {g_mid} / {g_to}",
+                               place=f"waits.gates[{gi}]")
             gate_diagrams.append({
                 "type": "gates",
-                "title": gate.get("title") or f"Approval gate {gi + 1}",
+                "code": g_code,
+                "title": g_title,
                 "nodes": [
                     {"id": "src", "label": g_from, "state": "done"},
                     {"id": "gate", "label": g_mid, "state": g_state, "gate": True},
@@ -1316,6 +1712,13 @@ def render_waits_html(waits_raw, calls_all, window, round_info):
                 ],
             })
         body.append(render_diagrams(gate_diagrams, used_states=used_states))
+
+    faster = text_rows(waits.get("faster", []), "waits.faster", ("title", "removes", "step"))
+    for idx, suggestion in enumerate(faster):
+        suggestion["code"] = book.give("F", section="waits", item_id="waits",
+                                       label=suggestion["title"], place=f"waits.faster[{idx}]")
+    body.append(render_fact_cards(faster, "Ways to go faster", "title",
+                                  (("removes", "Wait it removes"), ("step", "First step"))))
 
     if waits.get("diagrams"):
         body.append(render_diagrams(waits["diagrams"], used_states=used_states))
@@ -1333,7 +1736,7 @@ def render_waits_html(waits_raw, calls_all, window, round_info):
     return wrap_html("What waits on you", "".join(body))
 
 
-def render_happened_html(happened_raw, window):
+def render_happened_html(happened_raw, window, book=None):
     if not isinstance(happened_raw, dict):
         raise RenderError("happened must be an object with events.")
     events = happened_raw.get("events")
@@ -1368,6 +1771,10 @@ def render_happened_html(happened_raw, window):
         "</div>"
     ]
 
+    paths = text_rows(happened_raw.get("paths", []), "happened.paths", ("name", "delivers", "helps"))
+    body.append(render_fact_cards(paths, "What you got", "name",
+                                  (("delivers", "What it delivers"), ("helps", "How it helps you"))))
+
     if not events:
         body.append('<div class="banner">No user-visible changes were recorded in this window.</div>')
     else:
@@ -1379,6 +1786,8 @@ def render_happened_html(happened_raw, window):
             detail = require_str(ev.get("detail", ""), f"happened.events[{idx}].detail", allow_empty=True, max_len=240)
             state = require_state(ev.get("state", "done"), f"happened.events[{idx}].state")
             progress = parse_progress(ev.get("progress"), f"happened.events[{idx}].progress")
+            code = (book or CodeBook()).give("H", section="happened", item_id="happened", label=title,
+                                             place=f"happened.events[{idx}]")
             bg, fg, bd = LANE_COLORS[lane_index[area] % len(LANE_COLORS)]
             meta = STATE_META[state]
             rows.append(
@@ -1389,6 +1798,7 @@ def render_happened_html(happened_raw, window):
                 "</div>"
                 '<div class="tl-body">'
                 '<div class="tl-head">'
+                f'<span class="item-code">{esc(code)}</span>'
                 f'<span class="lane" style="background:{bg};color:{fg};border-color:{bd}">{esc(area)}</span>'
                 f'<span class="tl-title">{esc(title)}</span>'
                 f'{render_chip(state)}'
@@ -1408,13 +1818,14 @@ def render_happened_html(happened_raw, window):
     return wrap_html("What happened", "".join(body))
 
 
-def render_status_html(status_raw, window):
+def render_status_html(status_raw, window, book=None):
     if not isinstance(status_raw, dict):
         raise RenderError("status must be an object.")
     groups = status_raw.get("groups")
     if not isinstance(groups, list) or not groups:
         raise RenderError("status.groups must be a non-empty list of area groups.")
 
+    book = book if book is not None else CodeBook()
     counts = {state: 0 for state in COUNTED_STATES}
     resolved_groups = []
     for g_i, group in enumerate(groups):
@@ -1429,7 +1840,7 @@ def render_status_html(status_raw, window):
         items = group.get("items")
         if not isinstance(items, list) or not items:
             raise RenderError(f"status.groups[{g_i}].items must be a non-empty list.")
-        resolved_items = resolve_tree_nodes(items, f"status.groups[{g_i}].items", counts=counts)
+        resolved_items = resolve_tree_nodes(items, f"status.groups[{g_i}].items", counts=counts, book=book)
         g_state = derive_state([item["state"] for item in resolved_items])
         resolved_groups.append(
             {
@@ -1442,7 +1853,7 @@ def render_status_html(status_raw, window):
 
     used_states = set()
     diagrams_html = render_diagrams(status_raw["diagrams"], used_states=used_states) if status_raw.get("diagrams") else ""
-    roadmap_html = render_roadmap(status_raw["roadmap"], used_states=used_states) if status_raw.get("roadmap") else ""
+    roadmap_html = render_roadmap(status_raw["roadmap"], used_states=used_states, book=book) if status_raw.get("roadmap") else ""
     legend_states = COUNTED_STATES + (("planned",) if "planned" in used_states else ())
 
     total_nodes = sum(counts.values())
@@ -1499,6 +1910,25 @@ def render_status_html(status_raw, window):
         body.append(f'<div class="foot-grid">{"".join(foot)}</div>')
 
     return wrap_html("Status now", "".join(body))
+
+
+def render_answer_html(answer):
+    if not isinstance(answer, dict):
+        raise RenderError("answer must be an object.")
+    question = require_str(answer.get("question"), "answer.question")
+    short = require_str(answer.get("short"), "answer.short")
+    points = text_rows(answer.get("points"), "answer.points", ("label", "state", "detail", "proof", "source"))
+    step = require_str(answer.get("next"), "answer.next")
+    body = [
+        '<div class="top"><div class="top-main"><span class="eyebrow">Your question</span>'
+        f'<h2 class="headline" style="white-space:pre-wrap">{esc(question)}</h2></div></div>',
+        f'<div class="banner">{esc(short)}</div>',
+    ]
+    if points:
+        body.append(render_legend())
+        body.append(render_tree_nodes(points, "answer.points"))
+    body.append(f'<div class="card"><div class="section-title">Next step</div><p>{esc(step)}</p></div>')
+    return wrap_html("Answer to your question", "".join(body))
 
 
 def render_thread_html(thread_raw):
@@ -1838,7 +2268,9 @@ def plan_rounds(base_count, call_items, has_tickets):
     return rounds
 
 
-def render_create_request(data, template_text, *, round_num=None, previous_session_id=None):
+def render_create_request(data, template_text, *, round_num=None, previous_session_id=None, codes_out=None,
+                          previous_codes=None, findings_out=None):
+    """Render a create request. `previous_codes` is the codes.json content of the earlier round."""
     if not isinstance(data, dict):
         raise RenderError("Input JSON must be an object.")
     slug = require_str(data.get("slug", "session"), "slug", max_len=49)
@@ -1855,21 +2287,25 @@ def render_create_request(data, template_text, *, round_num=None, previous_sessi
     if not isinstance(calls_raw, list):
         raise RenderError("calls must be a list.")
 
-    # Pre-build decision calls so every call is validated up front.
+    # Pre-build decision calls so every call is validated up front. Number the calls in this order.
+    book = CodeBook(previous_codes)
     call_built = []
     call_meta = []
     for idx, call_raw in enumerate(calls_raw, 1):
         item, wait_q = build_decision_item(call_raw, f"call-{idx}", f"Call {idx}", template_text)
         call_built.append((item, wait_q))
-        call_meta.append(
-            {
-                "itemId": item["itemId"],
-                "title": item["title"],
-                "summary": call_raw.get("summary") or item["prompt"],
-                "area": call_raw.get("area") or "General",
-                "state": require_state(call_raw.get("state", "waits"), f"calls[{idx - 1}].state"),
-            }
-        )
+        book.give("C", section="calls", item_id=item["itemId"], label=item["title"], place=f"calls[{idx - 1}]",
+                  key=call_raw.get("itemId"))
+        meta_entry = {
+            "key": item["itemId"],
+            "place": f"calls[{idx - 1}]",
+            "itemId": item["itemId"],
+            "title": item["title"],
+            "summary": call_raw.get("summary") or item["prompt"],
+            "area": call_raw.get("area") or "General",
+            "state": require_state(call_raw.get("state", "waits"), f"calls[{idx - 1}].state"),
+        }
+        call_meta.append(meta_entry)
 
     settled_raw = data.get("settled", [])
     if not isinstance(settled_raw, list):
@@ -1882,14 +2318,11 @@ def render_create_request(data, template_text, *, round_num=None, previous_sessi
         isinstance(tickets_raw, dict) and (tickets_raw.get("writes") or tickets_raw.get("refusalReceipt"))
     )
 
-    if mode == "project":
-        base_count = len(settled_items) + 5 + (1 if has_scores else 0)
-    elif mode == "thread":
-        base_count = len(settled_items) + 1 + (1 if has_scores else 0)
-    else:
-        base_count = len(settled_items)
-        if not call_built and not has_tickets:
-            raise RenderError("followup mode requires at least one call or ticket change.")
+    base_count = len(settled_items)
+    if mode in ("project", "thread"):
+        base_count += (5 if mode == "project" else 1) + int(has_scores) + int(data.get("answer") is not None)
+    elif not call_built and not has_tickets:
+        raise RenderError("followup mode requires at least one call or ticket change.")
 
     rounds = plan_rounds(base_count, call_built, has_tickets)
     total_rounds = len(rounds)
@@ -1920,6 +2353,9 @@ def render_create_request(data, template_text, *, round_num=None, previous_sessi
         if not SESSION_ID_RE.fullmatch(prev_id):
             raise RenderError("previousSessionId must be a Walkr Feedback session ID (YYYYMMDDTHHMMSSZ-<12 hex>).")
 
+    if selected_round > 1 and previous_codes is None and findings_out is not None:
+        findings_out.append("form: codes: pass --previous-codes with codes.json of the earlier round")
+
     plan_index = 0 if mode == "followup" else selected_round - 1
     plan = rounds[plan_index]
     call_round_map = {}
@@ -1940,7 +2376,7 @@ def render_create_request(data, template_text, *, round_num=None, previous_sessi
         items.extend(settled_items)
         if mode == "project":
             waits_raw = data.get("waits") or {}
-            waits_html = render_waits_html(waits_raw, call_meta, window, round_info)
+            waits_html = render_waits_html(waits_raw, call_meta, window, round_info, book=book)
             waits_sum = waits_raw.get("summary") or clip(
                 f"{len(call_meta)} call{'s' if len(call_meta) != 1 else ''} wait on you"
                 + (f" ({format_window_text(window)})" if format_window_text(window) else "")
@@ -1949,7 +2385,7 @@ def render_create_request(data, template_text, *, round_num=None, previous_sessi
                                               summary=waits_sum, height=waits_raw.get("height")))
 
             happened_raw = data.get("happened")
-            happened_html = render_happened_html(happened_raw, window)
+            happened_html = render_happened_html(happened_raw, window, book=book)
             happened_sum = happened_raw.get("summary") or clip(
                 f"{len(happened_raw['events'])} changes in the window"
             )
@@ -1957,19 +2393,31 @@ def render_create_request(data, template_text, *, round_num=None, previous_sessi
                                               summary=happened_sum, height=happened_raw.get("height")))
 
             status_raw = data.get("status")
-            status_html = render_status_html(status_raw, window)
+            status_html = render_status_html(status_raw, window, book=book)
             status_sum = status_raw.get("summary") or clip(
                 f"{len(status_raw['groups'])} areas tracked"
             )
             items.append(build_component_item("status", "Status now", "accept-only", status_html,
                                               summary=status_sum, height=status_raw.get("height")))
+        elif mode == "thread":
+            thread_raw = data.get("thread")
+            thread_html = render_thread_html(thread_raw)
+            thread_title = require_str(thread_raw.get("title"), "thread.title", max_len=200)
+            thread_sum = thread_raw.get("summary") or clip(f"{thread_raw.get('ref', '')}: {thread_raw.get('verdict', '')}")
+            items.append(build_component_item("thread", thread_title, "accept-only", thread_html,
+                                              summary=thread_sum, height=thread_raw.get("height")))
 
+        if mode in ("project", "thread"):
+            if data.get("answer") is not None:
+                items.append(build_component_item("answer", "Answer to your question", "accept-only",
+                                                  render_answer_html(data["answer"])))
             if has_scores:
                 scores_html = render_scores_html(data["scores"])
                 scores_sum = data["scores"].get("summary") or clip(f"{len(data['scores']['rows'])} open tickets scored")
                 items.append(build_component_item("scores", "Open ticket scores", "accept-only", scores_html,
                                                   summary=scores_sum, height=data["scores"].get("height")))
 
+        if mode == "project":
             next_item, next_q = build_decision_item(data.get("next"), "next", "What is next", template_text)
             items.append(next_item)
             wait_questions.append(next_q)
@@ -1979,18 +2427,6 @@ def render_create_request(data, template_text, *, round_num=None, previous_sessi
             )
             items.append(rails_item)
             wait_questions.append(rails_q)
-        elif mode == "thread":
-            thread_raw = data.get("thread")
-            thread_html = render_thread_html(thread_raw)
-            thread_title = require_str(thread_raw.get("title"), "thread.title", max_len=200)
-            thread_sum = thread_raw.get("summary") or clip(f"{thread_raw.get('ref', '')}: {thread_raw.get('verdict', '')}")
-            items.append(build_component_item("thread", thread_title, "accept-only", thread_html,
-                                              summary=thread_sum, height=thread_raw.get("height")))
-            if has_scores:
-                scores_html = render_scores_html(data["scores"])
-                scores_sum = data["scores"].get("summary") or clip(f"{len(data['scores']['rows'])} open tickets scored")
-                items.append(build_component_item("scores", "Open ticket scores", "accept-only", scores_html,
-                                                  summary=scores_sum, height=data["scores"].get("height")))
 
     for call_item, call_q in plan["calls"]:
         items.append(call_item)
@@ -2051,11 +2487,19 @@ def render_create_request(data, template_text, *, round_num=None, previous_sessi
     if isinstance(data.get("herdr"), dict) and data["herdr"].get("workspace"):
         req["herdr"] = {"workspace": require_str(data["herdr"]["workspace"], "herdr.workspace", max_len=100)}
 
+    if codes_out is not None:
+        codes_out.clear()
+        codes_out.update(book.document())
+    if findings_out is not None:
+        findings_out.extend(book.findings)
     return req, {"questions": wait_questions}, round_info
 
 
-def render_revise_request(data, template_text, *, rev_num=1):
-    """Render an in-place `walkr-feedback round` payload for items answered with another-round."""
+def render_revise_request(data, template_text, *, rev_num=1, previous_codes=None, codes_out=None, findings_out=None):
+    """Render an in-place `walkr-feedback round` payload for items answered with another-round.
+
+    `previous_codes` is the codes.json content of the round. A revision of an item with a code needs it.
+    """
     if not isinstance(data, dict):
         raise RenderError("Revision input JSON must be an object.")
     rnum = require_int(data.get("round", 1), "round", min_val=1, max_val=20)
@@ -2069,23 +2513,51 @@ def render_revise_request(data, template_text, *, rev_num=1):
         action_id = f"catch-up-{slug}-r{rnum}-v{rev}"
     window = data.get("window")
 
+    calls_raw = data.get("calls") or []
+    if not isinstance(calls_raw, list):
+        raise RenderError("calls must be a list.")
+    coded = [name for name in ("calls", "waits", "happened", "status")
+             if (calls_raw if name == "calls" else data.get(name) is not None)]
+    if coded and previous_codes is None:
+        raise RenderError(
+            f"A revision of {', '.join(coded)} needs codes.json of the round in --out-dir, so that each code stays with its item."
+        )
+    book = CodeBook(previous_codes, revising=True)
+    revised_sections = set()
+
+    # Give the revised calls their codes first, so that a waits row of such a call shows the same code.
+    built_calls = []
+    for idx, call_raw in enumerate(calls_raw, 1):
+        default_id = f"call-{idx}"
+        if isinstance(call_raw, dict) and "itemId" not in call_raw:
+            default_id = book.revision_call_id(call_raw.get("title"))
+        built, wait_q = build_decision_item(call_raw, default_id, f"Call {idx}", template_text)
+        built_calls.append((built, wait_q))
+        book.give("C", section="calls", item_id=built["itemId"], label=built["title"], place=f"calls[{idx - 1}]",
+                  key=call_raw.get("itemId"))
+
     items = []
     wait_questions = []
     if data.get("waits") is not None:
+        revised_sections.add("waits")
         calls_meta = data.get("callsSummary") or []
-        html = render_waits_html(data["waits"], calls_meta, window, None)
+        if not isinstance(calls_meta, list):
+            raise RenderError("callsSummary must be a list.")
+        html = render_waits_html(data["waits"], calls_meta, window, None, book=book)
         entry = {"itemId": "waits", "preview": {"format": "html", "content": html}}
         if data["waits"].get("height") is not None:
             entry["preview"]["height"] = require_int(data["waits"]["height"], "waits.height", min_val=160, max_val=1200)
         items.append(entry)
     if data.get("happened") is not None:
-        html = render_happened_html(data["happened"], window)
+        revised_sections.add("happened")
+        html = render_happened_html(data["happened"], window, book=book)
         entry = {"itemId": "happened", "preview": {"format": "html", "content": html}}
         if data["happened"].get("height") is not None:
             entry["preview"]["height"] = require_int(data["happened"]["height"], "happened.height", min_val=160, max_val=1200)
         items.append(entry)
     if data.get("status") is not None:
-        html = render_status_html(data["status"], window)
+        revised_sections.add("status")
+        html = render_status_html(data["status"], window, book=book)
         entry = {"itemId": "status", "preview": {"format": "html", "content": html}}
         if data["status"].get("height") is not None:
             entry["preview"]["height"] = require_int(data["status"]["height"], "status.height", min_val=160, max_val=1200)
@@ -2094,6 +2566,9 @@ def render_revise_request(data, template_text, *, rev_num=1):
         html = render_thread_html(data["thread"])
         entry = {"itemId": "thread", "preview": {"format": "html", "content": html}}
         items.append(entry)
+    if data.get("answer") is not None:
+        html = render_answer_html(data["answer"])
+        items.append({"itemId": "answer", "preview": {"format": "html", "content": html}})
     if data.get("scores") is not None:
         html = render_scores_html(data["scores"])
         items.append({"itemId": "scores", "preview": {"format": "html", "content": html}})
@@ -2105,8 +2580,7 @@ def render_revise_request(data, template_text, *, rev_num=1):
         built, wait_q = build_decision_item(data["rails"], "rails", "On the rails", template_text, is_rails=True)
         items.append({k: built[k] for k in ("itemId", "prompt", "recommended", "options") if k in built})
         wait_questions.append(wait_q)
-    for idx, call_raw in enumerate(data.get("calls", []), 1):
-        built, wait_q = build_decision_item(call_raw, f"call-{idx}", f"Call {idx}", template_text)
+    for built, wait_q in built_calls:
         items.append({k: built[k] for k in ("itemId", "prompt", "recommended", "options") if k in built})
         wait_questions.append(wait_q)
     if data.get("tickets") is not None:
@@ -2120,28 +2594,52 @@ def render_revise_request(data, template_text, *, rev_num=1):
         raise RenderError("Revision input must include at least one revised item.")
     if len(items) > MAX_ITEMS:
         raise RenderError(f"Revision cannot update more than {MAX_ITEMS} items at once.")
+
+    if codes_out is not None:
+        # The codes of a revised section that the revision drops are retired: "highest" keeps their numbers.
+        merged = {code: dict(entry) for code, entry in book.prior.items() if entry.get("section") not in revised_sections}
+        merged.update(book.codes)
+        codes_out.clear()
+        codes_out.update(book.document(merged))
+    if findings_out is not None:
+        findings_out.extend(book.findings)
+
     return {"actionId": action_id, "items": items}, {"questions": wait_questions}
 
 
 def dump_previews(request_obj, folder):
     """Save each HTML component preview and option overview as standalone HTML files."""
     out = Path(folder)
-    out.mkdir(parents=True, exist_ok=True)
-    written = []
-    for item in request_obj.get("items", []):
-        iid = item["itemId"]
-        preview = item.get("preview")
-        if isinstance(preview, dict) and preview.get("format") == "html":
-            dest = out / f"sample-{iid}.html"
-            dest.write_text(preview["content"], encoding="utf-8")
-            written.append(dest)
-        for opt in item.get("options", []):
-            overview = opt.get("overview")
-            if isinstance(overview, dict) and overview.get("format") == "html":
-                dest = out / f"sample-{iid}-{opt['optionId']}.html"
-                dest.write_text(overview["content"], encoding="utf-8")
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        written = []
+        for item in request_obj.get("items", []):
+            iid = item["itemId"]
+            preview = item.get("preview")
+            if isinstance(preview, dict) and preview.get("format") == "html":
+                dest = out / f"sample-{iid}.html"
+                dest.write_text(preview["content"], encoding="utf-8")
                 written.append(dest)
-    return written
+            for opt in item.get("options", []):
+                overview = opt.get("overview")
+                if isinstance(overview, dict) and overview.get("format") == "html":
+                    dest = out / f"sample-{iid}-{opt['optionId']}.html"
+                    dest.write_text(overview["content"], encoding="utf-8")
+                    written.append(dest)
+        return written
+    except OSError as exc:
+        raise RenderError(f"Cannot write previews to {out}: {exc.strerror or exc}") from exc
+
+
+def read_codes(path):
+    """Read a codes.json file of an earlier render."""
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RenderError(f"Cannot read codes file {path}: {exc}") from exc
+    if not isinstance(doc, dict) or not isinstance(doc.get("codes"), dict):
+        raise RenderError(f"Invalid codes file format in {path}.")
+    return doc
 
 
 def main(argv=None):
@@ -2151,12 +2649,15 @@ def main(argv=None):
     parser.add_argument("--templates", type=Path, default=None, help="Override walkr-grill-me templates directory")
     parser.add_argument("--walkr-root", type=Path, default=None, help="Override installed packages/walkr directory")
     parser.add_argument("--out", type=Path, default=None, help="Write rendered request JSON to this file")
-    parser.add_argument("--out-dir", type=Path, default=None, help="Write request.json and wait-input.json to this directory")
+    parser.add_argument("--out-dir", type=Path, default=None, help="Write request.json, wait-input.json, codes.json and form-findings.txt to this directory")
     parser.add_argument("--dump-previews", type=Path, default=None, help="Also save standalone HTML files to this directory")
     parser.add_argument("--round", type=int, default=None, help="Round number to render when items exceed 12")
     parser.add_argument("--previous-session-id", default=None, help="Prior Walkr Feedback session ID for round > 1")
+    parser.add_argument("--previous-codes", type=Path, default=None,
+                        help="codes.json of the earlier round, so that each item keeps its code in round > 1")
     parser.add_argument("--revise", action="store_true", help="Render an in-place walkr-feedback round revision payload")
     parser.add_argument("--rev", type=int, default=1, help="Revision number for --revise (default: 1)")
+    parser.add_argument("--strict", action="store_true", help="Exit 1 when any form finding is reported")
     args = parser.parse_args(argv)
 
     try:
@@ -2177,27 +2678,73 @@ def main(argv=None):
         except ValueError as exc:
             raise RenderError(f"Invalid JSON in {args.input}: {exc}") from exc
 
-        template_text = (Path(walkr["templates"]) / "overview.html").read_text(encoding="utf-8")
+        previous_codes = None
         if args.revise:
-            payload, wait_input = render_revise_request(data, template_text, rev_num=args.rev)
+            if args.previous_codes is not None:
+                raise RenderError("--revise reads codes.json in --out-dir; --previous-codes is for a new round.")
+            if args.out_dir is not None and (args.out_dir / "codes.json").is_file():
+                previous_codes = read_codes(args.out_dir / "codes.json")
+        elif args.previous_codes is not None:
+            previous_codes = read_codes(args.previous_codes)
+
+        template_text = (Path(walkr["templates"]) / "overview.html").read_text(encoding="utf-8")
+        codes_out = {}
+        code_findings = []
+        if args.revise:
+            payload, wait_input = render_revise_request(
+                data,
+                template_text,
+                rev_num=args.rev,
+                previous_codes=previous_codes,
+                codes_out=codes_out,
+                findings_out=code_findings,
+            )
         else:
             payload, wait_input, _ = render_create_request(
                 data,
                 template_text,
                 round_num=args.round,
                 previous_session_id=args.previous_session_id,
+                codes_out=codes_out,
+                previous_codes=previous_codes,
+                findings_out=code_findings,
             )
+
+        findings = check_form(data, is_revise=args.revise) + code_findings
+        for line in findings:
+            print(line, file=sys.stderr)
+
+        findings_text = "".join(f"{line}\n" for line in findings)
+        if args.out_dir is not None:
+            try:
+                args.out_dir.mkdir(parents=True, exist_ok=True)
+                (args.out_dir / "form-findings.txt").write_text(findings_text, encoding="utf-8")
+            except OSError as exc:
+                raise RenderError(f"Cannot write output directory {args.out_dir}: {exc.strerror or exc}") from exc
+
+        if args.strict and findings:
+            print(
+                f"render_page: strict form check failed ({len(findings)} finding{'s' if len(findings) != 1 else ''}).",
+                file=sys.stderr,
+            )
+            return 1
 
         encoded = json.dumps(payload, indent=2) + "\n"
         if args.out_dir is not None:
-            args.out_dir.mkdir(parents=True, exist_ok=True)
             req_name = f"round-rev-{args.rev}.json" if args.revise else "request.json"
             wait_name = f"wait-input-rev-{args.rev}.json" if args.revise else "wait-input.json"
-            (args.out_dir / req_name).write_text(encoded, encoding="utf-8")
-            (args.out_dir / wait_name).write_text(json.dumps(wait_input, indent=2) + "\n", encoding="utf-8")
+            try:
+                (args.out_dir / req_name).write_text(encoded, encoding="utf-8")
+                (args.out_dir / wait_name).write_text(json.dumps(wait_input, indent=2) + "\n", encoding="utf-8")
+                (args.out_dir / "codes.json").write_text(json.dumps(codes_out, indent=2) + "\n", encoding="utf-8")
+            except OSError as exc:
+                raise RenderError(f"Cannot write output directory {args.out_dir}: {exc.strerror or exc}") from exc
         elif args.out is not None:
-            args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(encoded, encoding="utf-8")
+            try:
+                args.out.parent.mkdir(parents=True, exist_ok=True)
+                args.out.write_text(encoded, encoding="utf-8")
+            except OSError as exc:
+                raise RenderError(f"Cannot write output file {args.out}: {exc.strerror or exc}") from exc
         else:
             sys.stdout.write(encoded)
 

@@ -1888,7 +1888,10 @@ test("a grilling round from the walkr-grill-me templates gives half-width decisi
   const store = new FeedbackStore({ root: f.feedbackRoot });
   const templates = new URL("../skills/walkr-grill-me/templates/", import.meta.url);
   const request = JSON.parse(await fs.readFile(new URL("request.json", templates), "utf8"));
-  const overview = (await fs.readFile(new URL("overview.html", templates), "utf8")).replace(/<!--[\s\S]*?-->/g, "").replace(/{{[\w.]+}}/g, "x");
+  // As the waiter does (src/planning-wait.js): remove the comments until none is left, then fill each placeholder.
+  let overview = await fs.readFile(new URL("overview.html", templates), "utf8"), before;
+  do { before = overview; overview = overview.replace(/<!--[\s\S]*?-->/g, ""); } while (overview !== before);
+  overview = overview.replace(/{{[\w.]+}}/g, "x");
   const settledForm = request.items.find((item) => item.status === "settled");
   const questionForm = request.items.find((item) => item.status === undefined);
   // The template itself, before the store normalizes it: a half-width decision with a recommended pick.

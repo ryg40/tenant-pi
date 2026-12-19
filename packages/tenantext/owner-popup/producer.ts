@@ -3,9 +3,13 @@ import { randomBytes } from "node:crypto";
 import {
 	appendFileSync,
 	chmodSync,
+	closeSync,
+	constants,
 	existsSync,
+	fstatSync,
 	lstatSync,
 	mkdirSync,
+	openSync,
 	readdirSync,
 	readFileSync,
 	realpathSync,
@@ -2096,12 +2100,16 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 				continue;
 			}
 
-			let takenStat: ReturnType<typeof lstatSync>;
+			let takenMtimeMs: number;
 			let raw: string;
 			try {
-				takenStat = lstatSync(takenPath);
-				if (takenStat.isSymbolicLink() || !takenStat.isFile()) continue;
-				raw = readFileSync(takenPath, "utf8");
+				const fd = openSync(takenPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+				try {
+					const takenStat = fstatSync(fd);
+					if (!takenStat.isFile()) continue;
+					takenMtimeMs = takenStat.mtimeMs;
+					raw = readFileSync(fd, "utf8");
+				} finally { closeSync(fd); }
 			} catch {
 				continue;
 			}
@@ -2130,7 +2138,7 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 					? ev.timeMs
 					: Number.isFinite(parsedAt)
 						? parsedAt
-						: takenStat.mtimeMs;
+						: takenMtimeMs;
 			if (ev.type === "turn_start") {
 				loaded.push({ name, type: "turn_start", address: ev.address, timeMs });
 			} else if (ev.type === "stop" && typeof ev.reportText === "string") {

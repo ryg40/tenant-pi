@@ -1,6 +1,6 @@
 // Write `route-preloads.json` next to `200.html` from SvelteKit's build manifest and `src/route-reads.json`.
 // Runs after `vite build` so the server can send HTTP `Link` headers for each route's non-shell chunks and first reads.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, ftruncateSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
@@ -132,7 +132,22 @@ writeFileSync(join(outDir, 'route-preloads.json'), JSON.stringify(payload, null,
 // place of its one marker. The worker files .br and .gz are written again. The build stops when the marker is not there
 // exactly once.
 const workerPath = join(outDir, 'service-worker.js');
-if (existsSync(workerPath)) {
+let worker;
+try {
+	worker = openSync(workerPath, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+} catch (error) {
+	if (error.code !== 'ENOENT') throw error;
+}
+if (worker !== undefined) {
+	try {
+		writeWorker(worker);
+	} finally {
+		closeSync(worker);
+	}
+}
+
+function writeWorker(fd) {
+	if (!fstatSync(fd).isFile()) throw new Error('write-route-preloads: service-worker.js is not a regular file');
 	const chatRoutes = routes.filter((route) => route.id === '/chat' || route.id.startsWith('/chat/'));
 	// The chunks that a Chatr route imports at run time (the live part of the inbox), from the Vite manifest.
 	const viteManifestPath = join(APP_ROOT, 'node_modules/.cache/svelte-kit/output/client/.vite/manifest.json');
@@ -155,14 +170,21 @@ if (existsSync(workerPath)) {
 	for (const file of chatFiles) {
 		if (!existsSync(join(outDir, file))) throw new Error(`write-route-preloads: worker file ${file} is not in the build`);
 	}
-	const source = readFileSync(workerPath, 'utf8');
+	const source = readFileSync(fd, 'utf8');
 	const marker = /\[(["'`])__SERVR_CHAT_PRECACHE__\1\]/g;
 	const found = [...source.matchAll(marker)].length;
 	if (found !== 1) {
 		throw new Error(`write-route-preloads: expected 1 __SERVR_CHAT_PRECACHE__ marker in service-worker.js, found ${found}`);
 	}
 	const bytes = Buffer.from(source.replace(marker, JSON.stringify(chatFiles)), 'utf8');
-	writeFileSync(workerPath, bytes);
+	// The read left the descriptor at EOF. Overwrite from byte zero, then trim any old tail.
+	let offset = 0;
+	while (offset < bytes.length) {
+		const written = writeSync(fd, bytes, offset, bytes.length - offset, offset);
+		if (!written) throw new Error('write-route-preloads: incomplete service worker write');
+		offset += written;
+	}
+	ftruncateSync(fd, bytes.length);
 	writeFileSync(workerPath + '.br', brotliCompressSync(bytes, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 } }));
 	writeFileSync(workerPath + '.gz', gzipSync(bytes, { level: 9 }));
 }

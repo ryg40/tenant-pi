@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFileLedger, defaultLedgerPath } from "../src/index.mjs";
@@ -14,7 +15,7 @@ const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
 // A qualification copy of the kit has no .git, so the package is then outside any work tree.
 const inWorkTree = (dir) => existsSync(join(dir, ".git")) || (dirname(dir) !== dir && inWorkTree(dirname(dir)));
 
-test("the ledger appends JSON Lines with file mode 0600 in a new directory of mode 0700", async () => {
+test("the ledger appends JSON Lines with file mode 0600 in a new directory of mode 0700", async (t) => {
   const home = scratch("ledger");
   const path = join(home, "state", "agentcore-memory", "review-ledger.jsonl");
   const ledger = createFileLedger(path, { cwd: home });
@@ -22,16 +23,25 @@ test("the ledger appends JSON Lines with file mode 0600 in a new directory of mo
   await ledger.append(entry("approve"));
   await ledger.append(entry("approve", "rec-other"));
   await ledger.append(entry("approve-done"));
-  assert.equal(statSync(path).mode & 0o777, 0o600);
+  const file = await open(path, "r");
+  t.after(() => file.close());
+  const info = await file.stat();
+  assert.equal(info.mode & 0o777, 0o600);
   assert.equal(statSync(join(home, "state", "agentcore-memory")).mode & 0o777, 0o700);
-  const lines = readFileSync(path, "utf8").split("\n");
+  const original = Buffer.alloc(info.size);
+  assert.equal((await file.read(original, 0, original.length, 0)).bytesRead, original.length);
+  const lines = original.toString("utf8").split("\n");
   assert.equal(lines.length, 4);
   assert.equal(lines[3], "");
   assert.deepEqual(JSON.parse(lines[0]), entry("approve"));
   assert.deepEqual((await ledger.entriesFor("rec-chen")).map((line) => line.action), ["approve", "approve-done"]);
   // Append only: a new ledger object on the same file keeps the old lines.
   await createFileLedger(path, { cwd: home }).append(entry("reject", "rec-third"));
-  assert.equal(readFileSync(path, "utf8").split("\n").length, 5);
+  const updated = (await file.readFile("utf8")).split("\n");
+  assert.equal(updated.length, 5);
+  assert.deepEqual(updated.slice(0, 3), lines.slice(0, 3));
+  assert.deepEqual(JSON.parse(updated[3]), entry("reject", "rec-third"));
+  assert.equal(updated[4], "");
 });
 
 test("the ledger tightens an existing file to 0600 and expands a leading tilde", async () => {

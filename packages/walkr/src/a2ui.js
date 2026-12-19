@@ -477,13 +477,14 @@ function indexAllowed(list, step, remove) {
 }
 
 /**
- * Put `value` at `pointer` in the object `root`; an absent value takes the item out, a missing level becomes an object.
+ * Put `value` at `pointer` in `state.data`; an absent value takes the item out, a missing level becomes an object.
  * Each step is checked before any change. Returns null, or the reason of a refusal, and then nothing has changed.
  */
-function place(root, pointer, value) {
+function place(state, pointer, value) {
   const steps = stepsOf(pointer);
   if (steps.length === 0) return "a write names a path below the root of the data model";
-  let node = root;
+  const parents = [];
+  let node = state.data;
   for (const [index, step] of steps.entries()) {
     const last = index === steps.length - 1, remove = last && value === undefined;
     if (UNSAFE_STEPS.has(step)) return `the path step "${step}" is not allowed`;
@@ -491,23 +492,31 @@ function place(root, pointer, value) {
       const top = Math.min(remove ? node.length - 1 : node.length, A2UI_DRAW.index);
       return `the step "${clip(step)}" is in an array of ${node.length} items; ${remove && node.length === 0 ? "the array is empty, so no item can be taken out" : `give an index from 0 to ${top} to ${remove ? "take an item out" : "write"}`}`;
     }
-    if (!last) { const next = Object.hasOwn(node, step) ? node[step] : undefined; node = next !== null && typeof next === "object" ? next : {}; }
-  }
-  node = root;
-  for (const step of steps.slice(0, -1)) {
-    // Direct guard in the write loop for CodeQL js/prototype-polluting-assignment.
-    if (step === "__proto__" || step === "constructor" || step === "prototype") {
-      return `the path step "${step}" is not allowed`;
+    parents.push(node);
+    if (!last) {
+      const next = Object.hasOwn(node, step) ? node[step] : undefined;
+      node = next !== null && typeof next === "object" ? next : Object.create(null);
     }
-    if (!Object.hasOwn(node, step) || node[step] === null || typeof node[step] !== "object") node[step] = {};
-    node = node[step];
   }
-  const last = steps.at(-1);
-  if (last === "__proto__" || last === "constructor" || last === "prototype") {
-    return `the path step "${last}" is not allowed`;
+  // Rebuild the checked path only. A remote name never writes to an ordinary object.
+  let data = value;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const parent = parents[i], step = steps[i];
+    const remove = i === steps.length - 1 && value === undefined;
+    if (Array.isArray(parent)) {
+      const copy = parent.slice();
+      if (remove) copy.splice(Number(step), 1);
+      else copy[Number(step)] = data;
+      data = copy;
+    } else {
+      const copy = Object.create(null);
+      Object.assign(copy, parent);
+      if (remove) Reflect.deleteProperty(copy, step);
+      else Reflect.set(copy, step, data);
+      data = copy;
+    }
   }
-  if (value === undefined) { if (Array.isArray(node)) node.splice(Number(last), 1); else delete node[last]; }
-  else node[last] = value;
+  state.data = data;
   return null;
 }
 
@@ -611,7 +620,7 @@ function review(entries, known) {
       if (value !== undefined && !isObject(value)) refuse(`${at}.value: the root of the data model is a JSON object.`);
       state.data = value ?? {};
     } else {
-      const reason = place(state.data, body.path, value);
+      const reason = place(state, body.path, value);
       if (reason) refuse(`${at}.path: ${reason}.`);
     }
   }
@@ -654,6 +663,13 @@ const absolute = (path, scope) => {
   return text === "" || text.startsWith("/") ? text : `${scope === "/" ? "" : scope}/${text}`;
 };
 const textOf = (value) => value === undefined || value === null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
+// Number and String need the usual JSON object conversion, even for objects inside arrays.
+// Do not clone a whole subtree to convert one slider value or media URL.
+const coercible = (value) => {
+  if (Array.isArray(value)) return value.map(coercible);
+  if (isObject(value) && !Object.hasOwn(value, "toString")) return Object.prototype.toString.call(value);
+  return value;
+};
 const boundPath = (value, scope) => isObject(value) && typeof value["@path"] === "string" ? absolute(value["@path"], scope) : null;
 const isFormat = (value) => isObject(value) && value["@call"] === "formatString";
 const listOf = (value) => Array.isArray(value) ? value.filter((item) => typeof item === "string") : typeof value === "string" ? [value] : [];
@@ -804,7 +820,7 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
 
   // One write of an input: the value at its path, then each bound text and input draws again, all in one pass.
   function write(surface, path, value) {
-    if (closed || path === null || place(surface.data, path, value) !== null) return;
+    if (closed || path === null || place(surface, path, value) !== null) return;
     refresh(surface);
     onChange({ surfaceId: surface.id, path, value: plain(getData(surface.data, path)) });
   }
@@ -1014,6 +1030,7 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
     // Each read and each drawn text runs in a pass and takes its characters from the budget of that pass.
     const budget = () => ctx.budget ?? newBudget();
     const read = (value) => readValue(surface, value, scope, budget());
+    const readScalar = (value) => coercible(read(value));
     const text = (value) => {
       const spend = budget(), raw = readValue(surface, value, scope, spend);
       return isFormat(value) ? textOf(raw) : charge(spend, textOf(raw));
@@ -1253,11 +1270,11 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
       case "Slider": {
         const input = make("input", "a2-slider"), out = make("output", "a2-out");
         input.type = "range";
-        const min = Number(read(c.min) ?? 0), max = Number(read(c.max) ?? 100), steps = Number(read(c.steps));
+        const min = Number(readScalar(c.min) ?? 0), max = Number(readScalar(c.max) ?? 100), steps = Number(readScalar(c.steps));
         input.min = String(Number.isFinite(min) ? min : 0);
         input.max = String(Number.isFinite(max) ? max : 100);
         if (Number.isFinite(steps) && steps > 0) input.step = String((Number(input.max) - Number(input.min)) / steps);
-        const path = boundPath(c.value, scope), show = () => { const value = read(c.value); if (value !== undefined) input.value = String(value); out.textContent = input.value; };
+        const path = boundPath(c.value, scope), show = () => { const value = readScalar(c.value); if (value !== undefined) input.value = String(value); out.textContent = input.value; };
         show();
         surface.updaters.push(show);
         on(input, "input", () => { out.textContent = input.value; write(surface, path, Number(input.value)); });
@@ -1287,9 +1304,9 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
         node.setAttribute("aria-label", `icon ${text(c.name)}`);
         return node;
       }
-      case "Image": return link(read(c.url), `Image: ${text(c.description) || "open the image"}`);
-      case "Video": return link(read(c.url), "Video: open the video");
-      case "AudioPlayer": return link(read(c.url), `Audio: ${text(c.description) || "open the audio"}`);
+      case "Image": return link(readScalar(c.url), `Image: ${text(c.description) || "open the image"}`);
+      case "Video": return link(readScalar(c.url), "Video: open the video");
+      case "AudioPlayer": return link(readScalar(c.url), `Audio: ${text(c.description) || "open the audio"}`);
       default: return placeholder(`Unknown component ${String(c.component)}`);
     }
   }

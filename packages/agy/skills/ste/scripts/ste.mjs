@@ -10,7 +10,7 @@
  * --gemini is the agy user folder, as in kit_agy.py (default ~/.gemini). The script prints text only and changes no file.
  * Exit 0, or 2 for a usage error.
  */
-import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,21 +31,28 @@ export function geminiFolder(value, home = homedir()) {
 /** The place of the rule file: absent, a kit link, a link to another place, or a file of the user. */
 export function rulePlace(rules, kitRule = KIT_RULE) {
 	const path = join(rules, NAME);
-	let info;
-	try { info = lstatSync(path); } catch { return { path, kind: "absent" }; }
-	if (!info.isSymbolicLink()) return { path, kind: "user-file" };
-	const target = readlinkSync(path);
-	const first = resolve(dirname(path), target);
-	const kit = first === kitRule || first.startsWith(KIT + "/");
-	let readable = true;
-	try { readFileSync(path); } catch { readable = false; }
-	return { path, kind: kit ? "kit-link" : "other-link", target, readable };
+	return inspectRule(path, kitRule, false).place;
 }
 
-function trigger(path) {
+function inspectRule(path, kitRule = KIT_RULE, includeUserText = true) {
+	let target;
+	try { target = readlinkSync(path); }
+	catch (error) {
+		if (error.code !== "EINVAL") return { place: { path, kind: "absent" } };
+		return { place: { path, kind: "user-file" }, text: includeUserText ? readRule(path, constants.O_NOFOLLOW) : undefined };
+	}
+	const first = resolve(dirname(path), target);
+	const kit = first === kitRule || first.startsWith(KIT + "/");
+	// Read the captured target, not a possible replacement of the link. Let the OS resolve any ".." in it.
+	const text = readRule(isAbsolute(target) ? target : dirname(path) + "/" + target);
+	return { place: { path, kind: kit ? "kit-link" : "other-link", target, readable: text !== undefined }, text };
+}
+
+function readRule(path, extraFlags = 0) {
 	try {
-		const head = readFileSync(path, "utf8").match(/^---\n([\s\S]*?)\n---/);
-		return head?.[1].match(/^trigger:\s*(\S+)/m)?.[1];
+		const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | extraFlags);
+		try { return fstatSync(fd).isFile() ? readFileSync(fd, "utf8") : undefined; }
+		finally { closeSync(fd); }
 	} catch { return undefined; }
 }
 
@@ -63,9 +70,10 @@ function placeText(place) {
 }
 
 export function status(rules) {
-	const place = rulePlace(rules);
+	const { place, text } = inspectRule(join(rules, NAME));
 	const loaded = place.kind !== "absent" && (place.kind === "user-file" || place.readable);
-	const mode = loaded ? trigger(place.path) : undefined;
+	const head = text?.match(/^---\n([\s\S]*?)\n---/);
+	const mode = head?.[1].match(/^trigger:\s*(\S+)/m)?.[1];
 	return [
 		"| Item | Value |",
 		"| --- | --- |",
@@ -112,10 +120,8 @@ export function off(rules) {
 }
 
 export function rulesText(rules) {
-	const place = rulePlace(rules);
-	try {
-		if (place.kind !== "absent") return readFileSync(place.path, "utf8");
-	} catch { /* a broken link: the kit file below */ }
+	const { place, text } = inspectRule(join(rules, NAME));
+	if (text !== undefined) return text;
 	let kit;
 	try { kit = readFileSync(KIT_RULE, "utf8"); } catch { return `No rule file at \`${place.path}\` and no kit file at \`${KIT_RULE}\`.`; }
 	return `No rule file is active at \`${place.path}\`. The kit file \`${KIT_RULE}\` holds:\n\n${kit}`;

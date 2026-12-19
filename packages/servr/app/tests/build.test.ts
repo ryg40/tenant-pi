@@ -8,7 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hasChatRoute } from '../scripts/has-chat-route.mjs';
 
 const APP_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const INLINE_SCRIPT = /<script(?<attrs>(?:\s[^>]*)?)>(?<text>[\s\S]*?)<\/script\s*>/gi;
+// As in the HTML tokenizer, an end tag is </script and then ">", or a space, TAB, LF, FF, CR or "/" and any text up to ">".
+const INLINE_SCRIPT = /<script(?<attrs>(?:\s[^>]*)?)>(?<text>[\s\S]*?)<\/script(?:[\t\n\f\r /][^>]*)?>/gi;
 const BUILD_VERSION = 'test-fixed-version';
 
 // The boot of 200.html in a Node process: import `entry/start.*.js`, `kit.init()` with the version of the build, then

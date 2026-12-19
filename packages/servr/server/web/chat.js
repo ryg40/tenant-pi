@@ -14,7 +14,7 @@
 //
 // The connection: after a lost socket with no servr.closed, the page connects again with a growing wait. It stays
 // closed after the end of the bridge (except for one retry on busy) and after a servr.closed whose reason a new try cannot
-// help (CLOSED_FOR_GOOD). After session_end, and when /api/login answers 401 before a new try (the session ended or
+// help (CLOSED_FOR_GOOD). After session_end, and when /chat/session answers 401 before a new try (the session ended or
 // was signed out), the page stays closed with a link to the login. An answer that does not come in LOGIN_WAIT counts
 // as none.
 //
@@ -1211,18 +1211,16 @@ const lostPending = () => {
   syncPullGuard();
 };
 
-const showEnd = (words, link = "Load the page again", href = location.pathname) => {
-  view.ended.replaceChildren(el("span", "", words), " ");
-  const again = el("a", "", link);
-  again.href = href;
-  view.ended.append(again);
-  view.ended.hidden = false;
-};
-
-const loginEnded = (words) => {
+// Servr checks the session before forwarding commands. The close reason only
+// selects the text and a local link; the socket cannot supply a destination.
+const showEnd = (words, { expired = false } = {}) => {
   setLive("ended", "Ended");
   setLoading("");
-  showEnd(words, "Log in again", `/login?next=${encodeURIComponent(location.pathname)}`);
+  view.ended.replaceChildren(el("span", "", words), " ");
+  const again = el("a", "", expired ? "Log in again" : "Load the page again");
+  again.href = expired ? `/login?next=${encodeURIComponent(location.pathname)}` : location.pathname;
+  view.ended.append(again);
+  view.ended.hidden = false;
   chat.dataset.ended = "";
   drawWaitingAsk();
   syncOpenQuestionCards();
@@ -1589,7 +1587,7 @@ const connect = () => {
     if (closed === "session_end") {
       composer.why = noSendWhy(": the login of this page ended.");
       drawComposer();
-      loginEnded("The login session of this page ended, so servr closed the connection.");
+      showEnd("The login session of this page ended, so servr closed the connection.", { expired: true });
       return;
     }
     if (busy && (closed === null || closed === "bridge_exit")) {
@@ -1598,15 +1596,8 @@ const connect = () => {
     } else if (session.ended || CLOSED_FOR_GOOD.includes(closed)) {
       composer.why = noSendWhy(": the connection ended.");
       drawComposer();
-      setLive("ended", "Ended");
-      setLoading("");
       if (closed === "bridge_missing") view.missing.hidden = false;
       showEnd(session.endText || pick(CLOSED, closed) || "The connection ended.");
-      chat.dataset.ended = "";
-      drawWaitingAsk();
-      syncOpenQuestionCards();
-      syncPullGuard();
-      keepEnd();
       return;
     }
     // Only a socket that lived for a while starts with the first wait again, so a bridge that ends at once is not
@@ -1632,7 +1623,7 @@ const connect = () => {
       if (out) {
         composer.why = noSendWhy(": the login of this page ended.");
         drawComposer();
-        loginEnded("The login of this page ended.");
+        showEnd("The login of this page ended.", { expired: true });
         return;
       }
       connect();

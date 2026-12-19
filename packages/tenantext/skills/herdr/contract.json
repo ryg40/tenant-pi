@@ -107,7 +107,7 @@
     }
   },
   "agy_skip": {
-    "comment": "Full edition only: the per-space switch that makes spawn.py and herdr-role-set start agy task panes (worker, reviewer, scout, researcher; never coordinator or --interactive) with --dangerously-skip-permissions and a session-only trustedWorkspaces entry for the real cwd. on needs the words of the owner. State lives in <state folder>/agy-skip/spaces/<backend>+<space>.json. Each line that on and off print starts with line_prefix.",
+    "comment": "Full edition only: separate per-space settings for agy task panes without --interactive (default scope) and coordinator starts including handoffs (--coordinators). Both default to off. For enabled launches spawn.py and herdr-role-set set agy_skip to true and start agy with --dangerously-skip-permissions and a session-only trustedWorkspaces entry for the real cwd. on needs the words of the owner. State lives in <state folder>/agy-skip/spaces/[coordinators+]<backend>+<space>.json. Each line that on and off print starts with line_prefix.",
     "line_prefix": "agy-skip:",
     "exit": {
       "done": { "code": 0, "meaning": "done" },

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -167,7 +167,7 @@ for (const longPath of [false, true]) for (const reverse of [false, true]) test(
 
 test("each Codex period end reaches only its own account through the real collector, bus, footer and report", async t => {
   meterHome(t);
-  const dir = join(tmpdir(), `tenantext-period-${randomUUID()}`);
+  const dir = mkdtempSync(join(tmpdir(), "tenantext-period-"));
   mkdirSync(join(dir, "codex-accounts"), { recursive: true });
   const previous = process.env.PI_CODING_AGENT_DIR, previousFetch = globalThis.fetch;
   process.env.PI_CODING_AGENT_DIR = dir;

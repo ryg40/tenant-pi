@@ -135,7 +135,18 @@ Each run needs a record with the exact commands, the versions, and each check as
 
 4. Inspect the snapshot: `git show portable --stat`. Check each new file against the [publish set rules](../publishing.md#adding-a-file-to-the-portable-set) and [the public reader rules](../publishing.md#public-reader-rules). Reviewers read each added file as readers without access to the private development repository: names, paths, tracker references, service choices, historical claims, licenses and provenance, not only scanner matches.
    When the review rejects the snapshot, move the local `portable` back to the published head and delete the local tag of the snapshot before the next build. Until you do, each build of a changed publish set stops before the long checks. A push run of an unchanged tree passes with `no change` and pushes the rejected snapshot, so do not run it. The stop line names the commands: `git branch -f portable <published head>` and `git tag -d <tag>`.
-5. Run the publisher once to push, only after the maintainer approves the release:
+5. Scan the snapshot commit locally with CodeQL before any push:
+
+   ```sh
+   python3 scripts/codeql_scan.py --ref portable --edition full
+   ```
+
+   For the core edition, run `python3 scripts/codeql_scan.py --ref portable-core --edition core`.
+   The script exports only the MIT-licensed publish set into a temporary folder and runs offline with `--no-download`.
+   It requires the pinned CodeQL CLI bundle `2.27.7` (`codeql-bundle-v2.27.7`, `CODEQL_VERSION` in `scripts/codeql_scan.py`) unpacked at `~/.cache/codeql/v2.27.7/codeql` (override with `--bundle`; on macOS, unpack `codeql-bundle-osx64.tar.gz`, because macOS `tar` cannot read `.tar.zst`).
+   Rule: require exit 0 and `0 result(s)` for each edition. Exit 2 or 3 means no complete scan. Stop and fix the cause.
+   For exit 1, fix each result in the code. Reset the local snapshot branch and tag as in step 4. Build a new snapshot.
+6. Run the publisher once to push, only after the maintainer approves the release:
 
    ```sh
    python3 scripts/publish_portable.py --class patch
@@ -147,16 +158,16 @@ Each run needs a record with the exact commands, the versions, and each check as
    The publisher pushes only the branch `portable` and the tag of this snapshot. When you also keep the snapshot on the development remote, push the same branch and tag there by name. Never use `git push --follow-tags`.
    Then check with `git ls-remote` that each remote resolves the tag to the snapshot commit. Check that the visibility of the publication repository matches the approved visibility; portable content does not imply a public repository.
 
-6. Wait for the CI run of the snapshot on GitHub: the workflow "Offline checks" ([continuous integration](../publishing.md#continuous-integration)). Both matrix jobs, Linux and macOS, must pass before you create the release entry. A failed job stops the release entry.
-   Then wait for the CodeQL run of the push, and list the open code-scanning alerts of the publication repository. This command only reads:
+7. Wait for the CI run of the snapshot on GitHub: the workflow "Offline checks" ([continuous integration](../publishing.md#continuous-integration)). Both matrix jobs, Linux and macOS, must pass before you create the release entry. A failed job stops the release entry.
+   Then wait for the CodeQL run of the push as the second check, and list the open code-scanning alerts of the publication repository. This command only reads:
 
    ```sh
    gh api --paginate 'repos/<owner>/<repo>/code-scanning/alerts?state=open'
    ```
 
-   No new open alert may exist before the release entry. Fix a new alert in a new snapshot, or record why it is a false positive and dismiss it on GitHub before the release entry.
-7. Review [the release notes](#release-notes) from the publisher after the last gate. Fill the placeholders and publish the entry on the tag. Keep the tested snapshot unchanged.
-8. Update the documentation site of the kit, if you maintain one: set the new tag in its version file and update the pages that changed.
+   No new open alert may exist before the release entry. Fix a new alert in the code and build a new snapshot; a dismissal on GitHub is the last choice, because it does not travel with the code. Each dismissal requires the maintainer's approval and a reason for that alert.
+8. Review [the release notes](#release-notes) from the publisher after the last gate. Fill the placeholders and publish the entry on the tag. Keep the tested snapshot unchanged.
+9. Update the documentation site of the kit, if you maintain one: set the new tag in its version file and update the pages that changed.
 
 The public history only moves forward; see [publishing](../publishing.md#history).
 

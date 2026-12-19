@@ -36,9 +36,9 @@ differ, and a fixed account and a name that follows the active account differ, a
 notice line has `action` "role_models"; `times` has `notice`. A dry run has `role_models` and
 `role_models_text`, `table_roles` (the launch now of each table choice) and `start_refusal` (the text of a choice that
 Start cannot carry, or null). A real run with such a choice launches nothing (exit 1, `done` 0). In the full edition,
-when the per-space agy_skip switch is on for the space on core, each agy task-role launch (never coordinator or a
-coordinator handoff) gets the same skip-permissions and session-only trustedWorkspaces arguments as spawn.py, and sets
-`agy_skip` to true in its dry-run and real-run launch JSON.
+agy_skip controls agy task and coordinator launches separately per space. Each enabled launch gets the same
+skip-permissions and session-only trustedWorkspaces arguments as spawn.py and sets agy_skip to true in both
+dry-run and real-run launch JSON. A staged handoff uses the coordinator setting when spawn.py starts the successor.
 
 Delivery is best effort by the owner's decision: pre-send checks lower the risk of acting on
 an occupied or changed terminal, but are not proof, and herdr-core performs no shell-prompt or

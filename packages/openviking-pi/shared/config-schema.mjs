@@ -1,4 +1,5 @@
 // GENERATED FROM examples/agent-hook-plugin/lib. DO NOT EDIT.
+// The tenant-pi kit changed this file: MCP tool-call timeout setting and environment variable. See ../README.md.
 /**
  * Every knob a memory plugin reads, declared once.
  *

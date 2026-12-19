@@ -1,3 +1,4 @@
+// The tenant-pi kit changed this file: User-only recall and the MCP tool filter. See README.md.
 /**
  * Pi OpenViking Extension
  *

@@ -1,3 +1,4 @@
+// The tenant-pi kit changed this file: Archive overviews by default and the MCP tool-call timeout type. See README.md.
 import { loadCredentialFiles, readManifestVersion } from "./shared/credentials.mjs";
 import { toMcpProxyConfig } from "./shared/mcp-proxy-config.mjs";
 import { buildPluginConfig, resolveSettings } from "./shared/plugin-config.mjs";

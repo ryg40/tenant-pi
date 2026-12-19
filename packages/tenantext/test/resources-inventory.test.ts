@@ -16,6 +16,8 @@ function put(file: string, content: string | object = "") {
 
 function fixture(settings: object, projectSettings?: object): Dirs & { root: string } {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "resources-inv-")));
+	// Stop Pi's ancestor `.agents/skills` walk at the fixture root when tmpdir lies under a home with `~/.agents/skills`.
+	mkdirSync(join(root, ".git"));
 	const agentDir = join(root, "home/.pi/agent"), projectDir = join(root, "project/.pi"), homeDir = join(root, "home");
 	put(join(agentDir, "extensions/solo.ts"));
 	put(join(agentDir, "extensions/multi/index.ts"));

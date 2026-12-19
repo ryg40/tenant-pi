@@ -976,6 +976,13 @@ class AppShellContractTests(unittest.TestCase):
         self.assertIn(b'<main class="cfg">', body)
         self.assertIn(b'<dialog', body)
 
+    def test_inline_script_hashes_take_each_end_tag_form_of_a_script(self):
+        # Each end tag that ends a script in a browser: with attributes, with a TAB and a line feed, in mixed case, with "/".
+        servr, _ = server_modules()
+        page = '<script>a</script foo="bar"><p>b</p><SCRIPT>c</SCRIPT\t\n bar><script src="/s.js"></script/>'
+        sha = lambda text: "'sha256-%s'" % base64.b64encode(hashlib.sha256(text.encode('utf-8')).digest()).decode('ascii')
+        self.assertEqual([sha('a'), sha('c')], servr.app_build.inline_script_hashes(page.encode('utf-8')))
+
     def test_deps_ready_is_false_when_only_package_lock_changes(self):
         servr, _ = server_modules()
         app_build = servr.app_build

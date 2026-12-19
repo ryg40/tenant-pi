@@ -24,6 +24,7 @@ from urllib.request import ProxyHandler, build_opener
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from scripts import pi_links
 from scripts.validate import (Invalid, absolute, fail, hint_field, in_range, link_hint, load, manifest, npm_parts,
                               parse_range)
 
@@ -301,24 +302,13 @@ def pi_wrapper(run, env):
 
 def link_packages(run, package):
     """Replace only copied dependencies with the packages used by the candidate Pi."""
-    modules = run / "prefix/node_modules"
-    target = package / "node_modules/@earendil-works"
-    target.mkdir(parents=True, exist_ok=True)
-    versions = {}
-    for name in ("pi-coding-agent", "pi-ai", "pi-tui", "pi-agent-core"):
-        source = modules / "@earendil-works/pi-coding-agent/node_modules/@earendil-works" / name
-        if not source.is_dir():
-            source = modules / "@earendil-works" / name
-        if not source.is_dir():
-            fail("dependency_missing", "pi-update.links")
-        destination = target / name
-        if destination.is_symlink():
-            destination.unlink()
-        elif destination.exists():
-            shutil.rmtree(destination)
-        destination.symlink_to(source, target_is_directory=True)
-        versions[name] = json.loads((source / "package.json").read_text())["version"]
-    return versions
+    entries = pi_links.plan_links(run / "prefix/node_modules", package,
+                                  packages=pi_links.UPDATE_PACKAGES, replace=True)
+    if any(entry["action"] == "missing" for entry in entries):
+        fail("dependency_missing", "pi-update.links")
+    pi_links.apply_plan(entries)
+    return {entry["name"]: json.loads((entry["source"] / "package.json").read_text())["version"]
+            for entry in entries}
 
 
 def openviking_check(steps, package, env):

@@ -107,10 +107,9 @@ PATTERN_ALLOW = (
     ("packages/openviking-pi/shared/credentials.mjs", '    hasApiKey: ' 'connection.hasApiKey,'),
     ("packages/openviking-pi/shared/plugin-config.mjs", '    hasApiKey: ' 'connection.hasApiKey,'),
     ("packages/openviking-pi/tests/config.test.mjs", '    OPENVIKING_API_KEY: ' 'process.env.OPENVIKING_API_KEY,'),
-    # The source label and the masked display property, not credentials (generated doctor).
+    # The source label, not the credential (generated doctor).
     ("packages/openviking-pi/shared/doctor-core.mjs",
      '    apiKey = ' 'env.OPENVIKING_BEARER_TOKEN ? "env OPENVIKING_BEARER_TOKEN" : "env OPENVIKING_API_KEY";'),
-    ("packages/openviking-pi/shared/doctor-core.mjs", '        apiKey: ' 'configInfo.keyInfo.display,'),
 )
 
 # Public reader rules: content that a reader of your published copy must not get

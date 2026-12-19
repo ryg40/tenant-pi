@@ -51,7 +51,7 @@ SKILL_TOOL = re.compile(r"\b(?:call(?:s|ing)?|invok(?:e|es|ing)|us(?:e|es|ing))\
 DASH = re.compile("[–—]")
 # The check mark U+2713 and the ballot X U+2717 are text characters, not emoji in the Unicode emoji data: the
 # state headings of the detailed dummies report use them.
-EMOJI = re.compile("(?![\u2713\u2717])[\U0001F300-\U0001FAFF\U0001F000-\U0001F2FF☀-➿⬀-⯿⌀-⏿"
+EMOJI = re.compile("(?![\u2713\u2717])[\U0001F000-\U0001FAFF☀-➿⬀-⯿⌀-⏿"
                    "℀-⅏©®‍⃣️]")
 # The one rule line of the tracker document that lists the forbidden commands, each in backticks.
 CLI_SECTION = "## Where issues live"

@@ -55,6 +55,24 @@ test("the check refuses a wrong version, an unknown component, a surface over th
   assert.equal({}.polluted, undefined);
 });
 
+test("remote paths refuse prototype steps but can shadow and remove Object.prototype names in the data model", (t) => {
+  const { doc, host } = page(t);
+  const update = (path, value) => host.apply([{ version: "1.0", updateDataModel: { surfaceId: "main", path, value } }]);
+  const before = Object.getOwnPropertyDescriptors(Object.prototype);
+  assert.equal(host.apply([create([{ id: "root", component: "Text", text: { "@path": "" } }])]).ok, true);
+  const model = () => JSON.parse(doc.querySelector(".a2-text").textContent);
+  for (const name of ["__proto__", "constructor", "prototype"]) {
+    assert.equal(update(`/form/${name}/item`, true).ok, false);
+    assert.deepEqual(model(), {});
+  }
+  assert.equal(update("/toString/hasOwnProperty", "local").ok, true);
+  assert.deepEqual(model(), { toString: { hasOwnProperty: "local" } });
+  assert.deepEqual(Object.getOwnPropertyDescriptors(Object.prototype), before);
+  assert.equal(update("/toString/hasOwnProperty").ok, true);
+  assert.deepEqual(model(), { toString: {} });
+  assert.deepEqual(Object.getOwnPropertyDescriptors(Object.prototype), before);
+});
+
 test("the renderer stops a tree past the instance budget, and a refused surface does not stop the next one", (t) => {
   const { doc, host } = page(t);
   // Nested templates pass the check (3 components) and would draw 200 * 200 leaves without the budget of the pass.

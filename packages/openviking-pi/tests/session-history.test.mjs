@@ -1,3 +1,4 @@
+// The tenant-pi kit changed this file: Local test home. See ../README.md.
 /** How the extension applies the flow's session_history default and session-history note. */
 
 // First: the modules below read the home as they load.

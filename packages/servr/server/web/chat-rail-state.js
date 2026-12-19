@@ -78,52 +78,45 @@ export const readAt = (data, pointer) => {
   return at.error ? undefined : at.value;
 };
 
-function writeAt(root, pointer, value) {
+// Rebuild only the path we edit. A frame and a draft can share untouched branches
+// safely: no edit mutates its input. Never set a remote key on an ordinary object.
+function updateAt(root, pointer, value, remove = false) {
   const steps = stepsOf(pointer);
-  if (steps.length === 0) return "write requires a path below the root";
+  if (steps.length === 0) return { error: "write requires a path below the root" };
   const checked = resolve(root, pointer);
-  if (checked.error) return checked.error;
-  let node = root;
-  for (let i = 0; i < steps.length; i += 1) {
-    const step = steps[i];
-    const last = i === steps.length - 1;
-    if (UNSAFE_STEPS.has(step)) return `path step "${step}" is not allowed`;
-    if (Array.isArray(node)) {
-      if (!INDEX.test(step)) return `invalid array index "${step}"`;
-      const idx = Number(step);
-      if (idx > A2UI_DRAW.index || idx > node.length) return `array index ${idx} out of range`;
-    }
-    if (!last) {
-      const next = Object.hasOwn(node, step) ? node[step] : undefined;
-      node = next !== null && typeof next === "object" ? next : {};
-    }
-  }
-  node = root;
-  for (const step of steps.slice(0, -1)) {
-    // Direct guard in the write loop for CodeQL js/prototype-polluting-assignment.
-    if (step === "__proto__" || step === "constructor" || step === "prototype") {
-      return `path step "${step}" is not allowed`;
-    }
-    if (!Object.hasOwn(node, step) || node[step] === null || typeof node[step] !== "object") {
-      node[step] = {};
-    }
-    node = node[step];
-  }
-  const last = steps[steps.length - 1];
-  if (last === "__proto__" || last === "constructor" || last === "prototype") {
-    return `path step "${last}" is not allowed`;
-  }
-  node[last] = value;
-  return null;
-}
+  if (checked.error) return checked;
+  if (remove && checked.value === undefined) return { data: root };
 
-function removeAt(root, pointer) {
-  const at = resolve(root, pointer);
-  if (at.error) return at.error;
-  if (at.value === undefined || at.parent === null) return null;
-  if (Array.isArray(at.parent)) at.parent.splice(at.key, 1);
-  else delete at.parent[at.key];
-  return null;
+  const parents = [];
+  let node = root;
+  for (const step of steps) {
+    // resolve has checked every existing array index and all unsafe path steps.
+    if (Array.isArray(node) && Number(step) > node.length) {
+      return { error: `array index ${step} out of range` };
+    }
+    parents.push(node);
+    const next = Object.hasOwn(node, step) ? node[step] : undefined;
+    node = next !== null && typeof next === "object" ? next : Object.create(null);
+  }
+
+  let data = value;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const parent = parents[i], step = steps[i];
+    const drop = remove && i === steps.length - 1;
+    if (Array.isArray(parent)) {
+      const copy = parent.slice();
+      if (drop) copy.splice(Number(step), 1);
+      else copy[Number(step)] = data;
+      data = copy;
+    } else {
+      const copy = Object.create(null);
+      Object.assign(copy, parent);
+      if (drop) Reflect.deleteProperty(copy, step);
+      else Reflect.set(copy, step, data);
+      data = copy;
+    }
+  }
+  return { data };
 }
 
 const tooDeep = (value, room) => value !== null && typeof value === "object"
@@ -137,11 +130,10 @@ function modelOver(data, limits) {
 
 function tryWritePath(data, pointer, value, limits) {
   if (stepCount(pointer) > limits.modelDepth) return { ok: false, reason: `path deeper than ${limits.modelDepth} steps` };
-  const copy = structuredClone(data);
-  const err = writeAt(copy, pointer, value);
-  if (err) return { ok: false, reason: err };
-  const over = modelOver(copy, limits);
-  return over ? { ok: false, reason: over } : { ok: true, data: copy };
+  const updated = updateAt(data, pointer, value);
+  if (updated.error) return { ok: false, reason: updated.error };
+  const over = modelOver(updated.data, limits);
+  return over ? { ok: false, reason: over } : { ok: true, data: updated.data };
 }
 
 export const draftKeyOf = (component) => {
@@ -393,7 +385,7 @@ export function createRailStore({ limits = STREAM_LIMITS, log = defaultLog } = {
 
   const emitLog = (message) => {
     try {
-      log?.(message);
+      log?.(message.replace(/[\r\n\u2028\u2029]/g, "").replace(/[\p{Cc}\p{Cf}]/gu, ""));
     } catch {
       // Never throw from logging.
     }
@@ -461,7 +453,6 @@ export function createRailStore({ limits = STREAM_LIMITS, log = defaultLog } = {
           structural: false,
           components: new Map(live.components),
           data: live.producerData,
-          ownData: false,
           tabs: live.tabs,
           droppedKeys: new Set(),
           authoritativePaths: new Set(),
@@ -491,7 +482,6 @@ export function createRailStore({ limits = STREAM_LIMITS, log = defaultLog } = {
           structural: true,
           components: comps,
           data,
-          ownData: true,
           tabs: new Map(),
           droppedKeys: now?.droppedKeys ? new Set(now.droppedKeys) : new Set(),
           authoritativePaths: now?.authoritativePaths ? new Set(now.authoritativePaths) : new Set(),
@@ -534,14 +524,12 @@ export function createRailStore({ limits = STREAM_LIMITS, log = defaultLog } = {
           }
           nextData = hasValue ? structuredClone(body.value) : {};
         } else {
-          nextData = now.ownData ? now.data : structuredClone(now.data);
-          const err = !hasValue
-            ? removeAt(nextData, pointer)
-            : writeAt(nextData, pointer, structuredClone(body.value));
-          if (err) {
-            emitLog(`owner-rail: dropped frame for ${id}: ${err}`);
-            return { ok: false, changed: [], created: [], structural: [], error: err };
+          const updated = updateAt(now.data, pointer, body.value, !hasValue);
+          if (updated.error) {
+            emitLog(`owner-rail: dropped frame for ${id}: ${updated.error}`);
+            return { ok: false, changed: [], created: [], structural: [], error: updated.error };
           }
+          nextData = updated.data;
         }
         const over = modelOver(nextData, limits);
         if (over) {
@@ -562,7 +550,6 @@ export function createRailStore({ limits = STREAM_LIMITS, log = defaultLog } = {
         staged.set(id, {
           ...now,
           data: nextData,
-          ownData: true,
           droppedKeys,
           authoritativePaths,
           clearKeyless,

@@ -1,3 +1,4 @@
+// The tenant-pi kit changed this file: Credential redaction test for the JSON report. See ../README.md.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -8,12 +9,12 @@ import { fileURLToPath } from "node:url";
 
 const DOCTOR = fileURLToPath(new URL("../scripts/ov-memory-doctor.mjs", import.meta.url));
 
-function runDoctor(home) {
+function runDoctor(home, overrides = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(OPENVIKING_|OV_|PI_CODING_AGENT_)/u.test(name)));
   // Only node on PATH, so no real pi on this machine is asked anything.
   const result = spawnSync(process.execPath, [DOCTOR, "--offline", "--json"], {
     cwd: home,
-    env: { ...env, HOME: home, USERPROFILE: home, PATH: dirname(process.execPath), NO_COLOR: "1" },
+    env: { ...env, ...overrides, HOME: home, USERPROFILE: home, PATH: dirname(process.execPath), NO_COLOR: "1" },
     encoding: "utf8",
   });
   assert.ok(result.stdout, result.stderr);
@@ -53,7 +54,9 @@ test("a healthy install has no install problems", () => {
   const home = mkdtempSync(join(tmpdir(), "ov-pi-doctor-"));
   try {
     fakeInstall(home);
-    const { report } = runDoctor(home);
+    const { report } = runDoctor(home, { OPENVIKING_API_KEY: "MARK".repeat(4) });
+    assert.equal(report.resolved.credentialPresent, true);
+    assert.doesNotMatch(JSON.stringify(report), /MARK/);
     assert.deepEqual(problems(installSection(report)), []);
   } finally {
     rmSync(home, { recursive: true, force: true });

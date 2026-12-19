@@ -215,16 +215,16 @@ class RoleSetTests(unittest.TestCase):
         core_bin = os.path.join(self.bin_dir, "herdr-core")
         with open(core_bin, "w", encoding="utf-8") as f:
             f.write(FAKE_HC.format(python=sys.executable, parse_opts_src=inspect.getsource(parse_opts)))
-        os.chmod(core_bin, 0o755)
+        os.chmod(core_bin, 0o700)
         os.symlink(core_bin, os.path.join(self.bin_dir, "hc"))
         pi_bin = os.path.join(self.bin_dir, "pi")
         with open(pi_bin, "w", encoding="utf-8") as f:
             f.write(FAKE_PI.format(python=sys.executable))
-        os.chmod(pi_bin, 0o755)
+        os.chmod(pi_bin, 0o700)
         agy_bin = os.path.join(self.bin_dir, "agy")
         with open(agy_bin, "w", encoding="utf-8") as f:
             f.write(FAKE_AGY.format(python=sys.executable))
-        os.chmod(agy_bin, 0o755)
+        os.chmod(agy_bin, 0o700)
         self.pi_listing, self.pi_log = os.path.join(self.root, "pi-listing.txt"), os.path.join(self.root, "pi-log.txt")
         self.write_listing([])
         self.log_path, self.state_path = os.path.join(self.root, "hc-log.jsonl"), os.path.join(self.root, "hc-state.json")

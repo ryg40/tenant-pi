@@ -443,7 +443,7 @@ try:
     # The AWS rows: Pi skills entries into the kit clone, and the plan lines of scripts/kit_aws.py.
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(kit))
-    from scripts import kit_aws, kit_commands, kit_skills_off, mcp_to_native
+    from scripts import kit_aws, kit_commands, kit_skills_off, mcp_to_native, pi_links
     aws_rows = kit_aws.components(manifest)
     if sorted(aws_rows) != sorted(aws_names):
         fail('the AWS rows of install.sh differ from config/manifest.json')
@@ -487,6 +487,8 @@ try:
                           for prefix, folder in (('', 'skills/herdr/commands'), ('tenantext:', 'shared/commands'))}
     choice = os.environ['runtime_choice']
     runtime = Path(os.environ['runtime'])
+    tenantext_package = kit / 'packages/tenantext'
+    pi_modules = pi_links.runtime_modules(runtime)
     launcher = home / '.local/bin' / name
     launcher_mark = '# tenant-pi launcher: ' + name
     # With the okknow CLI link of the kit, the launcher puts its directory at the end of PATH.
@@ -795,6 +797,9 @@ esac'''
         else:
             for link in herdr_prompt_links:
                 print('herdr: Pi command link ' + str(link) + (' (' + herdr_link_state(link) + ')' if herdr_link_state(link) else ''))
+        for line in pi_links.format_lines(pi_links.plan_links(pi_modules, tenantext_package),
+                                          modules=pi_modules, runtime=runtime):
+            print(line)
         if settings_path.exists() and changed:
             print('Proposed settings.json change:')
             for key in ('theme', 'packages', 'skills', 'pi-computer-use', 'extensions', 'defaultTools'):
@@ -1019,6 +1024,11 @@ esac'''
                 link.unlink()
             link.symlink_to(target)
             print('herdr:   ' + str(link))
+    elif action == 'tenantext-links':
+        entries = pi_links.plan_links(pi_modules, tenantext_package)
+        pi_links.apply_plan(entries)
+        for line in pi_links.format_lines(entries, modules=pi_modules, runtime=runtime, applied=True):
+            print(line)
     elif action == 'agy':
         agy_step('apply')
     elif action == 'okknow-mcp':
@@ -1231,6 +1241,9 @@ fi
 # The links of the herdr skill: herdr-role-set (the Start helper of the Herdr app) and the Pi commands of the profile.
 herdr_links_failed=no
 helper herdr-links || herdr_links_failed=yes
+# The three Pi package links of packages/tenantext for the Claude Code status line and package checks.
+tenantext_links_failed=no
+helper tenantext-links || tenantext_links_failed=yes
 # okknow: the CLI link, then the setup wizard writes the user config, then the MCP entry.
 okknow_failed=no
 case ,$modules, in
@@ -1469,6 +1482,10 @@ if [ "$okknow_failed" = yes ]; then
 fi
 if [ "$herdr_links_failed" = yes ]; then
   echo 'install: the herdr links (herdr-role-set and the Pi commands) failed; the profile and the alias are in place' >&2
+  exit 1
+fi
+if [ "$tenantext_links_failed" = yes ]; then
+  echo 'install: the tenantext Pi package links failed; the profile and the alias are in place' >&2
   exit 1
 fi
 if [ "$servr_failed" = yes ]; then

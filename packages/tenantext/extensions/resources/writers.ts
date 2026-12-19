@@ -52,7 +52,7 @@
  *   command of Pi does (dist/extensions/mcp/config.js 133-137, for an entry that defines a server). This is a no-op for Pi: an empty root array and a
  *   missing key mean the same, and so do `enabled: true` and a missing key.
  */
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -130,7 +130,7 @@ export function planWrites(dirs: Dirs, files: Files, desired: DesiredItem[], opt
 export function commitWrites(writes: Write[]): void {
 	for (const { file, content } of writes) {
 		mkdirSync(dirname(file), { recursive: true });
-		writeFileSync(existsSync(file) ? realpathSync(file) : file, content);
+		writeFileSync(file, content);
 	}
 }
 

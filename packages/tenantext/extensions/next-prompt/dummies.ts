@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstatSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
@@ -25,8 +25,12 @@ export function statePath(env: NodeJS.ProcessEnv = process.env, home = homedir()
 /** The content of a valid state file, or undefined for an absent, invalid or linked file. The rules of `load_state`. */
 function readState(path: string): Record<string, unknown> | undefined {
   try {
-    if (lstatSync(path).isSymbolicLink()) return undefined;
-    const data = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    let data: unknown;
+    try {
+      if (!fstatSync(fd).isFile()) return undefined;
+      data = JSON.parse(readFileSync(fd, "utf8"));
+    } finally { closeSync(fd); }
     if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
     const record = data as Record<string, unknown>;
     // As state.py: an absent key has the default, and a JSON null is not valid.

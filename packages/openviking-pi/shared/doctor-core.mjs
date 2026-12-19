@@ -1,4 +1,5 @@
 // GENERATED FROM examples/agent-hook-plugin/lib. DO NOT EDIT.
+// The tenant-pi kit changed this file: Root key check, file descriptor reads and credential redaction in JSON. See ../README.md.
 /**
  * Harness-agnostic building blocks for the memory plugin doctor scripts.
  *
@@ -15,7 +16,7 @@
  * `{ baseUrl, apiKey, account, user, peerId, userAgent }`.
  */
 
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
 
 import { runCliSync } from "./cli-launch.mjs";
@@ -137,7 +138,7 @@ const LEVEL_ORDER = { fail: 0, warn: 1, info: 2, ok: 3 };
 const LEVEL_MARK = { ok: "✓", info: "·", warn: "⚠", fail: "✗" };
 const LEVEL_COLOR = { ok: "32", info: "2", warn: "33", fail: "31" };
 
-export function createReport({ color = false } = {}) {
+export function createReport({ color = false, json = false } = {}) {
   const sections = [];
   let current = null;
 
@@ -161,6 +162,7 @@ export function createReport({ color = false } = {}) {
   }
 
   const report = {
+    json,
     sections,
     section,
     add,
@@ -334,22 +336,23 @@ export function isLoopbackUrl(url) {
 export function inspectJsonFile(path) {
   const out = { path, exists: false, ok: false, error: "", data: null, mode: "", size: 0, mtimeMs: 0 };
   if (!path) return out;
-  let st;
-  try {
-    st = statSync(path);
-  } catch {
-    return out;
-  }
-  out.exists = true;
-  out.size = st.size;
-  out.mtimeMs = st.mtimeMs;
-  out.mode = (st.mode & 0o777).toString(8);
+  let fd;
   let raw;
   try {
-    raw = readFileSync(path, "utf-8");
+    fd = openSync(path, "r");
+    const st = fstatSync(fd);
+    out.exists = true;
+    out.size = st.size;
+    out.mtimeMs = st.mtimeMs;
+    out.mode = (st.mode & 0o777).toString(8);
+    raw = readFileSync(fd, "utf-8");
   } catch (err) {
+    if (err?.code === "ENOENT" || err?.code === "ENOTDIR") return out;
+    out.exists = true;
     out.error = `unreadable: ${err?.message || err}`;
     return out;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
   try {
     out.data = JSON.parse(raw);
@@ -424,12 +427,13 @@ export function unknownPluginKeys(plugin) {
 
 const SECRET_ENV = /KEY|TOKEN|SECRET|PASSWORD/i;
 
-export function collectEnv(env = process.env) {
+export function collectEnv(env = process.env, { json = false } = {}) {
   const openviking = [];
   for (const name of Object.keys(env).sort()) {
     if (!name.startsWith("OPENVIKING_")) continue;
-    const value = env[name] ?? "";
-    openviking.push({ name, value: SECRET_ENV.test(name) ? maskSecret(value) : value });
+    let value = env[name] ?? "";
+    if (SECRET_ENV.test(name)) value = json ? "(redacted)" : maskSecret(value);
+    openviking.push({ name, value });
   }
   const proxy = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"]
     .filter((name) => str(env[name]))
@@ -798,15 +802,22 @@ export function readStateFiles(stateDir, names) {
   for (const name of names) {
     const path = `${stateDir}/${name}`;
     const entry = { path, exists: false, ageMs: null, data: null, error: "" };
+    let fd;
     try {
-      const st = statSync(path);
+      fd = openSync(path, "r");
+      const st = fstatSync(fd);
       entry.exists = true;
       entry.mtimeMs = st.mtimeMs;
-      const data = JSON.parse(readFileSync(path, "utf-8"));
+      const data = JSON.parse(readFileSync(fd, "utf-8"));
       entry.data = data;
-      entry.ageMs = typeof data?.ts === "number" ? Date.now() - data.ts : Date.now() - st.mtimeMs;
+      entry.ageMs = Date.now() - (typeof data?.ts === "number" ? data.ts : st.mtimeMs);
     } catch (err) {
-      if (entry.exists) entry.error = err?.message || String(err);
+      if (err?.code !== "ENOENT" && err?.code !== "ENOTDIR") {
+        entry.exists = true;
+        entry.error = err?.message || String(err);
+      }
+    } finally {
+      if (fd !== undefined) closeSync(fd);
     }
     out[name] = entry;
   }
@@ -1325,6 +1336,8 @@ export function reportCredentials(report, cfg, sources, { account = "", user = "
   else if (sources.url.startsWith("default")) report.warn("no url configured — using the built-in default http://127.0.0.1:1933", "only right when the server runs on this machine", "set url in ovcli.conf or OPENVIKING_URL");
 
   const keyInfo = describeApiKey(cfg.apiKey);
+  // The JSON report includes the configuration and connection findings too.
+  if (report.json && keyInfo.present) keyInfo.display = "(configured)";
   report.info(`api_key  ${keyInfo.display}  ← ${sources.apiKey}`);
   for (const p of keyInfo.problems) report.warn(`api key ${p}`, "", "re-copy the key exactly as issued");
   if (sources.apiKey.includes("root_api_key")) {
@@ -1411,7 +1424,7 @@ export function reportToggles(report, cfg, { harness = "" } = {}, toggles = []) 
 export function sweepEnv(report, cfg, { launcherHint = "the harness" } = {}, extra) {
   report.info(`debug log ${cfg.debug ? "on" : "off"} → ${homeShort(cfg.debugLogPath)}${cfg.debug ? "" : ` (set OPENVIKING_DEBUG=1 in ${launcherHint}'s environment to record hook errors)`}`);
 
-  const env = collectEnv();
+  const env = collectEnv(process.env, { json: report.json });
   if (env.openviking.length) {
     report.info("OPENVIKING_* in this environment", env.openviking.map((e) => `${e.name}=${e.value}`).join("\n"));
     if (extra) extra(report, env);
@@ -1524,7 +1537,7 @@ export async function checkConnection(report, cfg, { keyInfo, peer, account = ""
  */
 export async function runDoctor(host) {
   const opts = parseArgs(process.argv.slice(2));
-  const report = createReport({ color: opts.color });
+  const report = createReport(opts);
   const envInfo = checkEnvironment(report, host);
   host.checkInstall(report, envInfo);
   const cfg = host.loadConfig();
@@ -1542,8 +1555,8 @@ export async function runDoctor(host) {
       generatedAt: new Date().toISOString(),
       resolved: {
         baseUrl: cfg.baseUrl,
-        apiKey: configInfo.keyInfo.display,
-        apiKeyFormat: configInfo.keyInfo.format,
+        credentialPresent: configInfo.keyInfo.present,
+        credentialFormat: configInfo.keyInfo.format,
         account: identity.account,
         user: identity.user,
         peerId: configInfo.peer.peerId,

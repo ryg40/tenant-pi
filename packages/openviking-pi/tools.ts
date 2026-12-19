@@ -1,3 +1,4 @@
+// The tenant-pi kit changed this file: MCP tool filter for Pi. See README.md.
 /** Register the server's tool catalogue once per pi session. */
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
 import type { McpBridge } from "./lib/mcp-bridge.mjs";

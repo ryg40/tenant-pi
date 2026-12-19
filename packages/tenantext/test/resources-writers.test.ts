@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -243,8 +243,11 @@ test("a symlinked mcp.json with mode 600 keeps its link and its mode after a wri
 		toggle(dirs, { kind: "mcp", id: "live" }, false);
 		toggle(dirs, { id: "extensions/solo.ts" }, false);
 		assert.ok(lstatSync(link).isSymbolicLink(), "the link is still a link");
-		assert.equal(statSync(target).mode & 0o777, 0o600);
-		assert.equal(JSON.parse(readFileSync(target, "utf8")).mcpServers.live.enabled, false);
+		const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW);
+		try {
+			assert.equal(fstatSync(fd).mode & 0o777, 0o600);
+			assert.equal(JSON.parse(readFileSync(fd, "utf8")).mcpServers.live.enabled, false);
+		} finally { closeSync(fd); }
 		assert.equal(statSync(join(dirs.agentDir, "settings.json")).mode & 0o777, 0o600);
 		assert.ok(!lstatSync(join(dirs.agentDir, "settings.json")).isSymbolicLink());
 	});

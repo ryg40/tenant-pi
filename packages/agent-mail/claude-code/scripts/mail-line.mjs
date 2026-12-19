@@ -7,7 +7,7 @@
 // the tracker, and the hooks skip the check for FAIL_PAUSE_MS after it.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -88,10 +88,12 @@ export function stampPath(env, home, tracker) {
 
 function pausedByStamp(path, now) {
 	try {
-		const stat = lstatSync(path);
-		if (!stat.isFile()) return false;
-		const at = Number(readFileSync(path, "utf8"));
-		return Number.isFinite(at) && now - at >= 0 && now - at < FAIL_PAUSE_MS;
+		const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+		try {
+			if (!fstatSync(fd).isFile()) return false;
+			const at = Number(readFileSync(fd, "utf8"));
+			return Number.isFinite(at) && now - at >= 0 && now - at < FAIL_PAUSE_MS;
+		} finally { closeSync(fd); }
 	} catch {
 		return false;
 	}

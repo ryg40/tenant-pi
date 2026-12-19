@@ -4,11 +4,20 @@
 >
 > The kit loads `index.ts` directly. Use [the kit refresh steps](../../docs/memory-modules.md#refresh-the-vendored-copy), not the standalone installer or doctor below. The doctor expects a copy in the agent's extensions folder. References in `DESIGN.md`, issue numbers and `examples/` paths refer to OpenViking.
 >
-> The kit keeps user-only recall in `index.ts`, enables archive overviews on resume by default in `config.ts`, and filters tools with `OPENVIKING_PI_TOOLS` in `tools.ts` and `index.ts`. It pins the MCP client in `package.json` and `package-lock.json`. It keeps the lifecycle and tool tests, user-event fixtures and local test-home helpers.
+> The fork's `sync.mjs` generates `shared/` from `examples/agent-hook-plugin/lib/` and `skills/` from `examples/skills/`. The kit includes the Apache-2.0 licence from `examples/LICENSE`. The repository root uses AGPL-3.0.
 >
-> The fork's `sync.mjs` generates `shared/` from `examples/agent-hook-plugin/lib/` and `skills/` from `examples/skills/`. The kit changes `skills/ov-experience-memory/SKILL.md` after generation. An empty or missing first result, a busy server or an open circuit breaker ends Experience searches for that session. The kit also checks for root key errors with a case-insensitive string search in `shared/doctor-core.mjs`. This README uses paths in the fork instead of links to a fork account. The kit includes the Apache-2.0 licence from `examples/LICENSE`. The repository root uses AGPL-3.0.
+> **The tenant-pi kit changed this package.** These files differ from the fork after generation:
 >
-> The kit also patches Pi's MCP tool-call timeout. Calls use `mcpToolCallTimeoutMs`, which defaults to 60 seconds and can be set in `plugin.pi` or with `OPENVIKING_MCP_TOOL_CALL_TIMEOUT_MS`. This timeout does not change REST request timeouts.
+> - `README.md` records the kit changes and uses paths in the fork instead of links to a fork account.
+> - `package.json` and `package-lock.json` pin the MCP client. The lock file also updates its dependencies. JSON does not allow comments, so this list records both changes.
+> - `index.ts` limits recall to user prompts. It works with `tools.ts` to filter tools with `OPENVIKING_PI_TOOLS`.
+> - `config.ts` enables archive overviews on resume by default and declares the MCP tool-call timeout.
+> - `shared/config-schema.mjs`, `shared/mcp-proxy-config.mjs`, `shared/mcp-proxy-config.d.mts` and `lib/mcp-bridge.mjs` support `mcpToolCallTimeoutMs`. Set it in `plugin.pi` or with `OPENVIKING_MCP_TOOL_CALL_TIMEOUT_MS`. The default is 60 seconds. This timeout does not change REST request timeouts.
+> - `shared/doctor-core.mjs` checks for root key errors with a case-insensitive string search. It checks and reads each file through the same descriptor and omits key fragments from JSON reports.
+> - `shared/setup-wizard.mjs` makes private backups and checks for concurrent edits before atomic replacement. `shared/workspace-config.mjs` checks the workspace path and limits how much it reads from the open file.
+> - `skills/ov-experience-memory/SKILL.md` adds a stop rule. An empty or missing first result, a busy server or an open circuit breaker ends Experience searches for that session.
+> - `tests/config.test.mjs`, `tests/handshake-once.test.mjs`, `tests/local-fork.test.mjs`, `tests/mcp-bridge-config.test.mjs` and `tests/session-history.test.mjs` use the local test home helper. They also cover concurrent setup edits, user events and timeout settings.
+> - `tests/doctor.test.mjs` checks credential redaction. `tests/mcp-bridge.test.mjs` checks tool-call timeouts. `tests/mcp-tools.test.mjs` checks the tool filter. The kit adds `tests/lifecycle.test.mjs` for Pi session tests.
 
 > **Working memory is now opt-in.** Update installed plugins separately from the OV server, then restart the host. Existing explicit settings still take precedence. See the fork guide `docs/en/guides/working-memory-default-off.md` for native history, re-enabling WM, and old-conversation handoffs.
 

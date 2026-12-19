@@ -36,7 +36,7 @@ class IdentityTests(unittest.TestCase):
         for url in ("git@git.example.com:owner/demo.git", "ssh://git@git.example.com:2222/owner/demo.git"):
             got = collect.remote_identity(url)
             self.assertEqual(got["repo"], "owner/demo", url)
-            self.assertTrue(got["repo_url"].startswith("https://git.example.com"), url)
+            self.assertEqual(got["repo_url"], "https://git.example.com/owner/demo", url)
 
     def test_safe_https_url(self):
         self.assertEqual(collect.safe_https_url("https://git.example.com/x"), "https://git.example.com/x")

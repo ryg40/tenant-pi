@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { codexMeterEnabled, withUserDir, writePrivateJson } from "./quota-meters.mjs";
 
@@ -71,10 +71,9 @@ function safe(info) {
 }
 
 function previousReading(path, cache, observing = false) {
-	const info = lstatSync(path, { throwIfNoEntry: false });
-	if (!info) return {};
-	if (!safe(info)) return;
-	const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+	let fd;
+	try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+	catch (error) { if (error.code === "ENOENT") return {}; throw error; }
 	try {
 		if (!safe(fstatSync(fd))) return;
 		const data = JSON.parse(readFileSync(fd, "utf8"));

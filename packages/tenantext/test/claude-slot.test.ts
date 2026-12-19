@@ -3,7 +3,7 @@ import { fileEnv } from "./claude-file-fixture.ts";
 import test from "node:test";
 import { execFile, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -100,12 +100,15 @@ test("the active slot starts claude with no CLAUDE_CONFIG_DIR, also when the cal
 function tree(home: string) {
 	const out: Record<string, string> = {};
 	const walk = (dir: string) => {
-		for (const entry of readdirSync(dir)) {
-			const path = join(dir, entry), stat = lstatSync(path);
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			const path = join(dir, entry.name);
 			if (path === join(home, "fakebin")) continue;
-			if (stat.isSymbolicLink()) out[path] = `link:${readlinkSync(path)}`;
-			else if (stat.isDirectory()) { out[path] = "folder"; walk(path); }
-			else out[path] = `file:${readFileSync(path, "utf8")}`;
+			if (entry.isSymbolicLink()) out[path] = `link:${readlinkSync(path)}`;
+			else if (entry.isDirectory()) { out[path] = "folder"; walk(path); }
+			else {
+				const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+				try { out[path] = `file:${readFileSync(fd, "utf8")}`; } finally { closeSync(fd); }
+			}
 		}
 	};
 	walk(home);
@@ -194,9 +197,9 @@ test("an upgrade to ~/.claude and ~/.claude.json reaches claude2 and claude3 at 
 			assert.equal(seen.configDir, dir);
 			assert.equal(seen.slot, slot);
 			const linked = join(dir, upgradeEntry);
-			assert.equal(lstatSync(linked).isSymbolicLink(), true, `slot ${slot} links the new ~/.claude entry`);
-			assert.equal(readlinkSync(linked), join(f.home, ".claude", upgradeEntry));
-			assert.equal(readFileSync(linked, "utf8"), upgradeContent);
+			const target = readlinkSync(linked);
+			assert.equal(target, join(f.home, ".claude", upgradeEntry), `slot ${slot} links the new ~/.claude entry`);
+			assert.equal(readFileSync(target, "utf8"), upgradeContent);
 			const slotJson = JSON.parse(readFileSync(join(dir, ".claude.json"), "utf8"));
 			assert.deepEqual(slotJson.kitUpgradeMarker, { applied: true }, `slot ${slot} gets the new ~/.claude.json key`);
 			assert.deepEqual(slotJson.oauthAccount, account(`slot${slot}`), `slot ${slot} keeps its own oauthAccount`);

@@ -7,7 +7,8 @@ import path from "node:path";
 import { brotliCompressSync, gunzipSync, gzipSync } from "node:zlib";
 import { JSDOM } from "jsdom";
 import { listen, request, useScratchDir } from "./server-fixtures.js";
-import { createAppReader, sourceHash } from "../src/app-files.js";
+import { createAppReader, inlineScriptHashes, sourceHash } from "../src/app-files.js";
+import { withoutScripts } from "../src/compare-server.js";
 import { tmpRoot } from "./tmp-root.js";
 
 // The page route and the build files when the switch of the app page is on, with a fixture build; and the classic page
@@ -86,6 +87,18 @@ test("the app page: the fallback page with the values of this run and the hash o
   const brOnly = await s.get(s.page, { "accept-encoding": "br" });
   assert.equal(brOnly.headers["content-encoding"], undefined);
   assert.equal(normal(brOnly, s.shell), normal(answer, s.shell));
+});
+
+// Each end tag that ends a script in a browser: with attributes, with a TAB and a line feed, in mixed case, with "/".
+const END_TAGS = `<script>a</script foo="bar"><p>b</p><SCRIPT>c</SCRIPT\t\n bar><script src="/s.js"></script/>`;
+
+test("the policy hashes of the fallback page take each end tag form of a script", () => {
+  const sha = (text) => `'sha256-${createHash("sha256").update(text).digest("base64")}'`;
+  assert.deepEqual(inlineScriptHashes(END_TAGS), [sha("a"), sha("c")]);
+});
+
+test("the first view keeps no script of compare.html, whatever the form of its end tag", () => {
+  assert.equal(withoutScripts(END_TAGS), "<p>b</p>");
 });
 
 // These two tests need the server to draw the rows. Give the read the full test timeout.

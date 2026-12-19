@@ -10,7 +10,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { inlineScriptHashes } from '../../src/app-files.js';
 
 const APP_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const SCRIPT = /<script(?<attrs>(?:\s[^>]*)?)>(?<text>[\s\S]*?)<\/script\s*>/gi;
+// As in the HTML tokenizer, an end tag is </script and then ">", or a space, TAB, LF, FF, CR or "/" and any text up to ">".
+const SCRIPT = /<script(?<attrs>(?:\s[^>]*)?)>(?<text>[\s\S]*?)<\/script(?:[\t\n\f\r /][^>]*)?>/gi;
 const PLACEHOLDERS = ['__TOKEN__', '__FRAMES__', '__FEEDBACK_FRAMES__', '<!--walkr-foot-->', '<!--walkr-sections-->', '<!--walkr-guides-->', '<!--walkr-page-->'];
 
 function walkFiles(dir: string): string[] {

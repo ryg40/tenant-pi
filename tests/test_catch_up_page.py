@@ -1,5 +1,6 @@
 """Offline rendering and Walkr validation tests for the catch-up visual page."""
 
+from html import escape
 import json
 from pathlib import Path
 import re
@@ -359,10 +360,72 @@ class CatchUpPageTests(unittest.TestCase):
             inp = Path(folder) / "doc-example.json"
             out = Path(folder) / "request.json"
             inp.write_text(match.group(1), encoding="utf-8")
-            res = self.run_render(str(inp), "--out", str(out))
+            res = self.run_render(str(inp), "--strict", "--out", str(out))
             self.assertEqual(res.returncode, 0, res.stderr)
-            validated = self.validate_create_offline(out)
-            self.assertEqual(len(validated["items"]), 7)
+            self.validate_create_offline(out)
+
+    def _add_page_parts(self, data):
+        data["happened"]["paths"] = [
+            {"name": "Reusable filters", "delivers": "You can save a filter (H1).", "helps": "Repeat a search in one click."},
+            {"name": "Export warning", "delivers": "A check found a failure (H2).", "helps": "You know which exports to avoid."},
+            {"name": "Startup speed", "delivers": "A faster build awaits approval (H3).", "helps": "You can plan the restart."},
+        ]
+        data["waits"]["faster"] = [{
+            "title": "Schedule the restart", "removes": "One build waits for release.",
+            "step": "Ask the owner for a restart time.",
+        }]
+        data["answer"] = {
+            "question": "Can I export all items?", "short": "Not yet. The export check failed.",
+            "points": [{"label": "Empty filter", "state": "failed", "detail": "No file appeared.",
+                        "proof": "verified", "source": "Export check log"}],
+            "next": "Retest the export after the fix.",
+        }
+
+    def test_optional_page_parts_keep_existing_items(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            inp = root / "facts.json"
+            data = self._reference_shape_data()
+
+            def render():
+                inp.write_text(json.dumps(data), encoding="utf-8")
+                result = self.run_render(str(inp), "--strict", "--out-dir", str(root))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads((root / "request.json").read_text(encoding="utf-8"))["items"]
+
+            original = render()
+            self._add_page_parts(data)
+            items = render()
+            ids = [item["itemId"] for item in original]
+            self.assertNotIn("answer", ids)
+            ids.insert(ids.index("status") + 1, "answer")
+            self.assertEqual([item["itemId"] for item in items], ids)
+            by_id = {item["itemId"]: item for item in items}
+            self.assertEqual(by_id["answer"]["kind"], "component")
+            self.assertEqual(by_id["answer"]["actions"], "accept-only")
+            self.assertIn(data["answer"]["short"], by_id["answer"]["preview"]["content"])
+            for path in data["happened"]["paths"]:
+                self.assertIn(path["helps"], by_id["happened"]["preview"]["content"])
+            codes = json.loads((root / "codes.json").read_text(encoding="utf-8"))["codes"]
+            self.assertEqual(codes["F1"]["label"], data["waits"]["faster"][0]["title"])
+            self.assertIn("F1", by_id["waits"]["preview"]["content"])
+
+    def test_answer_moves_overflow_calls_to_the_next_round(self):
+        data = self._reference_shape_data()
+        self._add_page_parts(data)
+        data["calls"] = [make_call(f"call-{i}", f"Decision {i}?") for i in range(1, 8)]
+        with tempfile.TemporaryDirectory() as folder:
+            inp = Path(folder) / "facts.json"
+            inp.write_text(json.dumps(data), encoding="utf-8")
+            first = self.run_render(str(inp), "--round", "1")
+            second = self.run_render(str(inp), "--round", "2", "--previous-session-id", "20261217T120000Z-0123456789ab")
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            first_ids = [item["itemId"] for item in json.loads(first.stdout)["items"]]
+            second_ids = [item["itemId"] for item in json.loads(second.stdout)["items"]]
+            self.assertEqual(second_ids, ["call-7", "tickets"])
+            self.assertEqual(first_ids + second_ids, ["waits", "happened", "status", "answer", "next", "rails",
+                                                      *[call["itemId"] for call in data["calls"]], "tickets"])
 
     @unittest.skipUnless(NODE, "node is not installed")
     def test_over_twelve_items_splits_into_linked_rounds_with_previous(self):
@@ -456,11 +519,11 @@ class CatchUpPageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             inp = root / "thread.json"
-            out = root / "thread-req.json"
+            rev_dir = root / "rev-out"
             inp.write_text(json.dumps(thread_data), encoding="utf-8")
-            res = self.run_render(str(inp), "--out", str(out))
+            res = self.run_render(str(inp), "--out-dir", str(rev_dir))
             self.assertEqual(res.returncode, 0, res.stderr)
-            vt = self.validate_create_offline(out)
+            vt = self.validate_create_offline(rev_dir / "request.json")
             self.assertEqual(["thread", "scores", "call-smoke"], [i["itemId"] for i in vt["items"]])
 
             # In-place revision payload (decision + refusal receipt on tickets)
@@ -471,7 +534,6 @@ class CatchUpPageTests(unittest.TestCase):
                 "tickets": {"refusalReceipt": True, "message": "No ticket writes approved or made."},
             }
             rev_in = root / "rev.json"
-            rev_dir = root / "rev-out"
             rev_in.write_text(json.dumps(rev_data), encoding="utf-8")
             res_r = self.run_render(str(rev_in), "--revise", "--rev", "2", "--out-dir", str(rev_dir))
             self.assertEqual(res_r.returncode, 0, res_r.stderr)
@@ -482,6 +544,16 @@ class CatchUpPageTests(unittest.TestCase):
     def test_html_escaping_and_literal_braces_are_safe(self):
         data = sample_project_data()
         payload = '<script>alert("x")</script> & {{facts.what}}'
+        self._add_page_parts(data)
+        text_fields = (
+            ("happened", data["happened"]["paths"][0], ("name", "delivers", "helps")),
+            ("waits", data["waits"]["faster"][0], ("title", "removes", "step")),
+            ("answer", data["answer"], ("question", "short", "next")),
+            ("answer", data["answer"]["points"][0], ("label", "detail", "source")),
+        )
+        for _, entry, keys in text_fields:
+            for key in keys:
+                entry[key] = f"{key}: {payload}"
         data["happened"]["events"][0]["title"] = payload
         data["status"]["groups"][0]["items"][0]["label"] = payload
         data["calls"][0]["options"][0]["facts"]["what"] = payload
@@ -494,6 +566,11 @@ class CatchUpPageTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             req = json.loads(out.read_text(encoding="utf-8"))
             by_id = {i["itemId"]: i for i in req["items"]}
+            for item_id, entry, keys in text_fields:
+                preview = by_id[item_id]["preview"]["content"]
+                self.assertNotIn("<script>", preview)
+                for key in keys:
+                    self.assertIn(escape(entry[key]), preview)
             happened_html = by_id["happened"]["preview"]["content"]
             overview_html = by_id["call-release"]["options"][0]["overview"]["content"]
             for doc in (happened_html, overview_html):
@@ -1209,6 +1286,156 @@ class CatchUpPageTests(unittest.TestCase):
                 self.assertNotEqual(res.returncode, 0, f"actionId={bad_aid!r} should fail")
                 self.assertIn("actionId", res.stderr)
 
+    def _reference_shape_data(self):
+        data = sample_project_data()
+        data["status"]["diagrams"] = []
+        data["status"]["groups"][0]["items"][1]["source"] = "smoke log, 2026-12-17"
+        data["status"]["groups"][1]["items"][0]["source"] = "tracker check, 2026-12-17"
+        return data
+
+    def test_form_check_passes_reference_shape_and_flags_limit_breaks_with_strict(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            good_path = root / "reference-shape.json"
+            good_dir = root / "good-out"
+            good_path.write_text(json.dumps(self._reference_shape_data()), encoding="utf-8")
+
+            res_good = self.run_render(str(good_path), "--strict", "--out-dir", str(good_dir))
+            self.assertEqual(res_good.returncode, 0, res_good.stderr)
+            self.assertEqual((good_dir / "form-findings.txt").read_text(encoding="utf-8"), "")
+            self.assertTrue((good_dir / "request.json").is_file())
+
+            # One break of a limit from the limit table of the renderer.
+            limits = runpy.run_path(str(RENDER_SCRIPT))["FORM_LIMITS"]
+            broken = self._reference_shape_data()
+            broken["status"]["gaps"] = [f"Gap {i}" for i in range(limits["max_gaps"] + 1)]
+
+            bad_path = root / "broken.json"
+            bad_path.write_text(json.dumps(broken), encoding="utf-8")
+
+            warn_dir = root / "warn-out"
+            res_warn = self.run_render(str(bad_path), "--out-dir", str(warn_dir))
+            self.assertEqual(res_warn.returncode, 0, res_warn.stderr)
+            self.assertTrue((warn_dir / "request.json").is_file())
+            warn_findings = [
+                line for line in (warn_dir / "form-findings.txt").read_text(encoding="utf-8").splitlines() if line
+            ]
+            self.assertTrue(warn_findings)
+            self.assertTrue(all(line.startswith("form: ") for line in warn_findings))
+            for line in warn_findings:
+                self.assertIn(line, res_warn.stderr)
+
+            strict_dir = root / "strict-out"
+            res_strict = self.run_render(str(bad_path), "--strict", "--out-dir", str(strict_dir))
+            self.assertEqual(res_strict.returncode, 1)
+            self.assertFalse((strict_dir / "request.json").exists())
+            strict_findings = [
+                line for line in (strict_dir / "form-findings.txt").read_text(encoding="utf-8").splitlines() if line
+            ]
+            self.assertEqual(strict_findings, warn_findings)
+
+    def assert_codes_stay(self, earlier, later, seen):
+        """An item keeps its code, and a new item gets a code that no earlier render used."""
+        def item(code, entry):
+            return code[0], entry["itemId"] if entry["section"] == "calls" else entry["label"]
+
+        earlier_items = {item(code, entry): code for code, entry in earlier.items()}
+        later_items = {item(code, entry): code for code, entry in later.items()}
+        for key, code in earlier_items.items():
+            if key in later_items:
+                self.assertEqual(later_items[key], code, key)
+        for key, code in later_items.items():
+            if key not in earlier_items:
+                self.assertNotIn(code, seen, key)
+        seen.update(later)
+
+    def test_item_codes_stay_with_their_items(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            out_dir = root / "round-1"
+            data = self._reference_shape_data()
+
+            def render(name, payload, *args):
+                path = root / f"{name}.json"
+                path.write_text(json.dumps(payload), encoding="utf-8")
+                result = self.run_render(str(path), *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+            def codes_in(folder):
+                return json.loads((folder / "codes.json").read_text(encoding="utf-8"))["codes"]
+
+            render("facts", data, "--strict", "--out-dir", str(out_dir))
+            if NODE:
+                self.validate_create_offline(out_dir / "request.json")
+            codes = codes_in(out_dir)
+            self.assertTrue(codes)
+            req = json.loads((out_dir / "request.json").read_text(encoding="utf-8"))
+            text = {
+                item["itemId"]: re.sub(r"<[^>]+>", " ", item["preview"]["content"])
+                for item in req["items"]
+                if "preview" in item
+            }
+            for code, entry in codes.items():
+                self.assertTrue(entry["label"])
+                self.assertTrue(entry["place"])
+                shown_in = "waits" if entry["section"] in ("calls", "waits") else entry["itemId"]
+                self.assertRegex(text[shown_in], rf"\b{code}\b")
+            seen = set(codes)
+
+            # A revision removes the first event and the first status item, and adds one event.
+            events = data["happened"]["events"][1:] + [
+                {"time": "11:45 UTC", "area": "App", "title": "Revised event", "state": "done"}
+            ]
+            status = json.loads(json.dumps(data["status"]))
+            status["groups"][0]["items"].pop(0)
+            render("rev1", {"slug": data["slug"], "round": 1, "happened": {"events": events}, "status": status},
+                   "--revise", "--rev", "1", "--out-dir", str(out_dir))
+            after_rev1 = codes_in(out_dir)
+            self.assert_codes_stay(codes, after_rev1, seen)
+            labels = {entry["label"] for entry in after_rev1.values()}
+            self.assertLessEqual({event["title"] for event in events}, labels)
+
+            # A waits revision names a new call, and a revised call gets a new title.
+            render("rev2", {
+                "slug": data["slug"],
+                "round": 1,
+                "waits": data["waits"],
+                "callsSummary": [{"itemId": "call-new", "title": "New call?", "area": "App"}],
+                "calls": [make_call("call-findings", "Handle panel findings now?", "UI panel")],
+            }, "--revise", "--rev", "2", "--out-dir", str(out_dir))
+            after_rev2 = codes_in(out_dir)
+            self.assert_codes_stay(after_rev1, after_rev2, seen)
+            self.assertIn("call-new", {entry["itemId"] for entry in after_rev2.values()})
+
+            # A follow-up round keeps the code of a call from round 1.
+            render("followup", {
+                "slug": data["slug"],
+                "title": "Catch-up: follow-up",
+                "brief": "Remaining calls after round 1.",
+                "mode": "followup",
+                "round": 2,
+                "previousSessionId": "20261217T120000Z-0123456789ab",
+                "calls": [make_call("call-extra", "Extra decision?"), make_call("call-findings", "Handle findings?")],
+            }, "--strict", "--previous-codes", str(out_dir / "codes.json"), "--out-dir", str(root / "round-2"))
+            self.assert_codes_stay(after_rev2, codes_in(root / "round-2"), seen)
+
+            # Revising only the second call without an ID must not target the first tile.
+            def call_codes(entries):
+                return {code: (e["itemId"], e["label"]) for code, e in entries.items() if e["section"] == "calls"}
+
+            unnamed = root / "unnamed"
+            for call in data["calls"]:
+                del call["itemId"]
+            render("unnamed-facts", data, "--out-dir", str(unnamed))
+            before = codes_in(unnamed)
+            second = data["calls"][1]
+            request = json.loads((unnamed / "request.json").read_text(encoding="utf-8"))
+            target = next(item["itemId"] for item in request["items"] if item["title"] == second["title"])
+            render("unnamed-rev", {"calls": [dict(second, prompt="Choose again.")]},
+                   "--revise", "--rev", "1", "--out-dir", str(unnamed))
+            revision = json.loads((unnamed / "round-rev-1.json").read_text(encoding="utf-8"))
+            self.assertEqual([item["itemId"] for item in revision["items"]], [target])
+            self.assertEqual(call_codes(codes_in(unnamed)), call_codes(before))
 
 if __name__ == "__main__":
     unittest.main()

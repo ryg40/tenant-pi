@@ -1453,6 +1453,21 @@ test("openrouter: a key reading of effective_budget gives the money left on the 
     assert.ok(!shared.includes(marker), "the shared reading holds no key and no other text of the payload");
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+test("openrouter: a reading that an earlier release saved (key: the first 16 hex of the SHA-256 of the key) still serves that key with no request", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openrouter-"));
+  try {
+    const marker = "MARKER4OR-EARLIER";
+    const env = { OPENROUTER_API_KEY: marker, XDG_CACHE_HOME: join(dir, "cache"), HOME: dir };
+    const at = NOW - 60_000;
+    await mkdir(dirname(openrouterReadingPath(env)), { recursive: true });
+    await writeFile(openrouterReadingPath(env), JSON.stringify({ attemptAt: at, at, key: "f6fb208cc3a031da", limit: 200, spent: 10, balance: 40 }));
+    let requests = 0;
+    const fake = (async () => { requests += 1; return new Response("{}", { status: 500 }); }) as typeof fetch;
+    const result = await checkOpenRouter(undefined, { env, fetch: fake, now: () => NOW });
+    assert.equal(requests, 0, "the saved reading of this key is younger than the poll period");
+    assert.deepEqual(result, { kind: "reading", at, reading: { limit: 200, spent: 10, balance: 40 } });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
 test("timeZone: an unknown zone falls back to the system zone and the footer renders; a valid zone changes the report reset time, not the footer", () => {
   assert.equal(parseSettings({ timeZone: "Nowhere/Zone" }).timeZone, undefined);
   const reading = { limit: 40, spent: 10, interval: "monthly", resetsAt: NOW + 10 * 24 * HOUR + 3 * HOUR };

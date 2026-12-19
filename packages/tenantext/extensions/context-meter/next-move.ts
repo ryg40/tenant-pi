@@ -54,7 +54,7 @@ export async function fetchNextMove(config: NextMoveConfig, state: SessionState,
   const timeout = AbortSignal.timeout(config.timeoutMs);
   try {
     const response = await fetchImpl(config.url, {
-      method: "POST",
+      method: "POST", redirect: "error",
       headers: { "Content-Type": "application/json", ...(config.key ? { Authorization: `Bearer ${config.key}` } : {}) },
       body: JSON.stringify({ state, questions: { next_move: question } }),
       signal: config.signal ? AbortSignal.any([timeout, config.signal]) : timeout,

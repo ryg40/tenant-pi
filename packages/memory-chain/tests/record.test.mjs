@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { projectPeer, runShadow, writeShadowRecord } from "../src/shadow.mjs";
 import { buildPluginConfig } from "../../openviking-pi/shared/plugin-config.mjs";
@@ -21,8 +22,10 @@ test("the shadow record holds times, kinds and opaque identifiers, but no prompt
 	assert.equal(files.length, 1);
 	const file = join(box.state, files[0]);
 	assert.equal(statSync(box.state).mode & 0o777, 0o700);
-	assert.equal(statSync(file).mode & 0o777, 0o600);
-	const raw = readFileSync(file, "utf8");
+	const handle = await open(file, "r");
+	t.after(() => handle.close());
+	assert.equal((await handle.stat()).mode & 0o777, 0o600);
+	const raw = await handle.readFile("utf8");
 	for (const mark of ["PROMPTMARK", "zebra", "MEMORYMARK", "SOURCEMARK", peer]) assert.ok(!raw.includes(mark), `${mark} in the record`);
 	const record = JSON.parse(raw.trim());
 	assert.equal(record.kind, "full");

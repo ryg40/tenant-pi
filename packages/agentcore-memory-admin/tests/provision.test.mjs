@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { renderPerson, renderService } from "../src/render.mjs";
@@ -32,7 +33,7 @@ test("the provisioning plan lists the four steps and the rendered policy", async
   assert.deepEqual(s.iam.calls, []);
 });
 
-test("the apply creates the user, the policy, the tags and one key; the key goes to the key file only", async () => {
+test("the apply creates the user, the policy, the tags and one key; the key goes to the key file only", async (t) => {
   const s = setup();
   const result = await apply(s, "provision", "dana");
   assert.equal(result.code, 0, result.err);
@@ -48,9 +49,11 @@ test("the apply creates the user, the policy, the tags and one key; the key goes
   const files = readdirSync(s.keyDir).sort();
   assert.equal(files.length, 2);
   const keyFile = path.join(s.keyDir, files.find((name) => name.endsWith(".credentials")));
-  assert.equal(statSync(keyFile).mode & 0o777, 0o600);
+  const key = await open(keyFile, "r");
+  t.after(() => key.close());
+  assert.equal((await key.stat()).mode & 0o777, 0o600);
   assert.equal(statSync(s.keyDir).mode & 0o777, 0o700);
-  assert.match(readFileSync(keyFile, "utf8"), new RegExp(`^\\[pi-memory-person-dana\\]\\naws_access_key_id = EXAMPLEKEYID1\\naws_secret_access_key = ${SECRET}\\n$`));
+  assert.match(await key.readFile("utf8"), new RegExp(`^\\[pi-memory-person-dana\\]\\naws_access_key_id = EXAMPLEKEYID1\\naws_secret_access_key = ${SECRET}\\n$`));
   assert.ok(result.out.includes(keyFile), "the output names the key file path");
   const configFile = path.join(s.keyDir, files.find((name) => name.endsWith(".config.json")));
   const config = JSON.parse(readFileSync(configFile, "utf8"));

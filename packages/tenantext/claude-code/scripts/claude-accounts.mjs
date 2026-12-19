@@ -11,7 +11,7 @@
  * official `claude` program renews a token. The meters import the read helpers; only the owner's command writes.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, hash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { debuglog, isDeepStrictEqual } from "node:util";
@@ -343,8 +343,10 @@ export function checkHome(env, home) {
 
 // The private recovery note holds the intended identity and fingerprints, never a login.
 // It spans both the live and saved pairs for a sign-in to the live slot.
+// A fingerprint is the SHA-256 hex of the JSON text. It names a login by its random tokens; it is no password hash.
+// A note of an earlier release holds the same values.
 const pendingPath = root => join(root, "pending.json");
-const fingerprint = value => createHash("sha256").update(JSON.stringify(value ?? null)).digest("hex");
+const fingerprint = value => hash("sha256", JSON.stringify(value ?? null));
 const origin = (env, home) => fingerprint([realPath(home), env.CLAUDE_CONFIG_DIR || "", process.platform === "darwin" && env.USER]);
 
 export function checkPending(root, command, slot, env, home) {

@@ -120,8 +120,15 @@ test("a session keeps its exact options, takes one final result from the page, a
   assert.equal(after.json.view.outcome.summary, "Applied option B to template.yaml.");
   assert.equal((await request(s.port, first.path.split("#")[0])).status, 404, "a page URL belongs to one server run");
   const record = path.join(f.root, "sessions", first.result.sessionId, "session.json");
-  assert.equal((await fs.stat(record)).mode & 0o777, 0o600);
-  await fs.writeFile(record, (await fs.readFile(record, "utf8")).replace("Keep the alarm", "Drop the alarm"));
+  const handle = await fs.open(record, "r+");
+  try {
+    assert.equal((await handle.stat()).mode & 0o777, 0o600);
+    const offset = (await handle.readFile()).indexOf("Keep the alarm");
+    assert.notEqual(offset, -1);
+    await handle.write("Drop", offset);
+  } finally {
+    await handle.close();
+  }
   assert.equal((await s.agent(session)).json.error.code, "RECOVERY_REQUIRED", "a changed record fails its checksum");
 });
 

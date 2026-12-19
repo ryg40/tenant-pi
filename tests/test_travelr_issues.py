@@ -150,11 +150,12 @@ class TravelrIssuesTests(unittest.TestCase):
         path.write_text(json.dumps({'travelr': travelr_obj}, indent=2) + '\n', encoding='utf-8')
         os.chmod(path, 0o600)
 
-    def write_token(self, value=None, mode=0o600, path=None):
-        token = value if value is not None else secrets.token_hex(16)
-        target = Path(path) if path is not None else (self.config_dir / ti.TOKEN_FILE_NAME)
-        target.write_text(token + '\n', encoding='utf-8')
-        os.chmod(target, mode)
+    def write_token(self):
+        token = secrets.token_hex(16)
+        target = self.config_dir / ti.TOKEN_FILE_NAME
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(token + '\n')
         return token, target
 
     def test_merged_mark_requires_integration_merge_naming_the_number(self):
@@ -386,7 +387,7 @@ class TravelrIssuesTests(unittest.TestCase):
         )
         self.assertEqual([], tr.add_record(rec, job, store=self.store, now=self.now))
 
-        token, token_path = self.write_token(mode=0o644)
+        token, token_path = self.write_token()
         calls = []
 
         def should_not_run(url, tok, allowed_api, timeout=20, allow_404=False):

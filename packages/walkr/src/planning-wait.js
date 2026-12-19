@@ -56,6 +56,12 @@ async function feedback(command, ...words) {
 }
 
 const escaped = text => text.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+// Removing a comment can join two fragments into another comment: repeat until no comment is left.
+function withoutComments(text) {
+  let previous;
+  do { previous = text; text = text.replace(/<!--[\s\S]*?-->/g, ''); } while (text !== previous);
+  return text;
+}
 function rich(option) {
   const { optionId, sketch } = option;
   let result;
@@ -68,7 +74,7 @@ function rich(option) {
       if (typeof value !== 'string') throw new Error(`Missing ${group}.${key}`);
       return transform(value);
     });
-    let html = read(path.join(args.templates, 'overview.html')).replace(/<!--[\s\S]*?-->/g, '');
+    let html = withoutComments(read(path.join(args.templates, 'overview.html')));
     html = html.replace(/(<div class="sketch (flow|stack|split)">)(?:<div class="part(?: hi)?">{{part}}<\/div>)+<\/div>/g,
       (_, start, pattern) => pattern !== sketch.pattern ? '' : start + sketch.parts.map((_, i) =>
         `<div class="part${i + 1 === sketch.highlight ? ' hi' : ''}">{{parts.${i}}}</div>`).join('') + '</div>');

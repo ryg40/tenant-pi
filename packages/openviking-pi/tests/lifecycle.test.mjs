@@ -1,3 +1,4 @@
+// The tenant-pi kit added this file: Kit-only Pi lifecycle tests. See ../README.md.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";

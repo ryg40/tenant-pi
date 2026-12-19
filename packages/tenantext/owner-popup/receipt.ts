@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -174,6 +174,14 @@ export function receiptIsGone(filePath: string): boolean {
 	}
 }
 
+function readReceipt(filePath: string): string {
+	const fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+	try {
+		if (!fstatSync(fd).isFile()) throw new Error("Not a regular receipt file");
+		return readFileSync(fd, "utf8");
+	} finally { closeSync(fd); }
+}
+
 function scanReceipts(
 	stateDir: string,
 	shouldRemove: (record: ReceiptRecord, createdAtMs: number) => boolean,
@@ -192,9 +200,7 @@ function scanReceipts(
 		if (!match) continue;
 		const filePath = join(dir, name);
 		try {
-			const stat = lstatSync(filePath);
-			if (stat.isSymbolicLink() || !stat.isFile()) continue;
-			const parsed = parseReceiptRecord(readFileSync(filePath, "utf8"), match[1]);
+			const parsed = parseReceiptRecord(readReceipt(filePath), match[1]);
 			if (parsed && shouldRemove(parsed.record, parsed.createdAtMs)) {
 				removeReceipt(filePath);
 			}
@@ -275,20 +281,9 @@ export function verifyAndConsumeReceipt(options: {
 	const dir = receiptsDir(options.stateDir ?? defaultStateDir());
 	const filePath = join(dir, `${parsedLine.id}.json`);
 
-	let stat: ReturnType<typeof lstatSync>;
-	try {
-		stat = lstatSync(filePath);
-	} catch (err) {
-		const code = (err as NodeJS.ErrnoException)?.code;
-		return { ok: false, word: code === "ENOENT" ? "missing" : "unreadable" };
-	}
-	if (stat.isSymbolicLink() || !stat.isFile()) {
-		return { ok: false, word: "unreadable" };
-	}
-
 	let raw: string;
 	try {
-		raw = readFileSync(filePath, "utf8");
+		raw = readReceipt(filePath);
 	} catch (err) {
 		const code = (err as NodeJS.ErrnoException)?.code;
 		return { ok: false, word: code === "ENOENT" ? "missing" : "unreadable" };

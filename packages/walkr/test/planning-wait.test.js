@@ -95,6 +95,16 @@ test('Expand renders the selected sketch; partial receipt does not end the waite
   await assert.rejects(fs.access(f.file('wait.pid')), { code: 'ENOENT' });
 });
 
+test('Expand removes the comment that a nested comment of the template leaves after one pass', async t => {
+  const f = await setup(t, ['q-first']);
+  const custom = f.file('templates');
+  await fs.cp(templates, custom, { recursive: true });
+  const overview = path.join(custom, 'overview.html');
+  await fs.writeFile(overview, (await fs.readFile(overview, 'utf8')).replace('</body>', '<!<!-- a -->-- b --></body>'));
+  f.start('input.json', '--templates', custom);
+  assert.doesNotMatch(await f.expand('q-first', 1), /<!--/);
+});
+
 test('another-round preserves the comment, expands revised content with patch-2, submits and saves the outcome', async t => {
   const f = await setup(t, ['q-change']);
   const first = f.start();

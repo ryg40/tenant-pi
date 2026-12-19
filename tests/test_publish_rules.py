@@ -520,6 +520,10 @@ class CheckTests(unittest.TestCase):
                 self.assertIn("publish_secret_pattern: " + path, result.stderr)
                 self.add(path, text)
 
+        # A sync must not restore the doctor's old key display in JSON.
+        self.add("packages/openviking-pi/shared/doctor-core.mjs", "        apiKey: " "configInfo.keyInfo.display,\n")
+        self.assertNotEqual(0, self.run_check().returncode)
+
     def test_local_architecture_files_are_ignored_but_tracking_is_refused(self):
         for name in publish_check.LOCAL_FILES:
             self.add(name, "private fixture\n")

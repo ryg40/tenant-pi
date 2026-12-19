@@ -14,6 +14,8 @@ import tempfile
 import time
 import unittest
 
+from scripts import pi_links
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'install.sh'
 MANIFEST = json.loads((ROOT / 'config/manifest.json').read_text())
@@ -771,6 +773,7 @@ if sys.argv[1:2] == ['install']:
         shutil.copy(ROOT / 'scripts/kit_commands.py', kit / 'scripts/kit_commands.py')
         # The off record of the Configuratr page, which the Claude link step reads.
         shutil.copy(ROOT / 'scripts/kit_skills_off.py', kit / 'scripts/kit_skills_off.py')
+        shutil.copy(ROOT / 'scripts/pi_links.py', kit / 'scripts/pi_links.py')
         for skill in skills:
             (kit / 'packages/tenantext' / skill).mkdir(parents=True)
             (kit / 'packages/tenantext' / skill / 'SKILL.md').write_text('skill')
@@ -1348,6 +1351,111 @@ print('dummies: on for pi | autostart: AGENTS.md')
         result = self.run_install('--upgrade', 'demo', '--inventory', '--runtime', str(self.home / 'missing-runtime'))
         self.assertEqual(2, result.returncode, result.stdout)
         self.assertEqual(before, state())
+
+    def fake_pi_runtime(self, root):
+        pi_pkg = root / 'lib/node_modules/@earendil-works/pi-coding-agent'
+        cli = pi_pkg / 'dist/bundle/cli.js'
+        cli.parent.mkdir(parents=True)
+        cli.write_text('#!/bin/sh\nexit 0\n')
+        cli.chmod(0o700)
+        sources = {'pi-coding-agent': pi_pkg}
+        for name in ('pi-ai', 'pi-tui'):
+            folder = pi_pkg / 'node_modules/@earendil-works' / name
+            folder.mkdir(parents=True)
+            sources[name] = folder
+        binary = root / 'bin/pi'
+        binary.parent.mkdir(parents=True)
+        binary.symlink_to('../lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js')
+        return binary, sources
+
+    def test_install_creates_missing_tenantext_pi_links_and_keeps_correct_link(self):
+        kit = self.kit_copy(self.base / 'kit')
+        (kit / 'packages/tenantext').mkdir(parents=True)
+        binary, sources = self.fake_pi_runtime(self.base / 'pi-runtime')
+        scope = kit / 'packages/tenantext/node_modules/@earendil-works'
+
+        self.success(self.run_install('--new', 'demo', '--shell', 'none', '--with', 'none', '--yes',
+                                      '--runtime', str(binary), script=kit / 'install.sh'))
+        for name, target in sources.items():
+            link = scope / name
+            self.assertTrue(link.is_symlink(), name)
+            self.assertEqual(target.resolve(), link.resolve())
+
+        # Replace one link with an equivalent relative symlink and drop another to verify upgrade keeps the correct
+        # link untouched while creating the missing one.
+        kept = scope / 'pi-ai'
+        kept.unlink()
+        relative = os.path.relpath(sources['pi-ai'], scope)
+        kept.symlink_to(relative, target_is_directory=True)
+        (scope / 'pi-tui').unlink()
+
+        self.success(self.run_install('--upgrade', 'demo', '--shell', 'none', '--with', 'none', '--yes',
+                                      '--runtime', str(binary), script=kit / 'install.sh'))
+        self.assertEqual(relative, os.readlink(kept))
+        self.assertTrue((scope / 'pi-tui').is_symlink())
+        self.assertEqual(sources['pi-tui'].resolve(), (scope / 'pi-tui').resolve())
+        self.assertEqual(sources['pi-coding-agent'].resolve(), (scope / 'pi-coding-agent').resolve())
+
+    def test_upgrade_to_a_new_pi_runtime_moves_the_tenantext_pi_links(self):
+        # A Pi runtime upgrade goes to a new folder; links that stay on the old runtime load the old Pi packages.
+        kit = self.kit_copy(self.base / 'kit')
+        (kit / 'packages/tenantext').mkdir(parents=True)
+        old, _ = self.fake_pi_runtime(self.base / 'pi-runtime-a')
+        new, sources = self.fake_pi_runtime(self.base / 'pi-runtime-b')
+        scope = kit / 'packages/tenantext/node_modules/@earendil-works'
+
+        self.success(self.run_install('--new', 'demo', '--shell', 'none', '--with', 'none', '--yes',
+                                      '--runtime', str(old), script=kit / 'install.sh'))
+        self.success(self.run_install('--upgrade', 'demo', '--shell', 'none', '--with', 'none', '--yes',
+                                      '--runtime', str(new), script=kit / 'install.sh'))
+        for name, target in sources.items():
+            self.assertEqual(target.resolve(), (scope / name).resolve(), name)
+
+    def test_install_keeps_real_folder_and_file_at_tenantext_pi_link_path(self):
+        kit = self.kit_copy(self.base / 'kit')
+        (kit / 'packages/tenantext').mkdir(parents=True)
+        binary, sources = self.fake_pi_runtime(self.base / 'pi-runtime')
+        scope = kit / 'packages/tenantext/node_modules/@earendil-works'
+        scope.mkdir(parents=True)
+        folder = scope / 'pi-ai'
+        folder.mkdir()
+        marker = folder / 'installed.txt'
+        marker.write_text('keep package')
+        regular = scope / 'pi-tui'
+        regular.write_text('keep file')
+
+        self.success(self.run_install('--new', 'demo', '--shell', 'none', '--with', 'none', '--yes',
+                                      '--runtime', str(binary), script=kit / 'install.sh'))
+        self.assertFalse(folder.is_symlink())
+        self.assertTrue(folder.is_dir())
+        self.assertEqual('keep package', marker.read_text())
+        self.assertFalse(regular.is_symlink())
+        self.assertTrue(regular.is_file())
+        self.assertEqual('keep file', regular.read_text())
+        self.assertTrue((scope / 'pi-coding-agent').is_symlink())
+        self.assertEqual(sources['pi-coding-agent'].resolve(), (scope / 'pi-coding-agent').resolve())
+
+    def test_tenantext_pi_link_apply_keeps_a_folder_swapped_in_after_plan(self):
+        # The install path must never delete a real directory if a planned link is swapped before apply.
+        package = self.base / 'kit/packages/tenantext'
+        package.mkdir(parents=True)
+        old, _ = self.fake_pi_runtime(self.base / 'pi-runtime-a')
+        new, sources = self.fake_pi_runtime(self.base / 'pi-runtime-b')
+        pi_links.apply_plan(pi_links.plan_links(pi_links.runtime_modules(old), package))
+        entries = pi_links.plan_links(pi_links.runtime_modules(new), package)
+        swapped = package / 'node_modules/@earendil-works/pi-coding-agent'
+        self.assertTrue(any(entry['destination'] == swapped and entry['action'] == 'replace' for entry in entries))
+        swapped.unlink()
+        swapped.mkdir()
+        marker = swapped / 'keep.txt'
+        marker.write_text('keep data')
+
+        pi_links.apply_plan(entries)
+        self.assertFalse(swapped.is_symlink())
+        self.assertTrue(swapped.is_dir())
+        self.assertEqual('keep data', marker.read_text())
+        self.assertEqual(sources['pi-ai'].resolve(),
+                         (package / 'node_modules/@earendil-works/pi-ai').resolve())
 
     def test_symlink_profiles_cannot_target_live_or_clone(self):
         self.profile.parent.mkdir(parents=True)

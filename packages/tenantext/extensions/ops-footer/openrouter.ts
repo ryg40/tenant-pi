@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
@@ -70,8 +70,11 @@ export function openrouterEnvKey(env: NodeJS.ProcessEnv = process.env): string |
   const key = env.OPENROUTER_API_KEY?.trim();
   return key && key.length <= 512 && !/\s/.test(key) ? key : undefined;
 }
-/** A short hash that ties the shared reading to one key without the key text. */
-export const keyHash = (key: string): string => createHash("sha256").update(key).digest("hex").slice(0, 16);
+/**
+ * A short hash that ties the shared reading to one key without the key text: the first 16 hex of the SHA-256 of the
+ * key. A name, not a password hash. A reading of an earlier release holds the same value.
+ */
+export const keyHash = (key: string): string => hash("sha256", key).slice(0, 16);
 
 const homeOf = (env: NodeJS.ProcessEnv, home?: string): string => home ?? (env.HOME && isAbsolute(env.HOME) ? env.HOME : homedir());
 /**

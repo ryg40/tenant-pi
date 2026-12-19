@@ -1,3 +1,4 @@
+// The tenant-pi kit changed this file: Configurable MCP tool-call timeout with a 60-second default. See ../README.md.
 /** Official MCP client with pi's connection lifecycle and result conversion. */
 import { Client, ProtocolError, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { buildOvHeaders } from "../shared/ov-http.mjs";

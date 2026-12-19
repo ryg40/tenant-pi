@@ -2,7 +2,8 @@
 // A hit carries `source`, `text`, `score` and either `project` (a key of the current project) or
 // `globalId` (an exact identifier for the owner list). The core enforces the scope again.
 import { createHash } from "node:crypto";
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { buildOvHeaders } from "../../openviking-pi/shared/ov-http.mjs";
@@ -65,7 +66,7 @@ export function openvikingStore({ cfg, peers, extraHeaders = {}, fetchImpl = fet
 				peer_scope: "actor", query_expansion: "off" });
 			const asked = [...new Set([peers.peer, peers.legacy].filter(Boolean))];
 			const responses = await Promise.all(asked.map((peer) => fetchImpl(`${cfg.baseUrl}/api/v1/search/search`, {
-				method: "POST", headers: buildOvHeaders(cfg, { actorPeerId: peer, extraHeaders }), body, signal,
+				method: "POST", headers: buildOvHeaders(cfg, { actorPeerId: peer, extraHeaders }), body, signal, redirect: "error",
 			})));
 			if (responses.some((response) => response.status === 400 || response.status === 422)) {
 				return { status: "omitted", reason: "scope refused" };
@@ -104,10 +105,26 @@ export const BIG = Symbol("too large");
 
 /** The text of a small file; null for a missing file or a link; BIG for a file over MAX_FILE_BYTES. */
 export async function readSmall(path) {
-	const info = await lstat(path).catch(() => null);
-	if (!info || !info.isFile()) return null;
-	if (info.size > MAX_FILE_BYTES) return BIG;
-	return readFile(path, "utf8").catch(() => null);
+	let handle;
+	try {
+		handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+		const info = await handle.stat();
+		if (!info.isFile()) return null;
+		if (info.size > MAX_FILE_BYTES) return BIG;
+		// Enforce the cap even if the file grows after stat.
+		const buffer = Buffer.allocUnsafe(MAX_FILE_BYTES + 1);
+		let size = 0;
+		while (size <= MAX_FILE_BYTES) {
+			const { bytesRead } = await handle.read(buffer, size, buffer.length - size, null);
+			if (!bytesRead) return buffer.toString("utf8", 0, size);
+			size += bytesRead;
+		}
+		return BIG;
+	} catch {
+		return null;
+	} finally {
+		await handle?.close().catch(() => {});
+	}
 }
 
 /** The Hermes facts of the current project: `<agent dir>/projects-memory/<name>/MEMORY.md`. */

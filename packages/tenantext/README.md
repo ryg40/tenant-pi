@@ -156,7 +156,7 @@ The package also ships these Pi prompts, outside the `tenantext` extension.
 | `/bash-to-skills [scope]` | The Pi prompt `prompts/bash-to-skills.md`: loads the `bash-to-skills` skill of `coordinator-skills` for the request |
 | `/context-swarm <words>` | The Pi prompt `prompts/context-swarm.md`: loads `context-swarm` to gather facts in Herdr panes and check them in one digest |
 | `/context-swarm-review [pi\|claude\|claude1\|claude2\|claude3\|agy] [<model>] [<thinking>] [<n>d] [<map number>] [no-walkr]` | The Pi prompt `prompts/context-swarm-review.md`: starts the `context-swarm-review` skill of `coordinator-skills` for the request |
-| `/catch-up [-<n>h \| -<n>d] [full] [ticket or branch]` | The Pi prompt `prompts/catch-up.md`: walk through project changes, next steps and ticket decisions in Walkr |
+| `/catch-up [[<runner>] with <scout model> <level> context-swarm] [-<n>h \| -<n>hrs \| -<n>d \| ticket or branch] [full] [question]` | The Pi prompt `prompts/catch-up.md`: a named worker or the coordinator checks project changes and answers your question in Walkr |
 
 ## The language rules
 

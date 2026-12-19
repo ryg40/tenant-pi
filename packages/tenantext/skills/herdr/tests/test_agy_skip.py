@@ -134,6 +134,18 @@ class AgySkipSwitch(unittest.TestCase):
                 code, _, _ = run_cli(bad)
                 self.assertEqual(code, 2)
 
+    def test_coordinators_need_owner_words(self):
+        code, _, err = run_cli(["on", "--coordinators", "--owner-word", "   ", "--backend", "core", "--space", SPACE])
+        self.assertEqual(code, 2, err)
+        self.assertFalse(agy_skip.is_on("core", SPACE, coordinators=True))
+
+    def test_option_as_owner_word_leaves_both_caller_settings_off(self):
+        with mock.patch.object(agy_skip, "caller_space", return_value=("core", SPACE)):
+            code, _, err = run_cli(["on", "--coordinators", "--owner-word", "--space"])
+        self.assertEqual(code, agy_skip.EXIT["usage"], err)
+        self.assertFalse(agy_skip.is_on("core", SPACE, coordinators=True))
+        self.assertFalse(agy_skip.is_on("core", SPACE))
+
     def test_symlink_state_file_fails_closed(self):
         target = os.path.join(self.root, "outside.json")
         with open(target, "w", encoding="utf-8") as f:
@@ -256,6 +268,32 @@ class SpawnAgySkip(AgyCase):
         self.assertIn("--settings", args)
         self.assertEqual(json.loads(args[args.index("--settings") + 1]), {"trustedWorkspaces": [real_cwd]})
 
+    def test_coordinator_setting_changes_only_coordinator_argv(self):
+        target = ["--coordinators", "--backend", "core", "--space", SPACE]
+        code, _, err = run_cli(["on", *target, "--owner-word", "coordinators only"])
+        self.assertEqual(code, 0, err)
+        code, out, err, core = self.run_spawn(role="coordinator")
+        self.assertEqual(code, 0, err)
+        args = self.agy_argv(core)
+        self.assertIn("--dangerously-skip-permissions", args)
+        self.assertEqual(json.loads(args[args.index("--settings") + 1]),
+                         {"trustedWorkspaces": [os.path.realpath(self.home)]})
+        self.assertTrue(json.loads(out)["agy_skip"])
+
+        for extra in ((), ("--interactive",)):
+            code, _, err, core = self.run_spawn(*extra, role="worker")
+            self.assertEqual(code, 0, err)
+            self.assertNotIn("--dangerously-skip-permissions", self.agy_argv(core))
+            self.assertNotIn("--settings", self.agy_argv(core))
+
+        code, _, err = run_cli(["off", *target])
+        self.assertEqual(code, 0, err)
+        code, out, err, core = self.run_spawn(role="coordinator")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("--dangerously-skip-permissions", self.agy_argv(core))
+        self.assertNotIn("--settings", self.agy_argv(core))
+        self.assertNotIn("agy_skip", json.loads(out))
+
     def test_coordinator_and_interactive_panes_not_changed_when_switch_on(self):
         self.switch_on(space=SPACE)
         for role, extra in (("coordinator", ()), ("worker", ("--interactive",))):
@@ -368,18 +406,18 @@ class RoleSetAgySkip(unittest.TestCase):
         core_bin = os.path.join(self.bin_dir, "herdr-core")
         with open(core_bin, "w", encoding="utf-8") as f:
             f.write(FAKE_HC.format(python=sys.executable, parse_opts_src=inspect.getsource(parse_opts)))
-        os.chmod(core_bin, 0o755)
+        os.chmod(core_bin, 0o700)
         os.symlink(core_bin, os.path.join(self.bin_dir, "hc"))
 
         pi_bin = os.path.join(self.bin_dir, "pi")
         with open(pi_bin, "w", encoding="utf-8") as f:
             f.write(FAKE_PI.format(python=sys.executable))
-        os.chmod(pi_bin, 0o755)
+        os.chmod(pi_bin, 0o700)
 
         agy_bin = os.path.join(self.bin_dir, "agy")
         with open(agy_bin, "w", encoding="utf-8") as f:
             f.write(FAKE_AGY.format(python=sys.executable))
-        os.chmod(agy_bin, 0o755)
+        os.chmod(agy_bin, 0o700)
 
         self.pi_listing = os.path.join(self.root, "pi-listing.txt")
         self.pi_log = os.path.join(self.root, "pi-log.txt")
@@ -568,6 +606,30 @@ class RoleSetAgySkip(unittest.TestCase):
         self.assertNotIn("--dangerously-skip-permissions", argv)
         self.assertNotIn("--settings", argv)
         self.assertNotIn("agy_skip", json.loads(real_off.stdout.strip().splitlines()[0]))
+
+    def test_coordinator_setting_applies_to_role_set_launch(self):
+        with mock.patch.object(_common, "STATE_DIR", self.state_dir):
+            code, _, err = run_cli(["on", "--coordinators", "--owner-word", "coordinators only",
+                                    "--backend", "core", "--space", "sp-demo"])
+        self.assertEqual(code, 0, err)
+        terminals = {
+            "t31": self.term("t31", "tb-coord", app="claude-code", status_state="working",
+                             role="coordinator", pid=4310, fg_name="claude"),
+            "t32": self.term("t32", "tb-coord", pid=4320),
+        }
+        self.write_state(terminals)
+        payload = {"version": 1, "space": "sp-demo",
+                   "roles": {"coordinator": {"model": "agy/neon", "thinking": "xhigh"}}}
+        dry = self.run_helper(payload, dry_run=True)
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertTrue(json.loads(dry.stdout)["launch"][0]["agy_skip"])
+        self.write_state(terminals, mutations={"t32": [None, self.agy_ready_mutation()]})
+        real = self.run_helper(payload)
+        self.assertEqual(real.returncode, 0, real.stdout + real.stderr)
+        args = self.launch_argv_by_terminal()["t32"]
+        self.assertIn("--dangerously-skip-permissions", args)
+        self.assertEqual(json.loads(args[args.index("--settings") + 1]), {"trustedWorkspaces": [self.real_cwd]})
+        self.assertTrue(json.loads(real.stdout.splitlines()[0])["agy_skip"])
 
     def test_coordinator_launch_and_handoff_unchanged_when_switch_on(self):
         space = "sp-demo"

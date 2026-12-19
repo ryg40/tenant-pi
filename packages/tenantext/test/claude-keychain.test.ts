@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, hash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -301,6 +301,21 @@ test("an interrupted use or live sign-in refuses a changed login under the old I
 		assert.equal(f.read(".claude.json").oauthAccount.accountUuid, login ? "new" : "two");
 		assert.equal(f.start("1"), 0);
 	}
+});
+
+test("a recovery note holds the SHA-256 hex of each login JSON, the form of earlier releases, and the retry finishes", t => {
+	const f = fixture(t);
+	f.second();
+	const fingerprint = (name: string) => hash("sha256", JSON.stringify(f.read(name).claudeAiOauth));
+	const expected = [fingerprint(live), fingerprint(f.slot("2"))];
+	f.write("stop", ".claude.json");
+	assert.equal(f.command("use", "2"), 3);
+	const note = `${f.root}/pending.json`;
+	assert.deepEqual([f.read(note).before, f.read(note).after], expected);
+	f.write("stop", "");
+	assert.equal(f.command("use", "2"), 0);
+	assert.ok(!existsSync(join(f.home, note)));
+	assert.ok(f.matches(live, "second"));
 });
 
 test("a third live account stops recovery before it can receive the target ID", t => {

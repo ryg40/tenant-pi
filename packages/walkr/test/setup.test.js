@@ -22,11 +22,19 @@ function put(file, text) {
   fs.writeFileSync(file, text);
 }
 function snapshot(root) {
-  return fs.readdirSync(root, { recursive: true }).sort().map((relative) => {
-    const file = path.join(root, relative);
-    const info = fs.lstatSync(file);
-    return [relative, info.isSymbolicLink() ? fs.readlinkSync(file) : info.isFile() ? fs.readFileSync(file, "utf8") : null];
-  });
+  return fs.readdirSync(root, { recursive: true, withFileTypes: true }).map((entry) => {
+    const file = path.join(entry.parentPath, entry.name);
+    const relative = path.relative(root, file);
+    if (entry.isSymbolicLink()) return [relative, fs.readlinkSync(file)];
+    if (!entry.isFile()) return [relative, null];
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      assert.ok(fs.fstatSync(fd).isFile());
+      return [relative, fs.readFileSync(fd, "utf8")];
+    } finally {
+      fs.closeSync(fd);
+    }
+  }).sort(([a], [b]) => a.localeCompare(b));
 }
 
 test("setup help changes no files for any Walkr command", (t) => {

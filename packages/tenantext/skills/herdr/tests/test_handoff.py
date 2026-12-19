@@ -108,7 +108,7 @@ def fixture(root):
                        (os.path.join(scripts, "ask.py"), FAKE_ASK)):
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
-        os.chmod(path, 0o755)
+        os.chmod(path, 0o700)
     state = os.path.join(root, "state")
     os.makedirs(os.path.join(state, "panes"))
     write_record(state)

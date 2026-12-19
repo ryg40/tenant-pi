@@ -90,7 +90,9 @@ rules into permissions.allow, one group per line of the plan:
                    reply, close and init keep the normal approval
 <config home> is XDG_CONFIG_HOME when it is absolute, else ~/.config; <state home> is XDG_STATE_HOME when it is
 absolute, else ~/.local/state. The herdr-core runtime folder is <XDG_RUNTIME_DIR>/herdr-core when XDG_RUNTIME_DIR is
-absolute; else the kit writes no such rule and says so.
+absolute; on macOS with XDG_RUNTIME_DIR unset or empty it is <state home>/herdr-core; else the kit writes no such rule
+and says so. On macOS that rule opens the whole herdr-core state folder (machines.json, the exec records, the files),
+which is wider than the Linux runtime folder, because herdr-core keeps its sockets there.
 The rules of a link path come only when that place is the kit's after the skills step: a link of the kit to the
 skill folder of the kit (plan counts a free place and a kit link that apply sets). A skipped place gets no rule of a
 link path and one line; the rules of the kit path stay.
@@ -197,7 +199,7 @@ DUMMIES_COMMANDS = ("page.py", "state.py status")
 # The command-line scripts of the herdr skill that get no rule. role_set.py is the Start helper of the Herdr app
 # (herdr-role-set) and runs with no pane terminal. auto_approve.py turns the auto-approval of agy permission cards on
 # with the words of the owner: in an agy pane it keeps the normal approval of agy (watch.py imports it, no command).
-# agy_skip.py turns skip-permissions on for agy task panes with the words of the owner: in an agy pane it keeps the
+# agy_skip.py needs separate owner words for task and coordinator panes. In an agy pane it keeps the
 # normal approval of agy (spawn.py imports it, no command).
 # model_table.py changes the active account of the model table, which only the owner changes: in an agy pane it keeps
 # the normal approval of agy (spawn.py imports it, no command).
@@ -474,14 +476,27 @@ def unsafe(path):
     return not (os.path.isabs(text) and SAFE_PATH.fullmatch(text))
 
 
-def sandbox_groups(home, gemini, env):
+def herdr_core_runtime(state_home, env, platform=None):
+    """The herdr-core runtime folder, or None when no rule can be written.
+
+    Matches herdr-core (platform::unix::endpoints): <XDG_RUNTIME_DIR>/herdr-core when XDG_RUNTIME_DIR is set and
+    absolute; on macOS with XDG_RUNTIME_DIR unset or empty, <state_home>/herdr-core (where herdr-core puts its session
+    folders and sockets when /run/user/<uid> is absent). A non-empty relative XDG_RUNTIME_DIR gives None."""
+    raw = env.get("XDG_RUNTIME_DIR") or ""
+    if raw:
+        return Path(raw) / "herdr-core" if os.path.isabs(raw) else None
+    if (sys.platform if platform is None else platform) == "darwin":
+        return state_home / "herdr-core"
+    return None
+
+
+def sandbox_groups(home, gemini, env, platform=None):
     """The sandbox rules of the kit: {skill: [(label, [(rule, path), ...]), ...]}, and the notes without a rule.
 
     Each rule comes with the path that it holds (None for a rule without a path)."""
     config_home = base_dir(env, "XDG_CONFIG_HOME", home / ".config")
     state_home = base_dir(env, "XDG_STATE_HOME", home / ".local" / "state")
-    xdg_runtime = base_dir(env, "XDG_RUNTIME_DIR", None)
-    runtime = xdg_runtime / "herdr-core" if xdg_runtime is not None else None
+    runtime = herdr_core_runtime(state_home, env, platform)
     link = gemini / "config" / "skills"
 
     def commands(folders, scripts):

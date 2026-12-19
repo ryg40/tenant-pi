@@ -64,9 +64,9 @@ Placement and names are fixed; see LAYOUT.md. The name is <project>-<role>-<n>.
 On the herdr-core backend (a pane of the Herdr app) the agent starts through `hc run`; see SPAWN.md.
 agy has no flag for a role prompt: spawn.py writes the role prompt file, and when the pane is ready it sends one
 first message through ask.py that tells the session to read the file. The pane counts as ready after that turn.
-In the full edition, when the per-space agy_skip switch is on for the space of the new pane, agy task panes
-(researcher, scout, worker, reviewer; never coordinator or --interactive) start with --dangerously-skip-permissions
-and a session-only trustedWorkspaces setting for the real --cwd, and the JSON line sets agy_skip to true.
+Full edition: agy_skip has separate settings per space for coordinator starts (including handoffs) and task
+roles without --interactive. Each enabled launch gets --dangerously-skip-permissions and session-only
+trustedWorkspaces for the real --cwd. The launch JSON sets agy_skip to true.
 Prints one JSON line. Exit codes: 0 ready | 2 bad input
   4 the agent stopped at a startup question | 1 start failed (the new pane is closed again)
   5 the inputs differ from the role models in force, nothing was started
@@ -1209,7 +1209,7 @@ AGY_GO_TRUE = ("1", "t", "T", "true", "TRUE", "True")
 AGY_SKIP_ROLES = TASK_ROLES + EXTRA_SLOTS
 
 
-def agy_skip_on(backend, space):
+def agy_skip_on(backend, space, *, coordinators=False):
     """True when the full-edition agy skip-permissions switch is present and turned on for (backend, space)."""
     if not backend or not space:
         return False
@@ -1219,16 +1219,16 @@ def agy_skip_on(backend, space):
         if exc.name != "agy_skip":
             raise
         return False
-    return agy_skip.is_on(backend, space)
+    return agy_skip.is_on(backend, space, coordinators=coordinators)
 
 
 def agy_skip_applies(harness, role, backend, space, *, session="subagent", interactive=False):
-    """True when the per-space agy_skip switch applies to a launch.
-
-    Covers only agy task roles (worker, reviewer and its slots, scout, researcher) in a non-interactive subagent
-    session; never coordinator or --interactive, and never pi or claude.
-    """
-    return (harness == "agy" and role in AGY_SKIP_ROLES and session == "subagent"
+    """Coordinator starts are primary sessions. Other interactive panes use neither setting."""
+    if harness != "agy":
+        return False
+    if role == "coordinator":
+        return agy_skip_on(backend, space, coordinators=True)
+    return (role in AGY_SKIP_ROLES and session == "subagent"
             and not interactive and agy_skip_on(backend, space))
 
 

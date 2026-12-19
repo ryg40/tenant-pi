@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { setMeter } from "../shared/quota-meters.mjs";
 import { spawnSync } from "node:child_process";
 import {
-	existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
+	closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -226,7 +226,7 @@ test("install-statusline writes the kit statusLine with record and backup, updat
 	const plan = runInstaller(["plan", "--claude-dir", claudeDir], home);
 	assert.equal(plan.status, 0, plan.stderr);
 	assert.equal(readFileSync(settingsPath, "utf8"), initialText);
-	assert.equal(existsSync(recordPath), false);
+	assert.throws(() => readFileSync(recordPath), { code: "ENOENT" });
 	assert.deepEqual(readdirSync(claudeDir).filter((n) => n.startsWith("settings.json.bak-")), []);
 
 	// apply sets statusLine, creates one backup, writes the record with mode 0600, and keeps existing keys.
@@ -241,8 +241,14 @@ test("install-statusline writes the kit statusLine with record and backup, updat
 	const afterApply = JSON.parse(readFileSync(settingsPath, "utf8"));
 	assert.equal(afterApply.theme, "dark");
 	assert.deepEqual(afterApply.statusLine, expectedValue);
-	assert.deepEqual(JSON.parse(readFileSync(recordPath, "utf8")), { version: 1, statusLine: expectedValue });
-	assert.equal(lstatSync(recordPath).mode & 0o777, 0o600);
+	const readRecord = () => {
+		const fd = openSync(recordPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+		try {
+			assert.equal(fstatSync(fd).mode & 0o777, 0o600);
+			return JSON.parse(readFileSync(fd, "utf8"));
+		} finally { closeSync(fd); }
+	};
+	assert.deepEqual(readRecord(), { version: 1, statusLine: expectedValue });
 	const backupsAfterFirst = readdirSync(claudeDir).filter((n) => n.startsWith("settings.json.bak-"));
 	assert.equal(backupsAfterFirst.length, 1);
 	assert.equal(readFileSync(join(claudeDir, backupsAfterFirst[0]), "utf8"), initialText);
@@ -260,11 +266,13 @@ test("install-statusline writes the kit statusLine with record and backup, updat
 		refreshInterval: 10,
 	};
 	writeFileSync(settingsPath, JSON.stringify({ theme: "dark", statusLine: movedValue }, null, 2) + "\n");
-	writeFileSync(recordPath, JSON.stringify({ version: 1, statusLine: movedValue }, null, 2) + "\n");
+	const movedRecord = openSync(recordPath, constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW);
+	try { writeFileSync(movedRecord, JSON.stringify({ version: 1, statusLine: movedValue }, null, 2) + "\n"); }
+	finally { closeSync(movedRecord); }
 	const moved = runInstaller(["apply", "--claude-dir", claudeDir], home);
 	assert.equal(moved.status, 0, moved.stderr);
 	assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")).statusLine, expectedValue);
-	assert.deepEqual(JSON.parse(readFileSync(recordPath, "utf8")), { version: 1, statusLine: expectedValue });
+	assert.deepEqual(readRecord(), { version: 1, statusLine: expectedValue });
 
 	// remove deletes only the kit's statusLine and records null.
 	const removed = runInstaller(["remove", "--claude-dir", claudeDir], home);
@@ -272,7 +280,7 @@ test("install-statusline writes the kit statusLine with record and backup, updat
 	const afterRemove = JSON.parse(readFileSync(settingsPath, "utf8"));
 	assert.equal(afterRemove.theme, "dark");
 	assert.equal(Object.hasOwn(afterRemove, "statusLine"), false);
-	assert.deepEqual(JSON.parse(readFileSync(recordPath, "utf8")), { version: 1, statusLine: null });
+	assert.deepEqual(readRecord(), { version: 1, statusLine: null });
 });
 
 test("install-statusline preserves a user statusLine unless --replace is passed", (t) => {

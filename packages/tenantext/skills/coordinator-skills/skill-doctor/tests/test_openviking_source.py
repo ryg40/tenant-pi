@@ -133,8 +133,8 @@ class OpenVikingSourceTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         return server
 
-    def configure(self, port, api_key=None):
-        config = {"url": "http://127.0.0.1:%d" % port, "api_key": api_key or self.token}
+    def configure(self, port, token=None):
+        config = {"url": "http://127.0.0.1:%d" % port, "api_key": token or self.token}
         (self.tmp / "ovcli.conf").write_text(json.dumps(config), encoding="utf-8")
 
     def collect(self, out, *extra):
@@ -229,7 +229,7 @@ class OpenVikingSourceTest(unittest.TestCase):
         self.assertEqual(1, len(refused.stderr.strip().splitlines()))
 
         broken = self.token[:16] + "\n" + self.token[16:]
-        self.configure(refusing.server_address[1], api_key=broken)
+        self.configure(refusing.server_address[1], token=broken)
         malformed = self.collect(self.tmp / "malformed", *local)
         self.assertEqual(1, malformed.returncode)
         for part in broken.splitlines():

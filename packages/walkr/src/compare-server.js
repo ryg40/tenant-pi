@@ -81,10 +81,11 @@ const fillPage = (html, values, guide, sections) => fillMarkers(html.replace(/__
 const SESSION_LIST = '<ol id="sessions"></ol>';
 const ROW_COUNT = '<p id="rowCount" role="status"></p>';
 const MORE = '<button type="button" id="more" class="btn-ghost" hidden>';
-const SCRIPT_ELEMENT = /<script\b[^>]*>[\s\S]*?<\/script\s*>/gi;
+// As in the HTML tokenizer, an end tag is </script and then ">", or a space, TAB, LF, FF, CR or "/" and any text up to ">".
+const SCRIPT_ELEMENT = /<script\b[^>]*>[\s\S]*?<\/script(?:[\t\n\f\r /][^>]*)?>/gi;
 
 // Removing a script from the template can join two fragments into another script element.
-function withoutScripts(text) {
+export function withoutScripts(text) {
   let previous;
   do {
     previous = text;
@@ -221,22 +222,22 @@ export function createCompareHandler({ token, root, hosted, platform = process.p
   const classicHtmlPath = path.join(here, "compare.html");
   let classicHtml = null;
   const readClassicHtml = async () => {
-    let info;
+    let handle;
+    let entry;
     try {
-      info = await fs.stat(classicHtmlPath, { bigint: true });
+      handle = await fs.open(classicHtmlPath, "r");
+      const info = await handle.stat({ bigint: true });
+      const key = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+      if (classicHtml?.key === key) return classicHtml.promise;
+      entry = { key, promise: handle.readFile("utf8") };
+      classicHtml = entry;
+      return await entry.promise;
     } catch (error) {
-      classicHtml = null;
+      if (!entry || classicHtml === entry) classicHtml = null;
       throw error;
+    } finally {
+      await handle?.close();
     }
-    const key = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
-    if (classicHtml && classicHtml.key === key) return classicHtml.promise;
-    const entry = { key, promise: null };
-    entry.promise = fs.readFile(classicHtmlPath, "utf8").catch((error) => {
-      if (classicHtml === entry) classicHtml = null;
-      throw error;
-    });
-    classicHtml = entry;
-    return entry.promise;
   };
   // One shared submit function for the private page HTTP route and the local A2UI WebSocket route.
   const submitSession = (sessionId, body) => opened().submit(sessionName(sessionId), body);

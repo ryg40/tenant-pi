@@ -45,7 +45,7 @@ A coordinator that started before this check, and whose record names no handoff 
 
 Two limits stay. An `agy` coordinator has no transcript that `spawn.py` can read, so a line that you paste from Copy Subagents does not count for it: use Start or Copy All for an `agy` coordinator. On Herdr 1, a line that another pane sends by a path other than `ask.py` counts like a line of yours.
 
-An `agy` pane also gets the first message of `spawn.py`, which names its role prompt file. Its launch line tells whether the message was sent. In the full edition, when `agy_skip.py` is on for the space, `herdr-role-set` starts `agy` task-role panes (never coordinator launches or handoffs) with `--dangerously-skip-permissions` and session-only folder trust for the terminal's real working directory, and sets `"agy_skip": true` in its dry-run and real-run launch JSON.
+An `agy` pane also gets the first message of `spawn.py`, which names its role prompt file. Its launch line tells whether the message was sent. In the full edition, `agy_skip.py` has separate settings per space for task panes and coordinator panes (`--coordinators`). A staged handoff uses the coordinator setting when `spawn.py` starts the successor. For each enabled launch, `herdr-role-set` starts `agy` with `--dangerously-skip-permissions` and session-only folder trust for the terminal's real working directory, and sets `"agy_skip": true` in its dry-run and real-run launch JSON.
 
 ## The model keys
 

@@ -62,8 +62,9 @@ APP_TYPES = {
     '.woff2': 'font/woff2',
     '.webmanifest': 'application/manifest+json',
 }
-# A <script> element of the fallback page: its attributes and its exact text.
-SCRIPT_ELEMENT = re.compile(r'<script(?P<attrs>(?:\s[^>]*)?)>(?P<text>.*?)</script\s*>', re.S | re.I)
+# A <script> element of the fallback page: its attributes and its exact text. As in the HTML tokenizer, an end tag is
+# </script and then ">", or a space, TAB, LF, FF, CR or "/" and any text up to ">".
+SCRIPT_ELEMENT = re.compile(r'<script(?P<attrs>(?:\s[^>]*)?)>(?P<text>.*?)</script(?:[\t\n\f\r /][^>]*)?>', re.S | re.I)
 # Any `/_app/...` asset reference inside `200.html` (link hrefs and boot dynamic imports, ignoring query/fragment).
 APP_ASSET_REF = re.compile(r'''(?P<quote>["'])(?P<path>/_app/[^"'\s?#]+)(?:[?#][^"'\s]*)?(?P=quote)''')
 # Safe RFC 8288 Link target path: origin-relative, no whitespace, angle brackets, delimiters, query, or fragment.

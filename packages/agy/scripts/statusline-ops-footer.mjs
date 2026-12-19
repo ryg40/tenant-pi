@@ -288,6 +288,10 @@ const inside = (root, path) => {
  * boundary of ~/.gemini/antigravity-cli/: below it, only brain/<id>/.system_generated/logs/transcript.jsonl.
  */
 export function transcriptAllowed(path, home = HOME) {
+  return Boolean(allowedTranscriptPath(path, home));
+}
+
+function allowedTranscriptPath(path, home) {
   if (typeof path !== "string" || !path || !path.endsWith(".jsonl")) return false;
   const root = join(home, ".gemini", "antigravity-cli");
   const roots = [...new Set([resolve(root), realOrResolved(root)])];
@@ -298,25 +302,32 @@ export function transcriptAllowed(path, home = HOME) {
       && parts[1] !== "." && parts[2] === ".system_generated" && parts[3] === "logs" && parts[4] === "transcript.jsonl";
   });
   let real;
-  try { real = realpathSync(path); } catch { return false; }
-  return ok(resolve(path)) && ok(real);
+  try { real = realpathSync(path); } catch {
+    // A broken link is not a missing transcript: discard any previous scan.
+    try { readlinkSync(path); return false; } catch { return undefined; }
+  }
+  return ok(resolve(path)) && ok(real) ? real : false;
 }
 
 /**
- * Read the new complete lines of the agy transcript. A path that is a link, not a regular file or outside the
- * boundary (transcriptAllowed) is not opened. A new file at the path (another dev or inode) or a shorter file starts
- * a fresh scan.
+ * Read new complete lines only from a regular file inside the transcript boundary. Do not follow a final link.
+ * A new file at the path (another dev or inode) or a shorter file starts a fresh scan.
  */
 export function scanTranscript(path, previous, home = HOME) {
   let scan = previous && previous.path === path ? previous : freshScan(path);
-  let info;
-  try { info = lstatSync(path); } catch { return scan; }
-  if (info.isSymbolicLink() || !info.isFile() || !transcriptAllowed(path, home)) return freshScan(path);
+  const real = allowedTranscriptPath(path, home);
+  if (real === undefined) return scan;
+  if (!real) return freshScan(path);
   let fd;
-  try { fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); } catch { return freshScan(path); }
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return freshScan(path); }
   try {
+    // Check the opened file against the allowed real path, even if a parent link changed during open.
     const opened = fstatSync(fd);
-    if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino) return freshScan(path);
+    let info;
+    try { info = lstatSync(real); } catch { return freshScan(path); }
+    if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino || real !== allowedTranscriptPath(path, home)) {
+      return freshScan(path);
+    }
     const size = opened.size;
     if (scan.dev !== opened.dev || scan.ino !== opened.ino || size < scan.offset) {
       scan = freshScan(path);

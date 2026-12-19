@@ -1,4 +1,5 @@
 // GENERATED FROM examples/agent-hook-plugin/lib. DO NOT EDIT.
+// The tenant-pi kit changed this file: Private backups, atomic replacement and a concurrent edit check. See ../README.md.
 /**
  * Interactive ovcli.conf setup wizard shared by the OpenViking memory plugins.
  *
@@ -11,8 +12,12 @@
  * merge-write (never drop unknown fields), back up the previous file, 0600.
  */
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
-import { dirname } from "node:path";
+import { randomUUID } from "node:crypto";
+import {
+  closeSync, constants, mkdirSync, openSync, readFileSync, realpathSync,
+  renameSync, unlinkSync, writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { loadCredentialFiles } from "./credentials.mjs";
 
@@ -26,11 +31,56 @@ function maskSecret(value) {
   return `${s.slice(0, 4)}…${s.slice(-4)} (${s.length} chars)`;
 }
 
-function readJsonSafe(path) {
+function loadConfig(path) {
+  let resolved, bytes;
   try {
-    return JSON.parse(readFileSync(path, "utf-8"));
+    resolved = realpathSync(path);
+    bytes = readFileSync(resolved, { flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK });
+  } catch (err) {
+    if (err.code === "ENOENT") return { current: {} };
+    throw err;
+  }
+  let current = {};
+  try {
+    current = JSON.parse(bytes.toString("utf8"));
   } catch {
-    return {};
+    // Keep the original bytes for the backup even when the JSON is invalid.
+  }
+  return { current, resolved, bytes };
+}
+
+function checkUnchanged(path, previous) {
+  const bytes = readFileSync(previous.resolved, {
+    flag: constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  });
+  if (!bytes.equals(previous.bytes) || realpathSync(path) !== previous.resolved) {
+    throw new Error("Config changed during setup; run setup again.");
+  }
+}
+
+function saveConfig(path, previous, next) {
+  const data = Buffer.from(`${JSON.stringify(next, null, 2)}\n`);
+  if (!previous.bytes) {
+    writeFileSync(path, data, { flag: "wx", mode: 0o600 });
+    return;
+  }
+  checkUnchanged(path, previous);
+  writeFileSync(`${path}.bak.${Date.now()}`, previous.bytes, { flag: "wx", mode: 0o600 });
+
+  // Stage beside the resolved target so the rename keeps a config symlink intact.
+  const temp = join(dirname(previous.resolved), `.ovcli-${randomUUID()}.tmp`);
+  const fd = openSync(temp, "wx", 0o600);
+  try {
+    try {
+      writeFileSync(fd, data);
+    } finally {
+      closeSync(fd);
+    }
+    checkUnchanged(path, previous);
+    renameSync(temp, previous.resolved);
+  } catch (err) {
+    try { unlinkSync(temp); } catch { /* Preserve the original error. */ }
+    throw err;
   }
 }
 
@@ -43,7 +93,8 @@ export async function runSetupWizard({
   // path (OPENVIKING_CLI_CONFIG_FILE, else ~/.openviking/ovcli.conf).
   const { cliPath, cliPathCandidate } = loadCredentialFiles(env);
   const targetPath = cliPath || cliPathCandidate;
-  const current = readJsonSafe(targetPath);
+  const previous = loadConfig(targetPath);
+  const { current } = previous;
   const rl = createInterface({ input, output });
   const say = (line = "") => output.write(`${line}\n`);
 
@@ -96,15 +147,7 @@ export async function runSetupWizard({
     }
 
     mkdirSync(dirname(targetPath), { recursive: true });
-    if (existsSync(targetPath)) {
-      copyFileSync(targetPath, `${targetPath}.bak.${Date.now()}`);
-    }
-    writeFileSync(targetPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-    try {
-      chmodSync(targetPath, 0o600);
-    } catch {
-      /* best effort on platforms without chmod semantics */
-    }
+    saveConfig(targetPath, previous, next);
     say(`Written: ${targetPath}`);
     say("The stdio MCP proxy and hooks pick this up on the next harness start.");
     return { written: true, path: targetPath };

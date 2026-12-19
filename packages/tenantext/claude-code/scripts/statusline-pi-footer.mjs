@@ -71,7 +71,7 @@
  *   PI_FOOTER_NO_REFRESH 1: start no background refresh run (for offline tests)
  *   PI_FOOTER_DEBUG      1: print the error before the fallback output
  */
-import { closeSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { codexCache, codexSources, refreshCodexReading, visibleCodexReading } from "./codex-cache.mjs";
 import { meterEnabled } from "./quota-meters.mjs";
@@ -120,26 +120,26 @@ function removeOldTemporaries(now) {
     try { if (now - statSync(join(CACHE, name)).mtimeMs > 3_600_000) unlinkSync(join(CACHE, name)); } catch { /* Another run removed it. */ }
   }
 }
-/** A lock older than this is from a killed run. The longest background run (Codex: 16 s) stays far below it. */
-const LOCK_STALE_MS = 120_000;
 /**
- * Run `task` only when no other process of the host holds the lock `<name>.lock` (an exclusive create). A busy lock, or a
- * cache folder that cannot be written, gives no run: then no request.
+ * Use the same flock as agy. The lock on the inherited file description lasts until close, even on a crash.
+ * Never remove the lock file: another refresh may already hold its own descriptor for it.
  */
 async function withLock(name, task) {
   const path = join(CACHE, `${name}.lock`);
   let fd;
-  try { fd = openSync(path, "wx", 0o600); }
-  catch (error) {
-    if (error?.code !== "EEXIST") return undefined;
-    try {
-      if (Date.now() - statSync(path).mtimeMs < LOCK_STALE_MS) return undefined;
-      unlinkSync(path);
-      fd = openSync(path, "wx", 0o600);
-    } catch { return undefined; }
-  }
-  closeSync(fd);
-  try { return await task(); } finally { try { unlinkSync(path); } catch { /* Removed as stale. */ } }
+  try {
+    fd = openSync(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+  } catch { return undefined; }
+  try {
+    if (!fstatSync(fd).isFile()) return undefined;
+    const options = { stdio: ["ignore", "ignore", "ignore", fd], timeout: 1000, killSignal: "SIGKILL" };
+    let lock = spawnSync("/usr/bin/flock", ["-n", "3"], options);
+    if (lock.error?.code === "ENOENT") {
+      lock = spawnSync("python3", ["-IS", "-c", "import fcntl; fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)"], options);
+    }
+    if (lock.status !== 0) return undefined;
+    return await task();
+  } finally { closeSync(fd); }
 }
 
 /** The status line command has no terminal of its own. The width comes from the terminal of the nearest ancestor that has one. */
@@ -230,12 +230,14 @@ function handleEntry(scan, entry) {
 /** Read only the lines that are new since the last run. */
 function scanTranscript(path, previous) {
   let scan = previous && previous.path === path ? previous : freshScan(path);
-  let size;
-  try { size = statSync(path).size; } catch { return scan; }
-  if (size < scan.offset) scan = freshScan(path);
-  if (size === scan.offset) return scan;
-  const fd = openSync(path, "r");
+  let fd;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK); } catch { return scan; }
   try {
+    const info = fstatSync(fd);
+    if (!info.isFile()) return scan;
+    const size = info.size;
+    if (size < scan.offset) scan = freshScan(path);
+    if (size === scan.offset) return scan;
     const chunk = Buffer.alloc(Math.min(4 * 1024 * 1024, size - scan.offset));
     let carry = Buffer.alloc(0), position = scan.offset;
     while (position < size) {

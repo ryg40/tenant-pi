@@ -1,3 +1,4 @@
+// The tenant-pi kit changed this file: MCP tool-call timeout tests. See ../README.md.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";

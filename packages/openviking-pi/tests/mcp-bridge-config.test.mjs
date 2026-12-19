@@ -1,3 +1,4 @@
+// The tenant-pi kit changed this file: Local test home and MCP tool-call timeout settings tests. See ../README.md.
 /** MCP and REST share the resolved server, credentials and actor peer. */
 
 // First: the modules below read the home as they load.

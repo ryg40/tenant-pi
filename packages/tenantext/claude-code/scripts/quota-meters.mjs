@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
 const parts = [".local", "state", "tenant-pi", "quota-meters"];
@@ -37,12 +37,11 @@ function checkFile(info) {
 }
 
 function read(path, retries = 3) {
-	const info = lstatSync(path, { throwIfNoEntry: false });
-	if (!info) return "default";
-	if (!info.isFile()) unsafe();
-	const fd = openSync(path, flags);
+	let fd;
+	try { fd = openSync(path, flags); }
+	catch (error) { if (error.code === "ENOENT") return "default"; throw error; }
 	try {
-		// A concurrent command may replace the file between stat and open. Validate the opened file itself.
+		// A concurrent command may have replaced the file since open.
 		const file = fstatSync(fd);
 		if (file.nlink === 0 && retries) return read(path, retries - 1);
 		checkFile(file);

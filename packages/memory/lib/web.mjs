@@ -9,9 +9,10 @@
 // header X-Tenant-Servr-Parent. Only the parent server knows it, and it adds
 // the header itself; a browser never gets it.
 
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { maxHeaderSize } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { publicError, SourceError } from './model.mjs';
@@ -56,13 +57,13 @@ const CSP = [
 ].join('; ');
 
 export function createHandler({ hub, auth, parentSecret = null, allowedHosts = [], log = () => {} }) {
-  const expected = auth ? digest(`${auth.user}:${auth.password}`) : null;
-  const parent = parentSecret ? digest(parentSecret) : null;
+  const expected = auth ? fixedWidth(`${auth.user}:${auth.password}`) : null;
+  const parent = parentSecret ? fixedWidth(parentSecret) : null;
 
   function fromParent(req) {
-    if (!parent) return true;
+    if (!parentSecret) return true;
     const given = req.headers['x-tenant-servr-parent'];
-    return typeof given === 'string' && timingSafeEqual(digest(given), parent);
+    return typeof given === 'string' && sameSecret(given, parent);
   }
   const hosts = new Set(allowedHosts.map((h) => h.toLowerCase()));
 
@@ -74,14 +75,13 @@ export function createHandler({ hub, auth, parentSecret = null, allowedHosts = [
   }
 
   function authorized(req) {
-    if (!expected) return true;
+    if (!auth) return true;
     const header = req.headers.authorization ?? '';
     const m = header.match(/^Basic ([A-Za-z0-9+/]+={0,2})$/i);
     if (!m) return false;
     const bytes = Buffer.from(m[1], 'base64');
     if (bytes.toString('base64') !== m[1]) return false;
-    const given = digest(bytes.toString('utf8'));
-    return timingSafeEqual(given, expected);
+    return sameSecret(bytes.toString('utf8'), expected);
   }
 
   return async function handle(req, res) {
@@ -273,6 +273,25 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-function digest(text) {
-  return createHash('sha256').update(text, 'utf8').digest();
+// No request value is longer than the header limit of Node. Its UTF-8 form is at most twice as long, and the UTF-8
+// form of a decoded Basic credential at most 2.25 times. So three times the limit holds any value of a request.
+const SECRET_WIDTH = 3 * maxHeaderSize;
+
+/** `text` as UTF-8 in a buffer of one fixed width, its byte length first; null when no request value is that long. */
+function fixedWidth(text) {
+  const bytes = Buffer.from(text, 'utf8');
+  if (bytes.length > SECRET_WIDTH) return null;
+  const out = Buffer.alloc(4 + SECRET_WIDTH);
+  out.writeUInt32BE(bytes.length);
+  bytes.copy(out, 4);
+  return out;
+}
+
+/**
+ * Whether the request value `given` equals a secret in its fixed-width form. Both buffers have the one width, so
+ * timingSafeEqual takes the same time whatever the secret and its length are. No hash: nothing is stored.
+ */
+function sameSecret(given, secret) {
+  const value = fixedWidth(given);
+  return value !== null && secret !== null && timingSafeEqual(value, secret);
 }

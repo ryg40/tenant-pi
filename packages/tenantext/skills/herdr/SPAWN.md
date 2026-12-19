@@ -759,17 +759,16 @@ An overview for people, with a picture of the Herdr app, is in
   `ok: true` and the terminal address, and the run goes on. Check
   `first_message` before a task goes to the pane: for `"not sent"`, read
   the terminal and send the first message by hand if it is needed.
-- In the full edition, when `agy_skip.py` is on for the space on `core`,
-  `herdr-role-set` applies the same skip-permissions rules as `spawn.py`
-  (section 3b) to each `agy` task-role launch (`worker`, `reviewer`, `scout`,
-  `researcher`): `--dangerously-skip-permissions` and session-only
+- In the full edition, `herdr-role-set` checks the space's separate `agy_skip.py`
+  settings for task and coordinator launches on `core`. Each enabled launch
+  uses the rules of `spawn.py` (section 3b): `--dangerously-skip-permissions` and session-only
   `--settings '{"trustedWorkspaces":["<real cwd>"]}'` from the terminal's
   existing absolute working directory (never the helper's own `cwd`), and sets
   `"agy_skip": true` on each affected entry in `--dry-run` `launch` and on the
   real-run `launch` line. A missing, relative or non-directory terminal `cwd`
   refuses the launch; a working directory change on the pre-send `hc get`
-  skips the terminal. Coordinator launches, coordinator handoffs, and `pi` or
-  `claude` launches do not change.
+  skips the terminal. Staging a handoff starts nothing. The successor uses the
+  coordinator setting at launch. Neither setting affects `pi` or `claude`.
 - Dry run prints one preview JSON line on stdout (including `launch` and
   `skip`). A real run writes only finished `launch`/`handoff_staged`/`role_models` action lines
   (`ok: true`) and the final summary line on stdout, with one plain line on
@@ -1044,6 +1043,8 @@ An overview for people, with a picture of the Herdr app, is in
 
 ### Coordinator handoff
 
+In the full edition, `handoff.py` starts an `agy` successor through `spawn.py --role coordinator`. Only the coordinator setting of its space applies (section 3b).
+
 A handoff transfers coordinator ownership only and closes the old pane after a confirmed handoff; use a worker pane for delegated edits and a reviewer pane for review. To hand your work to the next coordinator session, use the command `/handoff_coordinator`, or do these steps in this order:
 
 1. Run `python3 $S/handoff.py --check-caller` before all other preparation. It checks the role of the calling pane on both backends, prints `role=...`, and starts or writes nothing. On exit 0 (`role=coordinator`), continue. On exit 2 with `role=none` (no coordinator record yet), continue; step 3 runs `init.py`. On exit 10 (a task role), stop at once: write no file and close no pane. On any other exit, stop and report its line.
@@ -1192,21 +1193,22 @@ python3 $S/spawn.py --harness agy --role worker --thinking high --cwd "$PWD"    
   `spawn.py` at its limit (600 seconds for `agy`) or on a cancel, and names
   the pane and its close command.
 - By default, `spawn.py` gives no `--dangerously-skip-permissions`, no `--settings` and no `--mode`.
-  In the full edition, when `agy_skip.py` is on for the space of the new pane,
-  `spawn.py` (and `herdr-role-set` on `core`, section "Role set launch") adds `--dangerously-skip-permissions` and
-  `--settings '{"trustedWorkspaces":["<real cwd>"]}'` (session-only, never
-  saved) for `agy` task roles (`worker`, `reviewer`, `scout`, `researcher`;
-  never `coordinator` or `--interactive`), and sets `"agy_skip": true` in the
-  JSON launch object (`SKILL.md`, "Skip permissions on agy task panes"). When the
+  In the full edition, `agy_skip.py on --owner-word` covers task roles without `--interactive`.
+  The separate `on --coordinators --owner-word` covers coordinator starts, including handoffs.
+  When the setting for the role is on in the new pane's space, `spawn.py` adds
+  `--dangerously-skip-permissions` and `--settings '{"trustedWorkspaces":["<real cwd>"]}'` for this session only.
+  It sets `"agy_skip": true` in the launch JSON (`SKILL.md`, "Skip permissions on agy panes"). When the
   caller already gives `--dangerously-skip-permissions`, `spawn.py` adds no
   duplicate. When the caller gives `--settings`, `spawn.py` merges
   `trustedWorkspaces` into an inline JSON object and exits 2 without starting a
   pane for a file path, invalid JSON or a conflicting setting.
   Warning: with `--dangerously-skip-permissions`, `agy` runs each command
   except its built-in denylist, and reads and writes outside the work folder go
-  through without a question; the session-only trust entry also means the owner
-  no longer sees the trust question for task panes in a space with the switch
-  on. Native arguments after
+  through without a question. The owner sees no folder trust question for these panes.
+  A coordinator holds the owner's approvals. With the coordinator setting on, only
+  its role prompt requires a stop before a push, a deploy or a deletion.
+  A running coordinator gets the arguments only at its next start.
+  Native arguments after
   `--` go to `agy`, for example `-- --mode plan`. `spawn.py` refuses `-p`,
   `--print`, `--prompt`, `-i`, `--prompt-interactive` and `acp`, also after
   `--`: exit 2. It refuses these modes in each spelling (for example
@@ -1280,8 +1282,7 @@ of agy permission cards").
 - Start only the official `agy` program, with its own sign-in.
 - The skill never reads, copies or reuses the Antigravity login. The only
   file under `~/.gemini/` that a script opens is the transcript above: no
-  credential file, no token, no settings file. When `agy_skip.py` is on for a
-  space, `spawn.py` and `herdr-role-set` pass only a session-only `--settings` argument on the
+  credential file, no token, no settings file. When either `agy_skip.py` setting applies, `spawn.py` and `herdr-role-set` pass only a session-only `--settings` argument on the
   command line and still never read or change the saved `agy` settings file.
 - No script of the skill puts `agy -p` (`--print`) or `agy acp` behind a
   model endpoint or uses them at all.

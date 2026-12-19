@@ -1,3 +1,4 @@
+// The tenant-pi kit changed this file: Local test home. See ../README.md.
 /** The local fork's defaults, end to end: the extension against a fake server. */
 
 // First: the modules below read the home as they load.

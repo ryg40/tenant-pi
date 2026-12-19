@@ -2,6 +2,7 @@
 name: ov-experience-memory
 description: Retrieve and apply OpenViking Experience memories through the Agent runtime's generic OpenViking search and read tools. Use before or during executable, multi-step, or tool-based work such as coding, file or data changes, configuration, deployment, workflow execution, and failure recovery when prior operational guidance could improve reliability. Do not use for casual chat or simple factual questions.
 ---
+<!-- The tenant-pi kit changed this file: Stop rule for Experience searches. See ../../README.md. -->
 
 # OpenViking Experience Memory
 

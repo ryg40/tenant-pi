@@ -90,7 +90,7 @@ class Backend(unittest.TestCase):
             path = os.path.join(bin_dir, name)
             with open(path, "w", encoding="utf-8") as f:
                 f.write(FAKE.format(python=sys.executable))
-            os.chmod(path, 0o755)
+            os.chmod(path, 0o700)
         self.handoff = os.path.join(self.root, "handoff.md")
         with open(self.handoff, "w", encoding="utf-8") as f:
             f.write("# Handoff\n\nState of the work.\n")

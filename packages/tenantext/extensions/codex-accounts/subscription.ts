@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { CLOCK_SKEW_MS, parseZonedTimestamp, periodState, type PeriodState } from "../../src/period-end.ts";
 
 /** Bounds on the work that one malformed or hostile token file can cause. */
@@ -51,8 +51,22 @@ function idTokenClaims(token: unknown): Record<string, unknown> | undefined {
 export function readSubscription(path: string, now = Date.now()): CodexSubscription {
 	const unavailable: CodexSubscription = { collectedAt: new Date(now).toISOString(), source: "token-file", state: "unavailable" };
 	try {
-		if (statSync(path).size > MAX_TOKEN_FILE_BYTES) return unavailable;
-		const file = record(JSON.parse(readFileSync(path, "utf8")));
+		const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+		let file: Record<string, unknown> | undefined;
+		try {
+			const info = fstatSync(fd);
+			if (!info.isFile() || info.size > MAX_TOKEN_FILE_BYTES) return unavailable;
+			// Bound the read even if a writer grows the file after fstat.
+			const bytes = Buffer.alloc(info.size + 1);
+			let used = 0;
+			while (used < bytes.length) {
+				const n = readSync(fd, bytes, used, bytes.length - used, null);
+				if (!n) break;
+				used += n;
+			}
+			if (used > info.size) return unavailable;
+			file = record(JSON.parse(bytes.toString("utf8", 0, used)));
+		} finally { closeSync(fd); }
 		const data = record(file?.tokens) ?? file;
 		const auth = record(idTokenClaims(data?.id_token)?.[AUTH_CLAIM]);
 		if (!data || !auth) return unavailable;

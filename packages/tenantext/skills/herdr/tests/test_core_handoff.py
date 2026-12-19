@@ -1424,7 +1424,7 @@ time.sleep(60)
                 "print(json.dumps(term))\n")
         with open(os.path.join(tools, "herdr-core"), "w", encoding="utf-8") as f:
             f.write(fake)
-        os.chmod(os.path.join(tools, "herdr-core"), 0o755)
+        os.chmod(os.path.join(tools, "herdr-core"), 0o700)
         # Only the sender runs the steps: the root runs `-c`, and the watchdog no longer has HANDOFF_TEST_DRIVER.
         # The sender reports the processes, then the receipt A, then waits on the test pipe (its stdin).
         driver = ("import os, sys\n"

@@ -1966,6 +1966,59 @@ test("with two columns, the top tile of the second column starts open and a fold
   assert.equal(open("d"), false, "the folded tile stays folded when it becomes the top tile of the second column");
 });
 
+/**
+ * JSDOM has no layout. This stub loads `html` into the preview frame of one item and gives it a document of
+ * `contentHeight` CSS px: the frame view is as high as the frame (the wrapper height at its zoom), and the document is
+ * the higher of the content and the view. It returns the wrapper and a reader of the inner vertical scroll.
+ */
+function loadFramedPreview(win, itemNode, html, contentHeight) {
+  const wrap = itemNode.querySelector('[data-a2ui-id="preview-wrap"]');
+  const frame = itemNode.querySelector('[data-a2ui-id="preview-frame"]');
+  const zoom = () => (wrap.dataset.zoom === "fit" ? Number(wrap.style.getPropertyValue("--zoom") || 1) : Number.parseFloat(wrap.dataset.zoom) / 100);
+  const view = () => Number.parseFloat(frame.style.height) || (Number.parseFloat(wrap.style.height) || 300) / zoom();
+  const fdoc = frame.contentDocument;
+  fdoc.open();
+  fdoc.write(html);
+  fdoc.close();
+  const root = fdoc.documentElement;
+  Object.defineProperty(fdoc, "readyState", { get: () => "complete" });
+  Object.defineProperty(root, "scrollHeight", { get: () => Math.max(contentHeight, view()) });
+  Object.defineProperty(root, "clientHeight", { get: () => view() });
+  Object.defineProperty(frame.contentWindow, "innerHeight", { get: () => view() });
+  Object.defineProperty(wrap, "clientWidth", { get: () => 900 });
+  frame.dispatchEvent(new win.Event("load"));
+  return { wrap, innerScroll: () => root.scrollHeight - root.clientHeight };
+}
+
+test("a component preview with fit content gets a frame at the height of its whole document, with no scroll inside", async (t) => {
+  const f = await setup(t);
+  const s = await serve(t, f);
+  const body = componentRequest("fit-content");
+  body.items[0].preview.fit = "content";
+  const made = await created(s, body);
+  const { doc, dom } = await bootPage(t, s, made.path);
+  const item = doc.querySelector('[data-item="banner"]');
+  // Higher than the old frame limit of 1200 px.
+  const { wrap, innerScroll } = loadFramedPreview(dom.window, item, "<!doctype html><body><p>Tall status view</p></body>", 2600);
+  assert.equal(wrap.style.height, "2600px", "the frame takes the height of the whole document");
+  assert.equal(innerScroll(), 0, "the document does not scroll inside the frame");
+
+  item.querySelector('button[data-a2ui-id="preview-z-full"]').click();
+  assert.equal(wrap.style.height, "650px", "at 25% the frame takes the height of the document at that zoom");
+  assert.equal(innerScroll(), 0, "no scroll inside the frame at 25%");
+});
+
+test("a component preview without fit keeps the frame that fills its tile", async (t) => {
+  const f = await setup(t);
+  const s = await serve(t, f);
+  const made = await created(s, componentRequest("fill-tile"));
+  const { doc, dom } = await bootPage(t, s, made.path);
+  const item = doc.querySelector('[data-item="banner"]');
+  const { wrap } = loadFramedPreview(dom.window, item, "<!doctype html><body><p>Banner</p></body>", 2600);
+  assert.equal(item.closest('[data-a2ui-id^="slot-"]').dataset.fill, "true", "the tile fills the board height");
+  assert.equal(wrap.style.height, "", "the frame takes the free height of the tile, not the height of its document");
+});
+
 test("Feedback server grants same-origin CSP without scripts to current-round option overviews and keeps archived round overviews opaque", async (t) => {
   const f = await setup(t);
   const s = await serve(t, f);

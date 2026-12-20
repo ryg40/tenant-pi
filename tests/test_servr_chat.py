@@ -1275,6 +1275,15 @@ class ChatPwaTests(unittest.TestCase):
             return []
         return [json.loads(line)['argv'] for line in path.read_text(encoding='utf-8').splitlines() if line]
 
+    def test_logout_page_forbids_storage(self):
+        status, headers, _ = request(self.port, '/logout', host=self.public_name, headers=self.session, token=False)
+        self.assertEqual(200, status)
+        self.assertIn('no-store', {part.strip().lower() for part in headers['cache-control'].split(',')})
+
+        status, headers, _ = request(self.port, '/logout', headers=self.session, token=False)
+        self.assertEqual(303, status)
+        self.assertIn('"cache"', {part.strip() for part in headers.get('clear-site-data', '').split(',')})
+
     def test_screen_fallback_sends_no_command_other_than_screen(self):
         self.assertEqual(401, request(self.port, '/chat/screen/t7', token=False)[0])
         self.assertEqual(405, request(self.port, '/chat/screen/t7', method='POST', headers=self.session, token=False)[0])
@@ -4069,15 +4078,15 @@ class ChatAppShellContractTests(unittest.TestCase):
         for address in ('loopback', 'public', 'serve'):
             status, headers, body, _ = get('/chat', address)
             pages[address] = body.decode('utf-8')
-            self.assertEqual((200, 'no-cache', src_hash), (status, headers.get('cache-control'),
-                                                          headers.get('x-servr-app-version')), address)
+            self.assertEqual((200, src_hash), (status, headers.get('x-servr-app-version')), address)
+            self.assertIn('no-store', {part.strip().lower() for part in headers['cache-control'].split(',')}, address)
             csp = headers.get('content-security-policy') or ''
             self.assertIn(expected_hash, csp, address)
             for part in ("img-src 'self'", "worker-src 'self'", "manifest-src 'self'"):
                 self.assertIn(part, csp, address)
             text = pages[address]
             self.assertIn('build-one', text)
-            self.assertIn('<script src="/static/chat-theme.js"></script>', text)
+            self.assertRegex(text, r'<script\b[^>]*\ssrc="/static/chat-theme\.js\?v=[0-9a-f]+"')
             self.assertNotIn('/static/theme.js', text)
             self.assertIn('interactive-widget=resizes-content', text)
             self.assertIn('<meta name="theme-color" content="#1a1446">', text)

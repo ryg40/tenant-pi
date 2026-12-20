@@ -40,6 +40,7 @@ Write detailed, deterministic instructions so the runner acts as a fast renderer
    - No `<script>`, no external links/fonts/images, no forms (the sandboxed iframe blocks scripts and network).
    - Keep concept overviews compact (clear visual diagram or annotated layout box, readable on a light neutral surface). The page frame starts 480 px high for an `overview` and 640 px for a `preview`.
    - To start one frame at another height, put `"height"` (whole pixels, 160 to 1200) in that `preview` or `overview` object, beside `format` and `content`.
+   - To show a whole HTML `component` preview with no scroll inside its frame, put `"fit": "content"` in that `preview` object in place of `"height"`.
 2. Write the session JSON file and run:
    ```sh
    {{LOCAL_FEEDBACK_COMMAND}} create '/absolute/request.json'

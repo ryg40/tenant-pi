@@ -66,6 +66,8 @@ const summary = normalized.items.map((item) => ({
     expandable: o.expandable,
   })),
   previewFormat: item.preview?.format,
+  previewFit: item.preview?.fit ?? null,
+  previewHeight: item.preview?.height ?? null,
 }));
 process.stdout.write(JSON.stringify({ layout: normalized.layout, previous: normalized.previous ?? null, items: summary }));
 """
@@ -86,7 +88,12 @@ const out = body.items.map((entry) => {
   const kind = kinds.get(entry.itemId);
   return { itemId: entry.itemId, ...normalizeRoundContent({ itemId: entry.itemId, kind }, entry) };
 });
-process.stdout.write(JSON.stringify({ actionId: body.actionId, count: out.length, itemIds: out.map((x) => x.itemId) }));
+process.stdout.write(JSON.stringify({
+  actionId: body.actionId,
+  count: out.length,
+  itemIds: out.map((x) => x.itemId),
+  previewFits: Object.fromEntries(out.filter((x) => x.preview).map((x) => [x.itemId, x.preview.fit ?? null])),
+}));
 """
 
 
@@ -314,6 +321,9 @@ class CatchUpPageTests(unittest.TestCase):
                 self.assertEqual(by_id[comp_id]["actions"], "accept-only")
                 self.assertEqual(by_id[comp_id]["tileWidth"], "full")
                 self.assertEqual(by_id[comp_id]["previewFormat"], "html")
+            # Each component view asks Walkr to size its frame to the whole document, so the view never scrolls inside.
+            for comp_id in ("waits", "happened", "status", "tickets"):
+                self.assertEqual(by_id[comp_id]["previewFit"], "content", comp_id)
 
             self.assertEqual(by_id["tickets"]["kind"], "component")
             self.assertEqual(by_id["tickets"]["actions"], "accept-revise")
@@ -512,7 +522,8 @@ class CatchUpPageTests(unittest.TestCase):
                 "rows": [
                     {"ticket": "#42 Export crash", "score": 9, "status": "running", "reason": "Blocks user export"},
                     {"ticket": "#50 Extra theme", "score": 2, "status": "waits", "reason": "Polish off the path"},
-                ]
+                ],
+                "height": 900,
             },
             "calls": [make_call("call-smoke", "Run the live smoke test?")],
         }
@@ -525,6 +536,10 @@ class CatchUpPageTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             vt = self.validate_create_offline(rev_dir / "request.json")
             self.assertEqual(["thread", "scores", "call-smoke"], [i["itemId"] for i in vt["items"]])
+            # The thread view fits its content; a height in the facts keeps its meaning and takes the place of the fit.
+            vt_by_id = {i["itemId"]: i for i in vt["items"]}
+            self.assertEqual((vt_by_id["thread"]["previewFit"], vt_by_id["thread"]["previewHeight"]), ("content", None))
+            self.assertEqual((vt_by_id["scores"]["previewFit"], vt_by_id["scores"]["previewHeight"]), (None, 900))
 
             # In-place revision payload (decision + refusal receipt on tickets)
             rev_data = {
@@ -540,6 +555,7 @@ class CatchUpPageTests(unittest.TestCase):
             rev_payload = json.loads((rev_dir / "round-rev-2.json").read_text(encoding="utf-8"))
             vr = self.validate_round_offline(rev_payload, {"call-smoke": "decision", "tickets": "component"})
             self.assertEqual(vr["itemIds"], ["call-smoke", "tickets"])
+            self.assertEqual(vr["previewFits"], {"tickets": "content"}, "a revised view fits its content too")
 
     def test_html_escaping_and_literal_braces_are_safe(self):
         data = sample_project_data()

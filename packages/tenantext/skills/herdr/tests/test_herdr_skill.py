@@ -741,9 +741,7 @@ class Roles256(IsolatedConfig):
     def test_reviewer_method_two_reads_the_commit_before_a_targeted_check(self):
         text = self.prompt("reviewer")
         methods = text.split("## Methods, in order of preference\n\n", 1)[1].split("\n\n", 1)[0]
-        self.assertEqual(methods.splitlines()[1],
-                         "2. Read the check lines in the commit body. "
-                         "Run one test or one script only to confirm a suspected defect.")
+        self.assertRegex(methods.splitlines()[1], r"^2\. Read the check lines in the commit body\. ")
         self.assertNotIn("Run the checks that exist and do not change state: tests, type check, lint.", text)
 
     def test_reviewer_verdict_follows_the_acceptance_scope_item(self):

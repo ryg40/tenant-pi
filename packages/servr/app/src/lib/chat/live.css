@@ -511,7 +511,8 @@
   font: var(--t-sm)/1.4 var(--sans);
 }
 .chat .owner-rail-slot .a2-input::placeholder { color: var(--chat-faint); opacity: 1; }
-.chat .owner-rail-slot .a2-input:focus { border-color: var(--chat-select); outline: none; }
+.chat .owner-rail-slot .a2-input:focus { border-color: var(--chat-select); }
+.chat .owner-rail-slot .a2-input:focus-visible { outline: 2px solid var(--chat-ring); outline-offset: 2px; }
 .chat .owner-rail-slot .a2-input:read-only {
   background: var(--chat-muted);
   color: var(--chat-muted-foreground);

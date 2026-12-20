@@ -232,6 +232,7 @@ def document(data, when):
     return ('<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
             f'<meta name="{TIME_META}" content="{e(when)}">\n<meta name="{HOST_META}" content="{e(host)}">\n'
             '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+            '<meta name="text-scale" content="scale">\n'
             f'<title>Configuratr snapshot of {e(host)}</title>\n<style>\n{styles()}\n</style>\n</head>\n<body>\n'
             '<header class="band"><h1 class="page-name">Configuratr snapshot</h1><p class="facts">'
             f'<span>Host <strong>{e(host)}</strong></span>'

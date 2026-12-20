@@ -999,6 +999,21 @@ class ServerTests(unittest.TestCase):
             for module in re.findall(r'from "(/static/[^"]+)"', body.decode()):
                 self.assertEqual(200, request(self.port, module)[0], module)
 
+    def test_only_the_current_static_url_is_immutable(self):
+        path = '/static/theme.css'
+        _, _, page = request(self.port, '/artifactr')
+        status, headers, body = request(self.port, path)
+        self.assertEqual((200, 'no-cache'), (status, headers['cache-control']))
+        match = re.search(rf'href="{re.escape(path)}\?v=([^"&]+)"', page.decode())
+        self.assertIsNotNone(match)
+        version = match.group(1)
+        wrong = ('0' if version[0] != '0' else '1') + version[1:]
+        for value, policy in ((version, 'public, max-age=31536000, immutable'), (wrong, 'no-cache')):
+            status, current, content = request(self.port, f'{path}?v={value}')
+            self.assertEqual((200, policy), (status, current['cache-control']))
+            self.assertEqual(headers['etag'], current['etag'])
+            self.assertEqual(body, content)
+
     def test_static_gzip_matches_plain_and_revalidates_with_304(self):
         status_plain, _, plain = request(self.port, '/static/theme.css', headers={'Accept-Encoding': 'identity'})
         status_gz, headers_gz, compressed = request(self.port, '/static/theme.css', headers={'Accept-Encoding': 'gzip'})

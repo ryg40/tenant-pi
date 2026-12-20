@@ -10,7 +10,7 @@
 	const loginHref = '/login?next=' + encodeURIComponent('/chat');
 </script>
 
-<main class="chat">
+<main class="chat" id="main" tabindex="-1">
 	{#if data.first.ok}
 		<Inbox first={data.first.value} />
 	{:else}

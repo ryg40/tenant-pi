@@ -20,6 +20,7 @@
 	];
 	const menuLabel = includePush ? 'Theme and notifications' : 'Theme';
 
+	let native = $state('popover' in HTMLElement.prototype);
 	let open = $state(false);
 	let menu: HTMLDivElement;
 	let toggle: HTMLButtonElement;
@@ -35,7 +36,8 @@
 	};
 	const pickTheme = (choice: string) => {
 		write(THEME_KEY, choice === 'auto' ? null : choice);
-		open = false;
+		if (native) menu.hidePopover();
+		else open = false;
 	};
 	const step = (delta: number) => {
 		const current = Number.parseInt(document.documentElement.dataset.textSize ?? '1', 10);
@@ -46,6 +48,8 @@
 	onMount(() => {
 		// chat-theme.js marks the buttons of the page at a storage event with no key.
 		window.dispatchEvent(new StorageEvent('storage', { key: null }));
+		if (native && menu.hasAttribute('popover') && toggle.hasAttribute('popovertarget')) return;
+		native = false;
 		const onClick = (event: MouseEvent) => {
 			const target = event.target as Node;
 			if (open && !menu.contains(target) && !toggle.contains(target)) open = false;
@@ -71,16 +75,18 @@
 		type="button"
 		class="icon-btn"
 		data-theme-toggle
-		aria-expanded={String(open)}
+		popovertarget={native ? 'chat-theme-menu' : undefined}
+		aria-expanded={native ? undefined : String(open)}
 		aria-controls="chat-theme-menu"
 		aria-label={menuLabel}
 		title={menuLabel}
-		onclick={(event) => {
+		onclick={native ? undefined : (event) => {
 			event.stopPropagation();
 			open = !open;
 		}}><svg class="i" aria-hidden="true"><use href="#palette" /></svg></button
 	>
-	<div bind:this={menu} id="chat-theme-menu" class="theme-pop" role="region" aria-label={menuLabel} hidden={!open}>
+	<div bind:this={menu} id="chat-theme-menu" class="theme-pop" role="region" aria-label={menuLabel}
+		popover={native ? 'auto' : undefined} hidden={!native && !open}>
 		<button type="button" class="theme-choice" data-theme-choice="auto" aria-pressed="false" onclick={() => pickTheme('auto')}>
 			<span class="theme-swatch swatch-auto" aria-hidden="true"></span><span class="theme-choice-text"
 				><b>Auto (Phone)</b><small>Torch Light / Statue Dark</small></span

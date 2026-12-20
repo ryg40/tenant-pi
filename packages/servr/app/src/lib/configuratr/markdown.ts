@@ -3,6 +3,8 @@
 // That renderer escapes raw HTML (a block or an inline tag is text) and keeps only http, https, mailto and in-page
 // links; an image is a link. The app bundles no copy of marked.
 
+import { staticUrl } from '../client/http.ts';
+
 export type MarkdownRenderer = (marked: unknown, text: string) => string | null;
 export type MarkdownParts = { render: MarkdownRenderer; marked: unknown };
 export type MarkdownLoader = () => Promise<MarkdownParts>;
@@ -13,7 +15,10 @@ const CHAT_MARKDOWN = '/static/chat-markdown.js';
 const MARKED = '/static/vendor/marked.umd.js';
 
 export const loadServerMarkdown: MarkdownLoader = async () => {
-	const [module] = await Promise.all([import(/* @vite-ignore */ CHAT_MARKDOWN), import(/* @vite-ignore */ MARKED)]);
+	const [module] = await Promise.all([
+		import(/* @vite-ignore */ staticUrl(CHAT_MARKDOWN)),
+		import(/* @vite-ignore */ staticUrl(MARKED))
+	]);
 	return { render: (module as { markdownHtml: MarkdownRenderer }).markdownHtml, marked: (globalThis as { marked?: unknown }).marked };
 };
 

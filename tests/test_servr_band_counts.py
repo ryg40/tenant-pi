@@ -108,8 +108,8 @@ class BandServerTests(unittest.TestCase):
         status, _, body = request(self.port, '/artifactr')
         self.assertEqual(200, status)
         sources = re.findall(r'<script[^>]*\ssrc="([^"]*)"', body.decode())
-        self.assertIn('/static/band-counts.js', sources)
-        self.assertEqual(200, request(self.port, '/static/band-counts.js')[0])
+        script = next(src for src in sources if src.partition('?')[0] == '/static/band-counts.js')
+        self.assertEqual(200, request(self.port, script)[0])
         entry = self.counts()['artifactr']
         # The read names the artifacts of the count: the rows of the list with the mark "New".
         self.assertEqual((1, [slug]), (entry['count'], entry['slugs']))

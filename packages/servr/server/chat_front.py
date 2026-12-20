@@ -141,7 +141,7 @@ NAMES = ('LANG', 'LANGUAGE', 'CLAUDE_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'HC_SOC
 # The extra head scripts of the inbox page, the thread page and the screen-only page. Styles and chat-theme.js live in
 # CHAT_PAGE_HEAD.
 INBOX_HEAD = '<script type="module" src="/static/chat-inbox.js"></script>\n'
-HEAD = ('<script src="/static/vendor/marked.umd.js"></script>\n'
+HEAD = ('<script defer src="/static/vendor/marked.umd.js"></script>\n'
         '<script type="module" src="/static/chat.js"></script>\n')
 SCREEN_HEAD = '<script type="module" src="/static/chat-screen.js"></script>\n'
 # Minimal service worker for Android Chrome PWA installability and Web Push notifications.
@@ -313,10 +313,10 @@ def _theme_controls(include_push=False):
     menu_label = 'Theme and notifications' if include_push else 'Theme'
     return (
         '<div class="theme-pop-wrap">'
-        '<button type="button" class="icon-btn" data-theme-toggle aria-expanded="false" '
+        '<button type="button" class="icon-btn" data-theme-toggle popovertarget="chat-theme-menu" '
         f'aria-controls="chat-theme-menu" aria-label="{menu_label}" title="{menu_label}">'
         '<svg class="i" aria-hidden="true"><use href="#palette"/></svg></button>'
-        f'<div id="chat-theme-menu" class="theme-pop" role="region" aria-label="{menu_label}" hidden>'
+        f'<div id="chat-theme-menu" class="theme-pop" popover="auto" role="region" aria-label="{menu_label}" hidden>'
         f'{choices}{push_block}</div>'
         '</div>'
         '<div class="size-ctrl" role="group" aria-label="Text size">'

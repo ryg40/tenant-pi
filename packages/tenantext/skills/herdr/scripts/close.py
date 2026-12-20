@@ -14,7 +14,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (CONTRACT, agent_info, core_error_kind, core_get, core_local, core_record,  # noqa: E402
                      ensure_layout, error_code, hc, herdr, herdr_app_pane, pane_shown, read_record, remove_record,
-                     require_backend, require_herdr_env)
+                     require_backend, require_handoff_ready, require_herdr_env)
 
 
 def spawned_here(rec, space):
@@ -83,6 +83,7 @@ def close_core(found):
 
 def main():
     found = require_backend("close", core=True)
+    require_handoff_ready(found, "close")
     if found["backend"] == "core":
         if len(sys.argv) < 2:
             sys.exit(__doc__)

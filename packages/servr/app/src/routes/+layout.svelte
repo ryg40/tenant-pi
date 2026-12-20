@@ -53,6 +53,11 @@
 	});
 </script>
 
+<!-- Keep the fragment of a filtered Artifactr list or a Configuratr section. -->
+<a class="skip-link" href="#main" onclick={(event) => {
+	event.preventDefault();
+	document.getElementById('main')?.focus();
+}}>Skip to main content</a>
 {#if !(chat && noBand)}
 	<header class={chat ? 'band chat-desktop-band' : 'band'}>
 		<a class="mark" href="/" data-sveltekit-reload>serv<span class="mark-r">r</span></a>
@@ -100,10 +105,10 @@
 	</header>
 {/if}
 
-{#if chat}
+{#if chat && !page.error}
 	{@render children()}
 {:else}
-	<div class="shell-main">
+	<div class="shell-main" id="main" tabindex="-1">
 		{@render children()}
 	</div>
 {/if}

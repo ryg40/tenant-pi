@@ -11,6 +11,7 @@ server, and only for an allowed name.
 The password systems are fake programs on a scratch PATH: they record their arguments and the names of their
 environment variables, and keep their data in the scratch folder. No real Bitwarden, Vault or Keychain is asked."""
 import http.client
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -219,6 +220,41 @@ class GateTests(unittest.TestCase):
 
 
 class LoginTests(unittest.TestCase):
+    def test_login_form_posts_the_user_and_key(self):
+        class Form(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.form, self.fields = {}, {}
+                self.inside = self.submit = False
+
+            def handle_starttag(self, tag, attrs):
+                fields = dict(attrs)
+                if tag == 'form':
+                    self.form, self.inside = fields, True
+                if self.inside and 'disabled' not in fields:
+                    if tag == 'input':
+                        self.fields[fields.get('name')] = fields.get('value', '')
+                    if tag == 'button' and fields.get('type', 'submit') == 'submit':
+                        self.submit = True
+
+            def handle_endtag(self, tag):
+                if tag == 'form':
+                    self.inside = False
+
+        scratch = Scratch(self)
+        scratch.servr_ok('start')
+        form = Form()
+        form.feed(request(scratch.port, '/login?next=/travelr', token=False)[2].decode())
+        self.assertEqual(('post', '/login'), (form.form['method'], form.form['action']))
+        self.assertTrue(form.submit)
+        self.assertLessEqual({'user', 'key', 'next'}, set(form.fields))
+        form.fields['key'] = stored_key(scratch, None, 'file')
+        status, headers, _ = request(scratch.port, form.form['action'], method=form.form['method'].upper(),
+                                     body=urlencode(form.fields).encode(), token=False,
+                                     headers={'Origin': f'http://127.0.0.1:{scratch.port}',
+                                              'Content-Type': 'application/x-www-form-urlencoded'})
+        self.assertEqual((303, '/travelr'), (status, headers.get('location')))
+
     def test_the_right_key_gives_a_session_a_wrong_key_does_not_and_a_rotate_ends_both(self):
         scratch = Scratch(self)
         scratch.servr_ok('start')

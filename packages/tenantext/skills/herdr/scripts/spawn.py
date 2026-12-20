@@ -154,7 +154,7 @@ def parse(argv):
         i = argv.index("--")
         argv, extra = argv[:i], argv[i + 1:]
     opts = {"harness": None, "role": None, "account": None, "model": None, "thinking": None,
-            "owner_word": None, "handoff_file": None, "cwd": os.getcwd(), "start_timeout": "60",
+            "owner_word": None, "handoff_file": None, "handoff_attempt": None, "cwd": os.getcwd(), "start_timeout": "60",
             "interactive": False, "strict": False, "unattended": False, "dry_run": False}
     i = 0
     while i < len(argv):
@@ -1673,6 +1673,7 @@ def place(r, me, cwd, workspace, starting, agents):
 
 def main():
     found = require_backend("spawn", core=True)
+    _common.require_handoff_ready(found, "spawn")
     app = None
     if found["backend"] == "core":
         app = herdr_app_pane(found)
@@ -1690,6 +1691,9 @@ def main():
             fail("--handoff-file applies only to --role coordinator")
         if not os.path.isfile(opts["handoff_file"]):
             fail(f"--handoff-file: no file {opts['handoff_file']}")
+    if opts["handoff_attempt"] is not None and (not opts["handoff_file"]
+                                                or not re.fullmatch("[0-9a-f]{32}", opts["handoff_attempt"])):
+        fail("--handoff-attempt needs an attempt ID and --handoff-file for a coordinator")
     if opts["account"] is not None and not opts["account"].strip():
         fail("--account is empty. Give an account (claude: 1, 2 or 3; a name of the model table: an account of its "
              "row), or leave --account out. No pane was started.")
@@ -1716,6 +1720,8 @@ def main():
     if role_models:
         r["role_models"] = role_models  # the launch output and the pane record name the role models in force
     if opts["handoff_file"] is not None:
+        if opts["handoff_attempt"] is not None:
+            r["handoff_attempt"] = opts["handoff_attempt"]
         r["handoff_file"] = os.path.realpath(opts["handoff_file"])  # the record of the new coordinator keeps it
         with open(opts["handoff_file"], encoding="utf-8", errors="replace") as f:
             if free_review.section_on(f.read()):
@@ -1979,6 +1985,8 @@ def spawn_in_app(me, r, opts, cwd, build):
     if r["role"] != "coordinator":
         # The Herdr app names a NEW tab after this label and never renames a tab that exists (LAYOUT.md).
         labels["herdr.tab.name"] = r["role"]
+    if r.get("handoff_attempt"):
+        labels["skill.handoff"] = r["handoff_attempt"]
     if handoff:
         # The Herdr app puts the pane of the new coordinator below the pane of its parent, the caller (LAYOUT.md).
         labels["herdr.split"] = "down"

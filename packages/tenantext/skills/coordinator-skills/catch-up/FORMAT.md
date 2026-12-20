@@ -358,6 +358,10 @@ The renderer checks the list sizes, name length and sentence limits with `--stri
 - **Full scores (`scores`):** add `scores: { "rows": [{ "ticket": "...", "score": 9, "status": "running", "reason": "..." }] }` in `project` or `thread` mode.
 - **In-place revision (`--revise --rev <k>`):** pass a JSON object with `slug`, `round`, and only the revised sections (`waits`, `happened`, `status`, `thread`, `answer`, `scores`, `next`, `rails`, `calls`, or `tickets`). For a ticket write refusal receipt, set `"tickets": { "refusalReceipt": true, "message": "No ticket writes approved or made." }`. A revision of `calls`, `waits`, `happened` or `status` needs `codes.json` of the round in `--out-dir`; without it the renderer refuses.
 
+## Frame of a component view
+
+Each component view (`waits`, `happened`, `status`, `answer`, `scores`, `tickets`, `thread`) goes to Walkr with `preview.fit: "content"`, in the first round, in later rounds and in revisions. Walkr then sizes the frame to the whole document, so the page scrolls and the view does not scroll inside its frame. An optional `height` (whole pixels, 160 to 1200) on `waits`, `happened`, `status`, `thread`, `scores` or `tickets` takes the place of `fit`: the frame starts at that height, and a longer view scrolls inside it.
+
 ## Output files in `--out-dir`
 
 - `request.json` and `wait-input.json` (or `round-rev-<k>.json` and `wait-input-rev-<k>.json` with `--revise`): Walkr Feedback request and `planning-wait.js` input.

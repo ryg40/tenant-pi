@@ -7,7 +7,7 @@ Usage: watch.py --pane <pane-id> --file <path> [--timeout SECONDS] [--blocked] [
        watch.py --show <key>
        watch.py --register --pane <pane> (--prompt-file <file> [--held] | --wait-only) [--result <file>]
                 [--timeout SECONDS] [--label TEXT] [--session ID]
-       watch.py --task <key> --space <space> [--wait-only] [--timeout SECONDS]
+       watch.py --task <key> --space <space> [--wait-only] [--timeout SECONDS | --handoff]
        watch.py --stop <key>
 
 The pane is the target that writes the file. The command writes the watch record of ask.py for it, checks the file
@@ -46,6 +46,8 @@ The task ledger (herdr-core only): one private file per space lists each task pa
             has no turn count (never sent, refused or not known) gets no wait.
             After a refused send (NOT SENT:), send the task again as a new task; when the delivery is not known, read
             the pane with last-reply.py before any second send.
+--handoff   with --task and --wait-only: follow the attempt in the accepted handoff until its watcher ends.
+            Resume an interrupted wait under its original key and deadline. No send and no automatic approval.
 --stop      the task stays stopped. Linux signals the watcher when it can verify it. On macOS the watcher can
             finish or time out. The pane keeps running.
 
@@ -73,10 +75,10 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (CONTRACT, TASK_FINAL, LedgerError, agent_info, begin_watch, clip, core_get, core_harness,  # noqa: E402
                      core_record, core_role, core_screen, core_terminals, detect_backend, herdr_app_pane, ledger_path,
-                     ledger_read, ledger_update, new_task_key, process_alive, process_start, read_record,
+                     handoff_wait, ledger_read, ledger_update, new_task_key, process_alive, process_start, read_record,
                      require_backend, say_name, screen_tail, spawn_owner, task_apply_outcome, task_authority,
                      task_files, task_publish, task_send_state, task_session_id, task_session_problem, task_terminal,
-                     task_turn_problem, task_wait_end, this_process, turn_problem)
+                     task_turn_problem, task_wait_end, this_process, turn_problem, wait_snapshot)
 
 POLL_SECONDS = 2
 STATUS_SECONDS = 10  # --blocked: how often the status of the pane is read
@@ -296,7 +298,7 @@ def fingerprint(task):
     """The fields that a concurrent watcher, collect or acknowledgment changes: a row with another fingerprint
     changed after it was checked."""
     return json.dumps([task.get("state"), task.get("watcher"), task.get("attempt"), task.get("send"),
-                       outcome_id(task), task.get("delivery")], sort_keys=True)
+                       outcome_id(task), task.get("delivery"), task.get("owner"), task.get("deadline")], sort_keys=True)
 
 
 def outcome_id(task):
@@ -362,6 +364,20 @@ def recover(task, now):
     return True
 
 
+def check_new_result(path):
+    """Registration needs proof that the file is missing or empty. A failed poll gives no such proof."""
+    try:
+        info = os.stat(path)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        fail(f"cannot check the result file {path}: {exc.strerror}. Nothing was recorded.")
+    if not stat.S_ISREG(info.st_mode):
+        fail(f"the result path is not a regular file: {path}. Nothing was recorded.")
+    if info.st_size:
+        fail(f"the result file has content already, so the wait would end at once: {path}. Nothing was recorded.")
+
+
 def register(argv):
     o = ledger_opts(argv, ("pane", "prompt_file", "result", "timeout", "label", "session"),
                     ("wait_only", "register", "held"))
@@ -391,8 +407,6 @@ def register(argv):
     if (term.get("labels") or {}).get("herdr.space") != space:
         fail(f"the terminal {address} is in another space. Nothing was recorded.")
     result = os.path.abspath(o["result"]) if o.get("result") else None
-    if result and ready(result):
-        fail(f"the result file has content already, so the wait would end at once: {result}. Nothing was recorded.")
     prompt = None
     if o.get("prompt_file"):
         try:
@@ -413,11 +427,18 @@ def register(argv):
         rows = ledger_read(space)["tasks"]
     except LedgerError as exc:
         fail(f"{exc}. Nothing was recorded.")
-    checked = {}
+    checked, ended = {}, {}
+    path = os.path.realpath(result) if result else None
     for key, row in rows.items():
+        if (path and row.get("state") in TASK_FINAL and result_path(row) == path
+                and final_pane_ended(key, row, get)):
+            ended[key] = row
         if row.get("pane") == address and row.get("created_ms") == term.get("created_ms"):
             allowed, why = task_authority(row, me, get)
             checked[key] = (fingerprint(row), why if not allowed else task_terminal(row, need_live=True, get=get)[0])
+    # Check the file after the terminals: a stopped pane can still write until it ends.
+    if result:
+        check_new_result(result)
     now = time.time()
     task = {"key": new_task_key(), "pane": address, "created_ms": term.get("created_ms"), "parent": term.get("parent"),
             "role": core_role(term), "space": space, "name": term.get("name"), "harness": core_harness(term),
@@ -481,6 +502,8 @@ def register(argv):
                 return "refused", dict(other), checked[key][1]
             other.update(timeout=timeout, deadline=now + timeout, armed_at=now, watcher=None, wait_turn=end)
             return "rearm", dict(other), None
+        if result:
+            task["ended_at_registration"] = [key for key, row in ended.items() if data["tasks"].get(key) == row]
         data["tasks"][task["key"]] = task
         return "new", task, None
 
@@ -553,9 +576,33 @@ def read_problem(key, space, result):
             or task_session_problem(task, term, "wait_session"))
 
 
+def follow_handoff(key, space, me):
+    """The old watcher can still run when the work prompt arrives. Follow only its claim, never a second send."""
+    while True:
+        row = ledger_read(space)["tasks"].get(key)
+        if not row or row.get("key") != key or row.get("space") != space:
+            fail(f"task {key}: no matching task in this space.")
+        if not task_authority(row, me, handoff=True)[0]:
+            fail(f"task {key}: no matching open wait in this handoff. Collect the ledger.")
+        if row.get("state") in ("ready", "collected"):
+            print(f"task {key}: the previous watcher finished. Collect the ledger.")
+            sys.exit(0)
+        if not handoff_wait(row):
+            fail(f"task {key}: the wait ended or its deadline passed. Collect the ledger.")
+        alive = process_alive(row.get("watcher"))
+        if alive is None:
+            fail(f"task {key}: cannot verify the old watcher. Collect the ledger.")
+        if not alive:
+            return row
+        time.sleep(POLL_SECONDS)
+
+
 def watch_task(argv):
     """The watcher of one task. It needs no agent process: it ends with the outcome in the ledger."""
-    o = ledger_opts(argv, ("task", "space", "timeout"), ("wait_only",))
+    o = ledger_opts(argv, ("task", "space", "timeout"), ("wait_only", "handoff"))
+    handoff = o.get("handoff")
+    if handoff and (not o.get("wait_only") or "timeout" in o):
+        usage("--handoff needs --wait-only and keeps the original deadline")
     key, space, wait_only = o.get("task"), o.get("space"), bool(o.get("wait_only"))
     if not key or not space:
         usage("--task needs a key and --space")
@@ -573,18 +620,7 @@ def watch_task(argv):
     me, mine = caller(found)
     if mine != space:
         fail(f"task {key} is a task of the space {space}, and this pane is in {mine}. This watcher ends.")
-    proc, get = watcher_identity(), cached_get()
-    try:
-        row = ledger_read(space)["tasks"].get(key)
-    except LedgerError as exc:
-        fail(f"{exc}. The watcher did not start.")
-    if not row:
-        fail(f"task {key}: no such task. This watcher ends.")
-    allowed, why = task_authority(row, me, get)
-    if not allowed:
-        fail(f"task {key} is not yours: {why}. Nothing was sent or read. This watcher ends.")
-    problem, term = task_terminal(row, need_live=True, get=get)
-    before = fingerprint(row)
+    proc = watcher_identity()
 
     def claim(data):
         task = data["tasks"].get(key)
@@ -600,6 +636,8 @@ def watch_task(argv):
         recover(task, now)  # a stored outcome of an ended watcher is never lost by a new attempt
         if task.get("state") == "ready":
             return "final", task
+        if handoff and (task.get("space") != space or handoff_wait(task) != original):
+            return "changed", task
         if wait_only:
             if not sent_turn_known(task):
                 return "unsent", task  # never sent, refused or not known: a wait sends nothing and reads nothing
@@ -619,11 +657,37 @@ def watch_task(argv):
         attempt = (task.get("attempt") or 0) + 1
         if override:
             task.update(timeout=override, deadline=now + override)
+        if handoff:
+            task.update(owner={"address": me["address"], "created_ms": me["created_ms"], "session": None}, outcome=None)
         task.update(watcher=proc, state="sent", cause=None, decision=None, attempt=attempt,
                     files=attempt_files(task, attempt))
         return "ok", dict(task)
     try:
-        how, task = ledger_update(space, claim)
+        row = follow_handoff(key, space, me) if handoff else ledger_read(space)["tasks"].get(key)
+        if not row:
+            fail(f"task {key}: no such task. This watcher ends.")
+        original = wait_snapshot(row) if handoff else None
+        for retry in range(2):
+            if handoff:
+                me, _ = caller()  # the coordinator can change while the previous watcher still runs
+            get = cached_get()
+            allowed, why = task_authority(row, me, get, handoff=handoff)
+            if not allowed:
+                fail(f"task {key} is not yours: {why}. Nothing was sent or read. This watcher ends.")
+            problem, term = task_terminal(row, need_live=True, get=get)
+            if handoff:
+                problem = (problem or task_session_problem(row, term, "sent_session")
+                           or task_session_problem(row, term, "wait_session"))
+                if problem:
+                    fail(f"task {key}: {problem}. This watcher ends.")
+            before = fingerprint(row)
+            how, task = ledger_update(space, claim)
+            if not handoff or how != "changed" or retry:
+                break
+            # A collect may have applied a saved interruption first. Retry only that same open wait.
+            row = ledger_read(space)["tasks"].get(key)
+            if not row or row.get("space") != space or handoff_wait(row) != original:
+                break
     except LedgerError as exc:
         fail(f"{exc}. The watcher did not start.")
     if how != "ok":
@@ -722,6 +786,102 @@ def reply_body(proof, mode, notified):
     return "\n".join(lines)
 
 
+def final_pane_ended(key, task, get):
+    """A retained final row can still write unless its terminal is known to have ended."""
+    pane, created = task.get("pane"), task.get("created_ms")
+    if (task.get("key") != key or not isinstance(pane, str) or not pane or "\0" in pane
+            or type(created) not in (int, float) or not created > 0
+            or not task.get("space") or task.get("role") not in TASK_ROLES):
+        return False
+    state, term = get(pane)
+    return state == "not_found" or (state == "ok" and term.get("state") == "finished"
+                                    and not task_terminal(task, get=get)[0])
+
+
+def result_path(task):
+    path = task.get("result")
+    return os.path.realpath(path) if isinstance(path, str) and path and "\0" not in path else None
+
+
+def ended_before(task, candidate):
+    """The earlier task and its pane must both have ended before registration. Older rows lack the pane check."""
+    ended = candidate.get("ended_at_registration")
+    start = candidate.get("registered_at")
+    final = task.get(task["state"])
+    at = final.get("at") if isinstance(final, dict) else None
+    return (isinstance(ended, list) and task["key"] in ended
+            and type(at) in (int, float) and type(start) in (int, float) and 0 < at < start)
+
+
+def shared_results(tasks, ended, get=None):
+    """Count all possible writers across owners. Under lock, reuse only unchanged final rows checked before it."""
+    paths, shared = {}, set()
+    for key, task in tasks.items():
+        path = result_path(task)
+        if path:
+            paths.setdefault(path, []).append(key)
+    for keys in paths.values():
+        if len(keys) < 2 or all(tasks[k].get("state") in TASK_FINAL for k in keys):
+            continue
+        if get is not None:
+            for key in keys:
+                task = tasks[key]
+                if task.get("state") in TASK_FINAL and final_pane_ended(key, task, get):
+                    ended[key] = task
+        writers = [k for k in keys if tasks[k] != ended.get(k)]
+        if len(writers) == 1:
+            # A writer collected after this task started still owns its proof after its pane closes.
+            candidate = writers[0]
+            if all(ended_before(ended[k], tasks[candidate]) for k in keys if k != candidate):
+                continue
+        shared.update(writers)
+    return shared
+
+
+def block_gone(task, shared):
+    """A gone pane cannot resolve an ambiguous result or confirm an interrupted send."""
+    causes, decisions = [], []
+    if task["key"] in shared:
+        causes.append(f"another task shares the result file {task['result']}")
+        decisions.append(f"check which task wrote the file; then stop this row with watch.py --stop {task['key']}")
+    if task.get("send") == "uncertain":
+        causes.append("the send was interrupted and delivery is unknown")
+        if task.get("result") and ready(task["result"]):
+            causes.append(f"the result file {task['result']} is not empty")
+            decisions.append("read the file first")
+        decisions.append(f"send the task again in a new pane or stop this row with watch.py --stop {task['key']}")
+    if not causes:
+        return False
+    task.update(state="blocked", watcher=None, cause="; ".join(causes), decision="; ".join(decisions))
+    return True
+
+
+def gone_update(task, now, me, shared):
+    """Preview a change for an absent terminal. A writer that can still publish takes precedence over cleanup."""
+    if task.get("state") == "ready" or process_alive(task.get("watcher")) is not False:
+        return
+    if block_gone(task, shared):
+        return
+    path = task.get("result")
+    if path and task.get("send") not in ("requested", "not_sent"):
+        try:
+            info = os.stat(path)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(info.st_mode):
+                raise OSError("the result is not a regular file")
+            if info.st_size:
+                if task.get("send") not in ("sent", "none") or not sent_turn_known(task):
+                    raise OSError("the send is not confirmed")
+                # The file can arrive after delegate.py reported its interruption. Publish it under the same key.
+                task_apply_outcome(task, {"id": new_task_key(), "at": now, "exit": 0, "result": path})
+                return
+    if (task.get("outcome") or {}).get("exit") == 0:
+        return  # a previously blocked proof must not be lost if the shared file disappeared
+    task.update(state="stopped", watcher=None, stopped={"by": me["address"], "at": now, "why": "the terminal is gone"})
+
+
 def collect(argv):
     o = ledger_opts(argv, ("session", "delivered"), ("collect", "peek", "json"))
     peek = bool(o.get("peek"))
@@ -735,7 +895,9 @@ def collect(argv):
     terminals = core_terminals(space)
     now = time.time()
     # Phase 1, without the lock: the checks read the live terminals and the proof files.
-    checks, views, proofs = {}, {}, {}
+    checks, views, proofs, gone = {}, {}, {}, {}
+    shared, ended = None, {}
+    retired, retirement_chars = {}, 0
     for key, task in tasks.items():
         if task.get("state") == "stopped":
             continue
@@ -750,13 +912,42 @@ def collect(argv):
         if view.get("state") == "collected":
             checks[key] = ("done", None if problem else term, None)
             continue
+        absent = get(view.get("pane"))[0] == "not_found"
+        if absent or (not problem and term.get("state") == "finished"):
+            if (view.get("space") != space or view.get("key") != key or not view.get("created_ms")
+                    or view.get("role") not in TASK_ROLES):
+                checks[key] = ("blocked", "the task identity is incomplete", "check the task record")
+                continue
+            problem = None  # the ledger proof survives the pane; never read an absent terminal
+            if not peek:
+                gone[key] = fingerprint(view)
+                try:
+                    if shared is None and view.get("result") and view.get("state") != "ready":
+                        shared = shared_results(tasks, ended, get)
+                    gone_update(view, now, me, shared or ())
+                    if view["state"] == "stopped":
+                        cause = " ".join((view.get("cause") or "no reply").splitlines())
+                        line = f"Stopped {key} {view['pane']}: the terminal is gone; {bounded(cause)}."
+                        cost = len(json.dumps(line))
+                        if retirement_chars + cost > BASE_CHARS // 2:
+                            checks[key] = ("blocked", "the terminal is gone", "collect again to stop this row")
+                            continue
+                        retired[key] = line
+                        retirement_chars += cost
+                except OSError as exc:
+                    checks[key] = ("blocked", f"cannot check the result ({exc})", "check the file; the task stays open")
+                    continue
         if not problem and view.get("state") == "ready" and not view.get("result"):
-            problem = task_turn_problem(view, term, view.get("outcome"))
+            outcome = view.get("outcome") or {}
+            if not absent or outcome.get("turn") is not None:
+                problem = task_turn_problem(view, term or outcome, outcome)
         if problem:
             checks[key] = ("blocked", problem, "nothing of this pane was read; check it with panes.py and decide")
             continue
         if view.get("state") == "ready":
             try:
+                if (absent or term.get("state") == "finished") and view.get("result") and not ready(view["result"]):
+                    raise OSError("the result file is missing, empty or not a regular file")
                 proofs[key] = read_proof(view, REPLY_CHARS)
             except OSError as exc:
                 checks[key] = ("blocked", f"the proof file cannot be read ({exc})",
@@ -838,7 +1029,8 @@ def collect(argv):
                                 "task record, so no watch was armed. Decision: if it is yours, read it with "
                                 "last-reply.py and close it after you verify the result."})
         hidden = 0
-        while len(json.dumps(groups)) > BASE_CHARS:  # the rows of a long ledger: the page shows a bounded part
+        # Keep all retirement notices: unlike active rows they will not appear on another page.
+        while len(json.dumps(groups)) + retirement_chars > BASE_CHARS:
             name = max(groups, key=lambda g: len(groups[g]))
             groups[name].pop()
             hidden += 1
@@ -866,6 +1058,7 @@ def collect(argv):
         for name, title in titles:
             lines.append(f"{title}: {len(groups[name])}")
             lines += [f"- {row['line']}" for row in groups[name]]
+        lines.extend(line for key, line in retired.items() if key not in changed)
         if hidden:
             lines.append(f"({hidden} more rows are not shown on this page)")
         lines.append(f"Next check: {f'collect again at {next_check}' if next_check else 'none, no task runs'}")
@@ -904,12 +1097,27 @@ def collect(argv):
         prints = {key: fingerprint(tasks[key]) for key in checks if checks[key][0] == "ok"}
 
         def change(data):
+            shared_now = shared_results(data["tasks"], ended) if shared is not None else ()
             for key, before in prints.items():
                 task = data["tasks"].get(key)
                 if not task or fingerprint(task) != before:
                     changed.add(key)  # another watcher, collect or acknowledgment came first
                     continue
                 recover(task, now)
+                if key in gone:
+                    if fingerprint(task) != gone[key]:
+                        changed.add(key)
+                        continue
+                    view = views[key]
+                    if (task.get("state") != "ready" and process_alive(task.get("watcher")) is False
+                            and block_gone(task, shared_now)):
+                        checks[key] = ("blocked", task["cause"], task["decision"])
+                        changed.add(key)  # a new row can share the file after the preview
+                        continue
+                    if view["state"] == "stopped":
+                        task.update(state="stopped", watcher=None, stopped=view["stopped"])
+                    elif view["state"] == "ready" and task["state"] != "ready":
+                        task_apply_outcome(task, view["outcome"])
                 if key in marks:
                     oid = outcome_id(task)
                     if task.get("state") != "ready" or not oid or oid != outcome_id(views[key]):

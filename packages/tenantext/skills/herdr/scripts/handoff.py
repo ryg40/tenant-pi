@@ -5,6 +5,7 @@ Usage: handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2|3
                   [--timeout SECONDS] [--roles ROLE:HARNESS:MODEL[:THINKING],...] [--job-wait SECONDS]
                   [--job-limit SECONDS] [--allow-jobs PID[,PID...] --owner-word TEXT]
        handoff.py --check-caller
+       handoff.py --reconcile (--file <handoff.md> | --attempt <id>)
 
 1. Checks: inside Herdr, this pane is a coordinator (a record of init.py or spawn.py), and the
    handoff file exists and is not empty. A bad --roles or --account value fails first: each role of --roles must read
@@ -28,9 +29,9 @@ Usage: handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2|3
    The new coordinator starts in the start folder of this pane, not in the last `cd` of its shell tool
    (start_folder).
 4. The new pane reads the handoff but waits for a separate work prompt. Before the accepted reply is
-   recorded, a failure rolls back only this invocation's new coordinator. A failed rollback needs owner review.
+   committed, a failure rolls back only this invocation's new coordinator. A failed rollback needs owner review.
    When no new coordinator stays, the handoff file gets its text of before the call again (its role models).
-5. Recording acceptance transfers ownership. Send work once. Close only after delivery or a recorded delivery failure.
+5. Publishing the marker after syncing acceptance transfers ownership. Send work once. Close only after the transcript proves delivery.
    On uncertainty the successor inspects both panes; the old coordinator never resumes work.
 
 Linux file-output jobs can continue with a stopped terminal-root agent. A child of this handoff waits for a delivery
@@ -44,31 +45,39 @@ that the wait gate would not refuse (not scanned, or a file-output job that the 
 
 Exit codes: see the `handoff` entry of contract.json.
 """
+import sys
+
+if "--reconcile" in sys.argv:
+    sys.dont_write_bytecode = True
+
+import copy
 import datetime
 import fcntl
+import hashlib
 import json
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import socket
 import stat
 import struct
 import subprocess
-import sys
 import tempfile
 import time
 import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from _common import (CONTRACT, RETIRED_ROLE, ROLES, TASK_ROLES as PANE_TASK_ROLES, agent_info, ask_reply, clip, core_error_kind,  # noqa: E402
+from _common import (CONTRACT, RETIRED_ROLE, ROLES, TASK_ROLES as PANE_TASK_ROLES, agent_info, clip, core_error_kind,  # noqa: E402
                      core_get, core_harness, core_record, core_role, core_role_tab, core_screen, core_terminals, error_code,
                      exit_codes, hc, herdr, herdr_app_pane, is_retired, live_agents, move_coordinator_links,
-                     _mac_process, absent_pid, parent_pid, read_record, record_path, remove_record, require_backend,
-                     tabs, write_record)
+                     _mac_process, absent_pid, parent_pid, read_record, record_path, remove_record, require_backend, require_handoff_ready,
+                     tabs, warn, write_record, LedgerError, handoff_wait, ledger_read, task_authority)
 import free_review  # noqa: E402
+import handoff_attempt as attempts  # noqa: E402
 import handoff_text  # noqa: E402
 import model_table  # noqa: E402
 
@@ -76,14 +85,22 @@ EXIT = exit_codes("handoff")
 SPAWN_EXIT = exit_codes("spawn")
 MARKER = CONTRACT["handoff"]["accepted_marker"]
 ASK_EXIT = exit_codes("ask")
-# On ask.py exit 4, the first word of its line before the screen: the prompt was not sent, or it was sent and the
-# target then stopped on a question or an approval.
-NOT_SENT_PREFIX = CONTRACT["ask"]["not_sent_line_prefix"]
-BLOCKED_PREFIX = CONTRACT["ask"]["blocked_line_prefix"]
-REPLY_LINE = "--- reply ---\n"
 HARNESSES = ("claude", "pi", "agy")
-# The second prompt only has to start a turn: ask.py waits this long, then exit 124 means the turn still works.
+# A work receipt does not require the turn to finish.
 SEND_SECONDS = 45
+# spawn.py: allow both backend probes, the creation lock and 30 seconds of slack.
+# Core: two name/run attempts, a creation lookup and the readiness loop with a final poll.
+CORE_START = 2 * 15 + 60 + 2 * (20 + 60) + 20 + (60 + 1 + 20)
+# Herdr 1: layout (4 calls), lists (2), placement (4), rename, shell (40 polls and wrapper).
+# Include two socket exchanges, the boot ID, shell sleeps and agent start. Pi can export limits.
+HERDR1_START = 2 * 15 + 60 + (4 + 2 + 4 + 1 + 40 + 1) * 30 + 2 * 30 + 5 + 21 + 90
+# Pi and agy look up models. Allow a question screen or, for agy, its longer first turn instead.
+LAUNCH_SECONDS = {
+    "core": {"pi": CORE_START + 60 + 20 + 30, "claude": CORE_START + 20 + 30,
+             "agy": CORE_START + 60 + 420 + 30},
+    "herdr1": {"pi": HERDR1_START + 60 + 30 + 30 + 30, "claude": HERDR1_START + 30 + 30,
+               "agy": HERDR1_START + 60 + 420 + 30},
+}
 # ask.py ends by itself at --timeout; this extra time only guards against a hung ask.py.
 ASK_GRACE = 300
 # The generated sections of the handoff file, and its fence rule: handoff_text (shared with spawn.py, free_review.py).
@@ -116,7 +133,9 @@ SCRIPTS = frozenset(n for n in os.listdir(HERE) if n.endswith((".py", ".sh")))
 
 def fail(msg, code):
     print(f"handoff failed: {msg}", flush=True)
-    sys.exit(code)
+    error = SystemExit(code)
+    error.cause = msg
+    raise error
 
 
 def parse(argv):
@@ -271,40 +290,40 @@ def check_read_back(role_models, parts):
                  f"{table_hint(part.split(':'))}", EXIT["usage"])
 
 
-def check_caller():
-    """Return (pane id, workspace id, harness) of the calling coordinator pane. Exit with usage otherwise."""
-    if os.environ.get("HERDR_ENV") != "1":
-        fail("not inside a Herdr pane (HERDR_ENV is not 1)", EXIT["usage"])
-    me = os.environ.get("HERDR_PANE_ID")
-    record = read_record(me) if me else None
-    if not record or record.get("pane_id") != me or record.get("role") != "coordinator":
-        fail(f"pane {me} is not a coordinator: no coordinator record of init.py or spawn.py. Run init.py first.",
-             EXIT["usage"])
+def live_app(term):
+    return (term.get("status") or {}).get("app")
+
+
+class CallerGone(OSError):
+    """Only confirmed absence counts as success during closure."""
+
+
+def legacy_caller(me, workspace):
+    """Herdr 1 has a tab label rather than a terminal role. Some versions omit the tab or process fields."""
+    code, data, _ = herdr("pane", "get", me, timeout=15)
+    if error_code(data) == "pane_not_found":
+        raise CallerGone("caller pane is gone")
+    pane = ((data or {}).get("result") or {}).get("pane") or {}
+    if code or pane.get("pane_id") != me or pane.get("workspace_id") != workspace:
+        raise OSError("caller pane or workspace changed")
+    tab = pane.get("tab_id")
+    label = None
+    if tab:
+        current = next((t for t in tabs(workspace, strict=True) if t.get("tab_id") == tab), None)
+        if current is None:
+            raise OSError("caller tab is missing")
+        label = current.get("label")
     info = agent_info(me) or {}
-    harness = info.get("agent") or record.get("harness")
+    if info.get("pane_id") != me:
+        raise OSError("caller agent is missing or changed")
+    return dict(info, tab=tab, label=label)
+
+
+def caller_facts(pane, space, record, live, harness):
     harness = "pi" if harness == "pi-bolt" else harness
-    return me, record.get("workspace_id"), harness
-
-
-def check_core_caller(found):
-    """Return (address, space, harness) of the calling coordinator on herdr-core. Exit with usage otherwise.
-
-    The caller is a local pane of the Herdr app (herdr_app_pane) whose valid record (core_record) has the role
-    coordinator and the space of the pane.
-    """
-    me = herdr_app_pane(found)
-    address = (me or {}).get("address") or found.get("terminal")
-    record = core_record(dict(me, address=address)) if me else None
-    space = ((me or {}).get("labels") or {}).get("herdr.space")
-    if (not record or record.get("role") != "coordinator" or record.get("workspace_id") != space
-            or is_retired(me)):
-        fail(f"terminal {address} is not a coordinator pane of the Herdr app: no valid coordinator record of "
-             "init.py or spawn.py. Run init.py first.", EXIT["usage"])
-    if (me.get("labels") or {}).get("skill.role") != "coordinator":
-        fail(f"terminal {address} needs the explicit label skill.role=coordinator before handoff", EXIT["usage"])
-    harness = core_harness(me) or record.get("harness")
-    harness = "pi" if harness == "pi-bolt" else harness
-    return address, space, harness
+    if harness not in HARNESSES:
+        fail(f"cannot tell the harness of pane {pane}", EXIT["usage"])
+    return pane, space, harness, record, copy.deepcopy(live)
 
 
 def _refuse_task_role(pane, role):
@@ -312,9 +331,9 @@ def _refuse_task_role(pane, role):
     sys.exit(EXIT["task_role"])
 
 
-def check_caller_only():
-    """Read-only check of the calling pane's role on either backend. Starts and writes nothing."""
-    found = require_backend("handoff", core=True)
+def check_caller(found, preflight=False):
+    """Use the same authority and live harness for preflight and transfer. Pin facts before the first wait."""
+    require_handoff_ready(found, "handoff")
     if found["backend"] == "core":
         me = herdr_app_pane(found)
         if not me:
@@ -327,19 +346,15 @@ def check_caller_only():
         record_role = record.get("role") if record else None
         label_role = labels.get("skill.role")
         for role in (record_role, label_role):
-            if role in PANE_TASK_ROLES:
+            if preflight and role in PANE_TASK_ROLES:
                 _refuse_task_role(address, role)
-        if is_retired(me):
-            print(f"role={RETIRED_ROLE} pane={address} status=refused: retired coordinator", flush=True)
-            sys.exit(EXIT["usage"])
         if record and record_role == "coordinator" and record.get("workspace_id") == space:
             if label_role != "coordinator":
                 print(f"role=coordinator pane={address} status=missing-label: "
                       "needs the explicit label skill.role=coordinator before handoff", flush=True)
                 sys.exit(EXIT["usage"])
-            print(f"role=coordinator pane={address} status=ok", flush=True)
-            return
-        if label_role != "coordinator":
+            return caller_facts(address, space, record, me, core_harness(me) or record.get("harness"))
+        if preflight and label_role != "coordinator":
             match = TASK_NAME.search(me.get("name")) if isinstance(me.get("name"), str) else None
             if match:
                 _refuse_task_role(address, match.group(1))
@@ -358,12 +373,15 @@ def check_caller_only():
     record = read_record(me)
     valid = record if (record and record.get("pane_id") == me) else None
     role = valid.get("role") if valid else None
-    if role in PANE_TASK_ROLES:
+    if preflight and role in PANE_TASK_ROLES:
         _refuse_task_role(me, role)
     if role == "coordinator":
-        print(f"role=coordinator pane={me} status=ok", flush=True)
-        return
-    if shutil.which("herdr"):
+        try:
+            info = legacy_caller(me, record.get("workspace_id"))
+        except OSError as exc:
+            fail(str(exc), EXIT["usage"])
+        return caller_facts(me, record.get("workspace_id"), record, info, info.get("agent") or record.get("harness"))
+    if preflight and shutil.which("herdr"):
         code, data, _ = herdr("pane", "get", me, timeout=15)
         pane = ((data or {}).get("result") or {}).get("pane") or {}
         if code == 0 and pane.get("tab_id") and pane.get("workspace_id"):
@@ -372,6 +390,46 @@ def check_caller_only():
                 _refuse_task_role(me, my_tab["label"])
     print(f"role=none pane={me} status=needs-init: no coordinator record yet; run init.py first", flush=True)
     sys.exit(EXIT["usage"])
+
+
+def check_caller_only():
+    pane, _, harness, _, _ = check_caller(require_backend("handoff", core=True), preflight=True)
+    print(f"role=coordinator pane={pane} status=ok harness={harness}", flush=True)
+
+
+def record_absent(pane):
+    try:
+        os.lstat(record_path(pane))
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def verify_caller(core, me, workspace, old, saved, *, retired=False, excluded=False):
+    """Only the role and local record may change, at their respective exclusion steps."""
+    if core:
+        state, live = core_get(me)
+        if state == "not_found" or (state == "ok" and live.get("state") == "finished"):
+            raise CallerGone("caller terminal is gone")
+        if state != "ok" or live.get("state") != "live":
+            raise OSError("caller terminal is not live or cannot be checked")
+        labels = live.get("labels") or {}
+        facts = {"address": (live.get("address"), me), "space": (labels.get("herdr.space"), workspace),
+                 "role": (labels.get("skill.role"), RETIRED_ROLE if retired else "coordinator"),
+                 "app": (live_app(live), live_app(old))}
+    else:
+        live = legacy_caller(me, workspace)
+        facts = {key: (live.get(key), old.get(key)) for key in ("agent", "tab", "label")}
+    for key in ("created_ms", "pid"):
+        facts[key] = live.get(key), old.get(key)
+    for key, (now, before) in facts.items():
+        if now != before:
+            raise OSError(f"caller {key} changed")
+    record_ok = record_absent(me) if excluded else read_record(me) == saved
+    if not record_ok:
+        raise OSError("caller record changed")
 
 
 def check_file(path):
@@ -1284,7 +1342,7 @@ def freeze(agent):
 
 
 def end_old(address, space, created_ms, pid, tries=CLOSE_TRIES, pause=CLOSE_PAUSE,
-            allowed_roles=(RETIRED_ROLE,)):
+            allowed_roles=(RETIRED_ROLE,), app=None):
     """End the old terminal `address` and remove its core record. Fail closed unless `hc get` confirms the exact
     address, space, PID, creation time and allowed role. Return True when it is gone or removed."""
     if not (isinstance(address, str) and address and isinstance(space, str) and space
@@ -1298,6 +1356,8 @@ def end_old(address, space, created_ms, pid, tries=CLOSE_TRIES, pause=CLOSE_PAUS
             if not verify_old_terminal(term, address, space, pid, created_ms, allowed_roles=allowed_roles):
                 return False
             if term.get("state") != "finished":
+                if live_app(term) != app or not record_absent(address):
+                    return False
                 hc("kill", address, "--json", timeout=30)
             if remove_when_finished(address, space, created_ms=created_ms, pid=pid, allowed_roles=allowed_roles):
                 return True
@@ -1339,26 +1399,28 @@ def sender_in_scope(address, pid, agent, sender):
 
 
 def watchdog(spec):
-    if not isinstance(spec, list) or len(spec) != 9:
+    if not isinstance(spec, list) or len(spec) != 10:
         return EXIT["usage"]
-    address, space, pid, created_ms, agent, sender, jobs, limit, standby = spec
+    address, space, pid, created_ms, agent, sender, jobs, limit, standby, app = spec
     if not (type(standby) is int and 0 < standby <= MAX_STANDBY and type(limit) is int and limit > 0
             and isinstance(jobs, list) and all(_valid_agent(j) for j in jobs)
             and sender_in_scope(address, pid, agent, sender)):
         return EXIT["usage"]
     state, term = core_get(address)
-    if (state != "ok" or term.get("state") != "live"
+    if (state != "ok" or term.get("state") != "live" or live_app(term) != app
             or not verify_old_terminal(term, address, space, pid, created_ms)
+            or (not jobs and (not is_retired(term) or not record_absent(address)))
             or not alive(*sender) or os.getppid() != sender[0]):
         return EXIT["usage"]
 
     # The ordinary subprocess pipes belong to this handoff and this child.
     if not send_receipt(b"R"):
         return EXIT["send_failed"]
-    if read_receipt(sys.stdin.buffer, standby) not in (b"D", b"F"):
+    if read_receipt(sys.stdin.buffer, standby) != b"D":
         return EXIT["send_failed"]  # The acceptance entry keeps the recovery instructions.
     state, term = core_get(address)
-    if state != "ok" or not verify_old_terminal(term, address, space, pid, created_ms, (RETIRED_ROLE,)):
+    if (state != "ok" or term.get("state") != "live" or live_app(term) != app or not record_absent(address)
+            or not verify_old_terminal(term, address, space, pid, created_ms, (RETIRED_ROLE,))):
         return EXIT["close_failed"]
     if not send_receipt(b"A"):
         return EXIT["close_failed"]
@@ -1374,7 +1436,7 @@ def watchdog(spec):
         if remaining <= 0:
             break
         time.sleep(min(JOB_POLL, remaining))
-    return EXIT["done"] if end_old(address, space, created_ms, pid) else EXIT["close_failed"]
+    return EXIT["done"] if end_old(address, space, created_ms, pid, app=app) else EXIT["close_failed"]
 
 
 def abort_watchdog(watch):
@@ -1389,7 +1451,7 @@ def abort_watchdog(watch):
 def release_watchdog(watch, outcome):
     """Report a delivery result to this child only. Require its confirmation."""
     try:
-        if outcome not in (b"D", b"F") or watch.poll() is not None:
+        if outcome != b"D" or watch.poll() is not None:
             return False
         watch.stdin.write(outcome)
         watch.stdin.flush()
@@ -1400,13 +1462,14 @@ def release_watchdog(watch, outcome):
         abort_watchdog(watch)
 
 
-def start_watchdog(me, workspace, created_ms, pid, agent, jobs=(), limit=JOB_LIMIT, timeout=0):
+def start_watchdog(me, workspace, created_ms, pid, agent, app, jobs=(), limit=JOB_LIMIT, timeout=0):
     """Start a child in its own session. No helper takes descriptors or sends process signals."""
     sender = proc_stat(os.getpid())
     if not (sender and can_stop_agent(agent, pid) and _valid_created_ms(created_ms)):
         return None
     spec = [me, workspace, pid, created_ms, agent, [os.getpid(), sender[4]],
-            [[j["pid"], j["start"]] for j in jobs], limit, min(MAX_STANDBY, timeout + 2 * ASK_GRACE + SEND_SECONDS + REMOVE_SECONDS)]
+            [[j["pid"], j["start"]] for j in jobs], limit,
+            min(MAX_STANDBY, timeout + 2 * ASK_GRACE + SEND_SECONDS + REMOVE_SECONDS), app]
     watch = None
     try:
         watch = subprocess.Popen([sys.executable, os.path.join(HERE, "handoff.py"), WATCHDOG_FLAG, json.dumps(spec)],
@@ -1422,7 +1485,7 @@ def start_watchdog(me, workspace, created_ms, pid, agent, jobs=(), limit=JOB_LIM
 
 def matches_role(address, workspace, old, role):
     state, term = core_get(address)
-    return (state == "ok" and term.get("state") == "live"
+    return (state == "ok" and term.get("state") == "live" and live_app(term) == live_app(old)
             and verify_old_terminal(term, address, workspace, old.get("pid"), old.get("created_ms"), (role,)))
 
 
@@ -1436,8 +1499,8 @@ def set_role(address, workspace, old, previous, new):
 def capture_question(me, path, old, workspace):
     """Return (copied, recovery note). A recovery note vetoes both kinds of automatic close."""
     state, term = core_get(me)
-    if (state != "ok" or not verify_old_terminal(term, me, workspace, old.get("pid"), old.get("created_ms"),
-                                                  (RETIRED_ROLE,))):
+    if (state != "ok" or live_app(term) != live_app(old)
+            or not verify_old_terminal(term, me, workspace, old.get("pid"), old.get("created_ms"), (RETIRED_ROLE,))):
         return False, f"Inspect {me} for an unanswered question; status unavailable"
     info = term.get("status")
     status = info.get("state") if isinstance(info, dict) else None
@@ -1505,29 +1568,118 @@ def spawn_output(lines):
     return None
 
 
-def spawn(opts, harness, cwd, handoff_file):
-    """Start the new coordinator in `cwd`, the start folder of the caller (start_folder). spawn.py writes
-    `handoff_file` into the record of the new coordinator: its role models section counts for that session."""
+def stop_launch(child):
+    """Keep the caller's process group. Freeze parents before scanning, then kill from the leaves up."""
+    def signal_helper(pid, parent, sig):
+        # A helper can finish between the process list and the signal.
+        if parent_pid(pid) != parent:
+            return False
+        try:
+            # hc can start a core in its own session. Leave that entire subtree alone.
+            if os.getsid(pid) != session:
+                print(f"Warning: skipped launch helper {pid} in another session. Inspect the pane.", file=sys.stderr)
+                return False
+            os.kill(pid, sig)
+            return True
+        except ProcessLookupError:
+            return False
+        except OSError as exc:
+            print(f"Warning: cannot stop launch helper {pid}: {exc}. Inspect the pane.", file=sys.stderr)
+            return False
+
+    parents = {}
+    frontier = {child.pid}
+    try:
+        child.send_signal(signal.SIGSTOP)
+        if child.returncode is not None:
+            return
+        session = os.getsid(child.pid)
+        while frontier:
+            if sys.platform == "darwin":
+                _, kids, _ = mac_process_list()
+                pairs = [(pid, parent) for parent in frontier for pid in kids.get(parent, ())]
+            else:
+                pairs = ((int(name), parent_pid(name)) for name in os.listdir("/proc") if name.isdigit())
+            following = set()
+            for pid, parent in pairs:
+                if parent in frontier and pid > 1 and pid not in parents and signal_helper(pid, parent, signal.SIGSTOP):
+                    parents[pid] = parent
+                    following.add(pid)
+            frontier = following
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        print(f"Warning: cannot verify launch helpers: {exc}. Inspect the pane before retrying.", file=sys.stderr)
+    finally:
+        try:
+            for pid, parent in reversed(parents.items()):
+                signal_helper(pid, parent, signal.SIGKILL)
+        finally:
+            child.kill()
+
+
+def launch(cmd, *, timeout):
+    """Time the launcher, not its inherited pipes. Stream stderr and keep it for the early agy pane ID."""
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+        streams = [child.stdout, child.stderr]
+        out, err = bytearray(), bytearray()
+        drain_until = None
+        try:
+            while streams:
+                if drain_until is None and child.poll() is not None:
+                    drain_until = time.monotonic() + 5
+                remaining = (drain_until or deadline) - time.monotonic()
+                if remaining <= 0:
+                    if drain_until is not None:
+                        print("Warning: a launch process still holds the output open. Inspect the pane.", file=sys.stderr)
+                        break
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                for stream in select.select(streams, [], [], min(0.5, remaining))[0]:
+                    chunk = os.read(stream.fileno(), 65536)
+                    if not chunk:
+                        streams.remove(stream)
+                    elif stream is child.stderr:
+                        err.extend(chunk)
+                        sys.stderr.write(chunk.decode(errors="replace"))
+                        sys.stderr.flush()
+                    else:
+                        out.extend(chunk)
+            code = child.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            stop_launch(child)
+            code = 124
+        except BaseException:
+            stop_launch(child)
+            raise
+    return subprocess.CompletedProcess(cmd, code, out.decode(errors="replace"), err.decode(errors="replace"))
+
+
+def spawn(opts, harness, cwd, handoff_file, sid=None):
+    """Start the new coordinator in the caller's start folder. Never mistake an early marker for readiness."""
     cmd = [sys.executable, os.path.join(HERE, "spawn.py"), "--harness", harness, "--role", "coordinator",
            "--cwd", cwd, "--handoff-file", handoff_file]
+    if opts.get("attempt"):
+        cmd += ["--handoff-attempt", opts["attempt"]]
     for key in ("account", "model", "thinking"):
         if opts[key]:
             cmd += [f"--{key}", opts[key]]
+    if sid:
+        cmd += ["--", "--session-id", sid]
+    timeout = LAUNCH_SECONDS[opts.get("backend", "core")][harness]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True)
+        p = launch(cmd, timeout=timeout)
     except OSError as exc:
-        fail(f"cannot start spawn.py: {exc}", EXIT["spawn_failed"])
-    sys.stderr.write(p.stderr)
+        fail(f"launch: cannot start spawn.py: {exc}", EXIT["spawn_failed"])
     code = p.returncode
+    if code == 124:
+        print(f"launch: spawn.py exceeded {timeout} seconds", flush=True)
     out = spawn_output(reversed(p.stdout.splitlines()))
     if not out and harness == "agy":
         prefix = CONTRACT["spawn"]["started_line_prefix"]
         out = spawn_output(line[len(prefix):] for line in p.stderr.splitlines() if line.startswith(prefix))
-        code = code or SPAWN_EXIT["failed"]  # The early marker identifies a candidate for rollback, not a ready pane.
+        code = code or SPAWN_EXIT["failed"]
     if out:
         return out["pane_id"], out.get("name"), code
-    fail(f"spawn.py exit {p.returncode} without a pane ID. Inspect panes.py before retrying; "
-         "no work prompt was sent.", EXIT["spawn_failed"])
+    return None, None, code or SPAWN_EXIT["failed"]
 
 
 def start_prompt(path, me):
@@ -1536,26 +1688,41 @@ def start_prompt(path, me):
             "names your first next step. Then end the turn and wait for the second prompt; do not start the work yet.")
 
 
-def accepted(stdout):
-    """True when the reply part of the ask.py output has a line that starts with the marker."""
-    return any(line.strip().startswith(MARKER) for line in ask_reply(stdout).splitlines())
-
-
-def ask(pane, prompt, timeout, grace=ASK_GRACE):
-    """Return (exit code, stdout) of ask.py, or (None, cause) when ask.py did not end or did not start."""
-    cmd = [sys.executable, os.path.join(HERE, "ask.py"), pane, "--text", prompt, "--timeout", str(timeout)]
+def ask(pane, prompt, timeout, harness, sid, pin=None, grace=ASK_GRACE):
+    """Validate the whole private receipt. No public ask.py output is a handoff receipt."""
+    cmd = [sys.executable, os.path.join(HERE, "ask.py"), pane, "--text", prompt, "--timeout", str(timeout),
+           "--handoff", json.dumps([harness, sid, pin])]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + grace)
     except subprocess.TimeoutExpired:
         return None, f"ask.py did not end within {timeout + grace} seconds"
     except OSError as exc:
         return None, f"ask.py did not start: {exc.strerror}"
-    sys.stderr.write(p.stderr or "")
-    return p.returncode, p.stdout
-
-
-class AcceptanceCloseError(OSError):
-    """The acceptance write completed, but the journal did not confirm close."""
+    except UnicodeError:
+        return None, "unreadable receipt"
+    if p.stderr:
+        sys.stderr.write(clip(p.stderr, 3000))
+    try:
+        target, request, reason, receipt, path = json.loads(p.stdout)
+        if (target != pane or not isinstance(request, str) or not re.fullmatch(r"[0-9a-f]{32}", request)
+                or not prompt.startswith(f"Request {request}. ")):
+            return None, "wrong receiver or request"
+        if p.returncode == ASK_EXIT["no_turn"] and not receipt and isinstance(reason, str):
+            detail = f" ({path})" if path and (not pin or pin[0] != path) else ""
+            return None, f"ask.py exit {p.returncode}: {reason}{detail}"
+        if pin is None:
+            if (p.returncode == ASK_EXIT["reply"] and reason == "accepted" and isinstance(receipt, list)
+                    and len(receipt) == 3 and path == receipt[0] and os.path.isabs(path)
+                    and type(receipt[1]) is int and receipt[1] > 0 and re.fullmatch(r"[0-9a-f]{64}", receipt[2])):
+                return 0, receipt
+        elif receipt == pin and path == pin[0]:
+            if reason == "received" and p.returncode in (ASK_EXIT["reply"], ASK_EXIT["timeout"]):
+                return 0, ""
+            if reason == "question" and p.returncode == ASK_EXIT["blocked"]:
+                return 0, "question"
+    except (TypeError, ValueError, RecursionError):
+        pass
+    return None, f"ask.py exit {p.returncode} without a valid receipt"
 
 
 def lock_journal(f, record_file, wait=JOURNAL_WAIT):
@@ -1572,31 +1739,74 @@ def lock_journal(f, record_file, wait=JOURNAL_WAIT):
             time.sleep(JOURNAL_POLL)
 
 
-def record_handoff(path, me, pane, name, status, cause=None, roles=None, account=None):
-    """Append one line to handoffs.jsonl beside the handoff file. Status: recorded, or failed with a cause."""
+def wait_record(space, old, pane):
+    """Snapshot before retirement, while the caller still has its coordinator record. Not a claim on any task."""
+    new = read_record(pane) or {}
+    info = {"space": space, "old_created_ms": old.get("created_ms"), "new_created_ms": new.get("created_ms"),
+            "open_waits": []}
+    try:
+        tasks = ledger_read(space)["tasks"]
+    except LedgerError as exc:
+        print(f"Warning: cannot list open waits: {exc}. The successor must check the ledger.", flush=True)
+        info["wait_error"] = True
+        return info
+    for key, task in tasks.items():
+        try:
+            if (key != task.get("key") or task.get("space") != space
+                    or (task.get("outcome") is not None and not isinstance(task["outcome"], dict))
+                    or not isinstance(task.get("owner"), dict) or not isinstance(task.get("pane"), str)
+                    or (task.get("result") is not None and not isinstance(task["result"], str))
+                    or not _valid_created_ms(task.get("created_ms")) or type(task.get("deadline")) not in (int, float)
+                    or type(task.get("attempt")) is not int):
+                info["wait_error"] = True
+                continue
+            wait = handoff_wait(task)
+            if wait and task_authority(task, old, allow_ended=False)[0]:
+                info["open_waits"].append(wait)
+        except (AttributeError, TypeError, ValueError, OSError):
+            # One unreadable row must not roll back the handoff or hide the other waits.
+            info["wait_error"] = True
+    return info
+
+
+def record_handoff(path, me, pane, name, status, cause=None, roles=None, account=None, waits=None, attempt=None,
+                   commit=None, verify=None):
+    """Append a row. For a transfer, publish its marker while still holding the journal lock."""
     record_file = os.path.join(os.path.dirname(path), "handoffs.jsonl")
     entry = {"time": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "old_pane_id": me, "new_pane_id": pane, "new_name": name, "handoff_file": path, "status": status}
+    entry["attempt"] = attempt or uuid.uuid4().hex
     if roles is not None:
         entry["roles"] = roles
     if account is not None:
         entry["account"] = account
     if status == "recorded":
-        entry["recovery"] = (f"Work delivery to {pane} is unconfirmed at acceptance. If {me} remains open, "
+        if commit:
+            entry["requires_commit"] = True
+        if waits:
+            entry.update(waits)
+        entry["recovery"] = (f"Check the commit marker before assigning work. If committed, only {pane} owns it. "
+                             f"Delivery is unconfirmed at acceptance. If {me} remains open, "
                              f"inspect {pane}, this journal, remaining jobs and unanswered questions in {me} before manual close. "
-                             f"A lost sender or expired watch cannot authorize closure. Never resume {me}.")
+                             f"A lost sender or expired watch cannot authorize closure. Never resume {me} after commit.")
     if cause:
         entry["cause"] = cause
     line = (json.dumps(entry) + "\n").encode("utf-8")
-    appended, cut_failed = False, None
+    cut_failed = None
     try:
-        with open(record_file, "ab", buffering=0) as f:
+        with open(record_file, "a+b", buffering=0) as f:
             # Each handoff of this directory appends to this journal. The exclusive lock holds from the size read to
             # the close, so a rollback cuts only this entry and no entry of another handoff.
             lock_journal(f, record_file)
             # A short write is no failure: write the rest in a loop. On a failure after a partial write, cut the file
             # back to its size before, so no partial line stays for the next append to join.
-            size, view = os.fstat(f.fileno()).st_size, memoryview(line)
+            size = os.fstat(f.fileno()).st_size
+            # SIGKILL bypasses rollback. Isolate a torn tail so readers can skip just that row.
+            torn = size and os.pread(f.fileno(), 1, size - 1) != b"\n"
+            view = memoryview(b"\n" + line if torn else line)
+            total = len(view)
+            if verify:
+                verify()
             try:
                 while view:
                     count = f.write(view)
@@ -1604,7 +1814,7 @@ def record_handoff(path, me, pane, name, status, cause=None, roles=None, account
                         raise OSError("incomplete journal append")
                     view = view[count:]
             except BaseException as exc:
-                if len(view) < len(line):
+                if len(view) < total:
                     try:
                         f.truncate(size)
                     except OSError as cut:
@@ -1613,19 +1823,38 @@ def record_handoff(path, me, pane, name, status, cause=None, roles=None, account
                                              "Inspect the journal.")
                         raise cut_failed from exc
                 raise
-            appended = True
+            if commit:
+                os.fsync(f.fileno())
+                attempts.sync_dir(os.path.dirname(record_file))
+                attempts.publish(attempts.marker_path(commit), attempts.marker(commit, line), verify=verify)
     except BaseException as exc:
         if cut_failed is not None and exc is not cut_failed:
             # The close failed after the failed rollback: the partial line stays the main error.
             raise OSError(f"{cut_failed} The journal close failed too ({exc or type(exc).__name__}).") from cut_failed
-        if not appended or status != "recorded":
-            raise
-        # The complete acceptance entry is visible. A close error cannot undo ownership.
-        raise AcceptanceCloseError(str(exc)) from exc
+        raise
     return record_file
 
 
-def second_prompt(path, record_file, me, question=False, kept=False, notes=()):
+def finish_attempt(data, status, cause=None):
+    """One outcome append only. A lost acknowledgment must not cause another append or authorize cleanup."""
+    new = data.get("candidate") or {}
+    saved = True
+    try:
+        record_handoff(data["handoff_file"], data["old"]["pane"], new.get("pane"), new.get("name"), status,
+                       cause=cause if status != "delivered" else None, attempt=data["attempt"])
+    except (OSError, KeyboardInterrupt):
+        saved = False
+    try:
+        attempts.save(data, "done", outcome=status, last_phase=data["phase"])
+    except (OSError, KeyboardInterrupt):
+        saved = False
+    if not saved:
+        print(f"Warning: cannot confirm the {status} outcome. Inspect --reconcile --attempt {data['attempt']}.",
+              flush=True)
+    return saved
+
+
+def second_prompt(path, record_file, me, question=False, kept=False, notes=(), waits=None):
     extra = (f" The handoff file now also has the section \"{QUESTION_SECTION[3:]}\": that question is yours."
              if question else "")
     if notes:
@@ -1636,34 +1865,26 @@ def second_prompt(path, record_file, me, question=False, kept=False, notes=()):
     else:
         old = f"The handoff requests closure of the previous coordinator pane {me} after work delivery."
     note = f" Recovery notes: {'; '.join(notes)}." if notes else ""
+    resume = ""
+    if waits and waits.get("wait_error"):
+        resume = " The list of open waits may be incomplete. Check the task ledger before continuing."
+    if waits and waits["open_waits"]:
+        # Leave result paths in the journal. The ledger supplies them to the verified wait, not to a shell.
+        watch = shlex.quote(os.path.join(HERE, "watch.py"))
+        resume += (" Start each command below once in the background."
+                   " Collect the ledger after each wait. Send no prompt to a task pane.\n" + "\n".join(
+                       f'python3 {watch} --task {wait["key"]} --space {shlex.quote(waits["space"])} --wait-only --handoff'
+                       for wait in waits["open_waits"]))
     return (f"Request {uuid.uuid4().hex}. The handoff is recorded in {record_file}. {old} "
-            f"Continue the work of the handoff file {path}.{extra}{note}")
+            f"Continue the work of the handoff file {path}.{extra}{note}{resume}")
 
 
-def send_second(pane, prompt):
-    """Send the prompt with ask.py. Return (True, "") when the new coordinator works on it, and (True, "question")
-    when it has the prompt and waits on a question or an approval.
-
-    Success: exit 124 (delivered, the turn still works after SEND_SECONDS), exit 0 with a new reply, or exit 4 whose
-    first prefixed line starts with BLOCKED_PREFIX (sent, then a question). Exit 4 with NOT_SENT_PREFIX or with
-    neither prefix (not sent), a busy pane (3), no turn (5), an API error (6 or the note of exit 0), a hung or
-    missing ask.py and every other result are failures. The markers count only before the reply line.
-    """
-    code, out = ask(pane, prompt, SEND_SECONDS)
-    if code is None:
-        return False, out
-    if code == ASK_EXIT["timeout"]:
-        return True, ""
-    if code == ASK_EXIT["reply"]:
-        return (True, "") if ask_reply(out) else (False, "ask.py returned no fresh reply")
-    if code == ASK_EXIT["blocked"]:
-        # ask.py prints its prefixed line before the screen tail, so the first one decides.
-        head = out.partition(REPLY_LINE)[0]
-        first = next((line for line in head.splitlines() if line.startswith((NOT_SENT_PREFIX, BLOCKED_PREFIX))), "")
-        if first.startswith(BLOCKED_PREFIX):
-            return True, "question"
-        return False, "ask.py exit 4, the new coordinator waits on a question or an approval"
-    return False, f"ask.py exit {code}"
+def send_second(pane, prompt, harness, sid, pin):
+    """Send once. Even a timeout needs a matching transcript receipt."""
+    code, detail = ask(pane, prompt, SEND_SECONDS, harness, sid, pin)
+    if code != 0:
+        return False, f"{detail}; acceptance transcript: {pin[0]}"
+    return True, detail
 
 
 def remove_when_finished(address, space, seconds=REMOVE_SECONDS, pause=1.0, created_ms=None, pid=None,
@@ -1723,15 +1944,15 @@ def start_removal(address, space, created_ms, pid=None):
             pass
 
 
-def rollback(found, workspace, me, pane, name, started):
+def rollback(found, workspace, me, pane, name, started, attempt=None):
     """Close only this uncommitted candidate. A name, a stale record or a role label alone is insufficient."""
     if pane == me or not name or not workspace:
         return False
-    expected = dict(pane_id=pane, owner_pane_id=me, workspace_id=workspace, name=name, role="coordinator", session="primary")
 
     def belongs(record):
-        return (isinstance(record, dict) and not record.get("self") and all(record.get(k) == v for k, v in expected.items())
-                and isinstance(record.get("created_at_epoch"), (int, float)) and record["created_at_epoch"] >= started)
+        return (attempts.belongs(record, me, workspace, pane, name, started)
+                and (not attempt or not attempt.get("candidate")
+                     or record["created_at_epoch"] == attempt["candidate"]["created"]))
 
     def closed():
         if belongs(read_record(pane)):
@@ -1757,6 +1978,10 @@ def rollback(found, workspace, me, pane, name, started):
         record = read_record(pane)
     if not belongs(record):
         return False
+    if attempt:
+        current = attempts.candidate(attempt, pane, name, term if found["backend"] == "core" else live)
+        if not current or (attempt.get("candidate") and current != attempt["candidate"]):
+            return False
     if found["backend"] == "core":
         hc("kill", pane, "--json", timeout=30)
         deadline = time.monotonic() + ROLLBACK_SECONDS
@@ -1786,13 +2011,15 @@ def rollback(found, workspace, me, pane, name, started):
 
 def restore_previous(found, me, workspace, old, saved):
     """Called only before ownership commitment, after verified candidate closure."""
+    if not record_absent(me) and read_record(me) != saved:
+        return False
     if found["backend"] == "core":
         if not matches_role(me, workspace, old, RETIRED_ROLE):
             return False
     else:
-        code, data, _ = herdr("pane", "get", me, timeout=20)
-        live = ((data or {}).get("result") or {}).get("pane") or {}
-        if code or live.get("pane_id") != me or live.get("workspace_id") != workspace:
+        try:
+            verify_caller(False, me, workspace, old, saved, excluded=record_absent(me))
+        except OSError:
             return False
     try:
         write_record(me, saved)
@@ -1807,7 +2034,7 @@ def close_previous(found, me, workspace, pane, agent=None, can_stop=False, retir
 
     When the close fails on a verified terminal-root agent whose identity still matches, stop the agent and start a
     verified close-retry watchdog; report actual stop and watchdog readiness honestly."""
-    if outcome not in (b"D", b"F"):
+    if outcome != b"D":
         fail(f"No work delivery result. Leave {me} open; inspect {pane}.", EXIT["send_failed"])
     core = found["backend"] == "core"
     old = found.get("record") or {}
@@ -1835,13 +2062,18 @@ def close_previous(found, me, workspace, pane, agent=None, can_stop=False, retir
                 detail = "could not verify the original pane"
                 break
         else:
-            code, data, _ = herdr("pane", "get", me, timeout=20)
-            if error_code(data) == "pane_not_found":
+            try:
+                verify_caller(False, me, workspace, old, None, excluded=True)
+            except CallerGone:
                 return
-            live = ((data or {}).get("result") or {}).get("pane") or {}
-            if code or live.get("pane_id") != me or live.get("workspace_id") != workspace:
+            except OSError as exc:
                 identity_changed = True
+                detail = str(exc)
                 break
+        if core and (live_app(term) != live_app(old) or not record_absent(me)):
+            identity_changed = True
+            detail = "caller app, identity or local record changed"
+            break
         if attempt == 2:
             break
         if core:
@@ -1855,13 +2087,17 @@ def close_previous(found, me, workspace, pane, agent=None, can_stop=False, retir
     stop_note = ""
     retry = ""
     if core and not identity_changed:
-        did_stop = freeze(agent) if (retired_label_ok and can_stop and can_stop_agent(agent, old_pid)) else False
+        retry_safe = (retired_label_ok and can_stop and can_stop_agent(agent, old_pid)
+                      and matches_role(me, workspace, old, RETIRED_ROLE) and record_absent(me))
+        did_stop = retry_safe and freeze(agent)
         if did_stop:
             stop_note = f" The agent of {me} is stopped."
         elif _valid_agent(agent) and alive(agent[0], agent[1]):
             stop_note = f" The agent of {me} was not stopped."
-        watch = (start_watchdog(me, workspace, old_created_ms, old_pid, agent)
-                 if retired_label_ok and can_stop and can_stop_agent(agent, old_pid) else None)
+        watch = start_watchdog(me, workspace, old_created_ms, old_pid, agent, live_app(old)) if retry_safe else None
+        if watch and not (matches_role(me, workspace, old, RETIRED_ROLE) and record_absent(me)):
+            abort_watchdog(watch)
+            watch = None
         if watch and release_watchdog(watch, outcome):
             retry = " A detached watchdog accepted the close retry."
         else:
@@ -1871,6 +2107,17 @@ def close_previous(found, me, workspace, pane, agent=None, can_stop=False, retir
 
 
 def main():
+    if "--reconcile" in sys.argv[1:]:
+        args = sys.argv[1:]
+        args.remove("--reconcile")
+        try:
+            if len(args) != 2:
+                raise ValueError
+            attempts.reconcile(*args)
+        except attempts.BAD_DATA:
+            fail("recovery unavailable; use --reconcile with --file PATH or --attempt ID. Do not retry the handoff.",
+                 EXIT["usage"])
+        return
     if sys.argv[1:] == ["--check-caller"]:
         check_caller_only()
         return
@@ -1882,14 +2129,14 @@ def main():
         sys.exit(watchdog(spec))
     opts = parse(sys.argv[1:])
     found = require_backend("handoff", core=True)
-    caller = check_core_caller(found) if found["backend"] == "core" else check_caller()
+    caller = check_caller(found)
     # A background command can outlive the caller's turn. Serialize attempts from the same pane.
     with open(record_path(caller[0]) + ".handoff-lock", "a", encoding="utf-8") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             fail(f"a handoff from {caller[0]} is already running. Do not send another prompt.", EXIT["usage"])
-        if not read_record(caller[0]):
+        if read_record(caller[0]) != caller[3]:
             fail(f"pane {caller[0]} no longer owns the work", EXIT["usage"])
         transfer(opts, found, *caller)
 
@@ -1921,9 +2168,44 @@ def restore_file(path, text):
               f"{ROLES_SECTION!r} before the next launch.", flush=True)
 
 
-def transfer(opts, found, me, workspace, own_harness):
+def candidate_target(data, pane):
+    if data["backend"] == "core":
+        state, target = core_get(pane)
+        return target if state == "ok" else None
+    rc, result, _ = herdr("pane", "get", pane, timeout=20)
+    return ((result or {}).get("result") or {}).get("pane") if not rc else None
+
+
+def live_candidate(data, pane, name):
+    return attempts.candidate(data, pane, name, candidate_target(data, pane))
+
+
+def clear_handoff_tag(data, pane, name):
+    """The successor is still waiting for work. Keep the record tagged until the core label is gone."""
+    try:
+        record = read_record(pane)
+        target = candidate_target(data, pane)
+        if (not record or record.get("handoff_attempt") != data["attempt"]
+                or attempts.candidate(data, pane, name, target) != data["candidate"]
+                or attempts.journal(data)[2] != "committed" or record != read_record(pane)):
+            raise ValueError
+        if data["backend"] == "core" and "skill.handoff" in target["labels"]:
+            code, reply, _ = hc("label", pane, "skill.handoff=", timeout=20)
+            if code or core_error_kind(reply):
+                raise OSError
+            target = candidate_target(data, pane)
+            if (attempts.candidate(data, pane, name, target) != data["candidate"]
+                    or "skill.handoff" in target["labels"] or read_record(pane) != record):
+                raise ValueError
+        del record["handoff_attempt"]
+        write_record(pane, record)
+    except attempts.BAD_DATA:
+        warn(f"Cleanup: cannot confirm removal of the handoff tag on {pane}. "
+             f"Keep the attempt and journal. Inspect --reconcile --attempt {data['attempt']}.")
+
+
+def transfer(opts, found, me, workspace, own_harness, saved, old_record):
     on_core = found["backend"] == "core"
-    old_record = (found.get("record") or {}) if on_core else {}
     old_pid = old_record.get("pid")
     old_created_ms = old_record.get("created_ms")
     path, text = check_file(opts["file"])
@@ -1972,8 +2254,8 @@ def transfer(opts, found, me, workspace, own_harness):
 
     watch = None
     if on_core and jobs:
-        watch = start_watchdog(me, workspace, old_created_ms, old_pid, agent=agent, jobs=jobs,
-                               limit=opts["job_limit"], timeout=opts["timeout"])
+        watch = start_watchdog(me, workspace, old_created_ms, old_pid, agent, live_app(old_record), jobs=jobs,
+                               limit=opts["job_limit"], timeout=opts["timeout"] + LAUNCH_SECONDS["core"][harness])
         protected = sorted(j["pid"] for j in jobs if j["pid"] in opts["allow_jobs"])
         if watch and protected:
             abort_watchdog(watch)
@@ -1989,49 +2271,93 @@ def transfer(opts, found, me, workspace, own_harness):
             jobs = []
 
     started = time.time()
-    saved = read_record(me)
-    if not saved:
-        abort_watchdog(watch)
-        fail("cannot verify local coordinator record", EXIT["usage"])
+    committing = False
+    sid = uuid.uuid4().hex if harness == "pi" else None
     retirement_attempted = excluded = appended = False
     pane, name, code = None, None, None
+    data = None
     try:
-        append_panes(path, text, core_open_panes(workspace, me) if on_core else open_panes(workspace, me),
-                     opts.get("role_models"), jobs_section(path, me, jobs, opts["job_limit"]),
+        lines = core_open_panes(workspace, me) if on_core else open_panes(workspace, me)
+        data = attempts.begin(path, found["backend"], workspace, me, old_record, harness, sid, started)
+        append_panes(path, text, lines, opts.get("role_models"), jobs_section(path, me, jobs, opts["job_limit"]),
                      free_review.state_on(saved, bind=False))
         appended = True
-        pane, name, code = spawn(opts, harness, start_folder(found, me), path)
+        attempts.save(data, "launch")
+        print(f"attempt {data['attempt']}: launch", flush=True)
+        launch_opts = dict(opts, backend=found["backend"], attempt=data["attempt"])
+        pane, name, code = spawn(launch_opts, harness, start_folder(found, me), path, sid)
+        if not pane and code == 124:
+            record = attempts.launch_record(data)
+            if record:
+                pane, name = record["pane_id"], record["name"]
+        if not pane:
+            fail(f"launch: spawn.py exit {code} without a pane ID. Inspect panes.py before retrying; "
+                 "no work prompt was sent.", EXIT["spawn_failed"])
+        new = live_candidate(data, pane, name)
+        if not new:
+            fail(f"launch: cannot verify candidate {pane}. Inspect both panes.", EXIT["spawn_failed"])
+        attempts.save(data, "candidate", candidate=new)
+        print(f"candidate: {pane} {name}", flush=True)
         if code:
             reason = "startup question" if code == SPAWN_EXIT["startup_question"] else "start failed"
-            fail(f"spawn.py exit {code} ({reason}) for {pane} {name}",
+            fail(f"launch: spawn.py exit {code} ({reason}) for {pane} {name}",
                  EXIT["startup_question"] if code == SPAWN_EXIT["startup_question"] else EXIT["spawn_failed"])
-        code, out = ask(pane, start_prompt(path, me), opts["timeout"])
-        if code != 0 or not accepted(out):
-            fail(f"no fresh {MARKER} from {pane} {name} ({out if code is None else f'ask.py exit {code}'})",
-                 EXIT["not_accepted"])
+        print(f"acceptance: waiting up to {opts['timeout']} seconds", flush=True)
+        code, pin = ask(pane, start_prompt(path, me), opts["timeout"], harness, sid)
+        if code != 0:
+            fail(f"no fresh {MARKER} from {pane} {name} ({pin})", EXIT["not_accepted"])
+        attempts.save(data, "accepted", pin=pin)
         if watch and remaining_jobs(jobs) and watch.poll() is not None:
             fail("the prepared watchdog exited before ownership transferred", EXIT["record_failed"])
-        if on_core:
-            retirement_attempted = True
-            if not set_role(me, workspace, old_record, "coordinator", RETIRED_ROLE):
-                fail(f"cannot verify retirement of {me}. Inspect both panes and the journal.", EXIT["record_failed"])
-        excluded = True
+        waits = wait_record(workspace, dict(old_record, address=me), pane) if on_core else None
+
+        def verify_commit():
+            # The lock can outlast a pane or its local record. Check the receiver before excluding the sender for good.
+            if live_candidate(data, pane, name) != new:
+                raise OSError("candidate identity changed")
+            verify_caller(on_core, me, workspace, old_record, saved, retired=on_core, excluded=True)
+
         try:
+            verify_caller(on_core, me, workspace, old_record, saved)
+            if on_core:
+                retirement_attempted = True
+                if not set_role(me, workspace, old_record, "coordinator", RETIRED_ROLE):
+                    fail(f"cannot verify retirement of {me}. Inspect both panes and the journal.", EXIT["record_failed"])
+                attempts.save(data, "retired")
+            attempts.save(data, "excluding")
+            verify_caller(on_core, me, workspace, old_record, saved, retired=on_core)
+            excluded = True
             os.unlink(record_path(me))  # Unlike best-effort cleanup, exclusion requires success.
-            record_file = record_handoff(path, me, pane, name, "recorded", roles=opts["roles"], account=opts["account"])
-        except AcceptanceCloseError:
-            raise  # Do not roll back a complete acceptance entry.
+            attempts.save(data, "excluded")
+            committing = True
+            record_file = record_handoff(path, me, pane, name, "recorded", roles=opts["roles"], account=opts["account"],
+                                         waits=waits, attempt=data["attempt"], commit=data, verify=verify_commit)
         except OSError as exc:
-            fail(f"cannot complete ownership record beside {path}: {exc}", EXIT["record_failed"])
-    except AcceptanceCloseError as exc:
+            raise OSError(f"cannot complete ownership record beside {path}: {exc}") from exc
+    except BaseException as exc:
         abort_watchdog(watch)
-        fail(f"Acceptance appended, but journal close failed: {exc}. Only {pane} owns the work. "
-             f"No work prompt or close sent. Inspect {pane} and the journal beside {path}.", EXIT["send_failed"])
-    except BaseException:
-        abort_watchdog(watch)
+        if committing:
+            # A rename, sync or journal close can raise after publication. Never undo a visible transfer.
+            try:
+                attempts.marker_path(data).lstat()
+            except FileNotFoundError:
+                state = "not committed"
+            except OSError:
+                state = "unknown"
+            else:
+                state = attempts.journal(data)[2]
+            if state != "not committed":
+                if state == "committed":
+                    clear_handoff_tag(data, pane, name)
+                finish_attempt(data, "failed", str(exc))
+                owner = f"Only {pane} owns the work." if state == "committed" else "Ownership is unknown."
+                fail(f"Commit error: {exc}. {owner} No work prompt or close sent. "
+                     f"Inspect --reconcile --attempt {data['attempt']}.", EXIT["send_failed"])
+        if data:
+            finish_attempt(data, "failed", getattr(exc, "cause", None) or str(exc) or type(exc).__name__)
         closed = None
         if pane:
-            closed = rollback(found, workspace, me, pane, name, started)
+            closed = rollback(found, workspace, me, pane, name, started, data)
             if not closed:
                 candidate = f"{pane} ({name})" if name else pane
                 print(f"Warning: cannot verify rollback. Candidate {candidate} may still be open. "
@@ -2046,68 +2372,82 @@ def transfer(opts, found, me, workspace, own_harness):
                     print(f"Rolled back candidate {pane}. Check {me} before continuing.", flush=True)
         if appended and (not pane or closed):
             restore_file(path, text)  # no new coordinator: the old one keeps the work and its role models
+        if isinstance(exc, OSError):
+            fail(str(exc), EXIT["record_failed"])
         raise
 
-    if on_core:
-        # After the commit: the task panes of the caller now belong to the new coordinator (LAYOUT.md). A failure
-        # prints one warning and changes nothing else.
-        move_coordinator_links([me], pane)
-
-    # The journal now assigns the work to the new pane. No outcome of the second send returns it to the caller.
+    # The marker now assigns the work to the new pane. No outcome of the second send returns it to the caller.
+    clear_handoff_tag(data, pane, name)
     outcome = None
+    status = "failed"
+    why = None
     kept = False
     notes = []
     question = False
     try:
+        attempts.save(data, "recorded")
         if on_core:
+            move_coordinator_links([me], pane)
             question, recovery = capture_question(me, path, old_record, workspace)
             if recovery:
                 notes.append(recovery)
             jobs = remaining_jobs(jobs)
             if jobs and not notes:
                 kept = (watch is not None and watch.poll() is None and can_stop
-                        and matches_role(me, workspace, old_record, RETIRED_ROLE) and freeze(agent)
+                        and matches_role(me, workspace, old_record, RETIRED_ROLE) and record_absent(me) and freeze(agent)
                         and watch.poll() is None)
                 if not kept:
                     notes.append(f"Job protection unconfirmed in {me}; inspect listed jobs and outputs before manual close")
             refresh_handoff_jobs(path, me, jobs, opts["job_limit"])
-        ok, why = send_second(pane, second_prompt(path, record_file, me, question=question, kept=kept, notes=notes))
+        prompt = second_prompt(path, record_file, me, question=question, kept=kept, notes=notes, waits=waits)
+        attempts.save(data, "sending", kept=kept, work_digest=hashlib.sha256(prompt.encode()).hexdigest())
+        status = "unknown"
+        ok, why = send_second(pane, prompt, harness, sid, pin)
+        status = "delivered" if ok else "unknown"
+        attempts.save(data, "sent")
         if not ok:
-            cause = f"second prompt: {why}; only {pane} owns the work. Inspect it before sending any input."
-            try:
-                record_handoff(path, me, pane, name, "failed", cause, roles=opts["roles"], account=opts["account"])
-            except OSError as exc:
-                fail(f"{cause} Cannot record the delivery failure in {record_file}: {exc}", EXIT["send_failed"])
-            outcome = b"F"
-            print(f"handoff failed: {cause}", flush=True)
-        else:
-            outcome = b"D"
-            waits = " The new coordinator waits on a question or an approval." if why else ""
-            print(f"work delivered: new pane {pane} {name}, record {record_file}.{waits}", flush=True)
+            fail(f"work delivery unconfirmed: {why}; only {pane} owns the work. Inspect it before sending any input.",
+                 EXIT["delivery_unconfirmed"])
+        outcome = b"D"
+        question_note = " The new coordinator waits on a question or an approval." if why else ""
+        print(f"work delivered: new pane {pane} {name}, record {record_file}.{question_note}", flush=True)
     except OSError as exc:
-        fail(f"Cannot confirm delivery during handoff to {pane}: {exc}", EXIT["send_failed"])
+        why = why or str(exc)
+        failure = {"unknown": "delivery_unconfirmed", "delivered": "close_failed", "failed": "send_failed"}
+        fail(f"Cannot complete delivery record during handoff to {pane}: {exc}", EXIT[failure[status]])
+    except BaseException as exc:
+        why = why or str(exc) or type(exc).__name__
+        raise
     finally:
+        if not finish_attempt(data, status, why):
+            outcome = None
         if outcome is None or not kept:
             abort_watchdog(watch)
         if outcome is None:
-            print(f"No close authorized for {me}. Inspect {pane} and {record_file}; never repeat an uncertain send. "
+            print(f"No close authorized for {me}. Use --reconcile --attempt {data['attempt']}. "
+                  f"Inspect {pane} and {record_file}; never repeat an uncertain send. "
                   f"Only {pane} owns the work.", flush=True)
 
-    if kept and not release_watchdog(watch, outcome):
-        notes.append(f"Automatic close unconfirmed for {me}; inspect its jobs before manual close")
+    if outcome is None:
+        fail("Delivery succeeded but the outcome write is unconfirmed. Inspect the journal.", EXIT["close_failed"])
+    try:
+        verify_caller(on_core, me, workspace, old_record, saved, retired=on_core, excluded=True)
+    except CallerGone:
+        abort_watchdog(watch)
+        if not notes:
+            return
+    except OSError as exc:
+        abort_watchdog(watch)
+        fail(f"{exc}. No close sent. Only {pane} owns the work.", EXIT["close_failed"])
+    else:
+        if kept and not release_watchdog(watch, outcome):
+            notes.append(f"Automatic close unconfirmed for {me}; inspect its jobs before manual close")
     if notes:
         print(f"Cleanup: {'; '.join(notes)}. Inspect {pane} and {record_file}.", flush=True)
-    elif not kept:
-        try:
-            close_previous(found, me, workspace, pane, agent, can_stop=can_stop, retired_label_ok=on_core, outcome=outcome)
-        except SystemExit:
-            if outcome != b"F":
-                raise
-            # close_previous already reported the independent cleanup failure.
-    if outcome == b"F":
-        sys.exit(EXIT["send_failed"])
-    if notes:
         sys.exit(EXIT["close_failed"])
+    if not kept:
+        close_previous(dict(found, record=old_record), me, workspace, pane, agent, can_stop=can_stop,
+                       retired_label_ok=on_core, outcome=outcome)
 
 
 if __name__ == "__main__":

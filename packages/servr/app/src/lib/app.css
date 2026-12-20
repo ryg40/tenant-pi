@@ -20,8 +20,10 @@
 	box-sizing: border-box;
 }
 
-html {
-	scroll-behavior: smooth;
+@media (prefers-reduced-motion: no-preference) {
+	html {
+		scroll-behavior: smooth;
+	}
 }
 
 body {
@@ -43,6 +45,17 @@ body {
 .band :focus-visible {
 	outline-color: var(--band-focus);
 }
+
+.skip-link {
+	position: fixed;
+	top: 8px;
+	left: 8px;
+	z-index: 100;
+	padding: 8px 12px;
+	background: var(--card);
+	color: var(--strong-txt);
+}
+.skip-link:not(:focus) { clip-path: inset(50%); }
 
 a {
 	color: var(--accent);

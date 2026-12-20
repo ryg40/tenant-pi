@@ -18,7 +18,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (CONTRACT, ROLES, core_coordinator_record, core_project, core_role, core_role_tab,  # noqa: E402
-                     core_terminals, ensure_layout, hc, herdr_app_pane, is_retired, require_backend, require_herdr_env,
+                     core_terminals, ensure_layout, hc, herdr_app_pane, is_retired, require_backend, require_handoff_ready, require_herdr_env,
                      say_name, tabs, write_record)
 
 
@@ -76,6 +76,7 @@ def init_core(found):
 
 def main():
     found = require_backend("init", core=True)
+    require_handoff_ready(found, "init")
     if found["backend"] == "core":
         return init_core(found)
     require_herdr_env()

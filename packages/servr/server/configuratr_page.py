@@ -1125,7 +1125,7 @@ def render(data, edit=False):
     bodies = {'modules': modules_html, 'settings': lambda data: settings_html(data, edit),
               'skills': lambda data: skills_html(data, edit),
               'models': lambda data: models_html(data, edit), 'explanations': explanations_html}
-    return ('<main class="cfg">' + toc + note
+    return ('<main class="cfg" id="main" tabindex="-1">' + toc + note
             + ''.join(f'<section class="cfg-section" id="{key}"><h2>{label}</h2>{bodies[key](data)}</section>'
                       for key, label in SECTIONS)
             + (REVIEW_HTML if edit else '') + '</main>')

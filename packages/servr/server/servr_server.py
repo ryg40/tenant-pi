@@ -25,6 +25,7 @@ import argparse
 import base64
 import collections
 import faulthandler
+from functools import cache
 import hashlib
 import hmac
 import html
@@ -85,13 +86,26 @@ INDEX_POLICY = PAGE_POLICY + "; img-src 'self'"
 LOGIN_POLICY = PAGE_POLICY.replace("form-action 'none'", "form-action 'self'")
 COMMON_HEADERS = {'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
                   'Cache-Control': 'no-store'}
+# Memory uses the clipboard for Copy. Chatr notifications and push have their own permission prompts.
+HTML_HEADERS = {
+    'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
+    'Permissions-Policy': (
+        'accelerometer=(), autoplay=(), camera=(), clipboard-read=(), clipboard-write=(self), '
+        'display-capture=(), encrypted-media=(), fullscreen=(), gamepad=(), geolocation=(), gyroscope=(), '
+        'hid=(), idle-detection=(), local-fonts=(), magnetometer=(), microphone=(), midi=(), payment=(), '
+        'picture-in-picture=(), publickey-credentials-create=(), publickey-credentials-get=(), '
+        'screen-wake-lock=(), serial=(), usb=(), window-management=(), xr-spatial-tracking=()'),
+}
 # The static files: URL name -> content type. The server reads no other file of its web directory.
 STATIC = {
     'theme.css': 'text/css; charset=utf-8',
     'theme.js': 'text/javascript; charset=utf-8',
     'index.css': 'text/css; charset=utf-8',
+    'login.js': 'text/javascript; charset=utf-8',
     'archive.js': 'text/javascript; charset=utf-8',
     'band-counts.js': 'text/javascript; charset=utf-8',
+    'session-guard.js': 'text/javascript; charset=utf-8',
+    'noscript.css': 'text/css; charset=utf-8',
     'index.js': 'text/javascript; charset=utf-8',
     'live.js': 'text/javascript; charset=utf-8',
     'viewer.js': 'text/javascript; charset=utf-8',
@@ -323,9 +337,10 @@ MARKDOWN_PAGE = """<!doctype html>
 def markdown_view(meta, source, theme):
     """A small page that holds the Markdown as inert text; the browser renders it with the vendored marked. `theme`
     is one of THEMES or None; with None the page shows Torch Light."""
-    page = MARKDOWN_PAGE.format(root=f' data-theme="{theme}"' if theme else '',
-                                title=html.escape(str(meta.get('title') or 'Artifact')),
-                                source=html.escape(source.decode('utf-8', 'replace')))
+    page = versioned_html(MARKDOWN_PAGE).format(
+        root=f' data-theme="{theme}"' if theme else '',
+        title=html.escape(str(meta.get('title') or 'Artifact')),
+        source=html.escape(source.decode('utf-8', 'replace')))
     return page.encode('utf-8')
 
 
@@ -374,7 +389,7 @@ def index_order(meta):
     return store_lib.parse_time(f['updated'] or f['created']), f['slug']
 
 
-def index_row(meta):
+def index_row(meta, eager):
     f = facts(meta)
     size = byte_size(meta)
     view = '/v/' + f['slug']
@@ -384,9 +399,10 @@ def index_row(meta):
     # The Updated column: the time of the last change first. An edited artifact shows its created time below it.
     changed = f['updated'] or f['created']
     created = f'<span class="created">created {time_tag(f["created"])}</span>' if f['updated'] else ''
-    # Wait for index.js to resolve legacy fragment links before loading images from the wrong page.
+    # Start the first pictures in the parser. The rest wait for index.js to resolve legacy fragment links.
     key = meta.get('_thumbnail')
-    image = (f'<img loading="lazy" alt="" width="256" height="160" data-src="/a/{f["slug"]}?thumb={key}">'
+    source = 'src' if eager else 'loading="lazy" data-src'
+    image = (f'<img alt="" width="256" height="160" {source}="/a/{f["slug"]}?thumb={key}">'
              if key else '')
     row_key = ' '.join((f['slug'], f['version'], key or '', f['title']))
     return (f'<tr data-key="{e(row_key)}" data-slug="{e(f["slug"])}">'
@@ -417,6 +433,7 @@ PAGE_HEAD = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
 <title>{title}</title>
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/theme.css">
@@ -458,8 +475,11 @@ def section_links(current=None):
                       for group, links in groups) + '</nav>' + BAND_COUNTS_SCRIPT)
 
 
+SKIP_LINK = '<a class="skip-link" href="#main">Skip to main content</a>'
+
 LIST_BAND = """\
 <body data-state="{state}">
+""" + SKIP_LINK + """
 <header class="band">
 <a class="mark" href="/">""" + MARK_NAME + """</a>
 {sections}
@@ -468,11 +488,11 @@ LIST_BAND = """\
 <span class="band-end">""" + THEME_LIST + LOGOUT + """</span>
 <p id="note" class="note" role="status" hidden></p>
 </header>
-<main>
 """
 # Only the two classic Artifactr lists have the phone menu. Keep the status line outside the closed menu.
 ARTIFACTR_BAND = """\
 <body class="artifact-list" data-state="{state}">
+""" + SKIP_LINK + """
 <header class="band">
 <a class="mark" href="/">""" + MARK_NAME + """</a>
 <h1 class="page-name">{title}<span id="list-total" class="phone-only"> ({total})</span></h1>
@@ -484,7 +504,7 @@ ARTIFACTR_BAND = """\
 </div>
 <p id="note" class="note" role="status" hidden></p>
 </header>
-<main>
+<main id="main" tabindex="-1">
 """
 
 # The page has the table also with no artifact, so the live refresh can add the first row. The tools need the
@@ -493,7 +513,7 @@ ARTIFACTR_BAND = """\
 # user has not opened (index.js, web/band-counts.js). On a phone the button "Filters" opens the panel with the other
 # controls, and its count names the settings of the panel that differ from the default; a wider window shows the panel
 # in the row and no button (index.css).
-INDEX_TABLE = """<div id="tools" class="tools" hidden>
+INDEX_TABLE = """<search id="tools" class="tools" hidden>
 <input id="filter" class="filter" type="search" placeholder="Filter by title, file, repo or type"
  aria-label="Filter the artifacts" autocomplete="off">
 <button id="filters" class="filters" type="button" aria-expanded="false" aria-controls="filter-panel">Filters<span
@@ -505,7 +525,7 @@ INDEX_TABLE = """<div id="tools" class="tools" hidden>
  aria-pressed="true">Table</button><button type="button" data-view="gallery" aria-pressed="false">Gallery</button></div>
 <label class="sorter">Sort <select id="sort"></select></label>
 </div>
-</div>
+</search>
 {top_pager}
 <p id="empty" class="empty" tabindex="-1"{empty_hidden}>No artifact is on the main list.</p>
 <p id="nomatch" class="empty" hidden>No artifact matches the filter.</p>
@@ -535,7 +555,23 @@ def retention_text():
 
 
 def page(body, status=200, policy=PAGE_POLICY):
-    return Answer(status, body.encode('utf-8'), 'text/html; charset=utf-8', {'Content-Security-Policy': policy})
+    return Answer(status, versioned_html(body).encode('utf-8'), 'text/html; charset=utf-8',
+                  {'Content-Security-Policy': policy})
+
+
+def private_page(body, policy=PAGE_POLICY):
+    """Keep the classic page hidden until the guard runs, including when its script fails to load."""
+    # PAGE_HEAD and Travelr have different heads. Wrap the contents of either body before any private markup.
+    head, rest = body.split('</head>', 1)
+    opening, rest = rest.split('>', 1)
+    contents, end = rest.rsplit('</body>', 1)
+    body = (head + '<noscript><link rel="stylesheet" href="/static/noscript.css"></noscript>\n</head>'
+            + opening + '>\n<p id="session-retry">Page hidden. <a href="">Reload the page</a>.</p>\n'
+            '<div id="private-page" hidden><script src="/static/session-guard.js"></script>'
+            + contents + '</div></body>' + end)
+    answer = page(body, policy=policy)
+    answer.headers['Cache-Control'] = 'private, no-cache'
+    return answer
 
 
 def listing(server, fresh):
@@ -588,7 +624,17 @@ def app_page(handler, name, policy=None, head_transform=None):
     app = active_app(handler, name)
     if app is None:
         return None
-    body, headers = app.page_response(handler.headers, handler.path, policy=policy, head_transform=head_transform)
+
+    def version_head(raw):
+        # Leave the inline boot script byte-for-byte intact for the CSP hash. Lazy imports also need the
+        # running server's versions, not the ones present when the optional app was built.
+        doc = head_transform(raw) if head_transform else raw
+        head, end, rest = doc.decode('utf-8').partition('</head>')
+        lazy = ('chat-markdown.js', 'vendor/marked.umd.js') + getattr(phone_routes, 'APP_IMPORTS', ())
+        links = ''.join(f'<meta name="servr-static" content="{static_url(file)}">' for file in lazy)
+        return (versioned_html(head) + links + end + rest).encode('utf-8')
+
+    body, headers = app.page_response(handler.headers, handler.path, policy=policy, head_transform=version_head)
     return Answer(200, body, 'text/html; charset=utf-8', headers)
 
 
@@ -637,12 +683,13 @@ def index(handler, match):
     repos = sorted(result['repos'], key=lambda option: (not option['name'], option['name'].lower()))
     options = ''.join(f'<option value="{html.escape(option["name"])}">'
                       f'{html.escape(option["name"] or "No repo")} ({option["count"]})</option>' for option in repos)
-    body += INDEX_TABLE.format(rows='\n'.join(index_row(meta) for meta in items), repos=options,
+    rows = '\n'.join(index_row(meta, eager=i < 6) for i, meta in enumerate(items))
+    body += INDEX_TABLE.format(rows=rows, repos=options,
                                page=result['page'], top_pager=pager(handler, result, 'top'),
                                bottom_pager=pager(handler, result, 'bottom'),
                                empty_hidden=' hidden' if result['counts']['live'] else '',
                                table_hidden='' if items else ' hidden')
-    return page(body + '</main>\n</body>\n</html>\n', policy=INDEX_POLICY)
+    return private_page(body + '</main>\n</body>\n</html>\n', policy=INDEX_POLICY)
 
 
 def archive_row(meta):
@@ -676,17 +723,16 @@ def archive_page(handler, match):
         body += ('<table id="archive"><thead><tr>' + ''.join(f'<th scope="col">{col}</th>' for col in columns)
                  + '</tr></thead><tbody>' + '\n'.join(archive_row(meta) for meta in items) + '</tbody></table>'
                  + pager(handler, result, 'bottom'))
-    return page(body + '</main></body></html>')
+    return private_page(body + '</main></body></html>')
 
 
 VIEWER_BODY = """\
 <body class="viewer" data-slug="{slug}" data-version="{version}">
+""" + SKIP_LINK + """
 <header class="band">
 <a class="mark" href="/">""" + MARK_NAME + """</a>
 <h1 class="name">{title}</h1>
 <details class="viewer-menu"><summary aria-controls="viewer-tools">Menu</summary></details>
-<p id="note" class="note" role="status" hidden><span id="note-text"></span>
-<button id="reload" type="button" hidden>Reload</button></p>
 <div id="viewer-tools">
 """ + section_links('artifactr') + """
 <span class="page-name">{label}</span>
@@ -694,8 +740,12 @@ VIEWER_BODY = """\
 <nav class="nav">{nav}</nav>
 <span class="band-end">""" + THEME_LIST + LOGOUT + """</span>
 </div>
+<p id="note" class="note" role="status" hidden><span id="note-text"></span>
+<button id="reload" type="button" hidden>Reload</button></p>
 </header>
+<main id="main" tabindex="-1">
 {frame}
+</main>
 </body>
 </html>
 """
@@ -745,7 +795,7 @@ def viewer(handler, match):
     frame = THEMED_FRAME if view[1] is markdown_view else FRAME
     head = PAGE_HEAD.format(title=e(f['title']) + ' - Artifactr',
                             scripts=page_scripts(handler, '<script type="module" src="/static/viewer.js"></script>\n'))
-    return page(head + VIEWER_BODY.format(
+    return private_page(head + VIEWER_BODY.format(
         title=e(f['title']), slug=e(slug), version=e(f['version']), label=e(f['label']),
         facts=''.join(f'<span>{part}</span>' for part in shown), nav=''.join(nav),
         frame=frame.format(slug=e(slug), sandbox=SANDBOX, title=e(f['title']))))
@@ -779,12 +829,13 @@ def browse(handler, match):
 # through a tunnel on another port.
 SIMPLE_BODY = """\
 <body>
+""" + SKIP_LINK + """
 <header class="band">
 {name}
 {sections}
 <span class="band-end">""" + THEME_LIST + LOGOUT + """</span>
 </header>
-<main class="{main}">
+<main class="{main}" id="main" tabindex="-1">
 {body}
 </main>
 </body>
@@ -862,12 +913,10 @@ def configuratr(handler, match):
     head = PAGE_HEAD.format(title='Configuratr', scripts=page_scripts(handler, (
         '<link rel="stylesheet" href="/static/configuratr.css">\n'
         '<link rel="stylesheet" href="/static/configuratr-look.css">\n'
-        '<script src="/static/vendor/marked.umd.js"></script>\n'
+        '<script defer src="/static/vendor/marked.umd.js"></script>\n'
         '<script type="module" src="/static/configuratr.js"></script>\n')))
     band = LIST_BAND.format(title='Configuratr', state='', facts=band_facts, sections=section_links('configuratr'))
-    # LIST_BAND opens the main element; the page draws its own.
-    band = band.removesuffix('<main>\n')
-    return page(head + band + configuratr_page.render(data, edit=edit) + '\n</body>\n</html>\n')
+    return private_page(head + band + configuratr_page.render(data, edit=edit) + '\n</body>\n</html>\n')
 
 
 def configuratr_inventory(handler, match):
@@ -959,7 +1008,7 @@ def travelr(handler, match):
         return not_found()
     body = travelr_page.render_file(travelr_page.page_path(store_lib.state_dir()),
                                     SERVER_NAME, section_links('travelr'), THEME_LIST, LOGOUT)
-    return page(body)
+    return private_page(body)
 
 
 def app_file(handler, match):
@@ -1782,46 +1831,76 @@ def download(handler, match):
                   {'Content-Disposition': disposition(meta, view[2]), 'Content-Security-Policy': DOWNLOAD_POLICY})
 
 
-def static_entry(server, name):
-    """(raw body, gzip body or None, ETag) of `name` from the in-memory cache of `server`, keyed by path."""
-    if name not in STATIC:
-        return None
-    path = WEB / name
-    cache = getattr(server, 'static_cache', None)
-    lock = getattr(server, 'static_lock', None)
-    if cache is not None and lock is not None:
-        with lock:
-            entry = cache.get(path)
-        if entry is not None:
-            return entry
-    try:
-        body = path.read_bytes()
-    except OSError:
-        return None
-    tag = '"' + hashlib.sha256(body).hexdigest() + '"'
-    gzip_body = None
-    if len(body) >= GZIP_MIN_BYTES and compressible_type(STATIC[name]):
-        compressed = gzip_bytes(body, STATIC_GZIP_LEVEL)
-        if len(compressed) < len(body):
-            gzip_body = compressed
-    entry = (body, gzip_body, tag)
-    if cache is not None and lock is not None:
-        with lock:
-            return cache.setdefault(path, entry)
-    return entry
+STATIC_HASH_CHARS = 16  # Also used by the Chatr service worker to check its offline copy against the ETag.
+StaticFile = collections.namedtuple('StaticFile', 'body gzip_body digest')
+# Match only the kit's script and stylesheet tags, never text in an artifact or an ordinary link.
+STATIC_TAG = re.compile(r'(<(?:script|link)\b[^>]*?\s(?:src|href)=")/static/([\w./-]+)"')
+# The first-party scripts use quoted absolute URLs or relative imports. Keep the retry query on a dynamic import.
+SCRIPT_URL = re.compile(rb'(?<=["\x27`])((?:/static/|\.{1,2}/)[\w./-]+\.js)(\?|(?=["\x27`]))')
+
+
+@cache
+def static_files():
+    """One snapshot for the process. Hash the served bytes, including the versions of dependencies, before gzip."""
+    files = {}
+
+    def load(name):
+        if name not in STATIC or name in files:
+            return files.get(name)
+        files[name] = None  # A missing file or a cycle keeps an unversioned link that must revalidate.
+        try:
+            body = (WEB / name).read_bytes()
+        except OSError:
+            return None
+
+        def dependency(match):
+            spec = match[1].decode('ascii')
+            if spec.startswith('/static/'):
+                dep = posixpath.normpath(spec.removeprefix('/static/'))
+            else:
+                dep = posixpath.normpath(posixpath.join(posixpath.dirname(name), spec))
+            entry = load(dep)
+            if entry is None:
+                return match[0]
+            suffix = '&' if match[2] else ''
+            return f'/static/{dep}?v={entry.digest[:STATIC_HASH_CHARS]}{suffix}'.encode('ascii')
+
+        if name.endswith('.js') and not name.startswith('vendor/'):
+            body = SCRIPT_URL.sub(dependency, body)
+        digest = hashlib.sha256(body).hexdigest()
+        compressed = None
+        if len(body) >= GZIP_MIN_BYTES and compressible_type(STATIC[name]):
+            candidate = gzip_bytes(body, STATIC_GZIP_LEVEL)
+            if len(candidate) < len(body):
+                compressed = candidate
+        files[name] = StaticFile(body, compressed, digest)
+        return files[name]
+
+    for name in STATIC:
+        load(name)
+    return files
+
+
+def static_url(name):
+    entry = static_files().get(name)
+    return f'/static/{name}?v={entry.digest[:STATIC_HASH_CHARS]}' if entry else f'/static/{name}'
+
+
+def versioned_html(doc):
+    return STATIC_TAG.sub(lambda m: m[1] + static_url(m[2]) + '"', doc)
 
 
 def static(handler, match):
-    """A file of STATIC with an ETag of its content, held in memory with its gzip form. `no-cache` makes the browser
-    ask each time, so a new kit version shows at once; a matching If-None-Match gets 304 with no body."""
+    """Only a request for the current content hash may reuse the answer without revalidation."""
     name = match.group('name')
-    if name not in STATIC:
-        return text(404, 'not found')
-    entry = static_entry(handler.server, name)
+    entry = static_files().get(name)
     if entry is None:
         return text(404, 'not found')
-    body, gzip_body, tag = entry
-    headers = {'Cache-Control': 'no-cache', 'ETag': tag}
+    body, gzip_body, digest = entry
+    tag = f'"{digest}"'
+    versions = parse_qs(urlsplit(handler.path).query, keep_blank_values=True).get('v')
+    policy = 'public, max-age=31536000, immutable' if versions == [digest[:STATIC_HASH_CHARS]] else 'no-cache'
+    headers = {'Cache-Control': policy, 'ETag': tag}
     if gzip_body is not None:
         add_vary(headers, 'Accept-Encoding')
     # The weak comparison of If-None-Match: a W/ prefix does not count.
@@ -1836,18 +1915,21 @@ def static(handler, match):
 # ---------------------------------------------------------------------------
 LOGIN_BODY = """\
 <body>
+""" + SKIP_LINK + """
 <header class="band">
 <span class="mark">""" + MARK_NAME + """</span>
 <h1 class="page-name">Log in</h1>
 <span class="band-end">""" + THEME_LIST + """</span>
 </header>
-<main class="plain">
+<main class="plain" id="main" tabindex="-1">
 {note}<form class="login" method="post" action="/login">
 <input type="hidden" name="next" value="{next}">
-<p><label>User name <input name="user" value="admin" autocomplete="username" required></label></p>
-<p><label>Key <input name="key" type="password" autocomplete="current-password" required></label></p>
-<p><button type="submit">Log in</button></p>
+<p><label for="username">User name <input id="username" name="user" value="admin" autocomplete="username" required></label></p>
+<p><label for="current-password">Key <input id="current-password" name="key" type="password" autocomplete="current-password" required></label></p>
+<p><button type="submit">Log in</button>
+<button id="show-key" type="button" aria-controls="current-password" aria-pressed="false" hidden>Show key</button></p>
 </form>
+<script src="/static/login.js"></script>
 <p>The key is in the password system that <code>servr login status</code> names. <code>servr login rotate</code>
 makes a new key and ends each session.</p>
 </main>
@@ -1857,13 +1939,14 @@ makes a new key and ends each session.</p>
 # The logout page of the public origin: GET /logout shows it and changes no session; its form sends POST /logout.
 LOGOUT_BODY = """\
 <body>
+""" + SKIP_LINK + """
 <header class="band">
 <span class="mark">""" + MARK_NAME + """</span>
 <h1 class="page-name">Log out</h1>
 <span class="band-end">""" + THEME_LIST + """</span>
 </header>
-<main class="plain">
-<form class="login" method="post" action="/logout">
+<main class="plain" id="main" tabindex="-1">
+{note}<form class="login" method="post" action="/logout">
 <p><button type="submit">Log out</button></p>
 </form>
 </main>
@@ -1879,7 +1962,12 @@ LOGIN_BYTES = 4096
 
 def cookie_name(handler):
     """The name of the session cookie: it holds the port, because a browser sends a cookie of 127.0.0.1 to each port."""
-    return f'tenant_servr_{handler.server.server_port}'
+    name = f'tenant_servr_{handler.server.server_port}'
+    if public_of(handler):
+        verifier = handler.server.logins.current()
+        if verifier and verifier.get('hostCookie') is True:
+            return '__Host-' + name
+    return name
 
 
 def session_id(handler):
@@ -1916,7 +2004,7 @@ def login_page(handler, status=200, note='', target='/artifactr', headers=None):
     note = f'<p class="note-text" role="alert">{e(note)}</p>\n' if note else ''
     body = PAGE_HEAD.format(title='Log in - ' + SERVER_NAME, scripts='') + LOGIN_BODY.format(note=note, next=e(target))
     # Referrer-Policy same-origin: with no-referrer, a browser sends `Origin: null` with the POST of the form.
-    return Answer(status, body.encode('utf-8'), 'text/html; charset=utf-8',
+    return Answer(status, versioned_html(body).encode('utf-8'), 'text/html; charset=utf-8',
                   {'Content-Security-Policy': LOGIN_POLICY, 'Referrer-Policy': 'same-origin', **(headers or {})})
 
 
@@ -1993,12 +2081,10 @@ def logout_route(handler):
     elif handler.command not in ('GET', 'HEAD'):
         return Answer(405, b'method not allowed\n', headers={'Allow': 'GET, HEAD, POST' if public else 'GET, HEAD'})
     elif public:
-        body = PAGE_HEAD.format(title='Log out - ' + SERVER_NAME, scripts='') + LOGOUT_BODY
-        if handler.proxy_user:
-            # The logout ends only the session cookie of this server: the Authentik login of the proxy still counts.
-            body = body.replace('<main class="plain">\n', '<main class="plain">\n' + PROXY_LOGOUT_NOTE, 1)
+        note = PROXY_LOGOUT_NOTE if handler.proxy_user else ''
+        body = PAGE_HEAD.format(title='Log out - ' + SERVER_NAME, scripts='') + LOGOUT_BODY.format(note=note)
         # Referrer-Policy same-origin: with no-referrer, a browser sends `Origin: null` with the POST of the form.
-        return Answer(200, body.encode('utf-8'), 'text/html; charset=utf-8',
+        return Answer(200, versioned_html(body).encode('utf-8'), 'text/html; charset=utf-8',
                       {'Content-Security-Policy': LOGIN_POLICY, 'Referrer-Policy': 'same-origin'})
     else:
         refused = same_origin_refusal(handler, origin_needed=False)
@@ -2012,7 +2098,10 @@ def logout_route(handler):
     sid = session_id(handler)
     if sid:
         handler.server.logins.logout(sid)
-    return Answer(303, b'', headers={'Location': '/login', 'Set-Cookie': set_cookie(handler, 'none', 0)})
+    headers = {'Location': '/login', 'Set-Cookie': set_cookie(handler, 'none', 0)}
+    if handler.command in ('GET', 'POST'):
+        headers['Clear-Site-Data'] = '"cache"'
+    return Answer(303, b'', headers=headers)
 
 
 def open_path(path):
@@ -2375,9 +2464,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def send(self, answer, body=True):
         self.send_response(answer.status)
         headers = {**COMMON_HEADERS, 'Content-Type': answer.content_type, **answer.headers}
+        media = answer.content_type.partition(';')[0].strip().lower()
+        path = self.path.partition('?')[0]
+        if media == 'text/html':
+            headers.update(HTML_HEADERS)
+            if path.startswith('/a/'):
+                # A top-level artifact keeps the browser defaults for media and fullscreen.
+                del headers['Permissions-Policy']
+        # Sandboxed frames have opaque origins. Even errors under /a/ and /static/ must stay readable there.
+        if not path.startswith(('/a/', '/static/')) and (
+                media == 'application/json' or path.startswith(('/api/', '/chat/api/', '/chat/push/',
+                                                               '/memory/api/', '/_walkr/compare/api/',
+                                                               '/_walkr/feedback/api/'))):
+            headers['Cross-Origin-Resource-Policy'] = 'same-origin'
         wire_body = encode_answer(answer, headers, self.headers)
         if self.cookie and 'Set-Cookie' not in headers:
             headers['Set-Cookie'] = self.cookie
+            headers['Cache-Control'] = 'no-store'
         # A 304 has no body, and its Content-Length would have to be the length of the full answer: send none.
         if answer.status != 304:
             headers['Content-Length'] = str(len(wire_body))
@@ -2566,9 +2669,8 @@ class Server(QuietDrops, http.server.ThreadingHTTPServer):
         self.walkr_waiting = band_counts.WalkrWaiting(installed=walkr_front.installed)
         # The last inventory of the kit for the Configuratr page (configuratr_page.Inventory).
         self.configuratr = configuratr_page.Inventory()
-        # In-memory cache of static files (path -> (raw, gzip or None, etag)) and static ES module import graph.
-        self.static_lock = threading.Lock()
-        self.static_cache = {}
+        # Prepare the static snapshot before serving the first page.
+        static_files()
         self.module_graph = build_module_graph(WEB)
         # The built SvelteKit app shell (optional, enabled per section by config key `appPages`).
         # A client-side navigation from another section to the index keeps the shell's initial policy.

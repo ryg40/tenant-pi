@@ -88,8 +88,12 @@ function tokenId(value, name) {
   return value;
 }
 
-function contentBlock(value, name, max = LIMITS.content) {
-  shape(value, ["format", "content"], ["height"]);
+/**
+ * Check one preview or overview block. `fit` allows the field `fit` (a component preview only): `"content"` asks the page
+ * to size the frame to its whole document. It never stands beside `height`.
+ */
+function contentBlock(value, name, max = LIMITS.content, { fit = false } = {}) {
+  shape(value, ["format", "content"], fit ? ["height", "fit"] : ["height"]);
   if (!FORMATS.has(value.format)) fail("INVALID_REQUEST", `${name} format must be html, text or markdown.`);
   if (typeof value.content !== "string" || !value.content.trim() || Buffer.byteLength(value.content) > max) {
     fail("INVALID_REQUEST", `${name} content must be a nonempty string of at most ${max} bytes.`);
@@ -98,9 +102,12 @@ function contentBlock(value, name, max = LIMITS.content) {
   if (value.height !== undefined && (!Number.isInteger(value.height) || value.height < low || value.height > high)) {
     fail("INVALID_REQUEST", `${name} height must be a whole number of pixels from ${low} to ${high}.`);
   }
+  if (value.fit !== undefined && value.fit !== "content") fail("INVALID_REQUEST", `${name} fit must be "content".`);
+  if (value.fit !== undefined && value.height !== undefined) fail("INVALID_REQUEST", `${name} takes at most one of height and fit.`);
   return {
     format: value.format, content: value.content, contentSha256: hash(value.content),
     ...(value.height !== undefined ? { height: value.height } : {}),
+    ...(value.fit !== undefined ? { fit: value.fit } : {}),
   };
 }
 
@@ -200,7 +207,7 @@ export function normalizeRoundContent(item, raw) {
       fail("INVALID_REQUEST", "A component item takes preview and optional explanation, not options, recommended or prompt.");
     }
     shape(raw, ["itemId", "preview"], ["explanation"]);
-    const out = { preview: contentBlock(raw.preview, "Component preview", LIMITS.content) };
+    const out = { preview: contentBlock(raw.preview, "Component preview", LIMITS.content, { fit: true }) };
     if (raw.explanation !== undefined) out.explanation = text(raw.explanation, "Component explanation", { max: LIMITS.text });
     return out;
   }
@@ -254,7 +261,7 @@ function normalizeItem(item) {
       fail("INVALID_REQUEST", "A component item takes preview and optional explanation, not options, recommended or prompt.");
     }
     if (item.explanation !== undefined) saved.explanation = text(item.explanation, "Component explanation", { max: LIMITS.text });
-    if (item.preview !== undefined) saved.preview = contentBlock(item.preview, "Component preview", LIMITS.content);
+    if (item.preview !== undefined) saved.preview = contentBlock(item.preview, "Component preview", LIMITS.content, { fit: true });
     else if (status === "open") fail("INVALID_REQUEST", "An open component item requires preview.");
   } else {
     if (item.preview !== undefined) fail("INVALID_REQUEST", "A decision or grill item puts visual sketches in option.overview, not item.preview.");

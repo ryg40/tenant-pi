@@ -68,6 +68,10 @@ const pathRef = (name) => ({ "@path": `/${name}` });
 const ext = (values) => ({ "@metadata": { extensions: values } });
 // The start height that the session asked for one HTML frame; the store checked the range. No field: the CSS default.
 const frameHeight = (block) => (Number.isInteger(block?.height) ? ext({ [A2UI_FRAME_HEIGHT]: block.height }) : {});
+// An HTML component preview that asks to fit its content (`fit: "content"`): its frame takes the height of its whole
+// document at the current zoom, from 160 px up to PREVIEW_FIT_MAX; a taller document scrolls inside the frame.
+const fitsContent = (block) => block?.format === "html" && block.fit === "content";
+const PREVIEW_FIT_MAX = 20000;
 const surfaceMsg = (surfaceId, components, dataModel = {}) => [
   { version: A2UI_VERSION, createSurface: { surfaceId, catalogId: A2UI_BASIC_CATALOG, components, dataModel } },
 ];
@@ -701,7 +705,7 @@ function bodyParts(v, item, index, o, { inline, components, chunks, pastSurfaces
       if (item.preview.format === "html" && hasValidFrames) {
         dataModel.previewZoom = zoomState.preview?.label ?? "Fit";
         zoomRow = zoomControls("preview", "preview", "previewZoom", components, { fit: true });
-        zoomTargets.push({ key: "preview", wrapId: "preview-wrap", prefix: "preview", percentKey: "previewZoom", label: item.title, fit: true });
+        zoomTargets.push({ key: "preview", wrapId: "preview-wrap", prefix: "preview", percentKey: "previewZoom", label: item.title, fit: true, fitContent: fitsContent(item.preview) });
         const src = `${frames}/${v.sessionId}/${encodeURIComponent(item.itemId)}/preview`;
         components.push(
           { id: "preview-frame", component: "WalkrFrame", label: shortLabel(item.title), frame: src, ...ext({ [A2UI_PICKR]: true }) },
@@ -1340,12 +1344,13 @@ function fitLevelOf(wrap, frame) {
 }
 
 /**
- * The outer box height (CSS px) that one same-origin option overview frame needs to show its whole document at `zoom`
- * with no inner vertical scroll. Collapses only the iframe element temporarily (leaving its wrapper unchanged so page
- * scroll and ResizeObserver do not jump), then expands to remove any classic vertical scrollbar and checks whether text
- * unwrapped. Returns null when the frame is not loaded yet or cannot be read (opaque origin, older server, load error).
+ * The outer box height (CSS px) that one same-origin frame (an option overview, or a component preview that fits its
+ * content) needs to show its whole document at `zoom` with no inner vertical scroll. Collapses only the iframe element
+ * temporarily (leaving its wrapper unchanged so page scroll and ResizeObserver do not jump), then expands to remove any
+ * classic vertical scrollbar and checks whether text unwrapped. Returns null when the frame is not loaded yet or cannot
+ * be read (opaque origin, older server, load error).
  */
-function overviewHeightOf(win, wrap, frame, zoom) {
+function fittedHeightOf(win, wrap, frame, zoom) {
   if (!wrap || !frame || !wrap.clientWidth || !(zoom > 0)) return null;
   let doc, root;
   try {
@@ -1383,7 +1388,12 @@ function overviewHeightOf(win, wrap, frame, zoom) {
     if (hGutter > 0) need += hGutter;
     let out = Math.ceil(need * zoom);
     if (Math.floor(out / zoom) < need) out += 1;
-    return out;
+    // The frame fills the content box of a border-box wrapper: add its border and padding (the preview wrapper has a border).
+    const box = win.getComputedStyle?.(wrap);
+    if (box?.boxSizing === "border-box") {
+      for (const side of ["borderTopWidth", "borderBottomWidth", "paddingTop", "paddingBottom"]) out += Number.parseFloat(box[side]) || 0;
+    }
+    return Math.ceil(out);
   } catch {
     return null;
   } finally {
@@ -1546,11 +1556,14 @@ export function createFeedbackView(win, container, actions) {
       const current = part(entry.host.node, id)?.style.height ?? "";
       if (watch.dragged || current !== watch.appliedHeight) overviewDragged.set(id, current);
     }
+    const fitWrap = entry.targets.some((target) => target.fitContent) ? part(entry.host.node, "preview-wrap") : null;
     kept.set(entry.keptKey, {
       zoom: new Map([...entry.zoom].map(([key, z]) => [key, { mode: z.mode, label: pct(zoomLevelOf(z)) }])),
       scrollTop: scrollerOf(entry)?.scrollTop ?? 0,
       folds: new Set(folds),
       overviewDragged,
+      // The fitted height of a preview that fits its content: a new mount starts at it, so the board does not jump.
+      previewHeight: fitWrap?.style.height ?? "",
     });
   }
 
@@ -1674,8 +1687,38 @@ export function createFeedbackView(win, container, actions) {
     else if (step === "out") z.mode = [...ZOOM_LEVELS].reverse().find((level) => level < cur - 0.001) ?? ZOOM_LEVELS[0];
     else return;
     applyZoom(entry, target);
+    if (target.fitContent) fitPreview(entry, target);
     if (target.key === "preview") actions.pickrLayout?.();
     else if (target.fitOverview) fitOverview(entry, target);
+  }
+
+  /**
+   * Give a preview that fits its content the height of its whole document at the current zoom. In Fit the level comes
+   * first. The new height can take a classic scrollbar out of the frame and so change the Fit level: then one more pass.
+   */
+  function fitPreview(entry, target) {
+    const z = entry.zoom.get(target.key);
+    const wrap = part(entry.host.node, target.wrapId);
+    const frame = wrap?.querySelector("iframe");
+    if (closed || !z || !wrap || !frame) return;
+    const before = z.level;
+    const fitHeight = () => {
+      const height = fittedHeightOf(win, wrap, frame, zoomLevelOf(z));
+      if (height === null) return false;
+      const next = `${Math.max(A2UI_FRAME_HEIGHT_RANGE[0], Math.min(PREVIEW_FIT_MAX, height))}px`;
+      if (wrap.style.height === next) return false;
+      wrap.style.height = next;
+      return true;
+    };
+    if (z.mode === FIT) applyZoom(entry, target);
+    const changed = fitHeight();
+    if (changed && z.mode === FIT) {
+      const level = z.level;
+      applyZoom(entry, target);
+      if (z.level !== level) fitHeight();
+    }
+    if (changed) scheduleSpans();
+    if (changed || z.level !== before) actions.pickrLayout?.();
   }
 
   function fitOverview(entry, target) {
@@ -1690,7 +1733,7 @@ export function createFeedbackView(win, container, actions) {
       watch.dragged = true;
       return;
     }
-    const height = overviewHeightOf(win, wrap, frame, zoomLevelOf(z));
+    const height = fittedHeightOf(win, wrap, frame, zoomLevelOf(z));
     if (height === null) return;
     const [lowest, highest] = A2UI_FRAME_HEIGHT_RANGE;
     const next = `${Math.max(lowest, Math.min(highest, height))}px`;
@@ -2023,8 +2066,10 @@ export function createFeedbackView(win, container, actions) {
     const previewTarget = built.zoomTargets.find((target) => target.key === "preview");
     if (previewTarget) {
       // Fit: measure after the frame loads and on each width change of its box, only while the mode is Fit.
+      // A preview that fits its content measures its height too, after the load and on each width change, in each mode.
       const wrap = part(node, "preview-wrap");
       const frame = part(node, "preview-frame");
+      let lastWidth = -1;
       const refit = () => {
         const z = entry.zoom.get("preview");
         if (closed || !z || z.mode !== FIT) return;
@@ -2032,12 +2077,23 @@ export function createFeedbackView(win, container, actions) {
         applyZoom(entry, previewTarget);
         if (z.level !== before) actions.pickrLayout?.();
       };
+      const onLoad = previewTarget.fitContent ? () => fitPreview(entry, previewTarget) : refit;
+      // The height that fitPreview sets also fires the observer: only a width change measures again.
+      const onResize = previewTarget.fitContent
+        ? () => {
+          const width = wrap.clientWidth;
+          if (closed || width === lastWidth) return;
+          lastWidth = width;
+          fitPreview(entry, previewTarget);
+        }
+        : refit;
+      if (previewTarget.fitContent && wrap && saved?.previewHeight) wrap.style.height = saved.previewHeight;
       if (frame) {
-        frame.addEventListener("load", refit);
-        entry.cleanup.push(() => frame.removeEventListener("load", refit));
+        frame.addEventListener("load", onLoad);
+        entry.cleanup.push(() => frame.removeEventListener("load", onLoad));
       }
       if (wrap && fitWatch) {
-        fitters.set(wrap, refit);
+        fitters.set(wrap, onResize);
         fitWatch.observe(wrap);
         entry.cleanup.push(() => fitWatch.unobserve(wrap));
       }
@@ -2351,7 +2407,11 @@ export function createFeedbackView(win, container, actions) {
       const existing = itemHosts[idx];
       slot.dataset.tile = state.tile;
       slot.dataset.open = String(state.expanded);
-      slot.dataset.fill = String(Boolean(state.expanded && item.kind === "component" && item.preview?.format === "html" && !Number.isInteger(item.preview.height) && hasFrames));
+      const framed = Boolean(state.expanded && item.kind === "component" && item.preview?.format === "html" && hasFrames);
+      // A fit tile has no height cap and its frame takes the height of its document; a fill tile gives its frame the
+      // free height of the board.
+      slot.dataset.fit = String(framed && fitsContent(item.preview));
+      slot.dataset.fill = String(framed && !fitsContent(item.preview) && !Number.isInteger(item.preview.height));
       if (!existing || existing.itemId !== item.itemId || existing.key !== sig) mountItem(nextView, item, idx, slot, { openCount, state, position });
       else refreshItemState(existing, item);
       if (rebuild && spanWatch && state.tile !== "done") spanWatch.observe(slot);

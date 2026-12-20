@@ -133,19 +133,39 @@
 
     const menu = document.getElementById("chat-theme-menu");
     const toggle = document.querySelector("[data-theme-toggle]");
-    const closeMenu = () => {
-      if (!menu || !toggle) return;
-      menu.hidden = true;
-      toggle.setAttribute("aria-expanded", "false");
-    };
-
     if (menu && toggle) {
-      toggle.addEventListener("click", (event) => {
-        event.stopPropagation();
-        const open = menu.hidden;
-        menu.hidden = !open;
-        toggle.setAttribute("aria-expanded", String(open));
-      });
+      // A running server can still send the old menu markup with this script.
+      const native = "popover" in HTMLElement.prototype
+        && menu.hasAttribute("popover") && toggle.hasAttribute("popovertarget");
+      const closeMenu = () => {
+        if (native) menu.hidePopover();
+        else {
+          menu.hidden = true;
+          toggle.setAttribute("aria-expanded", "false");
+        }
+      };
+
+      if (native) {
+        menu.hidden = false;
+      } else {
+        menu.removeAttribute("popover");
+        toggle.removeAttribute("popovertarget");
+        toggle.setAttribute("aria-expanded", "false");
+        toggle.addEventListener("click", (event) => {
+          event.stopPropagation();
+          menu.hidden = !menu.hidden;
+          toggle.setAttribute("aria-expanded", String(!menu.hidden));
+        });
+        document.addEventListener("click", (event) => {
+          if (!menu.hidden && !menu.contains(event.target) && !toggle.contains(event.target)) closeMenu();
+        });
+        document.addEventListener("keydown", (event) => {
+          if (event.key === "Escape" && !menu.hidden) {
+            closeMenu();
+            toggle.focus();
+          }
+        });
+      }
       for (const btn of menu.querySelectorAll("[data-theme-choice]")) {
         btn.addEventListener("click", () => {
           const picked = btn.dataset.themeChoice || "auto";
@@ -154,15 +174,6 @@
           closeMenu();
         });
       }
-      document.addEventListener("click", (event) => {
-        if (!menu.hidden && !menu.contains(event.target) && !toggle.contains(event.target)) closeMenu();
-      });
-      document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape" && !menu.hidden) {
-          closeMenu();
-          toggle.focus();
-        }
-      });
     }
 
     if ("serviceWorker" in navigator && document.querySelector('link[rel="manifest"]')) {

@@ -231,7 +231,7 @@ class NameRules(unittest.TestCase):
         # thinking level from its arguments, handoff.py gives them to spawn.py, and spawn.py builds the slug of the row.
         import handoff
         done = mock.Mock(returncode=0, stdout=json.dumps({"pane_id": "p9"}), stderr="")
-        with mock.patch.object(handoff.subprocess, "run", return_value=done) as run:
+        with mock.patch.object(handoff, "launch", return_value=done) as run:
             handoff.spawn({"account": None, "model": "slug", "thinking": "high"}, "agy", "/", "/handoff.md")
         cmd = run.call_args.args[0]
         asked = [x for flag in ("--harness", "--model", "--thinking") for x in (flag, cmd[cmd.index(flag) + 1])]

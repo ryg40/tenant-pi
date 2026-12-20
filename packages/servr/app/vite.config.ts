@@ -65,6 +65,7 @@ const outDir = env.SERVR_APP_OUT_DIR || 'node_modules/.cache/servr-app-build';
 const versionName = env.SERVR_APP_VERSION || 'dev';
 
 export default defineConfig({
+	build: { target: 'baseline-widely-available' },
 	define: {
 		__SERVR_HAS_CHAT__: JSON.stringify(hasChatRoute())
 	},

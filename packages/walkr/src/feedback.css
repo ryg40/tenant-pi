@@ -310,6 +310,14 @@
 /* A fill tile gives the frame all free height; a request height (an inline height) keeps its own size. */
 .fb-work [data-fill="true"] [data-a2ui-id="body"] > [data-a2ui-id="preview-wrap"] { height: auto; resize: none; }
 .fb-work [data-fill="false"] [data-a2ui-id="body"] > [data-a2ui-id="preview-wrap"] { flex: none; }
+/* A fit tile (a preview with `fit: "content"`): the tile and the open Done row have no height cap and the body does not
+   scroll. The page sets the frame to the height of its whole document (an inline height), so the board scrolls, not the
+   frame. Before the first measure the frame starts at about the board height. */
+.fb-work [data-a2ui-id="wall"] > [data-open="true"][data-fit="true"] { max-height: none; }
+.fb-work [data-fit="true"] [data-a2ui-id="body"] { overflow: visible; }
+.fb-work [data-fit="true"] [data-a2ui-id="thread"] { max-height: none; overflow: visible; }
+.fb-work [data-fit="true"] [data-a2ui-id="body"] > [data-a2ui-id="preview-wrap"] { height: max(320px, calc(100cqh - 240px)); }
+.fb-work [data-fit="true"] [data-a2ui-id="preview-wrap"] { resize: none; }
 .fb-work [data-a2ui-id="preview-pickr"] { gap: 6px; }
 .fb-work [data-a2ui-id="preview-pickr"]:not(:has(> :not([hidden]))) { display: none; }
 

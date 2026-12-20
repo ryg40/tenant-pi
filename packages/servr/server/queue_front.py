@@ -480,6 +480,7 @@ class OpenQueue:
             handler.send_response(200)
             headers = [('Content-Type', 'text/event-stream; charset=utf-8'), ('Cache-Control', 'no-store'),
                        ('X-Content-Type-Options', 'nosniff'), ('Referrer-Policy', 'no-referrer'),
+                       ('Cross-Origin-Resource-Policy', 'same-origin'),
                        ('X-Accel-Buffering', 'no'), ('Connection', 'close')]
             if getattr(handler, 'cookie', None):
                 headers.append(('Set-Cookie', handler.cookie))

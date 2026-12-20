@@ -1,0 +1,3 @@
+/* Without scripts, keep the classic pages and their pager available. */
+#private-page[hidden] { display: contents !important; }
+#session-retry { display: none; }

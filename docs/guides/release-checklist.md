@@ -25,9 +25,25 @@ A legacy portable tag without a `class:` line counts as full.
 
 - The everyday command is `python3 scripts/check.py --tier fast`. It runs the tests of the changed files and gives no release qualification.
 - The full check set is `PYTHONDONTWRITEBYTECODE=1 python3 scripts/check.py --all`. CI runs the same command. The final line is `check: passed` only when every part succeeds.
+- In a worktree, run `python3 -B scripts/worktree_check.py` for the full check set. It copies missing test dependencies from the main checkout and removes the copies after the run. Use the same lock for heavy jobs in tenant-pi and herdr-app: `$HOME/.cache/heavy-jobs/heavy.lock`.
+  `$HOME/.cache/heavy-jobs/heavy.holder` records the last holder on one line: `repository=<name> command=<shell-quoted command> pid=<process ID> start=<UTC time>`.
 - A run of everything on a clean tree, with no skipped part, records a local stamp. Without Betterleaks on `PATH` the scan part is skipped, so the release host needs Betterleaks. `python3 scripts/check.py --stamp-status` checks the stamp. The publisher reuses a matching stamp; see [local stamps](../publishing.md#offline-checks-and-local-stamps).
 - A package suite needs Node, the `node_modules` of the package and, for `packages/tenantext`, the Pi links. See [the package tests](../packages.md#tests).
 - The publish rules of `scripts/publish_check.py` run when the publisher cuts a snapshot, not in this check.
+
+### Recovery after SIGKILL
+
+The child check keeps the lock until it exits, even if the wrapper process has stopped.
+If SIGKILL stops `check.py` itself, its suites can outlive the lock because they do not inherit it.
+A later check treats leftover copies as existing installations.
+
+1. Take the exclusive lock on `$HOME/.cache/heavy-jobs/heavy.lock` and hold it through cleanup.
+2. Identify the worktree copies under `packages/*/node_modules` and the two `/var/tmp/wt-*` directories from the killed run.
+   Also inspect `.wt-stage-*` and `.wt-cleanup-*` in each package directory under `packages/*/` and in `/var/tmp/`.
+   `git status` can miss these directories. A `.wt-cleanup-*` directory can contain a replacement from another process.
+3. After all suites stop, remove only the directories you can attribute to that run. Keep replacements and anything you cannot identify.
+4. Remove `heavy.holder` only if it still identifies that run.
+5. Release the lock. Keep the lock file.
 
 ## Gates
 

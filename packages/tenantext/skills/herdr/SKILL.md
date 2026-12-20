@@ -268,6 +268,14 @@ python3 $S/watch.py --ack <KEY:OUTCOME,...>   # the --ack line that the page pri
 
 Each page gives the ledger (requested, done with proof, running, blocked with the decision, next check) and the finished replies that fit; a long reply comes as its path, its size and a part. A reply counts as collected after the acknowledgment; without it, the next page shows it again. `watch.py --show <key>` (Pi: `herdr_collect` with `show`) shows a collected reply again for 7 days. Collect sends no input. It reads a task for the coordinator that started it, for its accepted successor in the handoff journal, and, after that coordinator terminal ended, for a coordinator of the same space. A pane whose live terminal does not match its record (generation, parent, space, role or role label, turn) is blocked, and nothing of it is read.
 
+After an accepted handoff, run each `watch.py --task <key> --space <space> --wait-only --handoff` command from the work prompt once in the background. Each command follows the old watcher until it ends. If the wait stops early, the command checks the task and resumes the same wait with its original deadline. It sends no prompt and answers no approval. Collect after each command ends, also on a refusal. Use the background form for your harness:
+
+- In Pi, use `nohup <command> > <log> 2>&1 </dev/null &` with a separate log for each wait. A shell command gives no task notification. Collect at the next check in the ledger.
+- In `agy`, use one background `run_command` call per command with `BypassSandbox` set to true. Keep the absolute script path. Use no shell variable or command chain.
+- In Claude Code, use `run_in_background: true`.
+
+When a task pane ends or disappears, collect still returns its saved reply or completed result file. Acknowledgment still applies. A shared result path or an uncertain send needs your decision. Collect names each empty row it stops after its watcher ends. A failed lookup does not prove the pane has gone.
+
 To wait again on a blocked task: in Pi `herdr_watch_start` with `wait_only: true` and the new `timeout_seconds`; else `watch.py --register --pane <pane> --wait-only --timeout <seconds>`, then `watch.py --task <key> --space <space> --wait-only` in the background. A turn whose task is collected or stopped gets no new wait. A task whose send was refused gets no wait: send the prompt again, as a new task. Stop a task with `herdr_watch_stop` or `watch.py --stop <key>`. On macOS, `--stop` lets the watcher finish or time out, and `--collect` skips any late reply.
 
 A coordinator that the owner starts by hand takes over the tasks of an ended coordinator in these steps:

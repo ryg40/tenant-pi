@@ -5,6 +5,7 @@ No herdr-core is needed.
 Run: python3 -m unittest discover -s skills/herdr/tests
 """
 import contextlib
+import datetime
 import errno
 import fcntl
 import io
@@ -19,6 +20,7 @@ import tempfile
 import time
 import types
 import unittest
+import uuid
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -64,14 +66,27 @@ class FakeScripts:
         self.calls.append(script)
         if script == "spawn.py":
             self.spawns.append(cmd)
-            self.core.terminals["t9"] = dict(terminal("t9", role="coordinator", name="proj-coordinator-2"), parent="t1")
-            coordinator_record("t9", name="proj-coordinator-2", owner_pane_id="t1", self=False)
+            self.core.terminals["t9"] = dict(terminal("t9", role="coordinator", name="proj-coordinator-2"), parent="t1", pid=4242)
+            key = cmd[cmd.index("--handoff-attempt") + 1]
+            self.core.terminals["t9"]["labels"]["skill.handoff"] = key
+            coordinator_record("t9", name="proj-coordinator-2", owner_pane_id="t1", self=False,
+                               handoff_attempt=key,
+                               harness=cmd[cmd.index("--harness") + 1], handoff_file=cmd[cmd.index("--handoff-file") + 1])
             out = json.dumps({"pane_id": "t9", "name": "proj-coordinator-2"})
             return types.SimpleNamespace(returncode=0, stdout=out + "\n", stderr="")
         self.sent.append((cmd[2], cmd[cmd.index("--text") + 1]))
         code, reply = self.replies.pop(0)
-        # Exit 4 prints its result line and no reply, as ask.py does.
-        out = f"pane=t9\n{reply}\n" if code == 4 else f"pane=t9\n--- reply ---\n{reply}\n"
+        _, _, pin = json.loads(cmd[cmd.index("--handoff") + 1])
+        request = self.sent[-1][1].split()[1].rstrip(".")
+        if callable(reply):
+            return subprocess.CompletedProcess(cmd, code, reply(request, pin), "")
+        if pin is None and reply.startswith(MARKER):
+            reason, pin = "accepted", ["/transcript", 1, "a" * 64]
+        elif pin and code in (0, 4, 124):
+            reason = "question" if code == 4 else "received"
+        else:
+            reason, pin, code = "no turn", None, 5
+        out = json.dumps(["t9", request, reason, pin, "/transcript"])
         return types.SimpleNamespace(returncode=code, stdout=out, stderr="")
 
 
@@ -119,7 +134,7 @@ class CoreHandoff(CoreCase):
     def handoff(self, core, replies=((0, f"{MARKER} first step"), (124, "")), extra=()):
         core.terminals["t1"].setdefault("pid", 1234)
         scripts = FakeScripts(replies, core)
-        with mock.patch.object(handoff, "subprocess", scripts):
+        with mock.patch.multiple(handoff, subprocess=scripts, launch=scripts.run):
             code, out = self.run_main(handoff, core, core.terminals["t1"],
                                       ["handoff.py", "--file", self.file, "--timeout", "5", *extra])
         self.helpers, self.spawns, self.sent, self.last_out = scripts.helpers, scripts.spawns, scripts.sent, out
@@ -173,6 +188,134 @@ class CoreHandoff(CoreCase):
                 self.assertEqual(code, want_code, out)
                 self.assertIn(want_role, out)
                 self.assertEqual((scripts.calls, core.calls, after), ([], [], before))
+
+    def receipt_case(self, harness, case):
+        """Run both real scripts. The fake core loses the work send reply without advancing its turn."""
+        from test_core_ask import AskCase, ask
+        import role_set
+
+        coordinator_record("t1")
+        core = FakeCore(dict(terminal("t1", role="coordinator"), pid=1234))
+        scripts = FakeScripts((), core)
+        path, parent = None, None
+        work_sends = []
+
+        def append(role, content):
+            nonlocal parent
+            key = uuid.uuid4().hex[:8]
+            stamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            msg = dict(role=role, content=[dict(type="text", text=content)])
+            if harness == "pi":
+                if role == "assistant":
+                    msg["stopReason"] = "stop"
+                row = dict(type="message", id=key, parentId=parent, timestamp=stamp, message=msg)
+            elif harness == "claude":
+                row = dict(type=role, uuid=key, parentUuid=parent, message=msg)
+            else:
+                kind = "USER_INPUT" if role == "user" else "PLANNER_RESPONSE"
+                if role == "user":
+                    content = f"<USER_REQUEST>{content}</USER_REQUEST>"
+                row = dict(type=kind, status="DONE", content=content, created_at=stamp)
+            with open(path, "a") as f:
+                f.write(json.dumps(row) + "\n")
+            parent = key
+
+        def transport(*args, **kwargs):
+            if args[0] != "send":
+                return core(*args, **kwargs)
+            prompt = args[-1]
+            target = core.terminals["t9"]
+            if not parent:
+                append("user", f'<hc from="t1 source">{prompt}</hc>')
+                append("assistant", MARKER + " read the plan")
+                target["status"]["state"] = "done"
+                return 0, dict(started=True, wait=dict(reason="status", status="done", ended=True)), ""
+            work_sends.append(prompt)
+            target["status"]["state"] = "working"
+            if case in ("competing", "unrelated"):
+                append("user", "another request")
+                if case == "competing":
+                    append("assistant", "other reply")
+            if case != "unrelated":
+                content = f'<hc from="t1 source">{prompt}</hc>'
+                if case == "paste":
+                    content = f'\n\n<pasted_content id="390e">\n{content}\n</pasted_content id="390e">\n'
+                append("user", content)
+            return 124, None, "uncertain"
+
+        fstat = os.fstat
+        growing = case == "growing"
+
+        def during_read(fd):
+            nonlocal growing
+            st = fstat(fd)
+            if growing and work_sends and os.path.samestat(st, os.stat(path)):
+                append("assistant", "work in progress")
+                growing = False
+            return st
+
+        def run(cmd, **kwargs):
+            nonlocal path
+            if os.path.basename(cmd[1]) == "spawn.py":
+                result = spawn(cmd, **kwargs)
+                target = core.terminals["t9"]
+                target.update(pid=4242, turn=1)
+                target["status"]["app"] = {"pi": "pi", "claude": "claude-code", "agy": "antigravity"}[harness]
+                coordinator_record("t9", name=target["name"], owner_pane_id="t1", self=False,
+                                   handoff_attempt=cmd[cmd.index("--handoff-attempt") + 1],
+                                   harness=harness, cwd=target["cwd"], handoff_file=self.file)
+                if harness == "pi":
+                    sid = cmd[cmd.index("--session-id") + 1] if "--session-id" in cmd else uuid.uuid4().hex
+                    folder = os.path.join(self.home, ".pi", "agent", "sessions", _common.pi_session_dir_name(target["cwd"]))
+                    os.makedirs(folder, exist_ok=True)
+                    path = os.path.join(folder, f"time_{sid}.jsonl")
+                    with open(path, "w") as f:
+                        stamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                        f.write(json.dumps(dict(type="session", id=sid, cwd=target["cwd"], timestamp=stamp)) + "\n")
+                elif harness == "claude":
+                    path = AskCase.claude_session(self, uuid.uuid4().hex, pid=4242)
+                else:
+                    path = os.path.join(_common.agy_brain_dir(), uuid.uuid4().hex, _common.AGY_TRANSCRIPT)
+                    os.makedirs(os.path.dirname(path))
+                    open(path, "w").close()
+                return result
+            code, out = self.run_main(ask, transport, core.terminals["t1"], cmd[1:])
+            return subprocess.CompletedProcess(cmd, code, out, "")
+
+        spawn = scripts.run
+        scripts.run = run
+        with mock.patch.multiple(handoff, subprocess=scripts, launch=run, SEND_SECONDS=5 if growing else 0), \
+                mock.patch.object(role_set, "agy_transcript", lambda *_: path), mock.patch.object(ask.time, "sleep"), \
+                mock.patch.object(os, "fstat", during_read), \
+                mock.patch.dict(os.environ, PI_CODING_AGENT_DIR=self.home, CLAUDE_CONFIG_DIR="", XDG_STATE_HOME=""):
+            code, out = self.run_main(handoff, core, core.terminals["t1"],
+                                      ["handoff.py", "--file", self.file, "--harness", harness, "--timeout", "5"])
+        self.assertEqual(len(work_sends), 1, out)  # No replay, including a replay with a different request ID.
+        self.assertFalse(growing, "The growth hook did not append a transcript row during the read.")
+        return code, [call[1] for call in core.did("kill")]
+
+    def test_uncertain_send_during_unrelated_pi_turn_keeps_the_caller(self):
+        code, killed = self.receipt_case("pi", "unrelated")
+        self.assertEqual(killed, [])
+        self.assertEqual(code, EXIT["delivery_unconfirmed"])
+
+    def test_competing_turn_before_exact_work_keeps_the_caller(self):
+        for harness in ("pi", "claude", "agy"):
+            with self.subTest(harness=harness):
+                code, killed = self.receipt_case(harness, "competing")
+                self.assertEqual(killed, [])
+                self.assertEqual(code, EXIT["delivery_unconfirmed"])
+
+    def test_exact_work_receipt_at_timeout_allows_close(self):
+        for harness in ("pi", "claude", "agy"):
+            with self.subTest(harness=harness):
+                self.assertEqual(self.receipt_case(harness, "exact"), (EXIT["done"], ["t1"]))
+
+    def test_pasted_claude_work_allows_close(self):
+        self.assertEqual(self.receipt_case("claude", "paste"), (EXIT["done"], ["t1"]))
+
+    def test_growing_transcript_with_exact_work_allows_close(self):
+        self.assertEqual(self.receipt_case("pi", "growing"), (EXIT["done"], ["t1"]))
 
     def test_a_confirmed_handoff_kills_only_the_own_terminal_as_the_last_step(self):
         coordinator_record("t1")
@@ -289,7 +432,7 @@ class CoreHandoff(CoreCase):
         self.assertEqual(code, EXIT["done"])
         self.assertEqual([c[:2] for c in core.did("kill")], [("kill", "t1")])
         with open(os.path.join(self.home, "handoffs.jsonl"), encoding="utf-8") as f:
-            self.assertEqual([json.loads(line)["status"] for line in f], ["recorded"])
+            self.assertEqual([json.loads(line)["status"] for line in f], ["recorded", "delivered"])
 
     def test_no_job_preserves_exit_hooks_and_retries_only_after_failure(self):
         for refused in (False, True):
@@ -445,12 +588,14 @@ class CoreHandoff(CoreCase):
             with self.subTest(rc=rc):
                 core = FakeCore(terminal("t1", role="coordinator"))
 
-                def spawn(*_, **kwargs):
-                    core.terminals["t9"] = dict(terminal("t9", role="coordinator", name="candidate"), parent="t1")
-                    coordinator_record("t9", name="candidate", owner_pane_id="t1", self=False)
+                def spawn(cmd, **kwargs):
+                    core.terminals["t9"] = dict(terminal("t9", role="coordinator", name="candidate"), parent="t1", pid=4242)
+                    coordinator_record("t9", name="candidate", owner_pane_id="t1", self=False,
+                                       handoff_attempt=cmd[cmd.index("--handoff-attempt") + 1],
+                                       harness="agy", handoff_file=self.file)
                     return types.SimpleNamespace(returncode=rc, stderr=stderr, stdout=stdout)
 
-                with mock.patch.object(handoff.subprocess, "run", side_effect=spawn) as run:
+                with mock.patch.object(handoff, "launch", side_effect=spawn) as run:
                     code, out = self.run_main(handoff, core, core.terminals["t1"],
                                               ["handoff.py", "--file", self.file, "--harness", "agy"])
                 self.assertEqual((code, run.call_count), (EXIT["spawn_failed"], 1), out)
@@ -468,7 +613,7 @@ class CoreHandoff(CoreCase):
             before = f.read()
         core = FakeCore(terminal("t1", role="coordinator"))
         failed = types.SimpleNamespace(returncode=2, stdout="", stderr="")
-        with mock.patch.object(handoff.subprocess, "run", return_value=failed):
+        with mock.patch.object(handoff, "launch", return_value=failed):
             code, out = self.run_main(handoff, core, core.terminals["t1"],
                                       ["handoff.py", "--file", self.file, "--roles", "worker:claude2:model-a:medium"])
         self.assertEqual(code, EXIT["spawn_failed"], out)
@@ -588,21 +733,15 @@ class CoreHandoff(CoreCase):
                 self.assertFalse(message)
                 self.assertIsNotNone(_common.read_record("t2"))
 
-    def test_old_agy_retires_after_uncertain_work_delivery_and_rechecks_a_failed_close(self):
-        class Retry(FakeCore):
-            def __call__(self, *args, timeout=None):
-                if args[0] == "kill" and not self.did("kill"):
-                    self.calls.append(args)
-                    return 5, None, "unknown"
-                return super().__call__(*args, timeout=timeout)
+    def test_old_agy_retires_without_closing_after_uncertain_work_delivery(self):
         coordinator_record("t1", harness="agy")
-        core = Retry(dict(terminal("t1", role="coordinator"), pid=123, status={"app": "antigravity", "state": "working"}))
+        core = FakeCore(dict(terminal("t1", role="coordinator"), pid=123, status={"app": "antigravity", "state": "working"}))
         code, calls = self.handoff(core, replies=((0, MARKER), (5, "")))
-        self.assertEqual((code, calls.count("ask.py")), (EXIT["send_failed"], 2))
-        self.assertEqual([c[1] for c in core.did("kill")], ["t1", "t1"])
+        self.assertEqual(code, EXIT["delivery_unconfirmed"])
+        self.assertFalse(core.did("kill"))
         self.assertIsNone(_common.read_record("t1"))
         with open(os.path.join(self.home, "handoffs.jsonl"), encoding="utf-8") as f:
-            self.assertEqual([json.loads(line)["status"] for line in f], ["recorded", "failed"])
+            self.assertEqual([json.loads(line)["status"] for line in f], ["recorded", "unknown"])
 
     def test_surviving_candidate_prevents_a_second_launch_after_the_lock_is_gone(self):
         coordinator_record("t1")
@@ -688,13 +827,14 @@ class CoreHandoff(CoreCase):
                 self.assertNotIn("t1", [c[1] for c in core.did("kill")])
                 self.assertEqual(send.call_count, int(failure != "label"))
                 self.assertEqual(code, EXIT["record_failed" if failure == "label" else
-                                            "send_failed" if failure == "double" else "close_failed"])
+                                            "delivery_unconfirmed" if failure == "double" else "close_failed"])
                 with open(self.file) as f:
                     text = f.read()
                 if failure == "label":
                     # The rollback gives the work back to the old pane, and the file its text of before the call.
                     self.assertEqual(text, before)
-                    self.assertFalse(os.path.exists(os.path.join(self.home, "handoffs.jsonl")))
+                    with open(os.path.join(self.home, "handoffs.jsonl")) as f:
+                        self.assertNotIn("recorded", [json.loads(line)["status"] for line in f])
                     self.assertEqual([c[1] for c in core.did("kill")], ["t9"])
                 else:
                     for field in ("555", "job-start", "job-command", "job-output", "12345"):
@@ -751,7 +891,7 @@ class CoreHandoff(CoreCase):
                 raise OSError(errno.EIO, "injected write failure")
 
         def journal_open(file, mode="r", *args, **kwargs):
-            return FailsAfterAPart(file, "ab") if file == journal else open(file, mode, *args, **kwargs)
+            return FailsAfterAPart(file, mode) if file == journal else open(file, mode, *args, **kwargs)
 
         with mock.patch.object(handoff, "open", journal_open, create=True):
             with self.assertRaises(OSError):
@@ -761,14 +901,33 @@ class CoreHandoff(CoreCase):
         with open(journal, encoding="utf-8") as f:
             self.assertEqual(["t2", "t8"], [json.loads(line)["new_pane_id"] for line in f])
 
-    def test_ordinary_close_failure_does_not_mask_delivery_failure(self):
+    def test_raw_timeout_block_or_fake_receipt_is_not_proof(self):
+        for case, status, output in (
+                ("timeout", 124, lambda request, pin: ""),
+                ("blocked", 4, lambda request, pin: "BLOCKED: question"),
+                ("public reply", 0, lambda request, pin: "--- reply ---\nreceived"),
+                ("wrong request", 0, lambda request, pin: json.dumps(["t9", uuid.uuid4().hex, "received", pin, pin[0]])),
+                ("wrong pin", 0, lambda request, pin: json.dumps(["t9", request, "received", [*pin[:2], "b" * 64], pin[0]]))):
+            with self.subTest(case=case):
+                coordinator_record("t1")
+                core = FakeCore(terminal("t1", role="coordinator"))
+                code, _ = self.handoff(core, replies=((0, MARKER), (status, output)))
+                self.assertEqual(code, EXIT["delivery_unconfirmed"])
+                self.assertFalse(core.did("kill"))
+
+    def test_gone_caller_keeps_the_question_recovery_note(self):
         coordinator_record("t1")
-        core = FailingCore(terminal("t1", role="coordinator"), fail="kill", answer=(1, None, "refused"))
-        code, calls = self.handoff(core, replies=((0, MARKER), (5, "")))
-        self.assertEqual((code, calls.count("ask.py")), (EXIT["send_failed"], 2))
-        self.assertIn("closure", self.last_out)
-        with open(os.path.join(self.home, "handoffs.jsonl")) as f:
-            self.assertEqual([json.loads(line)["status"] for line in f], ["recorded", "failed"])
+        core = FakeCore(terminal("t1", role="coordinator"))
+        note = "Which version should we restore?"
+
+        def received(request, pin):
+            core.terminals["t1"]["state"] = "finished"
+            return json.dumps(["t9", request, "received", pin, pin[0]])
+
+        with mock.patch.object(handoff, "capture_question", return_value=(False, note)):
+            code, _ = self.handoff(core, replies=((0, MARKER), (0, received)))
+        self.assertEqual(code, EXIT["close_failed"], self.last_out)
+        self.assertIn(note, self.last_out)
 
     def test_uncopied_or_unknown_question_keeps_the_original(self):
         for failure in ("read", "empty", "write", "status"):
@@ -784,9 +943,10 @@ class CoreHandoff(CoreCase):
                         raise OSError("full")
                     write(path, text)
                 def record(*args, **kwargs):
+                    path = append(*args, **kwargs)
                     if failure == "status":
-                        core.timeout_get.add("t1")
-                    return append(*args, **kwargs)
+                        core.timeout_get.add("t1")  # Lose status after the locked caller check and commit.
+                    return path
                 with mock.patch.multiple(handoff, write_file=save, record_handoff=record), \
                         mock.patch.object(handoff, "send_second", return_value=(True, "")) as send:
                     code, _ = self.handoff(core)
@@ -905,7 +1065,7 @@ class CoreHandoff(CoreCase):
         append = handoff.record_handoff
 
         def record(*args, **kwargs):
-            if args[4] == "failed":
+            if args[4] != "recorded":
                 raise OSError("journal full")
             return append(*args, **kwargs)
 
@@ -922,19 +1082,19 @@ class CoreHandoff(CoreCase):
                     except OSError:
                         code = None  # Still inspect the close side effect when checking an older implementation.
                 self.assertEqual(core.did("kill"), [])
-                self.assertEqual(code, EXIT["send_failed"])
+                self.assertEqual(code, EXIT["send_failed" if failure == "notes" else "delivery_unconfirmed"])
                 self.assertIsNone(_common.read_record("t1"))
                 self.assertEqual(core.terminals["t1"]["labels"]["skill.role"], handoff.RETIRED_ROLE)
                 self.assertIsNotNone(_common.read_record("t9"))
 
-    def test_job_close_receipt_follows_delivery_or_failure_append(self):
+    def test_only_delivery_releases_the_job_watcher(self):
         job = {"pid": 555, "start": 77, "started": "-", "command": "build", "out": ["/tmp/result"], "plan": "free"}
         append = handoff.record_handoff
         for delivered, writable in ((True, True), (False, True), (False, False)):
             with self.subTest(delivered=delivered, writable=writable):
                 events = []
                 def record(*args, **kwargs):
-                    if args[4] == "failed" and not writable:
+                    if args[4] == "unknown" and not writable:
                         raise OSError("journal full")
                     path = append(*args, **kwargs)
                     events.append(args[4])
@@ -953,9 +1113,8 @@ class CoreHandoff(CoreCase):
                                          send_second=deliver, record_handoff=record,
                                          release_watchdog=lambda w, result: events.append(result) or True):
                     code, _ = self.handoff(core)
-                expected = ["recorded", "send"] + ([b"D"] if delivered else ["failed", b"F"] if writable else [])
-                self.assertEqual(events, expected)
-                self.assertEqual(code, EXIT["done"] if delivered else EXIT["send_failed"])
+                self.assertEqual([event for event in events if isinstance(event, bytes)], [b"D"] if delivered else [])
+                self.assertEqual(code, EXIT["done"] if delivered else EXIT["delivery_unconfirmed"])
                 self.assertFalse(core.did("kill"))
 
     def test_finished_job_is_removed_and_blocked_question_reaches_successor(self):
@@ -1098,14 +1257,14 @@ class CoreHandoff(CoreCase):
 
     def test_helper_requires_scope_and_result_before_guarded_close(self):
         # Only the verified sender supplies a result. EOF represents a lost sender or the end of the bounded wait.
-        spec = ["t1", "sp1", 1234, 1, [1234, 1], [999, 2], [[555, 77]], 1, 60]
+        spec = ["t1", "sp1", 1234, 1, [1234, 1], [999, 2], [[555, 77]], 1, 60, "claude-code"]
         old = dict(terminal("t1", role=handoff.RETIRED_ROLE), created_ms=1, pid=1234)
         for scope, result, running, role, expected in (
                 (False, b"D", False, handoff.RETIRED_ROLE, False),
                 (True, b"", False, handoff.RETIRED_ROLE, False),
                 (True, b"D", False, "worker", False),
                 (True, b"D", False, handoff.RETIRED_ROLE, True),   # last job ends
-                (True, b"F", True, handoff.RETIRED_ROLE, True)):  # job reaches its limit
+                (True, b"D", True, handoff.RETIRED_ROLE, True)):  # job reaches its limit
             with self.subTest(scope=scope, result=result, running=running, role=role):
                 old["labels"]["skill.role"] = role
                 with mock.patch.multiple(handoff, sender_in_scope=lambda *_: scope,
@@ -1119,7 +1278,7 @@ class CoreHandoff(CoreCase):
                 self.assertEqual(close.called, expected)
 
     def test_close_retry_requires_sender_exit_and_an_open_receipt_pipe(self):
-        spec = ["t1", "sp1", 1234, 1, [1234, 1], [999, 2], [], 1, 60]
+        spec = ["t1", "sp1", 1234, 1, [1234, 1], [999, 2], [], 1, 60, "claude-code"]
         old = dict(terminal("t1", role=handoff.RETIRED_ROLE), created_ms=1, pid=1234)
         for pipe, exits in ((True, True), (True, False), (False, True)):
             receipt = mock.Mock(return_value=b"D")
@@ -1444,7 +1603,7 @@ time.sleep(60)
                   "        with open(os.environ['FAKE_HC_STATE'], 'w') as f:\n"
                   "            json.dump({'address': 't1', 'state': 'live', 'pid': root, 'created_ms': 1,\n"
                   "                       'labels': {'herdr.space': 'sp1', 'skill.role': handoff.RETIRED_ROLE}}, f)\n"
-                  "        watch = handoff.start_watchdog('t1', 'sp1', 1, root, (root, handoff.proc_stat(root)[4]))\n"
+                  "        watch = handoff.start_watchdog('t1', 'sp1', 1, root, (root, handoff.proc_stat(root)[4]), None)\n"
                   "        ident = lambda pid: [pid, (handoff.proc_stat(pid) or [None] * 5)[4]]\n"
                   "        print(json.dumps({'sender': ident(me), 'watch': watch and ident(watch.pid)}), flush=True)\n"
                   "        accepted = watch is not None and handoff.release_watchdog(watch, b'D')\n"

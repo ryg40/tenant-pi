@@ -63,7 +63,9 @@ else:
     closed = os.path.join(os.environ["FAKE_DIR"], "candidate-closed")
     if os.path.exists(closed): os.unlink(closed)
     record = dict(name="proj-coordinator-2", pane_id="w:new", owner_pane_id="w:old", workspace_id="w",
-                  session="primary", role="coordinator", created_at_epoch=time.time())
+                  session="primary", role="coordinator", created_at_epoch=time.time(),
+                  handoff_attempt=sys.argv[sys.argv.index("--handoff-attempt") + 1],
+                  harness=sys.argv[sys.argv.index("--harness") + 1], handoff_file=sys.argv[sys.argv.index("--handoff-file") + 1])
     with open(os.path.join(os.environ["HERDR_SKILL_STATE_DIR"], "panes", "w_new.json"), "w") as f:
         json.dump(record, f)
     print(json.dumps(record))
@@ -71,16 +73,22 @@ else:
 
 # The fake ask.py counts its calls: call 1 is the start prompt, call 2 the second prompt.
 FAKE_ASK = '''#!/usr/bin/env python3
-import os, sys
+import json, os, sys
 counter = os.path.join(os.path.dirname(os.environ["FAKE_LOG"]), "ask-calls")
 calls = (int(open(counter).read()) if os.path.exists(counter) else 0) + 1
 open(counter, "w").write(str(calls))
-print("pane=w:new agent=claude status=idle")
-if calls == 2 and os.environ.get("FAKE_ASK2_NOTE"):
-    print(os.environ["FAKE_ASK2_NOTE"])
-print("--- reply ---")
-print(os.environ.get("FAKE_REPLY", "HANDOFF-ACCEPTED first step: read the worker reply"))
-sys.exit(int(os.environ.get("FAKE_ASK_EXIT" if calls == 1 else "FAKE_ASK2_EXIT", "0")))
+code = int(os.environ.get("FAKE_ASK_EXIT" if calls == 1 else "FAKE_ASK2_EXIT", "0"))
+request = sys.argv[sys.argv.index("--text") + 1].split()[1].rstrip(".")
+note = os.environ.get("FAKE_ASK2_NOTE", "")
+pin = ["/transcript", 1, "a" * 64]
+if calls == 1 and os.environ.get("FAKE_REPLY", "HANDOFF-ACCEPTED").startswith("HANDOFF-ACCEPTED"):
+    reason = "accepted"
+elif calls == 2 and (not note or note.startswith("BLOCKED:")):
+    reason = "question" if code == 4 else "received"
+else:
+    reason, pin, code = "no turn", None, 5
+print(json.dumps(["w:new", request, reason, pin, "/transcript"]))
+sys.exit(code)
 '''
 
 
@@ -96,7 +104,7 @@ def fixture(root):
     """A copy of the skill with fake spawn.py and ask.py, a fake herdr on PATH, and a coordinator record."""
     scripts = os.path.join(root, "skill", "scripts")
     os.makedirs(scripts)
-    for name in ("handoff.py", "_common.py", "role_models_text.py", "handoff_text.py", "free_review.py",
+    for name in ("handoff.py", "handoff_attempt.py", "_common.py", "role_models_text.py", "handoff_text.py", "free_review.py",
                  "model_table.py"):
         shutil.copy(os.path.join(SKILL, "scripts", name), scripts)
     shutil.copy(os.path.join(SKILL, "scripts", "spawn.py"), os.path.join(scripts, "spawn_real.py"))
@@ -158,20 +166,19 @@ class Handoff(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(closes, [{"close": "w:old", "record_present": True}])
 
-    def test_only_the_candidate_closes_before_transfer_and_only_the_caller_closes_after_transfer(self):
-        # The start prompt times out or has no marker (5); the second send is not sent to a blocked pane or gives
-        # exit 0 with the API-error note of contract.json over the older accepted reply (7).
-        note = CONTRACT["ask"]["api_error_note"] + " (API Error: 429); from before this prompt"
+    def test_only_the_candidate_closes_before_transfer_and_no_pane_closes_without_delivery(self):
+        # A timeout or missing marker on the start prompt closes only the candidate.
+        # If a blocked pane prevents the second send, neither pane closes.
         not_sent = CONTRACT["ask"]["not_sent_line_prefix"] + " the target waits on a question or an approval."
         for fake, expected in (({"FAKE_ASK_EXIT": "124"}, 5), ({"FAKE_REPLY": "I read the file."}, 5),
-                               ({"FAKE_ASK2_EXIT": "4", "FAKE_ASK2_NOTE": not_sent}, 7), ({"FAKE_ASK2_NOTE": note}, 7)):
+                               ({"FAKE_ASK2_EXIT": "4", "FAKE_ASK2_NOTE": not_sent}, 11)):
             with self.subTest(fake=fake):
                 write_record(self.env["HERDR_SKILL_STATE_DIR"])
                 with open(self.env["FAKE_LOG"], "w"):
                     pass
                 code, out, closes = run(self.script, self.handoff, self.env, **fake)
                 self.assertEqual(code, expected, out)
-                self.assertEqual([c["close"] for c in closes], ["w:new" if expected == 5 else "w:old"])
+                self.assertEqual([c["close"] for c in closes], ["w:new"] if expected == 5 else [])
 
     def test_a_second_prompt_that_was_sent_and_then_met_a_question_closes_the_calling_pane(self):
         blocked = CONTRACT["ask"]["blocked_line_prefix"] + " the target stopped on a question or an approval."
@@ -179,7 +186,7 @@ class Handoff(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(closes, [{"close": "w:old", "record_present": True}])
         with open(os.path.join(self.env["FAKE_DIR"], "handoffs.jsonl"), encoding="utf-8") as f:
-            self.assertEqual([json.loads(line)["status"] for line in f], ["recorded"])
+            self.assertEqual([json.loads(line)["status"] for line in f], ["recorded", "delivered"])
 
     def test_the_new_coordinator_starts_in_the_folder_of_the_pane_not_in_the_folder_of_the_shell(self):
         # The shell of the caller is in a subfolder of the project.

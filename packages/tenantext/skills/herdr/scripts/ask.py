@@ -16,26 +16,33 @@ The prompt goes out one time. For agy, follow the matching transcript turn. Othe
 A message to the caller ends that wait early; ask.py then waits with `hc wait`, never with a second send.
 
 Exit codes: 0 reply printed | 2 usage or bad target | 3 target is working, nothing sent
-            4 target is blocked on a question or approval | 5 no turn started
+            4 target is blocked on a question or approval | 5 no turn started or no handoff proof
             6 the reply is an API error and the transcript holds no other reply
-            124 timed out while the target still works (prompt was delivered; do not resend)
+            124 timed out while the target still works (do not resend)
 
 When the reply is an API error line, the last assistant message written after the
 prompt that is not such a line is printed in its place, with a one-line note. Exit
 code 0. When only an older message exists, the note ends with "; from before this prompt".
 """
+import glob
+import hashlib
+import itertools
 import json
 import os
+import re
+import stat
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (AGY_NOTE, CONTRACT, DISK_NOTE, PI_AGENTS, agent_info, agy_texts, assistant_texts, begin_watch,  # noqa: E402
-                     claude_core_session, clip, find_agy_transcript, core_error_kind, core_get, core_info, core_screen, ensure_layout, error_code, exit_codes,
+                     AGY_REQUEST, CORE_APP_HARNESS, _agy_final, _message_text, core_record, pi_launch_file,
+                     claude_core_session, claude_session_id, clip, find_agy_transcript, core_error_kind, core_get,
+                     core_info, core_screen, ensure_layout, error_code, exit_codes,
                      find_pi_session, hc, herdr, herdr_app_pane, line_count, pi_disk_session, pi_turn_done,
                      read_record, require_backend, require_herdr_env, save_pi_session, say_name, saved_pi_session, screen_tail,
                      session_file, LedgerError, ledger_update, task_session_id)
-from role_models_text import quote_notice_lines  # noqa: E402
+from role_models_text import ACCOUNTS, quote_notice_lines  # noqa: E402
 
 EXIT = exit_codes("ask")
 NO_NEW_REPLY_LINE = CONTRACT["ask"]["no_new_reply_line"]
@@ -43,7 +50,7 @@ NO_TRANSCRIPT_LINE = CONTRACT["ask"]["no_transcript_line"]
 API_ERROR_NOTE = CONTRACT["ask"]["api_error_note"]
 NO_BLOCK_NOTE = CONTRACT["ask"]["no_block_note"]
 # The first word of the line before the screen on exit 3 or 4: NOT_SENT, the prompt was not sent; BLOCKED (exit 4
-# only), the prompt was sent, then the target stopped on a question or an approval. handoff.py reads it.
+# only), the prompt was sent, then the target stopped on a question or an approval.
 NOT_SENT = CONTRACT["ask"]["not_sent_line_prefix"]
 BLOCKED = CONTRACT["ask"]["blocked_line_prefix"]
 # The next step after BLOCKED where the auto-approval applies. ask.py itself answers no card.
@@ -68,7 +75,7 @@ def parse(argv):
         if a == "--wait-only":
             opts["wait_only"] = True
             i += 1
-        elif a in ("--timeout", "--max-chars", "--text", "--file", "--task", "--space"):
+        elif a in ("--timeout", "--max-chars", "--text", "--file", "--task", "--space", "--handoff"):
             if i + 1 >= len(argv):
                 sys.exit(__doc__)
             opts[a[2:].replace("-", "_")] = argv[i + 1]
@@ -651,13 +658,390 @@ def ask_core(found, target, opts):
     print_reply(address, reply, opts["max_chars"])
 
 
+# Coordinator handoff: a send result, a status change and the last visible reply are not receipts.
+# The two ask.py processes share only a file binding through the parent handoff.py.
+PI_METADATA = {"custom", "usage", "label", "session_info", "model_change", "thinking_level_change"}
+
+
+def claude_handoff_file(pattern):
+    """The slots can link to the default folders. Distinct matches are ambiguous."""
+    state = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    roots = [os.path.expanduser("~/.claude"), os.environ.get("CLAUDE_CONFIG_DIR")]
+    roots.extend(os.path.join(state, "claude-accounts", slot) for slot in ACCOUNTS)
+    hits = [path for root in roots if root for path in glob.glob(os.path.join(glob.escape(root), pattern))]
+    paths = {os.path.realpath(path) for path in hits}
+    if len(paths) > 1 or (hits and all(os.path.islink(path) for path in hits)):
+        raise ValueError  # A link to a folder is fine, but do not follow a redirected transcript.
+    return next(iter(paths), None)
+
+
+def claude_handoff_session(pid):
+    if type(pid) is not int or pid <= 0:
+        return None
+    path = claude_handoff_file(f"sessions/{pid}.json")
+    return claude_session_id(path) if path else None
+
+
+def handoff_receiver(found, pane, harness, sid, pinned_path=None):
+    """Return the launch identity, live state and transcript path. Never search by prompt."""
+    core = found["backend"] == "core"
+    owner = found["terminal"] if core else os.environ["HERDR_PANE_ID"]
+    if core:
+        status, target = core_get(pane)
+        if status != "ok" or not herdr_app_pane(found):
+            raise ValueError
+        space = found["space"]
+    else:
+        target = agent_info(pane, timeout=20)
+        space = os.environ["HERDR_WORKSPACE_ID"]
+    return receiver_identity(core, target, owner, space, pane, harness, sid, pinned_path)
+
+
+def receiver_identity(core, target, owner, space, pane, harness, sid, pinned_path):
+    """Check an observed target. Recovery supplies a caller-free snapshot instead of asking the CLI."""
+    record = read_record(pane)
+    if (not record or owner == pane or record["pane_id"] != pane or record["owner_pane_id"] != owner
+            or record["role"] != "coordinator" or record["session"] != "primary" or record["harness"] != harness):
+        raise ValueError
+    if core:
+        if (target["state"] != "live" or target["address"] != pane
+                or target["name"] != record["name"] or target["parent"] != owner or core_record(target) != record
+                or target["labels"]["herdr.space"] != space or record["workspace_id"] != space
+                or target["labels"]["skill.role"] != "coordinator"):
+            raise ValueError
+        app, state = target["status"]["app"], target["status"]["state"]
+        generation = target["created_ms"]
+        session = {}
+    else:
+        if not target or target["pane_id"] != pane or record["workspace_id"] != space:
+            raise ValueError
+        app, state = target["agent"], target["agent_status"]
+        generation = None
+        session = target.get("agent_session") or {}
+    pid = target["pid"]
+    if not pid or CORE_APP_HARNESS.get(app, app) != harness:
+        raise ValueError
+
+    if harness == "pi":
+        # After the first match, never rediscover a different file by name. A live report still wins
+        # so that a session change fails the file identity check.
+        path = session.get("value") if session.get("kind") == "path" else pinned_path
+        if not path:
+            path = pi_launch_file(record["cwd"], sid)
+    elif harness == "agy":
+        from role_set import agy_transcript
+        path = agy_transcript(target if core else dict(pid=pid, foreground={"pid": pid}))
+        if not path:  # agy has already completed its role turn.
+            raise FileNotFoundError
+        sid = path
+    else:
+        if core:
+            sid = claude_handoff_session(pid)
+            if not sid:
+                pid = (target.get("foreground") or {}).get("pid")
+                sid = claude_handoff_session(pid)
+        elif session.get("kind") in ("id", "path"):
+            sid = session["value"]
+        else:
+            raise FileNotFoundError
+        if session.get("kind") == "path":
+            path = sid
+        elif sid and re.fullmatch(r"[A-Za-z0-9-]+", sid):
+            path = claude_handoff_file(f"projects/*/{sid}.jsonl")
+        else:
+            raise FileNotFoundError
+    if path and not os.path.isabs(path):
+        raise ValueError
+    identity = dict(pane=pane, owner=owner, name=record["name"], created=record["created_at_epoch"],
+                    generation=generation, pid=pid, app=app, sid=sid)
+    return identity, state, path
+
+
+def open_transcript(path, flags):
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
+def handoff_snapshot(path):
+    if not path:
+        return None, b"", False
+    try:
+        f = open(path, "rb", opener=open_transcript)
+    except FileNotFoundError:
+        return None, b"", False
+    with f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError
+        data = f.read(st.st_size)
+        after = os.stat(path, follow_symlinks=False)
+        if not os.path.samestat(st, after) or len(data) != st.st_size or after.st_size < st.st_size:
+            raise ValueError
+        growing = after.st_size > st.st_size
+        if not growing and st.st_ctime_ns != after.st_ctime_ns:
+            raise ValueError
+        return (path, st.st_dev, st.st_ino), data, growing
+
+
+def handoff_binding(receiver, file, data):
+    """Pin the exact transcript bytes through the final acceptance, not just its last entry ID."""
+    digest = hashlib.sha256(json.dumps([receiver, file]).encode() + data).hexdigest()
+    return [file[0], len(data), digest]
+
+
+def exact_input(content, prompt, sender, harness):
+    if isinstance(content, list) and len(content) == 1 and content[0]["type"] == "text":
+        content = content[0]["text"]
+    if sender and isinstance(content, str):
+        paste = None
+        if harness == "claude":
+            # Claude records a paste alone or with two leading newlines and one trailing newline.
+            paste = re.fullmatch(r'(\n\n)?<pasted_content id="([a-zA-Z0-9]{4})">\n(.*)\n</pasted_content id="\2">(?(1)\n)',
+                                 content, re.S)
+            if paste:
+                content = paste[3]
+        tag = re.fullmatch(r'<hc from="' + re.escape(sender) + r'(?: [^"<>]+)?">(.*)</hc>', content, re.S)
+        if tag:
+            content = tag[1]
+        elif paste:
+            return False
+    if isinstance(prompt, bytes):  # Recovery stores only the digest of the complete work input.
+        return isinstance(content, str) and hashlib.sha256(content.encode()).digest() == prompt
+    return content == prompt
+
+
+def agy_full_row(row, path, index):
+    """Use the same line and step, not a search for a matching request elsewhere in the full log."""
+    sibling = os.path.join(os.path.dirname(path), "transcript_full.jsonl")
+    with open(sibling, "rb", opener=open_transcript) as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise ValueError
+        line = next(itertools.islice(f, index, None), b"")
+    if not line.endswith(b"\n"):
+        raise FileNotFoundError  # The full log can lag the compact log.
+    full = json.loads(line)
+    if (type(row.get("step_index")) is not int or not row.get("created_at")
+            or any(full[key] != row[key] for key in ("type", "step_index", "created_at", "source", "status"))):
+        raise ValueError
+    raw = full["content"].encode()
+    marker = f"\n<truncated {len(raw) - 4096} bytes>\n"
+    compact = raw[:2048].decode(errors="replace") + marker + raw[-2048:].decode(errors="replace")
+    if len(raw) <= 4096 or row["content"] != compact:
+        raise ValueError
+    return full
+
+
+def agy_input(row, path, index):
+    """Remove only the agy request envelope. Metadata outside it is not input."""
+    if "content" in (row.get("truncated_fields") or []):
+        row = agy_full_row(row, path, index)
+    content = row["content"]
+    wrapped = AGY_REQUEST.match(content)
+    if wrapped:
+        suffix = content[wrapped.end():].strip()
+        if suffix and not suffix.startswith(("<ADDITIONAL_METADATA>", "<USER_SETTINGS_CHANGE>")):
+            raise ValueError
+        content = wrapped[1]
+        if content.startswith("\n") and content.endswith("\n"):
+            content = content[1:-1]
+    if row.get("status", "DONE") != "DONE" or "content" in (row.get("truncated_fields") or []):
+        raise ValueError
+    return content
+
+
+def handoff_turn(data, offset, harness, prompt, sender, work, sid):
+    """Match the first new user input. Only linked metadata may separate acceptance and work."""
+    pi, agy = harness == "pi", harness == "agy"
+    parent, seen, turn = None, set(), set()
+    received, reply = False, ""
+    position = 0
+    for index, line in enumerate(data.splitlines(keepends=True)):
+        if not line.endswith(b"\n"):
+            break
+        row = json.loads(line)
+        kind = row["type"]
+        position += len(line)
+        if pi and position == len(line):
+            if kind != "session" or row["id"] != sid:
+                raise ValueError
+            continue
+        if agy:
+            if position <= offset:
+                continue
+            if kind == "PLANNER_RESPONSE" and received:
+                reply = row["content"] if _agy_final(row) and not row.get("truncated_fields") else ""
+            if kind != "USER_INPUT":
+                if work and kind == "PLANNER_RESPONSE":
+                    raise ValueError
+                continue
+            content = agy_input(row, sid, index)
+        else:
+            if not pi and "uuid" not in row and "parentUuid" not in row and kind not in ("user", "assistant"):
+                continue  # Claude Code bookkeeping outside the conversation tree.
+            key = row["id" if pi else "uuid"]
+            if not isinstance(key, str) or not key or key in seen or row.get("isSidechain"):
+                raise ValueError
+            link = row["parentId" if pi else "parentUuid"]
+            if position > offset and (work or received):
+                # Claude tool results can share a parent with attachments. They must still descend
+                # from the start input. After the final reply, only a linear continuation counts.
+                if link != parent and (pi or work or reply or link not in turn):
+                    raise ValueError
+            seen.add(key)
+            parent = key
+            if position <= offset:
+                continue
+            if received:
+                turn.add(key)
+            if pi:
+                if kind in PI_METADATA or (kind == "custom_message" and not work and not reply):
+                    continue
+                if kind != "message":
+                    raise ValueError
+                msg = row["message"]
+                role = msg["role"]
+                if role == "system":
+                    continue
+                final = msg.get("stopReason") == "stop"
+            else:
+                if row.get("subtype") == "compact_boundary":
+                    raise ValueError
+                if kind not in ("user", "assistant"):
+                    continue
+                msg = row["message"]
+                role = msg["role"]
+                if role != kind:
+                    raise ValueError
+                final = not row.get("isApiErrorMessage") and msg.get("stop_reason") in (None, "end_turn")
+            content = msg["content"]
+            if role != "user":
+                if work:
+                    raise ValueError
+                tools = isinstance(content, list) and any(b["type"] in ("toolCall", "tool_use") for b in content)
+                reply = _message_text(content) if received and role == "assistant" and final and not tools else ""
+                continue
+            if not pi:
+                if not work and isinstance(content, list) and content and all(b["type"] == "tool_result" for b in content):
+                    reply = ""
+                    continue
+                if (row.get("isMeta") or row.get("isCompactSummary") or row.get("isVisibleInTranscriptOnly")
+                        or "toolUseResult" in row):
+                    raise ValueError
+        if received or not exact_input(content, prompt, sender, harness):
+            raise ValueError  # Never skip another input to find this request later in the file.
+        if work:
+            return True, ""
+        received = True
+        turn.add(parent)
+    return received, reply.strip()
+
+
+def ask_handoff(found, pane, opts):
+    """Private handoff protocol. Never return a screen, a prompt or a fallback reply."""
+    try:
+        harness, sid, pin = json.loads(opts["handoff"])
+        if pin is not None and (not isinstance(pin, list) or len(pin) != 3 or not os.path.isabs(pin[0])
+                                or type(pin[1]) is not int or pin[1] <= 0):
+            raise ValueError
+    except (TypeError, ValueError):
+        sys.exit(EXIT["usage"])
+    work = pin is not None
+    prompt = read_prompt(opts)
+    request = re.match(r"Request ([0-9a-f]{32})\. ", prompt)
+    if (not request or harness not in ("pi", "claude", "agy")
+            or (harness == "pi" and (not isinstance(sid, str) or not re.fullmatch(r"[0-9a-f]{32}", sid)))):
+        sys.exit(EXIT["usage"])
+    core = found["backend"] == "core"
+    if not core:
+        require_herdr_env()
+    sender = found["terminal"] if core else None
+    path = pin[0] if work else None
+    start = time.monotonic()
+    deadline = start + opts["timeout"]
+
+    def finish(reason, receipt=None, code=EXIT["no_turn"]):
+        print(json.dumps([pane, request[1], reason, receipt, path]))
+        sys.exit(code)
+
+    def stable_snapshot(receiver=None, file=None, before=b""):
+        nonlocal path
+        while True:
+            current, state, path = handoff_receiver(found, pane, harness, sid, path)
+            new_file, data, growing = handoff_snapshot(path)
+            if (receiver and current != receiver) or (file and new_file != file) or not data.startswith(before):
+                finish("changed receiver or transcript")
+            if work and not before and (not new_file or handoff_binding(current, new_file, data[:pin[1]]) != pin):
+                finish("missing or changed acceptance transcript")
+            if not growing:
+                return current, state, new_file, data
+            # Never parse an unstable read. Keep the same receiver and file across retries.
+            receiver, file = current, new_file
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                finish("incomplete transcript")
+            time.sleep(min(PI_FILE_POLL, remaining))
+
+    try:
+        receiver, state, file, before = stable_snapshot()
+        if before and not before.endswith(b"\n"):
+            finish("incomplete transcript")
+        if state not in ("done", "idle"):
+            finish("turn still working" if state == "working" else "no turn: receiver not ready")
+        offset = len(before)
+        if work:
+            offset = pin[1]
+            if handoff_turn(before, offset, harness, prompt, sender, work, receiver["sid"])[0]:
+                finish("work input already present")
+
+        # A lost CLI reply can follow a successful paste. Observe the same request even after a timeout.
+        if core:
+            hc("send", "--json", "--if", state, "--if-app", receiver["app"], "--", pane, prompt,
+               timeout=opts["timeout"] + 30)
+        else:
+            herdr("agent", "prompt", pane, prompt, timeout=opts["timeout"] + 30)
+        while True:
+            _, state, file, data = stable_snapshot(receiver, file, before)
+            try:
+                received, reply = handoff_turn(data, offset, harness, prompt, sender, work, receiver["sid"])
+            except FileNotFoundError:  # Wait for the matching full agy row, never skip the cut input.
+                received, reply = False, ""
+            remaining = deadline - time.monotonic()
+            if received and work:  # Later writes or read errors cannot undo delivery.
+                if state == "working" and remaining <= 0:
+                    finish("received", pin, EXIT["timeout"])
+                if state == "blocked":
+                    finish("question", pin, EXIT["blocked"])
+                finish("received", pin, EXIT["reply"])
+            if not work and reply and state in ("idle", "done") and data.endswith(b"\n"):
+                marker = CONTRACT["handoff"]["accepted_marker"]
+                if not re.fullmatch(re.escape(marker) + r":?[ \t]+\S[^\r\n]*", reply):
+                    finish("no marker")
+                if harness == "pi":
+                    save_pi_session({"pane_id": pane}, path)
+                finish("accepted", handoff_binding(receiver, file, data), EXIT["reply"])
+            stalled = not received and state != "working" and time.monotonic() - start >= STALL_SECONDS
+            if remaining <= 0 or stalled or (not work and state == "blocked"):
+                if not file:
+                    finish("no transcript")
+                if state == "working":
+                    finish("turn still working")
+                finish("no marker" if received else "no turn")
+            time.sleep(min(PI_FILE_POLL, remaining))
+    except FileNotFoundError:
+        finish("no transcript")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+        finish("ambiguous transcript or receiver")
+
+
 def main():
     found = require_backend("ask", core=True)
+    target, opts = parse(sys.argv[1:])
+    if "handoff" in opts:
+        if opts["wait_only"] or opts["task"]:
+            sys.exit(EXIT["usage"])
+        return ask_handoff(found, target, opts)
     if found["backend"] == "core":
-        target, opts = parse(sys.argv[1:])
         return ask_core(found, target, opts)
     require_herdr_env()
-    target, opts = parse(sys.argv[1:])
     ensure_layout(quiet=False)
     prompt = None if opts["wait_only"] else read_prompt(opts)
 

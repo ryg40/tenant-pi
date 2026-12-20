@@ -32,9 +32,9 @@ The user has asked for a **retrospective**. You are suggesting improvements to t
 
 ### Session source
 
-The sessions of both harnesses are in OpenViking. The retro uses the OpenViking identity that the MCP tools of the session already use, and no other identity. The OpenViking user of the session holds the sessions under `viking://user/<user>/sessions/`:
+The sessions of Claude Code, Pi and agy are in OpenViking. The retro uses the OpenViking identity that the MCP tools of the session already use, and no other identity. The OpenViking user of the session holds the sessions under `viking://user/<user>/sessions/`:
 
-- `cc-<id>` is a Claude Code session, `pi-<id>` is a Pi session.
+- `cc-<id>` is a Claude Code session, `pi-<id>` is a Pi session, `agy-<id>` is an agy session. Keep only these three prefixes: a `reextract-` folder holds notes of saved sessions, not turns.
 - `messages.jsonl` holds the raw turns. Each turn carries `peer_id`, a project key ([Project keys](#project-keys)).
 - `history/archive_NNN/messages.jsonl` holds an archived chunk of turns.
 - `history/archive_NNN/memory_diff.json` holds the memories extracted from that chunk, with a summary.
@@ -49,7 +49,7 @@ Read in this order:
 3. Read the `memory_diff.json` of each archive for the summary, and the first lines of `messages.jsonl` for the `peer_id`. A short session has no `history/` and no `memory_diff.json`: read the first and the last lines of `messages.jsonl` of that session for the summary and the `peer_id`.
 4. Keep a session when its `peer_id` is in the set of keys or starts with the main checkout key. Then cut to the N most recent. When fewer than N remain, list more sessions and filter again.
 5. Read the raw turns only for the categories that need tool calls: **Tool economy** and **Navigation**.
-6. A Pi session captured before tool capture was turned on has no tool outputs in OpenViking. For those, fall back to the local session files of Pi under `~/.pi/agent/sessions/<cwd>/`. For Claude Code, fall back to `~/.claude/projects/<cwd>/`.
+6. A Pi session captured before tool capture was turned on has no tool outputs in OpenViking. For those, fall back to the local session files of Pi under `~/.pi/agent/sessions/<cwd>/`. For Claude Code, fall back to `~/.claude/projects/<cwd>/`. An agy session holds only its text turns in OpenViking: read its tool steps from `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl`, one step on each line, where `<id>` is the part after `agy-`.
 
 ### Project keys
 

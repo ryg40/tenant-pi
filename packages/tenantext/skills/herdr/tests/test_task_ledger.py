@@ -498,6 +498,289 @@ class Ledger(unittest.TestCase):
         self.assertFalse([row for row in self.collect("tP", "s9")["groups"]["blocked"] if row["key"]])
         self.assertEqual(self.input_calls(), [])
 
+    def test_handoff_rearms_both_delegate_waits_without_another_send_or_a_stale_exit_143(self):
+        import shlex
+        from unittest import mock
+        from test_core_layout import _common, load
+
+        handoff = load("handoff.py")
+        path = self.prompt("handoff")
+        scripts = os.path.dirname(self.watch)
+        with open(os.path.join(scripts, "spawn.py"), "w") as f:
+            f.write('import json, os\nprint(json.dumps({"pane_id": os.environ["TARGET"]}))\n')
+        results, delegates = {}, []
+        for pane, role in (("tW", "worker"), ("tR", "reviewer")):
+            self.task_pane(pane, role, exit_code=124)
+            results[pane] = os.path.join(self.root, f"result of {pane}.md")
+            proc = subprocess.Popen([sys.executable, os.path.join(scripts, "delegate.py"), "--role", role,
+                                     "--harness", "pi", "--task", self.prompt(pane), "--result", results[pane]],
+                                    env=dict(self.env, HC_TERMINAL_ID="tA", TARGET=pane), stdout=subprocess.DEVNULL)
+            delegates.append(proc)
+            self.addCleanup(proc.wait, 30)
+            self.addCleanup(proc.terminate)
+        self.until(lambda: all(self.asked(p) for p in results), "both send receipts")
+
+        def spawn(opts, *args):
+            term = self.terminal("tB", "coordinator", "tA", app="pi")
+            self.record("tB", role="coordinator", session="primary", harness="pi", name=term["name"], owner_pane_id="tA",
+                        handoff_file=path, handoff_attempt=opts["attempt"], created_ms=term["created_ms"])
+            return "tB", term["name"], 0
+
+        def set_role(pane, space, old, previous, new):
+            self.edit(lambda terms, _: terms[pane]["labels"].update({"skill.role": new}))
+            return True
+
+        sent = mock.Mock(return_value=(True, ""))
+        with mock.patch.dict(os.environ, dict(self.env, HC_TERMINAL_ID="tA"), clear=True), \
+                mock.patch.object(_common, "STATE_DIR", self.state_dir), \
+                mock.patch.multiple(handoff, agent_process=lambda *_: None, scan_jobs=lambda *_: ("no_jobs", [], ""),
+                                    spawn=spawn, ask=lambda *_: (0, "--- reply ---\n" + handoff.MARKER),
+                                    set_role=set_role, move_coordinator_links=mock.Mock(),
+                                    capture_question=lambda *_: (False, None), send_second=sent, close_previous=mock.Mock()):
+            found = _common.detect_backend()
+            handoff.transfer(handoff.parse(["--file", path]), found, *handoff.check_caller(found))
+            tasks = _common.ledger_read(SPACE)["tasks"]
+        with open(os.path.join(self.root, "handoffs.jsonl")) as f:
+            waits = json.loads(f.readline())["open_waits"]
+        self.assertEqual({w["pane"]: w["result"] for w in waits}, results)
+        self.assertEqual({w["key"]: w["deadline"] for w in waits}, {k: t["deadline"] for k, t in tasks.items()})
+        flags = {"--task", "--space", "--wait-only", "--handoff"}
+        commands = []
+        for line in sent.call_args.args[1].splitlines():
+            if "watch.py" not in line:
+                continue
+            cmd = shlex.split(line)
+            for index, arg in enumerate(cmd):
+                if os.path.basename(arg) == "watch.py" and flags.issubset(cmd):
+                    self.assertTrue(os.path.isabs(arg))
+                    commands.append(cmd[index + 1:])
+        self.assertEqual(len(commands), 2)
+        resumes = []
+        for args in commands:
+            proc = subprocess.Popen([sys.executable, self.watch, *args], env=dict(self.env, HC_TERMINAL_ID="tB"))
+            self.addCleanup(proc.wait, 30)
+            self.addCleanup(proc.terminate)
+            resumes.append(proc)
+        for proc in delegates:
+            proc.terminate()
+            self.assertEqual(proc.wait(30), 143)
+
+        def both_claimed():
+            with open(ledger) as f:
+                current = json.load(f)["tasks"]
+            return all(current[k]["owner"]["address"] == "tB" and current[k]["attempt"] > t["attempt"]
+                       for k, t in tasks.items())
+
+        ledger = self.peek("tB")["ledger"]
+        self.until(both_claimed, "two successor claims")
+        self.assertEqual(self.collect("tB")["groups"]["blocked"], [])
+        for pane, result in results.items():
+            with open(result, "w") as f:
+                f.write(f"Verdict: result from {pane}")
+        self.assertEqual([proc.wait(30) for proc in resumes], [0, 0])
+        page = self.collect("tB")
+        self.assertEqual(set(page["acked"]), set(tasks))
+        self.assertEqual(page["groups"]["blocked"], [])
+        for pane in results:
+            self.assertIn(f"result from {pane}", page["text"])
+        self.assertEqual(sorted(c[0] for c in self.calls(self.ask_log)), sorted(results))
+        self.assertEqual(self.input_calls(), [])
+
+    def test_gone_panes_keep_uncollected_proof_and_retire_only_empty_rows(self):
+        self.task_pane("tW", "worker")
+        chat = self.register("tW")
+        self.assertEqual(self.watcher(chat).wait(30), 0)
+        result = os.path.join(self.root, "result.md")
+        self.task_pane("tR", "reviewer", exit_code=124)
+        file_key = self.register("tR", result=result, timeout=1)
+        self.assertEqual(self.watcher(file_key).wait(30), 124)
+        with open(result, "w") as f:
+            f.write("Verdict: finished after timeout")
+        self.task_pane("tS", "scout", exit_code=124)
+        empty = self.register("tS")
+        self.assertEqual(self.watcher(empty).wait(30), 124)
+        self.task_pane("tU", "researcher")
+        uncertain = self.register("tU")
+        ledger = self.peek()["ledger"]
+        with open(ledger) as f:
+            data = json.load(f)
+        # The sender ended before it wrote the receipt.
+        data["tasks"][uncertain].update(state="sent", send="sending", watcher={"pid": 0})
+        with open(ledger, "w") as f:
+            json.dump(data, f)
+        self.edit(lambda terms, _: [terms.pop(p) for p in ("tW", "tR", "tS", "tU")])
+        page = self.collect("tA", ack=False)
+        self.assertIn("reply of tW", page["text"])
+        self.assertIn("finished after timeout", page["text"])
+        self.assertNotIn(empty, {row["key"] for rows in page["groups"].values() for row in rows})
+        self.assertIn(empty, page["text"])
+        with open(page["ledger"]) as f:
+            tasks = json.load(f)["tasks"]
+        self.assertEqual(tasks[empty]["state"], "stopped")
+        self.assertEqual(tasks[uncertain]["state"], "blocked")
+        blocked = {row["key"]: row["line"] for row in page["groups"]["blocked"]}
+        self.assertIn(f"watch.py --stop {uncertain}", blocked[uncertain])
+        again = self.collect("tA")
+        self.assertNotIn(empty, again["text"])
+        self.assertEqual(set(again["acked"]), {chat, file_key})
+        self.assertEqual(self.collect("tA")["acked"], [])
+        self.assertEqual(self.input_calls(), [])
+
+    def test_gone_task_cannot_collect_another_tasks_result_through_a_shared_path(self):
+        import io
+        from unittest import mock
+        from test_core_layout import _common, load
+
+        result = os.path.join(self.root, "result.md")
+        alias = os.path.join(self.root, "alias.md")
+        os.symlink(result, alias)
+        self.task_pane("tW", "worker", exit_code=124)
+        gone = self.register("tW", result=alias, timeout=1)
+        self.assertEqual(self.watcher(gone).wait(30), 124)
+        self.edit(lambda terms, _: terms.pop("tW"))
+        self.task_pane("tR", "reviewer")
+        other = self.register("tR", result=result)
+        with open(result, "w") as f:
+            f.write("Verdict: reviewer only")
+        self.assertEqual(self.watcher(other).wait(30), 0)
+        page = self.collect("tA")
+        self.assertEqual(page["acked"], [other])
+        self.assertEqual([reply["key"] for reply in page["collected"]], [other])
+        for page in (page, self.collect("tA")):
+            blocked = {row["key"]: row for row in page["groups"]["blocked"]}
+            self.assertEqual(blocked[gone]["state"], "blocked")
+
+        # Closing the collected writer cannot give its proof to the earlier task.
+        self.edit(lambda terms, _: terms.pop("tR"))
+        page = self.collect("tA")
+        self.assertNotIn(gone, page["acked"])
+        self.assertIn(gone, {row["key"] for row in page["groups"]["blocked"]})
+
+        # A watcher already published this reply. Closing its pane must not hide it behind the other open row.
+        published = os.path.join(self.root, "published.md")
+        self.task_pane("tS", "scout")
+        self.register("tS", result=published)
+        self.task_pane("tP", "worker")
+        writer = self.register("tP", result=published)
+        with open(published, "w") as f:
+            f.write("Verdict: published before close")
+        self.assertEqual(self.watcher(writer).wait(30), 0)
+        self.assertEqual(self.row(writer)["state"], "ready")
+        self.edit(lambda terms, _: terms.pop("tP"))
+        page = self.collect("tA")
+        self.assertEqual(page["acked"], [writer])
+        self.assertIn("published before close", page["text"])
+
+        # A stopped attempt whose pane is gone cannot write the late result of a retry.
+        retry_path = os.path.join(self.root, "retry.md")
+        self.task_pane("tF", "worker", exit_code=124)
+        first = self.register("tF", result=retry_path, timeout=1)
+        self.assertEqual(self.watcher(first).wait(30), 124)
+        self.call("tA", "--stop", first)
+        self.edit(lambda terms, _: terms.pop("tF"))
+        self.task_pane("tN", "worker", exit_code=124)
+        retry = self.register("tN", result=retry_path, timeout=1)
+        self.assertEqual(self.watcher(retry).wait(30), 124)
+        with open(retry_path, "w") as f:
+            f.write("Verdict: late retry")
+        self.edit(lambda terms, _: terms.pop("tN"))
+        page = self.collect("tA")
+        self.assertEqual(page["acked"], [retry])
+        proofs = {reply["key"]: reply["proof"] for reply in page["collected"]}
+        self.assertEqual(proofs[retry], retry_path)
+        self.assertIn("late retry", page["text"])
+
+        # Stopping the wait does not close the pane. It can write after the retry registers.
+        shared = os.path.join(self.root, "shared.md")
+        self.task_pane("tOld", "worker", exit_code=124)
+        old = self.register("tOld", result=shared, timeout=1)
+        self.assertEqual(self.watcher(old).wait(30), 124)
+        self.call("tA", "--stop", old)
+        self.task_pane("tNew", "worker", exit_code=124)
+        new = self.register("tNew", result=shared, timeout=1)
+        self.assertEqual(self.watcher(new).wait(30), 124)
+        with open(shared, "w") as f:
+            f.write("Verdict: late reply from the stopped task")
+        self.edit(lambda terms, _: terms.pop("tOld"))
+        self.edit(lambda terms, _: terms.pop("tNew"))
+        page = self.collect("tA")
+        self.assertNotIn(new, page["acked"])
+        self.assertIn(new, {row["key"] for row in page["groups"]["blocked"]})
+
+        # Register a retry while the lookup of the stopped pane changes the file or the ledger.
+        watch = load("watch.py")
+        path = os.path.join(self.root, "prior.md")
+        self.task_pane("tPrior", "worker")
+        prior = self.register("tPrior", result=path)
+        self.call("tA", "--stop", prior)
+        self.edit(lambda terms, _: terms.pop("tPrior"))
+        self.task_pane("tRetry", "worker")
+
+        def register_retry(result, during_lookup):
+            def get(pane):
+                if pane == "tPrior":
+                    during_lookup()
+                return _common.core_get(pane)
+
+            with mock.patch.object(watch, "core_get", get), contextlib.redirect_stdout(io.StringIO()) as out:
+                watch.register(["--register", "--pane", "tRetry", "--wait-only", "--result", result])
+                return json.loads(out.getvalue())["key"]
+
+        def write_reply():
+            with open(path, "w") as f:
+                f.write("Verdict: previous task")
+
+        def change_row():
+            watch.ledger_update(SPACE, lambda data: data["tasks"][prior].update(pane="tOther"))
+
+        def expect_refusal(target):
+            before = watch.ledger_read(SPACE)["tasks"]
+            with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as refused:
+                register_retry(target, write_reply)
+            self.assertEqual(refused.exception.code, _CONTRACT["watch"]["exit"]["usage"]["code"])
+            self.assertIn(target, err.getvalue())
+            self.assertEqual(watch.ledger_read(SPACE)["tasks"], before)
+
+        with mock.patch.dict(os.environ, dict(self.env, HC_TERMINAL_ID="tA"), clear=True), \
+                mock.patch.object(_common, "STATE_DIR", self.state_dir):
+            # A regular file as the parent gives NotADirectoryError even for root.
+            expect_refusal(os.path.join(shared, "result.md"))
+            expect_refusal(path)  # The stopped pane wrote its reply during the lookup.
+
+            # A new pane on the old row has no proof that it ended before registration.
+            os.remove(path)
+            key = register_retry(path, change_row)
+            tasks = watch.ledger_read(SPACE)["tasks"]
+            self.assertEqual(tasks[prior]["pane"], "tOther")
+            self.assertNotIn(prior, tasks[key]["ended_at_registration"])
+
+    def test_mixed_and_new_journal_chains_authorize_collect_and_handoff(self):
+        from test_core_layout import _common
+
+        mine = self.terminal("tD", "coordinator", "tC", app="pi")
+        path = self.prompt("handoff")
+        self.record("tD", role="coordinator", owner_pane_id="tC", handoff_file=path, created_ms=mine["created_ms"])
+        for pane, legacy in (("tW", False), ("tX", True)):
+            with self.subTest(legacy=legacy):
+                self.task_pane(pane, "worker")
+                code, key = self.reg(pane, "--wait-only")
+                self.assertEqual(code, 0)
+                with open(self.peek()["ledger"]) as f:
+                    task = json.load(f)["tasks"][key]
+                with open(os.path.join(self.root, "handoffs.jsonl"), "w") as f:
+                    for old, new, start, end in (("tA", "tB", task["owner"]["created_ms"], 200),
+                                                 ("tB", "tC", 200, 300), ("tC", "tD", 300, mine["created_ms"])):
+                        edge = dict(status="recorded", old_pane_id=old, new_pane_id=new)
+                        if not legacy or new == "tD":
+                            edge.update(old_created_ms=start, new_created_ms=end, space=SPACE,
+                                        open_waits=[_common.wait_snapshot(task)])
+                        f.write(json.dumps(edge) + "\n")
+                # tA stays live, so the owner-ended fallback cannot authorize either operation.
+                running = self.collect("tD")["groups"]["running"]
+                self.assertIn(key, [row["key"] for row in running if row["authority"]])
+                self.assertEqual(self.watcher(key, "tD", "--wait-only", "--handoff").wait(30), 0)
+                self.assertEqual(self.collect("tD")["acked"], [key])
+
     def test_a_changed_live_terminal_gives_no_read_and_no_input(self):
         # The disk record stays as it was: only the live terminal changes.
         changes = {"generation": ("created_ms", 1), "parent": ("parent", "tX"),

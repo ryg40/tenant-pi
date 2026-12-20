@@ -725,6 +725,14 @@ class PublicOriginTests(PublicOrigin, unittest.TestCase):
         self.assertEqual((200, f'frame-ancestors {self.origin}'),
                          (status, headers['content-security-policy'].rsplit('; ', 1)[1]))
 
+    def test_post_logout_clears_the_cache_without_clearing_domain_cookies(self):
+        self.start()
+        status, headers, _ = self.public('/logout', 'POST', {'Origin': self.origin}, b'', self.session())
+        self.assertEqual(303, status)
+        directives = {part.strip() for part in headers['clear-site-data'].split(',')}
+        self.assertIn('"cache"', directives)
+        self.assertNotIn('"cookies"', directives)
+
     def test_the_login_and_a_write_on_the_public_origin_need_its_exact_origin(self):
         self.start()
         slug = self.scratch.upload('page.html', '<p>stored</p>')

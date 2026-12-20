@@ -71,7 +71,10 @@ class FakeCore:
             return (0, t, "") if t else (3, {"error": {"kind": "not_found"}}, "no terminal")
         if args[0] == "label":
             k, v = args[2].split("=", 1)
-            self.terminals[args[1]]["labels"][k] = v
+            if v:
+                self.terminals[args[1]]["labels"][k] = v
+            else:
+                self.terminals[args[1]]["labels"].pop(k, None)
             return 0, {}, ""
         if args[0] == "run":
             name = args[args.index("--name") + 1]
@@ -205,7 +208,6 @@ class CoordinatorLink(CoreCase):
             ("worker caller with no link", linked("t2q8", "worker"), "scout", []),
             ("worker caller with a link of another machine", linked("t2q8", "worker", "otherhost/t2a"), "scout", []),
             ("worker caller with a junk link", linked("t2q8", "worker", "t0;rm"), "scout", []),
-            ("retired coordinator caller", linked("t2pw", _common.RETIRED_ROLE), "worker", []),
         ]
         for case, me, role, want in cases:
             with self.subTest(case=case):
@@ -307,14 +309,17 @@ class FirstUse(CoreCase):
                    terminal("t1", role=_common.RETIRED_ROLE), terminal("t1", where="proj / 2", role=_common.RETIRED_ROLE)):
             with self.subTest(me=(me["name"] or me["labels"].get("skill.role"), me["labels"].get("where"))):
                 core = FakeCore(me)
+                retired = _common.is_retired(me)
                 code, out = self.run_main(init, core, core.terminals["t1"], ["init.py"])
+                self.assertNotIn(("label", "t1", "skill.role=coordinator"), core.did("label"))
+                if retired:
+                    self.assertEqual(code, 1)
+                    self.assertTrue(_common.is_retired(me))
+                    continue
                 self.assertEqual(code, 0)
                 result = json.loads(out)
                 self.assertFalse(result["claimed"])
                 self.assertNotEqual(result["role"], "coordinator")
-                self.assertNotIn(("label", "t1", "skill.role=coordinator"), core.did("label"))
-                if me["labels"].get("skill.role") == _common.RETIRED_ROLE:
-                    self.assertEqual(core.terminals["t1"]["labels"]["skill.role"], _common.RETIRED_ROLE)
 
 
 class StartupQuestion(CoreCase):

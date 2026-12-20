@@ -16,6 +16,16 @@ const filters = document.getElementById("filters");
 const filtersCount = filters?.querySelector(".filters-count");
 const displayed = (element) => element?.getClientRects().length > 0;
 const body = table.tBodies[0];
+// An eager thumbnail can fail before this module runs. Keep its text tile in that case too.
+body.addEventListener("error", (event) => {
+  if (event.target instanceof HTMLImageElement) event.target.remove();
+}, true);
+const checkThumbnails = () => {
+  for (const image of body.querySelectorAll("img[src]")) {
+    if (image.complete && !image.naturalWidth) image.remove();
+  }
+};
+checkThumbnails();
 const heads = Array.from(table.querySelectorAll("th[data-column]"));
 const note = document.getElementById("note");
 const params = () => new URLSearchParams(location.hash.slice(1) || location.search);
@@ -135,7 +145,6 @@ const show = () => {
   tools.hidden = !document.getElementById("empty").hidden;
   document.getElementById("nomatch").hidden = tools.hidden || !table.hidden;
   for (const image of body.querySelectorAll("img[data-src]")) {
-    image.addEventListener("error", () => image.remove(), { once: true });
     image.src = image.dataset.src;
     delete image.dataset.src;
   }
@@ -165,6 +174,7 @@ async function refresh() {
     const pagerSide = activePager ? (active.previousElementSibling ? "last" : "first") : "";
     const old = new Map(Array.from(body.rows, (row) => [row.dataset.key, row]));
     body.replaceChildren(...Array.from(rows.rows, (row) => old.get(row.dataset.key) ?? row));
+    checkThumbnails();
     table.hidden = !body.rows.length;
     const nextPage = page.getElementById("artifactr")?.dataset.page;
     if (nextPage === undefined) delete table.dataset.page;
@@ -253,6 +263,11 @@ repo.addEventListener("change", () => change("repo", repo.selectedIndex === 0 ? 
 body.addEventListener("click", (event) => {
   const button = event.target.closest("button.repo");
   if (button) change("repo", button.textContent);
+});
+// A fragment navigation would replace the filters of an old link and trigger another list read.
+document.querySelector(".skip-link")?.addEventListener("click", (event) => {
+  event.preventDefault();
+  main.focus();
 });
 // A browser fires popstate for a fragment link and for each Back or Forward in this document. It fires hashchange only
 // for some of them, always together with popstate, so a second listener would only load the list twice.

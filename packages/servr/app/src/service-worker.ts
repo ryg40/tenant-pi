@@ -119,6 +119,22 @@ self.addEventListener('fetch', (event) => {
 		event.respondWith(
 			(async () => {
 				const cache = await caches.open(CACHE_NAME);
+				if (url.search) {
+					const versions = url.searchParams.getAll('v');
+					if (!versions.length) return fetch(request);
+					// An older tab can still fetch its immutable copy. Keep each version under its own URL.
+					const matches = (res: Response) => {
+						const hash = /^(?:W\/)?"([a-f0-9]{16})[a-f0-9]{48}(?:-[a-zA-Z0-9]+)?"$/.exec(res.headers.get('etag') ?? '');
+						return hash && versions.length === 1 && versions[0] === hash[1];
+					};
+					const cached = await cache.match(request);
+					if (cached && matches(cached)) return cached;
+					const installed = await cache.match(url.pathname);
+					if (installed && matches(installed)) return installed;
+					const res = await fetch(request);
+					if (res.ok && matches(res)) event.waitUntil(cache.put(request, res.clone()));
+					return res;
+				}
 				const cached = await cache.match(url.pathname);
 				const refresh = refreshStatic(cache, url.pathname, cached).catch(() => undefined);
 				if (cached) {

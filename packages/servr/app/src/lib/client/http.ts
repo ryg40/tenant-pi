@@ -1,6 +1,11 @@
 // Shell HTTP client: plain fetch, typed Result union, typed errors and one retry rule in plain TypeScript.
 // No Effect import: Effect Schema stays in route chunks so the shell meets the 45 KB br budget.
 
+// The shell names the server files that the app can import later without preloading them.
+export function staticUrl(path: string): string {
+	return document.head.querySelector<HTMLMetaElement>(`meta[name="servr-static"][content^="${path}?v="]`)?.content ?? path;
+}
+
 export type ApiError = {
 	kind: 'network' | 'status' | 'decode' | 'login' | 'version';
 	status?: number;

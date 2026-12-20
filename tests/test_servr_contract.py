@@ -35,6 +35,7 @@ import fcntl
 import gzip
 import hashlib
 import http.client
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -150,6 +151,10 @@ def server_command(port):
     if not template:
         return [sys.executable, '-B', str(PROGRAM), '--port', str(port)]
     return [part.replace('{port}', str(port)) for part in shlex.split(template)]
+
+
+def cache_directives(headers):
+    return {part.strip().lower() for part in headers['cache-control'].split(',')}
 
 
 def directives(policy):
@@ -497,6 +502,36 @@ class ContractServer:
 
 
 class ContractTests(unittest.TestCase):
+    def test_each_classic_skip_link_has_a_unique_target(self):
+        class Skip(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.links, self.targets = [], []
+
+            def handle_starttag(self, tag, attrs):
+                fields = dict(attrs)
+                if tag == 'a' and 'skip-link' in fields.get('class', '').split():
+                    self.links.append(fields.get('href'))
+                if fields.get('id'):
+                    self.targets.append('#' + fields['id'])
+
+        server = ContractServer(self)
+        paths = ['/', '/missing', '/login', '/logout', '/artifactr', '/artifactr/archive', '/v/{slug}',
+                 '/configuratr', '/travelr']
+        if server_modules()[0].phone_routes is not None:
+            paths.extend(['/chat', '/chat/t/t1', '/chat/s/t1'])
+        for path in paths:
+            with self.subTest(path=path):
+                status, _, body, _ = server.send({
+                    'path': path, 'method': 'GET', 'address': 'public' if path == '/logout' else 'loopback',
+                    'sign_in': 'none' if path == '/login' else 'session', 'expect': {}})
+                self.assertEqual(404 if path == '/missing' else 200, status)
+                markup = Skip()
+                markup.feed(body.decode())
+                self.assertTrue(markup.links)
+                for href in markup.links:
+                    self.assertEqual(1, markup.targets.count(href), href)
+
     def test_each_row_of_routes_has_a_case_for_each_address_kind(self):
         """The rows of ROUTES and the route sets of each address kind (PUBLIC_ROUTES, TAILNET_ROUTES): a row with
         no case for a kind fails with its pattern, its handler and the kind."""
@@ -560,7 +595,9 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(expect['status'], status, f'body: {body[:200]!r}')
         named = {'type': 'content-type', 'cache': 'cache-control', 'location': 'location'}
         for key, header in named.items():
-            if key in expect:
+            if key == 'cache' and isinstance(expect.get(key), list):
+                self.assertLessEqual(set(expect[key]), cache_directives(headers))
+            elif key in expect:
                 self.assertEqual(fill(expect[key], values), headers.get(header), header)
         if 'policy' in expect:
             self.assertEqual(directives(fill(table['policies'][expect['policy']], values)),
@@ -895,7 +932,7 @@ class AppShellContractTests(unittest.TestCase):
             'path': '/travelr', 'method': 'GET', 'address': 'loopback', 'sign_in': 'session', 'expect': {'status': 200}
         })
         self.assertEqual(200, status)
-        self.assertEqual('no-store', headers.get('cache-control'))
+        self.assertLessEqual({'private', 'no-cache'}, cache_directives(headers))
         self.assertNotIn('sha256-', headers.get('content-security-policy') or '')
         status, _, _, _ = server.send({
             'path': '/travelr/repos', 'method': 'GET', 'address': 'loopback', 'sign_in': 'session',
@@ -909,7 +946,7 @@ class AppShellContractTests(unittest.TestCase):
             'path': '/travelr', 'method': 'GET', 'address': 'loopback', 'sign_in': 'session', 'expect': {'status': 200}
         })
         self.assertEqual(200, status)
-        self.assertEqual('no-store', headers.get('cache-control'))
+        self.assertLessEqual({'private', 'no-cache'}, cache_directives(headers))
         self.assertNotIn('sha256-', headers.get('content-security-policy') or '')
         status, _, _, _ = server2.send({
             'path': '/travelr/repos', 'method': 'GET', 'address': 'loopback', 'sign_in': 'session',
@@ -943,7 +980,8 @@ class AppShellContractTests(unittest.TestCase):
             status, headers, _, _ = classic.send({
                 'path': path, 'method': 'GET', 'address': 'loopback', 'sign_in': 'session', 'expect': {'status': 200}
             })
-            self.assertEqual((200, 'no-store'), (status, headers.get('cache-control')), path)
+            self.assertEqual(200, status, path)
+            self.assertLessEqual({'private', 'no-cache'}, cache_directives(headers), path)
             self.assertNotIn('sha256-', headers.get('content-security-policy') or '')
         status, _, body, _ = classic.send({
             'path': '/api/v1/session', 'method': 'GET', 'address': 'loopback', 'sign_in': 'session',
@@ -973,7 +1011,7 @@ class AppShellContractTests(unittest.TestCase):
             'expect': {'status': 200}})
         self.assertEqual(200, status)
         self.assertNotIn('sha256-', headers.get('content-security-policy') or '')
-        self.assertIn(b'<main class="cfg">', body)
+        self.assertIn(b'cfg-editing', body)
         self.assertIn(b'<dialog', body)
 
     def test_inline_script_hashes_take_each_end_tag_form_of_a_script(self):

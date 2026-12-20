@@ -276,12 +276,20 @@ def core_record(terminal):
     record = read_record(address)
     if not isinstance(record, dict) or record.get("backend") != "herdr-core":
         return None
-    if record.get("created_ms") is not None:
-        return record if record["created_ms"] == terminal.get("created_ms") else None
-    created, started = record.get("created_at_epoch"), terminal.get("created_ms")
+    return record if _same_core_generation(terminal, record) else None
+
+
+def _same_core_generation(terminal, record):
+    """Return False for a different generation and None if the times cannot be compared."""
+    started = terminal.get("created_ms")
+    created = record.get("created_ms")
+    if created is None:
+        created = record.get("created_at_epoch")
     if not isinstance(created, (int, float)) or not isinstance(started, (int, float)):
         return None
-    return record if created >= started / 1000 - CLOCK_SLACK else None
+    if record.get("created_ms") is not None:
+        return created == started
+    return created >= started / 1000 - CLOCK_SLACK
 
 
 def is_retired(terminal):
@@ -535,8 +543,12 @@ def claude_core_session(pid):
     """
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return None
+    return claude_session_id(os.path.expanduser(f"~/.claude/sessions/{pid}.json"))
+
+
+def claude_session_id(path):
     try:
-        with open(os.path.expanduser(f"~/.claude/sessions/{pid}.json"), encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
         return None
@@ -685,6 +697,18 @@ def _session_match(path, cwds, since, needle):
     return found
 
 
+def pi_launch_file(cwd, sid):
+    """Find the session named at launch, independent of the pane's current folder and prompt text."""
+    folders = {d / "sessions" / pi_session_dir_name(cwd) for d in pi_agent_dirs()}
+    custom = os.environ.get("PI_CODING_AGENT_SESSION_DIR")
+    if custom and os.path.isabs(custom):
+        folders.add(pathlib.Path(custom))
+    hits = {p.absolute() for folder in folders for p in folder.glob(f"*_{sid}.jsonl")}
+    if len(hits) > 1:
+        raise ValueError("ambiguous Pi launch")
+    return str(hits.pop()) if hits else None
+
+
 def find_pi_session(cwds, since, prompt, agent_dirs=None):
     """Return (path, start line) of the one Pi session file of a pane, or None when it is not certain.
 
@@ -723,8 +747,8 @@ DISK_NOTE = "note: Herdr gave no transcript path; the reply below is from the Pi
 
 # ---------------------------------------------------------------------------
 # The transcript of an agy (Antigravity CLI) pane. The core gives no path and agy writes no cwd, so ask.py
-# takes a file only when exactly one transcript holds the sent prompt after the send. The only file of
-# ~/.gemini/ that the skill opens is this transcript: never a login, a token or a settings file.
+# takes a file only when exactly one transcript holds the sent prompt after the send. Under ~/.gemini/
+# the skill opens only transcripts (including the full one for a cut handoff input), never login or settings files.
 # The schema is not documented; these fields come from real files of agy 1.5.15.
 # ---------------------------------------------------------------------------
 AGY_TRANSCRIPT = os.path.join(".system_generated", "logs", "transcript.jsonl")
@@ -1643,7 +1667,62 @@ def task_publish(space, key, outcome, files):
         return False
 
 
-def _journal_successor(record, owner, mine):
+def wait_snapshot(task):
+    """Identity of one attempt, independent of whether its watcher is still running at takeover."""
+    return {field: task.get(field) for field in ("key", "pane", "created_ms", "result", "deadline", "attempt")}
+
+
+def handoff_wait(task):
+    """An open wait or an interrupted watcher, not an explicit stop or a question awaiting a decision."""
+    if task.get("state") != "sent" and not (
+            task.get("state") == "blocked" and (task.get("outcome") or {}).get("exit") in (129, 143)):
+        return None
+    if (task.get("role") not in TASK_ROLES or task.get("send") not in ("sent", "none", "sending")
+            or type(task.get("created_ms")) not in (int, float) or type(task.get("deadline")) not in (int, float)
+            or task["deadline"] <= time.time() or not re.fullmatch(r"[0-9a-f]{16}", task.get("key") or "")):
+        return None
+    return wait_snapshot(task)
+
+
+def require_handoff_ready(found, script):
+    """Refuse retired callers and uncommitted candidates before any mutation."""
+    core = found["backend"] == "core"
+    pane = found.get("terminal") if core else os.environ.get("HERDR_PANE_ID")
+    if not pane:
+        return
+    if core and is_retired(found.get("record")):
+        print(f"role={RETIRED_ROLE} pane={pane} status=refused: retired coordinator", flush=True)
+        sys.exit(CONTRACT["handoff"]["pending_exit"][script])
+    labels = ((found.get("record") or {}).get("labels") or {}) if core else {}
+    tag = labels.get("skill.handoff")
+    status = "unverified"
+    try:
+        with open(record_path(pane), "rb") as f:
+            record = json.load(f)
+    except FileNotFoundError:
+        record = None if os.path.lexists(record_path(pane)) else {}
+    except (OSError, ValueError, RecursionError):
+        record = None
+    if isinstance(record, dict):
+        if core and "handoff_attempt" in record and _same_core_generation(found["record"], record) is False:
+            record = {}  # The address was reused. The live label still counts.
+        if "handoff_attempt" not in record and "skill.handoff" not in labels:
+            return
+        import handoff_attempt
+        key = record.get("handoff_attempt")
+        if key and (tag is None or tag == key):
+            status = handoff_attempt.authorization(pane, record, core)
+            if status == "authorized":
+                return
+        tag = tag or key
+    key = tag if isinstance(tag, str) and re.fullmatch("[0-9a-f]{32}", tag) else "<id>"
+    message = ("A handoff is pending. Wait for the work prompt." if status == "pending" else
+               "Cannot verify the handoff. Stop and check the records. See recovery in SPAWN.md.")
+    print(f"{message} Inspect handoff.py --reconcile --attempt {key}.", file=sys.stderr)
+    sys.exit(CONTRACT["handoff"]["pending_exit"][script])
+
+
+def _journal_successor(record, owner, mine, wait=None):
     """True when the handoff journal beside the handoff file of `record` records a chain of accepted handoffs from
     the terminal `owner` to the terminal `mine` (dicts with address and created_ms), and the last step starts at the
     pane that spawned `mine` (record owner). An entry that names the generations of its panes (old_created_ms,
@@ -1654,7 +1733,7 @@ def _journal_successor(record, owner, mine):
         return False
     edges = {}
     try:
-        with open(os.path.join(os.path.dirname(path), "handoffs.jsonl"), encoding="utf-8", errors="replace") as f:
+        with open(os.path.join(os.path.dirname(path), "handoffs.jsonl"), "rb") as f:
             for line in f:
                 try:
                     entry = json.loads(line)
@@ -1662,6 +1741,10 @@ def _journal_successor(record, owner, mine):
                     continue
                 if (isinstance(entry, dict) and entry.get("status") == "recorded"
                         and isinstance(entry.get("old_pane_id"), str) and isinstance(entry.get("new_pane_id"), str)):
+                    if "requires_commit" in entry or "attempt" in entry:
+                        import handoff_attempt
+                        if not handoff_attempt.committed_edge(path, entry, line):
+                            continue
                     edges[entry["old_pane_id"]] = entry  # the last accepted handoff of a pane counts
     except OSError:
         return False
@@ -1670,10 +1753,19 @@ def _journal_successor(record, owner, mine):
         seen.add(pane)
         entry = edges[pane]
         old_ms, new_ms = entry.get("old_created_ms"), entry.get("new_created_ms")
-        if old_ms is not None and old_ms != created:
+        if old_ms is not None and created is not None and old_ms != created:
             return False  # the edge belongs to another terminal at this address
         pane, before, created = entry["new_pane_id"], pane, new_ms
         if pane == end:
+            if wait is not None:
+                # A recovery command is for this accepted handoff and this attempt, not a later wait on the same pane.
+                waits = entry.get("open_waits")
+                if (entry.get("space") != wait.get("space") or not old_ms or not new_ms
+                        or not isinstance(waits, list) or wait_snapshot(wait) not in waits):
+                    return False
+            if "handoff_attempt" in record and (not entry.get("requires_commit")
+                                                or record["handoff_attempt"] != entry.get("attempt")):
+                return False
             return record.get("owner_pane_id") == before and (new_ms is None or new_ms == mine.get("created_ms"))
     return False
 
@@ -1686,26 +1778,35 @@ def task_role_terminal(terminal):
     return labels.get("skill.role") in TASK_ROLES or bool(named and named.group(1) in TASK_ROLES)
 
 
-def task_authority(task, me, get=None):
+def task_authority(task, me, get=None, *, handoff=False, allow_ended=True):
     """(ok, why): may the terminal `me` (an `hc get` record with its address) read and act for this ledger task?
 
     Yes for the owner terminal itself (same address and creation time). Another pane needs a valid coordinator record
     of the same space (init.py or spawn.py wrote it for this terminal), no task role on its live terminal, and one of:
     (a) the handoff journal of its handoff file names it as the accepted successor of the owner; (b) the owner
     terminal has ended (gone, not live, or its address names another terminal now). Each other case is a blocker.
+    A handoff snapshot excludes (b). Its recovery command requires (a) with the exact recorded wait.
     `get` reads a terminal (core_get, or a cache of it).
     """
     owner = task.get("owner") or {}
     mine = me.get("address")
-    if owner.get("address") == mine and owner.get("created_ms") == me.get("created_ms"):
+    if is_retired(me):
+        return False, "a retired coordinator cannot act on a task"
+    record = core_record(me) or {}
+    if "handoff_attempt" in record or "skill.handoff" in (me.get("labels") or {}):
+        import handoff_attempt
+        if handoff_attempt.authorization(mine, record, True, live=me) != "authorized":
+            return False, "the coordinator handoff is pending or unverified"
+    if not handoff and owner.get("address") == mine and owner.get("created_ms") == me.get("created_ms"):
         return True, "owner"
     space = task.get("space")
-    record = core_record(me) or {}
-    if (record.get("role") != "coordinator" or record.get("workspace_id") != space or is_retired(me)
+    if (record.get("role") != "coordinator" or record.get("workspace_id") != space
             or task_role_terminal(me) or (me.get("labels") or {}).get("herdr.space") != space):
         return False, f"this pane is not the owner {owner.get('address')} and holds no coordinator record of the space"
-    if _journal_successor(record, owner, me):
+    if _journal_successor(record, owner, me, task if handoff else None):
         return True, "the handoff journal names this pane as the accepted successor of the owner"
+    if handoff or not allow_ended:
+        return False, "no accepted handoff assigns this open wait to this pane"
     state, term = (get or core_get)(owner.get("address"))
     if state == "not_found" or (state == "ok" and (term.get("state") != "live"
                                                     or term.get("created_ms") != owner.get("created_ms"))):

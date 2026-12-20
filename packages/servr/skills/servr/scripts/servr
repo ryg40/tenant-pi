@@ -154,7 +154,7 @@ def kept_entry(old):
     return entry
 
 
-def new_login(data, port, old, lost, fresh=False):
+def new_login(data, port, old, lost, fresh=False, *, rotate=False):
     """Make a new key and write it into its store. Returns the item reference.
 
     A first start (`old` is None): the store, the read-back, then the verifier file; on a failure, a Stop and no
@@ -184,12 +184,20 @@ def new_login(data, port, old, lost, fresh=False):
     item = current if current and current.get('kind') == kind else \
         key_store.new_item(kind, port, store_lib.config_path().parent)
     key = login_lib.new_key()
+
+    def finish(stored):
+        # Switch the HTTPS name in the same atomic write that ends the old sessions, never while pending.
+        verifier = login_lib.verifier(key, stored, store_lib.iso(store_lib.now_utc()))
+        if rotate:
+            verifier['hostCookie'] = True
+        login_lib.write_verifier(verifier_path(), verifier)
+
     if old is None:
         try:
             item = key_store.store_key(item, key)
         except key_store.StoreError as error:
             raise Stop(6, f'{error}. {NO_STORE_FIX}; {lost}') from None
-        login_lib.write_verifier(verifier_path(), login_lib.verifier(key, item, store_lib.iso(store_lib.now_utc())))
+        finish(item)
         return item
     try:
         login_lib.write_verifier(verifier_path(), login_lib.with_pending(old, key, item, keep))
@@ -197,7 +205,7 @@ def new_login(data, port, old, lost, fresh=False):
         raise Stop(6, f'cannot write the verifier file {verifier_path()} ({type(error).__name__}); {lost}') from None
     try:
         item = key_store.store_key(item, key)
-        login_lib.write_verifier(verifier_path(), login_lib.verifier(key, item, store_lib.iso(store_lib.now_utc())))
+        finish(item)
     except key_store.StoreError as error:
         raise Stop(6, f'{error}. {ROTATE_NOT_DONE}') from None
     except OSError as error:
@@ -268,8 +276,11 @@ def cmd_login(args):
     if args.action == 'rotate':
         with lock():
             old = login_lib.read_verifier(verifier_path())
-            item = new_login(data, port, old, 'the old key stays valid', fresh=args.fresh)
+            item = new_login(data, port, old, 'the old key stays valid', fresh=args.fresh, rotate=True)
         print('rotated: the admin key is new; each browser session of the server ends')
+        if not old or old.get('hostCookie') is not True:
+            print(f'Warning: If an HTTPS proxy filters cookies, its filter must use __Host-tenant_servr_{port}. '
+                  'See the servr README, "A public origin for the server".')
         print('login: admin key in ' + key_store.describe(item))
         return 0
     found = login_lib.read_verifier(verifier_path())

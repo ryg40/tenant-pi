@@ -174,9 +174,8 @@ main.chat > .chat { display: flex; flex: 1 1 auto; flex-direction: column; min-h
   top: calc(100% + 8px);
   right: 0;
   z-index: 30;
-  width: 236px;
+  width: min(236px, 100dvw - 16px);
   padding: 6px;
-  display: flex;
   flex-direction: column;
   gap: 4px;
   border: 1px solid var(--chat-border-strong);
@@ -185,6 +184,26 @@ main.chat > .chat { display: flex; flex: 1 1 auto; flex-direction: column; min-h
   color: var(--chat-foreground);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.24);
   white-space: normal;
+}
+.chat .theme-pop:is(:not([popover]), :popover-open) { display: flex; }
+/* Center the top-layer menu when the browser cannot anchor it to the toggle. */
+.chat .theme-pop:popover-open {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+}
+@supports (anchor-name: --theme-toggle) and (top: anchor(bottom)) {
+  .chat [data-theme-toggle] { anchor-name: --theme-toggle; }
+  .chat .theme-pop:popover-open {
+    position-anchor: --theme-toggle;
+    inset: auto;
+    top: min(calc(anchor(bottom) + 8px), 30dvh);
+    right: clamp(8px, anchor(right), 100% - 244px);
+    margin: 0;
+    max-height: calc(70dvh - 8px);
+  }
 }
 .chat .theme-choice {
   display: flex;

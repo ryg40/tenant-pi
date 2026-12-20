@@ -2202,10 +2202,19 @@ def build_decision_item(raw, default_id, default_title, template_text, *, is_rai
     return item, {"itemId": item_id, "options": validated_opts}
 
 
-def build_component_item(item_id, title, actions, html_content, *, summary=None, explanation=None, height=None):
+def component_preview(item_id, html_content, height=None):
+    """The HTML preview of one component view. A `height` from the facts keeps its meaning: the frame starts at it.
+    Without one, `fit: "content"` asks Walkr to size the frame to the whole document, so the view never scrolls inside."""
     preview = {"format": "html", "content": html_content}
-    if height is not None:
+    if height is None:
+        preview["fit"] = "content"
+    else:
         preview["height"] = require_int(height, f"{item_id}.height", min_val=160, max_val=1200)
+    return preview
+
+
+def build_component_item(item_id, title, actions, html_content, *, summary=None, explanation=None, height=None):
+    preview = component_preview(item_id, html_content, height)
     item = {
         "itemId": item_id,
         "kind": "component",
@@ -2544,34 +2553,24 @@ def render_revise_request(data, template_text, *, rev_num=1, previous_codes=None
         if not isinstance(calls_meta, list):
             raise RenderError("callsSummary must be a list.")
         html = render_waits_html(data["waits"], calls_meta, window, None, book=book)
-        entry = {"itemId": "waits", "preview": {"format": "html", "content": html}}
-        if data["waits"].get("height") is not None:
-            entry["preview"]["height"] = require_int(data["waits"]["height"], "waits.height", min_val=160, max_val=1200)
-        items.append(entry)
+        items.append({"itemId": "waits", "preview": component_preview("waits", html, data["waits"].get("height"))})
     if data.get("happened") is not None:
         revised_sections.add("happened")
         html = render_happened_html(data["happened"], window, book=book)
-        entry = {"itemId": "happened", "preview": {"format": "html", "content": html}}
-        if data["happened"].get("height") is not None:
-            entry["preview"]["height"] = require_int(data["happened"]["height"], "happened.height", min_val=160, max_val=1200)
-        items.append(entry)
+        items.append({"itemId": "happened", "preview": component_preview("happened", html, data["happened"].get("height"))})
     if data.get("status") is not None:
         revised_sections.add("status")
         html = render_status_html(data["status"], window, book=book)
-        entry = {"itemId": "status", "preview": {"format": "html", "content": html}}
-        if data["status"].get("height") is not None:
-            entry["preview"]["height"] = require_int(data["status"]["height"], "status.height", min_val=160, max_val=1200)
-        items.append(entry)
+        items.append({"itemId": "status", "preview": component_preview("status", html, data["status"].get("height"))})
     if data.get("thread") is not None:
         html = render_thread_html(data["thread"])
-        entry = {"itemId": "thread", "preview": {"format": "html", "content": html}}
-        items.append(entry)
+        items.append({"itemId": "thread", "preview": component_preview("thread", html, data["thread"].get("height"))})
     if data.get("answer") is not None:
         html = render_answer_html(data["answer"])
-        items.append({"itemId": "answer", "preview": {"format": "html", "content": html}})
+        items.append({"itemId": "answer", "preview": component_preview("answer", html)})
     if data.get("scores") is not None:
         html = render_scores_html(data["scores"])
-        items.append({"itemId": "scores", "preview": {"format": "html", "content": html}})
+        items.append({"itemId": "scores", "preview": component_preview("scores", html, data["scores"].get("height"))})
     if data.get("next") is not None:
         built, wait_q = build_decision_item(data["next"], "next", "What is next", template_text)
         items.append({k: built[k] for k in ("itemId", "prompt", "recommended", "options") if k in built})
@@ -2585,7 +2584,7 @@ def render_revise_request(data, template_text, *, rev_num=1, previous_codes=None
         wait_questions.append(wait_q)
     if data.get("tickets") is not None:
         html = render_tickets_html(data["tickets"])
-        entry = {"itemId": "tickets", "preview": {"format": "html", "content": html}}
+        entry = {"itemId": "tickets", "preview": component_preview("tickets", html, data["tickets"].get("height"))}
         if data["tickets"].get("explanation"):
             entry["explanation"] = require_str(data["tickets"]["explanation"], "tickets.explanation", max_len=8000)
         items.append(entry)

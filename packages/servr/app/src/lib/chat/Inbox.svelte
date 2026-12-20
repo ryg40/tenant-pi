@@ -5,6 +5,7 @@
 	// rail (/static/chat-rail.js) and the push switch (/static/chat-push.js) load after the list is drawn, so the inbox
 	// is usable before them. The open queue (oldest.ts) moves the page to the oldest open item under the pull hold.
 	import { onMount } from 'svelte';
+	import { staticUrl } from '../client/http.ts';
 	import { getChatTerminals, type ChatTerminals } from '../client/chat.ts';
 	import HeadControls from './HeadControls.svelte';
 	import Sprite from './Sprite.svelte';
@@ -131,7 +132,7 @@
 		const slot = document.getElementById('owner-rail-slot');
 		if (!flags.railEnabled || !slot || rail) return;
 		try {
-			const mod = await import(/* @vite-ignore */ RAIL_MODULE);
+			const mod = await import(/* @vite-ignore */ staticUrl(RAIL_MODULE));
 			rail = mod.mountOwnerRail(slot, {
 				onDraftChange: (hasDraft: boolean) => {
 					syncHold();
@@ -146,7 +147,7 @@
 	const loadPush = async () => {
 		if (!flags.allowPush) return;
 		try {
-			const mod = await import(/* @vite-ignore */ PUSH_MODULE);
+			const mod = await import(/* @vite-ignore */ staticUrl(PUSH_MODULE));
 			mod.mountPushControl(document.getElementById('push-control'), {
 				onState: (state: string | null) => (pushLine = (state && PUSH_LINES[state]) || '')
 			});

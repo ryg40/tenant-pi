@@ -40,6 +40,7 @@ CHAT_PAGE_HEAD = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<meta name="text-scale" content="scale">
 <meta name="theme-color" content="{theme_color}">
 <title>{title}</title>
 {pwa_links}<script src="/static/chat-theme.js"></script>
@@ -60,6 +61,7 @@ CHAT_HOST_CSS_LINK = '<link rel="stylesheet" href="/chat/host.css">\n'
 # manifest, the icon and the host tint sheet. On the serve host the page draws no servr band (CHAT_BAND_META).
 APP_VIEWPORT = re.compile(r'<meta name="viewport"[^>]*>')
 APP_TITLE = re.compile(r'<title>[^<]*</title>')
+APP_IMPORTS = ('chat-rail.js', 'chat-push.js')
 APP_THEME_SCRIPT = '<script src="/static/theme.js"></script>'
 CHAT_THEME_SCRIPT = '<script src="/static/chat-theme.js"></script>'
 CHAT_BAND_META = '<meta name="servr-band" content="none">\n'
@@ -150,7 +152,8 @@ def chat_pwa_page(handler, title, body, pwa, scripts='', main='chat'):
         pwa_links=CHAT_PWA_LINKS if with_pwa else '',
         host_css=CHAT_HOST_CSS_LINK if with_pwa else '',
         scripts=_servr.page_scripts(handler, scripts),
-    ) + f'<body>\n{band}<main class="{main}">\n{body}\n</main>\n</body>\n</html>\n')
+    ) + f'<body>\n{_servr.SKIP_LINK}\n{band}<main class="{main}" id="main" tabindex="-1">\n'
+        f'{body}\n</main>\n</body>\n</html>\n')
     return _servr.page(doc, 200, chat_policy())
 
 
@@ -180,8 +183,11 @@ def chat_app_page(handler, name, pwa):
     with_pwa = not _servr.public_of(handler)
     band = not handler.tailnet
     try:
-        return _servr.app_page(handler, name, policy=chat_policy(),
-                               head_transform=lambda raw: chat_app_head(raw, pwa, with_pwa, band))
+        answer = _servr.app_page(handler, name, policy=chat_policy(),
+                                 head_transform=lambda raw: chat_app_head(raw, pwa, with_pwa, band))
+        if answer is not None:
+            answer.headers['Cache-Control'] = 'no-store'
+        return answer
     except ValueError as error:
         _servr.log(f'chat app page {name} off: {error}')
         return None

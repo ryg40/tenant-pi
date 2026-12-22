@@ -99,6 +99,74 @@ if [ "$claude_edition" != yes ]; then
   [ -z "$plugin" ] || fail "--claude-plugin is not in this edition"
   [ -z "$claude_aws" ] || fail "--claude-aws is not in this edition"
 fi
+# The Mac extension has no per-action confirmation. Offer it separately from all.
+all_modules=wiki,hermes,mcp-codemode
+manual_modules=memory-search,agent-mail,commandr,confluence
+if [ "$(uname -s)" = Darwin ]; then
+  manual_modules=computer-use-macos,$manual_modules
+else
+  all_modules=$all_modules,computer-use
+fi
+all_modules=$all_modules,okknow,servr,heliumpublic,walkr,memory
+# agy is a module for another harness (Antigravity CLI), so all leaves it out. all leaves out
+# memory-search too: its tool guidelines go into each prompt, and its main store openviking is a manual module.
+# all leaves out agent-mail at first: its hooks run a tracker check in each session.
+# all leaves out commandr: a separate tool that reads Herdr app questions only on request.
+# all leaves out confluence: it needs a command that the user installs and an account of a remote service.
+# The AWS rows: the components of config/manifest.json with a git source (scripts/kit_aws.py). all leaves them out.
+aws_modules=aws-core,aws-agents,aws-data-analytics,aws-agents-for-devsecops,aws-startup-advisor,aws-emulator
+[ "$agy_edition" = yes ] && manual_modules=$manual_modules,agy
+optional_modules=$all_modules,$manual_modules
+# The checks of a --with value that ask nothing and write nothing. A refused platform exits before the first write.
+check_modules() {
+  # A person types the list, so spaces around a comma and around the list have no meaning.
+  modules=$(printf '%s\n' "$modules" | sed 's/[[:space:]]*,[[:space:]]*/,/g; s/^[[:space:]]*//; s/[[:space:]]*$//')
+  case ,$modules, in
+    ,all,) modules=$all_modules ;;
+    *,all,*) fail "all stands alone; use all, none or a list from $optional_modules,$aws_modules" ;;
+  esac
+  # Each name is known; none stands alone. The names after aws_modules are not in the shown list: mcp is an old
+  # alias, questions is always installed, and the last three get the refusal of their platform or edition below.
+  if [ "$modules" != none ]; then
+    rest=$modules,
+    while [ -n "$rest" ]; do
+      one=${rest%%,*}; rest=${rest#*,}
+      case ,$optional_modules,$aws_modules,mcp,questions,computer-use,computer-use-macos,agy, in
+        *",$one,"*) ;;
+        *) fail "unknown optional module '$one'; use all, none or a list from $optional_modules,$aws_modules" ;;
+      esac
+    done
+  fi
+  # The memory viewer is a section of servr, the local server of the servr module.
+  case ,$modules, in
+    *,memory,*)
+      case ,$modules, in
+        *,servr,*) ;;
+        *) fail "memory needs servr: the memory viewer is a section of servr, the local server; use --with servr,memory" ;;
+      esac ;;
+  esac
+  # An AWS plugin row needs aws-core.
+  case ,$modules, in
+    *,aws-*) python3 "$kit/scripts/kit_aws.py" check --kit "$kit" --with "$modules" || exit 2 ;;
+  esac
+  case ,$modules, in
+    *,mcp,*)
+      echo 'install: --with mcp is an alias for mcp-codemode for one release. Use --with mcp-codemode instead.' >&2
+      modules=$(python3 -c 'import sys; print(",".join("mcp-codemode" if m == "mcp" else m for m in sys.argv[1].split(",")))' "$modules") ;;
+  esac
+  # agy is in the full edition only: a clone without the agy package (the core edition) refuses it before a write.
+  case ,$modules, in
+    *,agy,*) [ "$agy_edition" = yes ] || fail "agy is not in this edition" ;;
+  esac
+  case ,$modules, in
+    *,computer-use,*) [ "$(uname -s)" = Linux ] || fail "computer-use supports Linux only. On macOS use computer-use-macos; see docs/guides/modules.md#computer-use" ;;
+  esac
+  case ,$modules, in
+    *,computer-use-macos,*) [ "$(uname -s)" = Darwin ] || fail "computer-use-macos supports macOS only. On Linux use computer-use; see docs/guides/modules.md#computer-use-on-macos" ;;
+  esac
+}
+# A bad --with value stops the run before the first question.
+[ -z "$modules" ] || check_modules
 # With a terminal, the user chooses the profile on a screen: a known profile for an upgrade, or a new name. The
 # conditions are those of the module screen below. Without a terminal, and after an error of the screen, the
 # questions follow.
@@ -142,58 +210,6 @@ if [ "$mode" = upgrade ]; then
   done
 fi
 if [ -z "$name" ]; then ask "Name of $mode profile:"; name=$answer; fi
-# The Mac extension has no per-action confirmation. Offer it separately from all.
-all_modules=wiki,hermes,mcp-codemode
-manual_modules=memory-search,agent-mail,commandr,confluence
-if [ "$(uname -s)" = Darwin ]; then
-  manual_modules=computer-use-macos,$manual_modules
-else
-  all_modules=$all_modules,computer-use
-fi
-all_modules=$all_modules,okknow,servr,heliumpublic,walkr,memory
-# agy is a module for another harness (Antigravity CLI), so all leaves it out. all leaves out
-# memory-search too: its tool guidelines go into each prompt, and its main store openviking is a manual module.
-# all leaves out agent-mail at first: its hooks run a tracker check in each session.
-# all leaves out commandr: a separate tool that reads Herdr app questions only on request.
-# all leaves out confluence: it needs a command that the user installs and an account of a remote service.
-# The AWS rows: the components of config/manifest.json with a git source (scripts/kit_aws.py). all leaves them out.
-aws_modules=aws-core,aws-agents,aws-data-analytics,aws-agents-for-devsecops,aws-startup-advisor,aws-emulator
-[ "$agy_edition" = yes ] && manual_modules=$manual_modules,agy
-optional_modules=$all_modules,$manual_modules
-# The checks of a --with value that ask nothing and write nothing. A refused platform exits before the first write.
-check_modules() {
-  case ,$modules, in
-    ,all,) modules=$all_modules ;;
-    *,all,*) fail "all stands alone; use all, none or a list from $optional_modules,$aws_modules" ;;
-  esac
-  # The memory viewer is a section of servr, the local server of the servr module.
-  case ,$modules, in
-    *,memory,*)
-      case ,$modules, in
-        *,servr,*) ;;
-        *) fail "memory needs servr: the memory viewer is a section of servr, the local server; use --with servr,memory" ;;
-      esac ;;
-  esac
-  # An AWS plugin row needs aws-core.
-  case ,$modules, in
-    *,aws-*) python3 "$kit/scripts/kit_aws.py" check --kit "$kit" --with "$modules" || exit 2 ;;
-  esac
-  case ,$modules, in
-    *,mcp,*)
-      echo 'install: --with mcp is an alias for mcp-codemode for one release. Use --with mcp-codemode instead.' >&2
-      modules=$(python3 -c 'import sys; print(",".join("mcp-codemode" if m == "mcp" else m for m in sys.argv[1].split(",")))' "$modules") ;;
-  esac
-  # agy is in the full edition only: a clone without the agy package (the core edition) refuses it before a write.
-  case ,$modules, in
-    *,agy,*) [ "$agy_edition" = yes ] || fail "agy is not in this edition" ;;
-  esac
-  case ,$modules, in
-    *,computer-use,*) [ "$(uname -s)" = Linux ] || fail "computer-use supports Linux only. On macOS use computer-use-macos; see docs/guides/modules.md#computer-use" ;;
-  esac
-  case ,$modules, in
-    *,computer-use-macos,*) [ "$(uname -s)" = Darwin ] || fail "computer-use-macos supports macOS only. On Linux use computer-use; see docs/guides/modules.md#computer-use-on-macos" ;;
-  esac
-}
 # --inventory prints the state of the profile and the plan of the given choices, then exits. It asks nothing more and
 # writes no file. kit_inventory.py finds the runtime as a run does: --runtime, else the launcher choice, else pi.
 if [ "$inventory" = yes ]; then
@@ -204,7 +220,6 @@ if [ "$inventory" = yes ]; then
   dir=$HOME/.pi/profiles/$name
   if [ "$mode" = upgrade ] && [ ! -d "$dir" ]; then fail "upgrade profile does not exist"; fi
   if [ "$mode" = new ] && { [ -e "$dir" ] || [ -L "$dir" ]; }; then fail "new profile name already exists"; fi
-  [ -z "$modules" ] || check_modules
   set -- --kit "$kit" --profile "$dir" --name "$name" --plain
   [ -z "$modules" ] || set -- "$@" --with "$modules"
   [ -z "$shell" ] || set -- "$@" --shell "$shell"
@@ -362,7 +377,7 @@ except (ValueError, OSError, RuntimeError) as error:
     sys.exit("install: " + str(error))
 PY
 ) || exit 2
-export kit mode name shell modules runtime_choice runtime replace dummies plugin optional_modules claude_aws adopt aws_modules claude_edition
+export kit mode name shell modules runtime_choice runtime replace dummies plugin claude_aws adopt aws_modules claude_edition
 # Python handles JSON and shell quoting; prompts remain plain POSIX sh.
 helper() {
 dry_run=$dry_run python3 - "$1" <<'PY'
@@ -456,9 +471,6 @@ try:
     if modules == ['none']:
         modules = []
     aws_names = os.environ['aws_modules'].split(',')
-    if any(module not in ('wiki', 'hermes', 'mcp-codemode', 'computer-use', 'computer-use-macos', 'okknow', 'servr', 'heliumpublic', 'walkr', 'memory', 'memory-search', 'agent-mail', 'commandr', 'confluence', 'questions', 'agy', *aws_names)
-           for module in modules):
-        fail('unknown optional module; use all, none or a list from ' + os.environ['optional_modules'] + ',' + os.environ['aws_modules'])
     # The launcher ~/.local/bin/<name> would take the place of the wrapper link confluence-kit or of the command
     # confluence of confluence-cli. The plan is the first helper action, so the refusal comes before the first write.
     if 'confluence' in modules and shell != 'none' and name in ('confluence', 'confluence-kit'):

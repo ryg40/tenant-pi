@@ -83,7 +83,7 @@ const same = (a: Goal, b: Goal | undefined) => b !== undefined && a.set_at === b
 /** Where a coordinator stands. `stuck` gives the cause when the session record may hold an open goal that did not move
  *  or clear; then this command or turn end acts on no goal, and the next one tries again. `goal` is that goal when it was
  *  read. `copied` is true when the space record holds the copy of that goal already. `cleared` is the notice of a
- *  `/goal clear` that cleared the goal of the session in its place. */
+ *  `/goal clear` that cleared the goal of the session in its place; `goal` is then that goal. */
 interface Where { me: Me; stuck?: string; goal?: Goal; copied?: boolean; cleared?: string }
 
 /** `/goal clear` of the goal of the session: it clears the session record first, then a copy of the same goal that a
@@ -107,8 +107,9 @@ function clearSession(me: Me, goal: Goal | undefined): string {
  *  an open goal, that one stays, and the goal of the session is cleared. With `clear`, the goal of the session is cleared
  *  in its place and never moves: a clear never writes an open copy. A read of the session record that fails, other than
  *  for no file or a text that does not parse, is no absence: it gives `stuck`. So does a failed read of the space record
- *  other than for damage, which has its own repair (see the command). */
-async function locate(ctx: ExtensionContext, clear = false): Promise<Where | undefined> {
+ *  other than for damage, which has its own repair (see the command). `tell` gives the model the end of a goal that the
+ *  goal of the space replaced. */
+async function locate(ctx: ExtensionContext, tell: (text?: string) => void, clear = false): Promise<Where | undefined> {
   const me = await whoAmI(ctx);
   if (!me?.space) return me && { me };
   const own = sessionFile(me.session);
@@ -127,8 +128,9 @@ async function locate(ctx: ExtensionContext, clear = false): Promise<Where | und
   try {
     if (open(space) && !same(goal, space)) {
       ctx.ui.notify(`The space has a goal already, so the goal of this session is cleared. It was: ${clearOwn(me)}`, "warning");
+      tell(goal.text);
     } else if (clear) {
-      return { me, cleared: clearSession(me, goal) };
+      return { me, cleared: clearSession(me, goal), goal };
     } else {
       // The copy goes first, then the session record goes. A copy that is there already is the goal of the space.
       if (!same(goal, space)) { save(fileOf(me), { ...goal, space: me.space, holder: holderOf(me) }); copied = true; }
@@ -150,10 +152,21 @@ const stuckNote = (cause: string, copied = false) => copied
 
 /** The goal message. `set_at` in its details tells a later turn end which goal this session got last. */
 const message = (goal: Goal, kind: Kind) => ({ customType: TYPE, content: brief(goal, kind), display: true, details: { set_at: goal.set_at } });
-const got = (branch: readonly unknown[], goal: Goal) => {
-  const messages = branch as ReadonlyArray<{ type?: string; customType?: string; details?: { set_at?: unknown } }>;
-  return messages.filter(entry => entry.type === "custom_message" && entry.customType === TYPE).at(-1)?.details?.set_at === goal.set_at;
-};
+const goalMessages = (branch: readonly unknown[]) =>
+  (branch as ReadonlyArray<{ type?: string; customType?: string; details?: { set_at?: unknown; cleared?: boolean } }>)
+    .filter(entry => entry.type === "custom_message" && entry.customType === TYPE);
+/** A message about a cleared goal is no goal message: it can come after the message of the goal that stays. */
+const got = (branch: readonly unknown[], goal: Goal) =>
+  goalMessages(branch).filter(entry => !entry.details?.cleared).at(-1)?.details?.set_at === goal.set_at;
+
+/** The message that a goal is cleared. Its text is still in the context of the model. With `text`, the start of the
+ *  goal names it, because another goal can stay open. */
+const clearedMessage = (text?: string) => ({
+  customType: TYPE, display: true, details: { cleared: true },
+  content: [text === undefined ? "Each earlier goal of this session is cleared." : "This goal is cleared:",
+    ...(text === undefined ? [] : ["<cleared-goal>", text.length > 200 ? `${[...text.slice(0, 400)].slice(0, 200).join("")}...` : text, "</cleared-goal>"]),
+    "It is not open any more: do not name it as an open goal, and write no GOAL-MET or GOAL-BLOCKED line for it. A goal message with another goal stays valid."].join("\n"),
+});
 
 const age = (iso: string, minutes = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000))) =>
   minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
@@ -207,6 +220,15 @@ export default function goalExtension(pi: ExtensionAPI): void {
   });
   pi.on("session_shutdown", () => { clearInterval(timer); ui = undefined; });
 
+  /** Tells the model that a goal is cleared, and starts no turn: an idle session stores the message for the next run, a
+   *  working one adds it at the end of the turn. Without `text` the record did not name its goal: then only a session
+   *  whose last goal message is about a goal gets the message. */
+  function tell(ctx: ExtensionContext, text?: string) {
+    const last = goalMessages(ctx.sessionManager.getBranch()).at(-1);
+    if (text === undefined && (!last || last.details?.cleared)) return;
+    pi.sendMessage(clearedMessage(text), { triggerTurn: false });
+  }
+
   /** An idle agent starts the goal now. A working agent gets the goal at the end of a turn, from the record. A manual
    *  compaction and an aborted turn have no such end: then the next typed line or notification starts the goal. */
   function begin(goal: Goal, ctx: ExtensionContext) {
@@ -216,7 +238,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 
   /** The active goal that this session holds, or takes from a gone holder of its space, with the record text as read. */
   async function load(ctx: ExtensionContext) {
-    const where = await locate(ctx);
+    const where = await locate(ctx, text => tell(ctx, text));
     if (!where) return undefined;
     const { me, stuck } = where;
     known = me;
@@ -233,16 +255,17 @@ export default function goalExtension(pi: ExtensionAPI): void {
     getArgumentCompletions: prefix => WORDS.filter(word => word.startsWith(prefix)).map(word => ({ value: word, label: word })),
     handler: async (args, ctx) => {
       try {
-        const arg = args.trim(), where = await locate(ctx, arg === "clear");
+        const arg = args.trim(), where = await locate(ctx, text => tell(ctx, text), arg === "clear");
         if (!where) return ctx.ui.notify("hc gave no usable answer, so the goal record is not known. Nothing changed. Try again.", "warning");
         const { me, stuck } = where;
         known = me;
         // An open goal of the session did not move or clear: only /goal clear acts, on that goal alone.
         if (stuck !== undefined) {
           if (arg !== "clear") return ctx.ui.notify(stuckNote(stuck, where.copied), "warning");
-          return ctx.ui.notify(clearSession(me, where.goal), "info");
+          ctx.ui.notify(clearSession(me, where.goal), "info");
+          return tell(ctx, where.goal?.text);
         }
-        if (where.cleared !== undefined) return ctx.ui.notify(where.cleared, "info");
+        if (where.cleared !== undefined) { ctx.ui.notify(where.cleared, "info"); return tell(ctx, where.goal?.text); }
         const file = fileOf(me);
         let goal: Goal | undefined, damaged = false;
         try { goal = parse(readRaw(file)); } catch (error) {
@@ -252,10 +275,12 @@ export default function goalExtension(pi: ExtensionAPI): void {
             const own = me.space ? clearOwn(me) : undefined;
             try { save(file, create(me, "", "cleared")); } catch (failed) {
               if (own === undefined) throw failed;
+              tell(ctx, own);
               return ctx.ui.notify(`The goal of this session is cleared. The damaged space record stays: ${errorText(failed)}. `
                 + "Type /goal clear again to replace it.", "warning");
             }
-            return ctx.ui.notify("Goal cleared. A new record replaces the damaged one.", "info");
+            ctx.ui.notify("Goal cleared. A new record replaces the damaged one.", "info");
+            return tell(ctx);
           }
           if (!arg || WORDS.includes(arg)) return ctx.ui.notify(`The goal record is damaged: ${file}. /goal clear or /goal <text> writes a new one.`, "warning");
           damaged = true;
@@ -276,6 +301,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
             save(file, goal);
           }
           ctx.ui.notify(`Goal ${arg === "clear" ? "cleared" : goal.state}.`, "info");
+          if (arg === "clear" && open(goal)) tell(ctx, goal.text);
           if (arg === "resume") begin(goal, ctx);
           return;
         }

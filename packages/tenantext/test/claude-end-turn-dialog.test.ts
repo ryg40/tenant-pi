@@ -77,11 +77,14 @@ test("an identical earlier report does not hide a dismissal that reaches the tra
   const { env, append, reply, stop, transcript } = fixture(t);
   append(reply);
   const late = [...dismissal, reply].map(row => JSON.stringify(row)).join("\n");
-  writeFileSync(join(env.HOME, "hc"), `#!/bin/sh
-(sleep 0.01; printf '%s\\n' "$LATE" >> "$TRANSCRIPT") </dev/null >/dev/null 2>&1 &
-echo '{"labels":{"skill.role":"coordinator"}}'
+  // The rows arrive inside the wait itself, so no clock decides the order: the hook waits only after its first look
+  // found no dismissal, and it looks again only after the rows are there.
+  const preload = join(env.HOME, "late-rows.cjs");
+  writeFileSync(preload, `const timers = require("node:timers/promises");
+timers.setTimeout = async () => require("node:fs").appendFileSync(${JSON.stringify(transcript)}, ${JSON.stringify(late + "\n")});
+require("node:module").syncBuiltinESMExports();
 `);
-  assert.equal(stop({}, { LATE: late, TRANSCRIPT: transcript }), "");
+  assert.equal(stop({}, { NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --require "${preload}"` }), "");
   assert.ok(readFileSync(transcript, "utf8").includes(late));
 });
 

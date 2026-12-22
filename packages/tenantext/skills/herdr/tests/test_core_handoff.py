@@ -1403,13 +1403,16 @@ class CoreHandoff(CoreCase):
                 def finish(_):
                     self.assertEqual([c[1] for c in core.did("kill")], ["t9"])
                     core.terminals["t9"]["state"] = "finished"
+                # Only the module of handoff.py gets this clock: subprocess.wait sleeps too, before the kill.
+                clock = mock.Mock(wraps=time)
+                clock.sleep.side_effect = finish
                 def refuse(*_, **kw):
                     self.assertIsNone(_common.core_role(core.terminals["t1"]))
                     self.assertIsNone(_common.read_record("t1"))
                     raise OSError("full")
                 with mock.patch.object(handoff, "record_handoff", side_effect=refuse), \
                         mock.patch.object(handoff, "ROLLBACK_SECONDS", 10 if closed else 0), \
-                        mock.patch.object(handoff.time, "sleep", side_effect=finish):
+                        mock.patch.object(handoff, "time", clock):
                     code, calls = self.handoff(core)
                 self.assertEqual((code, calls.count("ask.py")), (EXIT["record_failed"], 1))
                 self.assertEqual(_common.core_role(core.terminals["t1"]), "coordinator" if closed else None)

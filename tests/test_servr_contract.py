@@ -30,12 +30,15 @@ A case of a path below /api/v1/ also checks its answer against packages/servr/ap
 status, the media type and a JSON body, with the small checker schema_errors for the part of JSON Schema that the
 file uses. Before the first case, schema_problems walks each schema of the file one time and fails a rule that the
 checker does not read. The scratch home holds the made-up Travelr sample of the docs as its Travelr data."""
+import argparse
 import base64
+import contextlib
 import fcntl
 import gzip
 import hashlib
 import http.client
 from html.parser import HTMLParser
+import io
 import json
 import os
 from pathlib import Path
@@ -48,11 +51,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 from urllib.parse import quote, urlencode
 
-from tests.test_servr import ROOT, TOKEN_HEADER, Scratch, UnixConnection, request, serve_headers
+from tests.test_servr import ROOT, SERVR, TOKEN_HEADER, Scratch, UnixConnection, request, serve_headers
 from tests.servr_test_support import WS_GUID, Client, FakeRailProducer
 from tests.test_servr_login import cookie_of, stored_key
 from tests.test_servr_walkr import FakeWalkr, fake_open, fake_walkr, page_values, server_modules
@@ -953,6 +957,55 @@ class AppShellContractTests(unittest.TestCase):
             'expect': {'status': 404}
         })
         self.assertEqual(404, status)
+
+    def test_status_names_the_reason_of_each_classic_page(self):
+        def forms(server):
+            # The phone parts are not in each edition, and the bridge is not on each PATH.
+            found = json.loads(server.scratch.servr_ok('--json', 'status').stdout)['page_forms']
+            return {name: found[name].get('reason', found[name]['form']) for name in ('artifactr', 'travelr')}
+
+        server, app_root, _ = self._start_with_app(None)
+        config = server.scratch.home / '.config/tenant-servr/config.json'
+        plain = json.loads(config.read_text())
+        for pages, build, expected in ((None, None, 'no_app_pages'), (['travelr'], None, 'no_build'),
+                                       (['travelr'], '0' * 16, 'build_mismatch'), ('travelr', None, 'app_pages_invalid'),
+                                       (['travelr'], self._source_hash(), 'app')):
+            with self.subTest(expected):
+                server.stop()
+                config.write_text(json.dumps({**plain, 'appPages': pages}))
+                if build:
+                    write_scratch_app_build(app_root, build, build, 'window.one = 1;', b'export const one = 1;')
+                server.start()
+                # The state file of `servr start`: the CLI sends its token only to the server that it names.
+                (server.scratch.state.parent / 'server.json').write_text(json.dumps({'pid': server.process.pid}))
+                other = expected if expected == 'app_pages_invalid' else 'no_app_pages'
+                self.assertEqual({'artifactr': other, 'travelr': expected}, forms(server))
+                text = server.scratch.servr_ok('status').stdout
+                self.assertEqual(expected != 'app', any(line.startswith('classic page:') and 'travelr' in line
+                                                        for line in text.splitlines()))
+        # The key names a section after the start: the running server still serves the classic page.
+        config.write_text(json.dumps({**plain, 'appPages': ['artifactr', 'travelr']}))
+        self.assertEqual({'artifactr': 'restart', 'travelr': 'app'}, forms(server))
+        server.stop()
+        self.assertEqual({'artifactr': 'app', 'travelr': 'app'}, forms(server))
+
+    def test_status_names_the_missing_bridge_only_with_the_phone_parts(self):
+        server_modules()
+        servr = types.ModuleType('servr_cli')
+        servr.__file__ = str(SERVR)
+        exec(compile(SERVR.read_text(encoding='utf-8'), str(SERVR), 'exec'), vars(servr))
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(
+                os.environ, {'HOME': home, 'XDG_CONFIG_HOME': home, 'XDG_STATE_HOME': home, 'XDG_DATA_HOME': home,
+                             'PATH': home}), mock.patch.object(servr, 'health', return_value=None):
+            def status(as_json):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    servr.cmd_status(argparse.Namespace(json=as_json))
+                return out.getvalue()
+            if servr.chat_front is not None:
+                self.assertEqual({'chat': servr.chat_front.PROGRAM}, json.loads(status(True))['missing_programs'])
+                self.assertIn(servr.chat_front.PROGRAM, status(False))
+            with mock.patch.object(servr, 'chat_front', None):
+                self.assertNotIn('chat', (status(True) + status(False)).replace(home, '').lower())
 
     def test_artifactr_app_page_keeps_the_login_and_without_the_key_the_classic_page(self):
         src_hash = self._source_hash()

@@ -408,21 +408,40 @@ Warning: The check runs the commands and the tests of the chosen commit as your 
 python3 scripts/mac_check.py --ref <commit> --host <ssh host of the Mac>
 ```
 
-The command copies the committed tree to a new folder under `~/.cache/tenant-pi/mac-check/` on the Mac and runs the steps there under `caffeinate -i`. It prints the last line of the check and exits with its code.
-Exit code 3 means that no check result came back: the host did not answer, the connection broke, or the host did not confirm the end of the run.
+`git config kit.macHost <ssh host of the Mac>` stores the host for this clone, so that you can leave out `--host`.
+The command copies the commit to a new folder under `~/.cache/tenant-pi/ci/` on the Mac and runs the steps there under `caffeinate -i`. It prints the result, the time and the test counts of each step.
+Exit code 1 means that a step failed; the line `mac-check: job … is red` names it. Exit code 2 means a wrong commit or another bad input, and nothing ran. Exit code 3 means that no check result came back: the host did not answer, the connection broke, or the host did not confirm the end of the run.
 The steps stop at the `timeout-minutes` of the macOS job, or after 60 minutes when the job has none. The command then exits with code 124.
-The log is `check.log` in the `--out` folder, or in a new temporary folder that the command names. A passed run removes its folder on the Mac unless you give `--keep`.
+The log is `check.log` in the `--out` folder, or in a new temporary folder that the command names. A passed run removes its folder on the Mac unless you give `--keep`. When only this removal fails, the exit code stays 0, because the code is the proof of the check.
 
-A failed or broken run keeps its run folder on the Mac. A run folder holds about 1 GB.
-The line `mac-check: run folder kept` names the folder. To remove a kept folder, run this command on the Mac with the name from that line:
+A failed or broken run also keeps its run folder on the Mac. A run folder of the kit holds about 1 GB, one of the app about 8 GB.
+When a run folder stays, the last line of the output names it after `run folder kept:`. To remove it, run this command on the Mac with the name from that line:
 
 ```sh
-rm -rf ~/.cache/tenant-pi/mac-check/<run folder>
+rm -rf ~/.cache/tenant-pi/ci/<run folder>
 ```
 
 If `rm` reports a permission error, run `chmod -R u+w` on the folder, then run `rm` again.
 
 Warning: Check the folder name before you run the command.
+
+### The GitHub macOS jobs before a public push
+
+The same command runs the macOS job of a GitHub workflow for a commit that is not public yet. `--job` selects the job, and `--repo` names the checkout that holds the commit:
+
+| `--job` | Commit | Workflow file at the commit |
+| --- | --- | --- |
+| `full` | The snapshot of the full edition of the kit | `.github/workflows/checks.yml` |
+| `core` | The snapshot of the core edition of the kit | `.github/workflows/checks.yml` |
+| `app` | The snapshot of the Herdr app | `.github/workflows/portable-checks.yml` |
+
+```sh
+python3 scripts/mac_check.py --job <job> --repo <checkout> --ref <commit>
+```
+
+The Mac needs Apple silicon, the Xcode command line tools, and `git` and `uv` from Homebrew. The app also needs Xcode. The computer that starts the command needs PyYAML for the app.
+The command runs each `run` step of the macOS job word for word. Stand-ins in the run folder replace the setup actions and the Node, Python and Git of the GitHub image. It stops with exit code 2 at an action, a run default or a condition that it does not know. It does not evaluate a job condition on the repository or the push event.
+The output lists the differences to GitHub. For example, the native form of the screenshot test of the app takes the focus of the desktop, so it runs without a window.
 
 ### Trial with a temporary home directory
 

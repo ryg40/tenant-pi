@@ -12,6 +12,7 @@ import { watchFolder, watchRow } from "../../shared/watch-row.ts";
 import { EDITION_HARNESSES, hasHarness } from "../../src/edition.ts";
 import { findSkillScript, KIT_HERDR_SCRIPTS, missingScriptAdvice } from "../../src/herdr-skill.ts";
 import { SLOTS as CLAUDE_ACCOUNT_SLOTS } from "../../shared/claude-accounts.mjs";
+import { recordWords } from "./words.ts";
 
 export { findSkillScript };
 
@@ -215,6 +216,8 @@ function ledgerRow(file: string | undefined, key: string): LedgerRow | undefined
 interface PeekRow {
 	key?: string; authority?: boolean; state?: string; pane?: string; outcome?: string | null;
 	exit?: number | null; handoff?: boolean; interrupted?: boolean; attempt?: number; claim_pid?: number | null;
+	/** The stored outcome that a late result replaces. The ledger keeps the old one until a collect. */
+	replaces?: string | null;
 }
 
 const interruption = (attempt: number) => `interrupted-${attempt}`;
@@ -659,6 +662,10 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 			&& row.files?.stdout === stdout && (row.state === "blocked" || (row.state === "sent" && row.watcher?.pid === watch.pid));
 	};
 	let coordinator: boolean | undefined;
+	/** This session registered a task, or the last peek showed an open task that this terminal may collect. A session
+	 * with no role follows its own tasks too. */
+	let owns = false;
+	let registrations = 0;
 	// A handoff observer can become the only publisher. Never terminate its process group on release.
 	function release(watch: Watch) {
 		if (!watch.task) return terminate(watch);
@@ -906,6 +913,8 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 			if (reg.code === WATCH_EXIT.refused) throw new Error(reg.stderr.trim().slice(-STDERR_LIMIT));
 			return reg.stderr.trim().split("\n").pop() || `watch.py --register exit ${reg.code ?? reg.signal}`;
 		}
+		owns = true;
+		registrations++;
 		const duty = (reg.json as { duty?: { id?: unknown; then?: unknown } }).duty;
 		if (duty && typeof duty.id === "string") watch.duty = `then: ${typeof duty.then === "string" ? duty.then : "no next step is recorded"} (open duty ${duty.id})`;
 		watch.task = { key: json.key, space: json.space, script, ...(typeof json.ledger === "string" ? { ledger: json.ledger } : {}) };
@@ -1128,7 +1137,7 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 			if (!current || current.state === "stopped" || current.state === "collected"
 				|| (wake.attempt !== undefined && stoppedAttempts.get(key) === wake.attempt)) {
 				pending.delete(id);
-			} else if (coordinator && authorized.has(key) && !stopping.has(key) && retry.has(id) && ctx.isIdle?.()) {
+			} else if (authorized.has(key) && !stopping.has(key) && retry.has(id) && ctx.isIdle?.()) {
 				sendWake(wake, current);
 			}
 		}
@@ -1142,7 +1151,7 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 		}
 		for (const row of rows) {
 			const key = row.key;
-			if (!coordinator || row.authority !== true || !key || !/^[0-9a-f]{16}$/.test(key) || stopping.has(key)) continue;
+			if (row.authority !== true || !key || !/^[0-9a-f]{16}$/.test(key) || stopping.has(key)) continue;
 			// A stop or acknowledgment can land while the peek checks the other terminals.
 			const current = tasks[key];
 			if (!current || current.state === "stopped" || current.state === "collected") continue;
@@ -1161,7 +1170,7 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 				continue;
 			}
 			const ended = row.state === "ready" || row.state === "blocked";
-			if (ended && current.state !== "sent" && current.outcome?.id && current.outcome.id !== row.outcome) continue;
+			if (ended && current.state !== "sent" && current.outcome?.id && current.outcome.id !== row.outcome && current.outcome.id !== row.replaces) continue;
 			if (!ended && current.state !== "sent" && current.state !== "requested") continue;
 			const interrupted = interruption(row.attempt ?? current.attempt ?? 0);
 			const outcome = row.interrupted ? interrupted : ended ? row.outcome : undefined;
@@ -1204,12 +1213,13 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 		idleLedger = undefined;
 		// Do not retry a new send that races this peek. Never queue two copies while a turn runs.
 		const retry = new Set(ctx.isIdle?.() ? pending.keys() : []);
+		const registered = registrations;
 		const run = await ledgerCall(script, ["--collect", "--peek", "--json", ...sessionArgs(ctx)], ctx.cwd);
 		if (closed) return;
 		if (run.code !== 0 && !run.stdoutCut) {
 			// A temporary hc failure is not proof that the terminal uses another backend.
 			if (/the task ledger needs a pane of the Herdr app|no herdr-core command|HC_TERMINAL_ID is not a terminal address/.test(run.stderr)
-				|| /this process does not descend from the terminal|the terminal is not live/.test(run.stderr)) coordinator = false;
+				|| /this process does not descend from the terminal|the terminal is not live/.test(run.stderr)) coordinator = owns = false;
 			return;
 		}
 		const { groups, space, ledger, role } = run.json ?? {};
@@ -1221,11 +1231,14 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 		}
 		incomplete = false;
 		compatiblePeek = run.json?.follow_protocol === FOLLOW_PROTOCOL;
-		coordinator = typeof role === "string" ? role === "coordinator" : undefined;
+		// null is a known answer: this terminal has no role. An older watch.py can omit the field.
+		coordinator = role === undefined ? undefined : role === "coordinator";
 		const rows = Object.values(groups).flat() as PeekRow[];
+		const open = rows.filter(row => row.authority === true && row.state !== "collected" && row.state !== "stopped");
+		// A peek that started before a registration cannot show its task.
+		if (registrations === registered) owns = open.some(row => row.key);
 		const attached = typeof space === "string" && typeof ledger === "string" ? reconcile(ctx, script, space, ledger, rows, retry) : undefined;
 		if (!startup) return attached;
-		const open = rows.filter(row => row.authority === true && row.state !== "collected" && row.state !== "stopped");
 		if (!open.length) return;
 		const content = ["<herdr-task-ledger>", `This pane may collect ${open.length} open task(s) of the space. Call herdr_collect before your next report: it collects each finished reply one time.`,
 			typeof run.json?.text === "string" ? run.json.text : "", "</herdr-task-ledger>"].join("\n");
@@ -1268,7 +1281,7 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 		if (!row && !(ctx.hasUI && process.env.HC_TERMINAL_ID)) return;
 		timer = setInterval(() => {
 			void row?.refresh();
-			if (peeking || coordinator === false) return;
+			if (peeking || (coordinator === false && !owns)) return;
 			if (idleLedger && !registering && ![...watches.values()].some(w => w.state === "running")
 				&& ledgerStamp(idleLedger.file) === idleLedger.stamp) return;
 			void recheck(ctx);
@@ -1276,6 +1289,10 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 		timer.unref?.();
 	});
 	pi.on("session_shutdown", shutdown);
+	recordWords(pi, () => {
+		const watch = ledgerScript(), duty = watch && join(dirname(watch), "duty.py");
+		return duty && existsSync(duty) ? duty : process.env.HC_TERMINAL_ID && coordinator ? "" : undefined;
+	});
 	pi.on("agent_settled", (_event, ctx) => {
 		if (pending.size && coordinator) void recheck(ctx);
 	});

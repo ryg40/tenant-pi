@@ -293,7 +293,16 @@ Each run needs a record with the exact commands, the versions, and each check as
    It requires the pinned CodeQL CLI bundle `2.27.7` (`codeql-bundle-v2.27.7`, `CODEQL_VERSION` in `scripts/codeql_scan.py`) unpacked at `~/.cache/codeql/v2.27.7/codeql` (override with `--bundle`; on macOS, unpack `codeql-bundle-osx64.tar.gz`, because macOS `tar` cannot read `.tar.zst`).
    Rule: require exit 0 and `0 result(s)` for each edition. Exit 2 or 3 means no complete scan. Stop and fix the cause.
    For exit 1, fix each result in the code. Reset the local snapshot branch and tag as in step 4. Build a new snapshot.
-6. Run the publisher once to push, only after the maintainer approves the release:
+6. Before each public push, run the macOS job of the snapshot commit on a Mac of yours, from the development checkout:
+
+   ```sh
+   python3 scripts/mac_check.py --job full --ref "$(git rev-parse portable)"
+   ```
+
+   For the core edition, use `--job core` and the branch `portable-core`. Before a push of the Herdr app, use `--job app --repo <checkout of the app>` and its snapshot commit. Run one job at a time.
+   Rule: require exit 0 for the exact commit of the push. Another exit code stops the push: 1 is a red step, 2 a wrong commit, 3 a Mac that did not answer, 124 the time limit. Record the commit, the test counts and the printed differences to GitHub. See [the macOS guide](macos.md#the-github-macos-jobs-before-a-public-push).
+   The macOS job on GitHub in step 8 stays the second proof.
+7. Run the publisher once to push, only after the maintainer approves the release:
 
    ```sh
    python3 scripts/publish_portable.py --class patch
@@ -305,7 +314,7 @@ Each run needs a record with the exact commands, the versions, and each check as
    The publisher pushes only the snapshot branch (`portable`, or `portable-core` for the core edition) and the tag of this snapshot. When you also keep the snapshot on the development remote, push the same branch and tag there by name. Never use `git push --follow-tags`.
    Then check with `git ls-remote` that each remote resolves the tag to the snapshot commit. Check that the visibility of the publication repository matches the approved visibility; portable content does not imply a public repository.
 
-7. Wait for the CI run of the snapshot on GitHub: the workflow "Offline checks" ([continuous integration](../publishing.md#continuous-integration)). Both matrix jobs, Linux and macOS, must pass before you create the release entry. A failed job stops the release entry.
+8. Wait for the CI run of the snapshot on GitHub: the workflow "Offline checks" ([continuous integration](../publishing.md#continuous-integration)). Both matrix jobs, Linux and macOS, must pass before you create the release entry. A failed job stops the release entry.
    Then wait for the CodeQL run of the push as the second check, and list the open code-scanning alerts of the publication repository. This command only reads:
 
    ```sh
@@ -314,8 +323,8 @@ Each run needs a record with the exact commands, the versions, and each check as
 
    No new open alert may exist before the release entry. Fix a new alert in the code and build a new snapshot; a dismissal on GitHub is the last choice, because it does not travel with the code. Each dismissal requires the maintainer's approval and a reason for that alert.
    For the core edition, do run 2 of [the core test user on macOS](#core-test-user-on-macos) before the release entry.
-8. Review [the release notes](#release-notes) from the publisher after the last gate. Fill the placeholders and publish the entry on the tag. Keep the tested snapshot unchanged.
-9. Update the documentation site of the kit, if you maintain one: set the new tag in its version file and update the pages that changed.
+9. Review [the release notes](#release-notes) from the publisher after the last gate. Fill the placeholders and publish the entry on the tag. Keep the tested snapshot unchanged.
+10. Update the documentation site of the kit, if you maintain one: set the new tag in its version file and update the pages that changed.
 
 The public history only moves forward; see [publishing](../publishing.md#history).
 

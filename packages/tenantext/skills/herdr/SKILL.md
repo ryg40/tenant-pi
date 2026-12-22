@@ -318,6 +318,8 @@ In Claude Code and agy, one background command waits for all open tasks of the s
 
 When a task pane ends or disappears, collect still returns its saved reply or completed result file. Acknowledgment still applies. A shared result path or an uncertain send needs your decision. Collect names each empty row it stops after its watcher ends. A failed lookup does not prove the pane has gone.
 
+After a timeout or a question, a result file that arrives late is still a ready reply under the same key: it wakes Pi and ends `--follow` one time, and the next collect takes it. A shared result path or an uncertain send stays blocked.
+
 To wait again on a blocked task: in Pi `herdr_watch_start` with `wait_only: true` and the new `timeout_seconds`; else `watch.py --register --pane <pane> --wait-only --timeout <seconds>`, then `watch.py --task <key> --space <space> --wait-only` in the background. A turn whose task is collected or stopped gets no new wait. A task whose send was refused gets no wait: send the prompt again, as a new task. Stop a task with `herdr_watch_stop` or `watch.py --stop <key>`. On macOS, `--stop` lets the watcher finish or time out, and `--collect` skips any late reply.
 
 A coordinator that the owner starts by hand takes over the tasks of an ended coordinator in these steps:
@@ -343,6 +345,17 @@ python3 $S/duty.py close <name> --proof commit:<sha> --repo <path>   # or result
 ```
 
 Close a duty when its next step is done, not when its task is collected. Without a proof that exists, the close is refused. `row:<name>` names another open row that replaces this one. `duty.py --help` has the rest.
+
+A row of the kind `word` with `auto` is a note: a hook writes each text that comes in at the prompt, and each dialog answer. Collect counts the open words that have no task and no next step. Before each report, bring that number to zero:
+
+```bash
+python3 $S/duty.py sort <name> --kind limit [--text '<one point>']   # or decision, question, wait, step, lesson; again for a second point
+python3 $S/duty.py close <name> --proof none                         # the word asks for nothing more
+```
+
+A word that you added with a task or a next step stays open until that work is done. Then close it with a proof.
+
+Sort a note before a task uses it, and give the task the new row as its `duty`. A note is no approval: ask the owner, or read the transcript, and add the answer with `duty.py add --kind word`. `duty.py list` also names each text that got no row. What each harness cannot record: `SPAWN.md`, "Notes of typed texts".
 
 ## Rules from observed failures
 

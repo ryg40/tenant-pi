@@ -192,7 +192,8 @@ def update(change):
     json.dump(data, open(ledger + ".tmp", "w"))
     os.replace(ledger + ".tmp", ledger)
 tasks = load()["tasks"]
-page = {"role": "coordinator", "space": "sp0test", "ledger": ledger}
+role = None if os.path.exists(os.path.join(here, "no-role")) else "coordinator"
+page = {"role": role, "space": "sp0test", "ledger": ledger}
 if not os.path.exists(os.path.join(here, "legacy")):
     page["follow_protocol"] = 1
 if "--register" in args:
@@ -284,7 +285,7 @@ elif "--peek" in args:
         groups[group].append(dict(key=key, pane=task["pane"], state=task["state"], outcome=outcome.get("id"),
                                   exit=outcome.get("exit"), authority=task.get("authority", True),
                                   attempt=task.get("attempt"), interrupted=task.get("interrupted", False),
-                                  handoff=task.get("inherited", False) and task["state"] == "sent" and not task.get("interrupted")))
+                                  handoff=role is not None and task.get("inherited", False) and task["state"] == "sent" and not task.get("interrupted")))
     print(json.dumps(dict(page, groups=groups, text="ledger")))
 elif "--collect" in args:
     ready = [{"key": k, "outcome": t["outcome"]["id"]} for k, t in tasks.items() if t.get("state") == "ready"]
@@ -410,7 +411,7 @@ function successor(t: test.TestContext, withFinal = false) {
 			...(observer ? { [observer]: { ...task, pane: "tO" } } : {}),
 			...(withFinal ? {
 				"00000000000000bb": { ...result, pane: "tB", state: "collected" },
-				"00000000000000cc": { ...task, pane: "tC", authority: false },
+				"00000000000000cc": { ...(state === "ready" ? result : task), pane: "tC", authority: false },
 			} : {}),
 		};
 		writeFileSync(ledger + ".next", JSON.stringify({ tasks }));
@@ -445,6 +446,30 @@ test("an inherited outcome wakes the successor once, also when the timer sees it
 	const page = await f.run("herdr_collect", {});
 	assert.ok(page.details.collected.includes(f.key));
 	assert.ok(page.content[0].text.includes(f.proof), "a wake alone cannot suppress the proof");
+});
+
+test("after a reload, a session with no role wakes once for its own task and never for a task of another terminal", async t => {
+	const f = successor(t, true);
+	writeFileSync(join(f.scripts, "no-role"), "");
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	await f.emit("session_start");
+	await until(async () => (await f.watches()).length > 0, "the session follows its own task");
+	f.publish("ready"); // Both tasks end.
+	t.mock.timers.tick(10_000);
+	await until(() => f.wakes().length > 0, "the timer wakes Pi");
+	await f.messageEnd(f.wakes()[0].message);
+	t.mock.timers.tick(60_000);
+	await f.check();
+	assert.deepEqual(f.wakes().map(({ message }) => message.details.task), [f.key]);
+	assert.ok(!f.following(), "only a handoff starts a child");
+	// The open task of the other terminal alone gives no more checks.
+	f.publish("collected");
+	await assert.rejects(f.check()); // It waits for a fresh peek.
+	const peeks = () => f.watchCalls().filter(args => args.includes("--peek")).length;
+	const before = peeks();
+	t.mock.timers.tick(60_000);
+	await f.run("herdr_collect", {}); // A peek of the timer starts before this process.
+	assert.equal(peeks(), before);
 });
 
 test("a repeated collect keeps one follow and a collected or stopped task stays silent", async t => {
@@ -574,6 +599,43 @@ test("a wait_only exit before claim wakes Pi once more after a confirmed timeout
 	const next = await f.run("herdr_watch_start", { pane: f.pane, wait_only: true });
 	await f.check(next.details.id);
 	assert.deepEqual(f.wakes().map(w => w.message.details.id), [first.details.id, next.details.id]);
+});
+
+for (const gone of [false, true]) test(`a result after the timeout wakes Pi once, with the pane ${gone ? "gone" : "open"}`, async t => {
+	const f = await beforeClaim(t), result = join(f.root, "RESULT.md");
+	const { details } = await f.start(f.pane, {}, { result_file: result, timeout_seconds: 1 });
+	await f.check(details.id);
+	assert.deepEqual(f.wakes().map(w => w.message.details.exitCode), [124]);
+	if (gone) {
+		const hc = join(f.world, "hc.json"), state = JSON.parse(readFileSync(hc, "utf8"));
+		delete state.terminals[f.pane];
+		writeFileSync(hc, JSON.stringify(state));
+	}
+	for (const text of ["Verdict: complete", "Verdict: complete, changed"]) {
+		writeFileSync(result, text);
+		await f.check(details.id);
+		assert.deepEqual(f.wakes().map(w => [w.message.details.task, w.message.details.exitCode]), [[details.task, 124], [details.task, 0]]);
+	}
+	assert.deepEqual((await f.run("herdr_collect", {})).details.collected, [details.task]);
+	await f.check(details.id);
+	assert.equal(f.wakes().length, 2);
+});
+
+test("a session with a task role and no task at its start gets the late result of its own task from the timer", async t => {
+	const f = await beforeClaim(t), result = join(f.root, "RESULT.md");
+	const hc = join(f.world, "hc.json"), state = JSON.parse(readFileSync(hc, "utf8"));
+	state.terminals.tA.labels["skill.role"] = "worker";
+	writeFileSync(hc, JSON.stringify(state));
+	rmSync(join(f.world, "state/panes/tA.json"));
+	await f.restart();
+	await assert.rejects(f.run("herdr_watch_start", { pane: "missing", wait_only: true })); // The peek of the start ended.
+	const { details } = await f.start(f.pane, {}, { result_file: result, timeout_seconds: 1 });
+	await until(() => f.wakes().length > 0, "the timeout wakes Pi");
+	await f.messageEnd(f.wakes()[0].message);
+	writeFileSync(result, "Verdict: complete");
+	t.mock.timers.tick(10_000);
+	await until(() => f.wakes().length > 1, "the timer wakes Pi");
+	assert.deepEqual(f.wakes().map(w => [w.message.details.task, w.message.details.exitCode]), [[details.task, 124], [details.task, 0]]);
 });
 
 test("a first child that exits before claim wakes Pi only once", async t => {
@@ -764,6 +826,31 @@ test("the next step goes into the registration of the task, and a refused duty s
 	await assert.rejects(f.run("herdr_spawn", spawnTask(f.root, { reply: "done" }, step)));
 	assert.equal(f.watchCalls().filter(args => args.includes("--register")).length, 1);
 	assert.deepEqual(f.spawnCalls(), []);
+});
+
+test("only a typed text and a dialog answer go to the duty book, and no handler waits or changes the input", async t => {
+	const f = ledgerFixture(t), duty = join(f.skill, "scripts/duty.py"), log = join(f.root, "words.log");
+	/** Pi changes or holds an input only for a promise or a result with another action. */
+	const input = (event: object, ctx: object = { ...f.ctx, mode: "tui" }) => {
+		for (const handler of f.handlers.get("input") ?? []) {
+			const result = handler({ type: "input", source: "interactive", ...event }, ctx) as { action?: string } | undefined;
+			assert.ok(!(result instanceof Promise));
+			assert.equal(result?.action ?? "continue", "continue");
+		}
+	};
+	const dialog = (details: object) => { for (const handler of f.handlers.get("tool_execution_end") ?? []) void handler({ toolName: "ask_user_question", result: { details } }, { ...f.ctx, mode: "tui" }); };
+	input({ text: "no script" });
+	writeFileSync(duty, `import sys\ntext = sys.stdin.read()\nopen(${JSON.stringify(log)}, "a").write(text + "\\n")\nif "last" in text: sys.exit("lost")\n`);
+	for (const source of ["extension", "rpc"]) input({ text: "not typed", source });
+	input({ text: "not typed" }, { ...f.ctx, mode: "print" });
+	input({ text: "no push" });
+	dialog({ cancelled: true, answers: [{ question: "Release?", answer: "Yes" }], globalNote: "a draft" });
+	dialog({ cancelled: false, answers: [{ question: "Limits?", selected: ["No push"], answer: "Check twice" }] });
+	input({ text: "last" });
+	await until(() => f.notices.some(line => line.includes("lost")), "the warning");
+	await until(() => readFileSync(log, "utf8").split("\n").length > 3, "the words");
+	const words = readFileSync(log, "utf8").trim().split("\n").sort().map(line => JSON.parse(line));
+	assert.deepEqual(words.map(word => word.text ?? word.answers), [[{ question: "Limits?", selected: ["No push"], answer: "Check twice" }], "last", "no push"]);
 });
 
 test("the factory registers the tools, the command, the renderer and the handlers, and starts nothing", t => {

@@ -1372,12 +1372,12 @@ def write_private(path, data):
         raise
 
 
-def ledger_update(space, change):
+def ledger_update(space, change, wait=LEDGER_LOCK_SECONDS):
     """Run `change(data)` under the lock of the ledger of `space`, write the data, and return the value of `change`.
 
-    A failure to lock, read or write raises LedgerError; the file then keeps its earlier content.
+    A failure to lock (after `wait` seconds), read or write raises LedgerError; the file then keeps its earlier content.
     """
-    with ledger_locked(space) as folder:
+    with ledger_locked(space, wait) as folder:
         data = ledger_read(space)
         result = change(data)
         now = time.time()
@@ -1415,13 +1415,14 @@ class DutyRefused(Exception):
 
 def duty_value(field, value):
     """The checked text of a field of a duty, or None when the caller gave none."""
+    limit = DUTY_LIMITS[field]
     if value is None:
         return None
     text = value.strip()
     if not text:
         raise DutyRefused(f"the field {field} is empty")
-    if len(text) > DUTY_LIMITS[field]:
-        raise DutyRefused(f"the field {field} has {len(text)} characters; the limit is {DUTY_LIMITS[field]}")
+    if len(text) > limit:
+        raise DutyRefused(f"the field {field} has {len(text)} characters; the limit is {limit}")
     try:
         text.encode("utf-8")
     except UnicodeEncodeError:
@@ -1487,8 +1488,9 @@ def duty_writer(me, space):
     return None
 
 
-def duty_add(data, name, kind, text, by, now, then=None, until=None, tasks=()):
-    """Add an open row and return its name. `by`: the pane and its creation time. An existing name is refused."""
+def duty_add(data, name, kind, text, by, now, then=None, until=None, tasks=(), typed=False):
+    """Add an open row and return its name. `by`: the pane and its creation time. An existing name is refused.
+    `typed`: the text of a hook, which stays as it came (owner_words.py cuts it)."""
     if kind not in DUTY_KINDS:
         raise DutyRefused(f"{kind!r} is no duty kind: {', '.join(DUTY_KINDS)}")
     duty_rows(data)  # a damaged book is refused
@@ -1496,12 +1498,21 @@ def duty_add(data, name, kind, text, by, now, then=None, until=None, tasks=()):
         name = f"d-{uuid.uuid4().hex[:10]}"
     if name in data.get("duties", {}):
         raise DutyRefused(f"the duty {name!r} exists already")
-    row = {"id": name, "kind": kind, "text": duty_value("text", text), "then": duty_value("then", then),
+    row = {"id": name, "kind": kind, "text": text if typed else duty_value("text", text), "then": duty_value("then", then),
            "until": duty_value("until", until), "tasks": list(tasks), "by": by, "at": now, "history": [], "closed": None}
     if row["text"] is None:
         raise DutyRefused("a duty needs a text")
     data.setdefault("duties", {})[name] = row
     return name
+
+
+def duty_for_step(data, name):
+    """The open row `name` for a task or a next step. A note of a typed text is refused: it is no duty until it is sorted."""
+    row = duty_open(data, name)
+    if row.get("kind") == "word" and row.get("auto"):
+        raise DutyRefused(f"the row {name!r} is a note of a typed text and takes no task and no next step: sort it first "
+                          "(duty.py sort), then use the new row")
+    return row
 
 
 def duty_then(row, then, by, now):
@@ -1522,7 +1533,7 @@ def duty_task(data, key, name, then, text, by, now):
     if name is None or name not in duty_rows(data):
         name = duty_add(data, name, "step", text, by, now, then=then, tasks=[key])
         return data["duties"][name]
-    row = duty_open(data, name)
+    row = duty_for_step(data, name)
     if key not in row.setdefault("tasks", []):
         row["tasks"].append(key)
     duty_then(row, then, by, now)
@@ -1536,6 +1547,12 @@ def duty_steps(data):
         for key in (row.get("tasks") or ()) if row.get("then") and not row.get("closed") else ():
             steps.setdefault(key, []).append((name, row["then"]))
     return steps
+
+
+def duty_words(data):
+    """The number of open words with no task and no next step: those that `sort` and `close --proof none` accept."""
+    return sum(row.get("kind") == "word" and not (row.get("closed") or row.get("tasks") or row.get("then"))
+               for row in duty_rows(data).values())
 
 
 def duty_prune(data, now):
@@ -2019,7 +2036,8 @@ def require_handoff_ready(found, script):
 
 def handoff_recheck(found, duty_space=None):
     """handoff_refusal for a fresh read of the calling terminal, for a check under a lock (herdr-core only). With
-    `duty_space`, the fresh read must also show a duty writer of that space (duty_writer).
+    `duty_space`, the fresh read must also show the same live terminal (by its creation time) as a duty writer of that
+    space (duty_writer).
 
     A read error gets one more read after a short pause. A second error refuses: the caller can be retired now. Both
     reads and the pause share RECHECK_SECONDS, because the caller holds the ledger lock. The marker check uses the
@@ -2034,6 +2052,8 @@ def handoff_recheck(found, duty_space=None):
     if state != "ok":
         return "err", ("Cannot verify the handoff: the calling terminal cannot be read. Nothing was changed. "
                        "Stop and check the records.")
+    if duty_space is not None and (live.get("state") != "live" or live.get("created_ms") != found["record"].get("created_ms")):
+        return "err", "The calling terminal ended or was replaced. Nothing was written."
     refusal = handoff_refusal(dict(found, record=live), live=live)
     problem = None if refusal or duty_space is None else duty_writer(live, duty_space)
     return ("err", f"{problem}. Nothing was written.") if problem else refusal

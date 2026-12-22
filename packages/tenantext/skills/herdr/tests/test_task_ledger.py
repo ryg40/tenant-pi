@@ -581,6 +581,13 @@ fcntl.flock = observe_lock
             self.assertEqual(self.reg("tW", "--wait-only", me=peer)[0], REFUSED)
         listed = {row["key"] for rows in self.peek()["groups"].values() for row in rows if row["key"]}
         self.assertEqual(listed, set(keys.values()))
+        # An owner with no role gets the wait data of its own task, and none of a task of another terminal.
+        self.terminal("tU", None, None, app="pi")
+        self.task_pane("tX", "worker", owner="tU")
+        own = self.register("tX", me="tU")
+        rows = [row for rows in self.peek("tU")["groups"].values() for row in rows if row["key"]]
+        self.assertEqual({row["key"] for row in rows if "attempt" in row}, {own})
+        self.call("tU", "--stop", own)
         # A target that cannot be read now is refused, not a ledger error: the caller runs no ordinary wait on it.
         self.edit(lambda _, state: state.update(fail_get=["tW"]))
         self.assertEqual(self.reg("tW", "--wait-only")[0], REFUSED)
@@ -930,17 +937,19 @@ fcntl.flock = observe_lock
         self.until(lambda: all(self.asked(pane) for pane in keys), "the sends")
         self.until(lambda: all((self.row(key) or {}).get("state") == "sent" for key in keys.values()), "the claims")
         ledger = self.peek()["ledger"]
-        watch, real_sleep, reads = load("watch.py"), time.sleep, []
+        watch, reads = load("watch.py"), []
 
         def result_after_the_read(seconds):
             if not reads:
                 reads.append(1)
                 open(gates["tW"], "w").close()
                 watchers["tW"].wait(30)
-            real_sleep(0.05)
+            time.sleep(0.05)
+        clock = mock.Mock(wraps=time)  # only for watch.py: a sleep of subprocess.wait or of a lock is no poll
+        clock.sleep.side_effect = result_after_the_read
         with mock.patch.dict(os.environ, dict(self.env, HC_TERMINAL_ID="tB"), clear=True), \
                 mock.patch.object(_common, "STATE_DIR", self.state_dir), \
-                mock.patch.object(watch.time, "sleep", result_after_the_read), \
+                mock.patch.object(watch, "time", clock), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             watch.follow(["--follow"])
         self.assertTrue(reads)
@@ -994,15 +1003,69 @@ fcntl.flock = observe_lock
             if not polls:
                 os.rename(proof + ".away", proof)
             polls.append(seconds)
+        clock = mock.Mock(wraps=time)  # only for watch.py: a sleep of subprocess.wait or of a lock is no poll
+        clock.sleep.side_effect = back_at_the_first_poll
         with mock.patch.dict(os.environ, dict(self.env, HC_TERMINAL_ID="tA"), clear=True), \
                 mock.patch.object(_common, "STATE_DIR", self.state_dir), mock.patch.object(watch, "RESUME_GRACE", 0):
             told = follow()
             self.assertIn(key, told)
-            with mock.patch.object(watch.time, "sleep", back_at_the_first_poll):
+            with mock.patch.object(watch, "time", clock):
                 again = follow(*told.splitlines()[-1].partition("--follow ")[2].split())
-        self.assertTrue(polls)  # quiet at its first read of the ledger
-        self.assertIn(key, again)
-        self.assertEqual(self.collect("tA")["acked"], [key])
+            self.assertTrue(polls)  # quiet at its first read of the ledger
+            self.assertIn(key, again)
+            self.assertEqual(self.collect("tA")["acked"], [key])
+
+            # The wait for a result file timed out and was told. The file comes after the first read of the next wait.
+            result = os.path.join(self.root, "late.md")
+            self.task_pane("tR", "worker", exit_code=124)
+            late = self.register("tR", result=result, timeout=1)
+            self.assertEqual(self.watcher(late).wait(30), 124)
+            told = follow()
+            polls.clear()
+            self.assertIn(late, told)
+
+            def result_at_the_first_poll(seconds):
+                self.assertLess(len(polls), 20, "the late result ends no wait")
+                if not polls:
+                    with open(result, "w") as f:
+                        f.write("Verdict: late")
+                polls.append(seconds)
+            clock.sleep.side_effect = result_at_the_first_poll
+            with mock.patch.object(watch, "time", clock):
+                again = follow(*told.splitlines()[-1].partition("--follow ")[2].split())
+            self.assertTrue(polls)
+            self.assertIn(late, again)
+
+            def send(state):
+                watch.ledger_update(SPACE, lambda data: data["tasks"][late].update(send=state))
+            send("uncertain")
+            self.assertEqual(self.collect("tA")["acked"], [])
+            send("sent")
+
+            # A later turn runs, and a new wait refuses the task between the preview of a collect and its lock.
+            for state in ("idle", "working", "idle"):
+                self.status("tR", state)
+            refusals, update = [], watch.ledger_update
+
+            def refuse_first(space, change):
+                if not refusals:
+                    refusals.append(self.reg("tR", "--wait-only"))
+                return update(space, change)
+            with mock.patch.object(watch, "ledger_update", refuse_first), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                watch.collect(["--collect", "--json"])
+            self.assertEqual([code for code, _ in refusals], [REFUSED])
+            page = json.loads(out.getvalue())
+            self.assertEqual((page["collected"], page["ack"]), ([], ""))
+            self.assertEqual(self.row(late)["state"], "blocked")
+            # The refusal protects a live pane only. After the end of the agent, each reader takes the file.
+            self.edit(lambda terms, _: terms["tR"].update(state="finished"))
+            self.assertEqual(self.row(late)["state"], "ready")
+            self.assertIn("a reply is ready", follow())
+            self.assertEqual(self.collect("tA")["acked"], [late])
+            with open(result, "a") as f:
+                f.write(", changed")
+            self.assertNotIn(late, follow())
 
     def test_follow_does_not_read_a_task_of_another_live_coordinator(self):
         self.task_pane("tW", "worker")
@@ -1356,6 +1419,9 @@ fcntl.flock = observe_lock
         self.assertEqual(self.watcher(new).wait(30), 124)
         with open(shared, "w") as f:
             f.write("Verdict: late reply from the stopped task")
+        page = self.collect("tA")
+        self.assertNotIn(new, page["acked"])
+        self.assertIn(new, {row["key"] for row in page["groups"]["blocked"]})
         self.edit(lambda terms, _: terms.pop("tOld"))
         self.edit(lambda terms, _: terms.pop("tNew"))
         page = self.collect("tA")

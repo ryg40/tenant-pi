@@ -418,6 +418,12 @@ def program():
     return shutil.which(PROGRAM, path=os.environ.get('PATH', ''))
 
 
+def missing_line():
+    """The line of `servr status` when the server does not list the section."""
+    return (f'chat: no section Chatr: {PROGRAM} is not on the PATH of the server; to install it, run '
+            'scripts/mods-local install --with-chat-bridge in a checkout of the Herdr app')
+
+
 def installed():
     """True when program() finds the bridge: the status answers then name the section."""
     return program() is not None

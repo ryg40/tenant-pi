@@ -1784,7 +1784,7 @@ def run_time(inv, runtime):
 
 def modules_of(text, rows=None):
     """The module names of a --with value, as install.sh reads it. install.sh checks the platform itself."""
-    names = [one for one in text.split(",")]
+    names = [one.strip() for one in text.split(",")]
     if names == ["all"]:
         desktop = [] if platform.system() == "Darwin" else ["computer-use"]
         return ["wiki", "hermes", "mcp-codemode", *desktop, "okknow", "servr", "heliumpublic", "walkr", "memory"]

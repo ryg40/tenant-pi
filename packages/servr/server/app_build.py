@@ -712,6 +712,13 @@ class AppManager:
                 self._note(f'app asset lookup failed: {error}')
             return None
 
+    def state(self):
+        """Why current() gives a build or none: `ok`, `build_mismatch` (a valid build of another app source) or
+        `no_build` (no build, or one that is not valid)."""
+        if self.current() is not None:
+            return 'ok'
+        return 'no_build' if self._sync_disk_current(self._root()) is None else 'build_mismatch'
+
 
 # ---------------------------------------------------------------------------
 # Node 24 discovery and `servr build`

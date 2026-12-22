@@ -88,7 +88,7 @@ The script compares the installed Pi, Node and Python with `runtime` of the mani
 
 The script offers an upgrade of an existing named profile or a new alternate profile in `~/.pi/profiles/<name>`. It asks for shell setup and optional modules, then shows the proposed changes for approval. In a terminal, the optional modules and the runtime come on [one screen](#choose-on-one-screen). The inherited `PI_CODING_AGENT_DIR` is only a suggestion. Without a terminal, supply every choice through flags. Run `./install.sh --help` to see the flags.
 
-The module question and `--with` accept a list of module names. Separate the names with commas.
+The module question and `--with` accept a list of module names. Separate the names with commas. Spaces around a comma are allowed.
 
 - `all` includes `wiki`, `hermes`, `mcp-codemode`, `okknow`, `servr`, `heliumpublic`, `walkr` and `memory`. It also includes `computer-use` on Linux.
 - Select `computer-use-macos`, `memory-search`, `agent-mail`, `commandr` and `confluence` by name.
@@ -126,6 +126,8 @@ In zsh:
   In the full edition, with `agy` too, it gives `agy` the skill, its rule and the allow rule of its command. <!-- edition:full-line -->
 - `okknow` adds the package `<clone>/packages/okknow` to the profile, links the CLI to `~/.local/bin/okknow` and runs its setup wizard. Without a terminal, set `OKKNOW_ORIGIN` to the origin of your OpenKnowledge server. See [okknow](docs/guides/modules.md#okknow).
 - `servr` adds the package `<clone>/packages/servr` to the profile and links the two CLIs to `~/.local/bin/servr` and `~/.local/bin/artifactr`. It asks nothing, writes no configuration and starts no server. See [servr](docs/guides/modules.md#servr).
+  Without the key `appPages` in its configuration file, servr shows the classic pages; `servr status` names them and the reason. See [the app front end](packages/servr/README.md#the-app-front-end).
+  In the full edition, the section Chatr needs the program `herdr-chat-bridge` of the Herdr app. See [the Chatr section](packages/servr/README.md#the-chatr-section). <!-- edition:full-line -->
 - `heliumpublic` adds the package `<clone>/packages/heliumpublic` to the profile and links the CLI to `~/.local/bin/heliumpublic`. It asks nothing, writes no configuration and makes no SSH connection. See [heliumpublic](docs/guides/modules.md#heliumpublic).
 - `confluence` adds the package `<clone>/packages/confluence` to the profile and links the wrapper to `~/.local/bin/confluence-kit`. It asks nothing, installs no `confluence` command, writes no configuration and sends no request. `--with all` leaves it out. See [confluence](docs/guides/modules.md#confluence).
 - In the full edition, when `~/.claude` exists and the `claude` command is on `PATH`, the Claude Code plugin of `computer-use` needs a separate yes: `--claude-plugin`, or a yes to its own question. `--yes` does not give it. See [the Claude Code plugin](docs/guides/modules.md#claude-code-plugin). <!-- edition:full-line -->

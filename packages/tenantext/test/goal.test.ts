@@ -12,11 +12,11 @@ import goalExtension, { goalDir, type Goal } from "../extensions/goal/index.ts";
 import { decide, detailed } from "./end-turn-dialog-fixture.ts";
 
 type Handler = (event: object, ctx: object) => any;
-type Entry = { type: string; customType?: string; content?: unknown; details?: { set_at?: string }; [key: string]: unknown };
+type Entry = { type: string; customType?: string; content?: unknown; details?: { set_at?: string; cleared?: boolean }; [key: string]: unknown };
 type Proposal = { continue: boolean; entries: Entry[] };
 
 /**
- * A scratch state folder, a fake `hc` that prints `<hc dir>/<id>.json` after `<id>.delay` seconds (else not_found
+ * A scratch state folder, a fake `hc` that prints `<hc dir>/<id>.json` when no `<id>.gate` is left (else not_found
  * on stderr, exit 3), and no real pane variables.
  */
 function scratch(t: TestContext, terminal?: string) {
@@ -24,7 +24,7 @@ function scratch(t: TestContext, terminal?: string) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const dir of ["bin", "hc", "herdr", "dummies-skill", "empty"]) mkdirSync(join(root, dir));
   writeFileSync(join(root, "bin/hc"), [
-    "#!/bin/sh", `f="$GOAL_TEST_HC/$2"`, `if [ -f "$f.delay" ]; then sleep "$(cat "$f.delay")"; fi`,
+    "#!/bin/sh", `f="$GOAL_TEST_HC/$2"`, `if [ -f "$f.gate" ]; then : > "$f.asked"; while [ -f "$f.gate" ]; do sleep 0.02; done; fi`,
     `if [ -f "$f.json" ]; then cat "$f.json"; else echo '{"error":{"kind":"not_found"}}' >&2; exit 3; fi`, "",
   ].join("\n"), { mode: 0o700 });
   writeFileSync(join(root, "dummies-skill/state.json"), JSON.stringify({ pi: "on", claude: "on" }));
@@ -40,7 +40,15 @@ function scratch(t: TestContext, terminal?: string) {
   const answer = (id: string, text: string) => writeFileSync(join(root, "hc", `${id}.json`), text);
   const pane = (id: string, role: string, state = "live", space = "sp1") =>
     answer(id, JSON.stringify({ state, labels: { ...(role ? { "skill.role": role } : {}), "herdr.space": space } }));
-  const delay = (id: string, seconds: number) => writeFileSync(join(root, "hc", `${id}.delay`), String(seconds));
+  /** Holds the answer for `id`: `asked` waits until hc is asked for it, `open` lets the answer go. */
+  const hold = (id: string) => {
+    const file = join(root, "hc", id);
+    writeFileSync(`${file}.gate`, "");
+    return {
+      asked: async () => { for (let i = 0; i < 500 && !existsSync(`${file}.asked`); i++) await sleep(20); assert.ok(existsSync(`${file}.asked`)); },
+      open: () => rmSync(`${file}.gate`),
+    };
+  };
   /** A running wait of the herdr skill for the pane of `id`, as `begin_watch` writes it. */
   const watch = (id: string) => {
     const folder = join(root, "herdr", "watches", `${id}+`);
@@ -48,7 +56,7 @@ function scratch(t: TestContext, terminal?: string) {
     writeFileSync(join(folder, `${process.pid}.json`), JSON.stringify({ pid: process.pid, started: Date.now() / 1000, timeout: 600, name: "worker" }));
     return () => rmSync(join(folder, `${process.pid}.json`));
   };
-  return { root, pane, answer, delay, watch };
+  return { root, pane, answer, hold, watch };
 }
 
 /** A fake Pi session. `branch` holds its entries; a second session with the same branch is a reload of the first. */
@@ -131,9 +139,24 @@ test("set, replace, pause, resume and clear a goal of the session", async t => {
   await s.goal("resume");
   assert.equal(record("Ship the release.").state, "active");
   assert.equal(record("Ship the release.").proof, undefined);
+  const before = s.sent.length;
   await s.goal("clear");
   assert.equal(record("Ship the release.").state, "cleared");
   assert.equal(held(await s.settle()), false);
+  // The next run has one message about the clear in its context, and the clear itself starts no turn.
+  const told = s.sent.slice(before);
+  assert.equal(told.length, 1);
+  assert.equal(told[0].message.details?.cleared, true);
+  assert.equal(told[0].options?.triggerTurn, false);
+  // No open goal: a second clear and the clear of a met goal send nothing.
+  await s.goal("clear");
+  assert.equal(s.sent.length, before + 1);
+  await s.goal("Check the links.");
+  s.state.text = "GOAL-MET: the links work.";
+  await s.settle();
+  const met = s.sent.length;
+  await s.goal("clear");
+  assert.equal(s.sent.length, met);
   // A reloaded extension of the same session finds the goal.
   s.state.text = "Step one is done.";
   await s.goal("Keep going.");
@@ -390,17 +413,18 @@ test("a takeover follows only a known answer of hc: a finished or removed termin
 });
 
 test("a typed /goal pause during the takeover check of a turn end wins", async t => {
-  const { pane, delay } = scratch(t, "told");
+  const { pane, hold } = scratch(t, "told");
   pane("told", "coordinator");
   pane("tnew", "coordinator");
   await session("s-old").goal("Finish the ticket.");
   process.env.HC_TERMINAL_ID = "tnew";
   const successor = session("s-new");
   pane("told", "coordinator", "finished");
-  delay("told", 0.8);
+  const check = hold("told");
   const settling = successor.settle();
-  await sleep(300);
+  await check.asked();
   await successor.goal("pause");
+  check.open();
   assert.equal(record("Finish the ticket.").state, "paused");
   assert.equal(held(await settling), false);
   assert.equal(record("Finish the ticket.").state, "paused");
@@ -467,6 +491,8 @@ test("a goal set before the label coordinator never starts later when the space 
   const entry = hold(await s.settle());
   assert.equal(entry?.details?.set_at, record("Goal of the space.").set_at);
   assert.equal(record("Goal of the space.").state, "active");
+  // The model learns that its last goal ended.
+  assert.equal(s.sent.filter(({ message }) => message.details?.cleared).length, 1);
   await s.goal("clear");
   assert.equal(held(await s.settle()), false);
   assert.deepEqual(records().map(goal => goal.state), ["cleared", "cleared"]);
@@ -480,6 +506,7 @@ test("/goal clear of a damaged space record also clears the goal that the sessio
   writeFileSync(join(goalDir(), "space-sp1.json"), "{broken");
   pane("tc", "coordinator");
   await s.goal("clear");
+  assert.equal(s.sent.filter(({ message }) => message.details?.cleared).length, 1);
   assert.equal(held(await s.settle()), false);
   assert.deepEqual(records().map(goal => goal.state), ["cleared", "cleared"]);
 });

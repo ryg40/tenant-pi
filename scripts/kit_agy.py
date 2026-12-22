@@ -27,7 +27,8 @@ Actions:
              remove the Walkr links of the kit. A skill that the off record names for agy gets no link (see Off
              record)
           4. set the hooks.json key tenant-kit: the kit command rules for run_command, the bash-mode hook for
-             the tools of BASH_MODE_MATCHER, and the Stop hook of the carried goal of a coordinator
+             the tools of BASH_MODE_MATCHER, the PreInvocation hook of the notes of typed texts, and the Stop hook of
+             the carried goal of a coordinator
           5. with the OpenViking Claude Code plugin only: the hooks.json key openviking, mcpServers.openviking in
              mcp_config.json and three read-only allow rules in antigravity-cli/settings.json. Without the plugin,
              remove the kit's own older ones and say so. With --mcp-codemode: the list file, mcpServers.codemode in
@@ -345,6 +346,7 @@ def kit_hooks_key():
                        {"matcher": BASH_MODE_MATCHER,
                         "hooks": hook_entry(PACKAGE / "hooks" / "bash-mode.mjs", 10)}],
         "SessionStart": hook_entry(PACKAGE / "hooks" / "travelr-job.mjs", 10),
+        "PreInvocation": hook_entry(PACKAGE / "hooks" / "duty-word.mjs", 5),
         "Stop": hook_entry(PACKAGE / "hooks" / "goal-carry.mjs", 15),
     }
 

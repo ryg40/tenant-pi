@@ -1124,6 +1124,24 @@ It has a picture of the Herdr app. <!-- edition:full-line -->
     and `changed`. `changed` is `true` when a label really changed (set or
     cleared) or a record write ended, also when a later step failed.
 
+### Notes of typed texts
+
+A hook gives each input of a coordinator pane to `duty.py word`, which writes a note: a row of the kind `word` with `auto`. It says that the text came in at the prompt, not who wrote it. The coordinator asks the owner, or reads the transcript, before it uses a note as an approval. `close` refuses a note, and a row that `sort` makes from it, as a proof. A note takes no task and no next step: sort it first, then give the new row to the task. A word that the coordinator adds with `duty.py add --kind word` is a proof.
+
+An input that is one forwarded `<hc>` message or one notice gives no note. In doubt, for example with two messages or a message that quotes its own tag, the whole input is the note. No hook changes or blocks an input.
+
+The hooks of Claude Code and agy leave when the script has proved its terminal and has the input, and 0.8 seconds after the start of Node at the latest. <!-- edition:full-line -->
+
+| Harness | Recorded | Not recorded |
+| --- | --- | --- |
+| Pi | Typed text, also during a turn. Answers of `ask_user_question`. | A dialog that the owner cancels. Extension commands such as `/goal`: Pi gives no `input` event for them. |
+| Claude Code | Typed text, also during a turn. Answers of `AskUserQuestion`. | A dialog that the owner cancels or that times out. A scheduled prompt, when the transcript shows it within 5 seconds. A text that the owner types during the turn of a scheduled prompt and that is equal to that prompt. | <!-- edition:full-line -->
+| agy | Typed text. agy joins the texts that the owner types during a turn: they are one note. The first message that `spawn.py` sends is a note too. | Dialog answers: agy gives no source. Add them with `duty.py add --kind word`. | <!-- edition:full-line -->
+
+A text can get no row, for example when the ledger stays locked for 30 seconds, the handoff guard refuses the pane, the terminal is replaced or the input is cut. Then a missed note without the text is in the folder `missed-words` beside the ledger. Collect counts the missed notes, and `duty.py list` shows each one with its cause and the transcript. The record is best effort: a full disk, or a kill of the script after the hook left, leaves no note and no missed note.
+
+A note holds the text as typed, also a secret, in the ledger file (mode `0600`). `duty.py` has no command to remove a text, and `sort` without `--text` copies it into the new row, without the spaces and line ends at its start and end. A note that is cut or longer than 2000 characters needs `--text`. An open row stays. A closed row leaves the file after 14 days, at the next ledger write.
+
 ### Coordinator handoff
 
 In the full edition, `handoff.py` starts an `agy` successor through `spawn.py --role coordinator`. Only the coordinator setting of its space applies (section 3b). <!-- edition:full-line -->

@@ -881,6 +881,24 @@ if sys.argv[1:2] == ['install'] and (failure := int(os.environ.get('FAKE_FAIL', 
         self.assertIn(str(self.home / '.zshrc'), result.stdout, result.stderr)
         self.success(result)
 
+    def test_spaces_in_the_module_list_change_nothing_and_an_unknown_name_stops_before_the_next_question(self):
+        plans = []
+        for text in ('servr,walkr', ' servr , walkr '):
+            for result in (self.run_install('--new', 'demo', '--shell', 'none', '--with', text, '--dry-run'),
+                           self.interactive([('Optional modules', text), ('DUMMIES', 'n')], '--new', 'demo', '--shell',
+                                            'none', '--plain', '--dry-run'),
+                           self.run_install('--new', 'demo', '--shell', 'none', '--with', text, '--inventory')):
+                self.success(result)
+                plans.append(result.stdout)
+        self.assertEqual(plans[:3], plans[3:])
+        # No further answer: a run that asks one more question ends in a timeout here.
+        for text in ('servr, nosuch', 'servr,', 'none,servr'):
+            for result in (self.interactive([('Optional modules', text)], '--new', 'demo', '--shell', 'none', '--plain'),
+                           self.interactive([], '--with', text, '--plain')):
+                self.assertEqual(2, result.returncode, text)
+        self.assertIn("'nosuch'", self.run_install('--with', 'servr, nosuch').stderr)
+        self.assertFalse(self.profile.exists())
+
     def test_plain_and_yes_bypass_the_screen(self):
         # Stubs in a kit copy: the screen records its start outside HOME and aborts; the inventory and the catalog exist.
         kit = self.kit_copy(self.base / 'kit')

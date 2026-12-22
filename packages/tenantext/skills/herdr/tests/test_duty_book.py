@@ -41,6 +41,58 @@ class DutyBook(unittest.TestCase):
     def start(self, pane, *args, me="tA", check=True):
         return self.call(me, "--register", "--pane", pane, "--prompt-file", self.prompt(pane), *args, check=check)
 
+    def word(self, text, me="tA"):
+        """The notes in the book after the input `text`, oldest first."""
+        p = subprocess.run(self.argv("word", "--hook", "pi", "--parent", str(os.getpid())), text=True, capture_output=True,
+                           env=dict(self.env, HC_TERMINAL_ID=me), input=json.dumps({"text": text}), timeout=60)
+        self.assertEqual((p.returncode, p.stderr), (0, ""), p.stderr)
+        path = os.path.join(self.folder, "tasks.json")
+        rows = self.book().get("duties", {}) if os.path.exists(path) else {}
+        return [row["text"] for row in sorted(rows.values(), key=lambda row: row["at"]) if row["kind"] == "word"]
+
+    def test_a_typed_text_beside_or_between_forwarded_messages_is_in_the_book(self):
+        first = '<hc from="t9 x">the opener <hc from="t8 y"> is not cut</hc>'
+        texts = ["no push today <hc from=\"t9 x\">done</hc>", f"{first}\ndo not merge\n<hc from=\"t8 y\">build done</hc>"]
+        for number, text in enumerate(texts):
+            self.assertEqual(self.word(text), texts[:number + 1])
+
+    def test_a_note_and_a_row_sorted_from_it_are_no_proof(self):
+        self.word("merge it")
+        note, = self.book()["duties"]
+        self.duty("add", "--kind", "step", "--text", "merge", "--id", "merge")
+        self.assertEqual(self.duty("close", "merge", "--proof", f"word:{note}").returncode, 2)
+        self.assertEqual(self.duty("close", "merge", "--proof", f"row:{note}").returncode, 2)
+        self.assertEqual(self.duty("sort", note, "--kind", "decision", "--id", "sorted").returncode, 0)
+        self.assertEqual(self.duty("close", "merge", "--proof", "row:sorted").returncode, 2)
+        self.assertIsNone(self.book()["duties"]["merge"]["closed"])
+
+    def test_a_note_takes_no_task_and_a_word_with_open_work_closes_only_with_a_proof(self):
+        self.task_pane("t1", "worker")
+        self.word("merge it")
+        note, = self.book()["duties"]
+        before = self.book()
+        self.assertEqual(self.duty("check", "--duty", note, "--then", "merge").returncode, 2)  # before a pane or a send
+        self.assertEqual(self.start("t1", "--duty", note, "--then", "merge", check=False).returncode, 5)
+        self.assertEqual(self.duty("then", note, "merge").returncode, 2)
+        self.assertEqual(self.book(), before)
+        self.assertEqual(self.duty("add", "--kind", "word", "--text", "merge it", "--id", "step", "--then", "merge").returncode, 0)
+        self.assertEqual(self.duty("add", "--kind", "word", "--text", "merge it", "--id", "task").returncode, 0)
+        self.start("t1", "--duty", "task")
+        before = self.book()
+        for name in ("step", "task"):
+            for args in (("sort", name, "--kind", "decision"), ("close", name, "--proof", "none")):
+                with self.subTest(args=args):
+                    self.assertEqual(self.duty(*args).returncode, 2)
+        self.assertEqual(self.book(), before)
+
+    def test_a_forwarded_message_alone_and_a_task_pane_write_no_note(self):
+        self.task_pane("tW", "worker")
+        block = '<hc from="t9 x">do this</hc>'
+        for text, me in ((block, "tA"), (f'<pasted_content id="a1">\n{block}\n</pasted_content id="a1">', "tA"),
+                         ("<task-notification>\n<status>done</status>\n</task-notification>", "tA"), ("typed", "tW")):
+            with self.subTest(text=text, me=me):
+                self.assertEqual(self.word(text, me=me), [])
+
     @unittest.skipIf(os.geteuid() == 0, "root writes into a read-only folder")
     def test_a_failed_ledger_write_keeps_the_open_duty_and_adds_no_task(self):
         self.task_pane("t1", "worker")

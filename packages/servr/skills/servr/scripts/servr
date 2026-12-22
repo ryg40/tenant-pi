@@ -787,6 +787,40 @@ def cmd_events(args):
         connection.close()
 
 
+# The reasons of a classic page: the code in the JSON of `status`, and its text.
+CLASSIC_REASONS = {
+    'no_app_pages': 'the key appPages in {config} does not name it',
+    'app_pages_invalid': 'the key appPages in {config} is not valid',
+    'restart': 'the key appPages names it, but the server started before that; run servr off --keep-walkr, '
+               'then servr start',
+    'no_build': 'there is no valid app build; run servr build',
+    'build_mismatch': 'the app build does not match the app source; run servr build',
+}
+
+
+def page_forms(data, port, answer, known):
+    """{section: 'app' or the code of CLASSIC_REASONS} of each section with two page forms, or None when the running
+    server does not tell its sections. A running server reads appPages one time, at its start, so its own list counts;
+    the build comes from the disk, as the server reads it for each page."""
+    try:
+        named = store_lib.app_pages_of(data)
+        absent = 'no_app_pages'
+    except store_lib.ConfigError:
+        named, absent = frozenset(), 'app_pages_invalid'
+    served = named
+    if answer:
+        session = server_json(port, answer, '/api/v1/session')
+        served = session.get('appPages') if isinstance(session, dict) else None
+        if not isinstance(served, list):
+            return None
+    sections = store_lib.APP_PAGE_NAMES - store_lib.OTHER_SERVER_APP_PAGES
+    if 'chat' not in known['modules']:
+        sections -= {'chat'}
+    build = app_build.AppManager(served, '').state() if sections.intersection(served) else None
+    return {name: ('app' if build == 'ok' else build) if name in served else 'restart' if name in named else absent
+            for name in sorted(sections)}
+
+
 def cmd_status(args):
     data = config()
     port = port_of(data)
@@ -797,6 +831,8 @@ def cmd_status(args):
     # Sheprd parses the two state words; another word is a parse error there.
     state = 'running' if answer else 'stopped'
     known = facts(port, answer)
+    forms = None if known['old'] else page_forms(data, port, answer, known)
+    chat_missing = chat_front is not None and not known['old'] and 'chat' not in known['modules']
     if args.json:
         out = {'state': state, 'url': known['url'], 'schema': 2}
         if answer:
@@ -810,6 +846,11 @@ def cmd_status(args):
             out['events'] = known['events']
         if remote:
             out['store_host'] = remote
+        if forms is not None:
+            out['page_forms'] = {name: {'form': 'app'} if form == 'app' else {'form': 'classic', 'reason': form}
+                                 for name, form in forms.items()}
+        if chat_missing:
+            out['missing_programs'] = {'chat': chat_front.PROGRAM}
         print(json.dumps(out))
         return 0
     print('state: ' + state)
@@ -824,6 +865,14 @@ def cmd_status(args):
         print('travelr: ' + known['pages']['travelr'])
     if 'chat' in known['pages']:
         print('chat: ' + known['pages']['chat'])
+    if chat_missing:
+        print(chat_front.missing_line())
+    for reason, text in CLASSIC_REASONS.items():
+        names = [name for name, form in (forms or {}).items() if form == reason]
+        if names:
+            print(f'classic page: {", ".join(names)} ({text.format(config=store_lib.config_path())})')
+    if forms is None and not known['old']:
+        print('classic page: unknown; the running server does not tell its sections')
     if known['events']:
         print(f'events: {known["events"]["url"]} (token file: {known["events"]["token_file"]})')
     socket_line = serve_socket_line(data)

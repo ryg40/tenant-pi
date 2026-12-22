@@ -1,0 +1,241 @@
+"""The notes of typed texts for the duty book: a hook of a harness runs `duty.py word`, which calls record().
+
+A note is a row of the kind word with `auto`: "this text came in at the prompt". It is no proof of who wrote it, so it can
+hold text of an agent. It drops no text of the owner: in doubt, the whole input is the note. A text with no row leaves a
+missed note without the text (missed()).
+"""
+import json
+import os
+import re
+import select
+import time
+import uuid
+
+from _common import (DutyRefused, HandoffRefused, LedgerError, core_get, core_record, descends_from, duty_add, duty_rows,
+                     handoff_recheck, ledger_dir, ledger_update, private_dir, read_record, write_private)
+
+WORD_CHARS = 4000  # the text of a note
+INPUT_BYTES = 4 * 1024 * 1024
+INPUT_SECONDS = 5  # a harness can leave the input pipe open after its text
+LOCK_SECONDS = 30
+SCHEDULE_SECONDS = 5  # the wait for the transcript row of a scheduled prompt
+TAIL_BYTES = 1024 * 1024
+# The openers that a harness or the kit puts before a notice, beside the forwarded <hc> messages (spawn.FORWARDED_TAG).
+NOTICE = re.compile(r"<(?:task-notification|system-reminder|cross-session-message|teammate-message|agent-message"
+                    r"|local-command-(?:stdout|stderr|caveat)|herdr-task-notification|herdr-task-ledger)(?:\s[^<>]*)?>")
+# Claude Code marks a pasted text with these two lines. hc also pastes, so a forwarded message comes inside them.
+PASTE = re.compile(r'<pasted_content id="([^"]*)">(.*)</pasted_content id="\1">', re.DOTALL)
+
+
+def one_message(text):
+    """True when the whole text is one forwarded message or one notice. A second tag of its name makes it unclear."""
+    from spawn import FORWARDED_TAG
+    paste = PASTE.fullmatch(text.strip())
+    text = (paste[2] if paste else text).strip()
+    opener = FORWARDED_TAG.match(text) or NOTICE.match(text)
+    if not opener:
+        return False
+    name = re.match(r"</?([a-z-]+)", opener.group())[1]
+    return text.endswith(f"</{name}>") and re.findall(rf"<(/?){name}[\s>]", text) == ["", "/"]
+
+
+def answer_words(rows):
+    """One text for each answered question of a dialog."""
+    words = []
+    for row in rows:
+        given = {"Selected": row.get("selected"), "Answer": row.get("answer"), "Note": row.get("notes")}
+        lines = [f"{label}: {', '.join(map(str, value)) if isinstance(value, list) else value}" for label, value in given.items() if value]
+        if lines:
+            words.append("\n".join([f"Question: {row.get('question')}", *lines]))
+    return words
+
+
+def scheduled(path, prompt, prompt_id):
+    """True when the transcript of Claude Code shows this input as a prompt of the system. A text that the owner types
+    during a turn has the ID of that turn, so the row must also hold this input."""
+    end = time.monotonic() + SCHEDULE_SECONDS
+    while path and prompt_id:
+        try:
+            with open(path, "rb") as f:
+                f.seek(max(0, f.seek(0, os.SEEK_END) - TAIL_BYTES))
+                lines = f.read().split(b"\n")
+        except OSError:  # the first input of a session has no transcript yet
+            lines = []
+        for line in lines:
+            try:
+                row = json.loads(line) if prompt_id.encode() in line else {}
+                if row.get("type") == "user" and row.get("promptId") == prompt_id and row["message"]["content"] == prompt:
+                    return row.get("promptSource") == "system"
+            except (ValueError, AttributeError, KeyError, TypeError):
+                continue
+        if time.monotonic() >= end:
+            break
+        time.sleep(0.2)
+    return False
+
+
+def read_input():
+    """The JSON on standard input. It counts as whole when it parses, also before the end of file; a cut input is an error."""
+    data, end = b"", time.monotonic() + INPUT_SECONDS
+    while (left := end - time.monotonic()) > 0 and select.select([0], [], [], left)[0]:
+        if not (chunk := os.read(0, 1 << 16)):
+            break
+        data += chunk
+        if len(data) > INPUT_BYTES:
+            raise DutyRefused("the input is too large")
+        if chunk.rstrip().endswith(b"}"):
+            try:
+                return json.loads(data)
+            except ValueError:
+                pass  # a part of the input
+    try:
+        return json.loads(data)
+    except ValueError:
+        raise DutyRefused("the input is cut or no JSON") from None
+
+
+def hook_words(harness, data):
+    """(texts, transcript, key of the input or None) of the input of a hook."""
+    if harness == "pi":
+        texts = answer_words(data["answers"]) if "answers" in data else [data["text"]]
+        return [text for text in texts if not one_message(text)], data.get("transcript"), None
+    if harness == "agy":
+        # agy runs the hook before each model call: only the first call of a turn has a new input.
+        conversation, steps = data["conversationId"], data.get("initialNumSteps")
+        if data.get("rootConversationId", conversation) != conversation or data["invocationNum"] != 0:
+            return [], None, None
+        path, text = str(data.get("transcriptPath") or ""), data.get("lastUserInput") or ""
+        if not os.path.exists(path):  # agy 1.6.1 can name this folder and write to the other one
+            path = path.replace("/.gemini/antigravity/", "/.gemini/antigravity-cli/")
+        return [] if one_message(text) else [text], path, None if steps is None else f"agy:{conversation}:{steps}"
+    path, given = data.get("transcript_path"), data.get("tool_response")
+    if data.get("agent_id"):
+        return [], None, None
+    if data["hook_event_name"] == "PostToolUse":
+        if given.get("afkTimeoutMs"):  # the dialog ended without the owner
+            return [], None, None
+        notes = given.get("annotations") or {}
+        return answer_words([{"question": question, "answer": answer, "notes": (notes.get(question) or {}).get("notes")}
+                             for question, answer in (given.get("answers") or {}).items()]), path, None
+    prompt = data["prompt"]
+    return [] if one_message(prompt) or scheduled(path, prompt, data.get("prompt_id")) else [prompt], path, None
+
+
+def own_terminal(terminal, parent):
+    """(the live record of the coordinator terminal of this process, None), or (None, why it is not proven). Both None: a
+    pane that writes no words, or a process outside the terminal that only inherits its variables."""
+    state, live = core_get(terminal)
+    if state != "ok" or live.get("state") != "live":
+        return None, "the terminal cannot be read, or it is not live"
+    if not descends_from(live.get("pid")):
+        return None, "the hook ended before the script could prove its terminal" if os.getppid() != parent else None
+    return (live if (core_record(live) or {}).get("role") == "coordinator" else None), None
+
+
+def _input_time(given):
+    """The time of the input, which orders the notes: `given` by the hook, because the script of an earlier input can start
+    later. The clock of this script when it is missing, no number or in the future."""
+    now = time.time()
+    try:
+        at = float(given)
+    except (TypeError, ValueError):
+        return now
+    return at if 0 <= at <= now else now
+
+
+def record(args):
+    """Write each text of the input as a note. The word "go" on standard output lets the hook leave. It comes after the
+    read: Node drops the rest of a large input when the hook ends."""
+    at = _input_time(args.at)
+    terminal = os.environ.get("HC_TERMINAL_ID") or ""
+    mine, transcript = read_record(terminal) or {}, None
+    coordinator, space = mine.get("role") == "coordinator", mine.get("workspace_id")
+    try:
+        live, problem = None, None
+        if coordinator:
+            private_dir(ledger_dir(space))
+            if not os.access(private_dir(_missed_dir(space)), os.W_OK):  # said now, while the hook still listens
+                raise DutyRefused("the folder of the ledger cannot be written")
+            live, problem = own_terminal(terminal, args.parent)
+        data = read_input() if live or problem else None
+        try:
+            os.write(1, b"go\n")
+        except OSError:
+            pass  # the hook left at its limit
+        if not (live or problem):
+            return
+        texts, transcript, key = hook_words(args.hook, data)
+        # A JSON input can hold half a surrogate pair.
+        texts = [text for text in (text.encode("utf-8", "replace").decode() for text in texts) if text.strip()]
+        if texts and problem:
+            raise DutyRefused(problem)
+        if texts:
+            _write(live, space, texts, transcript, key, at)
+    except Exception as exc:  # each class: a text of the owner never goes without a trace
+        why = (exc.args[0][1] if isinstance(exc, HandoffRefused) else str(exc) if isinstance(exc, (DutyRefused, OSError))
+               else f"unexpected input ({type(exc).__name__})")
+        _miss(space, terminal, why, transcript, at)
+        raise DutyRefused(why) from None
+
+
+def _write(live, space, texts, transcript, key, at):
+    found = {"backend": "core", "terminal": live["address"], "record": live}
+    by = {"address": live["address"], "created_ms": live.get("created_ms")}
+
+    def change(data):
+        if refusal := handoff_recheck(found, space):
+            raise HandoffRefused(refusal)
+        for text in texts:
+            short = text[:WORD_CHARS]
+            if key and any(row.get("source") == key and row["text"] == short for row in duty_rows(data).values()):
+                continue
+            name = duty_add(data, None, "word", short, by, at, typed=True)
+            row = data["duties"][name]
+            row.update(auto=True, source=key)
+            if len(text) > WORD_CHARS:
+                row["cut"] = {"characters": len(text), "transcript": transcript}
+    ledger_update(space, change, wait=LOCK_SECONDS)
+
+
+# ---- Texts with no row ----
+
+def _miss(space, terminal, why, transcript, at):
+    """Leave a missed note. When that fails too, record() still ends with its line on standard error."""
+    name = f"missed-{uuid.uuid4().hex[:10]}"
+    try:
+        write_private(os.path.join(private_dir(_missed_dir(space)), f"{name}.json"),
+                      {"id": name, "at": at, "pane": terminal, "why": why[:500], "transcript": transcript})
+    except (OSError, TypeError):
+        pass
+
+
+def _missed_dir(space):
+    return os.path.join(ledger_dir(space), "missed-words")
+
+
+def missed(space):
+    """The missed notes, oldest first."""
+    notes = []
+    try:
+        names = os.listdir(_missed_dir(space))
+    except OSError:  # also LedgerError: no space
+        names = []
+    for name in names:
+        try:
+            with open(os.path.join(_missed_dir(space), name), encoding="utf-8") as f:
+                note = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(note, dict) and f"{note.get('id')}.json" == name and type(note.get("at")) in (int, float):
+            notes.append(note)
+    return sorted(notes, key=lambda note: note["at"])
+
+
+def drop_missed(space, name):
+    """Remove the missed note `name`, one of missed(). The caller holds the ledger lock. Another call can be first."""
+    try:
+        os.unlink(os.path.join(_missed_dir(space), f"{name}.json"))
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise LedgerError(f"cannot remove the missed note {name}: {exc}") from exc

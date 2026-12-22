@@ -34,8 +34,9 @@ The task ledger (herdr-core only): one private file per space lists each task pa
             closes nothing. --peek changes nothing and shows no reply. --delivered names the replies that reached
             this session as a notification; a task with a result file still comes on the page, because the
             notification names the file only. --json reports the follow_protocol for both collect and peek.
-            In a JSON peek, the coordinator gets wait metadata even for open tasks that do not fit in the text.
+            In a JSON peek, each pane gets wait metadata for its open tasks, even for those that do not fit in the text.
             Only a matching handoff may resume a wait.
+            A result file that comes after the wait of its task ended (a timeout, a question) is a ready reply too.
 --show      the reply of a collected task again (until the retention removes the task, 7 days after its end).
 --register  record a task before its send and return its key and reserved attempt number as JSON.
             --held: the calling process sends and waits itself (delegate.py), so the task is claimed for it.
@@ -65,7 +66,7 @@ The task ledger (herdr-core only): one private file per space lists each task pa
             seconds after the deadline for its own outcome. A second --follow of the same pane ends with exit 3 and
             names the first one. With no open task it ends at once.
 --seen      with --follow: the blocked tasks that an earlier --follow named. Each one stays quiet until it has a new
-            attempt or outcome, or needs another step. A reply that a collect takes is never quiet.
+            attempt or outcome, its result file arrives, or it needs another step. A reply that a collect takes is never quiet.
 --stop      the task stays stopped. Linux signals the watcher when it can verify it. On macOS the watcher can
             finish or time out. The pane keeps running.
 
@@ -98,13 +99,14 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (CONTRACT, DUTY_LIMITS, TASK_FINAL, DutyRefused, HandoffRefused, LedgerError, agent_info,  # noqa: E402
-                     begin_watch, clip, core_get, duty_damage, duty_name, duty_steps, duty_task, duty_value, duty_writer,
-                     core_harness, core_record, core_role, core_screen, core_terminals, detect_backend, herdr_app_pane,
+                     begin_watch, clip, core_get, duty_damage, duty_name, duty_steps, duty_task, duty_value, duty_words,
+                     duty_writer, core_harness, core_record, core_role, core_screen, core_terminals, detect_backend, herdr_app_pane,
                      handoff_recheck, handoff_wait, is_retired, ledger_dir, ledger_path, ledger_read, ledger_update, locked_file, new_task_key,
                      private_dir, process_alive, process_start, read_record, refuse_handoff, require_backend, require_handoff_ready,
                      say_name, screen_tail, spawn_owner, task_apply_outcome, task_authority, task_dir, task_files,
                      task_publish, task_send_state, task_session_id, task_session_problem, task_terminal, task_turn_problem,
                      task_wait_end, this_process, turn_problem, wait_snapshot, watch_dir)
+from owner_words import missed  # noqa: E402
 
 POLL_SECONDS = 2
 STATUS_SECONDS = 10  # --blocked: how often the status of the pane is read
@@ -349,7 +351,7 @@ def fingerprint(task):
     changed after it was checked."""
     return json.dumps([task.get("state"), task.get("watcher"), task.get("attempt"), task.get("claim_pid"),
                        task.get("claim_attempt"), task.get("send"), outcome_id(task), task.get("delivery"), task.get("owner"),
-                       task.get("deadline")], sort_keys=True)
+                       task.get("deadline"), task.get("decision")], sort_keys=True)
 
 
 def outcome_id(task):
@@ -1039,11 +1041,36 @@ def gone_update(task, now, me, shared):
                 if task.get("send") not in ("sent", "none") or not sent_turn_known(task):
                     raise OSError("the send is not confirmed")
                 # The file can arrive after delegate.py reported its interruption. Publish it under the same key.
-                task_apply_outcome(task, {"id": new_task_key(), "at": now, "exit": 0, "result": path})
+                task_apply_outcome(task, late_outcome(task, now))
                 return
     if (task.get("outcome") or {}).get("exit") == 0:
         return  # a previously blocked proof must not be lost if the shared file disappeared
     task.update(state="stopped", watcher=None, stopped={"by": me["address"], "at": now, "why": "the terminal is gone"})
+
+
+def late_outcome(task, now):
+    """The outcome of a result file that no watcher took. Its id comes from the outcome that it replaces, so each reader
+    names the same outcome, and a later change of the file makes no new one."""
+    told = json.dumps([task.get("key"), task.get("attempt"), outcome_id(task)])
+    return {"id": hashlib.sha1(told.encode()).hexdigest()[:16], "at": now, "exit": 0, "result": task["result"]}
+
+
+def late_result(view, now, get, shared):
+    """Make a blocked file task ready in `view` when its result file came after its wait ended. Return True then.
+    `shared` gives the keys of shared_results. A shared file, an uncertain send and another terminal stay refused, and in
+    an open pane also a task that a wait found unresolved (passed_turn). A finished terminal of the task counts as gone,
+    as in a collect. An interrupted wait keeps its deadline first: a handoff can still resume it."""
+    if (view.get("state") != "blocked" or not view.get("result") or view.get("send") not in ("sent", "none")
+            or not sent_turn_known(view) or handoff_wait(view) or not ready(result_path(view) or "")):
+        return False
+    if get(view.get("pane"))[0] != "not_found":
+        problem, term = task_terminal(view, get=get)
+        if problem or (term.get("state") != "finished" and view.get("decision") == passed_turn(view)):
+            return False
+    if view.get("key") in shared():
+        return False
+    task_apply_outcome(view, late_outcome(view, now))
+    return True
 
 
 def identity_complete(view, key, space):
@@ -1111,12 +1138,13 @@ def follow_lock(space, me):
     return fd
 
 
-def follow_need(task, now, key, space, get):
+def follow_need(task, now, key, space, get, shared):
     """(view, kind, text) when an open task needs the session, else (view, None, None). `view` is a copy with the stored
-    outcome of an ended watcher, as a collect shows it: the ledger stays as it is. `kind` names the need: "ready" only
+    outcome of an ended watcher or a late result, as a collect shows it: the ledger stays as it is. `kind` names the need: "ready" only
     for a reply that a collect takes now, "refused:<category>" for one that it does not take."""
     view = json.loads(json.dumps(task))
     recover(view, now)
+    late_result(view, now, get, shared)
     state, kind, text = view.get("state"), None, None
     if state == "ready":
         refusal, _ = reply_check(view, key, space, get, limit=0)
@@ -1205,7 +1233,7 @@ def follow_tasks(me, space, seen):
                 elif key not in named:
                     unnamed.add(key)
                 continue
-            view, kind, text = follow_need(task, now, key, space, get)
+            view, kind, text = follow_need(task, now, key, space, get, lambda: shared_results(data["tasks"], {}, get))
             mine[key] = mark = follow_mark(view, kind)
             if waiting.get(key, ("",))[0] != mark:
                 waiting[key] = (mark, time.monotonic())  # the start of this need: an earlier short one does not count
@@ -1294,17 +1322,24 @@ def collect(argv):
     import handoff_attempt
     alerts = list(handoff_attempt.cleanup_alerts(space, now))
     try:
-        steps = duty_steps(data)
+        steps, words = duty_steps(data), duty_words(data)
         if damaged := duty_damage(data):
             alerts.append(f"damaged rows of the duty book: {bounded(', '.join(damaged))}. Their next steps are not shown. "
                           "Decision: repair the file by hand; the tasks are not affected.")
     except DutyRefused as exc:
-        steps = {}
+        steps, words = {}, 0
         alerts.append(f"no next step can be shown: {exc}. Decision: repair the file by hand; the tasks are not affected.")
     # Phase 1, without the lock: the checks read the live terminals and the proof files.
     checks, views, proofs, gone = {}, {}, {}, {}
     shared, ended = None, {}
     retired, retirement_chars = {}, 0
+    late = set()  # blocked rows whose result came after their wait ended
+
+    def shared_keys():
+        nonlocal shared
+        if shared is None:
+            shared = shared_results(tasks, ended, get)
+        return shared
     for key, task in tasks.items():
         if task.get("state") == "stopped":
             continue
@@ -1325,11 +1360,14 @@ def collect(argv):
                 checks[key] = ("blocked", "the task identity is incomplete", "check the task record")
                 continue
             problem = None  # the ledger proof survives the pane; never read an absent terminal
+            before = fingerprint(view)
+            if late_result(view, now, get, shared_keys):
+                late.add(key)
             if not peek:
-                gone[key] = fingerprint(view)
+                gone[key] = before
                 try:
-                    if shared is None and view.get("result") and view.get("state") != "ready":
-                        shared = shared_results(tasks, ended, get)
+                    if view.get("result") and view.get("state") != "ready":
+                        shared_keys()
                     gone_update(view, now, me, shared or ())
                     if view["state"] == "stopped":
                         cause = " ".join((view.get("cause") or "no reply").splitlines())
@@ -1343,6 +1381,8 @@ def collect(argv):
                 except OSError as exc:
                     checks[key] = ("blocked", f"cannot check the result ({exc})", "check the file; the task stays open")
                     continue
+        elif late_result(view, now, get, shared_keys):
+            late.add(key)
         if view.get("state") == "ready":
             refusal, proof = reply_check(view, key, space, get)
             if refusal:
@@ -1465,6 +1505,10 @@ def collect(argv):
         lines.extend(line for key, line in retired.items() if key not in changed)
         if hidden:
             lines.append(f"({hidden} more rows are not shown on this page)")
+        if words:
+            lines.append(f"Open words with no task and no next step: {words}. Sort or close each one: duty.py list, sort, close.")
+        if lost := len(missed(space)):
+            lines.append(f"Typed texts with no row in the duty book: {lost}. duty.py list names them.")
         lines.append(f"Next check: {f'collect again at {next_check}' if next_check else 'none, no task runs'}")
         if unwaited:
             lines.append(f"No wait of this pane follows {len(unwaited)} running tasks of an earlier coordinator. Start in "
@@ -1476,7 +1520,7 @@ def collect(argv):
                          f"--ack {ack}")
         text = "\n".join(lines + bodies)
         role = (me.get("labels") or {}).get("skill.role") or core_role(me)  # the extension gives the pre-report rule to a coordinator
-        if peek and o.get("json") and role == "coordinator":
+        if peek and o.get("json"):  # each owner, also a terminal with no coordinator role
             # The human page is bounded. Keep compact metadata for every open wait, even past its last line:
             # a hidden task can be the only one that finishes while Pi is idle.
             for name, row in omitted:
@@ -1495,6 +1539,8 @@ def collect(argv):
                     # A claim can land during this peek without changing the reserved number.
                     if "claim_pid" in task and task.get("claim_attempt", task.get("attempt")) == task.get("attempt"):
                         row["claim_pid"] = task["claim_pid"]
+                    if key in late:  # the ledger keeps the outcome that this result replaces until a collect
+                        row["replaces"] = outcome_id(tasks[key])
                     row.update(pane=bounded(task.get("pane")), attempt=task.get("attempt") or 0,
                                exit=None if interrupted else (task.get("outcome") or {}).get("exit"),
                                handoff=bool(valid and handoff_wait(task) and sent_turn_known(task)
@@ -1549,6 +1595,11 @@ def collect(argv):
                         task.update(state="stopped", watcher=None, stopped=view["stopped"])
                     elif view["state"] == "ready" and task["state"] != "ready":
                         task_apply_outcome(task, view["outcome"])
+                elif key in late:
+                    if key in shared_now:
+                        changed.add(key)  # a new row can share the file after the preview
+                        continue
+                    task_apply_outcome(task, views[key]["outcome"])
                 if key in marks:
                     oid = outcome_id(task)
                     if task.get("state") != "ready" or not oid or oid != outcome_id(views[key]):

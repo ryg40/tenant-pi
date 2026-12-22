@@ -39,11 +39,11 @@ In a terminal of the Herdr app (`HC_TERMINAL_ID` is set) with `watch.py` beside 
 2. A watcher process, `watch.py --task <key>`, in a session of its own, sends the task one time and waits. Before the send and before it takes the reply, it compares the live terminal with the record: generation, parent, space, role and role label, turn, and the session where the core gives one (section "Limits"). On a mismatch it reads nothing and records the cause. It writes the outcome, with an outcome id, to the folder of the task, then to the ledger: ready, or blocked with the cause. `session_shutdown` and the exit of Pi do not stop it; a reboot does, and the next collect lists the task as blocked.
 3. In a live session the notification arrives as before (steps 5 and 6). It holds the reply only when the watcher ended with exit 0 and its outcome file names it; on an error exit it has the cause and no reply text.
 4. `herdr_collect` (`watch.py --collect`) checks each task against its live terminal and the outcome turn, and returns one page: the ledger (requested, done with proof, running, blocked with the decision, next check) and the finished replies that fit. The page stays below the output limit of the extension. A long reply comes as its file path, its size and a part; the page says how many ready replies wait for the next call. The extension then acknowledges the shown outcomes (`watch.py --ack KEY:OUTCOME,...`), and only then a task is collected. A shown reply without the acknowledgment comes again at the next collect, marked as shown before. A proof file that cannot be read gives a blocked row and no acknowledgment. `herdr_collect` with `show` gives a collected reply again.
-5. At session start, the extension checks the ledger in interactive and RPC sessions. A notice about open tasks waits for the next turn. With a compatible `watch.py`, a coordinator also follows the tasks it may collect.
+5. At session start, the extension checks the ledger in interactive and RPC sessions. A notice about open tasks waits for the next turn. With a compatible `watch.py`, each such session also follows the open tasks that it may collect. A session without the coordinator role may collect only the tasks that its own terminal owns.
 
 ### Inherited waits
 
-An interactive or RPC coordinator checks the ledger after each `herdr_collect` and after a refused watch registration. It also checks every 10 seconds while any task is open. With no open task or running watch, it checks for a file change first. A change of authority can occur without a ledger write, so even an open task of another coordinator keeps the checks active. This covers a handoff, a restart after a usage limit, `/reload`, `/new`, `/resume` and `/fork`.
+An interactive or RPC coordinator checks the ledger after each `herdr_collect` and after a refused watch registration. It also checks every 10 seconds while any task is open. With no open task or running watch, it checks for a file change first. A change of authority can occur without a ledger write, so even an open task of another coordinator keeps the checks active. A session without the coordinator role runs the 10-second checks only while its own terminal has an open task: from the first successful registration, until a check shows none. It wakes for these tasks also after `/reload`, and never for a task of another terminal. This covers a handoff, a restart after a usage limit, `/reload`, `/new`, `/resume` and `/fork`.
 
 - After an update, check which `watch.py` the extension selects (see [Requirements](#requirements)). Run `/reload` in a running Pi coordinator before it accepts a handoff.
 - When an update brings a new `watch.py` to a session that still runs the old extension, the launch message can name the wrong output file. Until `/reload`, use the path of the notification or of the ledger, not the path of the launch message.
@@ -53,6 +53,7 @@ An interactive or RPC coordinator checks the ledger after each `herdr_collect` a
 - For each matching handoff wait, the extension starts one `watch.py --task <key> --space <space> --wait-only --handoff` child. It follows the original watcher or resumes an interrupted wait with its original deadline. It sends no prompt and answers no approval.
 - After a restart or manual takeover, the coordinator can have permission to collect without a matching handoff. The extension then follows the task through ledger checks alone. These checks also cover a lost child.
 - An uncollected outcome starts a turn. The notification asks for `herdr_collect`; it contains no reply. A collected or stopped task starts no turn.
+- A result file that arrives after the wait of its task ended, for example after a timeout, starts one more turn. The ledger keeps the old outcome until a collect takes the result. A later change of the file starts no turn. A shared result file, an uncertain send, or a live pane whose task a later wait refused as unresolved starts none. An interrupted wait gives this notification only after its deadline, because a handoff can resume it before.
 - Pi suppresses repeat notifications only for the same task and outcome on one session branch; another coordinator or branch can wake too.
 - A busy coordinator holds the notification until Pi is idle. If Pi clears a message before `message_end`, a later ledger check can send it again. Each interrupted attempt has its own notification ID. A direct `watch.py --task` wait takes a new attempt number; only the child of a registration claims the reserved number.
 - The session stops a child that only observes. A child that took over the wait survives shutdown to publish its outcome.
@@ -95,6 +96,10 @@ The full edition looks for the scripts of the skill in this order:
 <!-- /edition:full -->
 
 `herdr_watch_start` takes the first directory with `ask.py`. `herdr_spawn` takes the first directory with `spawn.py`, and then uses `ask.py` and `close.py` of the same directory. When a script is not found, the tool fails with an error that names each searched path. No process starts then.
+
+## Notes of typed texts
+
+In a coordinator pane of the Herdr app, the extension gives each text that the owner types (the `input` event with the source `interactive`, in the terminal interface) and each answer of `ask_user_question` to `duty.py word` of the herdr skill. That script writes one note in the duty book for each. A dialog that the owner cancels gives nothing. The extension does not wait for the script and changes no input. A text that is not written gives a warning. See `SPAWN.md` of the herdr skill, "Notes of typed texts".
 
 ## Tools and the command
 
@@ -266,14 +271,14 @@ The `status` line gives the meaning of the exit code of `ask.py`. The extension 
 | 4, agy | `blocked on a question, read the screen` | In a space with auto-approval on, an agy permission card does not end the watch (step 5 of "How it works"); a line `auto-approve:` in the stderr text says why a card was not answered. | <!-- edition:full-line -->
 | 5 | `no turn started, read the screen` | Read the screen. Do not send the prompt again before you know why. |
 | 6 | `API error, the transcript holds no other reply` | Read the commit of the agent. Send the task again only in a new pane. |
-| 124 | `timeout, the pane still works` | The prompt was delivered. Wait, then read the reply with `last-reply.py` of the herdr skill. |
+| 124 | `timeout, the pane still works` | The prompt was delivered. For a ledger task with a result file, a second notification follows when the file arrives. Otherwise, wait again with `wait_only`. |
 | none | `killed by signal <name>` | Another process ended `ask.py`. The extension then sends `SIGTERM` to the process group of `ask.py`, so the `herdr` command that it waited on ends too. |
 
 ## Limits
 
 - Without the task ledger, the watches live in the memory of the Pi process. A child process does not outlive its session. `session_shutdown` sends `SIGTERM` to each running watch: at quit, reload, new session, resume and fork. A hook on the exit of the Node process does the same when Pi exits without that event. After `SIGKILL` of Pi, a child runs until the timeout of `ask.py`, and no one reads its output.
 - A stop or a shutdown ends only the wait. The pane keeps running, and the prompt can be delivered already. Read the reply later with `last-reply.py` of the herdr skill.
-- A reload or a new session clears the old watch list. With a compatible `watch.py`, the coordinator rebuilds its open waits from the ledger. `herdr_watch_status` shows the new watch IDs.
+- A reload or a new session clears the old watch list. With a compatible `watch.py`, the session rebuilds the open waits that it may collect from the ledger. `herdr_watch_status` shows the new watch IDs.
 - In print mode and JSON mode, Pi sends `session_shutdown` and exits when the run ends. A watch without a ledger task ends with Pi, and its notification does not arrive (source reading). A ledger watcher goes on; `herdr_collect` collects its reply later.
 - A second prompt to a pane that works on a turn gets exit 3 from `ask.py`, and a second ledger registration for the same turn gets exit 3 from `watch.py --register`: no second send.
 - The core names no session or transcript for a Pi pane. For it, the generation, the role and the turn count stand for the session.

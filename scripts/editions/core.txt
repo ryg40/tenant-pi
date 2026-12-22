@@ -70,6 +70,9 @@ packages/memory-chain/tests/claude-hook.test.mjs
 packages/tenantext/extensions/goal/carry.ts
 packages/tenantext/test/goal-carry.test.ts
 
+# The test of the hooks that write the notes of typed texts in Claude Code and agy (Pi has its own in herdr-watch.test.ts)
+packages/tenantext/test/duty-word.test.ts
+
 # Claude Code part of the AWS rows and its tests
 scripts/kit_aws_claude.py
 tests/test_kit_aws_claude.py

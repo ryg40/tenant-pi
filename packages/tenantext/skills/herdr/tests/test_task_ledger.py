@@ -707,7 +707,7 @@ fcntl.flock = observe_lock
                 mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(config)}):
             for case in ("plain", "script", "script-after", "script-trap", "script-eval", "script-pipe",
                          "script-comment", "script-expanded", "script-export", "pipe", "sibling", "timeout", "builtin",
-                         "shared", "shared-output"):
+                         "shared", "shared-output", "shared-parent", "shared-child", "shared-starter"):
                 with self.subTest(case=case):
                     pane = "t" + case
                     env = dict(self.env, HC_TERMINAL_ID="tA", TARGET=pane)
@@ -753,6 +753,12 @@ fcntl.flock = observe_lock
                     if case == "shared-output":  # the wait and other work write into one pipe; the other work ends
                         command = ('{ (printf "work result\\n"; exec sleep 0.2) & echo $! > writer.pid; ' + command
                                    + "; wait; } | tail -1 > summary")
+                    if case in ("shared-parent", "shared-child", "shared-starter"):
+                        # The writer of the work replaces itself with the wait: no other writer is left to see.
+                        command = 'printf "work result\\n"; exec ' + command
+                        command = {"shared-parent": f"exec tail -1 < <({command}) > summary",
+                                   "shared-child": f"exec > >(exec tail -1 > summary); {command}",
+                                   "shared-starter": f"timeout 60 bash -c {shlex.quote(command)} | tail -1 > summary"}[case]
                     wrapper = setup + "eval " + shlex.quote(command) + " < /dev/null && pwd -P >| cwd"
                     if case == "script-expanded":  # the outer shell expands the eval text: a command after the wait
                         env["OUT"] = result + "; echo after > after.txt"
@@ -760,6 +766,8 @@ fcntl.flock = observe_lock
                     if case == "script-export":  # an exported function of Bash replaces a command of the launcher
                         env["BASH_FUNC_sleep%%"] = "() { trap 'echo after > after.txt' EXIT; }"
                     agent_end, shell_end = socket.socketpair()
+                    records = Path(_common.watch_dir(env))
+                    earlier = set(records.glob("*.json"))  # a failed case leaves its record
 
                     def on_ten():  # dup2 of a descriptor onto its own number keeps its close-on-exec flag
                         os.dup2(shell_end.fileno(), 10)
@@ -769,8 +777,8 @@ fcntl.flock = observe_lock
                                                  stdin=subprocess.DEVNULL, stdout=out, stderr=out, close_fds=False,
                                                  preexec_fn=on_ten)
                     try:
-                        records = Path(_common.watch_dir(env))
-                        self.until(lambda: shell.poll() is not None or any(records.glob("*.json")), "active wait")
+                        self.until(lambda: shell.poll() is not None or set(records.glob("*.json")) - earlier,
+                                   "active wait")
                         self.assertIsNone(shell.poll(), (root / "log").read_text())
                         self.assertRegex(handoff.fd_target(shell.pid, 10) or "", r"\Asocket:")
                         if case == "shared-output":  # its output waits in the buffer of tail now
@@ -786,7 +794,11 @@ fcntl.flock = observe_lock
                         self.assertFalse(reason)
                         listed = {job["pid"]: job["plan"] for job in jobs}
                         if case.startswith("shared"):  # the consumer of that pipe is no display filter of the wait
-                            self.assertIn("tail", {handoff.program_name(pid) for pid in listed})
+                            with open(f"/proc/{shell.pid}/task/{shell.pid}/children") as f:
+                                consumer = [pid for pid in (shell.pid, *map(int, f.read().split()))  # by its called
+                                            if handoff.proc_argv(pid) == ["tail", "-1"]]  # name: it can be coreutils
+                            self.assertEqual(len(consumer), 1)
+                            self.assertIn(consumer[0], listed)
                         elif case in ("script-after", "script-trap", "script-pipe", "script-comment",
                                       "script-export"):  # work after the wait: the
                             with open(f"/proc/{shell.pid}/task/{shell.pid}/children") as f:  # script and its shell
@@ -795,8 +807,9 @@ fcntl.flock = observe_lock
                         elif case in ("script-eval", "script-expanded"):
                             self.assertIn(shell.pid, listed)
                         else:  # a shell that does not only wait for the wait is a job too
-                            expected = {int((root / "build.pid").read_text()): "free", shell.pid: "free"} \
-                                if case == "sibling" else {shell.pid: "free"} if case == "builtin" else {}
+                            own = "free" if self.session_readable() else "gate"
+                            expected = {int((root / "build.pid").read_text()): own, shell.pid: own} \
+                                if case == "sibling" else {shell.pid: own} if case == "builtin" else {}
                             self.assertEqual(listed, expected)
                         Path(result).write_text("Verdict: complete")
                         self.assertEqual(shell.wait(10), 0)
@@ -808,6 +821,78 @@ fcntl.flock = observe_lock
                             os.killpg(shell.pid, signal.SIGKILL)
                             shell.wait(5)
                         agent_end.close()
+
+    @unittest.skipUnless(sys.platform == "linux", "uses Linux /proc")
+    def test_another_program_named_timeout_that_saves_after_a_covered_wait_stays_a_job(self):
+        """It starts the wait, sleeps in the wait channel of the system `timeout` (sigtimedwait in uutils) or in wait4,
+        and then saves work. Its base name is no proof: a handoff must not close the pane before the save."""
+        from pathlib import Path
+        from unittest import mock
+        from test_core_layout import _common, load
+
+        handoff = load("handoff.py")
+        root, private = Path(self.root), os.path.join(self.root, "timeout")
+        shutil.copy(os.path.realpath(sys.executable), private)
+        (root / "own.py").write_text(
+            "import signal, subprocess, sys\n"
+            "signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGUSR1])\n"
+            "kid = subprocess.Popen(sys.argv[3:])\n"
+            "signal.sigtimedwait([signal.SIGUSR1], 60) if sys.argv[1] == 'signal' else kid.wait()\n"
+            "open(sys.argv[2], 'w').write('work')\n"
+            "kid.wait()\n")
+        python = dict(PYTHONHOME=sys.base_prefix, LD_LIBRARY_PATH=os.path.join(sys.base_prefix, "lib"))  # for the copy
+        with mock.patch.object(_common, "STATE_DIR", self.state_dir), \
+                mock.patch.object(handoff, "HERE", os.path.dirname(self.watch)):
+            for mode in ("signal", "child"):
+                with self.subTest(mode=mode):
+                    pane, result, saved = "t" + mode, str(root / (mode + ".out")), root / (mode + ".saved")
+                    self.task_pane(pane, "worker", exit_code=124)
+                    self.status(pane, "working")
+                    code, key = self.reg(pane, "--wait-only", "--result", result, "--timeout", "30")
+                    self.assertEqual(code, 0)
+                    env = dict(self.env, HC_TERMINAL_ID="tA", **python)
+                    records = Path(_common.watch_dir(env))
+                    earlier = set(records.glob("*.json"))
+                    own = subprocess.Popen([private, str(root / "own.py"), mode, str(saved), sys.executable, self.watch,
+                                            "--task", key, "--space", SPACE, "--wait-only", "--attempt", "1"],
+                                           env=env, stdout=subprocess.DEVNULL, start_new_session=True)
+                    try:
+                        self.until(lambda: own.poll() is not None or set(records.glob("*.json")) - earlier,
+                                   "active wait")
+                        self.assertIsNone(own.poll())
+                        with open(f"/proc/{own.pid}/wchan") as f:
+                            channel = f"wait channel {f.read()!r}"  # for diagnosis: a kernel can hide or rename it
+                        agent = os.getpid()
+                        _, jobs, reason = handoff.scan_jobs((agent, handoff.proc_stat(agent)[4]),
+                                                            authority=(SPACE, self.live("tA")))
+                        self.assertFalse(reason)
+                        self.assertFalse(saved.exists())
+                        self.assertEqual([job["pid"] for job in jobs], [own.pid], channel)  # the wait itself is covered
+                        if mode == "signal":
+                            own.send_signal(signal.SIGUSR1)
+                            self.until(saved.exists, "the save")
+                        Path(result).write_text("Verdict: complete")
+                        self.assertEqual(own.wait(10), 0)
+                        self.assertEqual(saved.read_text(), "work")
+                    finally:
+                        if own.poll() is None:
+                            os.killpg(own.pid, signal.SIGKILL)
+                            own.wait(5)
+
+    def session_readable(self):
+        """False when a live process of the session of this test belongs to another user, for example the `runuser` of a
+        container or the runner of a CI job: what it holds is not known, so work beside a wait gets the plan `gate`."""
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                if os.getsid(int(pid)) == os.getsid(0):
+                    os.listdir(f"/proc/{pid}/fd")
+            except PermissionError:
+                with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+                    if f.read().rpartition(")")[2].split()[0] not in "ZX":
+                        return False
+            except OSError:
+                pass  # It ended.
+        return True
 
     def test_a_delegate_is_no_job_only_after_the_receipt_of_its_send(self):
         """Before ask.py writes its send receipt into the row, the send can still run: delegate.py and the shell that
@@ -1656,6 +1741,17 @@ class LinuxWaitScan(unittest.TestCase):
         with mock.patch.object(handoff, "open_task_wait", lambda *a, **k: True):
             return handoff.task_waits([2, 3], {2: 1, 3: 2}, launch.get, "/usr/bin/python3",
                                       waiting=lambda pid: {3}, holders=[1, 2, 3])
+
+    def test_a_filter_outside_the_pipeline_of_a_shell_keeps_the_shell_a_job(self):
+        """A program that the shell replaced (`tail -1 < <(work) > file & exec bash -c ...`) can have started it."""
+        from test_core_layout import load
+
+        handoff = load("handoff.py")
+        wait, own, other = (("/usr/bin/python3", ("python3", "watch.py")),
+                            *((os.path.realpath("/usr/bin/tail"), ("tail", n)) for n in ("-3", "-1")))
+        words = ["python3", "watch.py", "|", "tail", "-3"]
+        self.assertTrue(handoff.launch_matches(words, [wait, own]))
+        self.assertFalse(handoff.launch_matches(words, [wait, own, other]))
 
     def test_a_command_word_on_path_matches_a_child_under_its_absolute_path(self):
         """A launcher on PATH, such as a pyenv shim, can exec the real program under its absolute path. That child

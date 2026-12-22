@@ -353,8 +353,8 @@ test("account use refuses an incomplete login, invalid table or running Claude s
 	if (process.platform !== "linux") return;
 	f.write(f.table, valid);
 	const fake = join(f.home, "claude");
-	symlinkSync("/bin/sleep", fake);
-	const child = spawn(fake, ["30"], { env: { ...f.env, CLAUDE_CONFIG_DIR: f.slot("2", "") } });
+	symlinkSync("/bin/bash", fake); // not a coreutils program: uutils refuses to run under another name
+	const child = spawn(fake, ["-c", "read line"], { env: { ...f.env, CLAUDE_CONFIG_DIR: f.slot("2", "") } });
 	t.after(() => child.kill());
 	await once(child, "spawn");
 	check();

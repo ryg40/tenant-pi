@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { getContext, onMount, untrack } from 'svelte';
+	import { MediaQuery } from 'svelte/reactivity';
 	import { replaceState } from '$app/navigation';
 	import { writeArtifact, type ArtifactrAction, type ArtifactrItem, type ArtifactrPage } from '../client/artifactr.ts';
 	import { BAND_COUNTS_CONTEXT, getBandCounts, newSlugs, type BandContext } from '../client/shell.ts';
@@ -19,6 +20,10 @@
 	let switching = $state(false);
 	let filters = $state(false);
 	let selecting = $state(false);
+	// The same breakpoint as in artifactr.css.
+	const narrow = new MediaQuery('max-width: 860px', false);
+	// `selecting` can stay on when the screen gets wider, where the page has no `Done` button.
+	const titleOpens = $derived(!(selecting && narrow.current));
 	let focused = $state('');
 	let details: HTMLDialogElement;
 	let showDetails = $state(false);
@@ -327,6 +332,12 @@
 	</label>
 {/snippet}
 
+{#snippet titleLine(item: ArtifactrItem)}
+	<strong>{item.title}</strong>{@render badge(item)}
+	<span class="tag">{item.type}</span>
+	{#if item.revision}<span class="tag">rev {item.revision}</span>{/if}
+{/snippet}
+
 {#snippet row(item: ArtifactrItem)}
 	<article data-slug={item.slug} class:chosen={checked.has(item.slug)} class:focused={current?.slug === item.slug}
 		class:new={fresh?.has(item.slug)} class:archived={item.archived}>
@@ -334,29 +345,34 @@
 			<input type="checkbox" checked={checked.has(item.slug)} disabled={locked}
 				aria-label="Select {item.title}" onclick={(event) => checkRow(item, event)} />
 		</label>
-		<button class="inspect" aria-label="Preview {item.title}" aria-pressed={current?.slug === item.slug}
-			onfocus={() => (focused = item.slug)}
-			onclick={() => {
-				focused = item.slug;
-				if (window.matchMedia('(max-width: 860px)').matches) {
-					showDetails = true;
-					details.showModal();
-				}
-			}}>
+		<div class="entry">
 			{@render preview(item)}
-			<span class="copy">
-				<span class="line"><strong>{item.title}</strong>{@render badge(item)}
-					<span class="tag">{item.type}</span>
-					{#if item.revision}<span class="tag">rev {item.revision}</span>{/if}
-				</span>
-				<span class="line meta">
+			<div class="copy">
+				{#if titleOpens}
+					<a class="line open" href="/v/{encodeURIComponent(item.slug)}" data-sveltekit-reload
+						onfocus={() => (focused = item.slug)}>{@render titleLine(item)}</a>
+				{:else}
+					<!-- A link here would leave the page and lose the checks. The button below takes the tap. -->
+					<div class="line">{@render titleLine(item)}</div>
+				{/if}
+				<div class="line meta">
 					<span class="repo">{item.repo || 'No repo'}</span>
 					<span>Created {localTime(item.created).slice(0, 16)}</span>
 					{#if item.updated}<span>Updated {localTime(item.updated).slice(0, 16)}</span>{/if}
 					<span>{item.file}</span><span>{humanSize(item.size)}</span>
-				</span>
-			</span>
-		</button>
+				</div>
+			</div>
+			<!-- Covers the entry below the title link, because a button cannot hold a link. -->
+			<button class="inspect" aria-label="Preview {item.title}" aria-pressed={current?.slug === item.slug}
+				onfocus={() => (focused = item.slug)}
+				onclick={() => {
+					focused = item.slug;
+					if (narrow.current) {
+						showDetails = true;
+						details.showModal();
+					}
+				}}></button>
+		</div>
 		{@render buttons(item)}
 	</article>
 {/snippet}

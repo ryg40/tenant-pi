@@ -12,6 +12,7 @@ import tempfile
 import unittest
 
 from harness_edition import copy_edition_markers, full_edition
+from test_handoff_cleanup import wait_observers
 
 SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 with open(os.path.join(SKILL, "contract.json"), encoding="utf-8") as _f:
@@ -167,6 +168,8 @@ class Handoff(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = temp.name
         self.script, self.handoff, self.env = fixture(self.root)
+        # The detached cleanup observer of a done handoff still writes the journal and the log of the fakes here.
+        self.addCleanup(wait_observers, self.handoff)
 
     @full_edition
     def test_a_confirmed_handoff_records_first_and_closes_only_the_calling_pane(self):

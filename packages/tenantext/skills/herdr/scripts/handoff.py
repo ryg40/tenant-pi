@@ -1467,21 +1467,53 @@ WAIT_WRAPPERS = {"sh", "bash", "zsh", "dash", "ksh", "fish"} | WAIT_STARTERS
 WAIT_CHANNELS = ("do_wait", "sigsuspend")
 
 
+def system_program(path, argv, names):
+    """True when the process (path, argv) is the system program /usr/bin/<name> for its called name, one of `names`.
+    A base name alone proves nothing: another program can have it. The system can keep the program behind a link
+    (uutils coreutils on Ubuntu), so the real paths count. One binary can serve many names (coreutils, busybox) and
+    chooses the program by its called name, so that name counts too."""
+    name = os.path.basename(argv[0]) if argv else ""
+    return name in names and path == os.path.realpath("/usr/bin/" + name)
+
+
+# What can stand between a starter and the command that it starts: another starter, an option (not `-S` or
+# `--split-string` of env, which carry a command), a time or a number, a signal name, an assignment.
+STARTER_WORD = re.compile(r"(?:/[^/]+)*/?(?:" + "|".join(sorted(WAIT_STARTERS)) + r")"
+                          r"|-(?!-sp|[A-Za-z]*S)[A-Za-z0-9=.+-]+|[0-9.]+[smhd]?|[A-Z][A-Z0-9+]*|[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
+
+
+def starts_directly(argv, child):
+    """True when the child (its argv) of a starter (`argv`) is the command that the starter names, also as a script that
+    the kernel gave to its interpreter. Another child took the place of a program, for example of `bash -c 'printf x;
+    exec watch.py'`: that program can have written into the output pipe before."""
+    for own in (tuple(child), tuple(child[1:])):
+        named = tuple(argv[-len(own):]) if 0 < len(own) < len(argv) else ()
+        if (named and same_program(named[0], own[0]) and named[1:] == own[1:]
+                and all(STARTER_WORD.fullmatch(word) for word in argv[:-len(own)])):
+            return True
+    return False
+
+
 def linux_waiting(pid, pause=0.02):
     """The children of `pid` when it waits for a child at two reads of /proc and does not run between them (the same
     context switch counts, one thread). A shell that does work of its own beside a wait, such as a loop of builtins,
-    is not waiting. None when this is not proven."""
+    is not waiting. None when this is not proven. The timeout of uutils coreutils waits for SIGCHLD in sigtimedwait.
+    Another program can wait there for another signal and then work, so that channel counts only for the system
+    `timeout`, checked at both reads."""
     def read():
         with open(f"/proc/{pid}/wchan", encoding="ascii", errors="replace") as f:
             channel = f.read().strip().split(".")[0]
         with open(f"/proc/{pid}/status", encoding="utf-8", errors="replace") as f:
             fields = dict(line.split(":", 1) for line in f if ":" in line)
         st = read_stat(pid)
+        if channel not in WAIT_CHANNELS and not (
+                channel == "do_sigtimedwait" and system_program(proc_exe(pid), proc_argv(pid), {"timeout"})):
+            channel = None
         return (st[0], st[4], channel,
                 *(fields[name].strip() for name in ("Threads", "voluntary_ctxt_switches", "nonvoluntary_ctxt_switches")))
     try:
         first = read()
-        if first[0] != "S" or first[2] not in WAIT_CHANNELS or first[3] != "1":
+        if first[0] != "S" or not first[2] or first[3] != "1":
             return None
         with open(f"/proc/{pid}/task/{pid}/children", encoding="ascii") as f:
             kids = set(map(int, f.read().split()))  # A blocked process cannot start a child.
@@ -1723,9 +1755,10 @@ def mac_pi_poll(shell, child):
 def mac_wait_launcher(pid, wrapper, children):
     """macOS: True when the wrapper `pid` (path, argv) shows that its only work is the wait below it, one of `children`
     ((path, argv) each). ps shows no wait channel there, so a shell could run builtins beside the wait. A starter only
-    starts its child. A shell passes only when its environment adds no shell code (clean_environ) and its whole script
-    is a known form around the command of a child: the command alone (also after exec), the background form of Claude
-    Code, or the background form of Pi with its poll (mac_pi_poll). Each other shell stays a job."""
+    starts its child. It counts by its name: macOS has no `timeout`, so that comes from Homebrew, not from /usr/bin.
+    A shell passes only when its environment adds no shell code (clean_environ) and its whole script is a known form
+    around the command of a child: the command alone (also after exec), the background form of Claude Code, or the
+    background form of Pi with its poll (mac_pi_poll). Each other shell stays a job."""
     path, argv = wrapper
     if os.path.basename(path) in WAIT_STARTERS:
         return True
@@ -1824,8 +1857,10 @@ def same_program(word, arg):
 def launch_matches(words, children):
     """True when `words` are one pipeline, and each command of it runs a program of LAUNCH_COMMANDS that a distinct
     child of `children` ((path, argv) each) runs with the same words. A word with an expansion stands for one argument
-    (a split or an empty expansion gives another count: no match). The command word itself has no expansion."""
+    (a split or an empty expansion gives another count: no match). The command word itself has no expansion. A display
+    filter left over is no part of the pipeline: a program that this shell replaced can have started it on other work."""
     free = [tuple(args) for _, args in children if args]
+    left = [tuple(args) for path, args in children if args and display_filter(path, args)]
     if not words or not free:
         return False
     for segment in split_words(words, {"|"}):
@@ -1837,7 +1872,9 @@ def launch_matches(words, children):
         if match is None:
             return False
         free.remove(match)
-    return True
+        if match in left:
+            left.remove(match)
+    return not left
 
 
 def setup_statement(words):
@@ -1931,14 +1968,15 @@ def linux_script_ends(pid, argv, children):
 
 def linux_wait_launcher(pid, wrapper, children):
     """Linux: True when the wrapper (path, argv) has no work after the wait that it waits for (linux_waiting proves
-    that it does no work beside it). A starter only starts its child. A shell passes in these forms only: a script of
+    that it does no work beside it). A starter only starts its child, when it is the system program (system_program):
+    another program with that name can work after the wait. A shell passes in these forms only: a script of
     one pipeline, or the background form of Claude Code or of Pi around one pipeline, whose commands match its
     children (`children`, (path, argv) each; launch_matches), or a script file that has reached its last line
     (linux_script_ends). Each shell needs an environment that adds no shell code (clean_environ). Each other shell
     stays a job: it can run work after the wait."""
     path, argv = wrapper
     if os.path.basename(path) in WAIT_STARTERS:
-        return True
+        return system_program(path, argv, WAIT_STARTERS)
     if not clean_environ(linux_environ(pid)):
         return False
     if len(argv) == 3 and argv[1] == "-c":
@@ -1949,6 +1987,15 @@ def linux_wait_launcher(pid, wrapper, children):
     return linux_script_ends(pid, argv, children)
 
 
+DISPLAY_FILTERS = {"tail": r"-(?:n ?)?[0-9]+", "cut": r"-c ?[0-9,-]+"}
+
+
+def display_filter(path, argv):
+    """True for the system `tail` or `cut` with a numeric option only."""
+    return (system_program(path, argv, DISPLAY_FILTERS)
+            and re.fullmatch(DISPLAY_FILTERS[os.path.basename(argv[0])], " ".join(argv[1:])) is not None)
+
+
 def task_waits(candidates, parents, launch, interpreter, *, mac=False, holders=(), waiting=None, polls=None,
                authority=None):
     """Recognize an open wait first. Walk up its launch chain, never back down into sibling work.
@@ -1957,17 +2004,20 @@ def task_waits(candidates, parents, launch, interpreter, *, mac=False, holders=(
     (linux_wait_launcher), and each child is in the chain or a filter that passes. delegate.py, a script of this skill, joins by its launch. With `waiting` None (macOS) ps
     shows no wait channel, so a wrapper joins only on positive evidence (mac_wait_launcher). `holders`: the processes
     that can hold a pipe of the chain (wait_filters). A shell of the chain that holds the output pipe of the wait counts
-    as another writer there: its builtins and its other children can have written into it. `polls`: a set that gets
+    as another writer there: its builtins and its other children can have written into it. So does a starter whose
+    child is not the command that it names (starts_directly). A filter passes only below a wrapper that passes: that
+    shell is proven to run exactly the pipeline of the wait. Each other filter, for example the parent or a child of
+    the wait, can hold the work of a program that the wait replaced (`exec`). `polls`: a set that gets
     the steps of a Pi poll that pass (mac_pi_poll). `authority`: (space, old coordinator) for open_task_wait; None
     passes no wait."""
     waits, wrappers, origins, filters, ledgers = set(), set(), set(), set(), {}
     delegates, shells, launches = set(), set(), {}
     for pid in candidates:
         parent = parents[pid]
-        if parent in waits:  # The verified watcher's own polls. Wrappers join only in the reverse pass.
-            waits.add(pid)
-            continue
         current = launch(pid)
+        if parent in waits and not (current and display_filter(*current)):
+            waits.add(pid)  # The verified watcher's own polls: no filter. Wrappers join only in the reverse pass.
+            continue
         if not current:
             continue
         path, argv = current
@@ -1985,15 +2035,16 @@ def task_waits(candidates, parents, launch, interpreter, *, mac=False, holders=(
             wrappers.add(pid)
             if os.path.basename(path) not in WAIT_STARTERS:
                 shells.add(pid)
-        elif ((path == "/usr/bin/tail" and re.fullmatch(r"-(?:n ?)?[0-9]+", " ".join(argv[1:])))
-              or (path == "/usr/bin/cut" and re.fullmatch(r"-c ?[0-9,-]+", " ".join(argv[1:])))):
+        elif display_filter(path, argv):
             filters.add(pid)  # A display filter, only on the output pipe of a wait (wait_filters).
     chain, proofs = set(), {}
     for pid in reversed(candidates):  # Each child comes before its parent.
         if (pid in origins or pid in chain) and parents[pid] in wrappers:
             chain.add(parents[pid])
+    replaced = {pid for pid in wrappers - delegates - shells for child in candidates
+                if parents[child] == pid and not (child in launches and starts_directly(launches[pid][1], launches[child][1]))}
     while True:  # A wrapper that is no proven wait can make a filter, and with it the wrapper above, a job.
-        found = wait_filters(origins, waits | (chain - shells), filters, holders, mac)
+        found = wait_filters(origins, waits | (chain - shells - replaced), filters, holders, mac)
         kept = set()
         for pid in reversed(candidates):
             inner = origins | kept
@@ -2016,7 +2067,7 @@ def task_waits(candidates, parents, launch, interpreter, *, mac=False, holders=(
                      and mac_pi_poll(launches[parents[pid]], launches.get(pid))}
             if polls is not None:
                 polls.update(steps)
-            return waits | kept | found | steps
+            return waits | kept | {pid for pid in found if parents[pid] in kept} | steps
         chain = kept
 
 

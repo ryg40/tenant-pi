@@ -5,6 +5,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -24,8 +25,9 @@ def complete_rows(journal):
 
 
 def wait_observers(key, seconds=15):
-    """Wait until no detached cleanup observer of this attempt runs (its argument list names the attempt). Fail when an
-    observer still runs after `seconds`."""
+    """Wait until no detached cleanup observer runs for `key`: an attempt, or the path of a handoff file. Its argument
+    list names both, the file by its real path. Fail when an observer still runs after `seconds`."""
+    key = os.path.realpath(key) if os.path.isabs(key) else key
     end = time.monotonic() + seconds
     while True:
         try:
@@ -33,7 +35,7 @@ def wait_observers(key, seconds=15):
                                  timeout=10, check=True).stdout
         except (OSError, subprocess.SubprocessError) as exc:
             raise unittest.SkipTest(f"ps cannot run ({exc}), so the end of the cleanup observer cannot be seen")
-        if not any(key in line.split() and "observe_removal" in line for line in out.splitlines()):
+        if not any(key in line and "observe_removal" in line for line in out.splitlines()):
             return
         if time.monotonic() >= end:
             raise AssertionError(f"a cleanup observer of attempt {key} still runs after {seconds} seconds")
@@ -60,6 +62,23 @@ def spy_held_sends():
 
 
 class Cleanup(unittest.TestCase):
+    def test_an_observer_is_found_through_a_link_and_a_space_in_its_path(self):
+        with tempfile.TemporaryDirectory() as root:
+            real, link = os.path.join(os.path.realpath(root), "a folder"), os.path.join(root, "link")
+            os.mkdir(real)
+            os.symlink(real, link)
+            path = os.path.join(link, "handoff.md")
+            observer = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)  # observe_removal",
+                                         os.path.realpath(path), "attempt-1"])
+            try:
+                for key in (path, "attempt-1"):
+                    with self.assertRaises(AssertionError):
+                        wait_observers(key, seconds=0)
+            finally:
+                observer.kill()
+                observer.wait()
+            wait_observers(path, seconds=0)
+
     def driver(self):
         case = fixture.CoreHandoff()
         case.setUp()

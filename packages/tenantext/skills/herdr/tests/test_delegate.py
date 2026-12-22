@@ -134,7 +134,7 @@ class Delegate(unittest.TestCase):
             if os.path.exists(self.log) and len(self.calls()) == 2:
                 try:
                     with open(f"/proc/{p.pid}/wchan", encoding="utf-8") as f:
-                        if f.read().strip() == "pipe_write":
+                        if f.read().strip() in ("pipe_write", "anon_pipe_write"):  # the newer kernel name
                             break
                 except OSError:  # no /proc: give delegate.py the time to reach its print
                     time.sleep(1)

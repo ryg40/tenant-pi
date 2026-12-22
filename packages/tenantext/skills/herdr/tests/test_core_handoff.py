@@ -189,8 +189,9 @@ class CoreHandoff(CoreCase):
         shell = os.path.realpath("/bin/bash")
         launch = {2: (shell, ("bash", "-c", "eval ...")), 3: (shell, ("bash", "launch.sh")),
                   4: ("python", ("python", os.path.join(handoff.HERE, "watch.py"), "--task", key, "--space", "sp1")),
-                  5: ("/usr/bin/tail", ("tail", "-3")), 6: ("/usr/bin/cut", ("cut", "-c1-300")),
-                  7: ("/usr/bin/cut", ("cut", "-c1-300", "file"))}
+                  5: (os.path.realpath("/usr/bin/tail"), ("tail", "-3")),
+                  6: (os.path.realpath("/usr/bin/cut"), ("cut", "-c1-300")),
+                  7: (os.path.realpath("/usr/bin/cut"), ("cut", "-c1-300", "file"))}
         parents = {2: 1, 3: 2, 4: 3, 5: 3, 6: 3, 7: 3}
         streams = (b"p4\0\nf1\0tPIPE\0d0x1\0n->0x2\0\np5\0\nf0\0tPIPE\0d0x2\0n->0x1\0\n"
                    b"f1\0tPIPE\0d0x3\0n->0x4\0\np6\0\nf0\0tPIPE\0d0x4\0n->0x3\0\n"
@@ -201,11 +202,24 @@ class CoreHandoff(CoreCase):
                 return handoff.task_waits(list(launch), parents, launch.get, "python", mac=True,
                                           authority=("sp1", {"address": "t1", "created_ms": 1}))
         # macOS shows no wait channel: the shells 2 (`eval ...`) and 3 (a shell script) show no positive evidence
-        # that they only wait, so they stay jobs. The filters of the wait pass on reciprocal pipes alone.
-        self.assertEqual(classify(streams), {4, 5, 6})
-        self.assertEqual(classify(streams.replace(b"n->0x1", b"n->0x9")), {4})
+        # that they only wait, so they stay jobs, and with them each filter: no wrapper proves the pipeline.
+        self.assertEqual(classify(streams), {4})
+        patch = mock.patch.object(handoff, "mac_wait_launcher", lambda pid, *a: pid == 3)  # a shell with that proof
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.assertEqual(classify(streams), {3, 4, 5, 6})
+        self.assertEqual(classify(streams.replace(b"n->0x1", b"n->0x9")), {3, 4})
         _common.ledger_update("sp1", lambda data: data["tasks"][key].update(send="sending"))
         self.assertFalse(classify(streams))
+        launch[5] = ("/work/bin/tail", ("tail", "-3"))  # another program with that name
+        _common.ledger_update("sp1", lambda data: data["tasks"][key].update(send="none"))
+        self.assertEqual(classify(streams), {3, 4})
+        one, real = "/usr/bin/coreutils", os.path.realpath  # one binary for all names: the called name counts
+        with mock.patch.object(os.path, "realpath", lambda p: one if p in ("/usr/bin/tail", "/usr/bin/cut") else real(p)):
+            launch[5], launch[6] = (one, ("tail", "-3")), (one, ("cut", "-c1-300"))
+            self.assertEqual(classify(streams), {3, 4, 5, 6})
+            launch[6] = (one, ("tee", "-c1-300"))
+            self.assertEqual(classify(streams), {3, 4, 5})
 
     def test_a_caller_without_a_valid_coordinator_record_starts_nothing(self):
         for case, write in (("no record", lambda: None),

@@ -18,7 +18,7 @@
 .artifactr .phone { display: none; }
 
 .artifactr button:not(.inspect),
-.artifactr a,
+.artifactr a:not(.open),
 .artifactr select,
 .artifactr input[type='search'] {
 	display: inline-flex;
@@ -37,7 +37,7 @@
 
 .artifactr button.phone { display: none; }
 
-.artifactr button:not(.inspect):enabled:hover, .artifactr a:hover {
+.artifactr button:not(.inspect):enabled:hover, .artifactr a:not(.open):hover {
 	box-shadow: inset 0 0 0 1px currentColor;
 }
 
@@ -140,22 +140,34 @@
 	cursor: pointer;
 }
 
-.artifactr .inspect {
+.artifactr .entry {
 	display: grid;
 	grid-column: 2 / -1;
 	grid-template-columns: subgrid;
-	text-align: left;
 	align-items: start;
+	position: relative;
+	color: var(--txt);
+}
+
+.artifactr .inspect {
+	position: absolute;
+	inset: 0;
 	padding: 0;
 	border: 0;
 	background: transparent;
-	color: var(--txt);
-	font: inherit;
 	cursor: pointer;
 }
 
-.artifactr .inspect:hover strong { text-decoration: underline; }
-.artifactr .inspect strong { color: var(--strong-txt); font: 800 var(--fs-14)/1.3 var(--sans); }
+/* The title link stays above the button that covers the entry. */
+.artifactr .open {
+	position: relative;
+	z-index: 1;
+	color: inherit;
+	text-decoration: none;
+}
+
+.artifactr .open:hover strong { text-decoration: underline; }
+.artifactr .copy strong { color: var(--strong-txt); font: 800 var(--fs-14)/1.3 var(--sans); }
 .artifactr .meta { margin-top: 5px; color: var(--mute); font-size: var(--fs-11-5); }
 
 .artifactr .repo, .artifactr .tag {
@@ -245,7 +257,7 @@
 	border-radius: 8px;
 }
 
-.artifactr .gallery .inspect { grid-template-columns: 1fr; gap: 8px; }
+.artifactr .gallery .entry { grid-template-columns: 1fr; gap: 8px; }
 .artifactr .gallery article .actions { grid-column: 2; }
 .artifactr .gallery .picture { width: 100%; }
 
@@ -307,16 +319,16 @@
 	.artifactr .options:not(.expanded),
 	.artifactr:not(.selecting) :is(.box, .selection, .select-rows) { display: none; }
 	.artifactr:not(.selecting) .gallery article { grid-template-columns: minmax(0, 1fr); }
-	.artifactr:not(.selecting) .gallery article :is(.inspect, .actions) { grid-column: 1; }
+	.artifactr:not(.selecting) .gallery article :is(.entry, .actions) { grid-column: 1; }
 	.artifactr:not(.selecting) :where(div:not(.gallery)) > article { grid-template-columns: 0 80px minmax(0, 1fr); }
 	.artifactr .pane-head .push:not(button) { display: none; }
 }
 
 @media (max-width: 600px) {
 	.artifactr article, .artifactr:not(.selecting) article { grid-template-columns: auto minmax(0, 1fr); gap: 6px; padding: 8px; }
-	.artifactr .inspect { grid-template-columns: 56px minmax(0, 1fr); gap: 8px; }
+	.artifactr .entry { grid-template-columns: 56px minmax(0, 1fr); gap: 8px; }
 	.artifactr article .actions { grid-column: 2; }
-	.artifactr:not(.selecting) article :is(.inspect, .actions) { grid-column: 1 / -1; }
+	.artifactr:not(.selecting) article :is(.entry, .actions) { grid-column: 1 / -1; }
 	.artifactr.selecting article .actions { display: none; }
 	.artifactr .meta { gap: 4px 7px; }
 	.artifactr .pane-head { padding: 8px; }
@@ -324,6 +336,8 @@
 }
 
 @media (max-width: 860px), (pointer: coarse) {
-	.artifactr :is(button, a, select, input[type='search'], .box, .select-rows) { min-height: 44px; min-width: 44px; }
+	.artifactr :is(button, a:not(.open), select, input[type='search'], .box, .select-rows, .entry) { min-height: 44px; min-width: 44px; }
+	/* A larger tap area for the title, in the empty space around it. */
+	.artifactr .open::after { content: ''; position: absolute; inset: -8px 0 -5px; }
 	.artifactr .actions { gap: 8px; }
 }

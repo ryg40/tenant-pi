@@ -1,8 +1,10 @@
 // The Artifactr app page: the row actions, one-page refresh and the links of the shell.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ArtifactrItem, ArtifactrPage } from '../src/lib/client/artifactr.ts';
-import { CONFIRM_MIN_MS, createRowActions, fromFragment, toFragment } from '../src/lib/artifactr/list.ts';
-import { createLiveList, pressRow } from '../src/lib/artifactr/live.ts';
+import {
+	CONFIRM_MIN_MS, createActions, fromFragment, retryable, toFragment, type ActionState
+} from '../src/lib/artifactr/list.ts';
+import { createLiveList } from '../src/lib/artifactr/live.ts';
 import { createBandReader, decodeBandCounts, newSlugs, sectionLinks, type BandCounts } from '../src/lib/client/shell.ts';
 
 const item = (slug: string, over: Partial<ArtifactrItem> = {}): ArtifactrItem => ({
@@ -14,6 +16,7 @@ const item = (slug: string, over: Partial<ArtifactrItem> = {}): ArtifactrItem =>
 	created: '2026-12-01T10:00:00Z',
 	updated: null,
 	version: '2026-12-01T10:00:00Z',
+	moveId: '',
 	size: 100,
 	archived: false,
 	thumbnail: null,
@@ -29,84 +32,114 @@ const page = (items: ArtifactrItem[], state = 'state-1'): ArtifactrPage => ({
 	next: null
 });
 
-describe('row actions', () => {
+describe('selected actions', () => {
 	beforeEach(() => vi.useFakeTimers());
 	afterEach(() => vi.useRealTimers());
 
-	it('sends a delete only for an archived item and only after the confirm click', async () => {
-		const sent: string[] = [];
-		const actions = createRowActions({
-			write: async (action, slug) => {
-				sent.push(`${action} ${slug}`);
-				return { ok: true, value: { slug } };
-			}
-		});
-		expect((await actions.press(item('live-1'), 'delete')).kind).toBe('refused');
-		const archived = item('old-1', { archived: true });
-		expect((await actions.press(archived, 'delete')).kind).toBe('armed');
-		expect(sent).toEqual([]);
-		vi.advanceTimersByTime(CONFIRM_MIN_MS);
-		expect((await actions.press(archived, 'delete')).kind).toBe('done');
-		expect(sent).toEqual(['delete old-1']);
-		actions.disarm();
+	it('never archives or deletes a replacement after a checked row refreshes', async () => {
+		const write = vi.fn(async () => ({ ok: true as const, value: { slug: 'a', moveId: 'moved' } }));
+		for (const action of ['archive', 'delete'] as const) {
+			const actions = createActions(write);
+			const checked = item('a', { archived: action === 'delete' });
+			actions.check([checked], true);
+			actions.refresh([{ ...checked, version: 'replacement' }], true);
+			await actions.start(action);
+			vi.advanceTimersByTime(CONFIRM_MIN_MS);
+			await actions.confirm();
+		}
+		expect(write).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ version: 'replacement' }));
 	});
 
-	it('writes nothing for a confirm that comes too soon after the arm, and keeps the arm', async () => {
+	it('ignores a second activation when a fast reply puts another item under the control', async () => {
 		const sent: string[] = [];
-		const actions = createRowActions({
-			write: async (action, slug) => {
-				sent.push(`${action} ${slug}`);
-				return { ok: true, value: { slug } };
-			}
+		const actions = createActions(async (_, row) => {
+			sent.push(row.slug);
+			return { ok: true, value: { slug: row.slug, moveId: 'moved' } };
 		});
-		const archived = item('old-1', { archived: true });
-		expect((await actions.press(archived, 'delete')).kind).toBe('armed');
-		vi.advanceTimersByTime(50);
-		expect((await actions.press(archived, 'delete')).kind).not.toBe('done');
-		expect(sent).toEqual([]);
-		// A new arm after a disarm waits CONFIRM_MIN_MS again, also when the window of the last arm has passed.
-		vi.advanceTimersByTime(CONFIRM_MIN_MS);
-		actions.disarm();
-		expect((await actions.press(archived, 'delete')).kind).toBe('armed');
-		vi.advanceTimersByTime(50);
-		expect((await actions.press(archived, 'delete')).kind).not.toBe('done');
-		expect(sent).toEqual([]);
-		// A cancel before CONFIRM_MIN_MS: the new arm waits its own CONFIRM_MIN_MS, not the rest of the old one.
-		actions.disarm();
-		expect((await actions.press(archived, 'delete')).kind).toBe('armed');
-		vi.advanceTimersByTime(CONFIRM_MIN_MS - 100);
-		actions.disarm();
-		expect((await actions.press(archived, 'delete')).kind).toBe('armed');
-		vi.advanceTimersByTime(150);
-		expect((await actions.press(archived, 'delete')).kind).not.toBe('done');
-		expect(sent).toEqual([]);
-		vi.advanceTimersByTime(CONFIRM_MIN_MS);
-		expect((await actions.press(archived, 'delete')).kind).toBe('done');
-		expect(sent).toEqual(['delete old-1']);
+		await actions.single('archive', item('first'));
+		vi.advanceTimersByTime(245);
+		await actions.single('archive', item('second'));
+		expect(sent).toEqual(['first']);
 	});
 
-	it('keeps the row when the delete answers 409 NOT_ARCHIVED or the archive fails', async () => {
-		const actions = createRowActions({
-			write: async (action) => ({
-				ok: false,
-				error:
-					action === 'delete'
-						? { kind: 'status', status: 409, code: 'NOT_ARCHIVED', message: 'not archived' }
-						: { kind: 'status', status: 500, code: 'STORE_ERROR', message: 'store error' }
-			})
-		});
-		const archived = item('old-1', { archived: true });
-		const archive = createLiveList('archived', page([archived]), () => {}, undefined);
-		await pressRow(actions, archive, archived, 'delete');
-		vi.advanceTimersByTime(CONFIRM_MIN_MS);
-		const error = await pressRow(actions, archive, archived, 'delete');
-		expect(error?.code).toBe('NOT_ARCHIVED');
-		expect(archive.snapshot.items.map((i) => i.slug)).toEqual(['old-1']);
+	it('reports a sent batch after Clear without reselecting failures or including an arrival', async () => {
+		const state: ActionState = { checked: new Map() };
+		const sent: string[] = [];
+		const actions = createActions(async (_, row) => {
+			sent.push(row.slug);
+			return row.slug === 'b'
+				? { ok: false, error: { kind: 'network', message: '' } }
+				: { ok: true, value: { slug: row.slug, moveId: 'receipt' } };
+		}, state);
+		actions.check([item('a'), item('b')], true);
+		const task = actions.start('archive');
+		actions.clear();
+		actions.refresh([item('arrival')], true);
+		await task;
+		expect(sent.sort()).toEqual(['a', 'b']);
+		expect(state.result?.success).toMatchObject([{ slug: 'a', moveId: 'receipt' }]);
+		expect(state.result?.failed).toMatchObject([{ item: { slug: 'b' }, code: 'UNKNOWN' }]);
+		expect([...state.checked.keys()]).toEqual([]);
+	});
 
-		const main = createLiveList('live', page([item('live-1')]), () => {}, undefined);
-		const failed = await pressRow(actions, main, item('live-1'), 'archive');
-		expect(failed?.code).toBe('STORE_ERROR');
-		expect(main.snapshot.items.map((i) => i.slug)).toEqual(['live-1']);
+	it('refuses live, premature, cancelled and stale deletes and arms each confirmation separately', async () => {
+		const write = vi.fn(async () => ({ ok: true as const, value: { slug: 'a' } }));
+		const actions = createActions(write);
+		const saved = item('a', { archived: true });
+		const live = item('a');
+		actions.start('delete', [live]);
+		vi.advanceTimersByTime(CONFIRM_MIN_MS);
+		await actions.confirm();
+		actions.start('delete', [saved]);
+		vi.advanceTimersByTime(CONFIRM_MIN_MS - 1);
+		await actions.confirm();
+		actions.cancel();
+		vi.advanceTimersByTime(CONFIRM_MIN_MS);
+		await actions.confirm();
+		for (const changed of [[live], [{ ...saved, version: 'new' }], [{ ...saved, moveId: 'new' }], [item('other')]]) {
+			actions.start('delete', [saved]);
+			vi.advanceTimersByTime(CONFIRM_MIN_MS);
+			actions.refresh(changed, true);
+			await actions.confirm();
+		}
+		actions.start('delete', [saved]);
+		vi.advanceTimersByTime(CONFIRM_MIN_MS - 1);
+		await actions.confirm();
+		expect(write).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(1);
+		await actions.confirm();
+		await actions.confirm();
+		expect(write.mock.calls).toEqual([['delete', saved]]);
+	});
+
+	it('does not resend a checked action on a fast second tap after a lost reply', async () => {
+		const sent: string[] = [];
+		const actions = createActions(async (action, row) => {
+			sent.push(action + ':' + row.slug);
+			return { ok: false, error: { kind: 'network', message: '' } };
+		});
+		actions.check([item('a')], true);
+		const result = await actions.start('archive');
+		vi.advanceTimersByTime(190);
+		await actions.start('archive');
+		expect(sent).toEqual(['archive:a']);
+		expect(result?.success).toEqual([]);
+		expect(result?.failed[0].code).toBe('UNKNOWN');
+	});
+
+	it('keeps the refusal of an interrupted replacement and offers a retry only for the other failures', async () => {
+		// The code that the server sends for an interrupted replacement (servr_server.py).
+		const actions = createActions(async (_, row) => ({
+			ok: false,
+			error: row.slug === 'a'
+				? { kind: 'status', status: 409, code: 'REPLACE_INTERRUPTED', message: '' }
+				: { kind: 'network', message: '' }
+		}));
+		actions.check([item('a'), item('b')], true);
+		const result = await actions.start('archive');
+		const codes = Object.fromEntries(result!.failed.map(({ item, code }) => [item.slug, code]));
+		expect(codes).toEqual({ a: 'REPLACE_INTERRUPTED', b: 'UNKNOWN' });
+		expect(retryable(result!).map(({ item }) => item.slug)).toEqual(['b']);
 	});
 });
 
@@ -125,7 +158,7 @@ describe('page refresh', () => {
 		expect(main.snapshot.items.map((i) => i.slug)).toEqual(['x']);
 		for (const options of asked) {
 			expect(Object.fromEntries(new URLSearchParams(options))).toEqual({
-				view: 'gallery', repo: 'repo-a', filter: 'Title', new: '1', page: '2'
+				view: 'gallery', sort: 'created', repo: 'repo-a', filter: 'Title', new: '1', page: '2'
 			});
 		}
 	});
@@ -160,22 +193,6 @@ describe('page refresh', () => {
 		await main.poll();
 		await settle();
 		expect(newOnly()).toEqual(['a', 'r']);
-	});
-
-	it('marks a row that the archive page restored: the restore asks the band read that names it', async () => {
-		const band = fakeBand(['a']);
-		await band.reader.refresh();
-		const restored = item('r', { archived: true });
-		const archive = createLiveList('archived', page([restored]), () => {}, band.reader, () => '', {
-			listItems: async () => ({ ok: true, value: page([]) }),
-			getState: async () => ({ ok: true, value: { state: 'state-2', count: 1 } })
-		});
-		const actions = createRowActions({ write: async (_action, slug) => ({ ok: true, value: { slug } }) });
-		// The server: the restored artifact is back on the main list and not opened.
-		band.unseen.push('r');
-		await pressRow(actions, archive, restored, 'restore');
-		await settle();
-		expect(band.fresh()?.has('r')).toBe(true);
 	});
 });
 

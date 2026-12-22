@@ -16,7 +16,7 @@ An offline check that passes is recorded as passed, not as platform qualificatio
 
 ## Before you start
 
-macOS uses zsh as its login shell; put all PATH and variable lines in `~/.zshrc`; reload with `exec zsh`.
+macOS uses zsh as its login shell. Each PATH and variable line of the guides follows [the PATH rule](#the-path-rule).
 
 An update needs no macOS adaptation: run [Get a new version of the kit](../../POST_INSTALL.md#get-a-new-version-of-the-kit) in zsh.
 
@@ -24,9 +24,39 @@ The examples keep the kit at `~/tenant-pi` and the profile at `~/.pi/profiles/ma
 Use `"$HOME/..."` in commands. In JSON, use the expanded absolute path, not `~` or `$HOME`.
 A kit path under `/tmp` or `$TMPDIR` must be the resolved `/private/...` form; the tests handle this on their own.
 
-The kit Node and Python ranges are `runtime.nodeRange` and `runtime.pythonRange` in `config/manifest.json`. This adaptation selects `node@24` and `python@3.12`.
-Use a native terminal and the [Apple silicon Homebrew prefix](https://docs.brew.sh/Installation), `/opt/homebrew`.
+The kit Node and Python ranges are `runtime.nodeRange` and `runtime.pythonRange` in `config/manifest.json`. [Route 1](#route-1-homebrew) selects the Homebrew formulas `node@24` and `python@3.12`. [Route 2](#route-2-one-user-without-homebrew) selects Node 24 with nvm and Python 3.12 with uv, for one user without administrator rights.
+Use a native terminal. Route 1 uses the [Apple silicon Homebrew prefix](https://docs.brew.sh/Installation), `/opt/homebrew`.
 Rosetta is not needed for the native tools listed here.
+
+### The PATH rule
+
+zsh reads these startup files:
+
+| File | Read by |
+| --- | --- |
+| `~/.zshenv` | Each zsh, also `zsh -c`, `ssh <host> <command>` and a terminal of hc |
+| `/etc/zprofile`, then `~/.zprofile` | A login shell, for example a new Terminal window or `ssh <host>` with no command |
+| `~/.zshrc` | An interactive shell |
+
+`/etc/zprofile` of macOS runs `path_helper`. It puts the folders of `/etc/paths` and `/etc/paths.d` before the folders that `~/.zshenv` added. There, `/usr/bin/python3` is Python 3.9, too old for the kit. A file in `/etc/paths.d` can also put `/opt/homebrew/bin`, with a `node` of another version, on the PATH of each user.
+
+The rule has three parts:
+
+1. `~/.zshenv` holds each PATH and variable line of this guide. The lines that select Node and Python come first. The last PATH line is:
+
+   ```sh
+   export PATH="$HOME/.local/bin:$PATH"
+   ```
+
+2. The last line of `~/.zprofile` reads `~/.zshenv` again, after `/etc/zprofile`:
+
+   ```sh
+   . "$HOME/.zshenv"
+   ```
+
+3. `~/.zshrc` holds no PATH line and no nvm line. Move such lines to `~/.zshenv`. The installer of the kit writes only its alias blocks into `~/.zshrc`.
+
+Then `~/.local/bin` comes first in each kind of shell. It holds the kit launcher `pi` and the commands of the kit modules, and on route 2 also `uv` and `python3`. So the kit launcher starts for a typed `pi`, for a program that starts `pi` by `PATH`, and for `ssh <host> pi`. [The PATH lines and the checks](#the-path-lines-and-the-checks) write the lines, and [Run install.sh](#run-installsh) checks the order.
 
 ### Package architecture
 
@@ -39,7 +69,8 @@ Check the formula for your macOS version before installing. A bottle listing doe
 | [python@3.12](https://formulae.brew.sh/api/formula/python@3.12.json) 3.12.16 | Native bottles: macOS 15, 26 and 27; none for 14 | Run the kit. |
 | [node@24](https://formulae.brew.sh/api/formula/node@24.json) 24.24.0 | Native bottles: macOS 15, 26 and 27; none for 14 | Run Pi and build optional packages. |
 | [Betterleaks](https://github.com/betterleaks/betterleaks/releases/tag/v1.9.0) 1.9.0 | The release has a `darwin_arm64` archive. The Homebrew cask `betterleaks/tap/betterleaks@1` installs the command `betterleaks-v1`. | The scanner of the scan hook. See [the scanner section](#scanner-the-betterleaks-binary). |
-| nvm with Node 24 | Not verified here; nvm is a shell version manager, not a native bottle | Optional per-user alternative to Homebrew Node; initialize nvm in `~/.zshrc`. |
+| nvm with Node 24 | nvm is a shell version manager, not a native bottle. Node 24 of nodejs.org has a `darwin-arm64` archive. | Route 2: Node for one user. `~/.zshenv` loads nvm. |
+| [uv](https://github.com/astral-sh/uv/releases/tag/0.14.0) 0.14.0 with Python 3.12 | The release has an `aarch64-apple-darwin` archive. | Route 2: Python for one user. |
 | Xcode Command Line Tools | Not verified here; Apple supplies the toolchain, not a Homebrew bottle | Compile native addons when needed. |
 | Pi and the npm modules | Pi loaded [a profile on arm64](#observed-install). This did not test each module. | Install only the modules that you want. |
 
@@ -49,45 +80,112 @@ Follow [the prerequisites](../../INSTALL.md#prerequisites) with the adaptations 
 
 Warning: installation commands change the machine. Review each command before running it.
 
-### Node and Python
+### Git, Node and Python
 
-Select Homebrew Node 24, Git and Python:
+Choose one route. Route 1 needs Homebrew. Route 2 is for a standard user without administrator rights, also over SSH only. Both routes end with [the PATH lines and the checks](#the-path-lines-and-the-checks).
+
+#### Route 1: Homebrew
+
+Install Git, Python and Node 24, and add their PATH line to `~/.zshenv`:
 
 ```sh
 brew install git python@3.12 node@24
-export PATH="/opt/homebrew/opt/node@24/bin:/opt/homebrew/opt/python@3.12/libexec/bin:/opt/homebrew/bin:$PATH"
-node --version
-python3 --version
-file "$(command -v node)"
-node -p 'process.arch'
+echo 'export PATH="/opt/homebrew/opt/node@24/bin:/opt/homebrew/opt/python@3.12/libexec/bin:/opt/homebrew/bin:$PATH"' >> "$HOME/.zshenv"
 ```
 
 Use Homebrew's installation instructions first if `brew` is missing.
 The Python path makes `python3` select this formula rather than the system Python.
-Node must report a 24.x version. The `file` output should show `arm64`; `process.arch` must print `arm64`.
-If `file` reports a symbolic link, inspect its target with `file -L "$(command -v node)"`.
-Stop on `x86_64` or `x64`; correct the terminal and tool paths rather than adding Rosetta.
 `node@24` is keg-only, so its explicit `PATH` line matters.
-The export changes this zsh only. Review adding the export line to `~/.zshrc` yourself.
 
-Alternatively, use a per-user nvm installation instead of Homebrew Node. For a home that has no nvm:
+#### Route 2: one user without Homebrew
 
-```sh
-curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.8/install.sh | PROFILE=/dev/null bash
-. "$HOME/.nvm/nvm.sh"
-nvm install 24 && nvm use 24
-```
+Each tool goes into your home folder. Each download has a pinned checksum or a checksum of its publisher.
 
-The first line installs nvm `v0.40.8` into `~/.nvm`. Before you run it, read the release page <https://github.com/nvm-sh/nvm/releases/tag/v0.40.8> and the script at the URL of the first line. The kit gives no checksum for the script.
-When `nvm` is already a command in your zsh, run the third line only.
+1. Check Git. The Git of the Apple developer tools, `/usr/bin/git`, must print a version:
 
-Choose how zsh loads nvm:
+   ```sh
+   git --version
+   ```
 
-- Option one: run the first line without `PROFILE=/dev/null`. The nvm install script then adds the nvm lines to `~/.zshrc`, never `~/.bashrc`. Run `touch ~/.zshrc` first when the file is absent. Run `exec zsh` after the install to reload the file.
-- Option two: keep `PROFILE=/dev/null`. The script prints `Profile not found` and edits no file. Run `. "$HOME/.nvm/nvm.sh"` in each zsh that runs a kit command or starts Pi.
+   If it prints no version, install the Command Line Tools of Apple with `xcode-select --install`, or ask the administrator of the Mac.
 
-Repeat the Node version and architecture checks after selecting it.
-Not verified: this nvm route on macOS with the kit.
+2. Make the folder of your commands, and go into a new empty folder for the downloads:
+
+   ```sh
+   mkdir -p "$HOME/.local/bin"
+   cd "$(mktemp -d)"
+   ```
+
+3. Install uv 0.14.0 of Astral from its GitHub release. The pinned line is the line of the archive in the file `sha256.sum` of the release. Route 2 uses its own uv, also when another user has one.
+
+   ```sh
+   curl -fsSLO https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-apple-darwin.tar.gz
+   echo '9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1  uv-aarch64-apple-darwin.tar.gz' | shasum -a 256 -c
+   tar -xzf uv-aarch64-apple-darwin.tar.gz
+   install -m 755 uv-aarch64-apple-darwin/uv uv-aarch64-apple-darwin/uvx "$HOME/.local/bin/"
+   ```
+
+   The check must print `uv-aarch64-apple-darwin.tar.gz: OK`. Stop at any other output.
+
+4. Install Python 3.12 with uv:
+
+   ```sh
+   "$HOME/.local/bin/uv" python install 3.12 --default
+   ```
+
+   uv downloads CPython of the `python-build-standalone` project of Astral. It checks each archive against the SHA-256 of its own download list. It puts `python3.12`, `python3` and `python` into `~/.local/bin`. uv 0.14.0 warns that `--default` is experimental, and that `~/.local/bin` is not on your PATH yet; the PATH lines come in a later step.
+
+5. Install nvm 0.40.8 of the `nvm-sh` project from its GitHub tag. The pinned line is the SHA-256 of `install.sh` at the tag `v0.40.8`.
+
+   ```sh
+   curl -fsSLO https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.8/install.sh
+   echo '48a0eee9a60e07422dce0eb5774754c83889570ca1ee2566c516acbe8af03a9e  install.sh' | shasum -a 256 -c
+   PROFILE=/dev/null bash install.sh
+   ```
+
+   The check must print `install.sh: OK`. The script installs nvm into `~/.nvm` from the same tag. With `PROFILE=/dev/null`, it edits no startup file; step 7 writes the lines.
+
+6. Install Node 24 with nvm:
+
+   ```sh
+   . "$HOME/.nvm/nvm.sh"
+   nvm install 24
+   ```
+
+   nvm downloads Node from nodejs.org and checks it against the `SHASUMS256.txt` of that release: the output has `Checksums matched!`. The first Node that nvm installs becomes its default.
+
+7. Add the nvm lines to `~/.zshenv`:
+
+   ```sh
+   printf '%s\n' 'export NVM_DIR="$HOME/.nvm"' '[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"' >> "$HOME/.zshenv"
+   ```
+
+   Each zsh then loads nvm and its default Node, also `zsh -c` and `ssh <host> <command>`. Observed on Apple silicon: each zsh start then takes about 0.3 seconds longer.
+
+#### The PATH lines and the checks
+
+1. Add the last lines of [the PATH rule](#the-path-rule):
+
+   ```sh
+   echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.zshenv"
+   echo '. "$HOME/.zshenv"' >> "$HOME/.zprofile"
+   ```
+
+2. Open a new Terminal window, or run `exec zsh -l`. The new shell reads the files.
+
+3. Check the tools:
+
+   ```sh
+   git --version
+   python3 --version
+   node --version
+   file "$(command -v node)"
+   node -p 'process.arch'
+   ```
+
+   Python must report a 3.12 version, and Node a 24.x version. The `file` output should show `arm64`; `process.arch` must print `arm64`.
+   If `file` reports a symbolic link, inspect its target with `file -L "$(command -v node)"`.
+   Stop on `x86_64` or `x64`; correct the terminal and tool paths rather than adding Rosetta.
 
 ### Clone the kit and install Pi
 
@@ -98,7 +196,7 @@ Warning: a global install can replace the `pi` command that other profiles use.
 Use the npm command in [the prerequisites](../../INSTALL.md#prerequisites).
 Put `--prefix "$HOME/.npm-global"` before `--` for a separate install.
 Run the command from `"$HOME/tenant-pi"`.
-If you use that prefix, run `export PATH="$HOME/.npm-global/bin:$PATH"` before the version check.
+If you use that prefix, put the line `export PATH="$HOME/.npm-global/bin:$PATH"` into `~/.zshenv` above its `~/.local/bin` line, and open a new shell before the version check.
 Do not run npm with `sudo`.
 Then run `python3 scripts/check_runtime.py`.
 
@@ -110,7 +208,16 @@ It resolves `/tmp` and `/var` links on its own, so a profile under `/tmp` is che
 The kit edits the selected shell startup file after approval.
 With `--shell none`, it leaves that file alone. It also leaves all launchers and aliases alone.
 With `--shell zsh`, the kit manages [aliases](../../INSTALL.md#default-commands) for `pi`, `pi-core` and the profile name.
-For optional commands such as `servr` and `okknow`, add `export PATH="$PATH:$HOME/.local/bin"` to `~/.zshrc`. Open a new interactive shell to load the aliases and the updated `PATH`.
+The installer links the kit launcher and the commands of the modules, such as `servr` and `okknow`, into `~/.local/bin`. Open a new shell to load the aliases.
+Then check the order of [the PATH rule](#the-path-rule). Each command must print the path `~/.local/bin/pi` of your home:
+
+```sh
+whence -p pi
+zsh -c 'whence -p pi'
+zsh -lc 'whence -p pi'
+```
+
+From another computer, `ssh <host> 'whence -p pi'` must print the same path.
 
 ## Optional modules
 
@@ -120,10 +227,13 @@ For `aws-core`, run `brew install uv` first. The [AWS MCP server](aws-agent-tool
 
 Use `computer-use-macos` instead of the Linux-only `computer-use`. On macOS, `install.sh --with computer-use` stops before its first write. Read [computer use on macOS](modules.md#computer-use-on-macos) first.
 
-Warning: the model provider receives screenshots, accessibility text and typed text. Cua Driver sends telemetry by default.
+Warning: Screenshots, interface text and typed text can reach the model provider. The tools do not ask before each action.
 
-The install asks for no macOS grant. The first desktop tool call can prompt for Accessibility and Screen Recording for `CuaDriver.app`.
-Not verified: the desktop tools and the macOS grants.
+The module needs macOS 14 or later. The installer starts no helper and asks for no grant.
+
+Warning: Setup can replace `pi-computer-use.app`. In terminal UI and RPC modes, Pi can request Accessibility and Screen Recording before any tool call.
+
+Not verified on a Mac: installation, grants, input or screenshots.
 
 Warning: The upgrade examples below turn off AWS modules that the kit installed. Include each AWS module you want to keep in `--with`. Keep `aws-core` for the AWS MCP server.
 
@@ -133,7 +243,7 @@ Install the module into an existing profile in zsh:
 ./install.sh --upgrade main --shell zsh --with computer-use-macos
 ```
 
-For OpenKnowledge, install the `okknow` module into an existing profile. Set the origin of your own OpenKnowledge server and the two credential variables in `~/.zshrc` first, then start a new shell:
+For OpenKnowledge, install the `okknow` module into an existing profile. Set the origin of your own OpenKnowledge server and the two credential variables in `~/.zshenv` first ([the PATH rule](#the-path-rule)), then start a new shell:
 
 ```sh
 export OKKNOW_ORIGIN='https://ok.example.com'
@@ -169,6 +279,16 @@ The local server [servr](../../packages/servr/README.md) provides Artifactr on m
 
 Warning: Do not set a public origin on a shared Mac. Other local users could read Walkr sessions, submit answers and delete archived sessions without signing in.
 
+Before the first `servr start` over SSH, or for a user who never logged in at the screen of the Mac, choose the file key store:
+
+```sh
+servr setup --key-store file
+```
+
+The default store on macOS is the login Keychain. Without an unlocked login Keychain, `servr start` exits with code 6 and starts no server. The file store keeps the key in `~/.config/tenant-servr/admin-key` with mode 0600. See [the login](modules.md#local-server).
+
+`artifactr upload` scans each file with Betterleaks 1.9.0 first. Install it by [the scanner section](#scanner-the-betterleaks-binary) before the first upload. Without it, the upload exits with code 5 and stores nothing.
+
 Run `servr start` by hand after each login.
 On macOS, `servr off` leaves the live Walkr server running. By default, that server stops by itself after 45 minutes without use.
 
@@ -185,7 +305,7 @@ Choose one of two routes: the release archive or the Homebrew cask. Run each ste
 Follow [Install Betterleaks](../secret-handling.md#install-betterleaks) with its macOS differences: the `darwin_arm64` archive, `shasum -a 256 -c` and no check of the extracted binary. Then use these differences in zsh:
 
 - Install the binary into a directory of your own: `mkdir -p "$HOME/.local/bin"`, then `install -m 755 betterleaks "$HOME/.local/bin/betterleaks"`.
-- Add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc`, and run `exec zsh`. Then `command -v betterleaks` must print the path of the binary.
+- [The PATH rule](#the-path-rule) puts `~/.local/bin` on `PATH`. In a new shell, `command -v betterleaks` must print the path of the binary.
 
 Check the version with `betterleaks version`. The [macOS trial](#trial-with-a-temporary-home-directory) used this route.
 The archive supplied Betterleaks 1.9.0. The tree scan passed.
@@ -201,7 +321,7 @@ Not verified: macOS Gatekeeper accepts the binary without a prompt.
 
    The cask installs the command `betterleaks-v1`, not `betterleaks`.
 
-2. Name the command for the scan. Add this line to `~/.zshrc`:
+2. Name the command for the scan. Add this line to `~/.zshenv` ([the PATH rule](#the-path-rule)):
 
    ```sh
    export BETTERLEAKS_BIN=betterleaks-v1
@@ -230,13 +350,13 @@ scripts/scan.sh --level fail tree
 ```
 
 The command must end with exit code 0. Exit code 2 shows a missing binary or another version.
-Keep `PATH` or `BETTERLEAKS_BIN` in the zsh that runs Git hooks. In kitty on macOS, this is the zsh of the window.
+Keep `PATH` or `BETTERLEAKS_BIN` in the zsh that runs Git hooks: [the PATH rule](#the-path-rule) gives them to each zsh.
 Not verified: a complete scan-hook run on macOS.
 A failure leaves the scan `blocked`; do not skip the hook.
 
 ## First start
 
-Start Pi from a terminal. An app that you open from Finder or the Dock does not read `~/.zshrc`.
+Start Pi from a terminal. An app that you open from Finder or the Dock does not read the zsh startup files.
 If you use the [Tenantext gateway](../../INSTALL.md#first-start), export its URL and key in the zsh that starts Pi.
 
 For the default profile, run `pi`. For another profile, run its named launcher.
@@ -250,22 +370,27 @@ Replace `/absolute/path/to/pi` with its path:
 env -u PI_CODING_AGENT_SESSION_DIR PI_CODING_AGENT_DIR="$HOME/.pi/profiles/main" /absolute/path/to/pi
 ```
 
+<!-- edition:full -->
 ### Claude Code
 
 The kit supports a [Claude Code login in the macOS Keychain](../../packages/tenantext/docs/claude-accounts.md). Use your normal macOS home directory.
+<!-- /edition:full -->
 
 ### Herdr
 
 In a terminal of the Herdr app, the Herdr skill supports [coordinator handoff](../../packages/tenantext/skills/herdr/SPAWN.md#coordinator-handoff) and the task ledger.
 The new coordinator uses the ledger to collect replies to earlier tasks.
 A running job in the coordinator's terminal blocks the handoff until the job ends.
+Without the app, start the coordinator in a terminal of hc with the labels of a space: see [section 3a of the Herdr skill](../../packages/tenantext/skills/herdr/SPAWN.md#3a-in-a-pane-of-the-herdr-app).
 
 Warning: To proceed sooner, name the job and agree to let it stop when the terminal closes.
 
+<!-- edition:full -->
 With the Herdr skill in agy, the kit adds a sandbox rule that lets `hc` reach herdr-core.
 On macOS, herdr-core keeps its sockets in its state folder, `<state home>/herdr-core`.
 So on macOS the rule opens the whole state folder of herdr-core: `machines.json`, the exec records and the files.
 On Linux the rule opens only the runtime folder of herdr-core, which holds the sockets.
+<!-- /edition:full -->
 
 ## Test
 
@@ -309,9 +434,18 @@ Pi installed `fd` and `rg` in the profile. The temporary home had no `~/.pi/agen
 Not verified in this trial: a clean macOS user, a model reply, optional services or desktop control.
 The trial did not cover a new Homebrew install, nvm, the Betterleaks cask or the publish check.
 
+### Trial of route 2
+
+A standard user without administrator rights on macOS 27.3 followed [route 2](#route-2-one-user-without-homebrew), the clone of the core edition tag `core/20261220-30f1ec3` and the Pi install in a scratch home. It did so one time in new login shells, and one time with `zsh -c` only.
+The user got uv 0.14.0, Python 3.12.16, nvm 0.40.8, Node 24.24.0 and Pi 1.10.0. `scripts/check_runtime.py` reported `match` for each.
+After `./install.sh --shell zsh`, each order check of [Run install.sh](#run-installsh) printed `~/.local/bin/pi`. A `zsh -c` with the environment of an SSH command started the kit launcher.
+Without the line of `~/.zprofile`, a login shell found `/usr/bin/python3` (Python 3.9.6) and a Node 26 in `/opt/homebrew/bin`.
+
+Not verified in this trial: a real `ssh <host> <command>` into the scratch home, a model reply, and a Mac without the Command Line Tools.
+
 ### Observed install
 
-Observed on Apple silicon with the versions below. This was not Gate 6.
+Observed on Apple silicon with the versions below. This was not Gate 6. The trial used the previous macOS desktop package, not the current pin.
 
 | Item | Observation |
 | --- | --- |

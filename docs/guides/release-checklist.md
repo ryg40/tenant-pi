@@ -53,6 +53,7 @@ A later check treats leftover copies as existing installations.
 | 5. Scanner | Both classes: record the snapshot-range pre-push lines at level `fail`. Full only: also run `scripts/scan.sh all` and require exit 0. | Yes |
 | 6. Clean Linux core trial | A core install on a clean Linux user: each step of INSTALL.md, with the first start recorded. Patch carries forward the last full record. | Full |
 | 7. Optional live services | Each optional module, the gateway and each MCP server: passed, failed, blocked or not run. Patch carries forward the last full record. | Report only |
+| Coordinator handoff | One real handoff, as [the live coordinator handoff](#the-live-coordinator-handoff) says | Yes | <!-- edition:full-line -->
 
 Gate 1 replaces the former gates 1 to 4 with one check set and one stamp record.
 Gates 5 to 7 keep their numbers.
@@ -90,6 +91,134 @@ A release note names each optional module, route and service with its result. Th
 
 Do not write "all modules work" when only the core trial ran. Do not describe a documentation review or an offline qualification as a live installation.
 
+### Core test user on macOS
+
+This step is fixed: do it before each release of the core edition. A separate standard user of a Mac gets the finished core snapshot and the finished core of the terminal server (`tenant-herdr-core`) before they are public. After the publication, the same user gets the update from GitHub by the public guide.
+
+The test user:
+
+- is a standard user, not an administrator, with its own home folder;
+- is reached by SSH with a key only;
+- holds only the core of the kit and the core of the terminal server, no other kit clone, Pi profile or credential of yours;
+- has no real `claude` and no real `agy` program: the stubs of the list below stand in for them.
+
+Create the user one time. As the administrator of the Mac, run these commands in Terminal. `sysadminctl` asks for the password of the new user:
+
+```sh
+sudo sysadminctl -addUser <user> -fullName '<full name>' -shell /bin/zsh -password -
+[ -d /Users/<user> ] || sudo createhomedir -c -u <user>
+```
+
+When Remote Login allows only some users (System Settings, General, Sharing, Remote Login, "Allow access for"), add the new user to that list, or run `sudo dseditgroup -o edit -a <user> -t user com.apple.access_ssh`. Then put your public SSH key into `~/.ssh/authorized_keys` of the user: mode 600, in a folder `~/.ssh` with mode 700.
+
+#### The list that must pass
+
+Record each item as passed, failed, blocked or not run, with the command and the versions.
+
+1. Clean installation: follow [INSTALL.md](../../INSTALL.md) from the prerequisites. Select at least `servr`, `walkr` and `agent-mail`. Record the output of `scripts/check_runtime.py`. Then run the installer a second time, as an upgrade with the same modules and with the stub programs on, for example `./install.sh --upgrade main --shell zsh --with servr,walkr,agent-mail --yes`. The stub log `~/harness-calls.log` stays absent. An earlier core called `claude` only in its second run.
+2. Start of Pi: the profile starts with no extension error.
+3. Answers of a model: log in with `/login`, then send the fixed prompt of step 2 in [the verify steps of the provider guide](providers.md#verify). The reply holds `43`. A Google AI Ultra plan is the stand-in for GitHub Copilot.
+4. A coordinator with a worker and a reviewer: in a space of the terminal server, a Pi coordinator starts a worker and a reviewer with the herdr skill. The worker makes one small change, the reviewer reviews it, and the coordinator collects both results.
+5. One handoff: the coordinator runs `/handoff_coordinator`. The new coordinator takes the work, and the old pane closes.
+6. The Servr pages: `servr setup --key-store file` first, because over SSH the user has no unlocked login Keychain ([the macOS guide](macos.md#local-server-and-walkr)). Then `servr start`, sign in and open the root page and each section that it links: Artifactr, Walkr, Travelr and Configuratr. Configuratr shows one column, for Pi.
+7. Walkr: a compare page with two options; the pick reaches the agent.
+8. Artifactr: the agent stores one Markdown file with `artifactr`, and its view link opens.
+9. Agent mail: with a test repository of your tracker and a token that reaches only that repository, send one mail and read it with `agent_mail.py check`.
+10. No call of `claude` or `agy`. In run 1, the stub log of the next part is absent, and `~/.claude` and `~/.gemini` do not exist. In run 2, the check of step 4 of that run passes.
+
+Before item 1, put the stub programs into `~/.local/bin`. Each one records its call and fails:
+
+```sh
+mkdir -p ~/.local/bin
+for name in claude claude1 claude2 claude3 agy; do
+  printf '%s\n' '#!/bin/sh' 'echo "$0 $*" >> "$HOME/harness-calls.log"' 'exit 1' > ~/.local/bin/$name
+  chmod 755 ~/.local/bin/$name
+done
+```
+
+[The PATH rule](macos.md#the-path-rule) puts `~/.local/bin` first on `PATH` in each kind of zsh. So the stubs come before a `claude` or an `agy` of the administrator, for example in `/opt/homebrew/bin`. Check it in a login zsh and in a non-login zsh: `command -v claude agy` prints two paths in `~/.local/bin`.
+
+For item 10 of run 1, run this check. It prints `no harness call` only when the three paths are absent:
+
+```sh
+test ! -e ~/harness-calls.log && test ! -e ~/.claude && test ! -e ~/.gemini && echo 'no harness call'
+```
+
+#### Run 1: the candidate, before the publication
+
+1. Reset the user (see below).
+2. Take the core snapshot of step 3 of [the publish steps](#publish-steps), built with `--edition core` and `--no-push`. Record its commit, the candidate, with `git rev-parse portable-core`. Make a Git bundle of the same branch, and one of the finished candidate of the terminal server in its own repository:
+
+   ```sh
+   bundles=$(mktemp -d)
+   git bundle create "$bundles/tenant-pi-core.bundle" portable-core
+   git bundle verify "$bundles/tenant-pi-core.bundle"
+   ```
+
+3. Copy the bundles to the home of the test user with `scp`.
+4. As the test user, clone the kit from its bundle, and install the terminal server from its bundle by its own guide:
+
+   ```sh
+   git clone --branch portable-core ~/tenant-pi-core.bundle ~/tenant-pi-core
+   ```
+
+   `git -C ~/tenant-pi-core rev-parse HEAD` must print the recorded candidate. Another commit stops the run.
+5. Pass the list from item 1. A failed item stops the release.
+
+#### Run 2: the update from GitHub, after the publication
+
+1. Reset the user.
+2. As the test user, install the last release before this one of both programs from GitHub by the public guides, with the modules of run 1: the kit and the terminal server. For the kit, clone the public repository, move `main` to the tag of that release, then install:
+
+   ```sh
+   git clone https://github.com/<account>/tenant-pi-core.git ~/tenant-pi-core
+   git -C ~/tenant-pi-core reset --hard <tag of the release before this one>
+   ```
+
+3. Pass items 2 and 3 of the list on that release.
+4. Directly before the update, record the files and links below `~/.claude` and `~/.gemini` and the stub log. An older release can leave them; leave them in place:
+
+   ```sh
+   state() { ls -lRA ~/.claude ~/.gemini; find ~/.claude ~/.gemini -type f -exec shasum -a 256 {} + | sort; cat ~/harness-calls.log; } 2>/dev/null
+   state > ~/before-update.txt
+   ```
+
+   After step 6, `state | diff ~/before-update.txt - && echo 'no new harness call'` must print `no new harness call`: no new call and no change after the update.
+5. Update to the new release by [UPDATE.md](../../UPDATE.md): `git pull`, the refresh of the installed copies, and `/reload`. Update the terminal server by its own guide.
+6. Pass the list from item 2. A failed item stops the release entry.
+
+#### Reset the user between two runs
+
+Warning: the commands below delete each file of the test user except its SSH keys. Run them only as the test user, never as your own user.
+
+1. Stop the programs of the run: `servr off`, the terminal server by its guide, and each Pi session.
+2. Unload each launch agent that the run wrote: `launchctl bootout gui/$(id -u) <file>` for each such file in `~/Library/LaunchAgents`.
+3. Check with `ps -u "$USER"` that only your SSH session is left.
+4. Remove each file of the home except `~/.ssh`:
+
+   ```sh
+   cd ~ && find . -mindepth 1 -maxdepth 1 ! -name .ssh -exec rm -rf {} +
+   ```
+
+5. Check with `ls -A ~` that only `.ssh` is left. Then put the stub programs in place again.
+
+The reset also removes the model login and the Node and Pi that the user installed in its home. Log in again in each run. When a check of the reset fails, delete the user with `sysadminctl -deleteUser` as the administrator and create it again.
+
+Not tested: a real GitHub Copilot login, the answers of its models and the reading of its quota meter. Say so in the release text of the core.
+
+<!-- edition:full -->
+
+### The live coordinator handoff
+
+Each release needs one real handoff of a Claude Code coordinator in a terminal of the Herdr app. A change to the job scan of `handoff.py`, or to its close of the old pane, also needs it before the merge.
+
+1. Before the handoff, give the old coordinator one open task wait that a shell script started, and one long background command that writes to a file.
+2. After the handoff, check `handoffs.jsonl`: the cleanup row of the attempt is `removed`, at most 30 seconds after the work delivery.
+3. Check that the new coordinator follows the same wait, with the same deadline.
+4. Check that the background command still runs.
+
+Record each check as passed, failed, blocked or not run.
+
 ### Downstream VM trial
 
 Use the full edition on an Apple silicon Mac with Python 3.11+, devvm 0.2.0-rc.1, Lima and Colima.
@@ -117,6 +246,7 @@ Reset before changing tags or retrying a partial install.
 On failure, `test` saves filtered Pi sessions and recent OpenViking logs in `~/vms/core-test-logs/<UTC time>-<run>/` when safe.
 `reset` keeps these private logs. The owner deletes them after review.
 Type `core-test` to confirm deletion or use `reset --yes` for unattended cleanup.
+<!-- /edition:full -->
 
 ## Platforms that are not qualified
 
@@ -146,18 +276,19 @@ Each run needs a record with the exact commands, the versions, and each check as
    python3 scripts/publish_portable.py --no-push --class patch
    ```
 
+   For the core edition, add `--edition core --remote <remote of the core repository>`. That run builds the branch `portable-core`. The inspection, the bundle, the scan and the test user take that branch.
    The publisher prints the matching stamp without repeating the check set. It prints the path of the draft notes, `notes: <path>`. Keep the notes outside the checkout.
-   The publisher first reads the published head of the remote. It stops before the long checks when the local `portable` is not that head, when a local `portable/*` tag points at an unpublished snapshot on that head, for example after a rejected snapshot, or when it cannot read the remote. Run the command that the stop line names, then build again. See [the history rules](../publishing.md#history) for `--skip-chain-check`.
+   The publisher first reads the published head of the remote. It stops before the long checks when the local snapshot branch (`portable`, or `portable-core` for the core edition) is not that head, when a local tag of the edition (`portable/*`, or `core/*` for the core edition) points at an unpublished snapshot on that head, for example after a rejected snapshot, or when it cannot read the remote. Run the command that the stop line names, then build again. See [the history rules](../publishing.md#history) for `--skip-chain-check`.
 
-4. Inspect the snapshot: `git show portable --stat`. Check each new file against the [publish set rules](../publishing.md#adding-a-file-to-the-portable-set) and [the public reader rules](../publishing.md#public-reader-rules). Reviewers read each added file as readers without access to the private development repository: names, paths, tracker references, service choices, historical claims, licenses and provenance, not only scanner matches.
-   When the review rejects the snapshot, move the local `portable` back to the published head and delete the local tag of the snapshot before the next build. Until you do, each build of a changed publish set stops before the long checks. A push run of an unchanged tree passes with `no change` and pushes the rejected snapshot, so do not run it. The stop line names the commands: `git branch -f portable <published head>` and `git tag -d <tag>`.
+4. Inspect the snapshot: `git show portable --stat`, or `git show portable-core --stat` for the core edition. Check each new file against the [publish set rules](../publishing.md#adding-a-file-to-the-portable-set) and [the public reader rules](../publishing.md#public-reader-rules). Reviewers read each added file as readers without access to the private development repository: names, paths, tracker references, service choices, historical claims, licenses and provenance, not only scanner matches.
+   When the review rejects the snapshot, move the local snapshot branch (`portable`, or `portable-core` for the core edition) back to the published head and delete the local tag of the snapshot (`portable/*`, or `core/*` for the core edition) before the next build. Until you do, each build of a changed publish set stops before the long checks. A push run of an unchanged tree passes with `no change` and pushes the rejected snapshot, so do not run it. The stop line names the commands: `git branch -f <snapshot branch> <published head>` and `git tag -d <tag>`.
 5. Scan the snapshot commit locally with CodeQL before any push:
 
    ```sh
    python3 scripts/codeql_scan.py --ref portable --edition full
    ```
 
-   For the core edition, run `python3 scripts/codeql_scan.py --ref portable-core --edition core`.
+   For the core edition, run `python3 scripts/codeql_scan.py --ref portable-core --edition core`. Then do run 1 of [the core test user on macOS](#core-test-user-on-macos) with this snapshot.
    The script exports only the MIT-licensed publish set into a temporary folder and runs offline with `--no-download`.
    It requires the pinned CodeQL CLI bundle `2.27.7` (`codeql-bundle-v2.27.7`, `CODEQL_VERSION` in `scripts/codeql_scan.py`) unpacked at `~/.cache/codeql/v2.27.7/codeql` (override with `--bundle`; on macOS, unpack `codeql-bundle-osx64.tar.gz`, because macOS `tar` cannot read `.tar.zst`).
    Rule: require exit 0 and `0 result(s)` for each edition. Exit 2 or 3 means no complete scan. Stop and fix the cause.
@@ -168,10 +299,10 @@ Each run needs a record with the exact commands, the versions, and each check as
    python3 scripts/publish_portable.py --class patch
    ```
 
-   Use the same class on both runs. The second run reads the same stamp and does not repeat the check set.
+   For the core edition, add the same `--edition core --remote <remote of the core repository>`. Use the same class on both runs. The second run reads the same stamp and does not repeat the check set.
    It writes a new notes file with the push record. Use that file for the release entry.
    A changed tree or client needs a new full check set and snapshot review before approval.
-   The publisher pushes only the branch `portable` and the tag of this snapshot. When you also keep the snapshot on the development remote, push the same branch and tag there by name. Never use `git push --follow-tags`.
+   The publisher pushes only the snapshot branch (`portable`, or `portable-core` for the core edition) and the tag of this snapshot. When you also keep the snapshot on the development remote, push the same branch and tag there by name. Never use `git push --follow-tags`.
    Then check with `git ls-remote` that each remote resolves the tag to the snapshot commit. Check that the visibility of the publication repository matches the approved visibility; portable content does not imply a public repository.
 
 7. Wait for the CI run of the snapshot on GitHub: the workflow "Offline checks" ([continuous integration](../publishing.md#continuous-integration)). Both matrix jobs, Linux and macOS, must pass before you create the release entry. A failed job stops the release entry.
@@ -182,6 +313,7 @@ Each run needs a record with the exact commands, the versions, and each check as
    ```
 
    No new open alert may exist before the release entry. Fix a new alert in the code and build a new snapshot; a dismissal on GitHub is the last choice, because it does not travel with the code. Each dismissal requires the maintainer's approval and a reason for that alert.
+   For the core edition, do run 2 of [the core test user on macOS](#core-test-user-on-macos) before the release entry.
 8. Review [the release notes](#release-notes) from the publisher after the last gate. Fill the placeholders and publish the entry on the tag. Keep the tested snapshot unchanged.
 9. Update the documentation site of the kit, if you maintain one: set the new tag in its version file and update the pages that changed.
 
@@ -215,6 +347,7 @@ The snapshot holds no notes file, because a later file changes the tested tree.
 - The skipped-test count depends on the client. Record the count and the client from the check result, not from another client.
 - Check the notes against [the public reader rules](../publishing.md#public-reader-rules) before you create the entry. The publish check does not read them, because they are not in the publish set.
 - The release entry is Markdown: each list item is one line on the release page.
+- The notes of the core edition name the stand-in provider of the core test user and say what was not tested: a GitHub Copilot login, the answers of its models and its quota meter.
 
 Warning: a list of changes that you copy from commit messages can hold references to a private tracker. Check the list against the public reader rules.
 

@@ -41,7 +41,7 @@ export type Section = {
 export const SECTIONS: readonly Section[] = [
 	{ id: 'artifactr', href: '/artifactr', label: 'Artifactr', prefix: '/artifactr', group: 'Live' },
 	{ id: 'walkr', href: '/walkr', label: 'Walkr', prefix: '/walkr', group: 'Live' },
-	...(HAS_CHAT ? [{ id: 'chat', href: '/chat', label: 'Chatr', prefix: '/chat', group: 'Live' as const, head: 'chat' as const }] : []),
+	...(HAS_CHAT ? [{ id: 'chat', href: '/chat', label: 'Commandr', prefix: '/chat', group: 'Live' as const, head: 'chat' as const }] : []),
 	{ id: 'configuratr', href: '/configuratr', label: 'Configuratr', prefix: '/configuratr', group: 'Preview' },
 	{ id: 'travelr', href: '/travelr', label: 'Travelr', prefix: '/travelr', group: 'Preview' },
 	{ id: 'memory', href: '/memory/', label: 'Memory', prefix: '/memory', group: 'Preview' }

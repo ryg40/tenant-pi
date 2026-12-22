@@ -1,10 +1,10 @@
 <script lang="ts">
-	import type { TravelrIssue } from '../../client/travelr.ts';
-	import { formatDateShort, isExternalHref, plural, safeHref } from '../format.ts';
+	import type { TravelrIssue, TravelrProposal } from '../../client/travelr.ts';
+	import { formatDateShort, plural } from '../format.ts';
+	import IssueLink from './IssueLink.svelte';
 	import SourceRef from './SourceRef.svelte';
 
-	let { issue }: { issue: TravelrIssue } = $props();
-	const href = $derived(safeHref(issue.href));
+	let { issue, drafts = [] }: { issue: TravelrIssue; drafts?: readonly TravelrProposal[] } = $props();
 	const dateShort = $derived(formatDateShort(issue.updatedAt) || issue.updatedAt);
 	const staleClass = $derived(
 		issue.stale?.kind === 'merged'
@@ -15,20 +15,9 @@
 	);
 </script>
 
-<li class="issue-row">
+<li class="issue-row" data-stale={issue.stale?.kind}>
 	<div class="issue-row-main">
-		{#if href}
-			<a
-				class="issue-num-link"
-				{href}
-				target={isExternalHref(href) ? '_blank' : undefined}
-				rel={isExternalHref(href) ? 'noopener noreferrer' : undefined}
-			>
-				#{issue.number}
-			</a>
-		{:else}
-			<span class="issue-num-plain">#{issue.number}</span>
-		{/if}
+		<IssueLink href={issue.href} number={issue.number} />
 		<span class="issue-state-pill {issue.state}">{issue.state}</span>
 		<span class="issue-title">{issue.title}</span>
 		{#if issue.proposedLink}
@@ -36,6 +25,10 @@
 		{/if}
 		{#each issue.labels as label (label)}
 			<span class="issue-label">{label}</span>
+		{/each}
+		{#each drafts as draft}
+			<span class="prop-kind" class:kind-close={draft.kind === 'close with evidence'}
+				class:kind-rewrite={draft.kind === 'new text'}>Draft: {draft.kind}</span>
 		{/each}
 		<span class="mute">
 			{plural(issue.comments, 'comment')}

@@ -1,7 +1,8 @@
 """The skill switches of the Configuratr page: turn a kit skill on or off for one harness, on the local address.
 
 A request names each row by the kit folder path of a skill as the page lists it (configuratr_page.skills), a harness
-(`claude`, `pi` or `agy`) and the new state. The server takes each place, the kit folder and the link target from its
+(`claude`, `pi` or `agy`, as far as this edition of the kit has it: configuratr_page.skill_harnesses) and the new
+state. The server takes each place, the kit folder and the link target from its
 own data (configuratr_page.places and skills), never from the request, and refuses a value that is not on the list.
 
 - Claude Code (~/.claude/skills) and agy (~/.gemini/config/skills): Save removes an entry only when it is a link whose
@@ -48,7 +49,6 @@ import stat
 import configuratr_page as page
 import configuratr_write as write
 
-HARNESSES = page.SKILL_HARNESSES
 # The link places of the kit skills: the links of install.sh (Claude Code) and of the agy installer of the full edition (agy).
 LINK_PLACES = {'claude': ('.claude', 'skills'), 'agy': ('.gemini', 'config', 'skills')}
 # The off record of the skills that Save turned off for Claude Code and agy, below the home folder: the folder of the
@@ -81,8 +81,7 @@ def listing(folder):
 
 
 def token(state, raw):
-    places = (state['places']['claude'], state['places']['agy'], state['profile'] / 'skills',
-              state['home'] / '.agents' / 'skills')
+    places = (*state['places'].values(), state['profile'] / 'skills', state['home'] / '.agents' / 'skills')
     off = state['off']
     facts = json.dumps([[str(folder), listing(folder)] for folder in places]
                        + [[str(off['path']), off['raw'].hex() if off['raw'] is not None else None]]).encode()
@@ -112,16 +111,19 @@ def read(config, home=None):
     settings = {key: pi['data'].get(key) for key in ('packages', 'skills')}
     state = {'kit': kit, 'profile': profile, 'home': home, 'pi': pi, 'walkr': page.real(kit / 'packages' / 'walkr'),
              'view': page.pi_places(profile, home, settings),
-             'places': {harness: home.joinpath(*parts) for harness, parts in LINK_PLACES.items()}}
+             # An edition without the harness reads no place of it.
+             'places': {harness: home.joinpath(*parts) for harness, parts in LINK_PLACES.items()
+                        if harness in page.skill_harnesses()}}
     state['found'] = {harness: [(entry, page.real(entry)) for entry in page.entries(folder)]
                       for harness, folder in state['places'].items()}
     state['off'] = off_read(home)
     state['rows'] = page.skills(kit, home, profile, settings, {}, {})
+    state['columns'] = page.skill_harnesses()
     for row in state['rows']:
         row['folder'] = page.real(kit / row['path']) or kit / row['path']
-        row['locks'] = {harness: lock_note(state, row, harness) for harness in HARNESSES}
+        row['locks'] = {harness: lock_note(state, row, harness) for harness in state['columns']}
     # Two kit skills with the same folder name add the same link: each free cell of them gets a hint (see plan).
-    for harness in LINK_PLACES:
+    for harness in (one for one in LINK_PLACES if one in state['columns']):
         free = {}
         for row in state['rows']:
             if not row['locks'][harness] and not row['links'][harness]:
@@ -143,7 +145,7 @@ def annotate(data, config, home=None):
     for skill in data['skills']:
         found = rows.get(skill['path'])
         if found is None:
-            skill['locks'] = {harness: 'The kit changed. Load the page again.' for harness in HARNESSES}
+            skill['locks'] = {harness: 'The kit changed. Load the page again.' for harness in state['columns']}
             continue
         skill['links'], skill['locks'], skill['hints'] = found['links'], found['locks'], found.get('hints', {})
     data['skillsVersion'] = state['version']
@@ -363,16 +365,20 @@ def off_read(home):
 
 
 def off_note(state):
-    """The line of the page about the off record."""
+    """The line of the page about the off record, or None in an edition with no harness of the record."""
     off = state['off']
     where = shown(state, off['path'])
+    harnesses = [harness for harness in LINK_PLACES if harness in state['columns']]
+    if not harnesses:
+        return None
     if off['error']:
         return (f'The off record {where} cannot be used: {off["error"]}. No skill counts as turned off for an install, '
-                'and a Save of a Claude Code or agy box is refused until you fix or move the file.')
+                f'and a Save of a {" or ".join(page.HARNESS_LABELS[harness] for harness in harnesses)} box is refused '
+                'until you fix or move the file.')
     if off['raw'] is None:
         return f'The off record {where} does not exist: no skill is turned off for an install.'
     parts = [f'{page.HARNESS_LABELS[harness]}: {", ".join(sorted(off["names"][harness]))}'
-             for harness in LINK_PLACES if off['names'][harness]]
+             for harness in harnesses if off['names'][harness]]
     return f'The off record {where} names ' + ('; '.join(parts) if parts else 'no skill') + '.'
 
 
@@ -416,10 +422,15 @@ def check_shape(body):
     changes = body.get('changes')
     if type(changes) is not list or not changes:
         raise write.bad('changes must be a list of rows.')
+    columns = page.skill_harnesses()
+    names = ', '.join(columns[:-1]) + ' or ' + columns[-1] if len(columns) > 1 else columns[0]
     for item in changes:
+        harness = item.get('harness') if type(item) is dict else None
+        if isinstance(harness, str) and harness in page.HARNESS_LABELS and harness not in columns:
+            raise write.bad(page.not_in_edition(harness))
         if (type(item) is not dict or set(item) != CHANGE_KEYS or type(item['skill']) is not str
-                or item['harness'] not in HARNESSES or type(item['on']) is not bool):
-            raise write.bad('Each change holds skill (a kit folder of the list), harness (claude, pi or agy) and on '
+                or harness not in columns or type(item['on']) is not bool):
+            raise write.bad(f'Each change holds skill (a kit folder of the list), harness ({names}) and on '
                             '(true or false).')
     if len({(item['skill'], item['harness']) for item in changes}) != len(changes):
         raise write.bad('A change names a row twice.')

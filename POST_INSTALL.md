@@ -4,7 +4,8 @@ This page is for the time after [the install](INSTALL.md). Each task below is on
 
 ## Get a new version of the kit
 
-Run `git pull` in the clone, then type `/reload` in each Pi session. See [UPDATE.md](UPDATE.md).
+Start [the update steps](UPDATE.md#get-the-changes) with `git pull` in the clone. [Refresh installed copies](UPDATE.md#refresh-installed-copies), including the Walkr skills. Then type `/reload` in each Pi session.
+In the full edition, the refresh also covers the Claude Code plugins. <!-- edition:full-line -->
 
 ## Add or remove an optional module
 
@@ -29,10 +30,13 @@ Use `/login`, `/model` and `/scoped-models` inside Pi. Press `Ctrl+S` in `/model
 
 ## A template of the kit changed
 
-`install.sh` copies the whole `settings.json` and `models.json` templates only when the files are absent, so a profile keeps the copy of its install. An upgrade can still add or change single settings. An upgrade adds `"theme": "dark"` when the profile has no `theme` key: the reply colors of the kit, amber headings and violet inline code. A `theme` of your own stays. Compare the files by hand, and copy a change that you want:
+`install.sh` copies the whole `settings.json` and `models.json` templates only when the files are absent, so a profile keeps the copy of its install. An upgrade can still add or change single settings. An upgrade adds `"theme": "dark"` when the profile has no `theme` key: the reply colors of the kit, amber headings and violet inline code. A `theme` of your own stays. Compare the files by hand, and copy a change that you want.
+
+Warning: The differences can show credentials. Keep the output private.
 
 ```sh
 diff "$HOME/tenant-pi/config/settings.example.json" "$HOME/.pi/profiles/main/settings.json"
+diff "$HOME/tenant-pi/config/models.example.json" "$HOME/.pi/profiles/main/models.json"
 ```
 
 ## Add a second profile
@@ -41,10 +45,27 @@ Run `./install.sh --new <name> --shell bash --with none --yes`, or answer its pr
 
 ## Remove the kit
 
-For the last profile, remove the kit alias blocks from the startup file. Remove only the kit commands in `~/.local/bin`: the named launcher, `pi` link and `pi-core` wrapper. Remove `~/.local/bin/herdr-role-set` only if it links to `<clone>/packages/tenantext/skills/herdr/scripts/role_set.py`. Remove the kit links in `~/.local/share/tenant-pi/profile-bin`. Leave the underlying Pi executable and `~/.pi/core` in place.
+This list removes the kit completely, in the order of the install steps. Skip a step for a path that does not exist. A file or a link of another owner with the same name stays.
 
-1. Remove the links of the kit in `~/.claude/skills`. Each one points into `<clone>/packages/tenantext/skills`.
-2. If you installed the Claude Code plugin of the kit, remove it: `claude plugin uninstall tenantext@tenantext --scope user`, then `claude plugin marketplace remove tenantext`.
-3. Remove the profile directory, or remove `<clone>/packages/tenantext` from the `packages` list of its `settings.json`.
+1. Stop the programs of the kit: each Pi session, and `servr off`. On macOS, `servr off` leaves the live Walkr server running. Its process ID is the `pid` value in `~/.human-review/server.json`. Stop that process only when its command names `<clone>/packages/walkr/`.
+2. Remove the kit blocks from the startup file, `~/.bashrc` or `~/.zshrc`: each block from a `# >>> tenant-pi` line to its `# <<< tenant-pi` line. Remove the backups that the installer made: `~/.bashrc.backup-*` or `~/.zshrc.backup-*`, and `~/.local/bin/*.backup-*`. When the installer made the startup file and it is empty now, remove it too.
+3. Remove the kit commands in `~/.local/bin`: the named launcher of each profile and the `pi-core` wrapper, whose second line starts with `# tenant-pi`; the `pi` link to a launcher; and the links `herdr-role-set`, `servr`, `artifactr`, `walkr`, `walkr-compare`, `walkr-feedback`, `agent_mail.py`, `okknow`, `heliumpublic` and `confluence-kit` that point into `<clone>` or into `~/.local/share/tenant-pi`.
+   In the full edition, or after an update from the full edition or an older core, also remove the Claude Code plugins and marketplaces of the kit that `claude plugin list` and `claude plugin marketplace list` show: `claude plugin uninstall tenantext@tenantext --scope user`, `claude plugin uninstall agent-mail@agent-mail`, `claude plugin marketplace remove tenantext` and `claude plugin marketplace remove agent-mail`.
+4. Remove the folder `~/.local/share/tenant-pi`. It holds the links of `profile-bin`, the input store `cross-session-recall`, the command copy of agent-mail and the skill choices of the Configuratr page (`skills-off.json`).
+5. Remove the profile directory `~/.pi/profiles/<name>` of each profile, then `~/.pi/profiles` and `~/.pi` when they are empty. To keep a profile without the kit, remove `<clone>/packages/tenantext` from the `packages` list of its `settings.json` instead.
+6. Remove the files of the Walkr setup. In `~/.codex/skills` and `~/.agents/skills`, remove the unchanged files that `.walkr-setup.json` names, then that manifest. Then remove `~/.codex` and `~/.agents` only when they are empty. Remove the Walkr state `~/.human-review` and the saved Compare and Feedback sessions in `~/.local/.walkr` (or in the folders of `HUMAN_REVIEW_COMPARE_ROOT` and `HUMAN_REVIEW_FEEDBACK_ROOT` when you set them).
+   In the full edition, or after an update from the full edition or an older core ([UPDATE.md](UPDATE.md#from-an-older-core-or-the-full-edition)), also remove the links of the kit in `~/.claude/skills`, each of which points into a `skills` folder of `<clone>/packages`, directly or through another link (the table of UPDATE.md gives a command that finds both), and the Walkr skills there in the same way. Then remove `~/.claude` only when it is empty.
+7. Remove the state of the herdr skill, `~/.local/state/herdr-skill`, the cache of agent-mail, `~/.cache/agent-mail`, and the cache of the operations footer, `~/.cache/claude-pi-footer`.
+8. Remove the files of servr: the app build `~/.local/share/tenant-servr`, the settings and the login `~/.config/tenant-servr`, the state `~/.local/state/tenant-servr`, and the stored pages of Artifactr, `~/.local/share/tenant-artifactr`.
+9. Remove the settings of the modules that you set up: `~/.config/okknow` and `~/.config/heliumpublic`. Then remove `~/.config` when it is empty.
+   In the full edition with `agy`, run `python3 <clone>/scripts/kit_agy.py remove` too. <!-- edition:full-line -->
+10. Remove the clone `<clone>`.
 
 Warning: the profile directory holds the login (`auth.json`), the sessions and the memory of its modules. Removing it deletes them.
+
+The list keeps these on purpose:
+
+- Pi, Node, Python, Git, uv, nvm and Betterleaks, and their PATH lines in your startup files. Other programs can use them.
+- `~/.pi/core`, the separate settings and sessions of `pi-core`. It can hold a login of your own. Remove it when you used it only with the kit.
+- Your memory: the vault `~/.llm-wiki` and the data on your memory servers.
+- The tracker entries of agent-mail.

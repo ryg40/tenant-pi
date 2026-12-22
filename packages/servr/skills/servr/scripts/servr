@@ -44,6 +44,7 @@ import key_store  # noqa: E402
 import migrate as migrate_lib  # noqa: E402
 import travelr_issue_jobs as travelr_issue_jobs_lib  # noqa: E402
 import travelr_job as travelr_job_lib  # noqa: E402
+import edition  # noqa: E402
 import travelr_records as travelr_records_lib  # noqa: E402
 import travelr_runner as travelr_runner_lib  # noqa: E402
 from cli_shared import (HEALTH_TIMEOUT, SERVER, Stop, artifactr_url, config, earlier_server, health,  # noqa: E402
@@ -885,6 +886,8 @@ def cmd_travelr(args):
                 print(f'{item["sessionKey"]}\t{item["endedAt"]}')
             for item in travelr_records_lib.list_failed():
                 print(f'{item["sessionKey"]}\t{item["endedAt"]}\tfailed')
+            for name, reason in travelr_runner_lib.list_bad():
+                print(f'{name}\tbad job' + (f': {reason}' if reason else ''))
             return 0
         if args.travelr_command == 'run':
             return travelr_runner_lib.run_queue(max_jobs=args.max)
@@ -954,7 +957,9 @@ def main(argv=None):
     travelr = sub.add_parser('travelr', help='session job queue, runner, tracker issues and drafts of Travelr: job, put, jobs, run, retry, issues and drafts')
     travelr_sub = travelr.add_subparsers(dest='travelr_command', required=True)
     t_job = travelr_sub.add_parser('job', help='write session jobs for earlier finished coordinator sessions of this repo')
-    t_job.add_argument('--harness', required=True, choices=travelr_job_lib.HARNESSES)
+    # The harnesses of this edition of the kit: the core edition writes jobs for pi only (travelr_job.check_edition).
+    t_job.add_argument('--harness', required=True,
+                       choices=tuple(one for one in travelr_job_lib.HARNESSES if one in edition.harnesses()))
     t_job.add_argument('--cwd', required=True, help='working directory of the starting session')
     t_job.add_argument('--session', help='session id of the starting session to exclude')
     t_job.add_argument('--transcript', help='transcript path of the starting session to exclude')
@@ -967,8 +972,10 @@ def main(argv=None):
     t_retry.add_argument('session_key', metavar='SESSION-KEY', help='sessionKey of the failed session')
     travelr_sub.add_parser('issues', help='read configured tracker issues for processed repositories now')
     travelr_sub.add_parser('drafts', help='print shown read-only proposed tracker drafts as one JSON document')
-    sub.add_parser('push-keygen', help='generate a new VAPID P-256 private key and write only the key to stdout '
-                                       '(for piping into credsync / SERVR_VAPID_PRIVATE_KEY)')
+    # The phone parts (the full edition only): the core edition offers no command that it refuses with NO_PHONE.
+    if push_front is not None:
+        sub.add_parser('push-keygen', help='generate a new VAPID P-256 private key and write only the key to stdout '
+                                           '(for piping into credsync / SERVR_VAPID_PRIVATE_KEY)')
     build = sub.add_parser('build', help='build the SvelteKit app front end outside the checkout and switch current')
     build.add_argument('--if-needed', action='store_true',
                        help='skip the build when current already matches the current app source')

@@ -2,16 +2,21 @@
 	import { untrack } from 'svelte';
 	import { get } from 'svelte/store';
 	import { createVirtualizer } from '@tanstack/svelte-virtual';
-	import type { TravelrSession } from '../../client/travelr.ts';
+	import type { TravelrInitiative, TravelrSession } from '../../client/travelr.ts';
 	import SessionRow from './SessionRow.svelte';
 
-	let { items }: { items: readonly TravelrSession[] } = $props();
+	let { items, previous, initiativeFor, inspect }: {
+		items: readonly TravelrSession[];
+		previous: TravelrSession;
+		initiativeFor: (session: TravelrSession) => TravelrInitiative | null;
+		inspect: (id: string) => void;
+	} = $props();
 	let scrollEl: HTMLDivElement | undefined = $state();
 
 	const virtualizer = createVirtualizer<HTMLDivElement, HTMLLIElement>({
 		count: 0,
 		getScrollElement: () => scrollEl ?? null,
-		estimateSize: () => 34,
+		estimateSize: () => 84,
 		overscan: 6
 	});
 
@@ -33,19 +38,24 @@
 
 {#if items.length <= 30}
 	<ol class="session-list">
-		{#each items as session (session.sessionKey + session.endedAt)}
-			<SessionRow {session} />
+		{#each items as session, i (session.sessionKey + session.endedAt)}
+			<SessionRow {session} previous={items[i - 1] ?? previous} initiative={initiativeFor(session)} {inspect} />
 		{/each}
 	</ol>
 {:else}
+	{@const rows = $virtualizer.getVirtualItems()}
 	<div class="virtual-scroll" bind:this={scrollEl}>
-		<ol class="session-list virtual-inner" style:height={`${$virtualizer.getTotalSize()}px`}>
-			{#each $virtualizer.getVirtualItems() as row (row.key)}
-				{@const session = items[row.index]}
-				{#if session}
-					<SessionRow {session} virtualIndex={row.index} virtualStart={row.start} measure={measureRow} />
-				{/if}
+		<!-- Keep the measured range in normal flow. SVG spacers need no inline styles. -->
+		<svg width="1" height={rows[0]?.start ?? 0} aria-hidden="true"></svg>
+		<ol class="session-list" start={(rows[0]?.index ?? 0) + 1}>
+			{#each rows as row (row.key)}
+				<SessionRow
+					session={items[row.index]} previous={items[row.index - 1] ?? previous}
+					initiative={initiativeFor(items[row.index])} {inspect}
+					virtualIndex={row.index} measure={measureRow}
+				/>
 			{/each}
 		</ol>
+		<svg width="1" height={Math.max(0, $virtualizer.getTotalSize() - (rows.at(-1)?.end ?? 0))} aria-hidden="true"></svg>
 	</div>
 {/if}

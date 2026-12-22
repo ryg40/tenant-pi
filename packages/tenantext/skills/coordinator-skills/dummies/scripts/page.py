@@ -63,8 +63,8 @@ import sys
 # A run of the script leaves no cache directory in the skill directory.
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from dummies_lib import (HARNESSES, Stop, detect_harness, herdr_agent, home, local_log_path, log_state,  # noqa: E402
-                         project_slug, short, write_text)
+from dummies_lib import (EDITION_HARNESSES, Stop, detect_harness, edition_harness, harness_options,  # noqa: E402
+                         herdr_agent, home, local_log_path, log_state, project_slug, short, write_text)
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATE = os.path.join(SKILL_DIR, "page-template.md")
@@ -620,7 +620,8 @@ def session_facts(args, env=None):
     """The agent, the model and the session of this session: from the session data, then from the arguments."""
     env = os.environ if env is None else env
     record = herdr_agent(env)
-    harness = detect_harness(args.harness, env, record)
+    # A harness that this kit edition lacks is refused before a session file of it is read.
+    harness = edition_harness(detect_harness(args.harness, env, record))
     session, session_file = args.session, args.session_file
     if harness == "pi":
         session = session or env.get("PI_SESSION_ID")
@@ -654,7 +655,7 @@ def session_facts(args, env=None):
         models, source = ["unknown"], "not known"
     agent = clean(args.agent) if args.agent else AGENTS.get(harness)
     if not agent:
-        raise Stop(2, "the agent is not known: add --harness pi, --harness claude, --harness agy or --agent <name>")
+        raise Stop(2, f"the agent is not known: add {harness_options('--agent <name>')}")
     return {"harness": harness or "agent", "agent": agent, "model": ", ".join(models), "source": source,
             "session": clean(session).replace(" ", "-") if session else "unknown"}
 
@@ -1113,7 +1114,7 @@ def main(argv=None):
     shared.add_argument("--project")
     shared.add_argument("--page")
     shared.add_argument("--file")
-    shared.add_argument("--harness", choices=HARNESSES)
+    shared.add_argument("--harness", choices=EDITION_HARNESSES)
     shared.add_argument("--agent")
     shared.add_argument("--model")
     shared.add_argument("--session")
@@ -1139,6 +1140,9 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
     try:
+        # A harness that this kit edition lacks is refused before each command, before the page, the state file,
+        # the body or a session file is read. With no detected harness each command runs as before.
+        edition_harness(detect_harness(args.harness, os.environ, herdr_agent()))
         {"heading": command_heading, "init": command_init, "add": command_add, "trim": command_trim,
          "recent": command_recent, "check": command_check}[args.command](args)
     except Stop as stop:

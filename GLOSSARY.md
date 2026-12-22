@@ -40,17 +40,19 @@ The comment at the top of `install.sh` states them. See [install.sh](INSTALL.md#
 
 
 **Computer-use module**:
-The optional module `computer-use`: the npm package `@agent-sh/computer-use-linux` at the exact version of `config/manifest.json`, for Linux only.
-Its tools read the screen and send input to the desktop of the user, so `install.sh` installs it only after a yes to desktop control. The module for macOS is `computer-use-macos`: the npm package `@amaster.ai/pi-computer-use` with Cua Driver, for macOS only.
+An optional Pi module for desktop control: `computer-use` on Linux or `computer-use-macos` on macOS.
+Each needs your consent to read the screen and send input.
 See [computer use](docs/guides/modules.md#computer-use) and [computer use on macOS](docs/guides/modules.md#computer-use-on-macos).
-_Avoid_: Desktop module, cua
+_Avoid_: Desktop module
 
 **Desktop tools**:
-The tools of the computer-use modules: `computer_use_linux_*` (Linux) and `computer_use_*` (macOS) in Pi, and the MCP server of the Claude Code plugin `computer-use-linux@computer-use-linux`.
+The screen, input and browser tools of the computer-use modules in Pi.
+In the full edition, also the Linux desktop plugin in Claude Code. <!-- edition:full-line -->
 The Herdr read roles start without them.
 
 **servr**:
-The local web server of the optional module `servr`: one web app on `127.0.0.1` with the pages Artifactr, Walkr, Memory, Travelr and Chatr.
+The local web server of the optional module `servr`: one web app on `127.0.0.1` with the pages Artifactr, Walkr, Memory and Travelr.
+In the full edition, also Chatr. <!-- edition:full-line -->
 See [servr](docs/guides/modules.md#servr).
 _Avoid_: artifacts server
 

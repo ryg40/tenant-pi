@@ -1,0 +1,17 @@
+# Harness words that leave the core edition (scripts/edition_check.py, finding kind names-harness).
+# One regular expression per line. Blank lines and lines starting with # are ignored.
+# Patterns must not hold whitespace or # (they appear as targets in core-allow.txt).
+# A pattern with no unescaped uppercase letter matches without case; a pattern with an uppercase letter matches with case.
+
+# Claude Code
+\bclaude\b
+claude-code
+\.claude\b
+CLAUDE_[A-Z_]+
+CLAUDECODE
+
+# Antigravity CLI (agy)
+\bagy\b
+antigravity
+\.gemini/
+GEMINI\.md

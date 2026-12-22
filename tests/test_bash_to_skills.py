@@ -13,6 +13,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "packages/tenantext/skills/coordinator-skills"
+# The marker of Claude Code in this kit edition (packages/servr/server/edition.py): without it the script reads Pi only.
+CLAUDE_MARKER = ROOT / "packages/tenantext/skills/herdr/scripts/harness_claude.py"
 
 
 def planted():
@@ -68,6 +70,10 @@ class BashToSkillsTest(unittest.TestCase):
         for skill in ("bash-to-skills", "skill-doctor"):
             shutil.copytree(SKILLS / skill / "scripts", self.root / "skills" / skill / "scripts",
                             ignore=shutil.ignore_patterns("__pycache__"))
+        # The copy follows the edition of this tree: the marker sits where the script looks for the herdr skill.
+        if CLAUDE_MARKER.is_file():
+            (self.root / "skills/herdr/scripts").mkdir(parents=True)
+            shutil.copy(CLAUDE_MARKER, self.root / "skills/herdr/scripts")
         (self.root / "home").mkdir()
         (self.root / "cwd").mkdir()
 
@@ -76,7 +82,8 @@ class BashToSkillsTest(unittest.TestCase):
                if key not in ("PYTHONDONTWRITEBYTECODE", "XDG_DATA_HOME", "PI_CODING_AGENT_DIR", "CLAUDE_CONFIG_DIR")}
         env["HOME"] = str(self.root / "home")
         command = [sys.executable, str(self.root / "skills/bash-to-skills/scripts/analyze.py"),
-                   "--claude-home", str(self.root / "claude"), "--pi-home", str(self.root / "pi"),
+                   *(("--claude-home", str(self.root / "claude")) if CLAUDE_MARKER.is_file() else ()),
+                   "--pi-home", str(self.root / "pi"),
                    "--days", "100000", "--min-sessions", "1", "--min-uses", "1", "--top", "500", *args]
         return subprocess.run(command, env=env, cwd=self.root / "cwd", capture_output=True, text=True, timeout=120)
 

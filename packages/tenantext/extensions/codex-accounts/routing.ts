@@ -17,7 +17,7 @@ export const FALLBACK_API_PRICES: Record<keyof typeof ALIASES, Model<"openai-com
 	luna: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
 	// https://developers.openai.com/api/docs/models/gpt-6.2-sol and .../gpt-6.2-astra (2026-11-18).
 	// The cache-write prices and the tiers come from the OpenRouter listing.
-	// Pi 1.10.0 gives gpt-6.3-astra the same prices as gpt-6.2-astra; its catalog entry is used when present.
+	// Pi 1.11.0 gives gpt-6.3-astra the same prices as gpt-6.2-astra; its catalog entry is used when present.
 	sol: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5,
 		tiers: [{ inputTokensAbove: 272000, input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }] },
 	astra: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10,

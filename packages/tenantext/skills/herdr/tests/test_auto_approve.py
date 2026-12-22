@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -20,6 +21,7 @@ os.environ.setdefault("HERDR_SKILL_STATE_DIR", tempfile.mkdtemp(prefix="herdr-sk
 os.environ.setdefault("HERDR_SKILL_RESOURCES", os.path.join(os.environ["HERDR_SKILL_STATE_DIR"], "no-machine-file.json"))
 os.environ.pop("HC_TERMINAL_ID", None)
 
+import _common  # noqa: E402
 import auto_approve  # noqa: E402
 import watch  # noqa: E402
 
@@ -78,7 +80,8 @@ class AutoApprove(unittest.TestCase):
         with mock.patch.object(auto_approve, "core_get", pane.get), \
                 mock.patch.object(auto_approve, "core_screen", lambda address, lines=60, **k: pane.text), \
                 mock.patch.object(auto_approve, "hc", pane.hc), \
-                mock.patch.object(watch, "status_reader", lambda p: (lambda: pane.status, lambda: pane.text, "core")), \
+                mock.patch.object(watch, "status_reader",
+                                  lambda p, found=None: (lambda: pane.status, lambda: pane.text, "core")), \
                 mock.patch.object(sys, "argv", ["watch.py", "--pane", PANE, "--file", self.result, "--timeout", "5",
                                                 "--blocked"]), \
                 contextlib.redirect_stdout(out):
@@ -251,6 +254,268 @@ class AutoApprove(unittest.TestCase):
         self.assertEqual(code, 4, out)
         self.assertEqual(pane.keys, [])
         self.assertEqual(self.log(), [])
+
+    def test_a_ledger_wait_presses_no_key_once_its_caller_retires(self):
+        """The coordinator can retire during the card. Then the helper check and the retry press no key, and the wait
+        ends with exit 4 (blocked), not with the exit 2 of a refused command (a false end in the ledger)."""
+        self.switch_on()
+        task = {"key": "k" * 16, "space": SPACE, "pane": PANE, "attempt": 1, "watcher": {"pid": 42}}
+        row = dict(task, state="sent")
+        for when, keys in (("screen", 0), ("key", 1)):  # before the helper check; after the first key
+            with self.subTest(retires_at=when):
+                retired = []
+                pane = FakePane(screen("command.txt"), after_press=lambda p: when == "key" and retired.append(1))
+
+                def caller(*args, **kwargs):
+                    role = "retired-coordinator" if retired else "coordinator"
+                    return {"backend": "core", "terminal": "t1", "record": {"address": "t1", "state": "live",
+                                                                            "labels": {"skill.role": role}}}
+
+                def text(address, lines=60, **kwargs):
+                    if when == "screen":
+                        retired.append(1)
+                    return pane.text
+
+                def get(target, timeout=20):
+                    return pane.get(target) if target != "t1" else ("ok", caller()["record"])
+
+                with mock.patch.object(auto_approve, "detect_backend", caller), \
+                        mock.patch.object(watch, "ledger_read", lambda space: {"tasks": {task["key"]: row}}), \
+                        mock.patch.object(auto_approve, "core_get", get), \
+                        mock.patch.object(auto_approve, "core_screen", text), \
+                        mock.patch.object(auto_approve, "hc", pane.hc), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    outcome, _ = watch.answer(PANE, "core", task)
+                self.assertEqual(outcome, "blocked")
+                self.assertEqual(len(pane.keys), keys)
+
+    def test_the_helper_checks_the_caller_itself_for_a_claim_only_callback(self):
+        """A watcher that started before an update imports the new helper at its first card. Its callback checks only
+        its claim. The helper checks the caller itself before each key, with a fresh read of the calling terminal after
+        the backend selection, and a refusal gives exit 4 (blocked), not the exit 2 of a refused command."""
+        self.switch_on()
+        for when, keys in (("screen", 0), ("key", 1), ("selection", 0)):
+            with self.subTest(retires_at=when):
+                retired = []
+                pane = FakePane(screen("command.txt"), after_press=lambda p: when == "key" and retired.append(1))
+
+                def record(role):
+                    return {"address": "t1", "state": "live", "created_ms": 7, "labels": {"skill.role": role}}
+
+                def selection(*args, timeout=30):  # `hc get t1` of the backend selection; its walk of the parents
+                    found = dict(record("retired-coordinator" if retired else "coordinator"), pid=os.getpid())
+                    if when == "selection":
+                        retired.append(1)  # retires after this read, during the rest of the selection
+                    return 0, found, ""
+
+                def get(target, timeout=20):
+                    if target != "t1":
+                        return pane.get(target)
+                    return "ok", record("retired-coordinator" if retired else "coordinator")
+
+                def text(address, lines=60, **kwargs):
+                    if when == "screen":
+                        retired.append(1)
+                    return pane.text
+
+                with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1", "HERDR_ENV": "0"}), \
+                        mock.patch.object(_common, "hc", selection), \
+                        mock.patch.object(auto_approve, "core_get", get), \
+                        mock.patch.object(auto_approve, "core_screen", text), \
+                        mock.patch.object(auto_approve, "hc", pane.hc), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    outcome, _ = auto_approve.answer(PANE, "core", may_press=lambda space: True)
+                self.assertEqual(outcome, "blocked")
+                self.assertEqual(len(pane.keys), keys)
+
+    def test_a_stop_or_a_retirement_during_the_log_setup_gives_no_key(self):
+        """The log can open slowly, for example in a slow home folder. A stop of the task or a retirement of the caller
+        during that time gives no key, also no first key, and the wait ends with exit 4 (blocked)."""
+        self.switch_on()
+        task = {"key": "k" * 16, "space": SPACE, "pane": PANE, "attempt": 1, "watcher": {"pid": 42}}
+        real_open = open
+        for change in ("stop", "retire"):
+            with self.subTest(change=change):
+                row, role = dict(task, state="sent"), ["coordinator"]
+                pane = FakePane(screen("command.txt"))
+
+                def record():
+                    return {"address": "t1", "state": "live", "labels": {"skill.role": role[0]}}
+
+                def get(target, timeout=20):
+                    return pane.get(target) if target != "t1" else ("ok", record())
+
+                def slow_open(path, *args, **kwargs):
+                    if path == auto_approve.log_path():  # the change comes while the log opens
+                        if change == "stop":
+                            row.update(state="stopped", watcher=None)
+                        else:
+                            role[0] = "retired-coordinator"
+                    return real_open(path, *args, **kwargs)
+
+                with mock.patch.object(auto_approve, "detect_backend",
+                                       lambda *a, **k: {"backend": "core", "terminal": "t1", "record": record()}), \
+                        mock.patch.object(watch, "ledger_read", lambda space: {"tasks": {task["key"]: row}}), \
+                        mock.patch.object(auto_approve, "open", slow_open, create=True), \
+                        mock.patch.object(auto_approve, "core_get", get), \
+                        mock.patch.object(auto_approve, "core_screen", lambda address, lines=60, **k: pane.text), \
+                        mock.patch.object(auto_approve, "hc", pane.hc), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    outcome, _ = watch.answer(PANE, "core", task)
+                self.assertEqual(outcome, "blocked")
+                self.assertEqual(pane.keys, [])
+
+    def test_a_slow_final_read_gives_no_key_on_both_passes(self):
+        """A read of the final checks can take seconds, and the task can stop or the caller retire meanwhile. A run of
+        the final checks that takes too long is discarded: no key goes out on that pass, the first or the retry,
+        also when each run is slow and nothing changed."""
+        self.switch_on()
+        task = {"key": "k" * 16, "space": SPACE, "pane": PANE, "attempt": 1, "watcher": {"pid": 42}}
+        for press in (1, 2):
+            for change in ("stop", "retire", "none"):
+                with self.subTest(press=press, change=change):
+                    row, role, armed, delayed = dict(task, state="sent"), ["coordinator"], [False], []
+                    pane = FakePane(screen("command.txt"))  # the card stays after a key: the retry runs
+
+                    def get(target, timeout=20):
+                        if target != "t1":
+                            return pane.get(target)
+                        return "ok", {"address": "t1", "state": "live", "labels": {"skill.role": role[0]}}
+
+                    def ledger(space):
+                        armed[0] = len(pane.keys) == press - 1  # the next screen read is a final read of this pass
+                        return {"tasks": {task["key"]: row}}
+
+                    def read(address, lines=60, **kwargs):
+                        if armed[0] and (change == "none" or not delayed):
+                            delayed.append(1)
+                            if change == "stop":
+                                row.update(state="stopped", watcher=None)
+                            elif change == "retire":
+                                role[0] = "retired-coordinator"
+                            time.sleep(0.03)
+                        armed[0] = False
+                        return pane.text
+
+                    with mock.patch.object(auto_approve, "FRESH_SECONDS", 0.02), \
+                            mock.patch.object(auto_approve, "detect_backend",
+                                              lambda *a, **k: {"backend": "core", "terminal": "t1", "record": get("t1")[1]}), \
+                            mock.patch.object(watch, "ledger_read", ledger), \
+                            mock.patch.object(auto_approve, "core_get", get), \
+                            mock.patch.object(auto_approve, "core_screen", read), \
+                            mock.patch.object(auto_approve, "hc", pane.hc), \
+                            contextlib.redirect_stderr(io.StringIO()):
+                        outcome, _ = watch.answer(PANE, "core", task)
+                    self.assertTrue(delayed)
+                    self.assertEqual(outcome, "blocked")
+                    self.assertEqual(len(pane.keys), press - 1)
+
+    def test_the_switch_turned_off_during_a_slow_read_gives_no_key_on_both_passes(self):
+        """The owner can run `auto_approve.py off` while a read of the final checks is slow. The checks then run again
+        and read the switch again: no key goes out after `off`, on the first key and on the retry, on Herdr 1 and on
+        herdr-core, also when the next read of the card is fast and shows the same card."""
+        for backend in ("herdr1", "core"):
+            for press in (1, 2):
+                with self.subTest(backend=backend, press=press):
+                    opts = ["--backend", backend, "--space", SPACE]
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        auto_approve.main(["on", "--owner-word", "yes, approve agy in this space", *opts])
+                    pane, done, reads = FakePane(screen("command.txt")), [], []
+                    live = {"address": "t1", "state": "live", "created_ms": 3,
+                            "labels": {"skill.role": "coordinator"}}
+
+                    def read(*args):  # read 1: the card at the start; read 1 + n: the final read of pass n
+                        reads.append(1)
+                        if len(reads) == press + 1:
+                            done.append(1)  # the owner turns the switch off during this slow, failed read
+                            with contextlib.redirect_stdout(io.StringIO()):
+                                auto_approve.main(["off", *opts])
+                            time.sleep(0.03)
+                            return "(screen read failed)"
+                        return pane.text  # the next read is fast and shows the same card
+
+                    def press_key(*args):
+                        pane.keys.append(auto_approve.is_on(backend, SPACE))
+                        return True, ""
+
+                    with mock.patch.object(auto_approve, "FRESH_SECONDS", 0.02), \
+                            mock.patch.object(auto_approve, "require_backend",
+                                              lambda *a, **k: {"backend": backend, "terminal": "t1", "record": live}), \
+                            mock.patch.object(auto_approve, "core_get", lambda *a, **k: ("ok", live)), \
+                            mock.patch.object(auto_approve, "pane_facts", lambda *a: {
+                                "status": "blocked", "kind": "permission", "harness": "agy", "space": SPACE}), \
+                            mock.patch.object(auto_approve, "pane_screen", read), \
+                            mock.patch.object(auto_approve, "press_key", press_key), \
+                            mock.patch.object(auto_approve, "card_gone", lambda *a: False), \
+                            contextlib.redirect_stderr(io.StringIO()):
+                        outcome, _ = auto_approve.answer(PANE, backend)
+                    self.assertTrue(done)
+                    self.assertEqual(outcome, "blocked")
+                    self.assertEqual(pane.keys, [True] * (press - 1))
+
+    def test_a_change_of_the_card_during_the_retry_status_read_gives_no_key(self):
+        """The final checks of the retry read the status, then the card. When the pane shows another card after the
+        status read of the retry, no key goes to it, on Herdr 1 (its key has no guard) and on herdr-core (its key
+        checks only the kind of the card)."""
+        first, other = screen("command.txt"), screen("mcp.txt")
+        for backend in ("herdr1", "core"):
+            with self.subTest(backend=backend), contextlib.redirect_stdout(io.StringIO()):
+                auto_approve.main(["on", "--owner-word", "yes, approve agy in this space", "--backend", backend,
+                                   "--space", SPACE])
+                shown, retry, swapped = [], [], []  # shown: for each key, the first card was on the screen
+                pane = FakePane(first, after_press=lambda p: shown.append(p.text == first))
+
+                def gone(*args):  # the card stays after the first key: the retry runs
+                    retry.append(1)
+                    return False
+
+                def status(read):
+                    def wrapped(*args, **kwargs):
+                        if retry and not swapped:
+                            swapped.append(1)
+                            pane.text = other  # the next card comes during the status read of the retry
+                        return read(*args, **kwargs)
+                    return wrapped
+
+                def lookup(*args, timeout=30):  # `hc get t1` of the backend selection
+                    if backend == "herdr1":
+                        return 1, None, ""  # no core terminal: the selection gives Herdr 1
+                    return 0, {"address": "t1", "state": "live", "pid": os.getpid(),
+                               "labels": {"skill.role": "coordinator"}}, ""
+
+                @status
+                def get(target, timeout=20):
+                    if target != "t1":
+                        return pane.get(target)
+                    return "ok", {"address": "t1", "state": "live", "labels": {"skill.role": "coordinator"}}
+
+                def herdr(*args, timeout=30):
+                    if args[:2] == ("agent", "send-keys"):
+                        return pane.hc(*args)
+                    return 1, None, ""
+
+                @status
+                def info(*args, **kwargs):
+                    return {"agent": "agy", "agent_status": pane.status, "workspace_id": SPACE}
+
+                env = {"HC_TERMINAL_ID": "t1", "HERDR_ENV": "1" if backend == "herdr1" else "0", "HERDR_PANE_ID": "h1"}
+                shell = (0, {"result": {"process_info": {"shell_pid": os.getpid()}}}, "")
+                with mock.patch.dict(os.environ, env), \
+                        mock.patch.object(_common, "hc", lookup), \
+                        mock.patch.object(_common, "_run_json", lambda *a, **k: shell), \
+                        mock.patch.object(_common.shutil, "which", lambda *a, **k: "herdr"), \
+                        mock.patch.object(auto_approve, "agent_info", info), \
+                        mock.patch.object(auto_approve, "screen_tail", lambda *a, **k: pane.text), \
+                        mock.patch.object(auto_approve, "herdr", herdr), \
+                        mock.patch.object(auto_approve, "core_get", get), \
+                        mock.patch.object(auto_approve, "core_screen", lambda address, lines=60, **k: pane.text), \
+                        mock.patch.object(auto_approve, "hc", pane.hc), \
+                        mock.patch.object(auto_approve, "card_gone", gone), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    outcome, _ = auto_approve.answer(PANE, backend)
+                self.assertTrue(swapped)
+                self.assertEqual(shown, [True])  # one key, on the first card; none on the other card
+                self.assertEqual(outcome, "moved")
 
     def test_on_without_the_words_of_the_owner_exits_2_and_writes_no_state(self):
         for words in ([], ["--owner-word", ""], ["--owner-word", "   "]):

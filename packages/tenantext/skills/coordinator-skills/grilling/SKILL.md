@@ -9,8 +9,10 @@ Work the tree in **rounds**. The **frontier** is every decision whose prerequisi
 
 ## How to ask, by harness
 
-- **Claude Code**: use the `AskUserQuestion` tool, one call with up to three questions. Each question has 2 to 4 options with a description. Put the recommended option first and add "(Recommended)" to its label.
-- **Pi**: use the `ask_user_question` tool (extension `@juicesharp/rpiv-ask-user-question`), one call with up to three questions, the same option rules. Its guidelines come from `~/.config/rpiv-ask-user-question/config.json`.
+- **Claude Code**: use the `AskUserQuestion` tool, one call with up to three questions. Each question has 2 to 4 options with a description. Put the recommended option first and add "(Recommended)" to its label. <!-- edition:full-line -->
+- **Pi**: use the `ask_user_question` tool (extension `@juicesharp/rpiv-ask-user-question`), one call with up to three questions.
+  Each question has 2 to 4 options with a description. Put the recommended option first and add "(Recommended)" to its label.
+  Its guidelines come from `~/.config/rpiv-ask-user-question/config.json`.
 - **No question tool** (the tool is absent, the run is not interactive, or the call returns `no_ui`): ask in plain text, in this form, with no emoji:
 
 ```

@@ -22,7 +22,8 @@ QUESTION_SECTION = "## Open question of the previous coordinator"
 HEADINGS = (ROLES_SECTION, FREE_REVIEW_SECTION, PANES_SECTION, JOBS_SECTION, QUESTION_SECTION)
 # The lines of the generated sections. The writers take them from here, and the writer of the next handoff
 # (generated_span) and the recovery of an old file (tail_start) match them as whole lines. Each writer since the
-# section came in wrote the same lines. {me} is the address of the old coordinator, {limit} a number of seconds.
+# section came in wrote the same lines, except the jobs text (OLD_JOBS_TEXT before JOBS_TEXT). {me} is the address of
+# the old coordinator, {limit} a number of seconds.
 ROLES_INTRO = 'The owner chose these in the window "Role models" at this handoff.'
 ROLES_OUTRO = ("Start each pane of these roles with these inputs. They come before the local models file and before "
                "your memory of earlier defaults. A later word of the owner for one task or one role comes before them. "
@@ -36,10 +37,13 @@ STATE_LINE = ("State: on. The free review was on for the previous coordinator, a
 NO_PANES = "- none"
 PANES_OUTRO = ("Collect their replies with `ask.py <pane-id> --wait-only` or `last-reply.py <pane-id>`; do not send "
                "them a second task.")
-JOBS_TEXT = ("These commands ran in {me} at the last check. After confirmed retirement and a delivery result, the "
-             "watchdog requests closure at job end or after {limit} s. A command still running then can end with the "
-             "pane. Inspect the existing outputs before starting any work again. Start each new long command in a "
-             "worker pane.")
+JOBS_TEXT = ("These commands of {me} go on without the old pane, each in a session of its own. Read their output "
+             "files. Stop a PID that you do not want. Start each new long command in a worker pane.")
+# The line of the writers before JOBS_TEXT. The recovery of an old file still takes it as generated text.
+OLD_JOBS_TEXT = ("These commands ran in {me} at the last check. After confirmed retirement and a delivery result, the "
+                 "watchdog requests closure at job end or after {limit} s. A command still running then can end with "
+                 "the pane. Inspect the existing outputs before starting any work again. Start each new long command "
+                 "in a worker pane.")
 QUESTION_TEXT = "The question or approval in {me} belongs to the new coordinator."
 STATE_ON = re.compile(r"State: on\.(?: |$)")  # the line that the readers take as on (state_on)
 
@@ -76,7 +80,7 @@ FORMS = {
     ROLES_SECTION: ("", ROLES_INTRO, "", (ROLE_LINE, SCOUT_LINE, SLOTS_LINE), "", ROLES_OUTRO),
     FREE_REVIEW_SECTION: ("", STATE_LINE),
     PANES_SECTION: ("", (PANE_LINE, NO_PANES), "", PANES_OUTRO),
-    JOBS_SECTION: ("", _fields(JOBS_TEXT), "", (JOB_LINE,)),
+    JOBS_SECTION: ("", (_fields(JOBS_TEXT), _fields(OLD_JOBS_TEXT)), "", (JOB_LINE,)),
     QUESTION_SECTION: ("", _fields(QUESTION_TEXT), "", SCREEN),
 }
 

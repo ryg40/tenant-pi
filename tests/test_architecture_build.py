@@ -26,6 +26,29 @@ PUBLIC_FILES = (architecture_build.MODEL_REL, "docs/architecture.md")
 LEAK = re.compile(r"\{\{[a-z0-9_]+\}\}")
 
 
+# The folder of the edition marker files, and the words of a module of Claude Code or agy in a page text.
+MARKERS = Path("packages/tenantext/skills/herdr/scripts")
+HARNESS = re.compile(r"Claude Code|~/\.claude|claude-code|\bagy\b|_agy\b|Antigravity|~/\.gemini")
+
+
+def core_view(test):
+    """A scratch root that links each entry of this tree but the edition marker files: the core edition."""
+    temp = tempfile.TemporaryDirectory(prefix="tenant-pi-architecture-core-")
+    test.addCleanup(temp.cleanup)
+    root = Path(temp.name)
+
+    def mirror(source, target, depth):
+        for entry in source.iterdir():
+            if depth < len(MARKERS.parts) and entry.name == MARKERS.parts[depth] and entry.is_dir():
+                (target / entry.name).mkdir()
+                mirror(entry, target / entry.name, depth + 1)
+            elif not (depth == len(MARKERS.parts) and entry.name.startswith("harness_")):
+                (target / entry.name).symlink_to(entry)
+
+    mirror(ROOT, root, 0)
+    return root
+
+
 def encoded(value):
     """A value as the build writes it into the JSON data of the page."""
     text = json.dumps(value, ensure_ascii=True)[1:-1]
@@ -116,9 +139,29 @@ class GraphTests(unittest.TestCase):
         graph = architecture_build.build(ROOT)
         view = next(view for view in graph["views"] if view["id"] == "components")
         nodes = {node["component"]: node for node in view["nodes"] if "component" in node}
-        self.assertEqual(sorted(manifest), sorted(nodes))
+        model = json.loads((ROOT / architecture_build.MODEL_REL).read_text(encoding="utf-8"))
+        absent = architecture_build.edition_model(model, ROOT)[1]
+        self.assertEqual(sorted(set(manifest) - absent), sorted(nodes))
         for cid, node in nodes.items():
             self.assertEqual(manifest[cid]["status"], node["status"], cid)
+
+    def test_the_core_page_names_no_module_of_claude_code_or_agy(self):
+        # Defect: the core page offers install.sh --with agy, points to the absent agy installer script and promises Claude Code
+        # links and hooks, which the core edition does not hold.
+        root = core_view(self)
+        graph = architecture_build.build(root)
+        page = architecture_build.render(graph)
+        texts = json.dumps([graph["views"], graph["tour"], graph["meta"]])
+        self.assertEqual([], HARNESS.findall(texts))
+        self.assertEqual([], HARNESS.findall(page))
+        components = {node.get("component") for view in graph["views"] for node in view["nodes"]}
+        self.assertNotIn("agy", components)
+        # A passing control: the full edition keeps the agy module and its texts.
+        model = json.loads((ROOT / architecture_build.MODEL_REL).read_text(encoding="utf-8"))
+        if "agy" not in architecture_build.edition_model(model, ROOT)[1]:
+            full = architecture_build.build(ROOT)
+            self.assertIn("agy", {node.get("component") for view in full["views"] for node in view["nodes"]})
+            self.assertTrue(HARNESS.search(json.dumps(full["views"])))
 
     def test_nodes_stay_inside_their_group(self):
         for edition, graph in editions():

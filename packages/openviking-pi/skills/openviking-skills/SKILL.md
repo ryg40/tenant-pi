@@ -8,7 +8,7 @@ description: >
   stored skill would cover; when the user asks to write, save, install, or share a skill from
   text, a Git repository, or a local folder; when a skill should work in every
   harness and on every machine; or when the user wants to move local skills
-  (~/.claude/skills, ~/.agents/skills, ~/.cursor/skills) into OpenViking —
+  (~/.agents/skills, ~/.cursor/skills or another skill folder) into OpenViking —
   "upload my skills", "save this as a skill", "迁移本地 skill", "把 skill 存到
   OpenViking", "新建一个 skill". Covers the add_skill tool, running a skill's
   helper files, and which local skills must stay local.
@@ -144,7 +144,7 @@ Run this only when the user asks. Nothing is uploaded without their approval
 of that skill.
 
 1. **List candidates.** Read each `*/SKILL.md` under:
-   - Claude Code: `~/.claude/skills/`, `<repo>/.claude/skills/`
+   - Claude Code: `~/.claude/skills/`, `<repo>/.claude/skills/` <!-- edition:full-line -->
    - Codex: `~/.agents/skills/`, `<repo>/.agents/skills/`
    - Cursor: `~/.cursor/skills/`
    - pi: `~/.pi/agent/skills/`, `<repo>/.pi/skills/`

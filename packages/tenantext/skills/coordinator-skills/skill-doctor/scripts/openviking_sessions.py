@@ -39,6 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from collect_sessions import (
+    CLAUDE,
     CLAUDE_CODE_EDIT_TOOLS,
     CODE_EDIT_HINTS,
     GENERIC_EDIT_TOOLS,
@@ -692,7 +693,8 @@ def parse_messages(messages, harness):
 
 def requested_harnesses(harness):
     if harness in ("auto", "all"):
-        return ["claude", "pi"]
+        # Kit change: the core edition of the kit reads the Pi sessions only (collect_sessions.CLAUDE).
+        return ["claude", "pi"] if CLAUDE else ["pi"]
     return [harness] if harness in HARNESS_PREFIXES else []
 
 

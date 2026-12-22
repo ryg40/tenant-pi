@@ -178,7 +178,7 @@ PASSED = (
     # Sandboxed Feedback HTML frame: component preview or option concept overview.
     (READ, re.compile(r'/_walkr/feedback/o/[a-f0-9]{64}/' + SESSION + r'/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}')),
     (READ, re.compile(r'/_walkr/feedback/api/sessions/' + SESSION)),
-    (('POST',), re.compile(r'/_walkr/feedback/api/sessions/' + SESSION + r'/(?:seen|expand|respond|archive|restore|delete)')),
+    (('POST',), re.compile(r'/_walkr/feedback/api/sessions/' + SESSION + r'/(?:seen|expand|respond|splice|archive|restore|delete)')),
 )
 # One deadline covers the probe, the connect, the request and the whole answer, so a live server that stops or answers byte by
 # byte cannot hold a thread of the front longer.

@@ -14,9 +14,10 @@
 //
 // The connection: after a lost socket with no servr.closed, the page connects again with a growing wait. It stays
 // closed after the end of the bridge (except for one retry on busy) and after a servr.closed whose reason a new try cannot
-// help (CLOSED_FOR_GOOD). After session_end, and when /chat/session answers 401 before a new try (the session ended or
-// was signed out), the page stays closed with a link to the login. An answer that does not come in LOGIN_WAIT counts
-// as none.
+// help (CLOSED_FOR_GOOD). After session_end, the page stays closed with a link that loads it again: the server sends
+// that load to its login where the host has one, and the serve host of tailscale serve can have no login page. When
+// /chat/session answers 401 before a new try (the session ended or was signed out), the page stays closed with a link
+// to the login. An answer that does not come in LOGIN_WAIT counts as none.
 //
 // The open queue (data-queue, chat-oldest.js): the page moves to the oldest open item, but never while a command waits
 // or an unsent input (the composer text, the picks of a question card) can still go out on this load (canReturn); an
@@ -1585,9 +1586,9 @@ const connect = () => {
     composer.why = noSendWhy(" until the connection is back.");
     drawComposer();
     if (closed === "session_end") {
-      composer.why = noSendWhy(": the login of this page ended.");
+      composer.why = noSendWhy(": the session of this page ended.");
       drawComposer();
-      showEnd("The login session of this page ended, so servr closed the connection.", { expired: true });
+      showEnd("The session of this page ended, so servr closed the connection.");
       return;
     }
     if (busy && (closed === null || closed === "bridge_exit")) {

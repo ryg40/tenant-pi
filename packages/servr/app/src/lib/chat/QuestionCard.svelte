@@ -2,7 +2,7 @@
 	// The question card of a waiting row: the markup of createQuestionCard (chat-cards.js), drawn from a CardState.
 	import { text, type CardState, type Question, type QuestionOption } from './cards.ts';
 
-	let { card }: { card: CardState } = $props();
+	let { card, openThread }: { card: CardState; openThread?: (event: MouseEvent) => void } = $props();
 
 	let tick = $state(0);
 	$effect(() => card.subscribe(() => (tick += 1)));
@@ -13,7 +13,7 @@
 	const optionsOf = (q: Question): QuestionOption[] => (Array.isArray(q.options) ? (q.options as QuestionOption[]) : []);
 	const isOption = (option: unknown): option is QuestionOption => Boolean(option) && typeof option === 'object';
 	const showFoot = card.interactive || questions.some(multi) || Boolean(card.threadHref);
-	const turn = card.turn === null || card.turn === undefined ? undefined : String(card.turn);
+	const turn = $derived(now(() => card.turn == null ? undefined : String(card.turn)));
 </script>
 
 {#snippet title(q: Question, index: number)}
@@ -116,7 +116,7 @@
 				<div class="q-actions"><span class="q-multi-note">More than one option can be picked.</span></div>
 			{/if}
 			{#if card.threadHref}
-				<a class="q-thread-link" href={card.threadHref}>Open thread<svg class="i" aria-hidden="true"><use href="#chev" /></svg></a>
+				<a class="q-thread-link" href={card.threadHref} onclick={openThread}>Open thread<svg class="i" aria-hidden="true"><use href="#chev" /></svg></a>
 			{/if}
 			{#if card.interactive}
 				<p class="q-status" role="status" hidden={!now(() => card.status)} data-tone={now(() => card.tone) || undefined}>

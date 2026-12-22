@@ -246,6 +246,67 @@ test("a transcript path below antigravity-cli outside brain/<id>/.system_generat
 	assert.equal(scanTranscript(join(outside, "plain.jsonl"), null, home).totals.input, 11);
 });
 
+test("an open /goal of agy gives the goal row, and its end marker removes it", async t => {
+	const home = scratch(t), work = scratch(t);
+	// agy names the transcript below antigravity/ and writes it below antigravity-cli/.
+	const logs = join(home, ".gemini", "antigravity-cli", "brain", "c1", ".system_generated", "logs");
+	mkdirSync(logs, { recursive: true });
+	const path = join(logs, "transcript.jsonl");
+	const markers = "include <!-- GOAL_COMPLETE --> ... include <!-- GOAL_CANCELLED -->";
+	writeFileSync(path, [
+		line({ type: "USER_INPUT", created_at: new Date(Date.now() - 2 * 3_600_000).toISOString(), content: `<USER_REQUEST>\n/goal Write n.txt.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n/goal is a [Slash Command]:\nThe user has marked this task with /goal. ${markers}\n</ADDITIONAL_METADATA>` }),
+		line({ type: "PLANNER_RESPONSE", content: "The file is not there yet." }),
+		line({ type: "SYSTEM_MESSAGE", content: `Stop hook blocked termination: ... ${markers}` }),
+	].join(""));
+	const input = { session_id: "c1", workspace: { current_dir: work },
+		transcript_path: join(home, ".gemini", "antigravity", "brain", "c1", ".system_generated", "logs", "transcript.jsonl") };
+	// The row is wide enough for the whole work path, also below a long temporary folder: the footer shortens a long path.
+	const width = String(Math.max(100, work.length + 100));
+	const env = { PATH: process.env.PATH, HOME: home, XDG_CACHE_HOME: join(home, "cache"), PI_FOOTER_NO_REFRESH: "1", PI_FOOTER_WIDTH: width, NO_COLOR: "1" };
+	const output = () => new Promise(resolve => {
+		const child = execFile(process.execPath, ["--no-warnings", script], { env, timeout: 20000 }, (error, stdout, stderr) => {
+			assert.equal(error, null, stderr);
+			resolve(stdout);
+		});
+		child.stdin.end(JSON.stringify(input));
+	});
+	// The folder row of the footer is not in the plain line: the footer rendered.
+	const footer = text => text.split("\n").some(row => row.includes(work));
+	let text = await output();
+	assert.match(text, /\/goal active \(\d+h\)/);
+	assert.ok(footer(text), text);
+	appendFileSync(path, line({ type: "PLANNER_RESPONSE", content: "Done.\n\n<!-- GOAL_COMPLETE -->" }));
+	text = await output();
+	// The goal row, not a folder name with /goal in the work path.
+	assert.doesNotMatch(text, /\/goal (active|paused)/);
+	assert.ok(footer(text), text);
+});
+
+test("the goal goes when the transcript cannot confirm it: a complete row that does not parse, or no transcript", t => {
+	const path = join(scratch(t), "transcript.jsonl");
+	const goal = line({ type: "USER_INPUT", content: "<USER_REQUEST>\n/goal Write n.txt.\n</USER_REQUEST>\n/goal is a [Slash Command]:" });
+	writeFileSync(path, goal + line({ type: "PLANNER_RESPONSE", model: "model-one" }));
+	let scan = scanTranscript(path, null);
+	assert.ok(scan.goal);
+	// A row without its end waits for the next run, and the goal stays.
+	appendFileSync(path, '{"type":"PLANNER_RESPONSE","content":"<!-- GOAL_CAN');
+	scan = scanTranscript(path, scan);
+	assert.ok(scan.goal);
+	// The row ends with no closing brace: it does not parse, and it can hold the end marker.
+	appendFileSync(path, 'CELLED -->"\n');
+	scan = scanTranscript(path, scan);
+	assert.equal(scan.goal, null);
+	assert.equal(scan.model, "model-one");
+	assert.equal(scan.offset, statSync(path).size);
+	appendFileSync(path, goal);
+	scan = scanTranscript(path, scan);
+	assert.ok(scan.goal);
+	rmSync(path);
+	scan = scanTranscript(path, scan);
+	assert.equal(scan.goal, null);
+	assert.equal(scan.model, "model-one");
+});
+
 test("a new file of the same size at the transcript path starts a fresh scan", t => {
 	const dir = scratch(t);
 	const path = join(dir, "transcript.jsonl");

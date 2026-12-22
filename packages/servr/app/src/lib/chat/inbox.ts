@@ -7,8 +7,10 @@
 // stays as it is (with its pick), every other waiting row is peeked again. An automatic reload (back after 30 seconds
 // hidden, a push tap) waits while the owner has an unsent choice, as in chat-inbox.js.
 import type { ChatLink, ChatPill, ChatRow, ChatTerminals } from '../client/chat.ts';
-import type { CardState } from './cards.ts';
+import type { AnswerDraft, CardState } from './cards.ts';
 import type { Found, InboxSockets, SlotChange } from './sockets.ts';
+import type { QueueItem } from './oldest.ts';
+import type { Thread } from './thread.ts';
 
 export const NEEDS: Record<string, string> = {
 	question: 'Waiting for your answer',
@@ -16,10 +18,17 @@ export const NEEDS: Record<string, string> = {
 	auth: 'Needs login in terminal'
 };
 
-// Match the thread's canAnswerCard: a remote Pi stream can answer its hook, not the underlying question.open.
-export const canAnswerCard = ({ canSend, agent, reason, question }: Found) => canSend
-	|| (agent === 'pi' && reason === 'other_machine' && question?.type === 'request.open'
-		&& question.kind === 'question' && question.method === 'hook');
+// A label line can omit its session. It cannot contradict the snapshot.
+export const matchesQuestion = (line: Record<string, unknown>, session: string | null) => line.type === 'question.open'
+	? typeof line.item === 'string' && !!line.item && Number.isFinite(line.turn) && (line.session === undefined || line.session === session)
+	: line.type === 'request.open' && line.session === session && (line.turn == null || Number.isFinite(line.turn));
+
+// A writable Pi stream and the verified other-machine exception both allow hooks. Neither allows remote Pi keys.
+export const canAnswerCard = ({ canSend, agent, reason, question }: Found, address: string) => {
+	const remotePi = address.includes('/') && (agent === 'pi' || agent === 'pi-bolt');
+	const hook = question?.type === 'request.open' && question.kind === 'question' && question.method === 'hook';
+	return (canSend && (!remotePi || hook)) || (agent === 'pi' && reason === 'other_machine' && hook);
+};
 
 const words = (value: unknown): string => (typeof value === 'string' ? value : '');
 
@@ -43,18 +52,34 @@ export type Slot =
 	| { kind: 'answered'; words: string; href: string }
 	| { kind: 'none' };
 
-type AnswerNotice = { words: string; tone: CardState['tone'] };
+// The typed texts that the owner cannot edit now. The page draws them with Dismiss, so that no text goes away without a word.
+// `key`: the input key of an answer draft (CardState.inputKey).
+export type Unsent = { label: string; words: string; forget: () => void; key?: string };
+// A pane can change its session while a text waits, so each text names its session: the start of the session ID.
+export const unsentLabel = (kind: string, session: string | null | undefined) =>
+	session ? `${kind} (session ${session.slice(0, 8)})` : kind;
+export const unsentOf = (drafts: Map<string, AnswerDraft>, address: string, shown: CardState[]): Unsent[] =>
+	[...drafts].flatMap(([key, draft]) => {
+		const words = draft.typed.filter((value) => value.trim()).join('; ');
+		return words && draft.address === address && draft.phase !== 'sending' && !shown.some((card) => card.interactive && card.inputKey === key)
+			? [{ label: unsentLabel('Unsent answer', draft.session), words, key, forget: () => drafts.delete(key) }] : [];
+	});
+
+export type AnswerNotice = { session: string | null; words: string; tone: CardState['tone'] };
 
 export type RowView = {
 	row: ChatRow;
 	state: string;
 	waiting: boolean;
+	kind?: string;
 	expanded: boolean;
 	pills: ChatPill[];
 	slot: Slot;
 	notices: AnswerNotice[];
+	unsent: Unsent[];
 };
-export type BlockView = { key: string; label: string; machine: string | null; meta: string; rows: RowView[] };
+// `other`: the local block of the panes without a space. It is the last block, below the machines too.
+export type BlockView = { key: string; label: string; machine: string | null; other: boolean; meta: string; rows: RowView[] };
 
 const STATE_PILLS: Record<string, [ChatPill['tone'], string]> = {
 	blocked: ['waiting', 'Waiting'],
@@ -68,20 +93,34 @@ const threadHrefOf = (row: ChatRow): string => (row.slot?.peek ? (row.slot.link?
 const slotOf = (row: ChatRow): Slot =>
 	row.slot ? { kind: 'fallback', badge: row.slot.badge, link: row.slot.link, peek: row.slot.peek } : { kind: 'none' };
 
+export const canChat = (row: ChatRow) =>
+	(row.chat === 'record' || row.chat === 'guessed') && row.nameHref === '/chat/t/' + row.address;
+
+export const canScreen = (row: ChatRow, allowed: boolean) =>
+	allowed && !row.machine && !row.address.includes('/') && (canChat(row) || !!row.screenHref);
+
 export type InboxOptions = {
 	live?: Live;
 	allowQuestionAnswer: boolean;
 	// The owner rail has typed text that is not sent (chat-rail.js), and an input of the page has the focus.
 	railDraft?: () => boolean;
+	threadDraft?: () => boolean;
+	// The threads of the page: their typed texts stay in view here.
+	threads?: Map<string, Thread>;
 	focused?: () => boolean;
 };
 
 export class Inbox {
 	data: ChatTerminals;
 	sendsInFlight = 0;
+	selected = '';
+	private revision = 0;
+	private readonly liveStates = new Map<string, { state: string; kind: string; revision: number }>();
 	private readonly slots = new Map<string, Slot>();
-	private readonly notices = new Map<string, AnswerNotice[]>();
-	private readonly states = new Map<string, string>();
+	// The plain link remains usable after a failed peek. A new slot never inherits that error.
+	readonly failedPeeks = new WeakSet<Slot>();
+	readonly notices = new Map<string, AnswerNotice[]>();
+	private readonly drafts = new Map<string, AnswerDraft>();
 	private readonly listeners = new Set<() => void>();
 	private readonly options: InboxOptions;
 	private live: Live | null;
@@ -91,6 +130,44 @@ export class Inbox {
 		this.options = options;
 		this.live = options.live ?? null;
 		for (const row of this.rows()) this.slots.set(row.address, slotOf(row));
+	}
+
+	select(address: string): boolean {
+		if (address && !this.rows().some((row) => row.address === address && canChat(row))) return false;
+		if (address !== this.selected && this.selected) {
+			const old = this.rows().find((row) => row.address === this.selected);
+			const prior = this.slot(this.selected);
+			if (old?.slot?.peek && this.view(old).waiting && !this.keepCard(prior)) {
+				this.slots.set(old.address, slotOf(old));
+			}
+		}
+		this.selected = address;
+		this.changed();
+		return true;
+	}
+
+	// Queue destinations stay on this page. A screen-only pane has a classic
+	// link on its inbox row; following it automatically would unload every draft.
+	showWaiting(item: Extract<QueueItem, { type: 'pane' }>, held: boolean,
+		open: (row: ChatRow) => void, reveal: (row?: ChatRow) => void) {
+		const row = this.rows().find((row) => row.address === item.address);
+		if (!held && row && this.view(row).waiting && canChat(row) && item.href === row.nameHref) open(row);
+		else reveal(row);
+	}
+
+	get version() { return this.revision; }
+
+	// A list started before a live state change cannot undo it, even after
+	// switching panes. A peek of the old slot can no longer mount a card.
+	report(address: string, state: string, kind: string, session?: unknown) {
+		if (address !== this.selected || !state) return;
+		const slot = this.slot(address);
+		const newSession = slot.kind === 'card' && session !== undefined && session !== slot.card.session;
+		const old = this.liveStates.get(address);
+		if (!newSession && old?.state === state && old.kind === kind) return;
+		this.liveStates.set(address, { state, kind, revision: ++this.revision });
+		if (newSession || state !== 'blocked' || (slot.kind === 'card' && !slot.card.holdsChoice())) this.slots.set(address, { kind: 'none' });
+		this.changed();
 	}
 
 	attach(live: Live): void {
@@ -118,34 +195,64 @@ export class Inbox {
 		return this.slots.get(address) ?? { kind: 'none' };
 	}
 
+	// A thread can answer a hidden inbox card. Recheck that slot on return,
+	// retaining the input in drafts, not the old permission to send.
+	private keepCard(slot?: Slot): slot is Extract<Slot, { kind: 'card' }> {
+		return slot?.kind === 'card' && slot.card.holdsChoice()
+			&& (slot.card.phase === 'sending' || !this.live?.sockets.reserved(slot.card));
+	}
+
 	private cards(): CardState[] {
 		return [...this.slots.values()].flatMap((slot) => (slot.kind === 'card' ? [slot.card] : []));
 	}
 
 	// The hold rule of chat-inbox.js (hasUnsentChoice): a send in flight, an owner-rail draft, a focused input, or a
-	// card with an unsent pick or typed answer.
+	// card with an unsent pick or typed answer, also when only its text is left.
 	hasUnsentChoice(): boolean {
 		if (this.sendsInFlight > 0) return true;
-		if (this.options.railDraft?.()) return true;
+		if (this.options.railDraft?.() || this.options.threadDraft?.()) return true;
 		if (this.options.focused?.()) return true;
 		if (this.cards().some((card) => card.holdsChoice())) return true;
-		return this.rows().some((row) => this.notices.get(row.address)?.some((notice) => notice.tone !== 'ok'));
+		return this.textAddresses.some((address) => this.unsent(address).length)
+			|| this.rows().some(({ address }) => this.notices.get(address)?.some((notice) => notice.tone !== 'ok'));
 	}
 
 	dismiss(address: string, index: number): void {
-		this.notices.get(address)?.splice(index, 1);
+		const rest = this.notices.get(address)?.filter((_, i) => i !== index);
+		if (rest?.length) this.notices.set(address, rest);
+		else this.notices.delete(address);
 		this.changed();
 	}
 
+	// The panes that can have an unsent text, also the ones that left the list.
+	private get textAddresses() {
+		return [...[...this.drafts.values()].map((draft) => draft.address), ...(this.options.threads?.keys() ?? [])];
+	}
+
+	unsent(address: string): Unsent[] {
+		const slot = this.slot(address);
+		return [...unsentOf(this.drafts, address, slot.kind === 'card' ? [slot.card] : []),
+			...(this.options.threads?.get(address)?.unsent ?? [])];
+	}
+
+	// What the page still shows of the panes that left the list.
+	get missing() {
+		const listed = new Set(this.rows().map((row) => row.address));
+		return [...new Set([...this.notices.keys(), ...this.textAddresses])].filter((address) => !listed.has(address))
+			.map((address) => ({ address, notices: this.notices.get(address) ?? [], unsent: this.unsent(address) }));
+	}
+
 	view(row: ChatRow): RowView {
+		const unsent = this.unsent(row.address);
 		const notices = this.notices.get(row.address) ?? [];
 		const slot = this.slot(row.address);
-		const override = this.states.get(row.address);
+		const live = this.liveStates.get(row.address);
+		const override = live?.state;
 		if (override === undefined) {
-			return { row, state: row.state, waiting: row.waiting, expanded: slot.kind === 'card', pills: row.pills, slot, notices };
+			return { row, state: row.state, waiting: row.waiting, expanded: slot.kind === 'card', pills: row.pills, slot, notices, unsent };
 		}
 		const [tone, label] = STATE_PILLS[override] ?? ['idle', 'Idle'];
-		return { row, state: override, waiting: false, expanded: false, pills: [{ tone, label }], slot, notices };
+		return { row, state: override, waiting: override === 'blocked', kind: live?.kind, expanded: slot.kind === 'card', pills: [{ tone, label }], slot, notices, unsent };
 	}
 
 	blocks(): BlockView[] {
@@ -153,76 +260,75 @@ export class Inbox {
 			const waiting = rows.filter((row) => row.waiting).length;
 			return [...(waiting > 0 ? [`${waiting} waiting`] : []), `${rows.length} ${noun}${rows.length === 1 ? '' : 's'}`].join(' · ');
 		};
+		const spaces = this.data.groups.map((group, index): BlockView => {
+			const rows = group.rows.map((row) => this.view(row));
+			return { key: `space:${index}:${group.space ?? ''}`, label: group.space ?? 'Other', machine: null, other: group.space === null, meta: meta(rows, 'pane'), rows };
+		});
+		// "Other" is the last block, below the machines too (chat_front.page_blocks draws the same order).
 		return [
-			...this.data.groups.map((group, index) => {
-				const rows = group.rows.map((row) => this.view(row));
-				return { key: `space:${index}:${group.space ?? ''}`, label: group.space ?? 'Other', machine: null, meta: meta(rows, 'pane'), rows };
-			}),
-			...this.data.machines.map((block) => {
+			...spaces.filter((block) => !block.other),
+			...this.data.machines.map((block): BlockView => {
 				const rows = block.rows.map((row) => this.view(row));
-				return { key: `machine:${block.machine}`, label: block.machine, machine: block.machine, meta: meta(rows, 'coordinator'), rows };
-			})
+				return { key: `machine:${block.machine}`, label: block.machine, machine: block.machine, other: false, meta: meta(rows, 'coordinator'), rows };
+			}),
+			...spaces.filter((block) => block.other)
 		];
 	}
 
 	// A new answer of the read. A card that holds a pick or a send stays, with its row state; each other row takes
 	// the slot of the server and is peeked again.
-	replace(data: ChatTerminals): void {
+	replace(data: ChatTerminals, started = this.revision): void {
+		for (const [address, live] of this.liveStates) {
+			const cached = data.list.refreshFailed || data.list.age?.refreshing ||
+				(data.list.age && this.data.list.age && data.list.age.at <= this.data.list.age.at);
+			if (!cached && address !== this.selected && live.revision <= started) this.liveStates.delete(address);
+		}
 		const kept = new Map<string, Slot>();
 		for (const row of [...data.groups, ...data.machines].flatMap((block) => block.rows)) {
 			const old = this.slots.get(row.address);
-			if (row.slot?.peek && old?.kind === 'card' && old.card.holdsChoice()) kept.set(row.address, old);
+			if (canChat(row) && data.flags.allowQuestionAnswer && row.slot?.peek
+				&& this.keepCard(old)) kept.set(row.address, old);
 		}
 		this.data = data;
 		this.slots.clear();
-		for (const [address] of this.states) if (!kept.has(address)) this.states.delete(address);
-		for (const row of this.rows()) this.slots.set(row.address, kept.get(row.address) ?? slotOf(row));
-		this.changed();
-	}
-
-	// One row from a new answer of the read (freshRow of chat-inbox.js): in place of its old row, or at the top of the
-	// first group. The rest of the page stays. False when the answer has no such row.
-	putRow(data: ChatTerminals, address: string): boolean {
-		const fresh = [...data.groups, ...data.machines].flatMap((block) => block.rows).find((row) => row.address === address);
-		if (!fresh) return false;
-		let placed = false;
-		for (const block of [...this.data.groups, ...this.data.machines]) {
-			const index = block.rows.findIndex((row) => row.address === address);
-			if (index >= 0) {
-				block.rows[index] = fresh;
-				placed = true;
-			}
+		for (const row of this.rows()) {
+			const live = this.liveStates.get(row.address);
+			this.slots.set(row.address, live && live.state !== 'blocked' ? { kind: 'none' } : kept.get(row.address) ?? slotOf(row));
 		}
-		if (!placed) {
-			if (this.data.groups.length === 0) this.data.groups.push({ space: null, rows: [] });
-			this.data.groups[0].rows.unshift(fresh);
-		}
-		this.states.delete(address);
-		this.slots.set(address, slotOf(fresh));
+		if (!this.rows().some((row) => row.address === this.selected && canChat(row))) this.selected = '';
 		this.changed();
-		return true;
 	}
 
 	// The waiting rows that the page peeks: the ones with a peek slot that shows the server fallback.
 	pending(): ChatRow[] {
 		return this.rows().filter((row) => {
 			const slot = this.slots.get(row.address);
-			return row.slot?.peek && slot?.kind === 'fallback';
+			return canChat(row) && row.address !== this.selected && row.slot?.peek && slot?.kind === 'fallback';
 		});
+	}
+
+	retryPeek(row: ChatRow) {
+		if (this.stopped || !this.rows().includes(row) || !this.failedPeeks.has(this.slot(row.address))) return;
+		this.slots.set(row.address, slotOf(row));
+		this.changed();
+		void this.hydrate(row);
 	}
 
 	// Peek one waiting row and draw what it holds (hydrateSlot of chat-inbox.js). A result for a slot that changed
 	// meanwhile (a reload of the list) changes nothing.
 	async hydrate(row: ChatRow): Promise<void> {
 		const live = this.live;
-		if (!live) return;
+		if (!live || !canChat(row) || row.address === this.selected) return;
 		const before = this.slots.get(row.address);
 		if (before?.kind !== 'fallback' || !before.peek) return;
 		const found = await live.sockets.peek(row.address);
-		if (live.sockets.stopped || this.slots.get(row.address) !== before) return;
+		if (live.sockets.stopped || this.slots.get(row.address) !== before || this.selected === row.address) return;
 		const href = threadHrefOf(row);
-		if (!found.ok) this.slots.set(row.address, { kind: 'plain', href });
-		else if (found.state !== null && found.state !== 'blocked') this.notBlocked(row.address, found.state);
+		if (!found.ok) {
+			const link: Slot = { kind: 'plain', href };
+			this.failedPeeks.add(link);
+			this.slots.set(row.address, link);
+		} else if (found.state !== null && found.state !== 'blocked') this.notBlocked(row.address, found.state);
 		else if (found.kind === 'permission' || found.kind === 'auth') this.slots.set(row.address, { ...before, badge: NEEDS[found.kind] });
 		else if ((found.kind === null || found.kind === 'question') && Array.isArray(found.question?.questions) && found.question.questions.length > 0) {
 			this.mountCard(row, found);
@@ -232,49 +338,76 @@ export class Inbox {
 	}
 
 	async hydrateAll(): Promise<void> {
-		// putRow can prepend a new remote row before the local rows.
-		const remote = (row: ChatRow) => Number(row.address.includes('/'));
-		for (const row of this.pending().sort((a, b) => remote(a) - remote(b))) {
+		// rows() lists the local blocks before the remote blocks, so the local rows are peeked first.
+		for (const row of this.pending()) {
 			if (!this.live || this.live.sockets.stopped) break;
 			await this.hydrate(row);
 		}
 	}
 
 	private notBlocked(address: string, state: string): void {
-		this.states.set(address, state);
+		this.liveStates.set(address, { state, kind: '', revision: ++this.revision });
 		this.slots.set(address, { kind: 'none' });
 	}
 
 	mountCard(row: ChatRow, found: Found): CardState | null {
 		const live = this.live;
 		if (!live) return null;
-		const remoteMachine = row.address.includes('/') ? row.address.split('/', 1)[0] : '';
-		const canReply = this.options.allowQuestionAnswer && canAnswerCard(found);
 		const href = threadHrefOf(row);
-		const card = new live.CardState(found.question?.questions, {
+		if (!found.question || !matchesQuestion(found.question, found.session)) {
+			this.slots.set(row.address, { kind: 'plain', href });
+			return null;
+		}
+		const remoteMachine = row.address.includes('/') ? row.address.split('/', 1)[0] : '';
+		const granted = this.options.allowQuestionAnswer && this.data.flags.allowQuestionAnswer && canAnswerCard(found, row.address);
+		const canReply = granted && live.sockets.available(row.address, found);
+		const card = new live.CardState(found.question.questions, {
+			drafts: this.drafts,
 			address: row.address,
-			item: found.question?.item,
+			item: found.question.item,
 			session: found.session,
-			request: found.question?.type === 'request.open' ? found.question : undefined,
-			turn: found.question?.turn,
+			request: found.question.type === 'request.open' ? found.question : undefined,
+			turn: found.question.turn,
 			threadHref: href,
 			agent: found.agent,
 			remoteMachine,
 			canSend: canReply,
 			onSend: canReply
 				? (payload, controller) => {
+						const slot = this.slot(row.address);
+						const currentCard = () => this.options.allowQuestionAnswer && this.data.flags.allowQuestionAnswer
+							&& this.slot(row.address) === slot && slot.kind === 'card' && slot.card === controller;
+						if (!currentCard()) {
+							controller.setOutcome('refused', 'the question changed');
+							return;
+						}
+						// Navigation hides the inbox but does not cancel a tap. Keep its actual
+						// result, even if a list refresh later replaces the card or removes the row.
+						let receipt: AnswerNotice | undefined;
+						let recorded = false;
+						const remember = () => {
+							if (!receipt || recorded || (!this.selected && this.slot(row.address) === slot)) return;
+							recorded = true;
+							const prior = this.notices.get(row.address) ?? [];
+							this.notices.set(row.address, [...prior, receipt]);
+							this.changed();
+						};
+						const off = controller.subscribe(() => {
+							if (controller.phase === 'sending') return;
+							off();
+							receipt = { session: controller.session, words: controller.status, tone: controller.tone };
+							remember();
+						});
 						this.sendsInFlight += 1;
 						this.changed();
 						void live.sockets
-							.sendAnswer(row.address, payload, controller, (change) => this.apply(row, change))
+							.sendAnswer(row.address, payload, controller, currentCard, (change) => {
+								if (this.slot(row.address) === slot) this.apply(row, change);
+							})
 							.finally(() => {
-								// A fresh snapshot or question.answered can replace the card before command.result.
-								// A mismatch before send leaves the old card in 'sending' with no result to show.
-								const current = this.slot(row.address);
-								if (controller.phase !== 'sending' && (current.kind !== 'card' || current.card !== controller)) {
-									const prior = this.notices.get(row.address) ?? [];
-									this.notices.set(row.address, [...prior, { words: controller.status, tone: controller.tone }]);
-								}
+								if (!receipt) controller.setOutcome('refused', 'could not connect to the terminal');
+								// question.answered can detach a card after command.result.
+								remember();
 								this.sendsInFlight -= 1;
 								this.changed();
 							});
@@ -290,7 +423,7 @@ export class Inbox {
 		const href = threadHrefOf(row);
 		if (change.kind === 'answered') {
 			const state = change.state && change.state !== 'blocked' ? change.state : 'working';
-			this.states.set(row.address, state);
+			this.liveStates.set(row.address, { state, kind: '', revision: ++this.revision });
 			this.slots.set(row.address, { kind: 'answered', words: answeredWords(change.line), href });
 		} else if (change.kind === 'notBlocked') this.notBlocked(row.address, change.state);
 		else if (change.kind === 'needs') this.slots.set(row.address, { kind: 'fallback', badge: change.words, link: href ? { href, words: 'Open thread' } : null, peek: true });

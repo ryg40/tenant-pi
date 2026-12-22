@@ -1,6 +1,7 @@
 /**
- * The watch row of the Claude Code panel: the running waits of `ask.py` and `watch.py` of the herdr skill in the pane
- * of this session, for example `watch: tenant-pi/worker1 12m`, else undefined.
+ * The watch row: the running waits of `ask.py` and `watch.py` of the herdr skill in the pane of this session, for
+ * example `watch: tenant-pi/worker1 12m`, else undefined. The Pi extensions herdr-watch and goal import this file; the
+ * Claude Code panel of the full edition has a byte-equal copy in `claude-code/hooks/` (test/shared.test.ts).
  *
  * The rules match `watchLine()` of the agy ops-footer status line (full edition only): the folder key of
  * `watch_dir` in the skill's `_common.py`, one listing of that folder, and only a regular file (not a link) whose JSON

@@ -4,6 +4,9 @@ Builds one session job JSON object for each finished coordinator session in the 
 and stores it in `<state folder of servr>/travelr/jobs/` (or `outbox/` and pushes over SSH to
 `servr --here travelr put -` when `remote` is configured).
 
+Only the harnesses of this edition of the kit (edition.harnesses) make or take a job: the core
+edition has only Pi, so a job of Claude Code or agy is refused, also in a job file that names one.
+
 Python 3 standard library only. Reuses the private storage and validation helpers of
 `travelr_records.py` and the shared SSH/scanner helpers of `cli_shared.py`.
 """
@@ -24,10 +27,13 @@ import unicodedata
 
 import artifactr_store as store_lib
 import cli_shared
+import edition
 import travelr_records as records_lib
 
 SCHEMA_VERSION = 1
+# The harnesses that have a transcript reader here. The edition decides which of them make or take a job.
 HARNESSES = ('claude', 'pi', 'agy')
+HARNESS_NAMES = {'claude': 'Claude Code', 'pi': 'Pi', 'agy': 'agy'}
 JOB_KEYS = frozenset({
     'schemaVersion', 'sessionKey', 'repo', 'host', 'endedAt',
     'outcome', 'events', 'harness', 'createdAt',
@@ -304,6 +310,15 @@ def _mark_seen(store_dir, name):
 # ---------------------------------------------------------------------------
 # Session job schema validation, queue put, and queue listing
 # ---------------------------------------------------------------------------
+def check_edition(harness, field='harness'):
+    """Refuse a known harness that this edition of the kit leaves out, with a plain message."""
+    kept = edition.harnesses()
+    if harness in HARNESSES and harness not in kept:
+        raise records_lib.JobError(
+            f'{field}: {HARNESS_NAMES[harness]} is not in this edition of the kit. Travelr makes and takes jobs '
+            f'only for: {", ".join(HARNESS_NAMES[one] for one in kept)}.')
+
+
 def validate_session_job(job):
     """Validate one session job JSON object. Raises records_lib.JobError on any violation."""
     if not isinstance(job, dict):
@@ -320,6 +335,7 @@ def validate_session_job(job):
         raise records_lib.JobError(f'job.schemaVersion: must be integer {SCHEMA_VERSION}')
     if not isinstance(job['harness'], str) or job['harness'] not in HARNESSES:
         raise records_lib.JobError(f'job.harness: must be one of {", ".join(HARNESSES)}')
+    check_edition(job['harness'], 'job.harness')
     for field in ('sessionKey', 'repo', 'host'):
         value = job[field]
         if not isinstance(value, str) or not value.strip() or len(value) > MAX_EVENT_TEXT_CHARS:
@@ -1724,6 +1740,7 @@ def digest_transcript(harness, transcript_path, cwd=None, main_root=None, repo=N
     """
     if harness not in HARNESSES:
         raise records_lib.JobError(f'unsupported harness: {harness}')
+    check_edition(harness)
     if pane_by_path is None or pane_by_id is None:
         pane_by_path, pane_by_id = _load_herdr_pane_roles()
 
@@ -2046,7 +2063,9 @@ def flush_outbox(store_dir, remote):
     Successful sends (exit 0) remove the outbox file only when unchanged during the send.
     Rejected jobs (exit 4) move into `outbox/rejected/` under the same unchanged-file check.
     Other exit codes (including exit 2 from an older CLI) and connection failures keep the file
-    for the next session start.
+    for the next session start. A saved job of a harness that this edition leaves out (an outbox of
+    an earlier edition) is not sent: it moves into `outbox/rejected/` with the reason in a file
+    `<name>.reason.txt` beside it, and counts as rejected.
     """
     outbox_dir = _check_existing_dir(store_dir, OUTBOX_DIR)
     if outbox_dir is None:
@@ -2074,6 +2093,10 @@ def flush_outbox(store_dir, remote):
             continue
         raw = records_lib._read_text(path)
         if raw is None:
+            continue
+        reason = _unsupported_reason(raw)
+        if reason is not None:
+            rejected += _keep_apart(store_dir, outbox_dir, path, before_id, reason)
             continue
         try:
             done = cli_shared.remote_call(
@@ -2113,10 +2136,46 @@ def flush_outbox(store_dir, remote):
     return {'sent': sent, 'failed': failed, 'rejected': rejected}
 
 
+def _unsupported_reason(raw):
+    """The refusal of check_edition for the harness of a saved job text, or None. A text that is not a job object
+    goes to the remote as before: only a harness of the full edition is checked here, before any transport."""
+    try:
+        job = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    harness = job.get('harness') if isinstance(job, dict) else None
+    try:
+        check_edition(harness)
+    except records_lib.JobError as error:
+        return str(error)
+    return None
+
+
+def _keep_apart(store_dir, outbox_dir, path, before_id, reason):
+    """Move an outbox file into `outbox/rejected/` with its reason file, when unchanged since read: 1 when moved."""
+    with records_lib.store_lock(store_dir):
+        records_lib._refuse_symlink(path)
+        if _file_identity(path) != before_id:
+            return 0
+        rejected_dir = _ensure_subdir(outbox_dir, OUTBOX_REJECTED_DIR)
+        target = rejected_dir / path.name
+        records_lib._refuse_symlink(target)
+        note = rejected_dir / f'{path.stem}.reason.txt'
+        records_lib._refuse_symlink(note)
+        records_lib._write_atomic(note, f'Not sent: {reason}\n')
+        try:
+            os.replace(path, target)
+        except FileNotFoundError:
+            return 0
+        return 1
+
+
 def run_job(harness, cwd, session=None, transcript=None, here=False, store=None, now=None):
     """Find finished coordinator sessions in the same repo, build up to 3 jobs, and store or send them."""
     if harness not in HARNESSES:
         raise records_lib.JobError(f'unsupported harness: {harness}')
+    # The session list of a harness outside the edition is not read.
+    check_edition(harness)
 
     remote = None if here else cli_shared.remote_of(cli_shared.config())
     store_dir = records_lib.travelr_dir(store)

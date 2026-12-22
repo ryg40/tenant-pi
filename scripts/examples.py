@@ -11,7 +11,11 @@ def render(data):
     names = sorted({name for component in components.values() for name in component["env"]})
     env = "# Synthetic names only; tenant-pi does not source this file.\n"
     env += "# Set values outside the repository after local review.\n"
-    env += "".join(f"{name}=\n" for name in names)
+    for name in names:
+        if name == "PI_CU_SOCKET_PATH":
+            env += "# Leave PI_CU_SOCKET_PATH unset for the default macOS helper. An empty value is invalid.\n"
+        else:
+            env += f"{name}=\n"
     return {ROOT / ".env.example": env}
 
 

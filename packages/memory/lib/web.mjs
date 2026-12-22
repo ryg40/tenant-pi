@@ -19,7 +19,7 @@ import { publicError, SourceError } from './model.mjs';
 
 const UI_DIR = fileURLToPath(new URL('../ui/', import.meta.url));
 const PHONE_ROUTES_PATH = fileURLToPath(new URL('../../servr/server/phone_routes.py', import.meta.url));
-const CHAT_LINK_LINE = /[ \t]*<a href="\/chat">Chatr<\/a>\r?\n?/;
+const CHAT_LINK_LINE = /[ \t]*<a href="\/chat">Commandr<\/a>\r?\n?/;
 
 export function hasChatSection() {
   return existsSync(PHONE_ROUTES_PATH);

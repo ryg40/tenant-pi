@@ -92,11 +92,11 @@ def chat_policy():
 
 
 def nav_link():
-    return ('chat', chat_front.LIST_PATH, 'Chatr')
+    return ('chat', chat_front.LIST_PATH, 'Commandr')
 
 
 def root_row():
-    return (f'<li><a href="{chat_front.LIST_PATH}">Chatr</a> '
+    return (f'<li><a href="{chat_front.LIST_PATH}">Commandr</a> '
             '<span>The agent terminals of the Herdr app, and the live chat of each one.</span></li>\n')
 
 
@@ -133,7 +133,7 @@ def chat_desktop_band():
     return (
         '<header class="band chat-desktop-band">\n'
         f'<a class="mark" href="/">{_servr.MARK_NAME}</a>\n'
-        '<h1 class="page-name">Chatr</h1>\n'
+        '<h1 class="page-name">Commandr</h1>\n'
         + _servr.section_links('chat') + '\n'
         f'<span class="band-end">{_servr.LOGOUT}</span>\n'
         '</header>\n'

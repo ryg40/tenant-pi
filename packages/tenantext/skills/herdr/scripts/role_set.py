@@ -71,7 +71,7 @@ import unicodedata
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import _common  # noqa: E402
-from _common import (CLOCK_SLACK, CORE_APP_HARNESS, PI_AGENTS, ROLES, core_coordinator_record,  # noqa: E402
+from _common import (CLOCK_SLACK, CORE_APP_HARNESS, EDITION_HARNESSES, PI_AGENTS, ROLES, core_coordinator_record,  # noqa: E402
                      core_error_kind, core_info, core_local, core_project, core_record, core_role,
                      core_role_tab, exit_codes, hc, is_retired, make_name, move_coordinator_links, read_record,
                      remove_record, skill_json, write_record)
@@ -86,7 +86,15 @@ VERSION = 1
 EXIT = exit_codes("role_set")
 HANDOFF_TOKEN_LIMIT = 200_000
 # The harnesses of a live coordinator that take the handoff slash command (handoff_command).
-HANDOFF_HARNESSES = ("claude", *PI_AGENTS, "agy")
+HANDOFF_HARNESSES = tuple(h for h in ("claude", *PI_AGENTS, "agy") if h in PI_AGENTS or h in EDITION_HARNESSES)
+
+
+def foreign_agent(agent):
+    """True when `agent` (a harness of terminal_agent, or its app name) is claude or agy and this kit edition lacks it
+    (_common.EDITION_HARNESSES). Such a pane is left alone: the core selects no such coordinator, reads no transcript
+    of it, sends it no notice and changes none of its labels or records. The full edition has none."""
+    agent = CORE_APP_HARNESS.get(agent, agent)
+    return agent in ("claude", "agy") and agent not in EDITION_HARNESSES
 PREVIEW_MAX = 120
 RUN_LIMIT_SECONDS = 600
 # The tab menu of the app waits 30 s for --coordinator (herdr-app mods-local/_lib/role-set-runner.js,
@@ -142,19 +150,26 @@ NOTICE_RECORD = "notice-last.json"
 
 # Fixed model labels per role button (researcher covers scout).
 ROLE_MODELS = {
-    "coordinator": ("claude/opus", "claude/fable", "codex/sol", "codex/astra", "google/neon", "agy/neon", "agy/opus"),
-    "researcher": ("claude/sonnet", "claude/haiku", "codex/luna", "codex/terra", "agy/sonnet"),
-    "worker": ("claude/opus", "claude/fable", "codex/sol", "codex/astra", "google/neon", "agy/neon", "agy/opus"),
-    "reviewer": ("claude/sonnet", "claude/opus", "codex/sol", "codex/astra", "codex/terra", "codex/luna", "google/neon",
-                 "agy/neon", "agy/opus", "agy/sonnet"),
+    "coordinator": ("claude/opus", "claude/fable", "codex/sol", "codex/astra", "google/neon", "google/helium",
+                    "agy/neon", "agy/helium", "agy/opus"),
+    "researcher": ("claude/sonnet", "claude/haiku", "codex/luna", "codex/terra", "agy/helium", "agy/sonnet"),
+    "worker": ("claude/opus", "claude/fable", "codex/sol", "codex/astra", "google/neon", "google/helium",
+               "agy/neon", "agy/helium", "agy/opus"),
+    "reviewer": ("claude/sonnet", "claude/opus", "codex/sol", "codex/astra", "codex/terra", "codex/luna",
+                 "google/neon", "google/helium", "agy/neon", "agy/helium", "agy/opus", "agy/sonnet"),
 }
 # The reviewer slots 2 to 4 (role_models_text.REVIEWER_SLOTS) take the labels of the reviewer. Start launches no pane
 # for them: they go only into the role models notice and the `roles=` value of the handoff.
 ROLE_MODELS.update({slot: ROLE_MODELS["reviewer"] for slot in EXTRA_SLOTS})
+# The harness of a label provider other than pi. A kit edition without that harness (_common.EDITION_HARNESSES; the
+# core edition starts pi only) offers none of its labels, so a payload that names one is bad input.
+LABEL_HARNESS = {"claude": "claude", "agy": "agy"}
+ROLE_MODELS = {role: tuple(label for label in labels if LABEL_HARNESS.get(label.split("/", 1)[0], "pi") in EDITION_HARNESSES)
+               for role, labels in ROLE_MODELS.items()}
 # The account slots of claude (spawn.py --account) that a reviewer slot can name with a claude label.
 ACCOUNTS = spawn.ACCOUNTS
 
-# Fixed thinking levels per provider prefix, and per-model overrides where a model offers fewer levels.
+# Fixed thinking levels per provider prefix, and per-model overrides where the levels differ.
 PROVIDER_THINKING = {
     "claude": ("low", "medium", "high", "xhigh", "max"),
     "codex": ("minimal", "low", "medium", "high", "xhigh", "max"),
@@ -164,29 +179,33 @@ PROVIDER_THINKING = {
     "google": ("low", "medium", "high", "xhigh"),
 }
 
-# agy Claude slugs end at high (no xhigh or max).
-# gpt-6.3-astra refuses the efforts none and minimal: the Pi 1.10.0 catalog maps off to null and minimal to low,
+# agy Helium slugs end at xhigh. agy Claude slugs end at high.
+# gpt-6.3-astra refuses the efforts none and minimal: the Pi 1.11.0 catalog maps off to null and minimal to low,
 # so codex/astra offers no off and no minimal. The rail of the Herdr app (role-set-runner.js) keeps the same list for
 # the fixed labels. A row of the model table (a table label) takes each level that the row lists; the window offers
 # only its own display list of them (SPAWN.md, "Role set launch").
 MODEL_THINKING = {
+    "agy/helium": ("low", "medium", "high", "xhigh"),
     "agy/opus": ("low", "medium", "high"),
     "agy/sonnet": ("low", "medium", "high"),
     "codex/astra": ("low", "medium", "high", "xhigh", "max"),
+    # Pi's thinkingLevelMap for gemini-helium also supports minimal, unlike gemini-4-neon.
+    "google/helium": ("minimal", "low", "medium", "high", "xhigh"),
 }
 
 # agy/<name> labels -> (slug prefix, default effort when no thinking level is picked).
 AGY_MODELS = {
     "agy/neon": ("gemini-4-neon", "high"),
+    "agy/helium": ("gemini-helium", "high"),
     "agy/opus": ("claude-opus-5-5", "medium"),
     "agy/sonnet": ("claude-sonnet-5-5", "high"),
 }
 
 # Exact mapping from claude/<alias> labels to spawn.py model IDs.
 CLAUDE_MODELS = {
-    "claude/opus": "claude-opus-5-5",
+    "claude/opus": "claude-opus-5-6",
     "claude/fable": "claude-fable-5-2",
-    "claude/sonnet": "claude-sonnet-5-5",
+    "claude/sonnet": "claude-sonnet-5-6",
     "claude/haiku": "claude-haiku-5-5",
 }
 
@@ -200,11 +219,13 @@ CODEX_MODELS = {
 # google/<name> labels run on Pi with the Google AI Ultra provider.
 GOOGLE_MODELS = {
     "google/neon": "google-ai-ultra/gemini-4-neon",
+    "google/helium": "google-ai-ultra/gemini-helium",
 }
 
 # copilot/<id> labels come from the live Pi listing, not from a fixed table.
 COPILOT_PREFIX = "copilot/"
 COPILOT_PROVIDER = "github-copilot"
+# The full edition leaves the Claude models of Copilot out of the keys; an edition without Claude Code keeps them.
 COPILOT_LEFT_OUT = "claude-"
 # Older Astra versions that the kit hides; only gpt-6.3-astra stays (owner, 2026-12-11).
 RETIRED_MODEL_IDS = frozenset({"gpt-6-astra", "gpt-6.2-astra"})
@@ -449,6 +470,10 @@ def validate_payload(raw_set):
         if isinstance(model, str) and model.startswith(COPILOT_PREFIX) and len(model) > len(COPILOT_PREFIX):
             copilot_keys.append((role, model))
         elif not is_table and (not isinstance(model, str) or model not in ROLE_MODELS[role]):
+            harness = LABEL_HARNESS.get(model.split("/", 1)[0]) if isinstance(model, str) else None
+            if harness and harness not in EDITION_HARNESSES:
+                bad_input(f"the model label {model} for {role} needs the harness {harness}, which is not part of this "
+                          f"kit edition; it starts: {', '.join(EDITION_HARNESSES)}")
             bad_input(f"unknown model label for {role}: {model!r}")
         provider = model.split("/", 1)[0]
         entry = {"model": model}
@@ -487,7 +512,8 @@ def validate_payload(raw_set):
 
 
 def copilot_models():
-    """Return the copilot/<id> labels of the live Pi listing, in its order, without the claude- IDs and the retired Astra IDs.
+    """Return the copilot/<id> labels of the live Pi listing, in its order, without the retired Astra IDs, and without
+    the claude- IDs (COPILOT_LEFT_OUT) in a kit edition with the harness claude.
 
     Uses the Pi launcher of spawn.py (launch.pi_executable) and the environment of this process,
     as spawn.resolve_pi_model does. Raises _ActionError when the listing fails.
@@ -508,9 +534,10 @@ def copilot_models():
     if proc.returncode != 0:
         raise _ActionError(f"`{executable} --list-models` exited {proc.returncode}")
     models = []
+    left_out = COPILOT_LEFT_OUT if "claude" in EDITION_HARNESSES else None
     for line in proc.stdout.splitlines():
         cols = line.split()
-        if (len(cols) >= 2 and cols[0] == COPILOT_PROVIDER and not cols[1].startswith(COPILOT_LEFT_OUT)
+        if (len(cols) >= 2 and cols[0] == COPILOT_PROVIDER and not (left_out and cols[1].startswith(left_out))
                 and cols[1] not in RETIRED_MODEL_IDS):
             label = COPILOT_PREFIX + cols[1]
             if label not in models:
@@ -626,9 +653,21 @@ def follow_choice(entry):
     return choice_of(row, entry["model"], thinking, refusal)
 
 
+def edition_row(row):
+    """True when this kit edition starts the harness of the table row `row` (_common.EDITION_HARNESSES). --models
+    lists no other row, and a payload that names one is bad input."""
+    return row["harness"] in EDITION_HARNESSES
+
+
 def table_label_choice(role, entry):
-    """The table choice of a table label; bad input (exit 2) when the label cannot start on this machine."""
+    """The table choice of a table label; bad input (exit 2) when the label cannot start on this machine. A label of a
+    harness that this kit edition does not start is bad input before the table is read: no text and no program check
+    uses it, also for a choice that goes only into the role models notice or the handoff text."""
     label, thinking = entry["model"], entry.get("thinking")
+    harness = label[len(model_table.LABEL_PREFIX):].partition("/")[0]
+    if harness in model_table.HARNESSES and harness not in EDITION_HARNESSES:
+        bad_input(f"the table label {label} for {role} names the harness {harness}, which is not part of this kit "
+                  f"edition; it starts: {', '.join(EDITION_HARNESSES)}")
     table, fault = run_table()
     if fault:
         bad_input(f"the table label {label} for {role} needs a valid model table: {fault}")
@@ -740,7 +779,8 @@ def start_refusal(plan, roles, notice=None):
 
 def table_answer():
     """The `table` field of --models: the status of the model table, its rows and the row of each fixed label. Each
-    fault of the table goes into `status` and `error`; it never fails --models."""
+    fault of the table goes into `status` and `error`; it never fails --models. A row of a harness that this kit
+    edition does not start (edition_row) is in neither `rows` nor `left_out`."""
     table, fault = run_table()
     out = {"version": TABLE_VERSION, "status": "ok", "error": None, "active": {}, "rows": [], "left_out": [],
            "labels": {}, "set_active": True}
@@ -749,7 +789,7 @@ def table_answer():
         return dict(out, status="invalid", error=error[:TABLE_ERROR_MAX])
     if table is None:
         return dict(out, status="none")
-    for row in table["rows"]:
+    for row in filter(edition_row, table["rows"]):
         label = model_table.label_of(row)
         if label is None:
             out["left_out"].append({"name": row["alias"], "harness": row["harness"],
@@ -949,7 +989,7 @@ def _fallback_agent(terminal):
     match the app (for example stale `claude-code` metadata over a shell or `vim`) gives None.
     """
     agent = terminal_agent(terminal, record=None)
-    names = FALLBACK_FOREGROUND.get(agent)
+    names = None if foreign_agent(agent) else FALLBACK_FOREGROUND.get(agent)
     if not names:
         return None
     _, fg_name = _foreground_identity(terminal)
@@ -1008,24 +1048,31 @@ def _is_fallback_coordinator(terminal, raw_record):
     return bool(_fallback_agent(terminal))
 
 
+def _explicit_coordinators(terminals, raw):
+    """The live agent terminals with a valid coordinator record or `skill.role=coordinator`, of each harness."""
+    return [t for t in terminals
+            if _core_role_in_memory(t, raw.get(t["address"])) == "coordinator"
+            and terminal_agent(t, record=raw.get(t["address"]))]
+
+
 def find_coordinator(terminals, *, raw_records=None, fallback=False):
     """The active live coordinator agent terminal of the space, or None.
 
     An explicit coordinator (valid coordinator record or `skill.role=coordinator`) always wins.
     With `fallback=True`, when no explicit coordinator exists, falls back to `_is_fallback_coordinator`.
+    The newest explicit coordinator owns the space also with a harness that this kit edition lacks (foreign_agent):
+    then the space has no coordinator for the helper, and no older coordinator or fallback takes its place.
     """
     raw = ({t["address"]: _read_raw_record(t["address"]) for t in terminals}
            if raw_records is None else raw_records)
-    candidates = [
-        t for t in terminals
-        if _core_role_in_memory(t, raw.get(t["address"])) == "coordinator"
-        and terminal_agent(t, record=raw.get(t["address"]))
-    ]
+    candidates = _explicit_coordinators(terminals, raw)
     if not candidates and fallback:
         candidates = [t for t in terminals if _is_fallback_coordinator(t, raw.get(t["address"]))]
     if not candidates:
         return None
-    return max(candidates, key=lambda t: (t.get("created_ms") if isinstance(t.get("created_ms"), (int, float)) else -1))
+    newest = max(candidates,
+                 key=lambda t: (t.get("created_ms") if isinstance(t.get("created_ms"), (int, float)) else -1))
+    return None if foreign_agent(terminal_agent(newest, record=raw.get(newest["address"]))) else newest
 
 
 def task_terminal(terminal, raw_record):
@@ -1067,6 +1114,8 @@ def plan_coordinator(terminals, space, tab):
     `flag` is True when the chosen terminal lacks the label or the record, `clear` lists (terminal, label,
     record) for each other terminal of the space with a coordinator label or record and no task role.
     A terminal that `hc ls` lists more than one time counts one time (its first entry).
+    A chosen pane of a harness that this kit edition lacks (foreign_agent) is refused with _ValidationError, and a
+    coordinator of such a harness is not cleared: the run changes no label or record of it.
     """
     unique = {}
     for t in terminals:
@@ -1080,10 +1129,16 @@ def plan_coordinator(terminals, space, tab):
     if not candidates:
         return None, False, []
     chosen = max(candidates, key=lambda t: (t.get("created_ms") if isinstance(t.get("created_ms"), (int, float)) else -1))
+    harness = present_agent(chosen, raw[chosen["address"]])
+    if foreign_agent(harness):
+        raise _ValidationError(f"the pane {chosen['address']} runs {harness}, which is not part of this kit edition; "
+                               f"nothing changed")
     flag = _coordinator_marks(chosen, raw[chosen["address"]]) != (True, True, space)
     clear = []
     for t in terminals:
         if t["address"] == chosen["address"] or is_retired(t) or task_terminal(t, raw[t["address"]]):
+            continue
+        if foreign_agent(terminal_agent(t, record=raw[t["address"]])):
             continue
         label, record, _ = _coordinator_marks(t, raw[t["address"]])
         if label or record:
@@ -1094,7 +1149,12 @@ def plan_coordinator(terminals, space, tab):
 def set_coordinator(space, tab, dry_run, deadline):
     """--coordinator: flag the chosen pane first, then clear the others. Print one JSON line."""
     terminals = discover_terminals(space, deadline)
-    chosen, flag, clear = plan_coordinator(terminals, space, tab)
+    try:
+        chosen, flag, clear = plan_coordinator(terminals, space, tab)
+    except _ValidationError as exc:
+        # A refusal before any change: the chosen pane runs a harness that this kit edition lacks.
+        emit({"version": VERSION, "ok": False, "space": space, "tab": tab, "coordinator": None, "error": str(exc)})
+        sys.exit(EXIT["invalid"])
     line = {"version": VERSION, "ok": True, "space": space, "tab": tab,
             "coordinator": chosen["address"] if chosen else None}
     if dry_run:
@@ -1666,8 +1726,13 @@ def coordinator_context(terminal, deadline):
         return None, None
     remaining_seconds(deadline)
     try:
+        # No metadata or transcript of a harness that this kit edition lacks is read. core_info reads the harness one
+        # time (core_harness: the status app, else the pane record) and reads the sessions file of a Claude Code
+        # process only in a kit edition with Claude Code; the check below uses that same harness.
         info = core_info(terminal)
         agent = info.get("agent") or terminal_agent(terminal)
+        if foreign_agent(agent):
+            return None, None
         if agent == "agy":
             path = agy_transcript(terminal, deadline=deadline)
             remaining_seconds(deadline)
@@ -1868,6 +1933,10 @@ def plan_space(terminals, roles, deadline, *, space=None):
             # A fallback coordinator has no valid record: its harness comes from live `hc` agent metadata only.
             "harness": (_fallback_agent(coordinator) if fallback
                         else _core_harness_in_memory(coordinator, coord_rec)),
+            # The normalized agent of the selection (terminal_agent), also the top-level `agent` of `hc`: the check
+            # before the send compares it (validate_coordinator_reread).
+            "agent": (_fallback_agent(coordinator) if fallback
+                      else terminal_agent(coordinator, record=coord_rec)),
             "cpid": _coordinator_pid(coordinator),
             "tpid": _pos_int(coordinator.get("pid")),
         }
@@ -2100,7 +2169,7 @@ def choice_key(table, inputs, fixed):
     - ("fixed", row, final launch): each other choice: an exact model ID, a name with its account, a name of a row with
       one account. The row of a name is its row; the row of an exact ID is the one row that gives its launch
       (launch_row), else None. So two rows with the same launch differ, and a name and its exact inputs stay equal
-      where one row gives the launch: `--account 2 --model opus5.5medium` and its exact inputs, `slughigh` and
+      where one row gives the launch: `--account 2 --model opus5.6medium` and its exact inputs, `slughigh` and
       `slug-model-high`. An exact ID that more than one row gives equals none of their names."""
     hit = inputs.get("table")
     launch = spawn.effective(inputs)
@@ -2300,6 +2369,9 @@ def handoff_command(coord_harness, coord_spec, roles=None):
 
     `roles` is the validated payload roles; the task-role choices go into one `roles=` argument (handoff_roles_value),
     after the target (handoff_target)."""
+    # The harness check of the automatic handoff (handoff_plan): a harness that this edition lacks cannot hand off.
+    if coord_harness not in HANDOFF_HARNESSES:
+        raise _ValidationError(f"unsupported coordinator harness for handoff: {coord_harness or 'unknown'}")
     if coord_harness == "claude":
         prefix = CLAUDE_HANDOFF_PREFIX
     elif coord_harness in (*PI_AGENTS, "agy"):
@@ -2535,6 +2607,7 @@ def validate_coordinator_reread(state, fresh, space, orig_identity, raw_record):
         return "coordinator terminal moved to another space"
     orig_tab = orig_identity["tab"]
     fresh_tab = labels.get("herdr.tab") or ""
+    agent = terminal_agent(fresh, record=raw_record)
     if orig_identity.get("fallback"):
         # A fallback coordinator: still the first-tab agent with a supported live harness and a matching
         # foreground program, no role label, no valid record (even roleless) and no task role, with the same harness.
@@ -2549,8 +2622,11 @@ def validate_coordinator_reread(state, fresh, space, orig_identity, raw_record):
             or orig_identity["role"] != "coordinator"
             or _core_role_in_memory(fresh, raw_record) != "coordinator"):
         return "coordinator terminal moved to another role tab"
-    elif (not terminal_agent(fresh, record=raw_record)
+    elif (not agent or agent != orig_identity["agent"]
             or _core_harness_in_memory(fresh, raw_record) != orig_identity["harness"]):
+        # The normalized agent of the plan and of this read, also a top-level `agent` of `hc` with no status app and no
+        # record. The plan selects no agent of a harness that this kit edition lacks (find_coordinator), so such an
+        # agent now is another agent and gets nothing too.
         return "coordinator agent changed before handoff"
     orig_cpid = orig_identity["cpid"]
     orig_tpid = orig_identity["tpid"]
@@ -2592,13 +2668,29 @@ def _check_fallback_sole_in_space(address, space, deadline):
     """
     terminals = discover_terminals(space, deadline)
     raw_records = {t["address"]: _read_raw_record(t["address"]) for t in terminals}
-    if find_coordinator(terminals, raw_records=raw_records) is not None:
+    # Of each harness: an explicit coordinator of a harness that this kit edition lacks owns the space too.
+    if _explicit_coordinators(terminals, raw_records):
         return "an explicit coordinator appeared in the space before handoff"
     candidates = {t["address"] for t in terminals if _is_fallback_coordinator(t, raw_records.get(t["address"]))}
     if len(candidates) > 1:
         return "more than one possible coordinator"
     if candidates != {address}:
         return "coordinator terminal is no longer the sole fallback coordinator"
+    return None
+
+
+def _check_explicit_owner_in_space(address, space, deadline):
+    """Confirm that `address` is still the owner of `space`: the newest explicit coordinator of each harness.
+
+    A newer explicit coordinator (also one of a harness that this kit edition lacks) or the loss of the role takes
+    the space from the planned terminal. Return None if it still owns the space, else a skip reason. Raises
+    _ActionError or _DeadlineExceeded on core failure.
+    """
+    terminals = discover_terminals(space, deadline)
+    raw_records = {t["address"]: _read_raw_record(t["address"]) for t in terminals}
+    owner = find_coordinator(terminals, raw_records=raw_records)
+    if owner is None or owner["address"] != address:
+        return "coordinator terminal no longer owns the space"
     return None
 
 
@@ -2620,8 +2712,9 @@ def coordinator_verdict(state, fresh, space, ident, raw_record):
 def _recheck_coordinator_before_send(address, space, ident, deadline, *, time_get=False):
     """Recheck coordinator eligibility, live metadata, and prompt state right before `hc send` or the stage.
 
-    For a fallback coordinator (`ident["fallback"]`), first confirms space-wide that no explicit
-    coordinator exists and `address` is still the sole `_is_fallback_coordinator` in `space`.
+    First reads the space again. For a fallback coordinator (`ident["fallback"]`), it confirms that no explicit
+    coordinator exists and `address` is still the sole `_is_fallback_coordinator` in `space`; for an explicit
+    one, that `address` is still the newest explicit coordinator of each harness (_check_explicit_owner_in_space).
     Then reads the pane record from disk BEFORE the final `hc get`, and runs coordinator_verdict
     (`validate_coordinator_reread` and `coordinator_prompt_state`) on in-memory data afterward: no state
     file (pane record, job file, transcript) is read between the final `hc get` and `hc send`. The send
@@ -2635,13 +2728,13 @@ def _recheck_coordinator_before_send(address, space, ident, deadline, *, time_ge
     - `(False, "error", reason)` when `discover_terminals` or `hc get` failed.
     Raises `_DeadlineExceeded` if `deadline` expires.
     """
-    if ident.get("fallback"):
-        try:
-            space_reason = _check_fallback_sole_in_space(address, space, deadline)
-        except _ActionError as exc:
-            return False, "error", str(exc)
-        if space_reason is not None:
-            return False, "skip", space_reason
+    check_space = _check_fallback_sole_in_space if ident.get("fallback") else _check_explicit_owner_in_space
+    try:
+        space_reason = check_space(address, space, deadline)
+    except _ActionError as exc:
+        return False, "error", str(exc)
+    if space_reason is not None:
+        return False, "skip", space_reason
     raw_record = _read_raw_record(address)
     if time_get:
         with timed("get"):
@@ -3064,7 +3157,7 @@ def start_notice_send(address, text, *, if_idle, check, notice):
 
 
 # The keys of the saved coordinator identity that validate_coordinator_reread reads; `fallback` is optional.
-CHECK_IDENTITY_KEYS = ("tab", "role", "harness", "cpid", "tpid")
+CHECK_IDENTITY_KEYS = ("tab", "role", "harness", "agent", "cpid", "tpid")
 
 
 def _valid_send_check(check):
@@ -3174,7 +3267,7 @@ def send_agy_role_prompts(deadline):
 def send_role_models_notice(coord_addr, notice, space, coord_identity, deadline, done):
     """Send the role models notice to the coordinator at its prompt; a skip goes to stderr and writes no record.
 
-    Uses `_recheck_coordinator_before_send` (space-wide sole-fallback check for fallback targets,
+    Uses `_recheck_coordinator_before_send` (space-wide sole-fallback check for fallback targets, owner check for explicit ones,
     pane record read before the final `hc get`, then in-memory `validate_coordinator_reread` and
     `coordinator_prompt_state`; no transcript or token check). Rechecks again inside the detached
     child and before the synchronous fallback send. Only an `hc ls` or `hc get` error fails the run."""
@@ -3229,11 +3322,13 @@ def _run(argv=None):
     _times = None
     _answer_command = None
     _open_steps.clear()
-    # Ensure hc send does not tag commands as agent-to-agent messages if invoked from a core terminal.
+    argv = sys.argv[1:] if argv is None else argv
+    # The app normally has no pane. Check pane callers before dropping the sender identity for hc send.
+    if "--dry-run" not in argv and argv not in (["--models"], ["--coordinator-tokens"]):
+        _common.require_handoff_ready(_common.require_backend("role_set", core=True), "role_set")
     os.environ.pop("HC_TERMINAL_ID", None)
     done = 0
     try:
-        argv = sys.argv[1:] if argv is None else argv
         if argv and argv[0] == "--active":
             if len(argv) != 3 or any(arg.startswith("--") for arg in argv[1:]):
                 bad_input("--active needs a family and an account and takes no other argument")

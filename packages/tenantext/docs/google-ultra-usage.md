@@ -1,7 +1,7 @@
 # Google AI Ultra usage
 
 The `Google` row shows the remaining monthly allowance and the time until reset.
-This allowance is separate from the weekly Antigravity pool.
+This allowance is separate from the weekly Antigravity pool. Both meters share one footer row. <!-- edition:full-line -->
 
 1. Run `/login google-ai-ultra` in Pi.
 2. Run `/reload` to load the meter with that login.
@@ -24,5 +24,8 @@ It saves the check time, remaining percentage, reset time and model shares in `$
 The cache root defaults to `~/.cache`. The file name uses a hash of the login's public key, not the token.
 If Pi supplies no public key, the meter uses a hash of the profile path instead.
 The doctor checks for a login without contacting Google.
+A footer reads the file only at that path: a symbolic link or a file that is not regular gives no reading.
+The Claude Code status line shows the same row from this file only when the saved login has both coordinates of its public key (`dpopKey.x` and `dpopKey.y`). <!-- edition:full-line -->
+It reads only these two values of the login. It never uses the hash of the profile path, and it never contacts Google. <!-- edition:full-line -->
 
 To disable the meter, set `"enabled": false` in `<profile>/google-ultra-usage/settings.json` and run `/reload`.

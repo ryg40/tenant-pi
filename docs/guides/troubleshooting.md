@@ -51,7 +51,8 @@ Give the resolved path of the hint, or a path under the home directory. Do not m
 
 - A refusal names the fix. A common case: `~` inside quotes is not expanded. Give the absolute path, such as `"$HOME/.pi/profiles/main"`.
 - A line that starts with `kept:` is no failure. The file was there before, and the script never overwrites a file. When the script also prints a `note:` line, add `"<clone>/packages/tenantext"` to the `packages` list of that file.
-- A line that starts with `skipped:` names a skill of your own with the same name in `~/.claude/skills`. Keep it, or move it and run the script again.
+- A line that starts with `skipped:` names a file or a link of your own in the place of a kit link. Keep it, or move it and run the script again.
+  For example, a skill of your own with the same name in `~/.claude/skills`. <!-- edition:full-line -->
 
 ## Wiki embedding diagnostics
 
@@ -87,7 +88,7 @@ The kit launchers replace the inherited `PI_CODING_AGENT_DIR`. The command `pi` 
 
 ### The key or the `PATH` line is missing in another shell
 
-A non-interactive SSH command, a browser terminal, a desktop launcher or a service does not always read your interactive startup file. Run `python3 scripts/check_runtime.py` and `test -n "${TENANTEXT_LITELLM_API_KEY:-}" && echo set` in the shell that starts Pi.
+A non-interactive SSH command, a browser terminal, a desktop launcher or a service does not always read your interactive startup file. On macOS, follow [the PATH rule](macos.md#the-path-rule). Run `python3 scripts/check_runtime.py` and `test -n "${TENANTEXT_LITELLM_API_KEY:-}" && echo set` in the shell that starts Pi.
 
 ### Pi warns about host-provided extension packages
 

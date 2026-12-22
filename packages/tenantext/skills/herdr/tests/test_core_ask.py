@@ -4,6 +4,7 @@ The fake `hc` of test_core_layout.py, extended with send, wait, read and kill. N
 Run: python3 -m unittest discover -s skills/herdr/tests
 """
 import datetime
+import io
 import json
 import os
 import sys
@@ -178,6 +179,33 @@ class PiWrapper(unittest.TestCase):
             self.assertIsNotNone(_common.find_pi_session([cwd], since, prompt, agent_dirs=[agent_dir]))
             self.assertIsNone(_common.find_pi_session([cwd], since, "Write a release note for the next version.",
                                                       agent_dirs=[agent_dir]))
+
+
+class WatchChild(unittest.TestCase):
+    def test_only_the_wait_only_child_of_a_watcher_skips_the_caller_check(self):
+        """A ledger wait can outlive the terminal of its coordinator: its wait-only child reads only the target. Each
+        send, also one whose text is "--wait-only", checks its caller and needs the record of the caller."""
+        seen = []
+
+        def refuse(*args, **kwargs):  # as outside a live terminal
+            raise SystemExit(2)
+
+        with mock.patch.dict(os.environ, HERDR_WATCH_PARENT=str(os.getppid())), \
+                mock.patch.object(ask, "require_backend", refuse), \
+                mock.patch.object(ask, "ask_core", lambda found, target, opts: seen.append((found, opts["wait_only"]))):
+            for argv in (["t2", "--wait-only"], ["t2", "--text", "--wait-only"]):
+                with mock.patch.object(sys, "argv", ["ask.py", *argv]):
+                    try:
+                        ask.main()
+                    except SystemExit as exc:
+                        seen.append(exc.code)
+        (found, wait_only), refused = seen  # the wait-only child reaches the backend; the send is refused
+        self.assertEqual(found.get("backend"), "core")
+        self.assertIs(wait_only, True)
+        self.assertEqual(refused, 2)
+        with mock.patch.object(ask, "core_get", side_effect=AssertionError("the target was read")), \
+                mock.patch.object(sys, "stdout", io.StringIO()), self.assertRaises(SystemExit):
+            ask.ask_core({"backend": "core"}, "t2", ask.parse(["t2", "--text", "hello"])[1])
 
 
 class CloseCore(CoreCase):

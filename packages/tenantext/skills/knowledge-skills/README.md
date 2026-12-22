@@ -1,15 +1,17 @@
 # knowledge-skills
 
 `knowledge-skills` is an optional skill component of the kit.
-It ships MIT skills from `inkeep/open-knowledge-skills` for Claude Code and Pi.
+It ships MIT skills from `inkeep/open-knowledge-skills` for Pi.
+Claude Code uses the same skills. <!-- edition:full-line -->
 Each skill has a `SKILL.md`, an `agents/openai.yaml` and a `CREDITS.md`.
-One shipped copy serves both harnesses.
+One shipped copy serves both harnesses. <!-- edition:full-line -->
 
 Each folder of this directory is one skill. `resources.skills` of `knowledge-skills` in `config/manifest.json` names the shipped ones. The `description` of each `SKILL.md` says when to use the skill.
 
 ## Install
 
-The core install of the kit loads each skill in the profile, and `install.sh` of the kit links each skill into `~/.claude/skills/`.
+The core install of the kit loads each skill in the profile.
+`install.sh` of the kit links each skill into `~/.claude/skills/`. <!-- edition:full-line -->
 
 For user-level links, run:
 
@@ -18,7 +20,7 @@ packages/tenantext/skills/knowledge-skills/install.sh
 ```
 
 - The script accepts no flags. It has the same behavior as the coordinator-skills install script.
-- It links each skill into `~/.claude/skills/` when `~/.claude` exists.
+- It links each skill into `~/.claude/skills/` when `~/.claude` exists. <!-- edition:full-line -->
 - It links each skill into `~/.pi/agent/skills/` when `~/.pi/agent` exists.
 - It replaces existing links, including broken links. It reports and preserves targets that are not links.
 - It is safe to run again. If the kit moves, run the script again to update the links.

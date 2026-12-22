@@ -238,11 +238,11 @@ A later release can drop `--keep-ambient` from the shared helper's `credsync run
 Warning: the session still holds every ambient secret in this mode. The wrapper provides no secret isolation.
 
 `install.sh` writes this path for each Pi runtime path that it records in a launcher.
-`node packages/tenantext/claude-code/install-launcher.mjs --claude` links the ordinary
-Claude launcher without selecting a permission mode. It keeps existing files and links.
-Put its directory before the native Claude directory on PATH. Without the flag, the
-installer continues to install `tenant-claude`, whose launch action uses the same script.
-Herdr uses that script in its new pane shell for either harness.
+`node packages/tenantext/claude-code/install-launcher.mjs --claude` links the ordinary <!-- edition:full-line -->
+Claude launcher without selecting a permission mode. It keeps existing files and links. <!-- edition:full-line -->
+Put its directory before the native Claude directory on PATH. Without the flag, the <!-- edition:full-line -->
+installer continues to install `tenant-claude`, whose launch action uses the same script. <!-- edition:full-line -->
+Herdr uses that script in the shell of each new pane.
 
 The launchers need no `CREDSYNC_PASS` list in this mode.
 An installed login file remains accessible to a harness with the same user identity.

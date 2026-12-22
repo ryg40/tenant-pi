@@ -12,7 +12,7 @@ const STATIC = {
   "/_walkr/feedback/feedback.js": ["feedback.js", "text/javascript; charset=utf-8"],
   "/_walkr/feedback/feedback.css": ["feedback.css", "text/css; charset=utf-8"],
 };
-// Current-round HTML preview of a component item (Pickr) and current-round open option overview (height fit):
+// Current-round HTML preview of a component item (Pickr) and current-round open option overview (Pickr and height fit):
 // share the page origin, still no scripts and no network (matches src/compare-server.js).
 const COMPONENT_PREVIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; sandbox allow-same-origin";
 // Archived rounds, answered option overviews, and every other Feedback HTML frame keep the opaque origin of a plain sandbox.
@@ -116,12 +116,13 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
         }
         let served = null;
         if (item.kind === "component") {
-          served = frame[5] === "preview" ? source.preview : null;
+          const expected = view.relay && source === item ? `proof-${(item.rounds?.length ?? 0) + 1}` : "preview";
+          served = frame[5] === expected ? source.preview : null;
         } else {
           served = source.options?.find((opt) => opt.optionId === frame[5])?.overview ?? null;
         }
         if (!served || served.format !== "html") fail("NOT_FOUND", "This Feedback item has no HTML preview of that name.");
-        const isCurrentComponentPreview = item.kind === "component" && frame[4] === undefined && frame[5] === "preview";
+        const isCurrentComponentPreview = item.kind === "component" && frame[4] === undefined;
         const isCurrentOptionOverview = (item.kind === "decision" || item.kind === "grill") && frame[4] === undefined && item.status === "open" && !item.response;
         const csp = isCurrentComponentPreview || isCurrentOptionOverview ? COMPONENT_PREVIEW_CSP : OPTION_CSP;
         send(res, 200, served.content, "text/html; charset=utf-8", { "content-security-policy": optionPolicy(csp, req.headers.host, publicOrigin) });
@@ -137,7 +138,7 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
 
       if (route === "capabilities") {
         agentOnly(); method("GET");
-        send(res, 200, { feedback: 1, rounds: 1, pickr: 1, rootId: hash(store.root), schema: SCHEMA, version: VERSION });
+        send(res, 200, { feedback: 1, rounds: 1, pickr: 2, rootId: hash(store.root), schema: SCHEMA, version: VERSION });
         return true;
       }
       if (route === "page") {
@@ -152,7 +153,7 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
         send(res, 200, { ...answer, path: pagePath(answer.view.sessionId) });
         return true;
       }
-      const match = route.match(/^sessions\/([^/]+)(?:\/(seen|expand|respond|patch|round|received|outcome|archive|restore|delete))?$/);
+      const match = route.match(/^sessions\/([^/]+)(?:\/(seen|expand|respond|splice|append|patch|round|received|outcome|archive|restore|delete))?$/);
       if (!match) fail("NOT_FOUND", "Unknown Feedback API route.");
       const sessionId = sessionName(match[1]);
       const operation = match[2] || "view";
@@ -161,9 +162,9 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
         send(res, 200, { view: await store.read(sessionId), ...(agent ? { path: pagePath(sessionId) } : {}) });
         return true;
       }
-      const agentWrite = operation === "patch" || operation === "round" || operation === "received" || operation === "outcome";
+      const agentWrite = ["append", "patch", "round", "received", "outcome"].includes(operation);
       if (agentWrite) agentOnly();
-      else if (!browser) fail("FORBIDDEN", "Seen, expand, respond, archive, restore and delete come only from the private Walkr page of the user.");
+      else if (!browser) fail("FORBIDDEN", "Seen, expand, respond, splice, archive, restore and delete come only from the private Walkr page of the user.");
       if (viaFront && !agentWrite && req.headers.origin !== undefined && !sameOrigin(req.headers.origin, req.headers.host)) {
         fail("FORBIDDEN", "This request comes from a page of another origin.");
       }
@@ -179,6 +180,8 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
         seen: "markSeen",
         expand: "requestExpand",
         respond: "respond",
+        splice: "splice",
+        append: "appendItems",
         patch: "patchExpand",
         round: "addRound",
         received: "markReceived",

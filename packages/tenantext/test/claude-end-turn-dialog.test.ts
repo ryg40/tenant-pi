@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { coordinator, detailed } from "./end-turn-dialog-fixture.ts";
+import { coordinator, decide, detailed } from "./end-turn-dialog-fixture.ts";
 
 const source = join(import.meta.dirname, "../claude-code");
 const command = JSON.parse(readFileSync(join(source, "hooks/hooks.json"), "utf8")).hooks.Stop[0].hooks[0].command;
@@ -13,7 +13,8 @@ const dismissal = [
   { type: "user", message: { role: "user", content: [{ type: "tool_result", is_error: true }] } },
 ];
 
-function fixture(t: TestContext, cached = false) {
+/** `earlier` holds raw transcript lines before the prompt of the turn. */
+function fixture(t: TestContext, cached = false, earlier: string[] = []) {
   const env = { ...coordinator(t), NODE_OPTIONS: process.env.NODE_OPTIONS };
   const root = cached ? env.HOME : source;
   if (cached) {
@@ -26,6 +27,7 @@ function fixture(t: TestContext, cached = false) {
   const transcript = join(env.HOME, "session.jsonl");
   const append = (...entries: object[]) => appendFileSync(transcript, entries.map(e => JSON.stringify(e) + "\n").join(""));
   const reply = { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: detailed }] } };
+  appendFileSync(transcript, earlier.map(line => line + "\n").join(""));
   append({ type: "user", message: { role: "user", content: "Report." } });
   const stop = (fields = {}, overrides = {}) => execFileSync("sh", ["-c", command], {
     env: { ...env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_CONFIG_DIR: env.HOME, ...overrides },
@@ -81,6 +83,33 @@ echo '{"labels":{"skill.role":"coordinator"}}'
 `);
   assert.equal(stop({}, { LATE: late, TRANSCRIPT: transcript }), "");
   assert.ok(readFileSync(transcript, "utf8").includes(late));
+});
+
+/** The output of a Stop with this final report. */
+function stopWith(t: TestContext, text: string, earlier: string[] = []) {
+  const { append, stop } = fixture(t, false, earlier);
+  append({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } });
+  return stop({ last_assistant_message: text });
+}
+const blocks = (output: string) => output !== "" && JSON.parse(output).decision === "block";
+
+test("Claude Code: a free Decide row blocks the stop, a row that waits for its condition does not", t => {
+  assert.equal(blocks(stopWith(t, decide(""))), true);
+  assert.equal(blocks(stopWith(t, decide("*After the review:* "))), false);
+});
+
+test("an open Claude Code goal allows the stop, and a damaged goal entry does not", t => {
+  const goal = JSON.stringify({ type: "attachment", attachment: { type: "goal_status", met: false, sentinel: true, condition: "Ship the notes." } });
+  assert.equal(blocks(stopWith(t, detailed, [goal])), false);
+  assert.equal(blocks(stopWith(t, detailed, [goal.slice(0, -2)])), true);
+});
+
+test("a met and a cleared Claude Code goal end the quiet, in the forms of Claude Code 2.1.354", t => {
+  const status = (fields: object) => JSON.stringify({ type: "attachment", attachment: { type: "goal_status", condition: "Ship the notes.", ...fields } });
+  const set = status({ met: false, sentinel: true }), cleared = status({ met: true, sentinel: true });
+  assert.equal(blocks(stopWith(t, detailed, [set, status({ met: true, reason: "The notes are out." })])), true);
+  assert.equal(blocks(stopWith(t, detailed, [set, cleared])), true);
+  assert.equal(blocks(stopWith(t, detailed, [set, cleared, set])), false);
 });
 
 function railFixture(t: TestContext, cached = false) {

@@ -138,7 +138,7 @@ servr reads more output of the bridge only when each earlier frame went out to t
   - Each `question.answer` logs one line in `server.log` when its last byte goes into the pipe of the bridge, with the time, the pane address, the `item` (as `sha256:` and 12 hex digits when it is not a plain token of at most 128 characters) and the route `local`, `public` or `tailnet`, never the option labels, the `id` or other text. `prompt.send`, `turn.stop` and a refused frame get no line.
 
   The log never gets a line of the bridge, a frame of the page or an environment value.
-- The list page `/chat` runs `herdr-chat-bridge list` as its own short child, with other limits, shows checked other-machine coordinators (`role: "coordinator"`, `<machine>/t[0-9a-z]+`) in their own group per machine below local groups (thread link, no peek, no inline answer, no screen link), and hides all other non-local terminals. [The Chatr section](../README.md#the-chatr-section) of the README describes it.
+- The list page `/chat` runs `herdr-chat-bridge list` as its own short child, with other limits, shows checked other-machine coordinators (`role: "coordinator"`, `<machine>/t[0-9a-z]+`) in their own group per machine below the local groups with a space and above the group `Other` (thread link, no peek, no inline answer, no screen link), and hides all other non-local terminals. [The Chatr section](../README.md#the-chatr-section) of the README describes it.
 
 ## Read-only screen fallback and PWA routes
 

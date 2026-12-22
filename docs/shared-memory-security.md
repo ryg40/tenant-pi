@@ -6,7 +6,8 @@ The store is one Amazon Bedrock AgentCore Memory resource. Each person has one I
 
 ## Scope and sources
 
-The review covers these interactions: provisioning a person, key handoff, recall in Pi, recall in Claude Code, propose, approve, reject, the purge of rejected records, the global submit by the owner, project id resolution, offboarding, the read-only AWS use of workers, and the migration of the old owner namespace.
+The review covers these interactions: provisioning a person, key handoff, recall in Pi, propose, approve, reject, the purge of rejected records, the global submit by the owner, project id resolution, offboarding, the read-only AWS use of workers, and the migration of the old owner namespace.
+In the full edition, it also covers recall in Claude Code. <!-- edition:full-line -->
 
 Each rule below names its source with an id such as `S1`. The sources are listed in [the sources section](#sources). A source named "live check" is a check that the owner ran on the real store. A source named "service model" is the API model of the AWS SDK.
 
@@ -43,7 +44,7 @@ An id (`projectId` or `actorId`) matches `[a-z0-9][a-z0-9-]{0,63}`. The characte
 
 | Identity | IAM user | Holds | Used by |
 | --- | --- | --- | --- |
-| Person | `pi-memory-person-<actorId>`, one inline policy; that name is the form of the admin tool of this kit, and [a deployment that makes one memory for each stage](memory-modules.md#one-memory-for-each-stage) names and owns its own users | Read of own scope, propose, and for a maintainer the review moves | The agents of the person in Pi and Claude Code, and the review CLI |
+| Person | `pi-memory-person-<actorId>`, one inline policy; that name is the form of the admin tool of this kit, and [a deployment that makes one memory for each stage](memory-modules.md#one-memory-for-each-stage) names and owns its own users | Read of own scope, propose, and for a maintainer the review moves | The agents of the person and the review CLI |
 | Submit identity | One fixed user named in the private registry | Write of `/shared/` and `/actor/*` | The owner, with the reviewed submit script only |
 | Worker identity | One fixed user named in the private registry | Read of `/shared/*` and `/project/*/shared/*` | Agent workers of the owner, read-only checks |
 | Admin login | The account administrator session of the owner | IAM changes and every delete: the purge of rejected records, offboarding, the migration | The coordinator, after a dry run and the owner's word |
@@ -184,8 +185,11 @@ Why it is secure: the prompt goes to AWS over TLS with the signature of Chen's k
 
 What cannot happen: Chen's agent cannot read `/actor/bruno/` or `/project/example-site/shared/` when Chen is not a member of `example-site`; IAM denies the request. The agent cannot read a proposal in recall; the core builds no such query. A denied query does not stop the turn and prints no request data. Each log line of the extension is a fixed text; it holds no prompt, record text or error text.
 
-Why it is maintainable: the recall set comes from one function of the core. Pi and Claude Code share it. A new project needs no code change. The extension holds no AWS logic: it calls `resolveProject`, `recall` and `formatContext` of the core.
+Why it is maintainable: the recall set comes from one function of the core.
+Pi and Claude Code share it. <!-- edition:full-line -->
+A new project needs no code change. The extension holds no AWS logic: it calls `resolveProject`, `recall` and `formatContext` of the core.
 
+<!-- edition:full -->
 ### Recall in Claude Code
 
 Example: Bruno submits a prompt in Claude Code in a checkout of `example-site`. The `UserPromptSubmit` hook of the plugin reads the prompt, the session id and the working directory from its standard input (`S22`). It calls the same core function as Pi and prints the context block as `additionalContext`. With no match of a project, the block holds `/shared/` and `/actor/bruno/` results only.
@@ -201,18 +205,24 @@ Claude Code itself keeps the context block in the session transcript under `~/.c
 What cannot happen: the hook cannot write a record; the hook calls recall only. A slash command, an empty prompt or a prompt of fewer than three characters sends no query. A failure of AWS cannot block the prompt.
 
 Why it is maintainable: the plugin holds no AWS logic. The hook script and the MCP server import the core by its relative path in the kit, so Claude Code must load the plugin in place, for example with `--plugin-dir`.
+<!-- /edition:full -->
 
 ### Propose
 
-Example: Dana's agent finds a durable fact about `example-project`. Dana says "propose this to the project memory". The agent calls the propose tool with the text. In Pi, the extension shows the text and the target namespace and asks for confirmation. In Claude Code, the agent first shows the text and the target project and asks, as the description of the MCP tool `memory_propose` tells it. Then the permission dialog of Claude Code shows the tool input: the text, and the project when the agent names one. Dana approves. The core writes one record into `/project/example-project/proposals/dana/` with the metadata `actorId`, `projectId`, `agent`, `harness`, `host`, `session` and `proposedAt` (`S7`, `S24`). The tool answers with the record id.
+Example: Dana's agent finds a durable fact about `example-project`. Dana says "propose this to the project memory". The agent calls the propose tool with the text. In Pi, the extension shows the text and the target namespace and asks for confirmation.
+In Claude Code, the agent first shows the text and the target project and asks, as the description of the MCP tool `memory_propose` tells it. Then the permission dialog of Claude Code shows the tool input: the text, and the project when the agent names one. <!-- edition:full-line -->
+Dana approves. The core writes one record into `/project/example-project/proposals/dana/` with the metadata `actorId`, `projectId`, `agent`, `harness`, `host`, `session` and `proposedAt` (`S7`, `S24`). The tool answers with the record id.
 
 IAM rule: the `Write` statement of Dana, rules R3 and R4.
 
 Namespace rule: the one namespace `/project/{projectId}/proposals/{actorId}/` of the project that the model names or that resolves. Propose is refused without such a project, and when the person is not a member.
 
-Why it is secure: the core writes only when the confirmation callback returns true. The namespace comes from the namespace builder of the core, the actor id of the registry-rendered configuration and a project of the person's memberships, never from a model string. In Claude Code the agent may name a project in the tool input; the dialog shows it, and the core refuses a project outside the person's configuration. The tool `memory_propose` carries the flag `anthropic/requiresUserInteraction`: Claude Code shows its permission prompt on every call, also in the `acceptEdits`, `auto` and `bypassPermissions` modes, and an allow rule does not skip it ([Claude Code MCP documentation, "Require approval for a specific tool"](https://code.claude.com/docs/en/mcp#require-approval-for-a-specific-tool)). Not verified: this prompt in a live session in those modes. The plugin ships no allow entry. The confirm callback of the MCP server returns true only for the text and the project of the tool input. The text has at most 16,000 characters, as the API allows (`S7`); the core counts Unicode code points and does not split a proposal. A proposal is not visible in any recall.
+Why it is secure: the core writes only when the confirmation callback returns true. The namespace comes from the namespace builder of the core, the actor id of the registry-rendered configuration and a project of the person's memberships, never from a model string.
+In Claude Code the agent may name a project in the tool input; the dialog shows it, and the core refuses a project outside the person's configuration. The tool `memory_propose` carries the flag `anthropic/requiresUserInteraction`: Claude Code shows its permission prompt on every call, also in the `acceptEdits`, `auto` and `bypassPermissions` modes, and an allow rule does not skip it ([Claude Code MCP documentation, "Require approval for a specific tool"](https://code.claude.com/docs/en/mcp#require-approval-for-a-specific-tool)). Not verified: this prompt in a live session in those modes. The plugin ships no allow entry. The confirm callback of the MCP server returns true only for the text and the project of the tool input. <!-- edition:full-line -->
+The text has at most 16,000 characters, as the API allows (`S7`); the core counts Unicode code points and does not split a proposal. A proposal is not visible in any recall.
 
-What cannot happen: Dana's agent cannot write to `/project/example-project/shared/`; IAM denies it. It cannot write to another person's proposals namespace. A batch with one allowed and one other namespace is denied as a whole (R3). A model cannot propose without a human confirmation. In Claude Code this holds for a client that honours the flag; the threat table names the limit.
+What cannot happen: Dana's agent cannot write to `/project/example-project/shared/`; IAM denies it. It cannot write to another person's proposals namespace. A batch with one allowed and one other namespace is denied as a whole (R3). A model cannot propose without a human confirmation.
+In Claude Code this holds for a client that honours the flag; the threat table names the limit. <!-- edition:full-line -->
 
 In Pi, the tool is `agentcore_propose` with the parameters `text` and an optional `projectId`. Without `projectId`, the tool resolves the project of the working directory and refuses with `project_none` when there is none. With `projectId`, the model names one project; the core refuses a project outside the person's memberships with `not_member`. The confirmation is `ctx.ui.confirm`: the dialog title is the target namespace and the message is the text, so Dana sees the project before the write. A Pi session without a dialog, for example in print mode, answers the confirmation with no, and nothing is written: the context without a user interface in `dist/core/extensions/runner.js` of Pi at `runtime.piVersion` in `config/manifest.json`, returns false. The origin metadata is `agent: pi`, `harness: pi` and the Pi session id. A refusal returns only the static code of the core.
 
@@ -220,7 +230,8 @@ Why it is maintainable: propose has one code path for both harnesses. The confir
 
 ### Maintainer review: approve
 
-Example: Alice runs the review CLI for `example-project`. She lists the proposals of Dana with `--actor dana`. The list shows Dana's proposal with its text, actor and date. Alice approves it with `--actor dana`, the record id and a reason. The core lists the one exact namespace `/project/example-project/proposals/dana/` and finds the record id there. The core journals the proposal text, the metadata, the source namespace and the reason in Alice's private ledger. It moves the record with one `BatchUpdateMemoryRecords` call of one record: `memoryRecordId`, `sourceNamespaces` with the proposal namespace, `namespaces` with `/project/example-project/shared/`, `timestamp`, and the metadata of the proposal plus `approvedBy` and `approvedAt` (`S9`, `S27`). The metadata map is complete: the seven keys of propose and the two review keys. The core takes `actorId` and `projectId` from the proposal namespace, not from the metadata that the proposer wrote, and drops every other key. The request has no `content`, so the text stays as it is. It journals the end. The same action exists as the MCP tool `memory_approve` for Alice's agent. The agent shows the proposal text first, as the tool description tells it. The permission dialog shows the project, the proposer, the record id and the reason. The tool carries the same flag as `memory_propose`, and the confirm callback of the MCP server accepts only the project, the proposer and the record id of the tool input.
+Example: Alice runs the review CLI for `example-project`. She lists the proposals of Dana with `--actor dana`. The list shows Dana's proposal with its text, actor and date. Alice approves it with `--actor dana`, the record id and a reason. The core lists the one exact namespace `/project/example-project/proposals/dana/` and finds the record id there. The core journals the proposal text, the metadata, the source namespace and the reason in Alice's private ledger. It moves the record with one `BatchUpdateMemoryRecords` call of one record: `memoryRecordId`, `sourceNamespaces` with the proposal namespace, `namespaces` with `/project/example-project/shared/`, `timestamp`, and the metadata of the proposal plus `approvedBy` and `approvedAt` (`S9`, `S27`). The metadata map is complete: the seven keys of propose and the two review keys. The core takes `actorId` and `projectId` from the proposal namespace, not from the metadata that the proposer wrote, and drops every other key. The request has no `content`, so the text stays as it is. It journals the end.
+In Claude Code, the same action exists as the MCP tool `memory_approve` for Alice's agent. The agent shows the proposal text first, as the tool description tells it. The permission dialog shows the project, the proposer, the record id and the reason. The tool carries the same flag as `memory_propose`, and the confirm callback of the MCP server accepts only the project, the proposer and the record id of the tool input. <!-- edition:full-line -->
 
 IAM rule: the `Read` list of a maintainer holds `/project/{projectId}/proposals/*`. The `Move` statement holds `BatchUpdateMemoryRecords` with the proposals, shared and rejected trees of the project (R3a).
 
@@ -230,11 +241,14 @@ Why it is secure: a maintainer reads other people's proposals and nothing else o
 
 What cannot happen: a maintainer of `example-site` cannot move a record into `example-project`; the condition of the `Move` statement names the trees of `example-site` only. A member cannot approve; a member holds no `BatchUpdateMemoryRecords`. A maintainer cannot delete the proposal or any record. A promoted record cannot carry metadata of the maintainer's choice or a key that the proposer added; the core sets the keys.
 
-Why it is maintainable: the CLI and the MCP tools call the same two core functions. The ledger is a plain JSON Lines file. Approve and reject differ only in the target namespace.
+Why it is maintainable: the review CLI calls two core functions.
+The MCP tools call the same two functions. <!-- edition:full-line -->
+The ledger is a plain JSON Lines file. Approve and reject differ only in the target namespace.
 
 ### Maintainer review: reject
 
-Example: Bruno rejects a proposal of Chen in `example-site` with `--actor chen` and the reason "duplicate of an existing record". The core finds the record in `/project/example-site/proposals/chen/`. It journals the text, the metadata, the source namespace and the reason, then moves the record to `/project/example-site/rejected/chen/` with the metadata `rejectedBy` and `rejectedAt`. The metadata rule of approve applies. The reason stays in the ledger lines `reject` and `reject-done` and never goes into the request. Recall never reads the rejected namespace. Only the maintainers of `example-site` can list it. Chen sees the rejection reason only when Bruno tells it. In Claude Code, the MCP tool `memory_reject` does the same. It needs a reason and the proposer: the server refuses a call without them before the core runs. Its permission dialog shows the project, the proposer, the record id and the reason, and the tool carries the same flag as `memory_propose`.
+Example: Bruno rejects a proposal of Chen in `example-site` with `--actor chen` and the reason "duplicate of an existing record". The core finds the record in `/project/example-site/proposals/chen/`. It journals the text, the metadata, the source namespace and the reason, then moves the record to `/project/example-site/rejected/chen/` with the metadata `rejectedBy` and `rejectedAt`. The metadata rule of approve applies. The reason stays in the ledger lines `reject` and `reject-done` and never goes into the request. Recall never reads the rejected namespace. Only the maintainers of `example-site` can list it. Chen sees the rejection reason only when Bruno tells it.
+In Claude Code, the MCP tool `memory_reject` does the same. It needs a reason and the proposer: the server refuses a call without them before the core runs. Its permission dialog shows the project, the proposer, the record id and the reason, and the tool carries the same flag as `memory_propose`. <!-- edition:full-line -->
 
 IAM rule: the `Move` statement of Bruno (R3a). The rejected tree is in his `Read` list and in his `Move` list.
 
@@ -282,7 +296,11 @@ IAM rule: none. Resolution is local. IAM still denies a namespace outside the po
 
 Namespace rule: a resolved project must be in the person's configuration with a role. The environment variable cannot name a project outside that list.
 
-Why it is secure: recall takes no project from the model. The project of a recall comes from the environment or from the checkout. The two propose tools, `agentcore_propose` in Pi and `memory_propose` in Claude Code, take an optional `projectId` from the model. The core refuses a project outside the person's memberships with `not_member`, so the model chooses only among the projects of the person. A human confirms the target before the write: in Pi the dialog title is the target namespace, and in Claude Code the permission dialog shows the project when the model names one (see [propose](#propose)). The review tools of Claude Code take a `projectId` from the model too; the core refuses a project where the person is not a maintainer. A wrong configuration fails closed: IAM denies the request, the recall logs one static line, the turn continues.
+Why it is secure: recall takes no project from the model. The project of a recall comes from the environment or from the checkout. The propose tool `agentcore_propose` of Pi takes an optional `projectId` from the model.
+The propose tool `memory_propose` of Claude Code takes one too. <!-- edition:full-line -->
+The core refuses a project outside the person's memberships with `not_member`, so the model chooses only among the projects of the person. A human confirms the target before the write: in Pi the dialog title is the target namespace (see [propose](#propose)).
+In Claude Code the permission dialog shows the project when the model names one. The review tools of Claude Code take a `projectId` from the model too; the core refuses a project where the person is not a maintainer. <!-- edition:full-line -->
+A wrong configuration fails closed: IAM denies the request, the recall logs one static line, the turn continues.
 
 What cannot happen: a prompt cannot change the project of a recall. A prompt can make the model name another project in a propose call, but only a project of the person's memberships, and the write still needs the human confirmation. A propose call without a `projectId` is refused when no project resolves, for example in a directory outside every configured project.
 
@@ -337,7 +355,7 @@ Why it is maintainable: the script runs once. The dry run output is the record o
 | A person's key is stolen | The policy limits reads to the person's scope and writes to the person's proposals. Rotation is one script command. | The thief reads `/shared/`, the project shared records and the person's private records until the rotation. |
 | A maintainer's key is stolen | The thief can move proposals of the project to shared or to rejected, and nothing else. No delete right exists. The ledger holds a copy of every reviewed record. CloudTrail logs each call with the identity (`S18`). | Wrongly promoted or rejected records of the project, until a maintainer or the owner moves them back. |
 | A member proposes text that tries to steer agents | Recall never reads proposals. A maintainer reads the text before approve. The context block marks records as reference data. | A maintainer approves a bad record; every member's agent then sees it until a maintainer or the owner removes it. |
-| An agent proposes, approves or rejects in Claude Code without the person | The permission dialog of each call of `memory_propose`, `memory_approve` and `memory_reject`. The flag `anthropic/requiresUserInteraction` keeps the dialog in the `acceptEdits`, `auto` and `bypassPermissions` modes and against allow rules. The plugin ships no allow entry. The confirm callback checks that the core writes the input of the dialog. | A client that ignores the flag has no human gate: a Claude Code version before v2.1.214, another MCP client, or an Agent SDK application that approves every call. A person can approve a dialog without reading it. |
+| An agent proposes, approves or rejects in Claude Code without the person | The permission dialog of each call of `memory_propose`, `memory_approve` and `memory_reject`. The flag `anthropic/requiresUserInteraction` keeps the dialog in the `acceptEdits`, `auto` and `bypassPermissions` modes and against allow rules. The plugin ships no allow entry. The confirm callback checks that the core writes the input of the dialog. | A client that ignores the flag has no human gate: a Claude Code version before v2.1.214, another MCP client, or an Agent SDK application that approves every call. A person can approve a dialog without reading it. | <!-- edition:full-line -->
 | A record carries a secret | Propose shows the text before the write. The submit script has a human review. | A person confirms a text with a secret; the record is in AWS until a delete. |
 | A prompt carries a secret and recall sends it | The context block warns; the kill switch stops recall; the hook skips empty prompts and slash commands. | The prompt text reaches AWS as a search query. AWS keeps it under its data protection terms (`S19`). |
 | A wrong project in the configuration | IAM denies the query; the core logs one static line; the turn continues. | None for the store. The person sees no project records until the fix. |
@@ -356,7 +374,8 @@ Why it is maintainable: the script runs once. The dry run output is the record o
 
 | Flow | Data | Goes to | When |
 | --- | --- | --- | --- |
-| Recall | The full prompt text as a search query, one request per namespace of the recall set; the person's key signature | AWS, the memory resource | Each user prompt in Pi; each `UserPromptSubmit` in Claude Code |
+| Recall | The full prompt text as a search query, one request per namespace of the recall set; the person's key signature | AWS, the memory resource | Each user prompt in Pi |
+| Recall in Claude Code | The same data as the recall row above | AWS, the memory resource | Each `UserPromptSubmit` in Claude Code | <!-- edition:full-line -->
 | Propose | The proposal text; the metadata `actorId`, `projectId`, `agent`, `harness`, `host`, `session`, `proposedAt` | AWS; then the maintainers of the project | After the person confirms |
 | Approve | The move request: the record id, the source and target namespaces, the metadata of the proposal plus `approvedBy` and `approvedAt`; no text | AWS, the shared namespace of the project; the private ledger of the maintainer stays local | After the maintainer confirms |
 | Reject | The move request: the record id, the source and target namespaces, the metadata plus `rejectedBy` and `rejectedAt`; the reason goes into the local ledger only | AWS, the rejected namespace of the project | After the maintainer confirms |
@@ -374,7 +393,9 @@ AWS logs the API calls with the identity, the action and the time in CloudTrail 
 - The move of a maintainer rests on the condition key value of `BatchUpdateMemoryRecords`. The API reference names `sourceNamespaces` as the value for IAM condition key authorization (`S27`); the service authorization data lists the key on the action (`S2`). The allowed move is verified in rounds 2 and 3 of the live proof. The two denials are not verified: a move by a member and a move into another project.
 - `GetMemoryRecord` has no namespace condition key (`S2`). The design grants it to nobody.
 - The service authorization data does not list `bedrock-agentcore:namespacePath` (`S2`). The developer guide shows it in an example (`S4`). The design uses `bedrock-agentcore:namespace` only.
-- The request field `namespace` on list calls: the API reference describes it as a prefix (`S6`). The live store reads it as an exact match (live proof). A list on the proposals tree of a project returns no record. So the review lists one exact proposals namespace per member: `listProposals` with an `actorId`, the CLI flag `--actor`, the `actorId` of the MCP review tools. Show, approve and reject take the proposer and never list the whole tree. `proposals list` without `--actor` keeps the prefix form and gets no record from the live store. The person configuration holds no member list, so the maintainer names the members. The admin tool lists exact namespaces only: offboarding the namespaces of the person, the purge of a project the rejected namespace of each person of the registry, and the migration its known namespaces and each `--old-namespace`.
+- The request field `namespace` on list calls: the API reference describes it as a prefix (`S6`). The live store reads it as an exact match (live proof). A list on the proposals tree of a project returns no record. So the review lists one exact proposals namespace per member: `listProposals` with an `actorId` and the CLI flag `--actor`.
+The MCP review tools of Claude Code take an `actorId` too. <!-- edition:full-line -->
+Show, approve and reject take the proposer and never list the whole tree. `proposals list` without `--actor` keeps the prefix form and gets no record from the live store. The person configuration holds no member list, so the maintainer names the members. The admin tool lists exact namespaces only: offboarding the namespaces of the person, the purge of a project the rejected namespace of each person of the registry, and the migration its known namespaces and each `--old-namespace`.
 - An inline policy of one user has a size limit (`S13`). A person with many projects reaches it.
 - The context block tells the model that records are reference data. A model can still follow text in a record. The review gate is the main control.
 
@@ -393,7 +414,7 @@ The store adds its own keys to the metadata of each record. A list and a retriev
 - The core ticket owns the sections on the policy rules, propose, approve and reject.
 - The registry ticket also owns the section on the purge of rejected records.
 - The Pi ticket owns the section on recall in Pi.
-- The Claude Code ticket owns the section on recall in Claude Code and the MCP part of propose and review.
+- The Claude Code ticket owns the section on recall in Claude Code and the MCP part of propose and review. <!-- edition:full-line -->
 - The registry ticket owns the sections on provisioning, key handoff, offboarding, the worker identity and the migration.
 - A worker changes only a fact that its code changes. It keeps the structure and the example people.
 - A new AWS fact needs a source in [the sources section](#sources).
@@ -425,8 +446,8 @@ The AWS pages of the service authorization reference and of some developer guide
 | `S19` | [Data protection in AgentCore](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/memory-data-protection.html), developer guide. | The handling of prompt and record text by AWS (data that leaves the machine). |
 | `S20` | [AgentCore pricing](https://aws.amazon.com/bedrock/agentcore/pricing/). | The cost per stored record and per retrieval call. |
 | `S21` | [About Send](https://bitwarden.com/help/about-send/), [Send lifespan](https://bitwarden.com/help/send-lifespan/) and [Send privacy](https://bitwarden.com/help/send-privacy/), Bitwarden help. | The deletion date, the expiration date, the maximum access count and the password of a Send (key handoff). |
-| `S22` | [Hooks reference](https://docs.claude.com/en/docs/claude-code/hooks) and [Plugins](https://docs.claude.com/en/docs/claude-code/plugins), Claude Code documentation. | The `UserPromptSubmit` event, its standard input fields and `additionalContext`; the plugin layout with `hooks.json` and `.mcp.json` (recall in Claude Code). |
-| `S23` | [Tools](https://modelcontextprotocol.io/specification/2025-06-18/server/tools), Model Context Protocol specification. | The tool list and tool call of the MCP server (propose and review in Claude Code). |
+| `S22` | [Hooks reference](https://docs.claude.com/en/docs/claude-code/hooks) and [Plugins](https://docs.claude.com/en/docs/claude-code/plugins), Claude Code documentation. | The `UserPromptSubmit` event, its standard input fields and `additionalContext`; the plugin layout with `hooks.json` and `.mcp.json` (recall in Claude Code). | <!-- edition:full-line -->
+| `S23` | [Tools](https://modelcontextprotocol.io/specification/2025-06-18/server/tools), Model Context Protocol specification. | The tool list and tool call of the MCP server (propose and review in Claude Code). | <!-- edition:full-line -->
 | `S24` | [Memory record metadata](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/memory-metadata.html), developer guide. | The metadata keys and the filters on records (propose). |
 | `S25` | [Identity and access management for AgentCore](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/security-iam.html), developer guide. | Identity-based policies on the memory resource (R1). |
 | `S26` | [Self-managed memory records](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/memory-self-managed.html), developer guide. | Records written as they are, without a strategy or extraction. |
@@ -475,4 +496,5 @@ The live proof ran the design on the real store in five rounds. The rounds used 
 - Whether a CloudTrail record holds the search query text.
 - The inline policy size of a person with many projects, before the renderer exists.
 - One Bitwarden Send with the key file and the configuration file. The live proof made no Send. The Bitwarden help does not say that one file Send holds two files.
-- The live steps that the live proof did not run: recall, propose and review in Claude Code; the key rotation; the global submit with the narrowed submit policy; a recall timeout and the kill switch in a live session.
+- The live steps that the live proof did not run: the key rotation; the global submit with the narrowed submit policy; a recall timeout and the kill switch in a live session.
+- Recall, propose and review in Claude Code: the live proof did not run them. <!-- edition:full-line -->

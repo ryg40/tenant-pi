@@ -198,7 +198,8 @@ class InventoryTests(unittest.TestCase):
                 self.assertEqual(RUNTIME_KEYS, set(value))
             names = [item["name"] for item in data["items"]]
             self.assertEqual(len(names), len(set(names)))
-            self.assertEqual({item["name"] for item in CATALOG["items"]}, set(names))
+            # A clone of the core edition leaves out the items of agy and Claude Code (edition_absent).
+            self.assertEqual({item["name"] for item in CATALOG["items"]} - kit_inventory.edition_absent(ROOT), set(names))
             for item in data["items"]:
                 self.assertEqual(ITEM_KEYS, set(item))
         with self.subTest("own switch off"):

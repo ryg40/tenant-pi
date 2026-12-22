@@ -7,7 +7,7 @@
  * the Pi footer's own render code in tenant-pi (packages/tenantext/extensions/ops-footer).
  *
  * Rows: model and usage, directory and agent state, context bar, the quota rows of the Pi footer of one Pi profile
- * (one row per provider family: Codex accounts, Claude, Copilot, Antigravity, OpenRouter; one row for each Claude account) with OpenViking status, then services with a problem. Rows that Pi
+ * (one row per provider family: Codex accounts, Claude, Copilot, Google AI Ultra with Antigravity, OpenRouter; one row for each Claude account) with OpenViking status, then services with a problem. Rows that Pi
  * fills from Pi-only sources (LLM Wiki, MCP, work queue) have no source here and stay absent. The waits of `ask.py` and
  * `watch.py` of the herdr skill are a row of the kit panel above the prompt (claude-code/hooks/panel.tsx), not of this script.
  *
@@ -25,6 +25,9 @@
  *               (copilot-usage/detect.ts `copilotProvider`: the `github-copilot` key of <profile>/auth.json, the
  *               COPILOT_GITHUB_TOKEN variable, or a github-copilot default provider or model). Shared reading:
  *               copilot-usage.json, one probe per `pollSeconds` of that file.
+ *   Google      the profile loads google-ultra-usage, its `enabled` is not false, and `dpopKey.x` and `dpopKey.y` of the
+ *               `google-ai-ultra` key of <profile>/auth.json name the shared reading google-ultra-<id>.json of that login.
+ *               Only a Pi footer writes it; this script reads it and asks nothing.
  *   Antigravity <profile>/ops-footer/settings.json `antigravityUsage` not `off`, `agy` on the PATH and, in `auto`, its
  *               sign-in file. Shared reading: antigravity-usage.json, the file of the Pi footer, with its claim rules.
  *   OpenRouter  <profile>/ops-footer/settings.json `openrouterUsage` set to `auto` (the full edition default), and OPENROUTER_API_KEY in the environment
@@ -638,6 +641,22 @@ async function refreshAntigravity() {
   // checkAntigravity keeps every rule of the Pi footer: the gate, the back-off and the claim `attemptAt` of the shared file.
   await withLock("antigravity-usage", () => ag.checkAntigravity(undefined, { usage: setting === "on" ? "on" : "auto" }));
 }
+/**
+ * The Google AI Ultra row from the shared reading of the Pi login of the profile (google-ultra-usage/shared.ts
+ * `sharedReadingPath`). Only `dpopKey.x` and `dpopKey.y` of the `google-ai-ultra` key of <profile>/auth.json give the file
+ * name: without them no file is read and no row shows. This script never asks Google; a Pi footer refreshes the reading.
+ * `fileSharedStore` checks the file, and keeps a reading until the next poll of a Pi footer; the view applies `currentGoogle`.
+ */
+async function googleRows(now, adapters, footer) {
+  if (!profileExtension("google-ultra-usage")) return undefined;
+  const [{ googleUsageEnabled, POLL_MS }, { fileSharedStore, sharedReadingPath }] = await Promise.all([
+    load("extensions/google-ultra-usage/settings.ts"), load("extensions/google-ultra-usage/shared.ts")]);
+  if (!googleUsageEnabled(PROFILE)) return undefined;
+  const key = profileCredential("google-ai-ultra")?.dpopKey, x = key?.x, y = key?.y;
+  if (typeof x !== "string" || typeof y !== "string") return undefined;
+  const reading = fileSharedStore(sharedReadingPath({ dpopKey: { x, y } })).read(now, POLL_MS + quotaFloor(footer.healthPollSeconds));
+  return reading ? adapters.googleStatus(reading, now) : undefined;
+}
 async function openrouterSource() {
   if (!profileExtension("ops-footer")) return;
   const { parseSettings } = await load("extensions/ops-footer/settings.ts");
@@ -753,9 +772,9 @@ async function main(raw) {
   const startedIn = input.workspace?.project_dir || cwd;
   // A failed meter of the profile gives no row; it never takes the status line down.
   const quiet = promise => promise.catch(error => { if (process.env.PI_FOOTER_DEBUG) console.error(error); return undefined; });
-  const [git, integrations, limits, copilot, antigravity, openrouter] = await Promise.all([new GitAdapter(1500, 1000).refresh(cwd, true), healthChecks(settings, now),
-    quiet(codexRows(now, adapters, quotaFooter)), quiet(copilotRows(now, adapters, quotaFooter)), quiet(antigravityRows(now, adapters, quotaFooter)),
-    quiet(openrouterRows(now, adapters, quotaFooter))]);
+  const [git, integrations, limits, copilot, google, antigravity, openrouter] = await Promise.all([new GitAdapter(1500, 1000).refresh(cwd, true), healthChecks(settings, now),
+    quiet(codexRows(now, adapters, quotaFooter)), quiet(copilotRows(now, adapters, quotaFooter)), quiet(googleRows(now, adapters, quotaFooter)),
+    quiet(antigravityRows(now, adapters, quotaFooter)), quiet(openrouterRows(now, adapters, quotaFooter))]);
   const claudeOff = loadMode(profileSettings("anthropic-usage")) === "off";
 
   const window = input.context_window ?? {};
@@ -782,7 +801,7 @@ async function main(raw) {
       input: scan.totals.input, output: scan.totals.output, cacheRead: scan.totals.cacheRead, cacheWrite: scan.totals.cacheWrite,
       cost: num(input.cost?.total_cost_usd) ?? 0, tools: scan.tools, pending: false,
     },
-    git, limits, copilot, antigravity, openrouter, anthropic: claudeOff ? undefined : await anthropicRows(input, now, usagePollMs), integrations, extensionStatuses: 0, conflict: false,
+    git, limits, copilot, google, antigravity, openrouter, anthropic: claudeOff ? undefined : await anthropicRows(input, now, usagePollMs), integrations, extensionStatuses: 0, conflict: false,
     ...(integrations.some(s => s.source === "OV") || pluginEnabled("openviking-memory") ? { memory: { ov: openVikingMemory(input.session_id, now) } } : {}),
   };
 

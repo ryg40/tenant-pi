@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { dialogRows, enabled, reminder } from "../next-prompt/dialog.ts";
+import { goalWaits } from "../goal/index.ts";
+import { dialogRows, enabled, quiet, quietForGoal, reminder } from "../next-prompt/dialog.ts";
 import { finalAssistantText } from "../next-prompt/report.ts";
 
 const TOOL = "ask_user_question";
@@ -22,11 +23,14 @@ export default function endTurnDialog(pi: ExtensionAPI): void {
     }
   });
   pi.on("agent_before_settle", async (event, ctx) => {
-    if (ctx.mode !== "tui" || !ctx.hasUI || event.outcome !== "completed" || event.continue || !pi.getActiveTools().includes(TOOL)) return;
+    // `goal` runs first. Its hold goes on with the run: no reminder now, and the dialog and the reminder so far stop
+    // none at a later turn end. So at most one reminder comes after each hold, and the holds of a run are limited.
+    if (event.continue) { asked = false; pending = undefined; return; }
+    if (ctx.mode !== "tui" || !ctx.hasUI || event.outcome !== "completed" || !pi.getActiveTools().includes(TOOL)) return;
     const text = finalAssistantText(ctx.sessionManager.getBranch());
     if (!text) return;
     const rows = dialogRows(text, { coordinator: true, sentBack: !!pending, dialog: asked ? "asked" : "none" });
-    if (!rows.length || !await enabled("pi") || ctx.hasPendingMessages()) return;
+    if (!rows.length || quiet(rows) || !await enabled("pi") || await quietForGoal(() => goalWaits(ctx)) || ctx.hasPendingMessages()) return;
     pending = reminder(rows, TOOL);
     return {
       entries: [...event.entries, {

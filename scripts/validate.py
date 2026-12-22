@@ -106,7 +106,7 @@ REVIEWED_SOURCES = {
     "wiki": {"kind": "npm", "name": "@zosmaai/pi-llm-wiki"},
     "questions": {"kind": "npm", "name": "@juicesharp/rpiv-ask-user-question"},
     "computer-use": {"kind": "npm", "name": "@agent-sh/computer-use-linux"},
-    "computer-use-macos": {"kind": "npm", "name": "@amaster.ai/pi-computer-use"},
+    "computer-use-macos": {"kind": "npm", "name": "@injaneity/pi-computer-use"},
     # The Agent Toolkit for AWS: one upstream repository, one clone, six components.
     **{cid: {"kind": "git", "url": "https://github.com/aws/agent-toolkit-for-aws.git"}
        for cid in ("aws-core", "aws-agents", "aws-data-analytics", "aws-agents-for-devsecops", "aws-startup-advisor",

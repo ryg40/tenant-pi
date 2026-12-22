@@ -24,7 +24,7 @@ A reader of the published copy can run the same checks.
 
 ## Core edition
 
-The core edition publishes the portable set minus the paths in `scripts/editions/core.txt` (the `agy` parts and the phone parts of `servr`). The full edition publishes to the repository `tenant-pi` (the remote `github`), and the core edition publishes to the repository `tenant-pi-core` of the same account (the remote `github-core`). Both `scripts/editions/core.txt` and `scripts/editions/core-allow.txt` stay in the published tree.
+The core edition publishes the portable set minus the paths in `scripts/editions/core.txt` (the parts of the agent programs other than Pi, and the phone parts of `servr`), and without the marked full-only parts of the shared guides (see [one source for both editions](#one-source-for-both-editions)). The full edition publishes to the repository `tenant-pi` (the remote `github`), and the core edition publishes to the repository `tenant-pi-core` of the same account (the remote `github-core`). `scripts/editions/core.txt`, `scripts/editions/core-allow.txt` and `scripts/editions/core-words.txt` stay in the published tree.
 
 ```sh
 python3 scripts/publish_portable.py --edition core --remote <core remote> --no-push
@@ -34,8 +34,10 @@ python3 scripts/publish_portable.py --edition core --remote <core remote>
 - **Order**: publish the full edition first, then the core edition from the same committed `HEAD`. Both release notes record that source commit.
 - **Branch rules**: `--edition core` defaults to `portable-core` and refuses any branch outside `portable-core` or `portable-core/*`. The full edition refuses `portable-core` and `portable-core/*`.
 - **Remote rule**: `--edition core` refuses the default remote `github` (which receives the full edition) and refuses when no remote named `github` is configured, because it compares against `github` to prove that `--remote` is not the full repository. It requires `--remote` to be another configured Git remote name (not a URL or path) whose push URL differs from the push URL of `github` across HTTPS, SSH and SCP forms. When a remote named `github-core` is configured, the full edition refuses any `--remote` whose push URL matches a push URL of `github-core`. For SSH and SCP URLs, the comparison resolves host aliases with `ssh -G` and maps `ssh.github.com` (port 443) to `github.com`. Both refusals run before any check, build or ref write.
-- **Tag chain and edition check**: core tags use the prefix `core/` (`core/<yyyymmdd>-<source sha>`), separate from the `portable/` chain. Before writing a commit or tag, the publisher runs `scripts/edition_check.py` in fail mode on the candidate snapshot tree with the file list of the source commit (`--source`). Release notes record the edition, the SHA-256 of the edition list and allow list, the edition check line, the source commit and the snapshot commit.
-- **Manual release check on the core archive**: before pushing a core snapshot, export it and run the full check set on the reduced tree with the package dependencies installed as CI installs them:
+- **Tag chain and edition check**: core tags use the prefix `core/` (`core/<yyyymmdd>-<source sha>`), separate from the `portable/` chain. Before writing a commit or tag, the publisher runs `scripts/edition_check.py` in fail mode on the candidate snapshot tree with the file list of the source commit (`--source`). When `scripts/editions/core-words.txt` is present, the check also scans every kept text file for harness words (`names-harness`); these findings are report-only in this phase, so they are printed and counted without failing `--fail` or the publisher. Release notes record the edition, the SHA-256 of the edition list and allow list, the edition check line, the source commit and the snapshot commit.
+- **One tree for each check**: `snapshot_tree` of `scripts/publish_portable.py` builds the tree of an edition from Git. The chain check, the edition check, the snapshot and the CodeQL export of `scripts/codeql_scan.py` all use it, so each check of the core reads the text of the core.
+- **Dead-link check of the core text**: after the edition check, the publisher runs `scripts/doc_check.py` of the extracted snapshot on that tree. A link of a kept line to a file of the edition list or to a heading in a full-only part stops the build. The public reader check reads the source text of the core file set: each line that the core keeps is the same there, so it finds each finding of the core text too.
+- **Manual release check on the core archive**: before pushing a core snapshot, export it and run the full check set on the reduced tree with the package dependencies installed as CI installs them. The archive holds the text of the core, so the documentation check reads the stripped guides:
 
 ```sh
 tmp=$(mktemp -d)
@@ -43,6 +45,25 @@ git archive portable-core | tar -x -C "$tmp"
 # Install npm packages for the kept packages in "$tmp" as .github/workflows/checks.yml does, then:
 python3 "$tmp/scripts/check.py" --all
 ```
+
+### One source for both editions
+
+A guide that both editions ship is written one time. A part that only the full edition keeps stays in place, marked with an HTML comment:
+
+```text
+<!-- edition:full -->
+One or more lines of the full edition only.
+<!-- /edition:full -->
+
+| A table row or a list item of the full edition only | <!-- edition:full-line -->
+```
+
+- A block marker is alone on its line. The line marker ends its line. Use the line marker for a table row: a marker line between two rows ends the table.
+- The core snapshot leaves out each block with its two marker lines, and each marked line. When a removed block stood between two empty lines, one of them goes too. The full snapshot keeps the text and the markers; a Markdown viewer does not show them.
+- An unbalanced, nested or unknown marker stops the publisher in both editions, before the long checks. A comment that starts with `edition` or `/edition` is a marker. A marker in a fenced code block or in inline code is text. A code fence without an end stops the publisher too, and so does a marker in a fence whose first line has an indent of four or more columns: that line can be an indented code line. A line that starts with three backticks and has another backtick after them is inline code, not a fence. A fence line more than three columns deeper than the opening fence is a code line, not a closing fence. A closing fence that would close only in a list item (deeper than three columns and deeper than the opening fence) stops the publisher: give it the indent of the opening fence.
+- Only Markdown files are read. `scripts/edition_blocks.py` holds the rules.
+- A long part that is only about another agent program goes into its own file, and `scripts/editions/core.txt` lists that file. The shared guide keeps one link to it in a marked block.
+- Write a sentence that names all agent programs so that it is true with Pi alone, and add the rest in a marked part. A link in the core text must not point into a marked part or to a file of the list.
 
 ## Offline checks and local stamps
 

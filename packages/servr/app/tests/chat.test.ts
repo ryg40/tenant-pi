@@ -8,6 +8,7 @@ import { getJson, onVersionMismatch, setAppVersion } from '../src/lib/client/htt
 import { sectionLinks } from '../src/lib/client/shell.ts';
 import { reloadForVersion, RELOAD_KEY } from '../src/lib/client/version.ts';
 import { CardState } from '../src/lib/chat/cards.ts';
+import { Thread } from '../src/lib/chat/thread.ts';
 import { autoReload, Inbox } from '../src/lib/chat/inbox.ts';
 import { createOldestMover, followQueue, RETRY_MS, SEEK_KEY, STARTED_KEY } from '../src/lib/chat/oldest.ts';
 import { InboxSockets, type SocketLike } from '../src/lib/chat/sockets.ts';
@@ -120,6 +121,513 @@ const cardOf = (inbox: Inbox, address: string): CardState => {
 	return slot.card;
 };
 
+describe('the in-page thread', () => {
+	const threadOf = (bridge: Bridge, address = 't3', allowed = true) =>
+		new Thread(address, { open: bridge.open, allowAnswers: () => allowed, changed: () => {} });
+	const feed = (socket: FakeSocket, line: Line) => socket.emit('message', { data: JSON.stringify(line) });
+
+	it('rejects a late grant after a pane change and never opens a screen-only pane', async () => {
+		const bridge = new Bridge(() => session([{ item: 'question' }]), () => []);
+		const screen = row('t5', { chat: 'none', nameHref: '/chat/s/t5', screenHref: '/chat/s/t5' });
+		const rows = [row('t3'), row('t4'), screen];
+		const { inbox } = inboxWith(bridge, rows);
+		const old = threadOf(bridge);
+		const current = threadOf(bridge, 't4', false);
+		inbox.select('t3');
+		old.connect();
+		await settle();
+		const stale = old.cards[0];
+		const version = inbox.version;
+		inbox.report('t3', 'working', '');
+		old.disconnect();
+		inbox.select('t4');
+		current.connect();
+		await settle();
+		inbox.replace(terminals(rows), version);
+		feed(bridge.sockets[0], { type: 'hello', can_send: true });
+		feed(bridge.sockets[0], { type: 'session.state', state: 'blocked' });
+		stale.pick(0, 0);
+		expect(stale.send()).toBe(false);
+		expect(current.cards[0].interactive).toBe(false);
+		expect(inbox.view(rows[0]).waiting).toBe(false);
+		expect(inbox.select(screen.address)).toBe(false);
+		expect(inbox.selected).toBe('t4');
+		expect(inbox.pending()).not.toContain(screen);
+		expect(bridge.frames).toEqual([]);
+		const previous = bridge.sockets.at(-1)!;
+		current.connect();
+		await settle();
+		feed(bridge.sockets.at(-1)!, { type: 'hello', agent: 'claude-code', can_send: false });
+		feed(previous, { type: 'hello', agent: 'claude-code', can_send: true });
+		expect(current.ready).toBe(true);
+		expect(current.writable).toBe(false);
+		current.disconnect();
+	});
+
+	const hook = { type: 'request.open', v: 1, id: 'choice', session: 'session1', kind: 'question', item: 'one',
+		method: 'hook', status: 'pending', questions: QUESTIONS, respond: { decisions: ['accept'], free_text: true } };
+	const label = { type: 'question.open', item: hook.item, turn: 1, questions: QUESTIONS };
+	const snapshot = { type: 'session.snapshot', session: hook.session, state: 'blocked', kind: 'question' };
+	const ready = { type: 'session.ready', session: hook.session };
+	const answer = (card: CardState, pick: number) => {
+		card.pick(0, pick);
+		card.send();
+	};
+	const uncertain = (frame: Line) => [{ type: 'command.result', id: frame.id, result: 'unconfirmed' }];
+
+	// One pane in both views of a page. Each socket plays `lines()`.
+	async function bothViews(lines: () => Line[], reply?: (frame: Line) => Line[]) {
+		const bridge = new Bridge(() => [{ type: 'hello', agent: 'claude-code', can_send: true }, snapshot, ...lines(), ready], reply);
+		const sentRequests = new Set<string>();
+		const thread = new Thread('t3', { open: bridge.open, allowAnswers: () => true, changed: () => {}, sentRequests });
+		const sockets = new InboxSockets({ open: bridge.open, url: (address) => address, sentRequests });
+		const inbox = new Inbox(terminals([row('t3')]), {
+			allowQuestionAnswer: true, live: { sockets, CardState }, threads: new Map([['t3', thread]])
+		});
+		inbox.subscribe(() => thread.syncCards());
+		thread.connect();
+		await settle();
+		return { bridge, thread, inbox };
+	}
+
+	it('keeps the answer across reconnect but never repeats an accepted request after removal and replay', async () => {
+		const bridge = new Bridge(() => [
+			{ type: 'hello', agent: 'pi', can_send: false, read_only_reason: 'other_machine' },
+			snapshot, label, hook, ready
+		]);
+		const thread = threadOf(bridge, 'remote/t3');
+		thread.connect();
+		await settle();
+		const card = thread.cards[0];
+		card.setText(0, 'kept');
+		thread.disconnect();
+		expect(thread.held).toBe(true);
+		thread.connect();
+		await settle();
+		const socket = bridge.sockets.at(-1)!;
+		feed(socket, { ...hook, method: 'terminal' });
+		expect(card.send()).toBe(false);
+		expect(thread.cards[0].interactive).toBe(false);
+		feed(socket, hook);
+		thread.cards[0].send();
+		const sent = bridge.frames[0];
+		expect(sent).toMatchObject({ type: 'request.respond', request_id: hook.id, answers: [{ custom_text: 'kept' }] });
+		feed(socket, { type: 'command.result', id: sent.id, result: 'accepted' });
+		feed(socket, { type: 'request.closed', id: hook.id });
+		thread.connect();
+		await settle();
+		thread.cards[0].setText(0, 'do not repeat');
+		thread.cards[0].send();
+		expect(bridge.frames).toEqual([sent]);
+		thread.disconnect();
+	});
+
+	it('never sends the hook of a question whose label answer has no sure result', async () => {
+		let lines: Line[] = [label];
+		const { bridge, thread, inbox } = await bothViews(() => lines, uncertain);
+		answer(thread.cards[0], 0);
+		feed(bridge.sockets[0], hook);
+		answer(thread.cards[0], 1);
+		await settle();
+		answer(thread.cards[0], 1);
+		thread.disconnect();
+		lines = [label, hook];
+		await inbox.hydrateAll();
+		answer(cardOf(inbox, 't3'), 1);
+		await settle();
+		expect(bridge.frames).toMatchObject([{ type: 'question.answer', item: hook.item }]);
+	});
+
+	it('answers a call one time when its session file is replaced, and leaves another call open', async () => {
+		const at = (turn: number) => [{ ...label, turn }, hook];
+		let lines: Line[] = at(2);
+		const { bridge, thread, inbox } = await bothViews(() => lines, uncertain);
+		const reconnect = async (next: Line[]) => {
+			lines = next;
+			thread.connect();
+			await settle();
+		};
+		thread.cards[0].setText(0, 'kept');
+		await reconnect(at(1));
+		thread.cards[0].send();
+		await settle();
+		await reconnect(at(3));
+		thread.cards.forEach((card) => answer(card, 1));
+		await inbox.hydrateAll();
+		answer(cardOf(inbox, 't3'), 1);
+		await settle();
+		expect(bridge.frames).toMatchObject([{ type: 'request.respond', request_id: hook.id, answers: [{ custom_text: 'kept' }] }]);
+
+		const answered = { type: 'question.answered', turn: label.turn, item: label.item, state: 'answered', answers: [
+			{ question_index: 0, question: QUESTIONS[0].question, kind: 'option', selected: ['Alpha'], custom_text: null, notes: null }] };
+		await reconnect([label, answered, { ...label, item: 'two' }]);
+		inbox.replace(terminals([row('t3')]));
+		await inbox.hydrateAll();
+		expect(cardOf(inbox, 't3').interactive).toBe(true);
+		answer(thread.cards[0], 1);
+		expect(bridge.frames[1]).toMatchObject({ type: 'question.answer', item: 'two' });
+		thread.disconnect();
+	});
+
+	it('keeps typed texts in view after the terminal ends and leaves the list, until Dismiss', async () => {
+		const { bridge, thread, inbox } = await bothViews(() => [label, hook]);
+		thread.cards[0].setText(0, 'answer');
+		thread.edit('message');
+		feed(bridge.sockets[0], { type: 'request.closed', v: 1, id: hook.id, session: hook.session, kind: 'question', reason: 'terminal_ended' });
+		feed(bridge.sockets[0], { type: 'exit', reason: 'terminal_ended' });
+		expect(thread.problem).not.toBe('');
+		expect(thread.unsent.map(({ words }) => words).sort()).toEqual(['answer', 'message']);
+		inbox.replace(terminals([]));
+		const left = () => inbox.missing.flatMap(({ unsent }) => unsent);
+		for (const words of ['message', 'answer']) {
+			expect(left().map((text) => text.words)).toContain(words);
+			expect(inbox.hasUnsentChoice()).toBe(true);
+			left().find((text) => text.words === words)!.forget();
+		}
+		expect(left()).toEqual([]);
+		expect(inbox.hasUnsentChoice()).toBe(false);
+	});
+
+	it('shows a typed answer as unsent when its request goes away, and gives it back with the request', async () => {
+		let lines: Line[] = [label, hook];
+		const { bridge, thread, inbox } = await bothViews(() => lines);
+		const socket = bridge.sockets[0];
+		thread.cards[0].setText(0, 'kept');
+		feed(socket, { type: 'request.closed', v: 1, id: hook.id, session: hook.session, kind: 'question', reason: 'superseded' });
+		expect(thread.unsent.map((text) => text.words)).toEqual(['kept']);
+		feed(socket, hook);
+		expect(thread.unsent).toEqual([]);
+		expect(thread.cards[0].typed).toEqual(['kept']);
+		thread.disconnect();
+
+		await inbox.hydrateAll();
+		cardOf(inbox, 't3').setText(0, 'inline');
+		lines = [label];
+		cardOf(inbox, 't3').send();
+		await settle();
+		expect(cardOf(inbox, 't3').offersText).toBe(false);
+		const { unsent } = inbox.view(row('t3'));
+		expect(unsent.map(({ words }) => words).sort()).toEqual(['inline', 'kept']);
+		unsent.forEach(({ forget }) => forget());
+		expect(inbox.view(row('t3')).unsent).toEqual([]);
+		expect(thread.held).toBe(false);
+		expect(bridge.frames).toEqual([]);
+	});
+
+	it('sends the thread answer after the bridge refuses the inbox answer that was on its way', async () => {
+		const { bridge, thread, inbox } = await bothViews(() => [label, hook], () => []);
+		await inbox.hydrateAll();
+		answer(cardOf(inbox, 't3'), 0);
+		await settle();
+		thread.cards[0].setText(0, 'mine');
+		thread.cards[0].send();
+		feed(bridge.sockets.at(-1)!, { type: 'command.result', id: bridge.frames[0].id, result: 'refused' });
+		await settle();
+		thread.cards[0].send();
+		expect(bridge.frames).toMatchObject([
+			{ type: 'request.respond', request_id: hook.id, answers: [{ selected: ['Alpha'] }] },
+			{ type: 'request.respond', request_id: hook.id, answers: [{ custom_text: 'mine' }] }
+		]);
+		thread.disconnect();
+	});
+
+	it('keeps a dismissed text away after the bridge refuses the inbox answer, and keeps the lock until then', async () => {
+		const { bridge, thread, inbox } = await bothViews(() => [label, hook], () => []);
+		await inbox.hydrateAll();
+		answer(cardOf(inbox, 't3'), 0);
+		await settle();
+		thread.cards[0].setText(0, 'mine');
+		// A refresh while the inbox answer waits: the thread card is locked, and the text waits beside it.
+		thread.syncCards();
+		expect(thread.cards[0].interactive).toBe(false);
+		thread.unsent.find((text) => text.words === 'mine')!.forget();
+		thread.syncCards();
+		expect(thread.unsent).toEqual([]);
+		expect(thread.cards[0].interactive).toBe(false);
+		feed(bridge.sockets.at(-1)!, { type: 'command.result', id: bridge.frames[0].id, result: 'refused' });
+		await settle();
+		expect(thread.cards[0].interactive).toBe(true);
+		expect(thread.cards[0].typed).toEqual(['']);
+		expect(thread.unsent).toEqual([]);
+		answer(thread.cards[0], 1);
+		expect(bridge.frames).toMatchObject([
+			{ type: 'request.respond', request_id: hook.id, answers: [{ selected: ['Alpha'] }] },
+			{ type: 'request.respond', request_id: hook.id, answers: [{ selected: ['Beta'], custom_text: null }] }
+		]);
+		thread.disconnect();
+	});
+
+	it('names the session of each text of an earlier session, and the new session fills its fields only with its own', async () => {
+		const { bridge, thread } = await bothViews(() => [label, hook]);
+		thread.cards[0].setText(0, 'answer');
+		thread.edit('message');
+		const socket = bridge.sockets[0];
+		feed(socket, { type: 'session.changed' });
+		feed(socket, { type: 'session.snapshot', session: 'session2', state: 'blocked', kind: 'question' });
+		feed(socket, label);
+		feed(socket, { ...hook, session: 'session2' });
+		feed(socket, { type: 'session.ready', session: 'session2' });
+		expect(thread.draft).toBe('');
+		expect(thread.cards[0].typed).toEqual(['']);
+		expect(thread.unsent.map(({ words }) => words).sort()).toEqual(['answer', 'message']);
+		// Each label tells the earlier session from the new one by a start of its ID (unsentLabel), of any length.
+		const told = (words: string) => [...hook.session].some((_, end) => {
+			const start = hook.session.slice(0, end + 1);
+			return words.includes(start) && !'session2'.startsWith(start);
+		});
+		expect(thread.unsent.every(({ label }) => told(label))).toBe(true);
+		expect(thread.held).toBe(true);
+		for (const text of thread.unsent) text.forget();
+		expect(thread.held).toBe(false);
+		thread.disconnect();
+	});
+
+	it('shows a waiting screen on the same page and restores the inactive session draft', async () => {
+		const bridge = new Bridge(() => session([], 'idle', null));
+		const thread = threadOf(bridge);
+		const screen = row('t5', { chat: 'none', nameHref: '/chat/s/t5', screenHref: '/chat/s/t5', slot: null });
+		const inbox = new Inbox(terminals([row('t3'), screen]), {
+			allowQuestionAnswer: true, threadDraft: () => thread.held
+		});
+		inbox.select('t3');
+		thread.connect();
+		await settle();
+		thread.edit('inactive draft');
+		const socket = bridge.sockets[0];
+		feed(socket, { type: 'session.changed' });
+		feed(socket, { type: 'session.snapshot', session: 'session2', state: 'idle' });
+		feed(socket, { type: 'session.ready', session: 'session2' });
+
+		let page = '/chat';
+		let visible: ChatRow | undefined;
+		const mover = createOldestMover({
+			inbox: true, storage: null, held: () => inbox.hasUnsentChoice(),
+			go: (href) => { page = href; },
+			openHere: (item) => {
+				if (item.type !== 'pane') return;
+				inbox.showWaiting(item, inbox.hasUnsentChoice(), (row) => inbox.select(row.address), (row) => {
+					thread.disconnect();
+					inbox.select('');
+					visible = row;
+				});
+			}
+		});
+		mover.update({ v: 1, items: [{ type: 'pane', address: screen.address, key: 'fresh', since: 1, href: screen.screenHref }] });
+		expect(thread.unsent.map(({ words }) => words)).toEqual(['inactive draft']);
+		expect(visible).toBeUndefined();
+		mover.tap();
+		expect(page).toBe('/chat');
+		expect(visible?.screenHref).toBe(screen.screenHref);
+		inbox.select('t3');
+		thread.connect();
+		await settle();
+		expect(thread.draft).toBe('inactive draft');
+		thread.disconnect();
+	});
+
+	it('restores an unsent answer only when the same session and form return', async () => {
+		const bridge = new Bridge(() => session([]));
+		const thread = threadOf(bridge);
+		thread.connect();
+		await settle();
+		const socket = bridge.sockets[0];
+		const show = (session: string) => {
+			feed(socket, { type: 'session.changed' });
+			feed(socket, { type: 'session.snapshot', session, state: 'blocked' });
+			feed(socket, { ...hook, session });
+			feed(socket, { type: 'session.ready', session });
+		};
+		feed(socket, hook);
+		thread.cards[0].setText(0, 'unsent');
+		show('session2');
+		thread.cards[0].send();
+		show('session1');
+		thread.cards[0].send();
+		expect(bridge.frames).toMatchObject([{ type: 'request.respond', session: 'session1', answers: [{ custom_text: 'unsent' }] }]);
+		thread.disconnect();
+	});
+
+	it('allows a writable remote Pi hook but not a Pi question that is only in the terminal', async () => {
+		const bridge = new Bridge(() => [
+			{ type: 'hello', agent: 'pi', can_send: true, read_only_reason: null },
+			snapshot, label, { ...hook, method: 'terminal' }, ready
+		]);
+		const thread = threadOf(bridge, 'remote/t3');
+		thread.connect();
+		await settle();
+		thread.cards[0].pick(0, 0);
+		thread.cards[0].send();
+		expect(bridge.frames).toEqual([]);
+		feed(bridge.sockets[0], hook);
+		thread.cards[0].pick(0, 1);
+		thread.cards[0].send();
+		expect(bridge.frames).toMatchObject([{ type: 'request.respond', request_id: hook.id, answers: [{ selected: ['Beta'] }] }]);
+		thread.disconnect();
+	});
+
+	it('shows a refusal or lost receipt only with the original session on return', async () => {
+		for (const result of ['refused', 'uncertain']) {
+			const bridge = new Bridge(() => session([], 'idle'), () => []);
+			const thread = threadOf(bridge);
+			thread.connect();
+			await settle();
+			const socket = bridge.sockets[0];
+			thread.edit('original');
+			thread.prompt();
+			feed(socket, { type: 'session.changed' });
+			feed(socket, { type: 'session.snapshot', session: 'session2' });
+			feed(socket, { type: 'session.ready', session: 'session2' });
+			if (result === 'refused') feed(socket, { type: 'command.result', id: bridge.frames[0].id, result });
+			else socket.emit('close');
+			expect(thread.receipt).toBeUndefined();
+			thread.connect();
+			await settle();
+			expect(thread.draft).toBe('original');
+			expect(thread.receipt?.result).toBe(result);
+			thread.disconnect();
+		}
+	});
+
+	it('clears only a matching accepted draft and never replays a lost command', async () => {
+		const bridge = new Bridge(() => session([], 'idle'), () => []);
+		const thread = threadOf(bridge);
+		thread.connect();
+		await settle();
+		thread.edit('first');
+		thread.prompt();
+		thread.prompt();
+		const socket = bridge.sockets[0];
+		const result = (id: unknown, result: string) => feed(socket, { type: 'command.result', id, result });
+		result('wrong', 'accepted');
+		expect(thread.draft).toBe('first');
+		result(bridge.frames[0].id, 'refused');
+		expect(thread.draft).toBe('first');
+		thread.prompt();
+		result(bridge.frames[1].id, 'accepted');
+		expect(thread.draft).toBe('');
+		thread.edit('second');
+		thread.prompt();
+		thread.disconnect();
+		expect(thread.receipt?.result).toBe('uncertain');
+		thread.connect();
+		await settle();
+		result(bridge.frames[2].id, 'accepted');
+		expect(thread.draft).toBe('second');
+		expect(bridge.frames.map(({ text }) => text)).toEqual(['first', 'first', 'second']);
+		const live = bridge.sockets.at(-1)!;
+		feed(live, { type: 'session.state', state: 'working' });
+		thread.stop();
+		const stop = bridge.frames.at(-1)!;
+		expect(stop.type).toBe('turn.stop');
+		feed(live, { type: 'command.result', id: stop.id, result: 'accepted' });
+		expect(thread.draft).toBe('second');
+
+		feed(live, { type: 'session.changed' });
+		feed(live, { type: 'session.snapshot', session: 'session2' });
+		feed(live, { type: 'session.ready', session: 'session2' });
+		expect(thread.draft).toBe('');
+		thread.edit('another session');
+		feed(live, { type: 'session.changed' });
+		feed(live, { type: 'session.snapshot', session: 'session1' });
+		expect(thread.draft).toBe('');
+		feed(live, { type: 'session.ready', session: 'session1' });
+		expect(thread.draft).toBe('second');
+		thread.disconnect();
+	});
+
+	it('refuses a truncated or expired permission and never repeats a decision', async () => {
+		const bridge = new Bridge(() => session([], 'blocked', 'permission'), () => []);
+		const thread = threadOf(bridge);
+		thread.connect();
+		await settle();
+		const socket = bridge.sockets[0];
+		const offer = { type: 'request.open', v: 1, id: 'permission', session: 'session1', kind: 'permission',
+			method: 'hook', status: 'pending', tool: 'Read', arg: 'notes', arg_truncated: false,
+			respond: { decisions: ['accept', 'decline'] } };
+		feed(socket, { ...offer, arg_truncated: true });
+		thread.decide(thread.requests[0], 'accept');
+		feed(socket, { ...offer, expires_at: '2020-01-01T00:00:00Z' });
+		thread.decide(thread.requests[0], 'accept');
+		expect(bridge.frames).toEqual([]);
+		feed(socket, offer);
+		thread.decide(thread.requests[0], 'accept');
+		const sent = bridge.frames[0];
+		expect(sent).toMatchObject({ type: 'request.respond', request_id: offer.id, decision: 'accept' });
+		feed(socket, { type: 'command.result', id: sent.id, result: 'accepted' });
+		thread.decide(thread.requests[0], 'decline');
+		expect(bridge.frames).toEqual([sent]);
+		thread.disconnect();
+	});
+
+	it('gives the decision back after a refusal with its reason, but never after an uncertain result', async () => {
+		const bridge = new Bridge(() => session([], 'blocked', 'permission'), () => []);
+		const thread = threadOf(bridge);
+		thread.connect();
+		await settle();
+		const socket = bridge.sockets[0];
+		feed(socket, { type: 'request.open', v: 1, id: 'permission', session: 'session1', kind: 'permission',
+			method: 'hook', status: 'pending', tool: 'Read', arg: 'notes', arg_truncated: false,
+			respond: { decisions: ['accept', 'decline'] } });
+		const request = () => thread.requests[0];
+		thread.decide(request(), 'accept');
+		expect(thread.canDecide(request())).toBe(false);
+		feed(socket, { type: 'command.result', id: bridge.frames[0].id, result: 'refused', reason: 'stale' });
+		expect(thread.canDecide(request())).toBe(true);
+		expect(thread.refusal(request())).toBe('stale');
+		expect(thread.status).toBe('');
+		thread.decide(request(), 'decline');
+		expect(thread.refusal(request())).toBe('');
+		feed(socket, { type: 'command.result', id: bridge.frames[1].id, result: 'unconfirmed' });
+		expect(thread.canDecide(request())).toBe(false);
+		thread.decide(request(), 'accept');
+		expect(bridge.frames).toMatchObject([{ decision: 'accept' }, { decision: 'decline' }]);
+		thread.disconnect();
+	});
+
+	it('keeps the refusal of a decision in the receipt when its buttons go or come back without its reason', async () => {
+		const offer = { type: 'request.open', v: 1, id: 'permission', session: 'session1', kind: 'permission',
+			method: 'hook', status: 'pending', tool: 'Read', arg: 'notes', arg_truncated: false,
+			respond: { decisions: ['accept', 'decline'] } };
+		const replay = (line: Line) => [...session([], 'blocked', 'permission').slice(0, -1), line, { type: 'session.ready' }];
+		const soon = new Date(Date.now() + 60000).toISOString();
+		// What happens around the refusal (`refuse`) of an Allow.
+		const cases: [string, Line, (thread: Thread, socket: FakeSocket, refuse: () => void) => Promise<void> | void][] = [
+			['request closed first', offer, (_, socket, refuse) => {
+				feed(socket, { type: 'request.closed', v: 1, id: 'permission', session: 'session1', kind: 'permission', reason: 'gone' });
+				refuse();
+			}],
+			['offer expired first', { ...offer, expires_at: soon }, (_, __, refuse) => {
+				vi.spyOn(Date, 'now').mockReturnValue(Date.parse(soon) + 1);
+				refuse();
+			}],
+			['pane left and opened again', offer, async (thread, _, refuse) => {
+				refuse();
+				thread.disconnect();
+				thread.connect();
+				await settle();
+			}],
+			['new snapshot of the same session', offer, (_, socket, refuse) => {
+				refuse();
+				for (const line of replay(offer).slice(2)) feed(socket, line);
+			}]
+		];
+		for (const [name, line, change] of cases) {
+			const bridge = new Bridge(() => replay(line), () => []);
+			const thread = threadOf(bridge);
+			thread.connect();
+			await settle();
+			const socket = bridge.sockets[0];
+			thread.decide(thread.requests[0], 'accept');
+			await change(thread, socket, () =>
+				feed(socket, { type: 'command.result', id: bridge.frames[0].id, result: 'refused', reason: 'stale' }));
+			expect(thread.requests.some((request) => thread.canDecide(request) && thread.refusal(request)), name).toBe(false);
+			expect(thread.status, name).toContain('stale');
+			vi.restoreAllMocks();
+			thread.disconnect();
+		}
+	});
+});
+
 describe('answers of the inbox cards', () => {
 	const withRequest = (method: string, free_text?: boolean) => {
 		const lines = session([{ item: 'one' }]);
@@ -191,6 +699,23 @@ describe('answers of the inbox cards', () => {
 		expect(bridge.frames).toEqual([]);
 	});
 
+	it('never sends a label answer for a changed turn or a foreign question session', async () => {
+		for (const change of [{ turn: 2 }, { session: 'session2' }]) {
+			const bridge = new Bridge((index) => {
+				const lines = session([{ item: 'one' }]);
+				if (index > 0) Object.assign(lines[3], change);
+				return lines;
+			});
+			const { inbox } = inboxWith(bridge, [row('t3')]);
+			await inbox.hydrateAll();
+			const card = cardOf(inbox, 't3');
+			card.pick(0, 0);
+			card.send();
+			await settle();
+			expect(bridge.frames).toEqual([]);
+		}
+	});
+
 	it.each(['keys', 'hook'])('offers Other on a %s request and sends text, labels or both', async (method) => {
 		const bridge = new Bridge(() => withRequest(method, true));
 		const { inbox } = inboxWith(bridge, [row('t3')]);
@@ -246,6 +771,7 @@ describe('answers of the inbox cards', () => {
 		] });
 		const feed = (line: Line) => bridge.sockets.at(-1)!.emit('message', { data: JSON.stringify(line) });
 		const next = withRequest('keys', true);
+		next[2].session = 'new';
 		Object.assign(next.find((line) => line.type === 'request.open')!, { id: 'next', session: 'new' });
 		feed({ type: 'session.changed' });
 		next.forEach(feed);
@@ -268,6 +794,23 @@ describe('answers of the inbox cards', () => {
 		await settle();
 		expect(bridge.frames[0]).toMatchObject({ type: 'question.answer', item: 'one' });
 		expect(bridge.frames[0].answers).toEqual([{ question_index: 0, selected: ['Alpha'] }]);
+	});
+
+	it('refuses a queued answer when a refresh withdraws the grant', async () => {
+		const bridge = new Bridge(() => withRequest('hook', true));
+		const rows = [row('t3'), row('t4')];
+		const { inbox, sockets } = inboxWith(bridge, rows);
+		await inbox.hydrate(rows[0]);
+		const card = cardOf(inbox, 't3');
+		card.list.forEach((_, index) => card.pick(index, 0));
+		const otherPeek = sockets.peek('t4');
+		expect(card.send()).toBe(true);
+		const next = terminals(rows);
+		next.flags.allowQuestionAnswer = false;
+		inbox.replace(next);
+		await otherPeek;
+		await vi.waitFor(() => expect(card.phase).toBe('refused'));
+		expect(bridge.frames).toEqual([]);
 	});
 
 	it('does not send a draft after the bridge withdraws the offer on the answer socket', async () => {

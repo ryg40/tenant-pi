@@ -1,7 +1,7 @@
 ---
 name: context-swarm-review
 description: Review each map and ticket against what is built, judge the scope creep (adapt, end or defer), realign the maps and make only the tracker writes that the user approves. Use for /context-swarm-review.
-argument-hint: "[pi|claude|claude1|claude2|claude3|agy] [<model>] [<thinking>] [<n>d] [<map number>] [no-walkr]"
+argument-hint: "[harness] [<model>] [<thinking>] [<n>d] [<map number>] [no-walkr]"
 disable-model-invocation: true
 ---
 
@@ -19,7 +19,8 @@ Before each step, read the section of the **form**, [REVIEW-FORM.md](REVIEW-FORM
 
 | Word | Meaning | Absent |
 | --- | --- | --- |
-| `pi`, `claude`, `claude1`, `claude2`, `claude3`, `agy`, first word only | The harness of the scouts | `context-swarm` infers it |
+| `pi`, first word only | The harness of the scouts | `context-swarm` infers it |
+| `claude`, `claude1`, `claude2`, `claude3` or `agy`, first word only | The harness of the scouts | `context-swarm` infers it | <!-- edition:full-line -->
 | one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | The thinking level of the scouts | The plan question, section 3 |
 | `<n>d`, n from 1 | The window in days | 14 |
 | a number from 1 | One map | Each open map, and each issue with no map that is open or closed inside the window |
@@ -36,10 +37,14 @@ If two words fit one row or a word fits no row, name the conflict and ask before
 
 ## 3. The swarm
 
-Load the context-swarm skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi. In `agy`, read its SKILL.md too. Run it through the digest:
+Load the context-swarm skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi.
+In `agy`, read its SKILL.md too. <!-- edition:full-line -->
+Run it through the digest:
 
 - **Fixed plan.** Use the main checkout as the working directory. Use only these `scout` slices: `tracker` (only with a tracker), `git`, `built`, `record`. Pass their count and the requested harness, account, model and level.
-- **Plan question.** Keep the slices and count fixed. Replace Smaller and Larger with Sonnet 5.5 high and Opus 5.5 high only for a Claude harness. Otherwise offer other supported levels of the recommended model when you have one. Show each change. Keep the harness and account.
+- **Plan question.** Keep the slices and count fixed. Offer other supported levels of the recommended model when you have one.
+  For a Claude harness, replace Smaller and Larger with Sonnet 5.6 high and Opus 5.6 high instead. <!-- edition:full-line -->
+  Show each change. Keep the harness and account.
 - **Files.** Put the swarm folder under the review session folder. Link its `PLAN.md` from `NOTES.md`. Apply the review rules in `SCOUTS.md` to the shared instructions and template in the swarm copy of `BRIEF.md`. Append each selected brief under its id.
 - **Digest.** Keep the fact ids. Check every fact needed for the review against its source here, including each `Not tracked` candidate. Give no separate swarm report or `Decide` row for a gap. Apply the next-step rule to section 4 in this session.
 

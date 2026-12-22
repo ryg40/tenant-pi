@@ -12,7 +12,8 @@ In remote mode the sessions are stored on another computer; see [Remote mode](#r
 
 ## Ask first
 
-Ask before you prepare anything. Use the question tool: `AskUserQuestion` in Claude Code, `ask_user_question` (rpiv-ask-user-question) in Pi.
+Ask before you prepare anything. Use the question tool: `ask_user_question` (rpiv-ask-user-question) in Pi.
+In Claude Code, use `AskUserQuestion`. <!-- edition:full-line -->
 With no question tool, ask in the chat and wait for the answer.
 
 - Send one call with 2 to 4 questions. Do not ask what the request already says.
@@ -103,11 +104,13 @@ Add one when a sketch says more than the label; the page shows it small and cut 
    With a public origin, `url` is the short address `<public origin>/walkr#<session-id>`; `localUrl` works on the computer of the server only.
    The session shows in the session list of the page, marked as new. An open page shows it without a new URL.
 2. Run `wait` in the same turn as `create`. `wait` confirms the result to the page by itself: the page then shows "The agent received your result".
+   <!-- edition:full -->
    - Claude Code: run this loop as a background command (`run_in_background: true`). It ends at the first answer that is not `timeout`, so the session gets a notice at the moment the owner submits.
      A failed `wait` ends it with the exit code and the error text of `wait`.
      ```sh
      (while out=$({{LOCAL_COMPARE_COMMAND}} wait '<session-id>' --timeout 240) || exit "$?"; [ "$out" = '{"status":"timeout"}' ]; do :; done; printf '%s\n' "$out")
      ```
+   <!-- /edition:full -->
    - Pi: run `wait` in the foreground. On `timeout`, run it again or tell the owner that the session stays open.
 3. When `wait` returns a result, confirm it in the chat first, before any other work and before any other tool call:
    one line that starts with "Received your result:" and gives the pick label (or "no option fits"), the next round when there is one (the label of the suggestion, or "from your comments and note" for `@feedback`), and whether there are comments, Pickr marks, or a note.

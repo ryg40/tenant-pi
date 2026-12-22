@@ -91,6 +91,65 @@ class BandServerTests(unittest.TestCase):
         self.assertEqual(200, status)
         return json.loads(body)['counts']
 
+    def test_seen_writes_preserve_other_marks_and_the_store_and_refuse_unauthorized_changes(self):
+        scratch = Scratch(self)
+        slugs = [scratch.upload(f'{name}.md', f'# {name}') for name in ('one', 'two', 'three', 'four')]
+        scratch.ok('archive', slugs[-1])
+        path = scratch.state.with_name(band_counts.SEEN_FILE)
+        marks = band_counts.SeenMarks(path, clock=lambda: ROLLOUT)
+        # Avoid dependence on the test machine's date.
+        for slug in slugs:
+            meta = scratch.store / slug / 'meta.json'
+            meta.write_text(json.dumps(json.loads(meta.read_text()) | {'createdAt': '2026-12-10T12:00:00Z'}))
+        items = [artifact(s, '2026-12-10T12:00:00Z') for s in slugs]
+        marks.mark('admin', slugs[0], items)
+        marks.mark('other', slugs[2], items)
+        scratch.servr_ok('start')
+        self.port = scratch.port
+        before = {slug: scratch.files(slug) for slug in slugs}
+        original = path.read_bytes()
+        headers = {'Origin': f'http://127.0.0.1:{self.port}', 'Content-Type': 'application/json'}
+
+        def post(slug, fields=headers, token=True, body=b'{}'):
+            return request(self.port, '/api/seen/' + slug, method='POST', headers=fields, token=token, body=body)[0]
+
+        self.assertEqual(401, post(slugs[1], token=False))
+        self.assertEqual(403, post(slugs[1], headers | {'Origin': 'null'}))
+        self.assertEqual(409, post(slugs[-1]))
+        self.assertEqual(404, post('x' * 32))
+        self.assertEqual(original, path.read_bytes())
+        self.assertEqual(200, post(slugs[1], body=b'{"user":"other"}'))
+        self.assertEqual(200, post(slugs[2]))
+        self.assertEqual([], self.counts()['artifactr']['slugs'])
+        self.assertEqual({'admin': sorted(slugs[:3]), 'other': [slugs[2]]}, json.loads(path.read_text())['users'])
+        self.assertEqual(before, {slug: scratch.files(slug) for slug in slugs})
+
+    def test_marking_another_artifact_keeps_a_mark_when_its_metadata_is_unreadable(self):
+        scratch = Scratch(self)
+        a, b = [scratch.upload(f'{name}.md', f'# {name}') for name in ('a', 'b')]
+        marks = band_counts.SeenMarks(scratch.state.with_name(band_counts.SEEN_FILE), clock=lambda: ROLLOUT)
+        marks.ensure()
+        items = [artifact(slug, '2026-12-10T12:00:00Z') for slug in (a, b)]
+        for item in items:
+            path = scratch.store / item['slug'] / 'meta.json'
+            path.write_text(json.dumps(json.loads(path.read_text()) | item))
+        scratch.servr_ok('start')
+        headers = {'Origin': f'http://127.0.0.1:{scratch.port}', 'Content-Type': 'application/json'}
+
+        def mark(slug):
+            status, _, _ = request(scratch.port, '/api/seen/' + slug, method='POST', headers=headers, body=b'{}')
+            self.assertEqual(200, status)
+
+        mark(a)
+        path = scratch.store / a / 'meta.json'
+        original = path.read_bytes()
+        path.write_text('invalid')
+        try:
+            mark(b)
+        finally:
+            path.write_bytes(original)
+        self.assertEqual([], marks.unseen('admin', items))
+
     def test_a_server_drawn_band_loads_the_badges_and_a_view_opens_an_artifact(self):
         scratch = Scratch(self)
         scratch.upload('before.html', '<h1>Before</h1>\n')

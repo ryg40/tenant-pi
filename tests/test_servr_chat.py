@@ -1205,6 +1205,16 @@ class InboxKindTests(unittest.TestCase):
         with mock.patch.object(terminals, 'fetch', return_value=result):
             self.assertIsNone(terminals.remote_coordinator('otherhost/t2b'))
 
+    def test_the_block_without_a_space_is_the_last_block_below_the_machines_also_when_it_waits(self):
+        terminals = [self.row('t1', space=None, state='blocked'), self.row('t2', space='beta'),
+                     self.row('t3', space='alpha', state='blocked'), self.row('t4', space=None),
+                     self.row('otherhost/t9', 'coordinator', machine='otherhost')]
+        # The other blocks keep their order: a waiting block first, then the list order, then the machines.
+        self.assertEqual([['t3'], ['t2'], ['otherhost/t9'], ['t1', 't4']], self.addresses(('ok', terminals)))
+        # The open queue orders panes with the same time by this order.
+        self.assertEqual(['t3', 't2', 'otherhost/t9', 't1', 't4'],
+                         [t['address'] for t in self.chat_front.inbox_terminals(terminals)])
+
 
 class ChatPwaTests(unittest.TestCase):
     """Focused checks for the phone PWA front: read-only screen fallback, other-host hiding, host manifest and public origin."""
@@ -1408,8 +1418,10 @@ class ChatInboxReadTests(unittest.TestCase):
                           'allowPush': True, 'queueEnabled': True}, data['flags'])
         self.assertEqual(('ok', None, 'Herdr', None),
                          (data['list']['state'], data['list']['code'], data['host']['name'], data['host']['otherHost']))
-        self.assertEqual(['beta', None, 'alpha'], [group['space'] for group in data['groups']])
-        rows = [row for group in data['groups'] + data['machines'] for row in group['rows']]
+        # The group with no space (Other) is last, also with its waiting pane t5. The page draws it below the machines.
+        self.assertEqual(['beta', 'alpha', None], [group['space'] for group in data['groups']])
+        blocks = data['groups'][:-1] + data['machines'] + data['groups'][-1:]
+        rows = [row for group in blocks for row in group['rows']]
         # The order, the waiting rows and the slots of the classic page of the same list.
         status, _, raw = request(self.port, '/chat', headers=self.session, token=False)
         page = raw.decode('utf-8')
@@ -1417,7 +1429,7 @@ class ChatInboxReadTests(unittest.TestCase):
                          [row['address'] for row in rows])
         self.assertEqual(re.findall(r'data-q-slot="([^"]*)"', page),
                          [row['address'] for row in rows if row['slot'] and row['slot']['peek']])
-        self.assertEqual(['t3', 't4', 't5', 't1', 't2', 'fedora/t9'], [row['address'] for row in rows])
+        self.assertEqual(['t3', 't4', 't1', 't2', 'fedora/t9', 't5'], [row['address'] for row in rows])
         by = {row['address']: row for row in rows}
         self.assertEqual((True, 'task <b>', 'Pi · demo/app', '/chat/t/t2'),
                          (by['t2']['linked'], by['t2']['name'], by['t2']['message'], by['t2']['nameHref']))

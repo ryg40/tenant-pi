@@ -105,7 +105,7 @@ test("uncataloged aliases use published API-equivalent estimates instead of zero
 });
 
 test("the astra route takes the GPT-6.3 Astra catalog entry, which has no off level", () => {
-	// Pi 1.10.0: gpt-6.3-astra refuses the efforts none and minimal, so off is null and minimal sends low.
+	// Pi 1.11.0: gpt-6.3-astra refuses the efforts none and minimal, so off is null and minimal sends low.
 	assert.equal(ALIASES.astra, "gpt-6.3-astra");
 	const exact = canonicalCodexProvider.getModels().find((model) => model.id === "gpt-6.3-astra");
 	assert.ok(exact, "the installed Pi catalog has gpt-6.3-astra");

@@ -2,18 +2,22 @@
 import functools
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
 import shlex
 import socket
 import tempfile
+import time
 import uuid
 
 import _common
+import handoff_text
 
 ID = re.compile("[0-9a-f]{32}")
 OUTCOMES = ("delivered", "unknown", "failed")
+ALERT_SECONDS = _common.LEDGER_KEEP_SECONDS  # a cleanup alert of --collect ends with the age of the task ledger
 BAD_DATA = (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError, RuntimeError)
 
 
@@ -33,6 +37,11 @@ def index_path(key):
     return Path(_common.STATE_DIR) / "handoff-attempts" / key
 
 
+def journal_path(file):
+    """The handoff journal: handoffs.jsonl in the folder of the handoff file `file`."""
+    return Path(os.path.dirname(file)) / "handoffs.jsonl"
+
+
 class AttemptError(OSError):
     """An attempt record or its index could not be saved."""
 
@@ -48,8 +57,8 @@ def attempt_write(write):
 
 
 @attempt_write
-def begin(file, backend, space, me, old, harness, sid, started):
-    key = uuid.uuid4().hex
+def begin(file, backend, space, me, old, harness, sid, started, key=None):
+    key = key or uuid.uuid4().hex
     path = attempt_path(file, key)
     index = index_path(key)
     for folder in (path.parent, index.parent):
@@ -57,10 +66,13 @@ def begin(file, backend, space, me, old, harness, sid, started):
         sync_dir(folder.parent)
     data = dict(attempt=key, handoff_file=file, backend=backend, space=space, started=started,
                 old=dict(pane=me, created_ms=old.get("created_ms"), pid=old.get("pid")),
-                harness=harness, sid=sid, requires_commit=True)
+                harness=harness, sid=sid, requires_commit=True,
+                driver=_common.this_process())  # --reconcile names a manual step only after this process ended
     data["old"]["app"] = (old.get("status") or {}).get("app") if backend == "core" else old.get("agent")
     if backend == "core":
         data["socket"] = core_socket()
+    else:
+        data["old"].update(tab=old.get("tab"), label=old.get("label"))
     save(data, "pending")
     index.symlink_to(path)
     sync_dir(index.parent)
@@ -207,6 +219,18 @@ def launch_record(data):
     return hits[0] if len(hits) == 1 else None
 
 
+def has_generation(terminal):
+    """Neither the pane address nor the time of a local record identifies a live terminal."""
+    pid, created = terminal.get("pid"), terminal.get("created_ms")
+    return (type(pid) is int and pid > 0 and type(created) in (int, float) and created > 0
+            and math.isfinite(created))
+
+
+def adoption_generations(data):
+    # Herdr 1 records the predecessor's agent, not a verifiable pair of terminal generations.
+    return data["backend"] == "core" and has_generation(data["old"]) and has_generation(data["candidate"])
+
+
 def candidate(data, pane, name, target, *, committed=False):
     record = _common.read_record(pane)
     me, space = data["old"]["pane"], data["space"]
@@ -219,7 +243,7 @@ def candidate(data, pane, name, target, *, committed=False):
         if data.get("requires_commit") and target:
             labels = target.get("labels") or {}
             if (labels.get("skill.handoff", data["attempt"]) != data["attempt"]
-                    or type(target.get("pid")) is not int or target["pid"] <= 0 or not target.get("created_ms")):
+                    or not has_generation(target)):
                 return None
         if (not target or target.get("state") != "live" or target.get("address") != pane or target.get("parent") != me
                 or target.get("name") != name or (target.get("labels") or {}).get("herdr.space") != space
@@ -283,7 +307,7 @@ def old_state(data, acceptance):
         return "absent"
     record = _common.read_record(pane)
     if data["backend"] == "core":
-        if (not old["pid"] or not old["created_ms"] or old["pid"] != target["pid"]
+        if (not has_generation(old) or not has_generation(target) or old["pid"] != target["pid"]
                 or old["created_ms"] != target["created_ms"] or target["labels"]["herdr.space"] != data["space"]):
             return "unknown"
         if "app" in old and (target.get("status") or {}).get("app") != old["app"]:
@@ -312,8 +336,13 @@ def old_state(data, acceptance):
 
 
 def journal(data):
-    accepted, outcome, acceptance_line = "missing", None, None
-    path = Path(data["handoff_file"]).with_name("handoffs.jsonl")
+    return journal_details(data)[:3]
+
+
+def journal_details(data):
+    """Return the status and the exact acceptance row checked against the marker, never a different snapshot."""
+    accepted, outcome, acceptance_line, recorded = "missing", None, None, None
+    path = journal_path(data["handoff_file"])
     try:
         with path.open("rb") as f:
             for line in f:
@@ -323,14 +352,20 @@ def journal(data):
                     continue  # A torn line must not hide a later attempt's acceptance.
                 if not isinstance(row, dict) or row.get("attempt") != data["attempt"]:
                     continue
+                if row.get("status") == "cleanup":
+                    continue  # Cleanup cannot grant or revoke authority or delivery.
                 new = data.get("candidate") or {}
                 if (row["old_pane_id"] != data["old"]["pane"] or row["handoff_file"] != data["handoff_file"]
-                        or row["new_pane_id"] != new.get("pane") or row["new_name"] != new.get("name") or outcome):
+                        or row["new_pane_id"] != new.get("pane") or row["new_name"] != new.get("name")):
                     raise ValueError
-                if row["status"] == "recorded" and accepted == "missing" and new:
+                if outcome == "unknown" and row["status"] == "adopted":
+                    outcome = "adopted"  # Successor acknowledgment, not a transcript receipt.
+                elif outcome:
+                    raise ValueError
+                elif row["status"] == "recorded" and accepted == "missing" and new:
                     if row.get("requires_commit") != data.get("requires_commit"):
                         raise ValueError
-                    accepted, acceptance_line = "recorded", line
+                    accepted, acceptance_line, recorded = "recorded", line, row
                 elif row["status"] in OUTCOMES:
                     outcome = row["status"]
                 else:
@@ -340,9 +375,72 @@ def journal(data):
     except BAD_DATA:
         # Loss of a later outcome cannot revoke a verified transfer.
         if acceptance_line and data.get("requires_commit") and commitment(data, acceptance_line) == "committed":
-            return accepted, None, "committed"
-        return "unknown", None, "unknown"
-    return accepted, outcome, commitment(data, acceptance_line)
+            return accepted, None, "committed", None
+        return "unknown", None, "unknown", None
+    return accepted, outcome, commitment(data, acceptance_line), recorded
+
+
+def cleanup_rows(stream):
+    """Read cleanup separately. A damaged cleanup row cannot hide a delivery or a transfer."""
+    rows = {}
+    for line in stream:
+        try:
+            row = json.loads(line)
+            if row.get("status") == "cleanup" and ID.fullmatch(row["attempt"]):
+                key = row["attempt"]
+                rows[key] = row if key not in rows else None
+        except BAD_DATA:
+            continue
+    return rows
+
+
+def cleanup_state(data, rows):
+    key = data["attempt"]
+    if key not in rows:
+        return "requested" if data.get("cleanup_requested") else "unknown"
+    row = rows[key] or {}
+    new = data.get("candidate") or {}
+    if (row.get("handoff_file") == data["handoff_file"] and row.get("old_pane_id") == data["old"]["pane"]
+            and row.get("new_pane_id") == new.get("pane") and row.get("new_name") == new.get("name")
+            and row.get("cleanup") in ("failed", "removed", "finished")):
+        return row["cleanup"]
+    return "unknown"
+
+
+def cleanup_check(data):
+    """An early warning is not the deadline of the cleanup observer or permission to retry."""
+    check = data.get("cleanup_check")
+    return check if type(check) in (float, int) else data["cleanup_deadline"]
+
+
+def cleanup_alerts(space, now):
+    """Use the attempt index across session directories. No terminal calls and no deadline for older attempts.
+
+    An alert ends ALERT_SECONDS after its cleanup deadline. Only an attempt of this space inside that window reads its
+    journal."""
+    journals = {}
+    for index in index_path("").glob("*"):
+        if not ID.fullmatch(index.name):
+            continue
+        try:
+            data = json.loads(index.read_bytes())
+            if (data["attempt"] != index.name or data["backend"] != "core" or data["space"] != space
+                    or type(data.get("cleanup_deadline")) not in (int, float)
+                    or now >= data["cleanup_deadline"] + ALERT_SECONDS):
+                continue
+            journal_file = journal_path(index.resolve().parent)  # the attempt folder lies beside the handoff file
+            if journal_file not in journals:
+                try:
+                    with journal_file.open("rb") as stream:
+                        journals[journal_file] = cleanup_rows(stream)
+                except OSError:
+                    journals[journal_file] = {}
+            state = cleanup_state(data, journals[journal_file])
+            if state == "failed" or (state in ("requested", "unknown") and now >= cleanup_check(data)):
+                yield (f"Handoff cleanup {state}. Decision: inspect jobs and identity with "
+                       f"handoff.py --reconcile --attempt {index.name}. Never repeat the send.")
+        except BAD_DATA:
+            continue
 
 
 def delivery(data, new, target):
@@ -367,12 +465,79 @@ def delivery(data, new, target):
     return "proven" if received else "unconfirmed"
 
 
+def wait_key(key):
+    if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{16}", key):
+        raise ValueError
+    return key
+
+
+def wait_command(key, space):
+    if not isinstance(space, str) or not space:
+        raise ValueError
+    return shlex.join(["python3", str(Path(__file__).with_name("watch.py")), "--task", wait_key(key), "--space", space,
+                       "--wait-only", "--handoff"])
+
+
+def recovery_tasks(data, recorded):
+    """Use the committed snapshot and the final send decisions. Never lock or change the ledger during reconciliation."""
+    held = data.get("held_sends")  # Older attempts did not save these. Missing is not the same as none.
+    active = data.get("open_now")
+    waits = recorded.get("open_waits", [])
+    if (not isinstance(waits, list) or not isinstance(data.get("held_sends", []), list)
+            or (active is not None and not isinstance(active, list))):
+        raise ValueError
+    # Check every source before filtering: a malformed key must not disappear as a held or ended wait.
+    keys = [wait_key(wait["key"]) for wait in waits]
+    skip = {wait_key(task["key"]) for task in held or []}
+    if active is not None:
+        active = {wait_key(key) for key in active}
+    commands = [wait_command(key, recorded["space"]) for key in keys
+                if key not in skip and (active is None or key in active)]
+    tasks = dict(open_waits=commands, held_sends=held, unread=data.get("unread", []))
+    if recorded.get("wait_error"):
+        tasks["wait_error"] = True
+    return tasks
+
+
+def can_adopt(data, outcome):
+    """Only a proven refusal before dispatch permits another cleanup. Silence is not a refusal."""
+    if outcome == "unknown":
+        return "cleanup_deadline" not in data and "cleanup_requested" not in data
+    deadline = data.get("cleanup_deadline")
+    return (outcome == "adopted" and data.get("cleanup_requested") is False
+            and type(deadline) in (int, float) and deadline > 0 and math.isfinite(deadline))
+
+
+def adoption_hold(data):
+    """An unsuccessful question capture or job protection check must survive a lost work prompt."""
+    if not adoption_generations(data):
+        return "Cannot verify both terminal generations for adoption."
+    if data["phase"] != "done" or data.get("outcome") != "unknown":
+        return "Check the sender and reconcile again."
+    # Older senders put recovery warnings only in the work prompt. An unknown send can lose that prompt.
+    if data.get("kept") is not False or data.get("recovery_required") is not False:
+        return "Inspect protected jobs and unanswered questions."
+    text = Path(data["handoff_file"]).read_text(encoding="utf-8")
+    if not text.strip() or any(handoff_text.section_lines(text, heading) is not None
+                               for heading in (handoff_text.QUESTION_SECTION, handoff_text.JOBS_SECTION)):
+        return "Check the handoff file for jobs and unanswered questions."
+    return ""
+
+
 def report(data):
-    acceptance, outcome, commit = journal(data)
+    acceptance, outcome, commit, recorded = journal_details(data)
     old = data["old"]["pane"]
     result = dict(attempt=data["attempt"], phase=data["phase"], acceptance=acceptance, commitment=commit, outcome=outcome,
                   old_pane=old, old_state="unknown", candidate=None, candidate_state="unknown", delivery="unconfirmed",
                   next="Inspect both panes and the journal. Do not send input or close a pane.")
+    eligible = False
+    try:
+        with journal_path(data["handoff_file"]).open("rb") as stream:
+            rows = cleanup_rows(stream)
+            result["cleanup"] = cleanup_state(data, rows)
+            eligible = data["attempt"] not in rows and can_adopt(data, outcome)
+    except BAD_DATA:
+        result["cleanup"] = "unknown"
     if data["phase"] == "done":
         result.update(last_phase=data["last_phase"], local_outcome=data["outcome"])
     try:
@@ -405,6 +570,36 @@ def report(data):
     proven = result["delivery"] == "proven"
     if commit != "committed":
         result["next"] = "Check commitment and rollback before assigning work. " + result["next"]
+    elif result["cleanup"] in ("finished", "removed"):
+        result["next"] = "Check the successor. Never repeat the send or signal the old address."
+    elif result["cleanup"] == "failed":
+        result["next"] = "Inspect identity, protected jobs and unanswered questions. Do not repeat the send or close."
+    elif not eligible and type(data.get("cleanup_deadline")) in (int, float):
+        waiting = time.time() < cleanup_check(data)
+        result["next"] = ("Wait for cleanup and reconcile again." if waiting else
+                          "Cleanup is overdue. The observer may still run. Inspect both panes, jobs and the journal.") + " Do not resend or close."
+    elif outcome is None and data["phase"] != "done" and _common.process_ended(data.get("driver")) is False:
+        result["next"] = "Reconcile again when the sender ends. Do not send input or close a pane."
+    elif eligible:
+        if result["old_state"] == "retired" and result["candidate_state"] == "present":
+            try:
+                tasks = recovery_tasks(data, recorded)
+                if outcome == "unknown":
+                    result.update(tasks)
+                    step = "Successor only: check the ledger and held sends. Resume open waits per SKILL.md B1."
+                else:
+                    step = "Successor only: no close request went out. Retry cleanup only. Do not repeat waits."
+                hold = adoption_hold(data)
+                command = shlex.join(["python3", str(Path(__file__).with_name("handoff.py")), "--adopt", "--attempt",
+                                      data["attempt"]])
+                result["next"] = (step + " Never repeat an uncertain send. " +
+                                  (hold + " Keep the old pane open." if hold else f"Once the old pane is idle, run {command}"))
+            except BAD_DATA:
+                result["next"] = "Inspect the handoff file and ledger. Do not resend or close."
+        else:
+            result["next"] = "Inspect the successor and ledger. Do not resend or close."
+    elif outcome in ("unknown", "adopted"):
+        result["next"] = "Inspect handoff and cleanup records. Do not resend or close."
     elif data.get("kept"):
         if proven:
             result["next"] = "Inspect the protected jobs and the watchdog. Never repeat the send."
@@ -418,7 +613,37 @@ def report(data):
         result["next"] = "Inspect the successor. Never repeat the send."
     elif not proven:
         result["next"] = "Only the successor owns the work. " + result["next"]
+    if data["backend"] == "herdr1" and commit == "not committed" and result["old_state"] == "coordinator":
+        result["next"] += marker_step(data)
     return result
+
+
+def marker_step(data):
+    """The manual step for the Herdr 1 retirement marker of this attempt on the old pane, or "".
+
+    A stop between the marker publish and the record unlink leaves the marker on the pane that owns the work. While the
+    driver runs, the marker is its exclusion step, and the driver can still commit: a removal then would let the old
+    pane pass the guard. So the removal is named only after a proven end of the driver (process_ended), and only when
+    the reads after that end still give no commitment, the old coordinator record and the marker of this attempt."""
+    old = data["old"]["pane"]
+    marker = Path(_common.retired_path(old))
+    try:
+        if json.loads(marker.read_bytes()) != data["attempt"]:
+            return ""
+        ended = _common.process_ended(data.get("driver"))
+        if ended is None:
+            return (" The end of the handoff.py process of this attempt is not proven, so keep its retirement marker. "
+                    "Inspect both panes.")
+        if not ended:
+            return ""  # the handoff still runs
+        fresh = read_attempt(data["handoff_file"], data["attempt"])
+        if (journal(fresh)[2] == "not committed" and old_state(fresh, None) == "coordinator"
+                and json.loads(marker.read_bytes()) == data["attempt"]):
+            return (f" {old} still owns the work and keeps the retirement marker of this attempt. "
+                    f"After the candidate check, remove the marker: rm {shlex.quote(str(marker))}")
+        return " The attempt changed while this report read it. Reconcile again."
+    except BAD_DATA:
+        return ""
 
 
 def reconcile(option, value):

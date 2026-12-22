@@ -4,7 +4,7 @@ import { mountFrameZoom } from "./frame-zoom.js";
 import {
   PICKR_LIMITS, PICKR_OVERLAY_ATTR, applyPickrKey, chainAtPoint, chainFromElement,
   createWheelStepper, findByPath, hoverSelection, labelPlace, partName, partPathString, partStep,
-  partText, renderTextBlocks, safeDom, stepSelection,
+  partText, renderTextBlocks, safeDom, spliceParts, stepSelection,
 } from "./pickr.js";
 
 // These codes prove that the server did not save the request. Anything else stays unresolved.
@@ -416,7 +416,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     },
     pickrAttach: registerPickrOption,
     pickrClear: clearPickrFrames,
-    pickrLayout() { win.setTimeout(drawPickrOverlays, 0); },
+    pickrLayout() { afterDraw(drawPickrOverlays); },
   };
   let preview = !previewModule && typeof createSessionPreview === "function" ? createSessionPreview(doc, previewActions) : null;
   let previewLoad = null;
@@ -466,13 +466,16 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
         canSend: (sessionId) => Boolean(feedbackView && feedbackView.sessionId === sessionId && !busy && !pending),
         expand: (sessionId, reqBody) => { void send({ mode: "feedback", op: "expand", sessionId, body: reqBody }); },
         respond: (sessionId, reqBody) => { void send({ mode: "feedback", op: "respond", sessionId, body: reqBody }); },
+        splice: (sessionId, reqBody) => { void send({ mode: "feedback", op: "splice", sessionId, body: reqBody }); },
+        pickrReadable: (entry) => Boolean(entry.fdoc && frameUrlMatches(entry, entry.fdoc)),
         newId,
         getError: () => error,
         setError: (next) => { error = next; drawAlert(); },
         pickrAttach: registerPickrOption,
         pickrDetach: detachPickrOption,
+        pickrEditing: () => pickrEdit?.entry.optionId,
         pickrClear: clearPickrFrames,
-        pickrLayout: () => { win.setTimeout(drawPickrOverlays, 0); },
+        pickrLayout: previewActions.pickrLayout,
         pickrRefresh: () => { drawPickrLists(); drawPickrOverlays(); },
       });
       return feedbackUi;
@@ -491,7 +494,6 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     }
     preview?.clear(); stageKey = ""; roundsKey = "";
     clearPickrFrames();
-    closePickrPop();
     for (const zoom of zooms.splice(0)) zoom.close();
     $("stage").replaceChildren(); $("rounds").replaceChildren(); $("rounds").hidden = true;
     render();
@@ -607,8 +609,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     contextKey = "";
     folds.clear();
     clearPickrFrames();
-    closePickrPop();
-    pickrOn = false; pickrSession = ""; pickrCanEditSession = false; pickrPeek = null;
+    pickrOn = false; pickrSession = ""; pickrCanEditSession = false;
     feedbackUi?.clear();
     draft = newDraft(sessionId);
     // A newly selected session starts with the side column at its top. A poll and a new draw of the panel keep its scroll.
@@ -793,7 +794,9 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
 
   // ---- Pickr: hover reticle, wheel depth, part marks and comment dialog ----
   const canEditPickr = () => Boolean(!busy && !pending && (feedbackView ? feedbackUi?.hasOpenPreview(feedbackView) : view?.status === "open"));
-  const canEditEntry = (entry) => Boolean(canEditPickr() && (!feedbackView || entry?.editable));
+  // A replacement can have the same option ID. Keep dialogs and list actions tied to the entry that opened them.
+  const canEditEntry = (entry) => Boolean(entry && pickrFrames.get(entry.optionId) === entry && canEditPickr()
+    && (feedbackView ? entry.editable : entry.round === (view.round ?? 1)));
   const pickrLive = (entry = null) => Boolean(pickrOn && (entry ? canEditEntry(entry) : canEditPickr()));
   const activeMarks = () => (view?.status === "open" ? draft.pickr : view?.result?.pickr ?? []);
   const marksForOption = (optionId) => (feedbackView
@@ -878,7 +881,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       pickrActive.current = null;
       pickrActive.chain = [];
     }
-    if (pickrEdit?.optionId === entry.optionId) pickrEdit.target = null;
+    if (pickrEdit?.entry === entry) pickrEdit.target = null;
   }
 
   /** The result of `read` on the document or container of an option. An error turns Pickr off for that option and gives null. */
@@ -924,8 +927,10 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   }
 
   function drawFrameOverlay(entry) {
-    if (!entry?.scope || !entry.overlay || entry.unreadable) return;
-    readOption(entry, () => paintFrame(entry));
+    if (!entry) return;
+    if (entry.scope && entry.overlay && !entry.unreadable) readOption(entry, () => paintFrame(entry));
+    // The dialog lives outside the surface. Follow its target on a redraw, including inner scroll and resize.
+    if (pickrEdit?.entry === entry) positionPickrPop();
   }
 
   function paintFrame(entry) {
@@ -1075,7 +1080,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
           del.setAttribute("aria-label", `Remove mark on ${mark.component}`);
           del.addEventListener("click", (event) => {
             event.stopPropagation();
-            removePickrMark(entry.optionId, mark.path);
+            if (row.isConnected) removePickrMark(entry, mark.path);
           });
           top.append(del);
         }
@@ -1092,13 +1097,14 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
           }
         });
         const openRow = () => {
+          if (!row.isConnected) return;
           const target = entry.scope ? readOption(entry, () => {
             const found = findByPath(entry.scope, mark.path, dom);
             if (found) dom.scrollIntoView(found, { block: "nearest" });
             return found;
           }) : null;
           drawFrameOverlay(entry);
-          if (canEditEntry(entry)) openPickrPop(entry.optionId, target, mark);
+          openPickrPop(entry, target, mark);
         };
         row.addEventListener("click", (event) => {
           if (event.target.closest(".cmp-pickr-x")) return;
@@ -1148,7 +1154,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       if (!openTarget) {
         addTxt("Submitted Pickr marks (read-only).");
       } else if (pickrOn) {
-        addTxt(inFeedback ? "Point at a part of a preview. " : "Point at a part of an option. ");
+        addTxt(inFeedback ? "Point at a part of a preview or overview. " : "Point at a part of an option. ");
         addKbd("Wheel");
         addTxt(" or ");
         addKbd("[");
@@ -1163,7 +1169,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
         addTxt(" turns Pickr off.");
       } else {
         addTxt(inFeedback
-          ? "Pickr is off: previews behave as usual and the wheel scrolls. Marks stay visible. Press "
+          ? "Pickr is off: previews and overviews scroll as usual. Marks stay visible. Press "
           : "Pickr is off: options behave as usual and the wheel scrolls. Marks stay visible. Press ");
         addKbd("P");
         addTxt(" or Pickr off to turn Pickr on.");
@@ -1185,18 +1191,18 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     drawPickrOverlays();
   }
 
-  function setPickrMark(optionId, target, comment, fallbackMark = null) {
-    const entry = pickrFrames.get(optionId);
+  function setPickrMark(entry, target, comment, fallbackMark = null) {
     const cleanComment = String(comment ?? "").trim().slice(0, PICKR_LIMITS.comment);
     if (!canEditEntry(entry) || !cleanComment) return false;
-    if (entry?.frame && !frameUrlMatches(entry, entry.fdoc)) {
+    const { optionId, round } = entry;
+    if (entry.frame && !frameUrlMatches(entry, entry.fdoc)) {
       dropFrame(entry);
       return false;
     }
     const { path: pathText = "", component = "", text: snippet = "" } = describePart(entry, target) ?? fallbackMark ?? {};
     if (!pathText || !component) return false;
     if (feedbackView) {
-      const saved = feedbackUi?.setPickrMark(optionId, { component, path: pathText, comment: cleanComment, text: snippet });
+      const saved = feedbackUi?.setPickrMark(optionId, { component, path: pathText, comment: cleanComment, text: snippet }, round);
       if (!saved?.ok) {
         if (saved?.error) { error = saved.error; render(); }
         return false;
@@ -1223,11 +1229,11 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     return true;
   }
 
-  function removePickrMark(optionId, pathText) {
-    const entry = pickrFrames.get(optionId);
+  function removePickrMark(entry, pathText) {
     if (!canEditEntry(entry) || !pathText) return;
+    const { optionId, round } = entry;
     if (feedbackView) {
-      if (!feedbackUi?.removePickrMark(optionId, pathText)) return;
+      if (!feedbackUi?.removePickrMark(optionId, pathText, round)) return;
       if (pickrPeek?.optionId === optionId && pickrPeek?.path === pathText) pickrPeek = null;
       if (error.startsWith("At most ")) { error = ""; drawAlert(); }
       drawPickrLists();
@@ -1254,8 +1260,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   function positionPickrPop() {
     const pop = $("pickrPop");
     if (!pop || pop.hidden || !pickrEdit) return;
-    const entry = pickrFrames.get(pickrEdit.optionId);
-    const target = pickrEdit.target;
+    const { entry, target } = pickrEdit;
     // Place dialog near the target part inside the parent viewport, accounting for frame offset and zoom when framed.
     const er = target && entry?.scope ? readOption(entry, () => (dom.contains(entry.scope, target) ? dom.rect(target) : null)) : null;
     let rect;
@@ -1275,19 +1280,26 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     const vh = win.innerHeight || 768;
     let top = rect.bottom + 10;
     if (top + h > vh - 8) top = rect.top - h - 10;
-    if (top < 8) top = Math.max(8, vh - h - 8);
+    // Scrolling can take the target out of view. Keep the editor on screen.
+    if (top < 8 || top + h > vh - 8) top = rect.bottom < 0 ? 8 : Math.max(8, vh - h - 8);
     const left = Math.min(Math.max(8, rect.left), Math.max(8, vw - w - 8));
     pop.style.top = `${Math.round(top)}px`;
     pop.style.left = `${Math.round(left)}px`;
   }
 
-  function openPickrPop(optionId, target, existingMark = null) {
+  const namedPart = (node) => ["data-component", "data-c", "data-part"].some((name) => dom.hasAttr(node, name));
+
+  function openPickrPop(entry, target, existingMark = null) {
     const pop = $("pickrPop");
-    const entry = pickrFrames.get(optionId);
     if (!pop || !canEditEntry(entry)) return;
-    if (entry?.frame && !frameUrlMatches(entry, entry.fdoc)) {
+    const { optionId } = entry;
+    if (entry.frame && !frameUrlMatches(entry, entry.fdoc)) {
       dropFrame(entry);
       return;
+    }
+    if (feedbackView?.relay && target) {
+      target = chainFromElement(target, entry.scope, dom).find(namedPart);
+      if (!target) return;
     }
     const part = describePart(entry, target) ?? existingMark;
     const pathText = part?.path ?? "";
@@ -1295,7 +1307,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     if (!entry?.scope) target = null;
     const saved = existingMark ?? marksForOption(optionId).find((item) => item.path === pathText) ?? null;
     pickrEdit = {
-      optionId,
+      entry,
       target,
       path: pathText,
       component: part.component ?? "",
@@ -1336,9 +1348,9 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     if (!pickrEdit) return;
     const comment = $("pickrPopText").value.trim();
     if (!comment) return;
-    const { optionId, target, path, component, text } = pickrEdit;
-    const saved = setPickrMark(optionId, target, comment, { path, component, text });
-    if (saved || pickrFrames.get(optionId)?.unreadable) closePickrPop();
+    const { entry, target, path, component, text } = pickrEdit;
+    const saved = setPickrMark(entry, target, comment, { path, component, text });
+    if (saved || entry.unreadable) closePickrPop();
   }
 
   function stepPickr(optionId, dir) {
@@ -1372,6 +1384,10 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (isTextFocus(dom.active(sourceDoc)) || isTextFocus(doc.activeElement)) return;
     const lower = String(event.key ?? "").toLowerCase();
+    if (lower === "f" && !event.repeat && feedbackView?.relay && feedbackUi?.flip()) {
+      event.preventDefault();
+      return;
+    }
     if (lower === "p" && canEditPickr()) {
       event.preventDefault();
       setPickrOn(!pickrOn);
@@ -1387,14 +1403,14 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     const result = applyPickrKey(event.key, {
       current: pickrActive.current,
       onStep: (dir) => stepPickr(entry.optionId, dir),
-      onRemove: () => removePickrMark(entry.optionId, curPath),
-      onOpenDialog: (el) => openPickrPop(entry.optionId, el),
+      onRemove: () => removePickrMark(entry, curPath),
+      onOpenDialog: (el) => openPickrPop(entry, el),
       onResetLevel: () => {
         pickrActive.level = null;
         if (pickrActive.mx >= 0) {
           const chain = readOption(entry, () => chainAtPoint(entry.scope, pickrActive.mx, pickrActive.my, dom));
           if (!chain) return;
-          const next = hoverSelection({ level: null }, chain);
+          const next = hoverSelection({ level: null }, feedbackView?.relay ? chain.filter(namedPart) : chain);
           pickrActive.chain = next.chain;
           pickrActive.current = next.current;
           drawFrameOverlay(entry);
@@ -1426,7 +1442,8 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       pickrActive.current = null;
       pickrActive.level = null;
     }
-    if (pickrEdit?.optionId === optionId) closePickrPop();
+    if (pickrPeek?.optionId === optionId) pickrPeek = null;
+    if (pickrEdit?.entry === existing) closePickrPop();
   }
 
   function clearPickrFrames() {
@@ -1436,11 +1453,12 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     pickrActive.chain = [];
     pickrActive.current = null;
     pickrActive.level = null;
+    pickrPeek = null;
+    closePickrPop();
   }
 
-  function registerPickrOption({ optionId, label, frame = null, frameUrl = "", container = null, stage, zoom = null, foot, editable = true }) {
-    const existing = pickrFrames.get(optionId);
-    if (existing) detachPickrEntry(existing);
+  function registerPickrOption({ optionId, label, frame = null, frameUrl = "", container = null, stage, zoom = null, foot, editable = true, round = view?.round ?? 1 }) {
+    detachPickrOption(optionId);
     const unreadableNode = make("p", "cmp-pickr-unreadable", "Pickr cannot read this option.");
     unreadableNode.dataset.pickrUnreadable = optionId;
     unreadableNode.hidden = true;
@@ -1449,7 +1467,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     listNode.hidden = true;
     if (foot) foot.prepend(unreadableNode, listNode);
     const entry = {
-      optionId, label, frame, expectedUrl: frame ? normalizeDocUrl(frameUrl || frame.getAttribute?.("src") || "") : "",
+      optionId, round, label, frame, expectedUrl: frame ? normalizeDocUrl(frameUrl || frame.getAttribute?.("src") || "") : "",
       container, isInline: Boolean(container && !frame), stage, zoom, unreadableNode, listNode, editable: Boolean(editable),
       fdoc: null, scope: null, overlayDoc: null, rootEl: null, cursorEl: null,
       overlay: null, marksLayer: null, reticle: null, retLabel: null,
@@ -1490,6 +1508,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       pickrActive.my = y;
       let chain = chainAtPoint(scope, x, y, dom);
       if (!chain.length && fallbackTarget) chain = chainFromElement(fallbackTarget, scope, dom);
+      if (feedbackView?.relay) chain = chain.filter(namedPart);
       const next = hoverSelection({ level: pickrActive.level }, chain);
       pickrActive.chain = next.chain;
       pickrActive.current = next.current;
@@ -1526,7 +1545,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       const target = pickrActive.optionId === entry.optionId && pickrActive.current && dom.contains(scope, pickrActive.current)
         ? pickrActive.current
         : chainFromElement(event.target, scope, dom)[0];
-      if (target) openPickrPop(entry.optionId, target);
+      if (target) openPickrPop(entry, target);
     };
     const onBlock = (event) => {
       if (!pickrLive(entry)) return;
@@ -1582,6 +1601,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
 
   function attachPickrFrame(entry) {
     const onLoad = () => {
+      if (pickrEdit?.entry === entry && !frameUrlMatches(entry, entry.fdoc)) closePickrPop();
       // Off until the whole setup of the new document is done.
       dropFrame(entry);
       readOption(entry, setupFrame);
@@ -1592,6 +1612,10 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       const fwin = entry.frame.contentWindow;
       if (!fdoc || !dom.body(fdoc) || !dom.root(fdoc) || !frameUrlMatches(entry, fdoc)) return;
 
+      if (feedbackView?.relay) {
+        if (!namedPart(dom.body(fdoc)) && !dom.queryAll(dom.body(fdoc), "[data-part], [data-component], [data-c]").length) return;
+        spliceParts(fdoc);
+      }
       // Remove any stale overlay if this document was reused.
       for (const old of dom.queryAll(dom.root(fdoc), `[${PICKR_OVERLAY_ATTR}]`)) dom.remove(old);
       if (!dom.body(fdoc)) return;
@@ -2206,7 +2230,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     const isPreview = !isFb && renderer === "a2ui";
     if (isFb && feedbackView.sessionId !== drawerSession) {
       drawerSession = feedbackView.sessionId;
-      if (narrow()) listOpen = false;
+      if (narrow() || feedbackView.relay) listOpen = false;
     }
     drawDecision();
     drawReceipt();
@@ -2259,13 +2283,13 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       if (cKey !== contextKey) {
         // The brief starts closed while an item is open, so the board keeps the height; open when no item is left.
         if (!contextKey.startsWith(`${feedbackView.sessionId}/`)) {
-          $("context").open = !feedbackView.items.some((item) => item.status === "open" && !item.response);
+          $("context").open = !feedbackView.relay && !feedbackView.items.some((item) => item.status === "open" && !item.response);
         }
         contextKey = cKey;
         $("contextBody").replaceChildren(...context(feedbackView));
       }
       feedbackUi?.render({ view: feedbackView, locked: busy || Boolean(pending), frames: body.feedbackFrames || "" });
-      if (pickrEdit && !canEditEntry(pickrFrames.get(pickrEdit.optionId))) closePickrPop();
+      if (pickrEdit && !canEditEntry(pickrEdit.entry)) closePickrPop();
       syncPickrChrome();
       drawPickrLists();
       drawPickrOverlays();
@@ -2290,7 +2314,6 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       }
       for (const zoom of zooms.splice(0)) zoom.close();
       clearPickrFrames();
-      closePickrPop();
       syncPickrChrome();
       $("stage").replaceChildren();
       stageKey = "";
@@ -2436,9 +2459,10 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       }
     }
   };
-  const onStageScroll = () => {
-    drawPickrOverlays();
-    positionPickrPop();
+  // Scroll does not bubble. A board, tile body or page can move the entire surface under the fixed dialog.
+  const onDocScrollCapture = ({ target }) => {
+    if (target === $("stage") || target === $("aStage")) drawPickrOverlays();
+    else if (pickrEdit && target.contains(pickrEdit.entry.stage)) positionPickrPop();
   };
   const handlers = [
     ...(globalThis.__WALKR_APP_ONLY__ || managedChrome ? [] : [
@@ -2460,26 +2484,25 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     ...($("pickrPopSave") ? [[$("pickrPopSave"), "click", savePickrPop]] : []),
     ...($("pickrPopCancel") ? [[$("pickrPopCancel"), "click", closePickrPop]] : []),
     ...($("pickrPopDel") ? [[$("pickrPopDel"), "click", () => {
-      if (pickrEdit) removePickrMark(pickrEdit.optionId, pickrEdit.path);
+      if (pickrEdit) removePickrMark(pickrEdit.entry, pickrEdit.path);
       closePickrPop();
     }]] : []),
     ...($("pickrPopText") ? [[$("pickrPopText"), "input", updatePickrPopSave]] : []),
     [doc, "keydown", onDocKeyDown],
-    [$("stage"), "scroll", onStageScroll],
-    [$("aStage"), "scroll", onStageScroll],
-    [win, "resize", onStageScroll],
+    [win, "resize", drawPickrOverlays],
     [win, "hashchange", () => { switchRenderer(forced() ?? (stored("renderer") === "a2ui" ? "a2ui" : "current")); select(hashId()); }],
   ];
   for (const [node, type, fn] of handlers) node.addEventListener(type, fn);
   doc.addEventListener("click", onDocClickCapture, true);
+  doc.addEventListener("scroll", onDocScrollCapture, true);
   const tick = async () => { await load(); if (!closed) timer = win.setTimeout(tick, refreshMs); };
   const ready = tick();
   return { ready, load, actions, close() {
     closed = true; win.clearTimeout(timer);
     for (const [node, type, fn] of handlers) node.removeEventListener(type, fn);
     doc.removeEventListener("click", onDocClickCapture, true);
+    doc.removeEventListener("scroll", onDocScrollCapture, true);
     clearPickrFrames();
-    closePickrPop();
     for (const zoom of zooms.splice(0)) zoom.close();
     preview?.close(); decision?.close(); feedbackUi?.close();
   } };

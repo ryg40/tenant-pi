@@ -58,12 +58,51 @@ function turnHistory({ transcript_path, last_assistant_message, prompt_id }) {
   }
 }
 
+/**
+ * True when the Claude Code `/goal` of this session is open in the transcript. The last goal line decides. The forms of
+ * Claude Code 2.1.354: a `goal_status` entry with `met: false` sets the goal (`sentinel: true`) or finds it not met, so
+ * the goal is open. One with `met: true` ends it: a check found it met, or with `sentinel: true` `/goal clear` ran. A
+ * `system` line "Goal cleared" also ends it. Claude Code keeps a goal over a rewind and a resume, so the lines count in
+ * file order, also on a branch that a rewind left. Only the last 8 MiB count; each check of a running goal writes a new
+ * line. An unknown form, a damaged goal line and a file that cannot be read count as no goal, so the reminder comes.
+ */
+export function transcriptGoal(transcript_path) {
+  let fd;
+  try {
+    fd = openSync(transcript_path, "r");
+    const size = fstatSync(fd).size;
+    const tail = Buffer.alloc(Math.min(size, 8 * 1024 * 1024));
+    if (readSync(fd, tail, 0, tail.length, size - tail.length) !== tail.length) return false;
+    let goal;
+    for (const line of tail.toString("utf8").split("\n").slice(size > tail.length ? 1 : 0)) {
+      if (!line.includes('"goal_status"') && !line.includes("Goal cleared")) continue;
+      const entry = JSON.parse(line);
+      if (entry.isSidechain === true || entry.isMeta === true) continue;
+      const status = entry.type === "attachment" && entry.attachment?.type === "goal_status" ? entry.attachment : undefined;
+      if (status) {
+        const text = typeof status.condition === "string" ? status.condition.trim() : "";
+        const known = status.sentinel === true || status.sentinel === undefined;
+        goal = status.met === false && known && text ? text : undefined;
+      } else if (entry.type === "system" && typeof entry.content === "string" &&
+          /^\s*(?:<local-command-stdout>\s*)?Goal cleared\b/.test(entry.content)) {
+        goal = undefined;
+      }
+    }
+    return goal !== undefined;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 process.once("message", async input => {
   const file = sharedModule();
   if (!file) return;
-  const { enabled, dialogRows, reminder } = await import(pathToFileURL(file).href);
+  const { enabled, dialogRows, quiet, quietForGoal, reminder } = await import(pathToFileURL(file).href);
   const rows = dialogRows(input.last_assistant_message, { coordinator: true, sentBack: false, dialog: "none" });
-  if (!rows.length || !await enabled("claude")) return;
+  if (!rows.length || quiet(rows) || !await enabled("claude")) return;
+  if (await quietForGoal(() => transcriptGoal(input.transcript_path))) return;
   if (turnHistory(input) !== "clear") return;
   // An identical earlier reply can match before Claude Code flushes a dismissal.
   await delay(100);

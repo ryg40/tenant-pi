@@ -36,6 +36,19 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SHELL_TOOLS = {"claude": "tool:Bash", "pi": "tool:bash"}
+
+
+def claude_edition(here=None):
+    """True when this kit edition has Claude Code. The kit rule (packages/servr/server/edition.py) is the marker
+    file harness_claude.py of the herdr skill: the core edition leaves it out, and there the script reads only Pi
+    sessions. In the kit, the herdr skill is in skills/, two folders above this skill folder. In the copy of the
+    Claude Code plugin (full edition only), it is the skill folder herdr beside this skill folder."""
+    here = Path(__file__).resolve().parent if here is None else here
+    return any((root / "herdr" / "scripts" / "harness_claude.py").is_file()
+               for root in (here.parents[1], here.parents[2]))
+
+
+CLAUDE_EDITION = claude_edition()
 HARNESS_NAMES = {"claude": "Claude Code", "pi": "Pi"}
 SKILL_USES, SKILL_SESSIONS = 24, 5
 CODEMODE_PROJECTS, CODEMODE_PIPED = 2, 0.3
@@ -482,9 +495,12 @@ def parse_args(roles):
     parser.add_argument("--days", type=positive, default=90, help="read the sessions of the last N days (default 90)")
     parser.add_argument("--max-sessions", type=positive, default=200,
                         help="read at most N sessions, the newest first (default 200)")
-    parser.add_argument("--harness", choices=("all", "claude", "pi"), default="all")
-    parser.add_argument("--claude-home", type=Path, action="append",
-                        help="Claude Code folder with projects/ (repeatable; default CLAUDE_CONFIG_DIR or ~/.claude)")
+    parser.add_argument("--harness", choices=("all", "claude", "pi") if CLAUDE_EDITION else ("all", "pi"),
+                        default="all")
+    if CLAUDE_EDITION:
+        parser.add_argument("--claude-home", type=Path, action="append",
+                            help="Claude Code folder with projects/ "
+                                 "(repeatable; default CLAUDE_CONFIG_DIR or ~/.claude)")
     parser.add_argument("--pi-home", type=Path, action="append",
                         help="Pi agent folder with sessions/ (repeatable; default PI_CODING_AGENT_DIR, ~/.pi/agent "
                              "and each folder of ~/.pi/profiles)")
@@ -502,7 +518,7 @@ def read_sessions(args, collector, shapes, home):
     """Parse the newest sessions and count their units. Returns (units, totals)."""
     cutoff = datetime.now(timezone.utc) - timedelta(days=args.days)
     files = []
-    if args.harness in ("all", "claude"):
+    if CLAUDE_EDITION and args.harness in ("all", "claude"):
         default = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
         for folder in args.claude_home or [default]:
             files += [(mtime, path, "claude")
@@ -683,7 +699,8 @@ def main():
     scrub = Scrubber()
     units, totals = read_sessions(args, collector, Shapes(scrub, home, scripts_dir), home)
     if not sum(totals["sessions"].values()):
-        print(f"error: no session in the last {args.days} days. Raise --days, or name --claude-home or --pi-home.",
+        print(f"error: no session in the last {args.days} days. Raise --days, or name "
+              f"{'--claude-home or ' if CLAUDE_EDITION else ''}--pi-home.",
               file=sys.stderr)
         return 3
     report = build_report(args, units, totals, scrub, scripts_dir, home)

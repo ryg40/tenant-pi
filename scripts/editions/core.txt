@@ -1,4 +1,4 @@
-# The paths that leave the core edition.
+# The paths that leave the core edition: the agy parts, the Claude Code parts and the phone parts of servr.
 # One repository-relative file path or directory prefix ending in / per line.
 # Blank lines and lines starting with # are ignored.
 # scripts/edition_check.py reads this list. The core edition keeps servr without its phone parts.
@@ -23,7 +23,9 @@ packages/memory-chain/agy-rules/
 # agy rule of agent-mail
 packages/agent-mail/agy-rules/
 
-# agy auto-approval and skip-permissions switch of the herdr skill and their tests
+# agy harness of the herdr skill (_common.EDITION_HARNESSES offers agy only when harness_agy.py is present), its
+# auto-approval and skip-permissions switch, and their tests
+packages/tenantext/skills/herdr/scripts/harness_agy.py
 packages/tenantext/skills/herdr/scripts/auto_approve.py
 packages/tenantext/skills/herdr/scripts/agy_skip.py
 packages/tenantext/skills/herdr/tests/test_auto_approve.py
@@ -34,6 +36,50 @@ packages/tenantext/skills/herdr/tests/agy-cards/
 # agy source of skill-doctor (the class AgyRoleFilterTest of test_role_filter.py moves out with it)
 packages/tenantext/skills/coordinator-skills/skill-doctor/tests/test_agy_source.py
 packages/tenantext/skills/coordinator-skills/skill-doctor/tests/fixtures/agy-home/
+
+# Claude Code plugins of the kit, their marketplaces, launchers and tests
+packages/tenantext/claude-code/
+packages/tenantext/.claude-plugin/
+packages/tenantext/test/claude-accounts.test.ts
+packages/tenantext/test/claude-code.test.ts
+packages/tenantext/test/claude-file-fixture.ts
+packages/tenantext/test/claude-keychain.test.ts
+packages/tenantext/test/claude-panel.test.ts
+packages/tenantext/test/claude-permission-profile.test.ts
+packages/tenantext/test/claude-reply-colors.test.ts
+packages/tenantext/test/claude-slot.test.ts
+packages/tenantext/test/claude-statusline.test.ts
+packages/tenantext/docs/claude-accounts.md
+packages/agent-mail/claude-code/
+packages/agent-mail/.claude-plugin/
+packages/agentcore-claude/
+
+# Claude Code parts of memory-chain: the plugin, its shadow hook, its MCP server and its skill
+packages/memory-chain/.claude-plugin/
+packages/memory-chain/.mcp.json
+packages/memory-chain/hooks/
+packages/memory-chain/scripts/mcp-server.mjs
+packages/memory-chain/scripts/shadow-hook.mjs
+packages/memory-chain/scripts/shadow-run.mjs
+packages/memory-chain/src/hook.mjs
+packages/memory-chain/skills/
+packages/memory-chain/tests/mcp.test.mjs
+packages/memory-chain/tests/claude-hook.test.mjs
+
+# Claude Code part of the AWS rows and its tests
+scripts/kit_aws_claude.py
+tests/test_kit_aws_claude.py
+
+# The owner-task rail: its only producer of events is the Stop hook of the Claude Code plugin (a Pi coordinator writes
+# no event), so the core has no use for it
+packages/tenantext/owner-popup/
+packages/tenantext/docs/owner-popup.md
+packages/tenantext/docs/images/owner-rail-suggestion.png
+packages/tenantext/test/owner-popup.test.ts
+
+# Claude Code harness of the herdr skill (_common.EDITION_HARNESSES offers claude only when this file is present)
+packages/tenantext/skills/herdr/scripts/harness_claude.py
+packages/tenantext/skills/herdr/tests/test_spawn_account.py
 
 # servr phone server: Chatr, Web Push, the phone owner rail
 packages/servr/server/chat_front.py
@@ -78,3 +124,12 @@ tests/fake_chat_bridge.py
 tests/fixtures/chat-api/
 tests/fixtures/chat-requests/
 tests/fixtures/chat-stream-v1.jsonl
+
+# Guides only about Claude Code or agy; each shared guide keeps one link to them in a marked full-only block
+# (scripts/edition_blocks.py strips the marked blocks from the core snapshot).
+docs/guides/agy.md
+docs/guides/aws-claude-code.md
+docs/guides/claude-code.md
+packages/tenantext/docs/claude-code.md
+packages/tenantext/docs/images/role-set-example-spaces.png
+packages/tenantext/skills/herdr/AGY.md

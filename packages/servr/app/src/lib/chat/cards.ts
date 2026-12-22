@@ -89,7 +89,30 @@ export const buildQuestionAnswer = (
 	return { item, answers };
 };
 
+// The name of a question within its pane and session: its item, which the label, the request and the answer all have.
+// For a tool call with an ID, the bridge makes the item from that ID, and a replay keeps it (a replay can change the
+// turn). For a call with no ID, the bridge makes the item from the turn and a count, and a shorter session file can
+// change it: the page cannot tell the two apart, because a reader takes no part of an ID. Only a request without an
+// item (a permission) has its request ID as its name.
+export const questionName = (line: Record<string, unknown>) => text(line.item) || text(line.id);
+
+// One question with one form: the key of the input of the owner.
+export const inputKey = (address: string, session: string | null, agent: string | null, line: Record<string, unknown>) =>
+	JSON.stringify([address, session, agent, line.type, questionName(line), line.questions,
+		line.type === 'request.open' ? (line.respond as QuestionRequest['respond']).free_text : null], (_, value: unknown) =>
+		value && typeof value === 'object' && !Array.isArray(value)
+			? Object.fromEntries(Object.keys(value).sort().map((key) => [key, (value as Record<string, unknown>)[key]]))
+			: value);
+
+// The exact offer: the key of a card, and the check before a send.
+export const questionFormKey = (address: string, session: string | null, agent: string | null, line: Record<string, unknown>) =>
+	JSON.stringify([inputKey(address, session, agent, line), line.turn, line.id]);
+
+// Only the owner's input survives an absent form. Never restore a grant, callback or send state.
+export type AnswerDraft = Pick<CardState, 'picks' | 'typed' | 'address' | 'session' | 'phase'>;
+
 export type CardOptions = {
+	drafts?: Map<string, AnswerDraft>;
 	request?: QuestionRequest;
 	address?: string;
 	session?: string | null;
@@ -104,6 +127,9 @@ export type CardOptions = {
 
 export class CardState {
 	readonly list: Question[];
+	readonly formKey: string;
+	readonly inputKey: string;
+	private readonly drafts?: Map<string, AnswerDraft>;
 	readonly request?: QuestionRequest;
 	readonly typed: string[];
 	readonly item: string;
@@ -137,14 +163,18 @@ export class CardState {
 		this.remoteHost =
 			text(options.remoteMachine).trim() || (this.address.includes('/') ? this.address.split('/', 1)[0] : '');
 		this.request = options.request;
-		this.typed = this.list.map(() => '');
+		this.formKey = questionFormKey(this.address, this.session, this.agent, this.offer);
+		this.inputKey = inputKey(this.address, this.session, this.agent, this.offer);
 		this.interactive =
 			(this.request !== undefined || (isClaudeAgent(this.agent) && this.item !== '')) &&
 			options.canSend === true &&
 			isQuestionFormSupported(this.list) &&
 			typeof this.onSend === 'function';
 		this.canSendNow = options.canSend === true;
-		this.picks = this.list.map((q) => (q.multi_select === true ? new Set<number>() : null));
+		if (this.interactive && this.session) this.drafts = options.drafts;
+		const draft = options.drafts?.get(this.inputKey);
+		this.typed = draft?.typed ?? this.list.map(() => '');
+		this.picks = draft?.picks ?? this.list.map((q) => (q.multi_select === true ? new Set<number>() : null));
 		this.sync();
 	}
 
@@ -155,6 +185,10 @@ export class CardState {
 
 	private changed(): void {
 		for (const listener of this.listeners) listener();
+	}
+
+	get offer() {
+		return this.request ?? { type: 'question.open' as const, turn: this.turn, item: this.item, questions: this.list };
 	}
 
 	get readOnlyNote(): string {
@@ -220,6 +254,7 @@ export class CardState {
 
 	// True when the card holds a pick or text that is not sent: the hold of the list reload and of the move to the oldest item.
 	holdsChoice(): boolean {
+		if (!this.interactive) return false;
 		if (this.phase === 'sending') return true;
 		if (this.phase !== 'idle' && this.phase !== 'refused') return false;
 		return this.typed.some(Boolean) || this.picks.some((picked) => (picked instanceof Set ? picked.size > 0 : picked !== null));
@@ -257,7 +292,7 @@ export class CardState {
 	}
 
 	sendDisabled(): boolean {
-		return this.isLocked() || !this.canSendNow || !this.isComplete() || Boolean(this.capReason());
+		return this.optionDisabled() || !this.isComplete() || Boolean(this.capReason());
 	}
 
 	private setStatus(words: string, tone: Tone = ''): void {
@@ -267,6 +302,10 @@ export class CardState {
 
 	private sync(): void {
 		if (!this.interactive) return;
+		if (this.drafts) {
+			if (this.holdsChoice()) this.drafts.set(this.inputKey, { typed: this.typed, picks: this.picks, address: this.address, session: this.session, phase: this.phase });
+			else this.drafts.delete(this.inputKey);
+		}
 		if (this.phase === 'idle') {
 			const overCap = this.capReason();
 			this.setStatus(overCap, overCap ? 'warn' : '');

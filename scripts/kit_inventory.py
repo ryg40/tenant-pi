@@ -42,7 +42,9 @@ The JSON form, the contract of the installer TUI (scripts/kit_tui.py):
   the OpenViking and AgentCore extensions). Of two rows with the same real path, the one that Pi keeps
   decides. false when the item is present but off. DUMMIES is active only with its autostart block in the
   profile and the Pi switch on; the switch alone is false. null when the item is not installed and has no switch of
-  its own, or when it has no on/off state (for example the shell block).
+  its own, or when it has no on/off state (for example the shell block). For an unclear macOS extension
+  filter, report false for the legacy migration and null for an existing replacement. An uncertain
+  desktop package or extension path gives null, not a selection in the installer.
 - `state_source` holds the files that the state comes from, when they exist, also a file that Pi loads from
   outside the package entry, for example a link in ~/.agents/skills. The record of another installer,
   for example ~/.config/tenant-pi/overlay.json, is outside this contract and is not read: Pi reads settings.json.
@@ -70,6 +72,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse  # noqa: E402
+from contextlib import ExitStack  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -84,17 +87,29 @@ from urllib.parse import unquote  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts import check_runtime, kit_aws, kit_commands, kit_skills_off, mcp_to_native  # noqa: E402
-from scripts.validate import Invalid, load, manifest as checked_manifest, npm_parts  # noqa: E402
+from scripts import check_runtime, kit_aws, kit_commands, kit_skills_off, kit_tui, mcp_to_native  # noqa: E402
+from scripts.validate import Invalid, load, manifest as checked_manifest, npm_parts, parse  # noqa: E402
 
 PLANS = ("install", "upgrade", "keep", "remove", "skip")
 # The --with names of install.sh. questions is in the core install; its old --with name stays valid.
-# agy is in the full edition only: a clone without the agy package (the core edition) has no agy module.
+# The marker files of the kit edition (the rule of packages/servr/server/edition.py and install.sh): Claude Code and
+# agy are in an edition only when the herdr skill holds their marker. A folder test is no proof: a pull that removes
+# the tracked files of packages/tenantext/claude-code or packages/agy keeps the folder when it holds an ignored file.
+EDITION_MARKERS = {"claude": "packages/tenantext/skills/herdr/scripts/harness_claude.py",
+                   "agy": "packages/tenantext/skills/herdr/scripts/harness_agy.py"}
+
+
+def edition_has(kit, harness):
+    """True when the clone at kit is of an edition with the harness (claude or agy)."""
+    return (kit / EDITION_MARKERS[harness]).is_file()
+
+
+# agy is in the full edition only: a clone without the agy marker (the core edition) has no agy module.
 MODULES = tuple(one for one in ("wiki", "hermes", "mcp-codemode", "computer-use", "computer-use-macos", "okknow",
                                 "servr", "heliumpublic", "walkr", "memory", "memory-search", "agent-mail", "confluence",
                                 "questions", "agy", "aws-core", "aws-agents", "aws-data-analytics",
                                 "aws-agents-for-devsecops", "aws-startup-advisor", "aws-emulator")
-                if one != "agy" or (ROOT / "packages/agy").is_dir())
+                if one != "agy" or edition_has(ROOT, "agy"))
 # Catalog items that one --with name selects.
 MODULE_ITEMS = {"servr": ("servr", "artifactr", "servr-prompt"), "walkr": ("walkr", "walkr-prompts")}
 # Catalog items that are not manifest components.
@@ -120,6 +135,20 @@ MEMORY_PACKAGE = "packages/memory"
 MEMORY_DEPENDENCIES = ("@aws-sdk/client-bedrock-agentcore", "@aws-sdk/credential-provider-ini")
 # The roots of the Walkr setup (installSkills of packages/walkr/src/setup.js with global: true).
 WALKR_ROOTS = (".claude", ".codex", ".agents")
+
+
+def edition_absent(kit):
+    """The catalog items of the harnesses that this edition does not hold. The core edition has neither marker
+    (scripts/editions/core.txt). The inventory and the screen of install.sh leave these items out."""
+    return {*(() if edition_has(kit, "agy") else ("agy",)),
+            *(() if edition_has(kit, "claude") else ("claude-code-plugin", "claude-aws-plugins"))}
+
+
+def edition_off(kit, off):
+    """The result of kit_skills_off.read without the harnesses that this edition does not hold."""
+    names, note = off
+    held = {harness: edition_has(kit, harness) for harness in EDITION_MARKERS}
+    return {harness: found for harness, found in names.items() if held.get(harness, True)}, note
 # The placeholders that the Walkr setup replaces in a skill file, in its order: (placeholder, file in src).
 WALKR_COMMANDS = (("{{LOCAL_COMPARE_COMMAND}}", "walkr-compare.js"), ("{{LOCAL_FEEDBACK_COMMAND}}", "walkr-feedback.js"))
 # The instruction files that Pi loads from the profile, in the order of the DUMMIES state script.
@@ -139,7 +168,7 @@ NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 PI_TYPES = ("extensions", "skills", "prompts")
 BUILTIN = "builtin:"
 BUILTINS = ("mcp", "llama.cpp", "codemode", "tool-search")
-NON_LOCAL = re.compile(r"(npm:|git:|github:|https?:|ssh:|builtin:)")
+OTHER_NON_LOCAL = re.compile(r"(git:|github:|https?:|ssh:|builtin:)")
 # The precedence of a resource row in the user scope, as resourcePrecedenceRank of Pi: lower wins.
 RANK = {"local": 2, "auto": 3, "package": 4}
 # The tools that Pi turns on when defaultTools does not change them (DEFAULT_TOOL_NAMES of Pi).
@@ -489,7 +518,7 @@ def default_files(root, kind):
 
 
 def resolve_from(text, base, home):
-    path = text.strip()
+    path = text.strip(JS_SPACE)
     if path.startswith("file://"):
         path = unquote(path[len("file://"):])
     if path == "~":
@@ -504,15 +533,23 @@ def source_of(entry):
     return source if isinstance(source, str) else None
 
 
+def pi_npm_parts(source):
+    """Pi's parseSource and parseNpmSpec for settings, not the manifest's exact pins."""
+    if source is None or not source.startswith("npm:"):
+        return None, None
+    spec = source[4:].strip(JS_SPACE)
+    # [^@] already includes slash. JS dot excludes all four line terminators. Versions can contain @.
+    found = re.fullmatch(r"(@?[^@]+)(?:@([^\r\n\u2028\u2029]+))?", spec)
+    return found.groups() if found else (spec, None)
+
+
 def package_place(source, base, home):
     """(root, identity) of a package source below the agent directory, as packageRoot of inventory.ts, or None."""
-    trimmed = source.strip()
-    if trimmed.startswith("npm:"):
-        spec = trimmed[4:].strip()
-        found = re.match(r"^(@?[^@]+(?:/[^@]+)?)(?:@(.+))?$", spec)
-        name = found.group(1) if found else spec
+    name, _ = pi_npm_parts(source)
+    if name is not None:
         return os.path.join(str(base), "npm", "node_modules", name), "npm:" + name
-    if not NON_LOCAL.match(trimmed):
+    trimmed = source.strip(JS_SPACE)
+    if not OTHER_NON_LOCAL.match(trimmed):
         root = resolve_from(trimmed, base, home)
         return root, "local:" + root
     url = re.sub(r"^git:", "", trimmed).strip()
@@ -597,7 +634,7 @@ class PiView:
                 for path in files:
                     add(kind, path, path in enabled, "package")
             # A local directory with no filter, no manifest field and no resource directory loads as one extension.
-            if (filters is None and manifest is None and not NON_LOCAL.match(source.strip())
+            if (filters is None and manifest is None and place[1].startswith("local:")
                     and not any(os.path.exists(os.path.join(root, kind)) for kind in (*PI_TYPES, "themes"))):
                 add("extensions", root, True, "package")
         # 2. The explicit entries of the resource arrays of settings.json.
@@ -676,6 +713,9 @@ class Inventory:
             raise Refusal(f"{self.settings_path}: packages must be a list")
         self.shared = packages
         self.claude = home / ".claude"
+        # The core edition has no Claude Code step: no skill link, no desktop plugin, no Walkr skill in ~/.claude.
+        self.claude_edition = edition_has(self.kit, "claude")
+        self.walkr_roots = WALKR_ROOTS if self.claude_edition else tuple(one for one in WALKR_ROOTS if one != ".claude")
         # The skills that the Configuratr page turned off (scripts/kit_skills_off.py); a bad record turns nothing off.
         self.off, self.off_note = kit_skills_off.read(home)
 
@@ -693,7 +733,7 @@ class Inventory:
         tail = "/" + rel
         for entry in self.registered:
             source = source_of(entry)
-            if source is None or NON_LOCAL.match(source.strip()):
+            if source is None or source.startswith("npm:") or OTHER_NON_LOCAL.match(source.strip(JS_SPACE)):
                 continue
             root = Path(resolve_from(source, self.profile, self.home))
             resolved = root.resolve()
@@ -701,15 +741,6 @@ class Inventory:
             if here or source.rstrip("/").endswith(tail) or tail + "/" in source:
                 return entry, root, here
         return None, None, False
-
-    def npm_entry(self, name):
-        for entry in self.registered:
-            source = source_of(entry)
-            if source is not None and source.strip().startswith("npm:"):
-                spec_name, version = npm_parts(source.strip()[4:].strip())
-                if spec_name == name:
-                    return entry, version
-        return None, None
 
     # --- other state -----------------------------------------------------------
 
@@ -721,7 +752,7 @@ class Inventory:
         """{state: [link paths]} of the Claude Code skill links of install.sh: linked, missing (the run links it), off
         (the off record names it, so the run leaves its place), other."""
         found = {"linked": [], "missing": [], "off": [], "other": []}
-        if not self.claude.is_dir():
+        if not self.claude_edition or not self.claude.is_dir():
             return found
         for skill in skills:
             if not (skill / "SKILL.md").is_file():
@@ -861,10 +892,194 @@ def tenantext_state(inv, cid, component):
     return state(installed, active, part["version"], pinned, sources, change=change)
 
 
+LEGACY_MACOS_PACKAGE = "@amaster.ai/pi-computer-use"
+LEGACY_MACOS_PIN = "0.1.46"
+LEGACY_MACOS_EXTENSION = "dist/index.js"
+
+
+def npm_entry(packages, name):
+    """Return the first matching Pi package declaration, including its filters, and the version."""
+    for entry in packages:
+        spec_name, version = pi_npm_parts(source_of(entry))
+        if spec_name == name:
+            return entry, version
+    return None, None
+
+
+def only_macos_extension(directory, expected):
+    """Pi skips hidden files and node_modules, but reads three ignore files before scanning."""
+    controls = {"package.json", "index.ts", "index.js"}
+    rules = controls | {".gitignore", ".ignore", ".fdignore"}
+    names = os.listdir(directory)
+    if expected not in names:
+        return False
+    for name in names:
+        if name.lower() in rules:
+            return False
+        if name == expected or not visible(name):
+            continue
+        mode = os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode
+        if stat.S_ISLNK(mode) or (stat.S_ISREG(mode) and name.endswith((".ts", ".js"))):
+            return False
+        if stat.S_ISDIR(mode):
+            # Pi checks one level below extensions for a manifest or index file.
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            try:
+                if any(item.lower() in controls for item in os.listdir(child)):
+                    return False
+            finally:
+                os.close(child)
+    return True
+
+
+def macos_layout(profile, name, extension):
+    """Return (version, known entry point), or None only for an absent profile copy."""
+    with ExitStack() as files:
+        def directory(part, parent=None):
+            flags = os.O_RDONLY | os.O_DIRECTORY
+            fd = os.open(part, flags if parent is None else flags | os.O_NOFOLLOW, dir_fd=parent)
+            files.callback(os.close, fd)
+            return fd
+
+        try:
+            folder = directory(profile)
+            for part in ("npm", "node_modules", *name.split("/")):
+                folder = directory(part, folder)
+        except FileNotFoundError:
+            return None
+
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open("package.json", flags, dir_fd=folder), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError
+            data = stream.read(1024 * 1024 + 1)
+        if len(data) > 1024 * 1024:
+            raise ValueError
+        package = parse(data.removeprefix(b"\xef\xbb\xbf"), "package.json")
+        if not isinstance(package, dict):
+            raise ValueError
+        version = package.get("version") if isinstance(package.get("version"), str) else None
+        parent, filename = extension.split("/")
+        try:
+            entries = directory(parent, folder)
+            mode = os.stat(filename, dir_fd=entries, follow_symlinks=False).st_mode
+        except FileNotFoundError:
+            return version, False
+        if not stat.S_ISREG(mode):
+            raise ValueError
+        manifest = package.get("pi")
+        declared = manifest.get("extensions") if isinstance(manifest, dict) else None
+        direct = declared in ([extension], ["./" + extension])
+        auto = parent == "extensions" and declared in (["extensions"], ["./extensions"])
+        return version, package.get("name") == name and (direct or auto and only_macos_extension(entries, filename))
+
+
+def check_macos_sources(packages, profile, component):
+    """Check both the migration source and the install destination before writing."""
+    replacement, pinned = npm_parts(component["source"]["spec"])
+    names = {LEGACY_MACOS_PACKAGE: (LEGACY_MACOS_PIN, LEGACY_MACOS_EXTENSION),
+             replacement: (pinned, component["resources"]["extensions"][0])}
+    layouts = {}
+    for name, (_, extension) in names.items():
+        if name == replacement or npm_entry(packages, name)[0] is not None:
+            try:
+                layouts[name] = macos_layout(profile, name, extension)
+            except (OSError, ValueError):
+                raise Refusal(f"Cannot check {name} in the profile. Check for links or a bad package.json.") from None
+
+    for index, entry in enumerate(packages):
+        source = source_of(entry)
+        name, version = pi_npm_parts(source)
+        where = f"Check settings.json packages[{index}]."
+        if name in names:
+            # Pi matches the outer name, but npm installs the alias target's files there.
+            spec = (version or "").strip(JS_SPACE)
+            if spec[:4].lower() == "npm:":
+                target, version = pi_npm_parts("npm:" + spec[4:])
+                if target != name:
+                    raise Refusal(f"{where} A desktop alias must name the same package.")
+            if isinstance(entry, dict) and entry.get("extensions") == []:
+                continue  # No file can match, even after a layout change.
+            pin, extension = names[name]
+            layout = layouts[name]
+            if layout is not None:
+                if not layout[1]:
+                    raise Refusal(f"{where} Unexpected installed layout for {name}. See UPDATE.md.")
+                continue
+            # Pi can fall back to a global copy with a different path, even at this pin.
+            # The replacement keeps its filter. An unclear legacy filter becomes an empty list.
+            filtered = isinstance(entry, dict) and ("extensions" in entry or entry.get("autoload", True) is not True)
+            if version == pin and (not filtered or macos_extension_enabled(entry, profile, name, extension) is False):
+                continue
+            raise Refusal(f'{where} Cannot verify the desktop package without a profile copy. '
+                          'Set "extensions": [] to keep it off.')
+        # A local path, a malformed spec or another alias can mention a desktop package
+        # without matching it in Pi. Do not count a sibling such as pi-computer-use-extra.
+        if (not source or not source.strip(JS_SPACE) or name == ""
+                or any(re.search(re.escape(pkg) + r"(?![a-z0-9._-])", source, re.I) for pkg in names)):
+            raise Refusal(f"{where} Cannot identify the package safely for macOS desktop setup.")
+    return layouts
+
+
+def known_macos_filter(entry):
+    """Only simple relative patterns for the Mac extension, one directory deep or a basename.
+
+    Pi uses minimatch. Never use our approximate glob matcher to grant desktop access for an
+    extended pattern, path expansion, malformed filter or non-boolean autoload value.
+    """
+    if not isinstance(entry, dict):
+        return True
+    patterns = entry.get("extensions", [])
+    simple = re.compile(r"(?:[+-](?:\./)?|!)?(?:[\w*?-]+/)?[\w.*?-]+", re.ASCII)
+    # minimatch rejects patterns longer than 64 KiB (assert-valid-pattern.js).
+    return (isinstance(entry.get("autoload", True), bool) and isinstance(patterns, list)
+            and all(isinstance(p, str) and len(p) <= 64 * 1024 and simple.fullmatch(p) for p in patterns))
+
+
+def macos_extension_enabled(entry, profile, name=LEGACY_MACOS_PACKAGE, extension=LEGACY_MACOS_EXTENSION):
+    """An unclear legacy filter migrates as disabled. A retained unclear filter stays unknown."""
+    if not isinstance(entry, dict):
+        return True
+    if not known_macos_filter(entry):
+        return False if name == LEGACY_MACOS_PACKAGE else None
+    root = str(profile / "npm/node_modules" / name)
+    path = os.path.join(root, extension)
+    patterns = entry.get("extensions")
+    if entry.get("autoload") is False:
+        return apply_delta([path], patterns or [], root).get(path, False)
+    return patterns is None or bool(patterns and apply_patterns([path], patterns, root))
+
+
 def npm_state(inv, cid, component):
     name, pinned = npm_parts(component["source"]["spec"])
-    entry, spec_version = inv.npm_entry(name)
+    entry, spec_version = npm_entry(inv.registered, name)
     folder = inv.profile / "npm/node_modules" / name
+    if cid == "computer-use-macos":
+        legacy = npm_entry(inv.registered, LEGACY_MACOS_PACKAGE)[0]
+        registered = inv.registered if entry is not None or legacy is not None else []
+        try:
+            layouts = check_macos_sources(registered, inv.profile, component)
+        except Refusal:
+            return state("partial", None, version_pinned=pinned, sources=[inv.settings_path], change=True)
+        # Reuse the bounded manifest read. Only a verified profile copy has a known path.
+        if entry is None and legacy is not None:
+            name, entry = LEGACY_MACOS_PACKAGE, legacy
+            folder = inv.profile / "npm/node_modules" / name
+        have, known = layouts[name] or (None, False)
+        sources = ([inv.settings_path] if entry is not None else []) + ([folder / "package.json"] if have else [])
+        if entry is None:
+            installed, active = ("partial", False) if layouts[name] else (False, None)
+        elif not known:
+            installed = "partial"
+            active = False if isinstance(entry, dict) and entry.get("extensions") == [] else None
+        elif name == LEGACY_MACOS_PACKAGE:
+            installed, active = "partial", macos_extension_enabled(entry, inv.profile)
+        else:
+            installed = True if have else "partial"
+            rows = inv.pi.find("extensions", [folder / component["resources"]["extensions"][0]])
+            active = any(row["enabled"] for row in rows) if known_macos_filter(entry) else None
+        change = installed is not True or have != pinned or spec_version != pinned or legacy is not None
+        return state(installed, active, have, pinned, sources, change=change)
     have = version_of(folder)
     files = list(resource_files(component))
     rows = [inv.pi.find(kind, [folder / file]) for kind, file in files]
@@ -969,7 +1184,7 @@ def agy_state(inv):
     agy package (the core edition) has no agy: the same state, and the agy installer is not loaded."""
     config = inv.home / ".gemini/config"
     pinned = version_of(inv.kit / "packages/agy")
-    if not config.is_dir() or not (inv.kit / "packages/agy").is_dir():
+    if not config.is_dir() or not edition_has(inv.kit, "agy"):
         return state(False, None, None, pinned, installs=False)
     from scripts import kit_agy
     kit = inv.kit.resolve()
@@ -1220,7 +1435,7 @@ def walkr_state(inv, cid, component):
         links = [inv.home / ".local/bin" / command for command, file in WALKR_LINKS if
                  resolves_to(inv.home / ".local/bin" / command, src / file)]
         present, stale, receipts = [], False, []
-        for root in WALKR_ROOTS:
+        for root in inv.walkr_roots:
             receipt = read_json(inv.home / root / ".walkr-setup.json")
             files = receipt.get("files") if isinstance(receipt, dict) and receipt.get("version") == 1 else None
             if isinstance(files, dict):
@@ -1237,7 +1452,7 @@ def walkr_state(inv, cid, component):
                 stale |= text != skills.get(name) or not isinstance(files, dict) or f"skills/{name}/SKILL.md" not in files
         # A link of this kit for a retired command: the next run of install.sh removes it.
         stale |= any(resolves_to(inv.home / ".local/bin" / command, src / file) for command, file in WALKR_RETIRED)
-        installed = parts(len(links) + len(present), len(WALKR_LINKS) + len(names) * len(WALKR_ROOTS))
+        installed = parts(len(links) + len(present), len(WALKR_LINKS) + len(names) * len(inv.walkr_roots))
         rows = [row for name in names for row in inv.pi.find("skills", [inv.home / ".agents/skills" / name / "SKILL.md"])]
         active = any(row["enabled"] for row in rows) if rows else (False if installed is not False else None)
         version = version_of(links[0].resolve().parent.parent) if links else None
@@ -1333,21 +1548,25 @@ def aws_state(inv, cid, component):
 
 def aws_claude_state(inv, modules):
     """The Claude Code parts of the AWS rows that the kit record names: the plugins of the kit marketplace (the
-    folder of the kit clone) and the skill link of aws-emulator."""
+    folder of the kit clone) and the skill link of aws-emulator. A kit without the Claude Code part of kit_aws
+    (scripts/kit_aws_claude.py, the core edition) has none of them."""
     rows = kit_aws.components(inv.manifest)
     url, commit = kit_aws.source(rows)
+    part = kit_aws.claude_part()
+    if not part:
+        return state(False, None, None, commit[:7], [], installs=False)
     clone = kit_aws.clone_dir(inv.home, url)
-    name = kit_aws.marketplace_name(clone)
-    record_path = kit_aws.claude_record_path(inv.home)
-    record = kit_aws.read_claude_record(inv.home)
+    name = part.marketplace_name(clone)
+    record_path = part.claude_record_path(inv.home)
+    record = part.read_claude_record(inv.home)
     owned = record.get("plugins") if isinstance(record.get("plugins"), dict) else {}
     records = inv.claude / "plugins/installed_plugins.json"
     markets = inv.claude / "plugins/known_marketplaces.json"
-    ours = kit_aws.known_marketplace(inv.home, name) == str(clone)
-    shas = kit_aws.installed_shas(inv.home) if ours else {}
+    ours = part.known_marketplace(inv.home, name) == str(clone)
+    shas = part.installed_shas(inv.home) if ours else {}
     ids = {cid: f"{kit_aws.plugin_of(one)}@{name}" for cid, one in rows.items() if kit_aws.plugin_of(one)}
     present = [plugin for plugin in ids.values() if plugin in shas and plugin in owned]
-    link, target = kit_aws.emulator_link(inv.home, clone)
+    link, target = part.emulator_link(inv.home, clone)
     linked = record.get("link") == {"path": str(link), "target": str(target)} and link.is_symlink() and (
         os.readlink(link) == str(target))
     claude_settings = read_json(inv.claude / "settings.json")
@@ -1550,10 +1769,10 @@ def run_time(inv, runtime):
 
 def modules_of(text, rows=None):
     """The module names of a --with value, as install.sh reads it. install.sh checks the platform itself."""
-    desktop = "computer-use-macos" if platform.system() == "Darwin" else "computer-use"
     names = [one for one in text.split(",")]
     if names == ["all"]:
-        return ["wiki", "hermes", "mcp-codemode", desktop, "okknow", "servr", "heliumpublic", "walkr", "memory"]
+        desktop = [] if platform.system() == "Darwin" else ["computer-use"]
+        return ["wiki", "hermes", "mcp-codemode", *desktop, "okknow", "servr", "heliumpublic", "walkr", "memory"]
     if "all" in names:
         raise Refusal("all stands alone")
     if names == ["none"]:
@@ -1606,10 +1825,14 @@ def inventory(kit, profile, home, name, env, modules=None, shell=None, dummies=F
     times = run_time(inv, run_path)
     inv.resolve()
     states = {}
+    # An item of a part that this clone does not hold reads nothing: the core edition reads no file of Claude Code.
+    missing = edition_absent(inv.kit)
     for item in inv.catalog["items"]:
         cid = item["name"]
         component = inv.components.get(cid)
-        if cid == "core":
+        if cid in missing:
+            states[cid] = None
+        elif cid == "core":
             found = times["pi"]["status"] != "missing"
             states[cid] = state(found, True if found else None, times["pi"]["installed"], inv.manifest["runtime"]["piVersion"],
                                 [run_path] if found and run_path else [])
@@ -1652,7 +1875,8 @@ def inventory(kit, profile, home, name, env, modules=None, shell=None, dummies=F
     explicit = modules is not None
     if modules is None:
         # Without --with: an upgrade that keeps the optional modules of the profile.
-        modules = [one for one in MODULES if one != "questions" and states[one]["installed"] is not False]
+        modules = [one for one in MODULES if one != "questions" and states[one] is not None
+                   and states[one]["installed"] is not False]
     # The Claude Code AWS plugins follow the AWS rows of the run.
     states["claude-aws-plugins"] = aws_claude_state(inv, modules)
     # The aws-mcp entry that the run of these modules writes (the rule of kit_aws.mcp_plan) is a change of aws-core.
@@ -1673,7 +1897,7 @@ def inventory(kit, profile, home, name, env, modules=None, shell=None, dummies=F
         selected.add("mcp-codemode")
     if dummies:
         selected.add("dummies")
-    if plugin and "computer-use" in modules and inv.claude.is_dir() and shutil.which("claude"):
+    if plugin and inv.claude_edition and "computer-use" in modules and inv.claude.is_dir() and shutil.which("claude"):
         selected.add("claude-code-plugin")
     aws_rows = [cid for cid, one in inv.components.items() if one["source"]["kind"] == "git"]
     claude_aws = claude_aws and inv.claude.is_dir() and shutil.which("claude") is not None
@@ -1686,8 +1910,11 @@ def inventory(kit, profile, home, name, env, modules=None, shell=None, dummies=F
     if claude_aws and not any(one in modules for one in aws_rows):
         removed.add("claude-aws-plugins")
     items = []
+    absent = edition_absent(inv.kit)
     for item in inv.catalog["items"]:
         cid = item["name"]
+        if cid in absent:
+            continue
         found = states[cid]
         plan = plan_of(found, cid in selected and cid not in ("core", "model-routing"), cid in removed)
         items.append({"name": cid, "group": item["group"], "installed": found["installed"], "active": found["active"],
@@ -1816,7 +2043,9 @@ def render(data, catalog, components, home, width, color, glyphs, off=None):
     name_width = max(len(item["name"]) for item in data["items"])
     header = [("Name", name_width, "bold"), *((title, size, "bold") for title, size in COLUMNS), ("About", 0, "bold")]
     # The About column shows what the item does: the start of its description.
-    about = {item["name"]: item.get("description", "") for item in catalog["items"]}
+    # The one filter of the catalog texts (kit_tui.edition_text, text() of packages/servr/server/edition.py).
+    edition = kit_tui.edition_text()
+    about = {item["name"]: edition(item.get("description", "")) for item in catalog["items"]}
     for group in catalog["groups"]:
         rows = [item for item in data["items"] if item["group"] == group["id"]]
         if not rows:
@@ -1856,7 +2085,8 @@ def render(data, catalog, components, home, width, color, glyphs, off=None):
     if data["runtime"]["pi"]["status"] == "missing":
         out.append(table.line([("Pi is not found. Install it at the pin first; see INSTALL.md.", "red")]))
     out.append(table.bottom())
-    out.append(table.paint(f"{g['yes']} yes  {g['partial']} partial  {g['no']} no  {g['none']} not applicable", "dim"))
+    out.append(table.paint(f"{g['yes']} yes  {g['partial']} partial  {g['no']} no  "
+                           f"{g['none']} not applicable or unknown", "dim"))
     out.append(table.paint("About: the start of each description. config/catalog.json has the full text and the "
                            "effects of on and off.", "dim"))
     return "\n".join(out)
@@ -1908,7 +2138,7 @@ def main(argv=None):
     unicode = (sys.stdout.encoding or "").lower().replace("-", "").startswith("utf")
     color = tty and not os.environ.get("NO_COLOR")
     print(render(data, catalog, components, Path(home), max(72, min(width, 120)), color, UNICODE if unicode else ASCII,
-                 kit_skills_off.read(home)))
+                 edition_off(Path(args.kit).resolve(), kit_skills_off.read(home))))
     return 0
 
 

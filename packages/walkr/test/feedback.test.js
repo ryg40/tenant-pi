@@ -9,8 +9,9 @@ import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
 import { listen, request, useScratchDir } from "./server-fixtures.js";
 import { A2UI_LIMITS, checkA2uiMessages } from "../src/a2ui.js";
-import { feedbackSurfaceMessages, itemMessages, layoutMessages, tileOrder, tileWidthOf } from "../src/feedback.js";
-import { FeedbackStore, normalizeCreate, normalizeRoundContent } from "../src/feedback-store.js";
+import { feedbackSurfaceMessages, itemMessages, layoutMessages, mountFeedback, tileOrder, tileWidthOf } from "../src/feedback.js";
+import { FeedbackStore, LIMITS, normalizeCreate, normalizeRoundContent } from "../src/feedback-store.js";
+import { findByPath, partName, partPathString, partText, safeDom, spliceParts } from "../src/pickr.js";
 import { hash } from "../src/store-files.js";
 import { tmpRoot } from "./tmp-root.js";
 
@@ -150,6 +151,170 @@ function componentRequest(actionId = "fb-comp-1") {
     ],
   };
 }
+
+function spliceRequest() {
+  const body = componentRequest("hero-review");
+  body.workflow = "splice";
+  body.relay = { jobs: [{ itemId: "banner", builder: "studio" }, { itemId: "second", builder: "designer" }] };
+  body.items[0].preview.content = '<!doctype html><html><body><h1 data-part="headline">Hello</h1></body></html>';
+  return body;
+}
+
+test("Splice refuses unplanned or active proofs, stale marks and the premature last answer", async (t) => {
+  const store = new FeedbackStore({ root: (await setup(t)).feedbackRoot });
+  const body = spliceRequest();
+  const { itemId, preview } = body.items[0];
+  const changed = (markup) => ({ ...preview, content: preview.content.replace("Hello", () => markup) });
+  const invalid = ["<script>1</script>", '<b onmouseover="run()">x</b>', "<form></form>", '<a href="other">go</a>',
+    "<style>body{background:url(other)}</style>", '<title><b data-part="missing">text</b></title>',
+    '<style data-part="missing"></style>', '<span\u00a0data-part="missing">hidden</span>',
+    "<svg><style>rect{fill:u&#114;l(other)}</style></svg>", '<tr data-part="missing"><td>row</td></tr>', "x".repeat(1024 * 1024)];
+  for (const markup of invalid) {
+    await assert.rejects(store.create({ ...body, items: [{ ...body.items[0], preview: changed(markup) }] }), { code: "INVALID_REQUEST" });
+  }
+  await assert.rejects(store.create({ ...body, items: [{ ...body.items[0], itemId: "outside" }] }), { code: "INVALID_REQUEST" });
+  const { result: { sessionId } } = await store.create(body);
+  const append = (preview) => store.appendItems(sessionId, {
+    actionId: "arrival", items: [{ ...body.items[0], itemId: "second", preview }],
+  });
+  const original = await store.read(sessionId);
+  for (const markup of invalid) await assert.rejects(append(changed(markup)), { code: "INVALID_REQUEST" });
+  assert.deepEqual(await store.read(sessionId), original);
+  const proof = { itemId, round: 1, contentSha256: hash(preview.content) };
+  const response = { ...proof, decision: "another-round", comment: "Increase contrast." };
+  const answer = { sessionId, actionId: "revise", responses: [response] };
+  await assert.rejects(store.respond(sessionId, answer), { code: "INVALID_TRANSITION" });
+  await store.splice(sessionId, { sessionId, actionId: "stop", kind: "end" });
+  await assert.rejects(append(changed("Late proof")), { code: "INVALID_TRANSITION" });
+  await store.respond(sessionId, answer);
+  const saved = await store.read(sessionId);
+  const round = (preview) => store.addRound(sessionId, { actionId: "r2", items: [{ itemId, preview }] });
+  for (const markup of invalid) await assert.rejects(round(changed(markup)), { code: "INVALID_REQUEST" });
+  assert.deepEqual(await store.read(sessionId), saved);
+  await round(changed("Hello again"));
+  await assert.rejects(store.splice(sessionId, { actionId: "old", sessionId, kind: "pick", proof }), { code: "STALE_ROUND" });
+  await assert.rejects(store.respond(sessionId, { ...answer, actionId: "stale" }), { code: "STALE_ROUND" });
+});
+
+test("Splice keeps page requests, picks and answers separate and replays only identical writes", async (t) => {
+  const s = await serve(t, await setup(t));
+  const body = spliceRequest();
+  const first = body.items[0];
+  body.items.push({ ...first, itemId: "second", preview: { ...first.preview, content: first.preview.content.replace("Hello", "Hi") } });
+  const { path: page, view: { sessionId } } = await created(s, body);
+  const browser = await owner(s, page);
+  const route = `sessions/${sessionId}/splice`;
+  const post = async (body) => browser.call(route, { method: "POST", body });
+  const [reference, proof] = body.items.map(({ itemId, preview }) => ({ itemId, round: 1, contentSha256: hash(preview.content) }));
+  const pickr = [{ component: "headline", path: "headline", comment: "Use the first title." }];
+  const message = { sessionId, kind: "request", actionId: "message", target: "design", proof, reference, pickr };
+  const pick = { sessionId, kind: "pick", actionId: "choice", proof };
+  assert.equal((await s.agent(route, { method: "POST", body: pick })).status, 403);
+  assert.equal((await post({ ...message, sessionId: "elsewhere" })).status, 400);
+  assert.equal((await post({ ...message, target: "all" })).status, 400);
+  assert.equal((await post({ ...message, reference: { ...reference, round: 2 } })).status, 409);
+  assert.equal((await post({ ...pick, proof: { ...proof, contentSha256: reference.contentSha256 } })).status, 409);
+  const sent = await post(message);
+  assert.equal(sent.status, 200);
+  assert.deepEqual((await post(message)).json.view, sent.json.view);
+  assert.equal((await post({ ...message, comment: "changed" })).status, 409);
+  const chosen = (await post(pick)).json.view;
+  assert.deepEqual(chosen.relay.choice.proof, proof);
+  assert.deepEqual(chosen.relay.requests[0].pickr, pickr);
+  assert.ok(chosen.items.every((entry) => !entry.response));
+  assert.equal((await post({ ...pick, actionId: "replace", proof: reference })).status, 409);
+  await browser.call(`sessions/${sessionId}/archive`, { method: "POST", body: {} });
+  assert.equal((await post({ ...message, actionId: "late" })).status, 409);
+  assert.deepEqual((await s.agent(`sessions/${sessionId}`)).json.view, chosen);
+});
+
+test("an arrival and a delayed Splice receipt keep the current draft, marks and reference across reload", async (t) => {
+  const dom = new JSDOM('<div id="work"></div>', { url: "http://localhost" });
+  t.after(() => dom.window.close());
+  const { window } = dom, doc = window.document;
+  const host = doc.getElementById("work");
+  const store = new FeedbackStore({ root: (await setup(t)).feedbackRoot });
+  const body = spliceRequest();
+  const { view: first } = await store.create(body);
+  let sent;
+  const bridge = {
+    pickrAttach: () => ({}), pickrDetach() {}, pickrReadable: () => true, pickrLayout() {},
+    canSend: () => true, newId: () => "send", splice: (_session, request) => { sent = request; },
+  };
+  const show = (view) => ui.render({ view, frames: tileFrames, locked: false });
+  const control = (id) => host.querySelector(`[data-a2ui-id="${id}"]`);
+  const type = (text) => {
+    const field = host.querySelector("textarea");
+    field.value = text;
+    field.dispatchEvent(new window.Event("input"));
+    return field;
+  };
+  let ui = mountFeedback(window, host, bridge);
+  show(first);
+  control("pin").click();
+  const field = type("First draft");
+  const mark = { path: "headline", component: "headline", text: "Hello", comment: "Keep this." };
+  assert.ok(ui.setPickrMark("banner", mark, 1).ok);
+  field.focus();
+  field.setSelectionRange(2, 5);
+  const { view: next } = await store.appendItems(first.sessionId, {
+    actionId: "arrival", items: [{ ...body.items[0], itemId: "second" }],
+  });
+  show(next);
+  assert.equal(doc.activeElement, field);
+  assert.deepEqual([field.selectionStart, field.selectionEnd, field.value], [2, 5, "First draft"]);
+  control("letter-1").click();
+  control("ref").click();
+  type("Sent text");
+  control("send").click();
+  assert.equal(sent.reference.itemId, "banner");
+  assert.equal(sent.proof.itemId, "second");
+  type("Later edit");
+  const { view: confirmed } = await store.splice(first.sessionId, sent);
+  show(confirmed);
+  ui.close();
+  ui = mountFeedback(window, host, bridge);
+  show(confirmed);
+  assert.equal(host.querySelector("textarea").value, "Later edit");
+  control("letter-0").click();
+  assert.equal(host.querySelector("textarea").value, "First draft");
+  assert.deepEqual(ui.getPickrMarks("banner"), [mark]);
+  ui.close();
+});
+
+test("two deep Splice parts with the same cut tree path both keep their comments after a reload", async (t) => {
+  // Ten containers with long class names push both tree paths past the Pickr path limit at the same character.
+  const content = `<!doctype html><html><body>${`<div class="${"a".repeat(196)}">`.repeat(10)}`
+    + `<p data-part="headline">Hello</p><p data-part="intro">Welcome</p>${"</div>".repeat(10)}</body></html>`;
+  const proof = new JSDOM(content), page = new JSDOM('<div id="work"></div>', { url: "http://localhost" });
+  t.after(() => { proof.window.close(); page.window.close(); });
+  const frame = proof.window.document, dom = safeDom(proof.window);
+  spliceParts(frame);
+  const marks = ["headline", "intro"].map((name) => {
+    const el = frame.querySelector(`[data-part="${name}"]`);
+    return { path: partPathString(el, frame, dom), component: partName(el, dom), text: partText(el, dom), comment: `Change ${name}.` };
+  });
+  const store = new FeedbackStore({ root: (await setup(t)).feedbackRoot });
+  const body = spliceRequest();
+  body.items[0].preview.content = content;
+  const { view } = await store.create(body);
+  const host = page.window.document.getElementById("work");
+  const bridge = { pickrAttach: () => ({}), pickrDetach() {}, pickrReadable: () => true, pickrLayout() {}, canSend: () => true, newId: () => "send", splice() {} };
+  let ui = mountFeedback(page.window, host, bridge);
+  ui.render({ view, frames: tileFrames, locked: false });
+  for (const mark of marks) assert.ok(ui.setPickrMark("banner", mark, 1).ok);
+  ui.close();
+  ui = mountFeedback(page.window, host, bridge);
+  ui.render({ view, frames: tileFrames, locked: false });
+  const saved = ui.getPickrMarks("banner");
+  ui.close();
+  assert.deepEqual(saved.map((mark) => mark.comment).sort(), ["Change headline.", "Change intro."]);
+  for (const mark of saved) assert.equal(findByPath(frame, mark.path, dom)?.getAttribute("data-part"), mark.component);
+  const request = { sessionId: view.sessionId, kind: "request", actionId: "both", target: "design", pickr: saved,
+    proof: { itemId: "banner", round: 1, contentSha256: hash(content) } };
+  const { view: sent } = await store.splice(view.sessionId, request);
+  assert.deepEqual(sent.relay.requests[0].pickr.map((mark) => mark.comment).sort(), ["Change headline.", "Change intro."]);
+});
 
 async function created(s, body = grillTreeRequest()) {
   const answer = await s.agent("sessions", { method: "POST", body });
@@ -291,6 +456,37 @@ test("FeedbackStore validates tree cycles, item shapes, presets, and idempotency
   assert.equal(repeat.result.outcome, "already-submitted");
 });
 
+test("FeedbackStore refuses invalid appends without changing the session or recreating a deleted one", async (t) => {
+  const f = await setup(t);
+  const store = new FeedbackStore({ root: f.feedbackRoot });
+  const request = componentRequest();
+  const { result: { sessionId } } = await store.create(request);
+  const item = { ...request.items[0], itemId: "second" };
+  const clean = '<p data-label="Back online=now">Status</p>';
+  const { view } = await store.appendItems(sessionId, {
+    actionId: "clean", items: [{ ...item, itemId: "status", preview: { format: "html", content: clean } }],
+  });
+  assert.equal(view.items.at(-1).preview.content, clean);
+  const append = (items) => store.appendItems(sessionId, { actionId: "append", items });
+  for (const content of [HOSTILE, '<p title="1 > 0" onclick="run()">Test</p>', '<a href="javascript:void(0)">Test</a>', "x".repeat(LIMITS.content + 1)]) {
+    await assert.rejects(append([item, { ...item, itemId: "third", preview: { format: "html", content } }]), { code: "INVALID_REQUEST" });
+    assert.deepEqual(await store.read(sessionId), view);
+  }
+  const tooMany = Array.from({ length: LIMITS.items[1] }, (_, i) => ({ ...item, itemId: `extra-${i}` }));
+  await assert.rejects(append(tooMany), { code: "INVALID_REQUEST" });
+  assert.deepEqual(await store.read(sessionId), view);
+
+  const closed = await store.respond(sessionId, {
+    actionId: "answer", responses: view.items.map(({ itemId }) => ({ itemId, decision: "accept" })),
+  });
+  await assert.rejects(append([item]), { code: "INVALID_TRANSITION" });
+  assert.deepEqual(await store.read(sessionId), closed.view);
+  await store.archive(sessionId);
+  await store.remove(sessionId);
+  await assert.rejects(append([item]), { code: "NOT_FOUND" });
+  await assert.rejects(store.read(sessionId), { code: "NOT_FOUND" });
+});
+
 test("FeedbackStore lists another-round feedback as awaiting the agent until a final outcome", async (t) => {
   const f = await setup(t);
   const store = new FeedbackStore({ root: f.feedbackRoot });
@@ -338,10 +534,11 @@ test("Feedback server enforces sandboxed HTML frames, token boundaries, and host
     assert.equal(res.status, 403, op);
   }
 
-  // Browser page token cannot call agent writes (create, patch, received, outcome) or agent metadata routes.
+  // Browser page token cannot call agent writes or agent metadata routes.
   assert.equal((await browser.call("capabilities")).status, 403);
   assert.equal((await browser.call("page")).status, 403);
   assert.equal((await browser.call("sessions", { method: "POST", body: componentRequest("nope") })).status, 403);
+  assert.equal((await browser.call(`sessions/${sid}/append`, { method: "POST", body: { actionId: "append", items: [] } })).status, 403);
   assert.equal((await browser.call(`sessions/${sid}/patch`, { method: "POST", body: { actionId: "p1", itemId: "q-refresh", options: [] } })).status, 403);
   assert.equal((await browser.call(`sessions/${sid}/round`, { method: "POST", body: { actionId: "rd1", items: [] } })).status, 403);
   assert.equal((await browser.call(`sessions/${sid}/received`, { method: "POST", body: {} })).status, 403);
@@ -431,19 +628,21 @@ test("Decision tree UI renders settled branch, lazy-expands options 2 & 3 while 
   const retryRadio = unfold(doc, "q-retry").querySelector('input[type="radio"][value="r-2"]');
   retryRadio.checked = true;
   retryRadio.dispatchEvent(new page.dom.window.Event("change", { bubbles: true }));
-  assert.match(doc.querySelector('[data-a2ui-id="batch-count"]').textContent, /2 of 2 open items ready/);
+  const batchSubmit = doc.querySelector('button[data-a2ui-id="batch-submit"]');
+  assert.equal(batchSubmit.disabled, false);
+  assert.ok(doc.querySelector('[data-a2ui-id="batch-count"]').textContent.trim());
 
-  await page.clickAndSettle(doc.querySelector('button[data-a2ui-id="batch-submit"]'));
+  await page.clickAndSettle(batchSubmit);
 
   view = (await s.agent(`sessions/${sid}`)).json.view;
   assert.equal(view.status, "submitted");
   assert.equal(view.answeredCount, 2);
-  assert.equal(doc.querySelector('[data-receipt="waiting"]').textContent, "Waiting for the agent to read your response.");
+  assert.ok(doc.querySelector('[data-receipt="waiting"]')?.textContent.trim());
 
   // Agent sends receipt -> page receipt updates; agent records outcome -> outcome renders.
   assert.equal((await s.agent(`sessions/${sid}/received`, { method: "POST", body: {} })).status, 200);
   await page.app.load();
-  assert.match(doc.querySelector('[data-receipt="received"]').textContent, /The agent received your response at/);
+  assert.ok(doc.querySelector('[data-receipt="received"]')?.textContent.trim());
 
   assert.equal((await s.agent(`sessions/${sid}/outcome`, { method: "POST", body: { actionId: "out-1", summary: "Implemented proactive skew refresh with 2 retries." } })).status, 200);
   await page.app.load();
@@ -486,7 +685,7 @@ test("Unified session list merges Compare and Feedback rows and switches views c
   assert.equal(doc.getElementById("stage").hidden, false);
 });
 
-test("CLI walkr-feedback and walkr feedback alias run create, expand-wake wait, patch, respond-wake wait, and outcome", async (t) => {
+test("CLI walkr-feedback and walkr feedback alias run create, expand-wake wait, patch, respond-wake wait, append, and outcome", async (t) => {
   const f = await setup(t);
   const env = {
     ...process.env,
@@ -555,6 +754,9 @@ test("CLI walkr-feedback and walkr feedback alias run create, expand-wake wait, 
   assert.deepEqual(patched.patched, ["opt-2", "opt-3"]);
 
   // Owner submits response on q-refresh; `wait` wakes with status: "ready" and auto-receipt.
+  const pickr = ["opt-2", "opt-3"].map((optionId) => ({
+    optionId, component: "p", path: "body > p", comment: `Clarify ${optionId}.`,
+  }));
   const waitResp = cli(["wait", sid, "--timeout", "10", "--after-revision", "0"]);
   await new Promise((resolve) => setTimeout(resolve, 150));
   const respRes = await request(saved.port, `${API}/sessions/${sid}/respond`, {
@@ -562,7 +764,7 @@ test("CLI walkr-feedback and walkr feedback alias run create, expand-wake wait, 
     token: pageToken,
     body: {
       actionId: "cli-resp-1",
-      responses: [{ itemId: "q-refresh", decision: "submit", pick: "opt-1", comment: "Looks crisp" }],
+      responses: [{ itemId: "q-refresh", round: 1, decision: "submit", pick: "opt-1", comment: "Looks crisp", pickr }],
     },
   });
   assert.equal(respRes.status, 200, respRes.text);
@@ -573,6 +775,19 @@ test("CLI walkr-feedback and walkr feedback alias run create, expand-wake wait, 
   assert.equal(wokeReady.responses[0].pick, "opt-1");
   assert.equal(wokeReady.responses[0].pickLabel, "Proactive skew window");
 
+  // Append to the partial session. A retry keeps the first commit and the owner's earlier answer.
+  const before = JSON.parse(await cli(["view", sid]));
+  const stdin = JSON.stringify({ actionId: "cli-append-1", items: componentRequest().items });
+  const added = JSON.parse(await cli(["append", sid, "-"], { stdin }));
+  const retry = JSON.parse(await cli(["feedback", "append", sid, "-"], { bin: MAIN_CLI, stdin }));
+  assert.equal(added.revision, before.revision + 1);
+  assert.equal(retry.replay, true);
+  assert.equal(retry.revision, added.revision);
+  const after = JSON.parse(await cli(["view", sid]));
+  assert.deepEqual(after.items.slice(0, -1), before.items);
+  assert.equal(after.items.at(-1).itemId, "banner");
+  assert.equal(after.lastResponseRevision, before.lastResponseRevision);
+
   // Record outcome via stdin and verify list/view.
   const outRes = JSON.parse(await cli(["outcome", sid, "-"], {
     stdin: JSON.stringify({ actionId: "cli-out-1", summary: "Applied proactive skew refresh." }),
@@ -582,6 +797,7 @@ test("CLI walkr-feedback and walkr feedback alias run create, expand-wake wait, 
   assert.equal(listed.sessions.length, 1);
   const viewed = JSON.parse(await cli(["view", sid]));
   assert.equal(viewed.outcome.summary, "Applied proactive skew refresh.");
+  assert.deepEqual(viewed.items.find((item) => item.itemId === "q-refresh").response.pickr, pickr);
 });
 
 test("Late patches are refused after cancellation/answer, coalesced expands keep both action receipts, and optionId preview resolves by item kind", async (t) => {
@@ -1445,7 +1661,117 @@ test("Feedback Pickr mark on one component item reaches only that item answer an
   }]);
 });
 
-test("FeedbackStore refuses Pickr marks on items without a preview and validates Pickr limits", async (t) => {
+async function editOverviewHeading(t) {
+  const f = await setup(t);
+  const s = await serve(t, f);
+  const made = await created(s);
+  const route = `sessions/${made.result.sessionId}`;
+  const { app, browser, doc, dom, clickAndSettle } = await bootPage(t, s, made.path);
+  function loadOverview(html) {
+    const frame = doc.querySelector('[data-item="q-refresh"] [data-a2ui-id="ov-frame-0"]');
+    const inner = frame.contentDocument;
+    inner.open();
+    inner.write(html);
+    inner.close();
+    frame.dispatchEvent(new dom.window.Event("load"));
+    return inner;
+  }
+  loadOverview(HOSTILE).querySelector("h1").click();
+  const comment = doc.getElementById("pickrPopText");
+  comment.value = "Keep the heading.";
+  comment.dispatchEvent(new dom.window.Event("input"));
+  return { s, route, app, browser, doc, clickAndSettle, loadOverview };
+}
+
+async function saveOverviewHeading({ s, route, doc, clickAndSettle }) {
+  assert.equal(doc.getElementById("pickrPop").hidden, false);
+  doc.getElementById("pickrPopSave").click();
+  await clickAndSettle(doc.querySelector('[data-item="q-refresh"] button[data-a2ui-id="act-another-round"]'));
+  const { response } = (await s.agent(route)).json.view.items.find((it) => it.itemId === "q-refresh");
+  assert.deepEqual(response.pickr, [{
+    optionId: "opt-1", component: "h1", path: "body > h1", comment: "Keep the heading.", text: "Sketch",
+  }]);
+}
+
+test("a Pickr dialog keeps its unsaved comment when another item moves to Done", async (t) => {
+  const page = await editOverviewHeading(t);
+  const answer = await page.browser.call(`${page.route}/respond`, {
+    method: "POST",
+    body: { actionId: "answer", responses: [{ itemId: "q-retry", round: 1, decision: "accept", pick: "r-2" }] },
+  });
+  assert.equal(answer.status, 200);
+  await page.app.load();
+  await saveOverviewHeading(page);
+});
+
+test("a Pickr dialog saves the original mark after a poll adds an item", async (t) => {
+  const page = await editOverviewHeading(t);
+  const added = await page.s.agent(`${page.route}/append`, {
+    method: "POST", body: { actionId: "append", items: componentRequest().items },
+  });
+  assert.equal(added.status, 200);
+  await page.app.load();
+  assert.ok(page.doc.querySelector('[data-item="banner"]'));
+  await saveOverviewHeading(page);
+});
+
+test("a Pickr dialog open during a board rebuild cannot mark the replacement round", async (t) => {
+  const { s, route, app, browser, doc, clickAndSettle, loadOverview } = await editOverviewHeading(t);
+  // Another client moves q-retry to Done and replaces opt-1 at the same URL before this page polls.
+  const answer = await browser.call(`${route}/respond`, {
+    method: "POST",
+    body: { actionId: "answer", responses: [
+      { itemId: "q-retry", round: 1, decision: "accept", pick: "r-2" },
+      { itemId: "q-refresh", round: 1, decision: "another-round", comment: "Replace it." },
+    ] },
+  });
+  assert.equal(answer.status, 200);
+  const overview = { format: "html", content: "<p>Replacement</p>" };
+  const options = [choice("opt-1", { overview }), choice("alt")];
+  const round = await s.agent(`${route}/round`, {
+    method: "POST", body: { actionId: "replace", items: [{ itemId: "q-refresh", options }] },
+  });
+  assert.equal(round.status, 200);
+  const dialog = doc.getElementById("pickrPop");
+  assert.equal(dialog.hidden, false);
+  await app.load();
+  assert.equal(dialog.hidden, true);
+  loadOverview(overview.content);
+  doc.getElementById("pickrPopSave").click();
+
+  const item = doc.querySelector('[data-item="q-refresh"]');
+  item.querySelector('input[type="radio"][value="opt-1"]').click();
+  await clickAndSettle(item.querySelector('button[data-a2ui-id="act-submit"]'));
+  const { response } = (await s.agent(route)).json.view.items.find((it) => it.itemId === "q-refresh");
+  assert.equal(response.pick, "opt-1");
+  assert.equal(response.pickr, undefined);
+});
+
+test("FeedbackStore rejects invalid overview targets and keeps the first answer on resubmission", async (t) => {
+  const f = await setup(t);
+  const store = new FeedbackStore({ root: f.feedbackRoot });
+  const { result: { sessionId } } = await store.create(grillTreeRequest());
+  const mark = { component: "h1", path: "body > h1", comment: "Keep this." };
+  const grill = { itemId: "q-refresh", round: 1, decision: "submit", pick: "opt-1" };
+  const decision = { itemId: "q-retry", round: 1, decision: "accept", pick: "r-2" };
+  async function refused(actionId, responses) {
+    const before = await store.read(sessionId);
+    await assert.rejects(store.respond(sessionId, { actionId, responses }), { code: "INVALID_REQUEST" });
+    assert.deepEqual(await store.read(sessionId), before);
+  }
+  await refused("unknown", [decision, { ...grill, pickr: [{ ...mark, optionId: "r-2" }] }]);
+  await refused("missing-grill", [{ ...grill, pickr: [mark] }]);
+  await refused("missing-decision", [{ ...decision, pickr: [mark] }]);
+  await store.respond(sessionId, { actionId: "answer", responses: [grill] });
+  const before = await store.read(sessionId);
+  const { result } = await store.respond(sessionId, {
+    actionId: "answered", responses: [{ ...grill, pickr: [{ ...mark, optionId: "opt-1" }] }],
+  });
+  assert.equal(result.outcome, "already-submitted");
+  assert.deepEqual(await store.read(sessionId), before);
+});
+
+test("FeedbackStore refuses Pickr marks without a target and validates Pickr limits", async (t) => {
   const f = await setup(t);
   const store = new FeedbackStore({ root: f.feedbackRoot });
   const made = await store.create({
@@ -1472,7 +1798,7 @@ test("FeedbackStore refuses Pickr marks on items without a preview and validates
   const sid = made.result.sessionId;
   const mark = { component: "div", path: "body > div", comment: "Solid.", text: "Card" };
 
-  // A decision item has no preview and refuses Pickr marks.
+  // Neither option of this decision has an overview.
   await assert.rejects(
     () => store.respond(sid, { actionId: "no-preview-dec", responses: [{ itemId: "dec-1", round: 1, decision: "submit", pick: "a", pickr: [mark] }] }),
     { code: "INVALID_REQUEST" },

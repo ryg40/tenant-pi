@@ -1,5 +1,7 @@
 // The state of the Configuratr app page that its parts share.
 import type { ConfiguratrExplanation } from '../client/configuratr.ts';
+import type { CellEdits, DraftValue, UnknownSave } from './drafts.ts';
+import type { Cell } from './matrix.ts';
 
 // One explanation: its read is running, failed, or done with the HTML of its guide (null: the Markdown renderer did
 // not load, so the guide shows as text).
@@ -8,21 +10,20 @@ export type ExplanationState =
 	| { kind: 'error'; message: string }
 	| { kind: 'ok'; value: ConfiguratrExplanation; html: string | null };
 
-// The sections of the page in their order (SECTIONS of configuratr_page.py).
-export const SECTIONS = [
-	{ id: 'modules', label: 'Modules' },
-	{ id: 'settings', label: 'Settings' },
-	{ id: 'skills', label: 'Skills' },
-	{ id: 'models', label: 'Models' },
-	{ id: 'explanations', label: 'Explanations' }
-] as const;
-export type SectionId = (typeof SECTIONS)[number]['id'];
+export type Tab = 'values' | 'raw' | 'guide';
 
-// The section that an anchor of the page opens: a section id, an explanation (x-<name>), a module group (group-<id>)
-// or null.
-export function sectionOf(id: string): SectionId | null {
-	if (SECTIONS.some((section) => section.id === id)) return id as SectionId;
-	if (id.startsWith('x-')) return 'explanations';
-	if (id.startsWith('group-')) return 'modules';
-	return null;
-}
+// The edits of the page. Each cell has at most one draft, which the matrix and the sheet both show.
+export type Editing = {
+	readonly cells: CellEdits;
+	readonly unknown: readonly UnknownSave[];
+	// The cell with the open popover, and the last saved cell with the note of the server.
+	readonly openId: string | null;
+	readonly saved: { id: string; note: string } | null;
+	readonly failures: Readonly<Record<string, string>>;
+	busy: (id: string) => boolean;
+	change: (cell: Cell, value: DraftValue) => void;
+	cancel: (id: string) => void;
+	save: (id: string) => void;
+	// Read the page data again and check the draft again: the way on after a refusal.
+	recheck: () => void;
+};

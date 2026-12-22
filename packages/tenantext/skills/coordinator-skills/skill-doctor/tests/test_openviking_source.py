@@ -20,6 +20,11 @@ from urllib.parse import parse_qs, urlsplit
 
 SKILL = Path(__file__).resolve().parents[1]
 COLLECTOR = SKILL / "scripts" / "collect_sessions.py"
+# The local Claude Code source is in the full edition only (the marker file of the herdr skill).
+CLAUDE = (SKILL.parents[1] / "herdr" / "scripts" / "harness_claude.py").is_file()
+full_edition = unittest.skipUnless(CLAUDE, "claude is not in this kit edition")
+# The session of the archive test: a Claude Code session (cc-) where the edition has claude, else a Pi session (pi-).
+ONE = ("cc", "claude") if CLAUDE else ("pi", "pi")
 ROOT_URI = "viking://user/demo/sessions"
 
 
@@ -148,13 +153,13 @@ class OpenVikingSourceTest(unittest.TestCase):
         # Retention keeps a copy of a message in the newest archive and in the live file.
         retained = message("assistant", mine, tool_call("Edit", {"file_path": "src/parser.py"}), when=at[3])
         files = {
-            "cc-one/history/archive_2/messages.jsonl": [
+            f"{ONE[0]}-one/history/archive_2/messages.jsonl": [
                 message("user", mine, text("Fix the parser."), when=at[0]),
                 message("assistant", mine, tool_call("Read", {"file_path": "src/parser.py"}), when=at[1]),
                 message("user", mine, tool_result("def parse(): pass"), when=at[2]),
             ],
-            "cc-one/history/archive_10/messages.jsonl": [retained],
-            "cc-one/messages.jsonl": [retained, message("assistant", mine, text("Fixed."), when=at[4])],
+            f"{ONE[0]}-one/history/archive_10/messages.jsonl": [retained],
+            f"{ONE[0]}-one/messages.jsonl": [retained, message("assistant", mine, text("Fixed."), when=at[4])],
             "pi-two/messages.jsonl": [
                 message("user", mine, text("Run the tests.")),
                 message("assistant", mine, text("Running."), tool_call("bash", {"command": "make test"})),
@@ -164,7 +169,7 @@ class OpenVikingSourceTest(unittest.TestCase):
                 message("assistant", other, tool_call("Bash", {"command": "ls"})),
             ],
         }
-        server = self.serve(files, {"cc-one": ["archive_10", "archive_2"]})
+        server = self.serve(files, {f"{ONE[0]}-one": ["archive_10", "archive_2"]})
         self.configure(server.server_address[1])
         out = self.tmp / "out"
 
@@ -174,8 +179,8 @@ class OpenVikingSourceTest(unittest.TestCase):
         inventory = json.loads((out / "inventory.json").read_text(encoding="utf-8"))
         self.assertEqual("openviking", inventory["session_source"])
         sampled = sorted((s["harness"], s["meta"]["id"]) for s in inventory["sessions"] if s["sampled"])
-        self.assertEqual([("claude", "one"), ("pi", "two")], sampled)
-        self.assertEqual(["claude-one.md", "pi-two.md"], sorted(p.name for p in (out / "transcripts").iterdir()))
+        self.assertEqual(sorted([(ONE[1], "one"), ("pi", "two")]), sampled)
+        self.assertEqual(sorted([f"{ONE[1]}-one.md", "pi-two.md"]), sorted(p.name for p in (out / "transcripts").iterdir()))
         one = next(s["stats"] for s in inventory["sessions"] if s["meta"]["id"] == "one")
         self.assertEqual(0, one["repeated_tool_calls"])
         self.assertEqual((at[0].isoformat(), at[4].isoformat()), (one["first_ts"], one["last_ts"]))
@@ -191,6 +196,7 @@ class OpenVikingSourceTest(unittest.TestCase):
         self.assertEqual(1, redirected.returncode, redirected.stderr)
         self.assertEqual([], [header for _, header in elsewhere.seen if header])
 
+    @full_edition
     def test_without_an_answering_server_the_default_run_uses_the_local_files_and_openviking_fails(self):
         # Hold the port without listening so both runs get a connection refusal.
         probe = socket.socket()

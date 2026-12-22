@@ -380,9 +380,9 @@ def computer_use_component():
 def computer_use_install(steps, candidate):
     """Install the pinned computer-use component of this platform into the qualify profile, as `pi install` lays it out.
 
-    `--ignore-scripts` keeps the release download of the Linux package out of the run; the extension loads
-    without its binary. The macOS package has no install script and starts its driver only on the first
-    tool call, so the load requests no macOS grant. Another platform records no install.
+    `--ignore-scripts` skips the Linux binary download and the macOS helper installation. The load
+    probe starts no session: the macOS extension can request grants at terminal UI and RPC startup.
+    Another platform records no install.
     Returns the component ID and the installed package directory, or None.
     """
     cid = computer_use_component()

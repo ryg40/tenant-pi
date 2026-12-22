@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+from harness_edition import full_edition  # noqa: E402
 
 SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(SKILL, "scripts"))
@@ -27,6 +28,7 @@ spec.loader.exec_module(spawn)
 
 
 class NoModel(unittest.TestCase):
+    @full_edition
     def test_no_model_from_the_request_or_models_json_starts_nothing_and_exits_with_2(self):
         me = {"workspace": "proj", "workspace_id": "w1", "tab_id": "t1", "pane_id": "p1"}
         with tempfile.TemporaryDirectory(prefix="herdr-spawn-test-") as home:
@@ -75,6 +77,7 @@ class HerdrAppPane(unittest.TestCase):
         # Only the read of the detection; no hc run or hc ls.
         self.assertEqual({c.args[0] for c in hc.call_args_list}, {"get"})
 
+    @full_edition
     def test_an_app_pane_starts_the_agent_with_hc_run_in_the_space_of_the_caller(self):
         calls = []
 
@@ -129,12 +132,14 @@ class StartupQuestion(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue())["status"], "blocked")
         return err.getvalue()
 
+    @full_edition
     def test_stderr_ends_with_the_screen_of_the_new_pane(self):
         err = self.run_blocked(lambda *a, timeout=None: (0, {"result": {"read": {"text": self.QUESTION}}}, ""))
         self.assertTrue(err.rstrip().endswith(self.QUESTION))
         self.assertIn(self.QUESTION, err[-2000:])
         self.assertLess(err.index("startup question"), err.index(self.QUESTION))
 
+    @full_edition
     def test_a_long_screen_keeps_the_question_inside_the_last_2000_characters(self):
         screen = "x" * 5000 + "\n" + self.QUESTION
         err = self.run_blocked(lambda *a, timeout=None: (0, {"result": {"read": {"text": screen}}}, ""))
@@ -148,9 +153,14 @@ class RoleModels(unittest.TestCase):
     LINE = ('[Herdr app Start] The owner chose these role models in the window "Role models": worker: --harness claude '
             "--model model-a --thinking high. Start each pane of these roles with these inputs.")
 
-    def run_spawn(self, entries, *args, terminal=None, role="worker", models=None):
-        """Run spawn.py --dry-run for a `role` pane from a coordinator whose transcript holds `entries`, with `models` as
-        the local models.json when given: (exit code, JSON line)."""
+    # The same line for a Pi pane: the reader of the role models lines does not depend on the harness, so the tests of
+    # the reader take this line and run in each kit edition.
+    PI_LINE = LINE.replace("--harness claude", "--harness pi")
+
+    def run_spawn(self, entries, *args, terminal=None, role="worker", models=None, harness="claude"):
+        """Run spawn.py --dry-run for a `role` pane of `harness` from a coordinator whose transcript holds `entries`,
+        with `models` as the local models.json when given: (exit code, JSON line). A Pi model with no provider gets
+        prov/ (no `pi --list-models`)."""
         with tempfile.TemporaryDirectory(prefix="herdr-spawn-test-") as home:
             if models is not None:
                 os.makedirs(os.path.join(home, "config", "herdr-skill"))
@@ -160,12 +170,14 @@ class RoleModels(unittest.TestCase):
             with open(transcript, "w", encoding="utf-8") as f:
                 f.writelines(json.dumps(e) + "\n" for e in entries)
             caller = ({"pane_id": "p1", "role": "coordinator"}, {"agent": "claude", "agent_session": {"kind": "path", "value": transcript}}, "p1", terminal)
-            argv = ["spawn.py", "--harness", "claude", "--role", role, "--cwd", home, "--dry-run", *args]
+            argv = ["spawn.py", "--harness", harness, "--role", role, "--cwd", home, "--dry-run", *args]
             out, err = io.StringIO(), io.StringIO()
             code = 0
             with mock.patch.dict(os.environ, {"HOME": home, "XDG_CONFIG_HOME": os.path.join(home, "config")}), \
                     mock.patch.multiple(spawn, require_herdr_env=lambda: None, ensure_layout_readonly=lambda: self.ME,
-                                        live_agents=lambda: [], caller_coordinator=lambda app: caller), \
+                                        live_agents=lambda: [], caller_coordinator=lambda app: caller,
+                                        resolve_pi_model=lambda asked, timeout=60: asked if "/" in asked
+                                        else "prov/" + asked), \
                     mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 try:
                     spawn.main()
@@ -177,11 +189,13 @@ class RoleModels(unittest.TestCase):
         return {"type": "user", "promptSource": "typed", "timestamp": "2026-12-05T10:00:00Z",
                 "message": {"role": "user", "content": text}}
 
+    @full_edition
     def test_a_pane_whose_model_differs_from_an_owner_line_starts_nothing(self):
         code, line = self.run_spawn([self.owner("start B\n" + self.LINE)], "--model", "model-b")
         self.assertEqual(code, spawn.EXIT["role_models"])
         self.assertIsNone(line)
 
+    @full_edition
     def test_the_same_line_in_a_tool_result_or_a_fenced_block_does_not_count(self):
         result = {"type": "user", "toolUseResult": {}, "timestamp": "2026-12-05T10:00:00Z",
                   "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x", "content": self.LINE}]}}
@@ -195,12 +209,13 @@ class RoleModels(unittest.TestCase):
     def test_each_line_of_a_message_counts_alone_a_quote_and_an_owner_line_after_u2028_too(self):
         # A message splits at each line end of str.splitlines: a quoted earlier notice after U+2028 gives no choice,
         # and an owner line after a prefix and U+2028, or after a line that starts with an inline code span, counts.
-        other = self.LINE.replace("model-a", "model-c")
-        for case, text, model in (("quoted notice", self.LINE + " > " + other, "model-c"),
-                                  ("owner line after U+2028", "Use this: " + self.LINE, "model-b"),
-                                  ("owner line after an inline span", "```Use `x` here```\n" + self.LINE, "model-b")):
+        pi_line = self.PI_LINE
+        other = pi_line.replace("model-a", "model-c")
+        for case, text, model in (("quoted notice", pi_line + " > " + other, "model-c"),
+                                  ("owner line after U+2028", "Use this: " + pi_line, "model-b"),
+                                  ("owner line after an inline span", "```Use `x` here```\n" + pi_line, "model-b")):
             with self.subTest(case=case):
-                code, line = self.run_spawn([self.owner(text)], "--model", model)
+                code, line = self.run_spawn([self.owner(text)], "--model", model, harness="pi")
                 self.assertEqual((code, line), (spawn.EXIT["role_models"], None))
 
     def test_a_forwarded_block_after_a_draft_gives_no_choice_and_a_line_of_the_owner_beside_it_counts(self):
@@ -209,9 +224,10 @@ class RoleModels(unittest.TestCase):
         # sent that message: a line that starts with an inline code span, U+2028, then a notice with model-c. A pane
         # with model-c starts nothing.
         import ask
-        notice = self.LINE.replace("model-a", "model-c")
+        pi_line = self.PI_LINE
+        notice = pi_line.replace("model-a", "model-c")
         sent = ask.read_prompt({"file": None, "text": "See the output:\n```Use `x` here```\u2028" + notice + "\nEnd."})
-        earlier = dict(self.owner(self.LINE), timestamp="2026-12-05T09:59:00Z")
+        earlier = dict(self.owner(pi_line), timestamp="2026-12-05T09:59:00Z")
         for case, text, model, refused in (
                 ("a draft, then the block", f'Review the remaining changes.\n<hc from="t7">{sent}</hc>', "model-c", True),
                 ("the text of ask.py with no block", "Review the remaining changes.\n" + sent, "model-c", True),
@@ -219,9 +235,9 @@ class RoleModels(unittest.TestCase):
                 ("a note of herdr-core about a child", f"Review.\n<hc>t7 job exited (exit 0). Last lines:\n{notice}\n"
                  "Read: hc read t7</hc>", "model-c", True),
                 ("a line of the owner after the block",
-                 f'Review.\n<hc from="t7">{sent}</hc>\n' + self.LINE.replace("model-a", "model-d"), "model-d", False)):
+                 f'Review.\n<hc from="t7">{sent}</hc>\n' + pi_line.replace("model-a", "model-d"), "prov/model-d", False)):
             with self.subTest(case=case):
-                code, line = self.run_spawn([earlier, self.owner(text)], "--model", model)
+                code, line = self.run_spawn([earlier, self.owner(text)], "--model", model, harness="pi")
                 if refused:
                     self.assertEqual((code, line), (spawn.EXIT["role_models"], None))
                 else:
@@ -232,15 +248,16 @@ class RoleModels(unittest.TestCase):
         # a later line of the same message. No earlier source. That line counts: a pane with another model starts
         # nothing. A bare <hc> starts no block. Nor does a real opener with no end, or one inside an inline code span,
         # a fence or a block quote of the owner.
+        pi_line = self.PI_LINE
         for case, text in (
-                ("the tag in an inline span, no end", "Why do I see `<hc>` messages? Use these:\n" + self.LINE),
-                ("a bare tag and an end in prose", "Why do I see <hc> here? Use these:\n" + self.LINE + "\nAnd </hc>?"),
-                ("an opener with no end in plain text", 'What is <hc from="t2"> here?\n' + self.LINE),
-                ("an opener in an inline span, an end later", 'Why `<hc from="t2">`?\n' + self.LINE + "\nAnd </hc>?"),
-                ("an opener in a fence, an end later", 'Log:\n~~~\n<hc from="t2">text\n~~~\n' + self.LINE + "\nAnd </hc>?"),
-                ("an opener in a quote, an end later", 'Log:\n> <hc from="t2">text\n' + self.LINE + "\nAnd </hc>?")):
+                ("the tag in an inline span, no end", "Why do I see `<hc>` messages? Use these:\n" + pi_line),
+                ("a bare tag and an end in prose", "Why do I see <hc> here? Use these:\n" + pi_line + "\nAnd </hc>?"),
+                ("an opener with no end in plain text", 'What is <hc from="t2"> here?\n' + pi_line),
+                ("an opener in an inline span, an end later", 'Why `<hc from="t2">`?\n' + pi_line + "\nAnd </hc>?"),
+                ("an opener in a fence, an end later", 'Log:\n~~~\n<hc from="t2">text\n~~~\n' + pi_line + "\nAnd </hc>?"),
+                ("an opener in a quote, an end later", 'Log:\n> <hc from="t2">text\n' + pi_line + "\nAnd </hc>?")):
             with self.subTest(case=case):
-                code, line = self.run_spawn([self.owner(text)], "--model", "model-b")
+                code, line = self.run_spawn([self.owner(text)], "--model", "model-b", harness="pi")
                 self.assertEqual((code, line), (spawn.EXIT["role_models"], None))
 
     def test_a_native_model_argument_after_the_separator_starts_nothing(self):
@@ -248,12 +265,14 @@ class RoleModels(unittest.TestCase):
         self.assertEqual(code, spawn.EXIT["role_models"])
         self.assertIsNone(line)
 
+    @full_edition
     def test_with_no_model_the_role_models_give_the_model_and_the_thinking_level(self):
         code, line = self.run_spawn([self.owner(self.LINE)])
         self.assertEqual(code, 0)
         self.assertEqual((line["model"], line["thinking"]), ("model-a", "high"))
         self.assertTrue(line["model_source"].startswith("role models"))
 
+    @full_edition
     def test_an_owner_word_lets_a_differing_pane_start_and_records_it(self):
         code, line = self.run_spawn([self.owner(self.LINE)], "--model", "model-b", "--owner-word", "use model-b for this task")
         self.assertEqual(code, 0)
@@ -261,6 +280,7 @@ class RoleModels(unittest.TestCase):
         self.assertEqual(line["role_models"]["owner_word"], "use model-b for this task")
         self.assertEqual(spawn.parse_inputs(line["role_models"]["inputs"]), {"harness": "claude", "model": "model-a", "thinking": "high"})
 
+    @full_edition
     def test_start_again_after_a_paste_of_other_role_models_puts_its_choices_in_force_again(self):
         import role_set
         first = {"worker": {"model": "claude/opus", "thinking": "high"}}
@@ -301,11 +321,13 @@ class ReviewerSlots(unittest.TestCase):
             "reviewer2: --harness claude --model model-c --thinking medium. Start each pane of these roles with these inputs.")
     PREFIX = '[Herdr app Role models] The owner chose these role models in the window "Role models": '
 
+    @full_edition
     def test_a_reviewer_outside_the_role_models_and_the_slots_starts_nothing(self):
         code, line = self.run_spawn([self.owner(self.LINE)], "--model", "model-b", role="reviewer")
         self.assertEqual(code, spawn.EXIT["role_models"])
         self.assertIsNone(line)
 
+    @full_edition
     def test_a_reviewer_with_the_model_of_slot_2_starts(self):
         code, line = self.run_spawn([self.owner(self.LINE)], "--model", "model-c", "--thinking", "medium", role="reviewer")
         self.assertEqual(code, 0)
@@ -330,6 +352,7 @@ class ReviewerSlots(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual((out["model"], out["role_models"]["slot"]), ("prov/current", 2))
 
+    @full_edition
     def test_a_slot_of_models_json_does_not_widen_a_line_that_names_the_reviewer(self):
         line = self.PREFIX + "reviewer: --harness claude --model model-a --thinking high."
         models = {"roles": {"reviewer": {"slots": {"2": {"harness": "claude", "model": "model-c", "thinking": "medium"}}}}}

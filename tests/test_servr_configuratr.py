@@ -6,7 +6,9 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,6 +18,11 @@ from tests.test_servr import request, signed
 from tests.test_servr_login import cookie_of, log_in
 from tests.test_servr_walkr import PublicOrigin, server_modules
 
+server_modules()
+import edition  # noqa: E402
+
+# The harnesses of the edition of this tree: a write test of another harness does not run in it.
+EDITION = edition.harnesses()
 # Plain markers: each value sits under a key of the never-list, so no answer and no data may hold one of them.
 HIDDEN = {'env': 'mark-env-0a1', 'token': 'mark-token-0a2', 'headers': 'mark-headers-0a3',
           'permissions': 'mark-permissions-0a4', 'nested': 'mark-nested-0a5', 'deep': 'mark-deep-0a6'}
@@ -71,6 +78,62 @@ def inventory_kit(folder, script):
 
 
 class ConfiguratrTests(unittest.TestCase):
+    def test_with_no_profile_key_the_page_reads_the_profile_of_the_pi_launcher(self):
+        server_modules()
+        import configuratr_page
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = Path(temp.name)
+        tenant_pi = home / '.pi/profiles/tenant-pi'
+        # No launcher: the default profile stays, so a computer with the profile tenant-pi keeps its page.
+        self.assertEqual(tenant_pi, configuratr_page.places({}, home)['profile'])
+        bin_dir, main = home / '.local/bin', home / '.pi/profiles/main'
+        bin_dir.mkdir(parents=True)
+        (bin_dir / 'main').write_text(f'#!/bin/sh\n# tenant-pi launcher: main\n# tenant-pi runtime: pi\n'
+                                      f'export PI_CODING_AGENT_DIR={main}\nexec /bin/true "$@"\n', encoding='utf-8')
+        (bin_dir / 'pi').symlink_to('main')
+        self.assertEqual(main, configuratr_page.places({}, home)['profile'])
+        # The profile key of the servr config wins.
+        other = str(home / 'other')
+        self.assertEqual(Path(other), configuratr_page.places({'configuratr': {'profile': other}}, home)['profile'])
+
+    def test_a_save_after_the_launcher_moves_to_another_profile_writes_nothing(self):
+        # Defect: each request resolves the profile again and the version covers only the bytes, so a confirmed save
+        # changes the settings of another profile with the same bytes.
+        server_modules()
+        import configuratr_write
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = Path(temp.name)
+        bin_dir = home / '.local/bin'
+        bin_dir.mkdir(parents=True)
+        before = {}
+        for name in ('main', 'other'):
+            profile = home / '.pi/profiles' / name
+            before[name] = write_json(profile / 'settings.json', {'defaultModel': SHOWN, 'theme': 'dark'})
+            (bin_dir / name).write_text(f'#!/bin/sh\n# tenant-pi launcher: {name}\n# tenant-pi runtime: pi\n'
+                                        f'export PI_CODING_AGENT_DIR={profile}\nexec /bin/true "$@"\n',
+                                        encoding='utf-8')
+        (bin_dir / 'pi').symlink_to('main')
+        body = {'file': 'pi', 'key': 'theme', 'value': 'light'}
+        files, _ = configuratr_write.paths({}, home)
+        version = configuratr_write.preview(files, home, body)['version']
+        (bin_dir / 'pi').unlink()
+        (bin_dir / 'pi').symlink_to('other')
+        files, _ = configuratr_write.paths({}, home)
+        self.assertEqual(home / '.pi/profiles/other/settings.json', files['pi'])
+        with self.assertRaises(configuratr_write.Refusal) as refused:
+            configuratr_write.save(files, home, {**body, 'version': version})
+        self.assertEqual(409, refused.exception.status)
+        for name, raw in before.items():
+            path = home / '.pi/profiles' / name / 'settings.json'
+            self.assertEqual(raw, path.read_bytes(), name)
+            self.assertEqual([], backups(path), name)
+        # A passing control: the version of the profile that the launcher selects now saves.
+        version = configuratr_write.preview(files, home, body)['version']
+        self.assertTrue(configuratr_write.save(files, home, {**body, 'version': version})['changed'])
+        self.assertEqual(before['main'], (home / '.pi/profiles/main/settings.json').read_bytes())
+
     def test_the_data_and_the_html_hold_no_key_of_the_never_list(self):
         server_modules()
         import configuratr_page
@@ -137,7 +200,7 @@ class ConfiguratrPageTests(PublicOrigin, unittest.TestCase):
         # public address the facts of the edit controls (the lock notes, the version token of the skills table).
         seed_settings(self.scratch.home)
         self.start()
-        inventory, explanation = '/api/v1/configuratr/inventory', '/api/v1/configuratr/explanations/x-claude-code'
+        inventory, explanation = '/api/v1/configuratr/inventory', '/api/v1/configuratr/explanations/x-other-skills'
         for path in (inventory, explanation):
             status, _, body = self.public(path)
             self.assertEqual(401, status, path)
@@ -161,7 +224,7 @@ class ConfiguratrPageTests(PublicOrigin, unittest.TestCase):
         self.assertNotIn('current', public['modelsFile'])
         for answer in (request(self.scratch.port, explanation), self.public(explanation, cookie=cookie)):
             self.assertEqual(200, answer[0])
-            self.assertEqual('x-claude-code', json.loads(answer[2])['id'])
+            self.assertEqual('x-other-skills', json.loads(answer[2])['id'])
 
 
 def write_json(path, data):
@@ -277,6 +340,10 @@ class ConfiguratrWriteTests(LocalWrites, unittest.TestCase):
                                'value': {'model': 'mark-new', 'thinking': 'low'}},
                   '"model": "mark-worker",\n        "thinking": "high"',
                   '"model": "mark-new",\n        "thinking": "low"'))
+        if 'claude' not in EDITION:
+            cases = ((self.herdr, {'file': 'herdr', 'key': 'roles', 'entry': 'worker.pi',
+                                   'value': {'model': 'mark-new', 'thinking': 'low'}},
+                      '"model": "mark-pi"', '"model": "mark-new",\n        "thinking": "low"'),)
         for path, body, old, new in cases:
             status, answer = self.write('preview', body, cookie)
             self.assertEqual(200, status, path.name)
@@ -327,6 +394,7 @@ def snapshot(folder):
             for entry in sorted(Path(folder).iterdir())}
 
 
+@unittest.skipUnless({'claude', 'agy'} <= set(EDITION), 'this edition has no Claude Code or no agy')
 class OffRecordSaveTests(unittest.TestCase):
     """The off record of a Save of Claude Code and agy rows, called in this process: a failed link step and a link in
     the folders of the record."""
@@ -421,6 +489,7 @@ class ConfiguratrSkillTests(LocalWrites, unittest.TestCase):
         self.assertEqual(self.pi_before, self.pi.read_bytes())
         self.assertEqual([], backups(self.pi))
 
+    @unittest.skipUnless('claude' in EDITION, 'this edition has no Claude Code')
     def test_a_link_save_removes_only_the_kit_link_and_a_locked_row_writes_nothing(self):
         # Defect: Save removes or replaces a Walkr copy, a real folder or a link to another place, a request with
         # such a row writes its other rows, or two kit skills with the same folder name link the first one and fail.
@@ -435,18 +504,22 @@ class ConfiguratrSkillTests(LocalWrites, unittest.TestCase):
                 body = {'changes': changes, 'version': self.version}
                 self.assertEqual(409, self.write(f'skills/{action}', body, self.cookie)[0], (action, changes))
         self.assert_nothing_written()
-        body = {'changes': [self.change('skills/mark-linked', 'claude', False),
-                            self.change('skills/mark-linked', 'agy', False)], 'version': self.version}
+        linked = {'claude': self.claude, 'agy': self.agy}
+        linked = {harness: place for harness, place in linked.items() if harness in EDITION}
+        body = {'changes': [self.change('skills/mark-linked', harness, False) for harness in linked],
+                'version': self.version}
         self.assertEqual(200, self.write('skills/preview', body, self.cookie)[0])
         self.assertEqual(self.places, {place: snapshot(place) for place in self.places})
         status, answer = self.write('skills/save', body, self.cookie)
         self.assertEqual(200, status)
         self.assertEqual([], json.loads(answer)['failed'])
-        for place in (self.claude, self.agy):
+        for place in self.places:
+            if place not in linked.values():
+                self.assertEqual(self.places[place], snapshot(place), place)
+        for place in linked.values():
             expected = dict(self.places[place])
             del expected['mark-linked']
             self.assertEqual(expected, snapshot(place), place)
-        self.assertEqual(self.places[self.agents], snapshot(self.agents))
         self.assertEqual(self.pi_before, self.pi.read_bytes())
 
     def test_a_skill_outside_the_kit_list_or_a_path_value_writes_nothing(self):
@@ -495,6 +568,149 @@ class ConfiguratrSkillTests(LocalWrites, unittest.TestCase):
 
 
 
+class EditionAgreementTests(unittest.TestCase):
+    """Servr and the herdr skill read the same marker files: in each edition they name the same harnesses, so the
+    page offers no harness that the herdr scripts refuse."""
+
+    def test_servr_and_the_herdr_skill_name_the_same_harnesses(self):
+        skill = Path(__file__).resolve().parents[1].joinpath(*edition.MARKERS).parent
+        with tempfile.TemporaryDirectory() as temp:
+            for markers in ((), ('harness_claude.py',), ('harness_agy.py',), ('harness_claude.py', 'harness_agy.py')):
+                with self.subTest(markers=markers):
+                    kit = Path(temp) / '-'.join(('kit',) + markers)
+                    folder = kit.joinpath(*edition.MARKERS)
+                    shutil.copytree(skill, folder.parent, ignore=shutil.ignore_patterns(
+                        'tests', '__pycache__', 'harness_claude.py', 'harness_agy.py'))
+                    for marker in markers:
+                        (folder / marker).write_text('')
+                    herdr = subprocess.run([sys.executable, '-B', '-c', 'import _common; print(*_common.EDITION_HARNESSES)'],
+                                           cwd=folder, capture_output=True, text=True, timeout=60, check=True)
+                    self.assertEqual(list(edition.harnesses(kit)), herdr.stdout.split())
+
+
+class CoreEditionTests(unittest.TestCase):
+    """The core edition: a kit of the server without the folders of Claude Code and agy. The page offers only Pi, and the
+    server refuses each write for Claude Code or agy, also when a file of the home holds or names one."""
+
+    def setUp(self):
+        server_modules()
+        import configuratr_page
+        import configuratr_skills
+        import configuratr_write
+        self.page, self.skills, self.write = configuratr_page, configuratr_skills, configuratr_write
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name).resolve()
+        self.kit = skill_kit(self.home / 'kit')
+        self.config = {'configuratr': {'kit': str(self.kit)}}
+        core = self.home / 'core-kit'
+        core.mkdir()
+        patcher = unittest.mock.patch.object(edition, 'KIT', core)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        home = self.home
+        paths = {'claude': home / '.claude/settings.json', 'agy': home / '.gemini/antigravity-cli/settings.json',
+                 'pi': home / '.pi/profiles/tenant-pi/settings.json', 'herdr': home / '.config/herdr-skill/models.json'}
+        self.before = {
+            paths['claude']: write_json(paths['claude'], {'model': SHOWN, 'theme': 'dark'}),
+            paths['agy']: write_json(paths['agy'], {'model': SHOWN}),
+            paths['pi']: write_json(paths['pi'], {'defaultModel': SHOWN, 'theme': 'dark'}),
+            paths['herdr']: write_json(paths['herdr'], {'roles': {
+                'worker': {'claude': {'model': 'mark-worker'}, 'pi': {'model': 'mark-pi'}},
+                'reviewer': {'slots': {'1': {'harness': 'claude', 'model': 'mark-slot'}}}}}),
+        }
+        for place in ('.claude/skills', '.gemini/config/skills'):
+            (home / place).mkdir(parents=True)
+            (home / place / 'mark-linked').symlink_to(self.kit / 'skills/mark-linked')
+
+    def test_a_slot_that_holds_a_harness_outside_the_edition_is_taken(self):
+        # Defect: the page of the core hid a saved Claude Code or agy reviewer slot, and a Pi value or a removal of the
+        # same slot number dropped it from the file; the preview showed its old value.
+        files, home = self.write.paths(self.config, self.home)
+        path = files['herdr']
+        raw = write_json(path, {'roles': {'reviewer': {'slots': {
+            '1': {'harness': 'claude', 'model': 'mark-slot'}, '3': {'harness': 'agy', 'model': 'mark-agy'}}}}})
+        for entry in ('slot.1', 'slot.3'):
+            for value in ({'harness': 'pi', 'model': 'mark-new'}, None):
+                for action in (self.write.preview, self.write.save):
+                    body = {'file': 'herdr', 'key': 'roles', 'entry': entry, 'value': value}
+                    with self.subTest(entry=entry, value=value, action=action.__name__), \
+                            self.assertRaises(self.write.Refusal) as caught:
+                        token = self.write.version(path, raw)
+                        action(files, home, {**body, 'version': token} if action is self.write.save else body)
+                    self.assertEqual(409, caught.exception.status)
+                    self.assertNotIn('mark-', str(caught.exception))
+        self.assertEqual(raw, path.read_bytes())
+        self.assertEqual([], backups(path))
+        # A free slot takes a Pi value, so the refusal is of the taken slots only.
+        free = {'file': 'herdr', 'key': 'roles', 'entry': 'slot.2', 'value': {'harness': 'pi', 'model': 'mark-new'}}
+        self.assertTrue(self.write.save(files, home, {**free, 'version': self.write.version(path, raw)})['changed'])
+
+    def test_a_write_for_a_harness_outside_the_edition_is_refused_and_writes_nothing(self):
+        # Defect: a page of the core edition offers Claude Code or agy, or a request writes a settings file, a Herdr
+        # entry or a skill link of them, because the file exists or names the harness.
+        files, home = self.write.paths(self.config, self.home)
+        for body in ({'file': 'claude', 'key': 'theme', 'value': 'light'},
+                     {'file': 'agy', 'key': 'model', 'value': 'mark-other'},
+                     {'file': 'herdr', 'key': 'roles', 'entry': 'worker.claude', 'value': {'model': 'mark-new'}},
+                     {'file': 'herdr', 'key': 'roles', 'entry': 'slot.1',
+                      'value': {'harness': 'claude', 'model': 'mark-new'}},
+                     {'file': 'herdr', 'key': 'roles', 'entry': 'slot.2', 'value': {'harness': 'agy', 'model': 'x'}}):
+            for action in (self.write.preview, self.write.save):
+                with self.assertRaises(self.write.Refusal, msg=body) as caught:
+                    action(files, home, {**body, 'version': '0' * 64} if action is self.write.save else body)
+                self.assertEqual(400, caught.exception.status, body)
+        version = self.skills.read(self.config, self.home)['version']
+        for harness in ('claude', 'agy'):
+            body = {'changes': [{'skill': 'skills/mark-linked', 'harness': harness, 'on': False}], 'version': version}
+            for action in (self.skills.preview, self.skills.save):
+                with self.assertRaises(self.write.Refusal, msg=harness):
+                    action(self.config, body, self.home)
+        for path, raw in self.before.items():
+            self.assertEqual(raw, path.read_bytes(), path.name)
+            self.assertEqual([], backups(path), path.name)
+        for place in ('.claude/skills', '.gemini/config/skills'):
+            self.assertTrue((self.home / place / 'mark-linked').is_symlink(), place)
+        # A Pi write goes through, so the refusals above are not a refusal of each write.
+        self.assertTrue(self.write.preview(files, home, {'file': 'pi', 'key': 'theme', 'value': 'light'})['changed'])
+        # The page offers only the Pi column, so it draws no control that the server refuses.
+        data = self.page.gather(self.config, self.page.Inventory(run=lambda kit, profile: {'items': {}, 'error': None}),
+                                home=self.home)
+        answer = self.page.inventory(self.skills.annotate(data, self.config, self.home), True)
+        self.assertEqual(['pi'], [harness['id'] for harness in answer['harnesses']])
+        self.assertEqual(['pi'], [block['harness'] for block in answer['settings']])
+        self.assertEqual(['pi'], answer['choices']['herdrHarnesses'])
+        self.assertEqual([], [skill['path'] for skill in answer['skills'] if set(skill['links']) != {'pi'}])
+        self.assertEqual(['worker.pi'], [entry['entry'] for entry in answer['modelsFile']['current']])
+
+
+    def test_the_core_page_shows_no_module_of_claude_code_or_agy_and_reads_none_of_their_skill_places(self):
+        # Defect: the Modules block or the explanations of the core edition offer the agy or Claude Code module, or
+        # the skills table lists ~/.claude/skills or ~/.gemini/config/skills of the home.
+        write_json(self.kit / 'config/catalog.json', {'groups': [{'id': 'g', 'title': 'Group'}], 'items': [
+            {'name': 'agy', 'group': 'g'}, {'name': 'claude-code-plugin', 'group': 'g'},
+            {'name': 'claude-aws-plugins', 'group': 'g'},
+            {'name': 'mark-module', 'group': 'g', 'when_on': 'Pi gets it. Claude Code gets it too. With agy too, agy gets it.'}]})
+        read = []
+        real_entries = self.page.entries
+
+        def entries(folder):
+            read.append(Path(folder))
+            return real_entries(folder)
+        with unittest.mock.patch.object(self.page, 'entries', entries):
+            data = self.page.gather(self.config, self.page.Inventory(
+                run=lambda kit, profile: {'items': {}, 'error': None}), home=self.home)
+            self.skills.annotate(data, self.config, self.home)
+        self.assertEqual([['mark-module']], [[row['name'] for row in group['items']] for group in data['groups']])
+        self.assertEqual(['x-mark-module'], [one['id'] for one in data['explanations'] if one['id'].startswith('x-m')
+                                             or one['name'] in ('agy', 'claude-code-plugin', 'claude-aws-plugins')])
+        self.assertEqual(['x-mark-module'], [one['id'] for one in self.page.explanation_list(self.config, self.home)
+                                             if one['name'] in ('agy', 'claude-code-plugin', 'claude-aws-plugins',
+                                                                'mark-module')])
+        self.assertEqual(['Pi gets it.'], [one['when_on'] for one in data['explanations'] if one['name'] == 'mark-module'])
+        for place in ('.claude', '.gemini'):
+            self.assertEqual([], [folder for folder in read if (self.home / place) in (folder, *folder.parents)], place)
+
 # A slug of the artifactr slug rule (32 characters of letters, digits, _ and -) that no store of a test holds.
 UNKNOWN_SLUG = 'markSnapshotSlug' + '0' * 16
 
@@ -509,8 +725,8 @@ class ConfiguratrSnapshotRouteTests(LocalWrites, unittest.TestCase):
 
     def setUp(self):
         super().setUp()
-        self.claude = self.scratch.home / '.claude' / 'settings.json'
-        self.before = write_json(self.claude, {'model': SHOWN, 'theme': 'dark'})
+        self.pi = self.scratch.home / '.pi' / 'profiles' / 'tenant-pi' / 'settings.json'
+        self.before = write_json(self.pi, {'defaultModel': SHOWN, 'theme': 'dark'})
         self.start()
         self.origin_local = f'http://127.0.0.1:{self.scratch.port}'
 
@@ -543,12 +759,12 @@ class ConfiguratrSnapshotRouteTests(LocalWrites, unittest.TestCase):
         # Defect: a failed upload undoes or fails the save of the edit form.
         self.set_snapshot(UNKNOWN_SLUG)
         cookie = self.local_cookie()
-        body = {'file': 'claude', 'key': 'theme', 'value': 'light'}
+        body = {'file': 'pi', 'key': 'theme', 'value': 'light'}
         status, answer = self.write('preview', body, cookie)
         self.assertEqual(200, status, answer)
         status, answer = self.write('save', {**body, 'version': json.loads(answer)['version']}, cookie)
         self.assertEqual(200, status, answer)
-        self.assertEqual(self.before.decode().replace('"dark"', '"light"'), self.claude.read_text())
+        self.assertEqual(self.before.decode().replace('"dark"', '"light"'), self.pi.read_text())
         snapshot = json.loads(answer)['snapshot']
         self.assertFalse(snapshot['ok'])
         self.assertIsInstance(snapshot['reason'], str)

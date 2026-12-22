@@ -89,6 +89,9 @@ function localTime(value, fallback = "unknown") {
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
 }
 
+const currentFrameUrl = (frames, sessionId, itemId, optionId = "preview") =>
+  `${frames}/${sessionId}/${encodeURIComponent(itemId)}/${encodeURIComponent(optionId)}`;
+
 function sanitizeDraftPickr(list) {
   if (!Array.isArray(list)) return [];
   const seen = new Set();
@@ -97,9 +100,12 @@ function sanitizeDraftPickr(list) {
     if (out.length >= PICKR_LIMITS.marks) break;
     if (!item || typeof item !== "object" || typeof item.path !== "string" || !item.path || typeof item.component !== "string" || !item.component || typeof item.comment !== "string" || !item.comment.trim()) continue;
     const partPath = item.path.slice(0, PICKR_LIMITS.path);
-    if (seen.has(partPath)) continue;
-    seen.add(partPath);
+    if (item.optionId !== undefined && typeof item.optionId !== "string") continue;
+    const key = JSON.stringify([item.optionId, partPath]);
+    if (seen.has(key)) continue;
+    seen.add(key);
     out.push({
+      ...(item.optionId !== undefined ? { optionId: item.optionId } : {}),
       component: String(item.component).slice(0, PICKR_LIMITS.component),
       path: partPath,
       comment: item.comment,
@@ -111,6 +117,7 @@ function sanitizeDraftPickr(list) {
 
 function payloadPickr(list) {
   return sanitizeDraftPickr(list).map((item) => ({
+    ...(item.optionId !== undefined ? { optionId: item.optionId } : {}),
     component: item.component,
     path: item.path,
     comment: item.comment.trim().slice(0, PICKR_LIMITS.comment),
@@ -140,9 +147,10 @@ function itemValidation(item, draft) {
   const hasOption = Boolean(draft.pick && draft.pick !== CUSTOM_PICK && item.options?.some((opt) => opt.optionId === draft.pick));
   const isCustom = draft.pick === CUSTOM_PICK;
   const canPrimary = hasOption || (isCustom && Boolean(comment));
-  const canRevise = hasOption || Boolean(comment);
+  const canRevise = hasOption || Boolean(comment || marks.length);
   let hint = "";
   if (!canPrimary && !canRevise) hint = "Pick an option, or choose Custom and write a comment.";
+  else if (!canPrimary && marks.length && item.actions?.endsWith("-revise")) hint = "Your marks are enough for Another round. To submit, pick an option or write a custom answer.";
   else if (!canPrimary) hint = "Pick an option, or write a comment for your custom answer.";
   return { canPrimary, canRevise, hint };
 }
@@ -158,15 +166,17 @@ function primaryDecisionOf(actions) {
   return actions.startsWith("accept") ? "accept" : "submit";
 }
 
+const itemRound = (item) => (item.rounds?.length ?? 0) + 1;
+
 function makeResponsePayload(item, draft, decision) {
-  const round = (item.rounds?.length ?? 0) + 1;
+  const round = itemRound(item);
   const comment = (draft.comment ?? "").trim();
-  if (item.kind === "component") {
-    const pickr = payloadPickr(draft.pickr);
-    return { itemId: item.itemId, round, decision, ...(comment ? { comment } : {}), ...(pickr.length ? { pickr } : {}) };
+  const pickr = payloadPickr(draft.pickr);
+  const response = { itemId: item.itemId, round, decision, ...(comment ? { comment } : {}), ...(pickr.length ? { pickr } : {}) };
+  if (item.kind !== "component") {
+    response.pick = draft.pick && draft.pick !== CUSTOM_PICK && item.options?.some((opt) => opt.optionId === draft.pick) ? draft.pick : null;
   }
-  const pick = draft.pick && draft.pick !== CUSTOM_PICK && item.options?.some((opt) => opt.optionId === draft.pick) ? draft.pick : null;
-  return { itemId: item.itemId, round, decision, pick, ...(comment ? { comment } : {}) };
+  return response;
 }
 
 function pendingFor(v, itemId, optionId = null) {
@@ -342,6 +352,8 @@ function wallWidths(view, order) {
   return order.wall.map((id) => (order.wall.length === 1 ? "full" : tileWidthOf(byId.get(id))));
 }
 
+const doneTitle = (view, order) => `Done · ${order.done.length} of ${view.items.length}`;
+
 /**
  * Build the layout surface (`fb-layout`): the board (outcome, wall, empty line, Done heading, Done stack) and the dock
  * (receipt and batch) below it. Each item has one slot `slot-<index>`, in tile order; a wall slot carries its width.
@@ -372,7 +384,7 @@ export function layoutMessages(view, order = tileOrder(view)) {
     { id: "dock", component: "Row", align: "center", children: ["receipt", "batch"] },
     { id: "root", component: "Column", children: ["board", "dock"] },
   );
-  return surfaceMsg("fb-layout", components, { doneTitle: `Done · ${order.done.length} of ${view.items.length}` });
+  return surfaceMsg("fb-layout", components, { doneTitle: doneTitle(view, order) });
 }
 
 /** Build the A2UI components for one archived past round (inline in an item surface or in its own overflow surface). */
@@ -473,7 +485,7 @@ function appendPastRound(components, chunks, v, item, entry, { frames, prefix, h
       );
       optCardIds.push(`${op}-card`);
     }
-    if (entry.response.pick === null) {
+    if (entry.response.pick === null && entry.response.comment) {
       const cp = `${p}-oc`;
       components.push(
         { id: `${cp}-lbl`, component: "Text", text: "Custom / another direction", variant: "h4" },
@@ -501,7 +513,7 @@ function appendPastRound(components, chunks, v, item, entry, { frames, prefix, h
   const ownerHeadKids = [`${p}-dec`];
   const decTone = entry.response.decision === "another-round" ? "pill-warn" : "pill-ok";
   components.push({ id: `${p}-dec`, component: "Text", text: DECISION_LABELS[entry.response.decision] || entry.response.decision, ...ext({ [A2UI_DISPLAY]: decTone }) });
-  if (item.kind !== "component") {
+  if (item.kind !== "component" && (entry.response.pick || entry.response.comment)) {
     const pickedLabel = entry.response.pick
       ? entry.options?.find((opt) => opt.optionId === entry.response.pick)?.label ?? entry.response.pick
       : "Custom";
@@ -518,26 +530,30 @@ function appendPastRound(components, chunks, v, item, entry, { frames, prefix, h
     components.push({ id: `${p}-comment`, component: "Text", text: entry.response.comment });
     ownerKids.push(`${p}-comment`);
   }
-  if (Array.isArray(entry.response.pickr) && entry.response.pickr.length > 0) {
-    const count = entry.response.pickr.length;
-    const lines = entry.response.pickr.map((mark) => {
-      const note = mark.comment ? `\n  ${mark.comment}` : "";
-      return `${mark.path}${note}`;
-    }).join("\n");
-    components.push({ id: `${p}-pickr-head`, component: "Text", text: `Pickr marks (${count})`, variant: "caption" });
-    ownerKids.push(`${p}-pickr-head`);
-    if (lines.length <= CHUNK_CHARS) {
-      components.push({ id: `${p}-pickr-list`, component: "Text", text: lines });
-      ownerKids.push(`${p}-pickr-list`);
-    } else {
-      components.push({ id: `${p}-pickr-chunks`, component: "Column", children: [] });
-      ownerKids.push(`${p}-pickr-chunks`);
-      chunks.push({ slotId: `${p}-pickr-chunks`, surfaces: textChunkSurfaces(`fb-c-${index}-${p}-pk`, lines, null) });
-    }
-  }
+  appendSavedMarks(components, chunks, ownerKids, entry.response.pickr, index, p);
   components.push({ id: `${p}-owner`, component: "Column", children: ownerKids, ...ext({ [A2UI_CHAT_ROLE]: "owner" }) });
 
   return [`${p}-agent`, `${p}-owner`];
+}
+
+function appendSavedMarks(components, chunks, ownerKids, marks, index, p) {
+  if (!Array.isArray(marks) || !marks.length) return;
+  const count = marks.length;
+  const lines = marks.map((mark) => {
+    const note = mark.comment ? `\n  ${mark.comment}` : "";
+    const option = mark.optionId ? `${mark.optionId}: ` : "";
+    return `${option}${mark.path}${note}`;
+  }).join("\n");
+  components.push({ id: `${p}-pickr-head`, component: "Text", text: `Pickr marks (${count})`, variant: "caption" });
+  ownerKids.push(`${p}-pickr-head`);
+  if (lines.length <= CHUNK_CHARS) {
+    components.push({ id: `${p}-pickr-list`, component: "Text", text: lines });
+    ownerKids.push(`${p}-pickr-list`);
+  } else {
+    components.push({ id: `${p}-pickr-chunks`, component: "Column", children: [] });
+    ownerKids.push(`${p}-pickr-chunks`);
+    chunks.push({ slotId: `${p}-pickr-chunks`, surfaces: textChunkSurfaces(`fb-c-${index}-${p}-pk`, lines, null) });
+  }
 }
 
 function buildPastRoundSurface(v, item, entry, { frames, surfaceId, hasValidFrames, index }) {
@@ -598,7 +614,10 @@ function positionsOf(view) {
   return new Map(requestOrder(view).map((idx, at) => [view.items[idx].itemId, at + 1]));
 }
 
-function headPills(components, v, item, { tile, fresh, position, total }) {
+const positionText = (position, total) => `${position} of ${total}`;
+
+function headPills(components, dataModel, v, item, { tile, fresh, position, total }) {
+  dataModel.position = positionText(position, total);
   const ids = [];
   const pill = (id, text, display) => {
     components.push({ id, component: "Text", text, ...ext({ [A2UI_DISPLAY]: display }) });
@@ -616,7 +635,7 @@ function headPills(components, v, item, { tile, fresh, position, total }) {
   }
   if (fresh) pill("new-pill", "New round", "pill-accent");
   components.push(
-    { id: "pos", component: "Text", text: `${position} of ${total}`, variant: "caption" },
+    { id: "pos", component: "Text", text: pathRef("position"), variant: "caption" },
     { id: "pills", component: "Row", align: "center", children: [...ids, "pos"] },
   );
   return "pills";
@@ -672,7 +691,7 @@ function winnerRow(components, dataModel, item, draft) {
  * while the item is open and not read-only. Returns the body IDs, the zoom row of an HTML preview and the composer flag.
  */
 function bodyParts(v, item, index, o, { inline, components, chunks, pastSurfaces, zoomTargets, dataModel, readOnly = false, lean = false }) {
-  const { frames, hasValidFrames, locked = false, openCount = 1, zoomState = {} } = o;
+  const { frames, hasValidFrames, locked = false, zoomState = {} } = o;
   const ids = [];
   // A lean build leaves out the earlier rounds (see openMessages).
   const pastRounds = Array.isArray(item.rounds) && !lean ? item.rounds : [];
@@ -706,7 +725,7 @@ function bodyParts(v, item, index, o, { inline, components, chunks, pastSurfaces
         dataModel.previewZoom = zoomState.preview?.label ?? "Fit";
         zoomRow = zoomControls("preview", "preview", "previewZoom", components, { fit: true });
         zoomTargets.push({ key: "preview", wrapId: "preview-wrap", prefix: "preview", percentKey: "previewZoom", label: item.title, fit: true, fitContent: fitsContent(item.preview) });
-        const src = `${frames}/${v.sessionId}/${encodeURIComponent(item.itemId)}/preview`;
+        const src = currentFrameUrl(frames, v.sessionId, item.itemId);
         components.push(
           { id: "preview-frame", component: "WalkrFrame", label: shortLabel(item.title), frame: src, ...ext({ [A2UI_PICKR]: true }) },
           { id: "preview-wrap", component: "Column", children: ["preview-frame"], ...frameHeight(item.preview) },
@@ -728,7 +747,7 @@ function bodyParts(v, item, index, o, { inline, components, chunks, pastSurfaces
       components.push({ id: "explanation", component: "Text", text: item.explanation });
       ids.push("explanation");
     }
-    const activePick = answered ? (item.response.pick ?? CUSTOM_PICK) : activeDraft.pick;
+    const activePick = answered ? (item.response.pick ?? (item.response.comment ? CUSTOM_PICK : null)) : activeDraft.pick;
     dataModel.pick = activePick ? [activePick] : [];
     dataModel.pickLocked = answered || locked || readOnly;
 
@@ -750,32 +769,30 @@ function bodyParts(v, item, index, o, { inline, components, chunks, pastSurfaces
         bodyKids.push(`opt-exp-${optIdx}`);
       }
       if (opt.overview) {
+        const openOverview = item.status === "open" && !answered && !readOnly;
         const ovBarKids = [`ov-lbl-${optIdx}`];
         components.push({ id: `ov-lbl-${optIdx}`, component: "Text", text: "Concept overview", variant: "caption" });
         const ovKids = [`ov-bar-${optIdx}`];
         if (opt.overview.format === "html" && hasValidFrames) {
           const key = `ov-${optIdx}`;
           const percentKey = `ovZoom${optIdx}`;
-          const fitOverview = !answered && !readOnly;
           dataModel[percentKey] = zoomState[key]?.label ?? "100%";
           const zRow = zoomControls(`ov${optIdx}`, key, percentKey, components);
           ovBarKids.push(zRow);
-          zoomTargets.push({ key, wrapId: `ov-wrap-${optIdx}`, prefix: `ov${optIdx}`, percentKey, label: `${opt.label} concept overview`, fit: false, fitOverview });
-          const src = `${frames}/${v.sessionId}/${encodeURIComponent(item.itemId)}/${encodeURIComponent(opt.optionId)}`;
+          zoomTargets.push({ key, wrapId: `ov-wrap-${optIdx}`, prefix: `ov${optIdx}`, percentKey, label: `${opt.label} concept overview`, fit: false, fitOverview: openOverview });
+          const src = currentFrameUrl(frames, v.sessionId, item.itemId, opt.optionId);
           components.push(
-            { id: `ov-frame-${optIdx}`, component: "WalkrFrame", label: shortLabel(`${opt.label} concept overview`), frame: src, ...(fitOverview ? ext({ [A2UI_FIT_OVERVIEW]: true }) : {}) },
+            { id: `ov-frame-${optIdx}`, component: "WalkrFrame", label: shortLabel(`${opt.label} concept overview`), frame: src, ...(openOverview ? ext({ [A2UI_PICKR]: true, [A2UI_FIT_OVERVIEW]: true }) : {}) },
             { id: `ov-wrap-${optIdx}`, component: "Column", children: [`ov-frame-${optIdx}`], ...frameHeight(opt.overview) },
           );
           ovKids.push(`ov-wrap-${optIdx}`);
         } else if (opt.overview.format !== "html") {
-          if (opt.overview.content.length <= CHUNK_CHARS) {
-            components.push({ id: `ov-text-${optIdx}`, component: "Text", text: opt.overview.content, ...ext({ [A2UI_DISPLAY]: "code" }) });
-            ovKids.push(`ov-text-${optIdx}`);
-          } else {
-            components.push({ id: `ov-chunks-${optIdx}`, component: "Column", children: [] });
-            ovKids.push(`ov-chunks-${optIdx}`);
-            chunks.push({ slotId: `ov-chunks-${optIdx}`, surfaces: textChunkSurfaces(`fb-ov-${index}-${optIdx}`, opt.overview.content, "code") });
-          }
+          components.push({ id: `ov-stage-${optIdx}`, component: "Column", children: [] });
+          ovKids.push(`ov-stage-${optIdx}`);
+        }
+        if (openOverview) {
+          components.push({ id: `ov-pickr-${optIdx}`, component: "Column", children: [] });
+          ovKids.push(`ov-pickr-${optIdx}`);
         }
         components.push(
           { id: `ov-bar-${optIdx}`, component: "Row", justify: "spaceBetween", align: "center", children: ovBarKids },
@@ -869,7 +886,7 @@ function bodyParts(v, item, index, o, { inline, components, chunks, pastSurfaces
       text: DECISION_LABELS[item.response.decision] || item.response.decision,
       ...ext({ [A2UI_DISPLAY]: decTone }),
     });
-    if (item.kind !== "component") {
+    if (item.kind !== "component" && (item.response.pick || item.response.comment)) {
       const pickedLabel = item.response.pick
         ? item.options?.find((opt) => opt.optionId === item.response.pick)?.label ?? item.response.pick
         : "Custom";
@@ -885,6 +902,7 @@ function bodyParts(v, item, index, o, { inline, components, chunks, pastSurfaces
       components.push({ id: "curr-comment", component: "Text", text: item.response.comment });
       ownerKids.push("curr-comment");
     }
+    if (item.kind !== "component") appendSavedMarks(components, chunks, ownerKids, item.response.pickr, index, "curr");
     components.push({ id: "curr-owner", component: "Column", children: ownerKids, ...ext({ [A2UI_CHAT_ROLE]: "owner" }) });
     ids.push("curr-owner");
     return { ids, zoomRow, composer: false };
@@ -914,8 +932,8 @@ function bodyParts(v, item, index, o, { inline, components, chunks, pastSurfaces
     }),
   });
 
-  const multiActionable = openCount > 1 || v.items.filter((entry) => entry.status === "open" && !entry.response).length > 1;
-  if (item.kind === "component" && multiActionable) {
+  // An append can make a single item part of a batch. Show the checkbox in refreshItemState without a remount.
+  if (item.kind === "component") {
     dataModel.includeBatch = Boolean(activeDraft.includeBatch);
     components.push({
       id: "include",
@@ -968,7 +986,7 @@ function withOverflow(item, build) {
 function foldedMessages(v, item, o) {
   const components = [];
   const dataModel = { draftState: draftStateOf(item, o.draft) };
-  const kids = [headPills(components, v, item, o)];
+  const kids = [headPills(components, dataModel, v, item, o)];
   const trail = trailRow(components, v, item);
   if (trail) kids.push(trail);
   kids.push(titleButton(components, item, "h3", false));
@@ -1010,7 +1028,7 @@ function openBuild(v, item, index, o, lean) {
     const zoomTargets = [];
     const dataModel = { draftState: draftStateOf(item, o.draft) };
     const body = bodyParts(v, item, index, o, { inline, components, chunks, pastSurfaces, zoomTargets, dataModel, lean });
-    const headKids = [headPills(components, v, item, o)];
+    const headKids = [headPills(components, dataModel, v, item, o)];
     const trail = trailRow(components, v, item);
     if (trail) headKids.push(trail);
     titleButton(components, item, "h2", true);
@@ -1200,7 +1218,6 @@ export function feedbackSurfaceMessages(view, { drafts = {}, batchNote = "", loc
       draft: drafts[item.itemId] ?? EMPTY_DRAFT,
       locked,
       frames,
-      openCount: openItems.length,
       ...tileStateOf(item, order),
       position: positions.get(item.itemId),
       total: view.items.length,
@@ -1528,8 +1545,7 @@ export function createFeedbackView(win, container, actions) {
     for (const item of nextView.items) {
       const d = drafts[item.itemId];
       if (!d) continue;
-      const currentRound = (item.rounds?.length ?? 0) + 1;
-      if (item.response || (d.round !== undefined && d.round !== currentRound)) {
+      if (item.response || (d.round !== undefined && d.round !== itemRound(item))) {
         delete drafts[item.itemId];
         changed = true;
       }
@@ -1544,7 +1560,8 @@ export function createFeedbackView(win, container, actions) {
 
   const entryOf = (itemId) => itemHosts.find((entry) => entry?.itemId === itemId) ?? null;
   const boardNode = () => (layoutHost ? part(layoutHost.node, "board") : null);
-  const keptKeyOf = (item) => `${item.itemId}#${(item.rounds?.length ?? 0) + 1}`;
+  const editingItemId = () => actions.pickrEditing?.()?.split("/")[0];
+  const keptKeyOf = (item) => `${item.itemId}#${itemRound(item)}`;
   const scrollerOf = (entry) => part(entry.host.node, "body") ?? part(entry.host.node, "thread");
 
   // Keep the zoom, the body scroll, the open folds and any owner-dragged overview heights of an unfolded tile, so a new mount puts them back.
@@ -1567,19 +1584,20 @@ export function createFeedbackView(win, container, actions) {
     });
   }
 
-  function closeEntry(entry) {
+  function releaseItemHost(idx) {
+    const entry = itemHosts[idx];
+    if (!entry) return;
+    captureEntry(entry);
     for (const undo of entry.cleanup.splice(0)) undo();
     for (const sub of entry.subHosts) sub.close();
     entry.host.close();
+    itemHosts[idx] = undefined;
   }
 
   function releaseItemHosts() {
     if (itemHosts.some(Boolean)) actions.pickrClear?.();
-    for (const entry of itemHosts.splice(0)) {
-      if (!entry) continue;
-      captureEntry(entry);
-      closeEntry(entry);
-    }
+    for (const idx of itemHosts.keys()) releaseItemHost(idx);
+    itemHosts.length = 0;
   }
 
   function releaseOutcome() {
@@ -1590,6 +1608,7 @@ export function createFeedbackView(win, container, actions) {
   }
 
   function releaseAll() {
+    if (!layoutHost) return;
     releaseItemHosts();
     batchHost?.close();
     batchHost = null;
@@ -1688,8 +1707,8 @@ export function createFeedbackView(win, container, actions) {
     else return;
     applyZoom(entry, target);
     if (target.fitContent) fitPreview(entry, target);
-    if (target.key === "preview") actions.pickrLayout?.();
-    else if (target.fitOverview) fitOverview(entry, target);
+    if (target.fitOverview) fitOverview(entry, target);
+    actions.pickrLayout?.();
   }
 
   /**
@@ -1746,12 +1765,15 @@ export function createFeedbackView(win, container, actions) {
     }
   }
 
-  function refreshItemState(entry, item) {
+  function refreshItemState(entry, item, position) {
     const open = item.status === "open" && !item.response;
     const d = open ? getDraft(item.itemId) : EMPTY_DRAFT;
     const patch = {};
     const draftState = draftStateOf(item, d);
+    const now = part(entry.host.node, "now");
+    if (now) now.hidden = order.active !== item.itemId;
     if (entry.tile !== "done") {
+      if (position !== undefined) patch.position = positionText(position, view.items.length);
       const line = winnerLine(item, d);
       Object.assign(patch, { draftState, wLead: line.lead, wLabel: line.label, wRest: line.rest });
     }
@@ -1915,43 +1937,37 @@ export function createFeedbackView(win, container, actions) {
     refreshDock();
   }
 
-  function itemSignature(v, item, frames, state, position, isFresh) {
+  // An open tile can become active without replacing its document. Only the Now pill changes.
+  const surfaceTile = (state) => state.tile === "open" ? "active" : state.tile;
+
+  // Position and total change on append. They are data bindings, not changes to the tile's document.
+  function itemSignature(v, item, frames, state, isFresh) {
     return JSON.stringify([
       v.sessionId,
       item,
       pendingFor(v, item.itemId),
       (item.options ?? []).map((opt) => pendingFor(v, item.itemId, opt.optionId)),
       frames,
-      state.tile,
+      surfaceTile(state),
       state.expanded,
-      position,
-      v.items.length,
       isFresh,
     ]);
   }
 
-  function renderPreviewBlocks(parent, item, index, subHosts) {
+  function renderPickrBlocks(parent, block, prefix, root, subHosts) {
     const runs = doc.createElement("div");
-    runs.className = `fb-preview-blocks a2-reading format-${item.preview.format}`;
+    runs.className = `fb-preview-blocks a2-reading format-${block.format}`;
     parent.append(runs);
     let blockIdx = 0;
-    renderTextBlocks(doc, runs, item.preview.content, (target, _block, slice) => {
-      const prefix = `fb-c-${index}-${blockIdx++}`;
-      for (const messages of textChunkSurfaces(prefix, slice, null)) subHosts.push(mount(doc, target, messages));
-    }, "preview");
+    renderTextBlocks(doc, runs, block.content, (target, _block, slice) => {
+      for (const messages of textChunkSurfaces(`${prefix}-${blockIdx++}`, slice, null)) subHosts.push(mount(doc, target, messages));
+    }, root);
     return runs;
   }
 
-  function mountItem(v, item, idx, slot, { openCount, state, position }) {
-    const existing = itemHosts[idx];
-    let prevFocus = null;
-    if (existing) {
-      prevFocus = focusOf(doc, existing.host.node);
-      captureEntry(existing);
-      actions.pickrDetach?.(existing.itemId);
-      closeEntry(existing);
-      itemHosts[idx] = undefined;
-    }
+  function mountItem(v, item, idx, slot, { state, position }) {
+    const prevFocus = focusOf(doc, itemHosts[idx]?.host.node);
+    releaseItemHost(idx);
 
     const open = item.status === "open" && !item.response;
     const keptKey = keptKeyOf(item);
@@ -1961,9 +1977,8 @@ export function createFeedbackView(win, container, actions) {
       draft: open ? getDraft(item.itemId) : EMPTY_DRAFT,
       locked: currentLocked,
       frames: currentFrames,
-      openCount,
       zoomState,
-      tile: state.tile,
+      tile: surfaceTile(state),
       expanded: state.expanded,
       position,
       total: v.items.length,
@@ -1974,13 +1989,13 @@ export function createFeedbackView(win, container, actions) {
     const subHosts = [];
     const entry = {
       itemId: item.itemId,
-      key: itemSignature(v, item, currentFrames, state, position, fresh.has(item.itemId)),
+      key: itemSignature(v, item, currentFrames, state, fresh.has(item.itemId)),
       host: null,
       subHosts,
       zoom,
       targets: built.zoomTargets,
       keptKey,
-      tile: state.tile,
+      tile: surfaceTile(state),
       expanded: state.expanded,
       overviewWraps: new Map(),
       cleanup: [],
@@ -1992,7 +2007,7 @@ export function createFeedbackView(win, container, actions) {
         const liveItem = view.items.find((it) => it.itemId === item.itemId);
         if (!liveItem || liveItem.response) return;
         const d = getDraft(item.itemId);
-        d.round = (liveItem.rounds?.length ?? 0) + 1;
+        d.round = itemRound(liveItem);
         if (path === "/comment") d.comment = typeof value === "string" ? value : "";
         else if (path === "/pick") d.pick = Array.isArray(value) && typeof value[0] === "string" ? value[0] : null;
         else if (path === "/includeBatch") d.includeBatch = Boolean(value);
@@ -2041,8 +2056,6 @@ export function createFeedbackView(win, container, actions) {
     node.dataset.kind = item.kind;
     node.dataset.status = item.status;
     if (item.response) node.dataset.answered = "true";
-    const incNode = part(node, "include");
-    if (incNode) incNode.hidden = openCount <= 1;
 
     for (const ch of built.chunks) {
       const target = part(node, ch.slotId);
@@ -2135,38 +2148,35 @@ export function createFeedbackView(win, container, actions) {
       }
     }
 
-    if (item.kind === "component" && item.preview && state.expanded) {
-      const foot = part(node, "preview-pickr");
-      const editable = open;
-      if (item.preview.format === "html") {
-        const frame = part(node, "preview-frame");
-        const wrap = part(node, "preview-wrap");
-        if (frame && wrap) {
-          const frameUrl = `${currentFrames}/${v.sessionId}/${encodeURIComponent(item.itemId)}/preview`;
-          actions.pickrAttach?.({
-            optionId: item.itemId,
-            label: item.title,
-            frame,
-            frameUrl,
-            stage: wrap,
-            zoom: { get level() { const z = entry.zoom.get("preview"); return z ? zoomLevelOf(z) : 1; } },
-            foot,
-            editable,
-          });
-        }
+    // Compare keys one Pickr surface by optionId. Feedback IDs cannot contain "/", so even repeated option
+    // names in different items have independent surfaces, lists and dialogs. Only the real optionId goes on a mark.
+    function mountPickr(block, opt = null, optIdx = null) {
+      const id = (slot) => opt ? `ov-${slot}-${optIdx}` : `preview-${slot}`;
+      const key = opt ? `${item.itemId}/${opt.optionId}` : item.itemId;
+      const stage = part(node, id(block.format === "html" ? "wrap" : "stage"));
+      if (!stage) return;
+      const target = {
+        optionId: key, round: itemRound(item), label: opt?.label ?? item.title, stage, foot: part(node, id("pickr")), editable: open,
+      };
+      if (block.format === "html") {
+        target.frame = part(node, id("frame"));
+        if (!target.frame) return;
+        target.frameUrl = currentFrameUrl(currentFrames, v.sessionId, item.itemId, opt?.optionId);
+        const zoomKey = opt ? `ov-${optIdx}` : "preview";
+        target.zoom = { get level() { const z = entry.zoom.get(zoomKey); return z ? zoomLevelOf(z) : 1; } };
       } else {
-        const stageEl = part(node, "preview-stage");
-        if (stageEl) {
-          const containerEl = renderPreviewBlocks(stageEl, item, idx, subHosts);
-          actions.pickrAttach?.({
-            optionId: item.itemId,
-            label: item.title,
-            container: containerEl,
-            stage: stageEl,
-            foot,
-            editable,
-          });
-        }
+        const prefix = opt ? `fb-ov-${idx}-${optIdx}` : `fb-c-${idx}`;
+        target.container = renderPickrBlocks(stage, block, prefix, opt ? "overview" : "preview", subHosts);
+      }
+      // Answered overviews show their marks in the owner bubble, without attaching to the overview.
+      if (opt && !open) return;
+      actions.pickrAttach?.(target);
+      entry.cleanup.push(() => actions.pickrDetach?.(key));
+    }
+    if (state.expanded) {
+      if (item.preview) mountPickr(item.preview);
+      for (const [optIdx, opt] of (item.options ?? []).entries()) {
+        if (opt.overview) mountPickr(opt.overview, opt, optIdx);
       }
     }
     for (const foldId of saved?.folds ?? []) {
@@ -2277,8 +2287,54 @@ export function createFeedbackView(win, container, actions) {
 
   function scheduleSpans() {
     if (closed || spanFrame) return;
-    if (typeof win.requestAnimationFrame !== "function") { layoutSpans(); syncColumns(); return; }
-    spanFrame = win.requestAnimationFrame(() => { spanFrame = 0; if (!closed) { layoutSpans(); syncColumns(); } });
+    const reflow = () => {
+      spanFrame = 0;
+      if (closed || !layoutHost) return;
+      layoutSpans();
+      syncColumns();
+      // A late frame load or width change can shift another tile without changing the order.
+      if (editingItemId()) actions.pickrLayout?.();
+    };
+    if (typeof win.requestAnimationFrame !== "function") reflow();
+    else spanFrame = win.requestAnimationFrame(reflow);
+  }
+
+  // Insert new and moved slots from the end so each insertion has its final neighbour.
+  // Never move an unchanged slot: moving an iframe reloads its document.
+  function reorderSlots(v, moved, widths) {
+    const moving = new Set(moved.map(({ item }) => item.itemId));
+    const slots = new Map();
+    for (const [idx, entry] of itemHosts.entries()) {
+      slots.set(entry.itemId, entry.host.node.parentElement);
+      if (moving.has(entry.itemId)) releaseItemHost(idx);
+    }
+    if (v.items.length > itemHosts.length) {
+      // Draw only the layout offscreen. Take its new, empty A2UI columns, not the board or any existing slot.
+      const layout = mount(doc, doc.createDocumentFragment(), layoutMessages(v, order));
+      for (let idx = itemHosts.length; idx < v.items.length; idx++) {
+        const id = v.items[idx].itemId;
+        slots.set(id, part(layout.node, `slot-${idx}`));
+        moving.add(id);
+      }
+      layout.close();
+    }
+    for (const section of ["wall", "done"]) {
+      const parent = part(layoutHost.node, section);
+      const ids = order[section];
+      let next = null;
+      for (let i = ids.length - 1; i >= 0; i--) {
+        const slot = slots.get(ids[i]);
+        if (section === "wall") slot.dataset.a2uiTileWidth = widths[i];
+        else if (moving.has(ids[i])) {
+          spanWatch?.unobserve(slot);
+          delete slot.dataset.a2uiTileWidth;
+          slot.style.removeProperty("grid-row-end");
+        }
+        if (moving.has(ids[i])) parent.insertBefore(slot, next);
+        next = slot;
+      }
+    }
+    layoutHost.set({ doneTitle: doneTitle(v, order) });
   }
 
   function slotRects(v) {
@@ -2302,7 +2358,12 @@ export function createFeedbackView(win, container, actions) {
       const dx = old.left - now.left;
       const dy = old.top - now.top;
       if (Math.abs(dx) + Math.abs(dy) > 1) {
-        slot.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration: 240, easing: "cubic-bezier(0.2, 0.7, 0.2, 1)" });
+        const slide = slot.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration: 240, easing: "cubic-bezier(0.2, 0.7, 0.2, 1)" });
+        // The fixed dialog can open during the slide. Measure its live target once the transform goes away.
+        const settled = () => {
+          if (!closed && layoutHost?.node.contains(slot) && editingItemId() === item.itemId) actions.pickrLayout?.();
+        };
+        slide.finished.then(settled, settled);
       }
     }
   }
@@ -2343,6 +2404,9 @@ export function createFeedbackView(win, container, actions) {
 
     // What moved since the last render: an answer, another round, a returned round.
     const known = classes.size > 0;
+    const appended = known && nextView.items.length > classes.size;
+    // A new tree child can take the second column. Keep its previous tile open, even if it unfolded automatically.
+    if (appended && beside && entryOf(beside)?.expanded) unfolded.add(beside);
     const nextClasses = new Map();
     const moved = [];
     for (const item of nextView.items) {
@@ -2371,12 +2435,13 @@ export function createFeedbackView(win, container, actions) {
     const prevActive = order.active;
     const nextOrder = tileOrder(nextView, prevActive);
     const answeredActive = Boolean(prevActive && prevActive !== nextOrder.active && nextClasses.get(prevActive) !== "open");
-    const nextLayoutKey = JSON.stringify([nextView.sessionId, nextOrder.wall, nextOrder.done, wallWidths(nextView, nextOrder)]);
-    const rebuild = nextLayoutKey !== layoutKey || !layoutHost;
+    const widths = wallWidths(nextView, nextOrder);
+    const nextLayoutKey = JSON.stringify([nextView.sessionId, nextOrder.wall, nextOrder.done, widths]);
+    const layoutChanged = nextLayoutKey !== layoutKey || !layoutHost;
     let rects = null;
     let scrollTop = 0;
     let spot = null;
-    if (rebuild && layoutHost) {
+    if (layoutChanged && layoutHost) {
       rects = slotRects(nextView);
       scrollTop = boardNode()?.scrollTop ?? 0;
       spot = focusSpot();
@@ -2384,17 +2449,22 @@ export function createFeedbackView(win, container, actions) {
     // The lock ended, so the local action ended: its recovery target goes.
     if (!locked) recoverItem = null;
     order = nextOrder;
-    if (rebuild) {
-      // A new order builds the layout again, so the DOM order (and the Tab order) is the tile order.
-      releaseAll();
-      layoutKey = nextLayoutKey;
-      layoutHost = mount(doc, container, layoutMessages(nextView, nextOrder));
+    if (layoutChanged) {
+      if (layoutHost) reorderSlots(nextView, moved, widths);
+      else {
+        layoutHost = mount(doc, container, layoutMessages(nextView, nextOrder));
+        const board = boardNode();
+        if (board && spanWatch) spanWatch.observe(board);
+      }
       layoutHost.node.dataset.layout = nextView.layout;
-      const board = boardNode();
-      if (board && spanWatch) spanWatch.observe(board);
+      layoutKey = nextLayoutKey;
     }
 
-    beside = besideActive(nextView, order, wallSpans(nextView));
+    // A poll may move the second column away from the tile being edited. Do not fold it under the dialog.
+    const nextBeside = besideActive(nextView, order, wallSpans(nextView));
+    if (beside && beside !== nextBeside && editingItemId() === beside
+        && !moved.some(({ item }) => item.itemId === beside)) unfolded.add(beside);
+    beside = nextBeside;
     const openCount = nextView.items.filter((item) => item.status === "open" && !item.response).length;
     const positions = positionsOf(nextView);
     const hasFrames = FEEDBACK_FRAME_BASE.test(frames);
@@ -2403,7 +2473,7 @@ export function createFeedbackView(win, container, actions) {
       if (!slot) continue;
       const state = tileStateOf(item, order, { folded, unfolded, doneOpen, beside });
       const position = positions.get(item.itemId);
-      const sig = itemSignature(nextView, item, frames, state, position, fresh.has(item.itemId));
+      const sig = itemSignature(nextView, item, frames, state, fresh.has(item.itemId));
       const existing = itemHosts[idx];
       slot.dataset.tile = state.tile;
       slot.dataset.open = String(state.expanded);
@@ -2412,9 +2482,9 @@ export function createFeedbackView(win, container, actions) {
       // free height of the board.
       slot.dataset.fit = String(framed && fitsContent(item.preview));
       slot.dataset.fill = String(framed && !fitsContent(item.preview) && !Number.isInteger(item.preview.height));
-      if (!existing || existing.itemId !== item.itemId || existing.key !== sig) mountItem(nextView, item, idx, slot, { openCount, state, position });
-      else refreshItemState(existing, item);
-      if (rebuild && spanWatch && state.tile !== "done") spanWatch.observe(slot);
+      if (!existing || existing.itemId !== item.itemId || existing.key !== sig) mountItem(nextView, item, idx, slot, { state, position });
+      else refreshItemState(existing, item, position);
+      if (layoutChanged && spanWatch && state.tile !== "done") spanWatch.observe(slot);
     }
 
     const wall = part(layoutHost.node, "wall");
@@ -2435,7 +2505,7 @@ export function createFeedbackView(win, container, actions) {
       if (scroller) scroller.scrollTop = top;
     }
 
-    if (rebuild && rects) {
+    if (rects) {
       const board = boardNode();
       // The handoff to the next active tile happens only while the owner stays on the answered tile: the focus is in it,
       // or on the page body with the tile as the recovery target. A focusin or a pointerdown outside the tile before the
@@ -2447,7 +2517,7 @@ export function createFeedbackView(win, container, actions) {
       } else {
         if (board) board.scrollTop = scrollTop;
         const entry = spot ? entryOf(spot.itemId) : null;
-        if (entry) refocus(entry.host.node, spot.spot);
+        if (entry && !entry.host.node.contains(doc.activeElement)) refocus(entry.host.node, spot.spot);
       }
       // The control that had focus can be gone (the tile moved to Done): the focus goes to the title of the moved item,
       // else to the title of the active unit.
@@ -2458,31 +2528,47 @@ export function createFeedbackView(win, container, actions) {
       flip(nextView, rects);
     }
     if (moved.length) say(moved, answeredActive && order.active ? nextView.items.find((it) => it.itemId === order.active) : null);
-    if (rebuild || moved.length) actions.pickrLayout?.();
+    if (layoutChanged || moved.length) actions.pickrLayout?.();
   }
 
-  function getPickrMarks(itemId) {
-    if (!view) return [];
-    const item = view.items.find((it) => it.itemId === itemId);
-    if (!item || item.kind !== "component" || !item.preview) return [];
-    if (item.response) return Array.isArray(item.response.pickr) ? item.response.pickr : [];
-    return getDraft(itemId).pickr ?? [];
+  function pickrTarget(key) {
+    const [itemId, optionId] = key.split("/");
+    const item = view?.items.find((it) => it.itemId === itemId);
+    const valid = item?.kind === "component"
+      ? item.preview && optionId === undefined
+      : item?.options?.some((opt) => opt.optionId === optionId && opt.overview);
+    return { item: valid ? item : null, itemId, optionId };
   }
 
-  function setPickrMark(itemId, mark) {
-    if (!view || currentLocked) return { ok: false };
-    const item = view.items.find((it) => it.itemId === itemId);
-    if (!item || item.status !== "open" || item.response || item.kind !== "component" || !item.preview) return { ok: false };
+  function getPickrMarks(key) {
+    const { item, itemId, optionId } = pickrTarget(key);
+    if (!item) return [];
+    const marks = item.response ? item.response.pickr : getDraft(itemId).pickr;
+    return Array.isArray(marks) ? marks.filter((mark) => mark.optionId === optionId) : [];
+  }
+
+  // A new round can reuse both the key and the frame URL. Only the round that mounted the surface may edit its draft.
+  function editablePickrTarget(key, round) {
+    const target = pickrTarget(key);
+    const { item } = target;
+    return !currentLocked && item?.status === "open" && !item.response && round === itemRound(item) ? target : null;
+  }
+
+  function setPickrMark(key, mark, round) {
+    const target = editablePickrTarget(key, round);
+    if (!target) return { ok: false };
+    const { item, itemId, optionId } = target;
     const d = getDraft(itemId);
-    d.round = (item.rounds?.length ?? 0) + 1;
+    d.round = round;
     const list = (d.pickr ??= []);
-    const idx = list.findIndex((entry) => entry.path === mark.path);
+    const idx = list.findIndex((entry) => entry.optionId === optionId && entry.path === mark.path);
     if (idx < 0 && list.length >= PICKR_LIMITS.marks) {
       return { ok: false, error: `At most ${PICKR_LIMITS.marks} Pickr marks are allowed on one item.` };
     }
     const cleanComment = String(mark.comment ?? "").trim();
     if (!cleanComment) return { ok: false };
     const clean = {
+      ...(optionId !== undefined ? { optionId } : {}),
       component: mark.component,
       path: mark.path,
       comment: cleanComment,
@@ -2497,13 +2583,13 @@ export function createFeedbackView(win, container, actions) {
     return { ok: true };
   }
 
-  function removePickrMark(itemId, pathText) {
-    if (!view || currentLocked || !pathText) return false;
-    const item = view.items.find((it) => it.itemId === itemId);
-    if (!item || item.status !== "open" || item.response || item.kind !== "component") return false;
+  function removePickrMark(key, pathText, round) {
+    const target = editablePickrTarget(key, round);
+    if (!target || !pathText) return false;
+    const { item, itemId, optionId } = target;
     const d = getDraft(itemId);
     const list = d.pickr ?? [];
-    const next = list.filter((entry) => entry.path !== pathText);
+    const next = list.filter((entry) => entry.optionId !== optionId || entry.path !== pathText);
     if (next.length === list.length) return false;
     d.pickr = next;
     saveDrafts();
@@ -2517,7 +2603,8 @@ export function createFeedbackView(win, container, actions) {
     render,
     clear,
     remeasure,
-    hasOpenPreview: (fb) => Boolean(fb?.items?.some((item) => item.status === "open" && !item.response && item.kind === "component" && item.preview)),
+    hasOpenPreview: (fb) => Boolean(fb?.items?.some((item) => item.status === "open" && !item.response &&
+      (item.kind === "component" ? item.preview : item.options?.some((opt) => opt.overview)))),
     hasSavedMarks: (fb) => Boolean(fb?.items?.some((item) =>
       (Array.isArray(item.response?.pickr) && item.response.pickr.length > 0)
       || (Array.isArray(item.rounds) && item.rounds.some((r) => Array.isArray(r.response?.pickr) && r.response.pickr.length > 0)),
@@ -2562,6 +2649,363 @@ export function createFeedbackView(win, container, actions) {
   };
 }
 
+// Splice is a Feedback layout, not a third mode. Keep the strip and composer mounted while
+// the list grows. Only a change of the visible proof replaces a frame.
+function spliceMessages(count) {
+  const components = [];
+  const box = (id, children, row = false, extra = {}) => components.push({ id, component: row ? "Row" : "Column", children, ...extra });
+  const button = (id, label, primary = false) => components.push(...checkButton(id, label, primary ? "primary" : "default", id));
+  const line = (id) => components.push({ id, component: "Text", text: pathRef(id), variant: "caption" });
+  for (const key of ["ready", "label", "pinned", "last", "hint"]) line(key);
+  const letters = Array.from({ length: count }, (_, i) => `letter-${i}`);
+  for (const id of letters) button(id, pathRef(id));
+  for (const [id, label] of Object.entries({
+    fit: "Fit", phone: "390", desktop: "1280", flip: "Flip (F)", split: "Split", solo: "Solo",
+    all: "All builders", revise: "Another round", thread: "Thread",
+  })) button(id, label);
+  for (const id of ["pin", "reveal", "design", "builder", "ref", "end"]) button(id, pathRef(id));
+  button("pick", pathRef("pick"), true);
+  button("send", "Send", true);
+  box("tools", ["ready", "phone", "desktop", "fit", "solo", "split", "reveal"], true);
+  box("pair", ["left", "right"], true);
+  box("left", ["pinned", "referenceFrame"]);
+  box("right", ["label", "selectedFrame"]);
+  box("selectedFrame", []);
+  box("referenceFrame", []);
+  box("strip", letters, true);
+  box("verdict", ["pin", "flip", "pick", "revise", "end"], true);
+  box("history", []);
+  box("exchange", ["last", "thread"], true);
+  box("to", ["design", "builder", "all", "ref"], true);
+  box("marks", []);
+  components.push({
+    id: "message", component: "TextField", label: "Splice request", variant: "longText",
+    placeholder: "Describe the change or mark a named part.", value: pathRef("message"),
+    ...ext({ [A2UI_HIDE_LABEL]: true, [A2UI_MAX_LENGTH]: TEXT_MAX }),
+  });
+  box("write", ["message", "send"], true);
+  box("chat", ["to", "marks", "write", "hint"], false, ext({ [A2UI_COMPOSER]: true }));
+  box("compareBar", ["strip", "verdict"], true);
+  box("root", ["tools", "pair", "compareBar", "history", "exchange", "chat"]);
+  return surfaceMsg("fb-splice", components, { message: "" });
+}
+
+function spliceView(win, host, bridge, first) {
+  const doc = win.document, sid = first.sessionId;
+  const storageKey = `walkr-feedback:splice:${sid}`;
+  const find = (id) => view.items.find((item) => item.itemId === id);
+  const letter = (id) => String.fromCharCode(65 + view.items.findIndex((item) => item.itemId === id));
+  const proof = (item) => ({ itemId: item.itemId, round: itemRound(item), contentSha256: item.preview.contentSha256 });
+  const name = (p) => `${letter(p.itemId)} · r${p.round}`;
+  const builder = (id) => view.relay.jobs.find((job) => job.itemId === id).builder;
+  const wide = win.matchMedia?.("(min-width: 901px)");
+  let saved;
+  try { saved = JSON.parse(win.sessionStorage.getItem(storageKey)); } catch {}
+  let view = first, locked = false, frames = "", revealed = false, thread = false, confirming = false;
+  let selected = find(saved?.selected)?.itemId ?? first.items[0].itemId;
+  let pin = find(saved?.pin)?.itemId, other = selected === pin ? find(saved?.other)?.itemId : selected;
+  let width = "fit", split = false, scroll = 0, storageError = false;
+  const drafts = new Map();
+  if (Array.isArray(saved?.drafts)) {
+    for (const entry of saved.drafts) {
+      if (!Array.isArray(entry) || typeof entry[0] !== "string") continue;
+      const [id, d] = entry;
+      if (typeof d?.comment !== "string" || !["design", "builder", "all"].includes(d.target)) continue;
+      drafts.set(id, { ...d, pickr: sanitizeDraftPickr(d.pickr) });
+    }
+  }
+  const current = () => find(selected);
+  const key = (item) => `${item.itemId}/${itemRound(item)}`;
+  function draft(item = current()) {
+    if (!drafts.has(key(item))) drafts.set(key(item), { comment: "", pickr: [], target: "design" });
+    return drafts.get(key(item));
+  }
+  function save() {
+    try {
+      win.sessionStorage.setItem(storageKey, JSON.stringify({ selected, pin, other, drafts: [...drafts] }));
+      storageError = false;
+    } catch { storageError = true; }
+  }
+  function edit(changes) {
+    Object.assign(draft(), changes, { sent: null });
+    save();
+    draw();
+  }
+
+  const board = mount(doc, host, spliceMessages(first.relay.jobs.length), {
+    onAction: ({ action }) => act(action.name),
+    onChange: ({ value }) => edit({ comment: value }),
+  });
+  const node = (id) => part(board.node, id);
+  const input = node("message").querySelector("textarea");
+  const visible = new Map();
+  let history = [], historyKey, marks, marksKey, lastLine;
+  const splitNow = () => Boolean(split && wide?.matches && pin && pin !== selected);
+  const readable = (slot) => slot?.entry && bridge.pickrReadable(slot.entry);
+  const observer = win.ResizeObserver && new win.ResizeObserver(() => resize());
+
+  function resize() {
+    for (const { stage, frame, zoom } of visible.values()) {
+      const w = width === "phone" ? 390 : width === "desktop" ? 1280 : stage.clientWidth;
+      if (!w || !stage.clientWidth) continue;
+      zoom.level = Math.min(1, stage.clientWidth / w);
+      frame.style.width = `${w}px`;
+      frame.style.height = `${stage.clientHeight / zoom.level}px`;
+      frame.style.transform = `scale(${zoom.level})`;
+    }
+    bridge.pickrLayout();
+  }
+
+  function unmount(id) {
+    const slot = visible.get(id);
+    if (!slot) return;
+    if (id === "selectedFrame" && readable(slot)) scroll = slot.frame.contentWindow?.scrollY ?? 0;
+    bridge.pickrDetach(slot.item.itemId);
+    observer?.unobserve(slot.stage);
+    slot.surface.close();
+    visible.delete(id);
+  }
+
+  function show(id, item) {
+    if (!item || visible.has(id) || !FEEDBACK_FRAME_BASE.test(frames)) return;
+    const stage = node(id), label = name(proof(item)), zoom = { level: 1 };
+    const frameUrl = currentFrameUrl(frames, sid, item.itemId, `proof-${itemRound(item)}`);
+    const surface = mount(doc, stage, surfaceMsg(`fb-proof-${id}`, [
+      { id: "root", component: "WalkrFrame", label, frame: frameUrl, ...ext({ [A2UI_PICKR]: true }) },
+    ]));
+    const frame = part(surface.node, "root");
+    const entry = bridge.pickrAttach({ optionId: item.itemId, round: itemRound(item), label, stage, frame, frameUrl, zoom,
+      editable: id === "selectedFrame" && !item.response });
+    const slot = { stage, frame, zoom, item, surface, entry };
+    visible.set(id, slot);
+    frame.addEventListener("load", () => {
+      if (visible.get(id) !== slot) return;
+      if (readable(slot)) frame.contentWindow.scrollTo(0, scroll);
+      draw();
+    });
+    observer?.observe(stage);
+    resize();
+  }
+
+  function select(id) {
+    selected = id;
+    if (selected !== pin) other = selected;
+    confirming = false;
+    save();
+    draw();
+  }
+
+  function flip() {
+    if (!pin || !other || pin === other) return false;
+    split = false;
+    select(selected === pin ? other : pin);
+    return true;
+  }
+
+  function act(id) {
+    if (id.startsWith("letter-")) return select(view.items[Number(id.slice(7))].itemId);
+    if (id !== "end") confirming = false;
+    if (["phone", "desktop", "fit"].includes(id)) width = id;
+    else if (["solo", "split"].includes(id)) split = id === "split";
+    else if (id === "reveal") revealed = !revealed;
+    else if (id === "thread") thread = !thread;
+    else if (id === "flip") return flip();
+    else if (id === "pin") {
+      pin = pin === selected ? undefined : selected;
+      other = undefined;
+    } else if (["design", "builder", "all"].includes(id)) return edit({ target: id });
+    else if (id === "ref") return edit({ reference: draft().reference ? undefined : proof(find(pin)) });
+    else {
+      if (!bridge.canSend(sid) || node(id).disabled) return;
+      const actionId = bridge.newId(), base = { actionId, sessionId: sid };
+      if (id === "end") {
+        if (node(id).getAttribute("aria-disabled") === "true") return;
+        if (confirming) return bridge.splice(sid, { ...base, kind: "end" });
+        confirming = true;
+      } else {
+        if (!readable(visible.get("selectedFrame"))) return;
+        const target = proof(current());
+        if (id === "pick") return bridge.splice(sid, { ...base, kind: "pick", proof: target });
+        const d = draft();
+        const content = { ...(d.comment.trim() ? { comment: d.comment } : {}), ...(d.pickr.length ? { pickr: payloadPickr(d.pickr) } : {}) };
+        d.sent = actionId;
+        save();
+        if (id === "revise") return bridge.respond(sid, { ...base, responses: [{ ...target, decision: "another-round", ...content }] });
+        return bridge.splice(sid, { ...base, kind: "request", proof: target, target: d.target, ...content,
+          ...(d.reference ? { reference: d.reference } : {}) });
+      }
+    }
+    save();
+    draw();
+    resize();
+  }
+
+  function drawThread() {
+    // Two designs can enter the same round on separate polls. The session's maximum round then stays unchanged.
+    const nextKey = [thread, view.relay.requests.length, view.responseActions.length, view.roundActions?.length, view.relay.ended?.at, view.outcome?.at].join("/");
+    if (historyKey === nextKey) return lastLine;
+    historyKey = nextKey;
+    const lines = view.relay.requests.map((message) => {
+      const target = message.target === "all" ? "All" : (message.target === "builder" ? "Builder of " : "") + name(message.proof);
+      const ref = message.reference ? ` · Ref ${name(message.reference)}` : "";
+      const parts = message.pickr.map((mark) => `${mark.component}: ${mark.comment}`);
+      return { at: message.at, text: `Saved · ${target}${ref} — ${[message.comment, ...parts].filter(Boolean).join(" · ")}` };
+    });
+    for (const item of view.items) {
+      for (const round of [...(item.rounds ?? []), { round: itemRound(item), response: item.response }]) {
+        if (!round.response) continue;
+        const response = round.response;
+        const parts = (response.pickr ?? []).map((mark) => `${mark.component}: ${mark.comment}`);
+        lines.push({ at: response.submittedAt, text: `Another round · ${letter(item.itemId)} · r${round.round} — ${[response.comment, ...parts].filter(Boolean).join(" · ")}` });
+      }
+    }
+    lines.sort((a, b) => b.at.localeCompare(a.at));
+    const draftLines = [];
+    for (const [id, d] of drafts) {
+      const item = find(id.split("/")[0]);
+      if (!item || key(item) === id || (!d.comment && !d.pickr.length)) continue;
+      draftLines.push(`Earlier draft · ${letter(item.itemId)} · r${id.split("/")[1]} — ${[d.comment, ...d.pickr.map((m) => m.comment)].filter(Boolean).join(" · ")}`);
+    }
+    const stopped = view.relay.ended?.missing.map((id) => view.relay.jobs.findIndex((job) => job.itemId === id) + 1);
+    const log = [view.outcome?.summary, stopped ? "Cancelled jobs: " + stopped.join(", ") : "",
+      ...draftLines, ...lines.map((line) => line.text)].filter(Boolean);
+    for (const entry of history) entry.close();
+    history = [];
+    if (thread) for (const line of [...log, view.brief]) {
+      for (const msg of textChunkSurfaces(`fb-log-${history.length}`, line, null)) history.push(mount(doc, node("history"), msg));
+    }
+    node("history").hidden = !thread;
+    node("thread").setAttribute("aria-expanded", String(thread));
+    lastLine = (view.outcome?.summary ?? lines[0]?.text ?? log[0])?.slice(0, 180) ?? "Send saves a request. A pick is not approval to deploy.";
+    return lastLine;
+  }
+
+  function drawMarks(d) {
+    const next = JSON.stringify([selected, d.pickr]);
+    if (next === marksKey) return;
+    marksKey = next;
+    marks?.close();
+    node("marks").hidden = !d.pickr.length;
+    if (!d.pickr.length) return;
+    const buttons = d.pickr.map((mark, i) => checkButton(`remove-${i}`, `${letter(selected)} / ${mark.component} ×`, "default", "remove", null, { i }));
+    marks = mount(doc, node("marks"), surfaceMsg("fb-targets", [
+      { id: "root", component: "Row", children: buttons.map(([button]) => button.id) }, ...buttons.flat(),
+    ]), {
+      onAction: ({ action }) => {
+        edit({ pickr: d.pickr.filter((_, i) => i !== action.context.i) });
+        bridge.pickrRefresh();
+      },
+    });
+    d.pickr.forEach((m, i) => { node(`remove-${i}`).title = `Remove: ${m.comment}`; });
+  }
+
+  function draw() {
+    const item = current(), d = draft(), relay = view.relay;
+    const pair = splitNow(), chosen = relay.choice?.proof;
+    const wanted = { selectedFrame: item, referenceFrame: pair ? find(pin) : null };
+    for (const [id, slot] of visible) {
+      const next = wanted[id];
+      if (!next || key(slot.item) !== key(next) || Boolean(slot.item.response) !== Boolean(next.response)) unmount(id);
+    }
+    if (!visible.has("referenceFrame") && pair && readable(visible.get("selectedFrame"))) {
+      scroll = visible.get("selectedFrame").frame.contentWindow.scrollY;
+    }
+    node("left").hidden = !pair;
+    for (const [id, next] of Object.entries(wanted)) show(id, next);
+    const label = (it) => name(proof(it)) + (revealed || chosen ? ` · ${builder(it.itemId)}` : "");
+    const missing = relay.jobs.filter((job) => !find(job.itemId));
+    const waiting = missing.length && !relay.ended;
+    const paused = waiting && view.openCount === 1;
+    // A request stays possible while every design waits for its next round (status submitted).
+    const open = !locked && !view.outcome, available = open && view.status !== "submitted";
+    const loaded = readable(visible.get("selectedFrame"));
+    const canAsk = open && loaded && (d.comment.trim() || d.pickr.length);
+    const ref = d.reference && find(d.reference.itemId);
+    const stale = d.reference && (!ref || itemRound(ref) !== d.reference.round || ref.preview.contentSha256 !== d.reference.contentSha256);
+    const values = {
+      ready: `${view.items.length} of ${relay.jobs.length} ready` + (missing.length ? ` · ${missing.length} ${waiting ? "queued" : "cancelled"}` : ""),
+      pinned: pair ? `Pinned · ${label(find(pin))}` : "",
+      label: `${label(item)}${item.response ? " · Revision requested" : ""}`,
+      reveal: revealed ? "Hide builders" : "Reveal builders",
+      pin: selected === pin ? "Unpin" : `Pin ${letter(selected)}`,
+      pick: chosen ? `Picked ${name(chosen)}` : `Pick ${letter(selected)}`,
+      design: `Design ${letter(selected)}`, builder: `Builder of ${letter(selected)}`,
+      ref: d.reference ? `Ref ${name(d.reference)} ×` : pin ? `+ Ref ${letter(pin)}` : "",
+      message: d.comment, end: relay.ended ? "Arrivals ended" : !waiting ? "All arrived" : confirming ? `Cancel ${missing.length} jobs?` : "End arrivals",
+      last: drawThread(),
+      hint: storageError ? DRAFT_STORAGE_ERROR : stale ? "Remove the old reference before sending."
+        : paused ? "Send a request or wait for the remaining proofs."
+        : d.reference ? "Send the reference as a request." : "Pickr: select a named part to add a comment.",
+    };
+    for (let i = 0; i < relay.jobs.length; i++) {
+      const it = view.items[i], id = `letter-${i}`;
+      node(id).hidden = !it;
+      if (!it) continue;
+      values[id] = `${name(proof(it))}${it.itemId === pin ? " · pin" : ""}${it.response ? " · waiting" : ""}`;
+      node(id).setAttribute("aria-pressed", String(it.itemId === selected));
+    }
+    board.set(values);
+    // The generic A2UI input preserves a focused caret. Only a confirmed send or an explicit switch clears it.
+    if (input.value !== d.comment) input.value = d.comment;
+    drawMarks(d);
+    for (const id of ["fit", "phone", "desktop", "split", "solo", "design", "builder", "all"]) {
+      node(id).setAttribute("aria-pressed", String([width, pair ? "split" : "solo", d.target].includes(id)));
+    }
+    node("builder").disabled = node("all").disabled = Boolean(d.pickr.length);
+    node("split").disabled = !pin || selected === pin;
+    node("flip").disabled = !pin || !other || pin === other;
+    node("ref").hidden = !d.reference && (!pin || selected === pin);
+    // Keep the verdict buttons and keyboard focus in place when the last proof arrives.
+    node("end").hidden = relay.jobs.length === 1;
+    node("end").setAttribute("aria-disabled", String(!waiting || !available));
+    node("reveal").hidden = Boolean(chosen);
+    node("pick").disabled = !available || !loaded || Boolean(chosen);
+    node("send").disabled = !canAsk || stale;
+    node("revise").disabled = !canAsk || paused || Boolean(item.response || d.reference) || d.target !== "design";
+    node("hint").title = values.hint;
+  }
+
+  wide?.addEventListener("change", draw);
+  return {
+    flip,
+    render(next) {
+      ({ view, locked, frames } = next);
+      // Only an unchanged draft owns the sent action ID. Edits after Send always get a fresh identity.
+      const confirmed = new Set([...view.relay.requests, ...view.responseActions].map((row) => row.actionId));
+      for (const [id, d] of drafts) {
+        if (d.sent && confirmed.has(d.sent)) { drafts.delete(id); save(); }
+      }
+      draw();
+    },
+    getPickrMarks(id) {
+      const item = find(id);
+      return item ? (item.response ? item.response.pickr ?? [] : draft(item).pickr) : [];
+    },
+    setPickrMark(id, mark, round) {
+      if (locked || id !== selected || round !== itemRound(current()) || current().response) return { ok: false };
+      // A Splice mark is identified by its part name, which is unique in the proof.
+      if (!current().parts.includes(mark.component) || mark.path !== mark.component) return { ok: false, error: "Choose a named part." };
+      const pickr = draft().pickr.filter((m) => m.path !== mark.path);
+      if (pickr.length >= PICKR_LIMITS.marks) return { ok: false, error: "Too many marks." };
+      edit({ target: "design", pickr: [...pickr, mark] });
+      return { ok: true };
+    },
+    removePickrMark(id, path, round) {
+      if (locked || id !== selected || round !== itemRound(current())) return false;
+      edit({ pickr: draft().pickr.filter((m) => m.path !== path) });
+      return true;
+    },
+    close() {
+      wide?.removeEventListener("change", draw);
+      observer?.disconnect();
+      for (const id of visible.keys()) unmount(id);
+      for (const entry of history) entry.close();
+      marks?.close();
+      board.close();
+    },
+  };
+}
+
 const REQUEST_BYTES_MAX = 8 * 1024 * 1024; // readBody limit of src/feedback-server.js.
 const DRAFT_STORAGE_ERROR = "Browser storage did not save your draft. Keep this tab open until you submit.";
 const isFeedbackAlert = (text) => text === DRAFT_STORAGE_ERROR || text.startsWith("This batch exceeds ") || text.startsWith("This response exceeds ");
@@ -2596,14 +3040,36 @@ export function mountFeedback(win, host, bridge) {
     },
     pickrAttach: bridge.pickrAttach,
     pickrDetach: bridge.pickrDetach,
+    pickrEditing: bridge.pickrEditing,
     pickrClear: bridge.pickrClear,
     pickrLayout: bridge.pickrLayout,
     pickrRefresh: bridge.pickrRefresh,
   });
+  let splice = null, session = "";
+  const clear = () => {
+    splice?.close();
+    splice = null;
+    session = "";
+    view.clear();
+  };
   return {
     ...view,
+    clear,
+    close() { splice?.close(); view.close(); },
+    render(next) {
+      if (session !== next.view.sessionId && (splice || next.view.relay)) {
+        clear();
+        session = next.view.sessionId;
+        if (next.view.workflow === "splice" && next.view.relay) splice = spliceView(win, host, bridge, next.view);
+      }
+      (splice ?? view).render(next);
+    },
+    flip: () => splice?.flip(),
+    getPickrMarks: (...args) => (splice ?? view).getPickrMarks(...args),
+    setPickrMark: (...args) => (splice ?? view).setPickrMark(...args),
+    removePickrMark: (...args) => (splice ?? view).removePickrMark(...args),
     isFeedbackAlert,
-    statusText: (fb) => fb.status === "submitted" ? "Submitted"
+    statusText: (fb) => fb.relay ? "Splice" : fb.status === "submitted" ? "Submitted"
       : fb.pendingExpands?.length ? "Expanding options..."
         : fb.answeredCount > 0 ? `${fb.answeredCount}/${fb.actionableCount} answered`
           : fb.actionableCount > 1 ? `Waiting (${fb.actionableCount} items)` : "Waiting for feedback",

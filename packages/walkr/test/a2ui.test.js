@@ -295,12 +295,13 @@ test("Feedback A2UI extensions refuse wrong forms and accept valid forms", (t) =
   refused([create([{ id: "root", component: "ChoicePicker", label: "   ", options: [{ label: "A", value: "a" }], value: { "@path": "/p" }, ...ext({ [A2UI_HIDE_LABEL]: true }) }])], "hideLabel ChoicePicker blank label");
   assert.equal(checkA2uiMessages([create([{ id: "root", component: "ChoicePicker", label: "Choices", options: [{ label: "A", value: "a" }], value: { "@path": "/p" }, ...ext({ [A2UI_HIDE_LABEL]: true }) }])]).ok, true);
 
-  // WalkrFrame Feedback paths keep an empty sandbox unless checked walkr_pickr: true marks a current-round preview.
+  // Feedback frames keep an empty sandbox unless a checked current-round extension grants same-origin.
   const base = `/_walkr/feedback/o/${"a".repeat(64)}/20260101T000000Z-0123456789ab/item-1`;
   for (const bad of [base, `${base}/rounds/0/preview`, `${base}/rounds/1/preview/extra`, `${base}/preview?x=1`]) {
     refused([create([{ id: "root", component: "WalkrFrame", label: "Preview", frame: bad }])], `WalkrFrame ${bad}`);
   }
-  for (const badPickr of [`${base}/opt-1`, `${base}/rounds/2/preview`]) {
+  const otherMode = `/_walkr/compare/o/${"a".repeat(64)}/20260101T000000Z-0123456789ab/opt-1`;
+  for (const badPickr of [`${base}/rounds/2/opt-1`, `${base}/rounds/2/preview`, otherMode]) {
     refused([create([{ id: "root", component: "WalkrFrame", label: "Preview", frame: badPickr, ...ext({ [A2UI_PICKR]: true }) }])], `walkr_pickr ${badPickr}`);
   }
   refused([create([{ id: "root", component: "WalkrFrame", label: "Preview", frame: `${base}/preview`, ...ext({ [A2UI_PICKR]: false }) }])], "walkr_pickr false");
@@ -384,7 +385,9 @@ test("walkr_fitOverview refuses archived rounds and non-overview paths, and gran
     refused([create([{ id: "root", component: "WalkrFrame", label: "Overview", frame: `${base}/opt-1`, ...ext({ [A2UI_FIT_OVERVIEW]: badVal }) }])], `walkr_fitOverview ${String(badVal)}`);
   }
   refused([create([{ id: "root", component: "Text", text: "Hi", ...ext({ [A2UI_FIT_OVERVIEW]: true }) }])], "walkr_fitOverview on Text");
-  refused([create([{ id: "root", component: "WalkrFrame", label: "Both", frame: `${base}/preview`, ...ext({ [A2UI_PICKR]: true, [A2UI_FIT_OVERVIEW]: true }) }])], "walkr_pickr + walkr_fitOverview");
+  for (const frame of [`${base}/rounds/1/opt-1`, comparePath]) {
+    refused([create([{ id: "root", component: "WalkrFrame", label: "Both", frame, ...ext({ [A2UI_PICKR]: true, [A2UI_FIT_OVERVIEW]: true }) }])], "Pickr and fit outside a current overview");
+  }
 
   const { host, doc } = page(t);
   for (const ok of [`${base}/opt-1`, `${base}/preview`]) {

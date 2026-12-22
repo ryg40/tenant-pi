@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
 """artifactr: store an HTML or Markdown file in the artifactr store and print its view link.
 
-Commands: setup (the remote store), upload, list, open, archive, restore, delete, retitle, doctor and retention. An
-upload writes into the store directly and needs no running server. The server servr shows the store on its page
-/artifactr; the CLI `servr` of this package starts and stops it. With the key `remote` (artifactr setup --remote
-HOST), upload, list, archive, restore, delete and open work on the store of HOST over SSH; --here ignores the key for
-one call.
+Commands: setup (the remote store), upload, thumb, list, open, archive, restore, delete, retitle, doctor and
+retention. An upload writes into the store directly and needs no running server. The server servr shows the store on
+its page /artifactr; the CLI `servr` of this package starts and stops it. With the key `remote` (artifactr setup
+--remote HOST), upload, thumb, list, archive, restore, delete and open work on the store of HOST over SSH; --here
+ignores the key for one call.
 
 Exit codes: 0 done, 2 refused input, 3 the server or the remote store did not answer, 5 the scan stopped the upload.
 """
 import argparse
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -36,7 +38,8 @@ GIT_TIMEOUT = 10
 REMOTE_UPLOAD_TIMEOUT = SCAN_TIMEOUT + 60
 REMOTE_DOCTOR_TIMEOUT = 15
 # The commands that go to the remote store when the key `remote` is set and --here is not given.
-REMOTE_COMMANDS = ('upload', 'list', 'delete', 'archive', 'restore', 'open')
+REMOTE_COMMANDS = ('upload', 'thumb', 'list', 'delete', 'archive', 'restore', 'open')
+NO_PICTURES = 'this computer makes no pictures (it needs Bubblewrap and system PyQt6)'
 
 
 # ---------------------------------------------------------------------------
@@ -163,6 +166,28 @@ def cmd_setup(args):
     print('remote: ' + data.get('remote', 'none (the store of this computer)'))
     return 0
 
+def read_named(name, limit):
+    """At most `limit` + 1 bytes of the named regular file `name`. The open does not wait: a named pipe or a device
+    is refused before any read (OSError), so no call blocks on a file that is not a file."""
+    fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as handle:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, 'not a regular file')
+        return handle.read(limit + 1)
+
+
+def check_size(size, limit, what):
+    """Refuse an announced byte count below 0 or over `limit` before any byte of standard input is read."""
+    if size is not None and not 0 <= size <= limit:
+        raise Stop(2, f'{what} must be 0 to {limit} bytes; nothing read, nothing stored')
+
+
+def stream_ends(lost):
+    """Refuse standard input with more bytes after the announced ones: it is not the announced stream."""
+    if sys.stdin.buffer.read(1):
+        raise Stop(2, f'standard input has more bytes than announced; {lost}')
+
+
 def read_upload(args):
     """The path, the content type and the bytes of an upload: the file, or with `-` standard input as the last path
     part of --name."""
@@ -174,11 +199,23 @@ def read_upload(args):
         raise Stop(2, '--name, --size and --sha256 go only with upload -, the file from standard input')
     else:
         path = Path(args.file)
+    if args.thumb == '-' and (args.file != '-' or args.size is None):
+        raise Stop(2, '--thumb - goes only with upload - and --size: the picture follows the file on standard input')
+    if (args.thumb_size is not None or args.thumb_sha256 is not None) and args.thumb != '-':
+        raise Stop(2, '--thumb-size and --thumb-sha256 go only with --thumb -')
     kind = TYPES.get(path.suffix.lower())
     if kind is None:
         raise Stop(2, 'the file must end in .html, .htm, .md or .markdown')
+    # Each announced size is checked before the first read: a read never waits for more than they name.
+    check_size(args.size, store_lib.MAX_BYTES, '--size')
+    if args.thumb == '-':
+        if args.thumb_size is None:
+            raise Stop(2, '--thumb - needs --thumb-size: the picture follows the file on standard input')
+        check_size(args.thumb_size, store_lib.PICTURE_INPUT_LIMIT, '--thumb-size')
+    # With a picture after it on standard input, the file is exactly --size bytes.
+    limit = args.size if args.thumb == '-' else store_lib.MAX_BYTES + 1
     try:
-        raw = sys.stdin.buffer.read(store_lib.MAX_BYTES + 1) if args.file == '-' else path.read_bytes()
+        raw = sys.stdin.buffer.read(limit) if args.file == '-' else read_named(path, store_lib.MAX_BYTES)
     except OSError as error:
         raise Stop(2, f'cannot read {"standard input" if args.file == "-" else path}: {error.strerror}') from None
     # A sender announces the size and the hash: a stream that a lost connection cut is not the file.
@@ -195,15 +232,61 @@ def read_upload(args):
     return path, kind, raw
 
 
-def upload_remote(args, path, raw):
-    """Scan here, then send the bytes on the standard input of one ssh call to `artifactr --here upload -` of the
-    remote store. Nothing is stored on this computer."""
+def read_picture(name, size, digest, lost):
+    """The bytes of a given picture: the regular file `name`, or with `-` the last `size` bytes of standard input,
+    which must have the SHA-256 `digest` when it is given. A file over the input limit or with no PNG, JPEG or WebP
+    signature, and standard input with other bytes or more bytes, is a Stop; `lost` says what did not happen. The
+    isolated child checks the picture again."""
+    limit = store_lib.PICTURE_INPUT_LIMIT
+    too_large = Stop(2, f'the picture is larger than {limit // (1024 * 1024)} MiB; {lost}')
+    try:
+        if name == '-':
+            if size is None:
+                raise Stop(2, f'a picture from standard input needs its size; {lost}')
+            if size < 0:
+                raise Stop(2, f'the size of a picture is 0 bytes or more; {lost}')
+            if size > limit:
+                raise too_large
+            data = sys.stdin.buffer.read(size)
+            if len(data) == size:
+                stream_ends(lost)
+        else:
+            data = read_named(name, limit)
+    except OSError as error:
+        raise Stop(2, f'cannot read the picture {plain(name, 100)}: {error.strerror}; {lost}') from None
+    cut = name == '-' and len(data) != size
+    if cut or (name == '-' and digest is not None and hashlib.sha256(data).hexdigest() != digest.lower()):
+        raise Stop(2, f'standard input is not the announced picture: the stream was cut or changed; {lost}')
+    if len(data) > limit:
+        raise too_large
+    if store_lib.picture_type(data) is None:
+        raise Stop(2, f'the picture is not a PNG, JPEG or WebP file; {lost}')
+    return data
+
+
+def make_picture(image, lost):
+    """The stored JPEG of a given picture from the isolated child, or None when this computer cannot run it. A
+    picture that the child refuses is a Stop."""
+    try:
+        return store_lib.given_thumbnail(image)
+    except store_lib.NoPictures:
+        return None
+    except store_lib.PictureRefused as error:
+        raise Stop(2, f'{error}; {lost}') from None
+
+
+def upload_remote(args, path, raw, image):
+    """Scan here, then send the bytes (and the given picture after them) on the standard input of one ssh call to
+    `artifactr --here upload -` of the remote store. Nothing is stored on this computer."""
     if args.replace is not None and not store_lib.SLUG.fullmatch(args.replace):
         raise Stop(2, f'no artifact {plain(args.replace, 40)} in the store; nothing replaced')
     scan_upload(path.name, raw)
     # The `--x=VALUE` form, so a value that starts with `-` stays a value.
     words = ['upload', '-', '--name=' + path.name, '--size=' + str(len(raw)),
              '--sha256=' + hashlib.sha256(raw).hexdigest()]
+    if image is not None:
+        words.extend(('--thumb=-', '--thumb-size=' + str(len(image)),
+                      '--thumb-sha256=' + hashlib.sha256(image).hexdigest()))
     if args.title is not None:
         words.append('--title=' + args.title)
     if args.replace is not None:
@@ -213,7 +296,8 @@ def upload_remote(args, path, raw):
     else:
         # The working directory is here: an empty value is no repo, so the remote side detects none of its own.
         words.append('--repo=' + (args.repo if args.repo is not None else detect_repo() or ''))
-    code = relay(remote_call(args.host, words, raw, REMOTE_UPLOAD_TIMEOUT, 'the file is not stored'))
+    data = raw + (image or b'')
+    code = relay(remote_call(args.host, words, data, REMOTE_UPLOAD_TIMEOUT, 'the file is not stored'))
     if code == 0:
         print('on: ' + args.host)
     return code
@@ -221,17 +305,20 @@ def upload_remote(args, path, raw):
 
 def cmd_upload(args):
     data = config()
-    if args.host:
-        path, _, raw = read_upload(args)
-        return upload_remote(args, path, raw)
-    port, days = port_of(data), retention_of(data)
+    lost = 'nothing stored'
     path, kind, raw = read_upload(args)
+    image = read_picture(args.thumb, args.thumb_size, args.thumb_sha256, lost) if args.thumb is not None else None
+    if args.host:
+        return upload_remote(args, path, raw, image)
+    port, days = port_of(data), retention_of(data)
     store = store_lib.store_dir()
     unknown = Stop(2, f'no artifact {plain(args.replace or "", 40)} in the store; nothing replaced')
     # An unknown slug is refused before the scan; the store changes only after a clean scan.
     if args.replace is not None and store_lib.artifact_meta(store, args.replace) is None:
         raise unknown
     scan_upload(path.name, raw)
+    # The page and its given picture are one action: a refused picture stores nothing.
+    picture = make_picture(image, lost) if image is not None else None
     repo = (plain(args.repo, 100) or None) if args.repo is not None else None
     # A --title loses its format characters (store_lib.without_format); one that is then empty as one clean line
     # counts as none. With no --title, the title comes from the content: the <title> or the first heading. The
@@ -243,7 +330,7 @@ def cmd_upload(args):
         # new content.
         try:
             meta = store_lib.replace_artifact(store, args.replace, raw, plain(path.name), kind, given or None, repo,
-                                              keep_repo=args.repo is None, found_title=found)
+                                              keep_repo=args.repo is None, found_title=found, picture=picture)
         except store_lib.NotAnArtifact:
             raise unknown from None
         except OSError as error:
@@ -257,14 +344,55 @@ def cmd_upload(args):
             title, origin = plain(path.stem) or plain(path.name), store_lib.FILE
         if args.repo is None:
             repo = detect_repo()
-        meta = store_lib.add_artifact(store, raw, plain(path.name), kind, title, repo, origin)
+        meta = store_lib.add_artifact(store, raw, plain(path.name), kind, title, repo, origin, picture)
     print('slug: ' + meta['slug'])
     print('view: ' + view_url(port, meta['slug']))
     print('expires: ' + store_lib.expiry(meta, days))
+    if image is not None:
+        if picture is None:
+            print(f'note: {NO_PICTURES}; the page is stored with no picture', file=sys.stderr)
+        else:
+            print('thumb: given')
     if not health(port):
         # A sender relays this note: for a file from standard input it names the computer that holds the store.
         where = ' of the receiving computer; run servr start there' if args.file == '-' else '; run servr start'
         print('note: servr does not run on port ' + str(port) + where + ' to view it', file=sys.stderr)
+    return 0
+
+
+def cmd_thumb(args):
+    """Make the given picture IMAGE the picture of the current version of SLUG. A refused picture, an unknown slug or
+    a computer that makes no pictures changes nothing."""
+    lost = 'nothing changed'
+    if not store_lib.SLUG.fullmatch(args.slug):
+        raise Stop(2, f'{plain(args.slug, 40)} is not a slug (32 characters of A-Z, a-z, 0-9, _ and -); {lost}')
+    if args.image != '-' and (args.size is not None or args.sha256 is not None):
+        raise Stop(2, '--size and --sha256 go only with thumb SLUG -, the picture from standard input')
+    image = read_picture(args.image, args.size, args.sha256, lost)
+    if args.host:
+        words = ['thumb', '--size=' + str(len(image)), '--sha256=' + hashlib.sha256(image).hexdigest(), '--',
+                 args.slug, '-']
+        code = relay(remote_call(args.host, words, image, lost=lost))
+        if code == 0:
+            print('on: ' + args.host)
+        return code
+    store = store_lib.store_dir()
+    if store_lib.artifact_meta(store, args.slug) is None:
+        raise Stop(2, f'no artifact {plain(args.slug, 40)} in the store; {lost}')
+    picture = make_picture(image, lost)
+    if picture is None:
+        raise Stop(2, f'{NO_PICTURES}; {lost}')
+    try:
+        store_lib.set_given_thumbnail(store, args.slug, picture)
+    except store_lib.NotAnArtifact:
+        raise Stop(2, f'no artifact {plain(args.slug, 40)} in the store; {lost}') from None
+    except store_lib.ReplacementInterrupted:
+        raise Stop(2, f'a replacement of {args.slug} did not end; run artifactr upload FILE --replace {args.slug} '
+                      f'first; {lost}') from None
+    except OSError as error:
+        raise Stop(2, f'cannot set the picture of {args.slug}: {error.strerror or type(error).__name__}; '
+                      f'{lost}') from None
+    print('thumb: ' + args.slug)
     return 0
 
 
@@ -453,10 +581,18 @@ def cmd_retention(args):
     days = int(args.value)
     data['retentionDays'] = days
     store_lib.write_config(data)
-    older = len(store_lib.expired(store_lib.store_dir(), days, store_lib.now_utc()))
+    store = store_lib.store_dir()
+    old = store_lib.expired(store, days, store_lib.now_utc())
+    # The sweep keeps an artifact with an interrupted replacement: count it apart.
+    held = [slug for slug in old if store_lib.replacement_interrupted(store, slug)]
+    older = len(old) - len(held)
     print(f'retention: {days} days')
     print(f'older than {days} days now: {older} artifact' + ('' if older == 1 else 's')
           + ' (a running server deletes them at its next sweep, within one hour)')
+    if held:
+        print(f'kept by the sweep: {len(held)} older artifact' + ('' if len(held) == 1 else 's')
+              + ' with an interrupted replacement (repair each one with artifactr upload FILE --replace SLUG): '
+              + ', '.join(sorted(held)))
     return 0
 
 
@@ -563,7 +699,23 @@ def main(argv=None):
     upload.add_argument('--repo', help='the repo name (default: the origin remote or the checkout of the directory)')
     upload.add_argument('--replace', metavar='SLUG',
                         help='store the file under this existing slug; the link, the created time, the title and '
-                             'the repo stay (a file-name title takes the title of the new file, when it has one)')
+                             'the repo stay (a file-name title takes the title of the new file, when it has one); '
+                             'the picture of the old version goes')
+    upload.add_argument('--thumb', metavar='IMAGE',
+                        help='a PNG, JPEG or WebP file (up to 10 MiB) as the picture of the list; with upload -, '
+                             '--thumb - reads it from standard input after the file')
+    upload.add_argument('--thumb-size', type=int, metavar='BYTES',
+                        help='with --thumb -: the byte count of the picture')
+    upload.add_argument('--thumb-sha256', metavar='HEX',
+                        help='with --thumb -: the SHA-256 of the picture')
+    thumb = sub.add_parser('thumb', help='make a PNG, JPEG or WebP file (up to 10 MiB) the picture of the current '
+                                         'version of a stored page')
+    thumb.add_argument('slug', metavar='SLUG')
+    thumb.add_argument('image', metavar='IMAGE', help='the picture, or - for standard input with --size')
+    thumb.add_argument('--size', type=int, metavar='BYTES',
+                       help='with -: the byte count of the picture; standard input of another size is refused')
+    thumb.add_argument('--sha256', metavar='HEX',
+                       help='with -: the SHA-256 of the picture; standard input with another hash is refused')
     sub.add_parser('list', help='one line for each stored artifact, newest first: slug, title, expiry; with --json '
                                 'one JSON array of objects with slug, title, expires, repo, created, fileName and '
                                 'archived')
@@ -582,9 +734,9 @@ def main(argv=None):
     retention = sub.add_parser('retention', help='print the retention, or set it: a number of days or none')
     retention.add_argument('value', nargs='?')
     args = parser.parse_args(argv)
-    commands = {'setup': cmd_setup, 'upload': cmd_upload, 'list': cmd_list, 'open': cmd_open, 'delete': cmd_delete,
-                'archive': cmd_archive, 'restore': cmd_archive, 'retitle': cmd_retitle, 'doctor': cmd_doctor,
-                'retention': cmd_retention}
+    commands = {'setup': cmd_setup, 'upload': cmd_upload, 'thumb': cmd_thumb, 'list': cmd_list, 'open': cmd_open,
+                'delete': cmd_delete, 'archive': cmd_archive, 'restore': cmd_archive, 'retitle': cmd_retitle,
+                'doctor': cmd_doctor, 'retention': cmd_retention}
 
     def call():
         args.host = remote_of(config()) if args.command in REMOTE_COMMANDS and not args.here else None

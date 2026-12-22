@@ -122,29 +122,39 @@ function receipt(prior, requestSha256) {
 }
 
 /**
- * Validate Pickr marks of one Feedback item response. Any legacy `rating` field is ignored and never stored. A legacy
+ * Validate Pickr marks of one Feedback item response. Only component previews had legacy `rating` fields. A legacy
  * mark with a rating and no comment says nothing now, so it is dropped and the rest of the response stays.
  */
 function normalizePickr(raw, item) {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) fail("INVALID_REQUEST", "pickr must be a list of marks.");
-  if (item.kind !== "component" || !item.preview) {
-    fail("INVALID_REQUEST", `Item ${item.itemId} has no preview and cannot accept Pickr marks.`);
+  const preview = item.kind === "component";
+  if (preview ? !item.preview : !item.options?.some((opt) => opt.overview)) {
+    fail("INVALID_REQUEST", `Item ${item.itemId} has no preview or overview for Pickr marks.`);
   }
   if (raw.length > PICKR_LIMITS.marks) fail("INVALID_REQUEST", `Supply at most ${PICKR_LIMITS.marks} Pickr marks.`);
   const seen = new Set();
   return raw.flatMap((mark) => {
-    shape(mark, ["component", "path"], ["comment", "text", "rating"]);
+    if (preview) {
+      shape(mark, ["component", "path"], ["comment", "text", "rating"]);
+    } else {
+      shape(mark, ["optionId", "component", "path", "comment"], ["text"]);
+      if (!item.options.some((opt) => opt.optionId === mark.optionId && opt.overview)) {
+        fail("INVALID_REQUEST", `Each Pickr mark must name an option with an overview on item ${item.itemId}.`);
+      }
+    }
     const component = text(mark.component, "Pickr component", { max: PICKR_LIMITS.component });
     const partPath = text(mark.path, "Pickr path", { max: PICKR_LIMITS.path });
     const legacy = legacyRatingOnly(mark);
     const comment = text(mark.comment, "Pickr comment", legacy ? { optional: true, empty: true, max: PICKR_LIMITS.comment } : { max: PICKR_LIMITS.comment });
     const snippet = text(mark.text, "Pickr text", { optional: true, empty: true, max: PICKR_LIMITS.text });
-    // A dropped legacy mark still reserves its path, so two marks on one path stay refused.
-    if (seen.has(partPath)) fail("INVALID_REQUEST", `Two Pickr marks on item ${item.itemId} cannot share the same path.`);
-    seen.add(partPath);
+    // A dropped legacy mark still reserves its path.
+    const key = JSON.stringify([mark.optionId, partPath]);
+    if (seen.has(key)) fail("INVALID_REQUEST", `Two Pickr marks on item ${item.itemId} cannot share a path on the same preview or overview.`);
+    seen.add(key);
     if (legacy) return [];
     return [{
+      ...(preview ? {} : { optionId: mark.optionId }),
       component,
       path: partPath,
       comment,
@@ -281,6 +291,65 @@ function normalizeItem(item) {
   return saved;
 }
 
+const URL_ATTRIBUTES = new Set([
+  "action", "background", "cite", "codebase", "data", "formaction", "href", "longdesc", "manifest",
+  "ping", "poster", "src", "srcset", "usemap", "xlink:href",
+]);
+
+// Walkr has no runtime HTML library. Read start tags and their attributes in one pass, keeping quoted
+// values intact. This checks explicit relay markup; the frame sandbox and CSP enforce isolation.
+function hasScriptMarkup(html) {
+  const space = /[\t\n\f\r ]/;
+  const endName = /[\t\n\f\r />]/;
+  let at = 0;
+  const takeUntil = (end) => {
+    const start = at;
+    while (at < html.length && !end.test(html[at])) at++;
+    return html.slice(start, at);
+  };
+  let rawText = null;
+  while ((at = html.indexOf("<", at)) !== -1) {
+    at++;
+    if (rawText) {
+      if (html[at] === "/") {
+        at++;
+        if (takeUntil(endName).toLowerCase() === rawText) rawText = null;
+      }
+      continue;
+    }
+    if (html.startsWith("!--", at)) {
+      const end = html.indexOf("-->", at + 3);
+      if (end < 0) break;
+      at = end + 3;
+      continue;
+    }
+    if (at === html.length || !/[a-z]/i.test(html[at])) continue;
+    const tag = takeUntil(endName).toLowerCase();
+    if (tag === "script") return true;
+    while (at < html.length && html[at] !== ">") {
+      if (space.test(html[at]) || html[at] === "/") { at++; continue; }
+      const name = takeUntil(/[\t\n\f\r />=]/).toLowerCase();
+      while (space.test(html[at])) at++;
+      if (html[at] !== "=") continue;
+      at++;
+      while (space.test(html[at])) at++;
+      const quote = html[at];
+      let value;
+      if (quote === '"' || quote === "'") {
+        at++;
+        const end = html.indexOf(quote, at);
+        if (end < 0) return false;
+        value = html.slice(at, end);
+        at = end + 1;
+      } else value = takeUntil(/[\t\n\f\r >]/);
+      if (/^on[a-z]+$/.test(name)) return true;
+      if (URL_ATTRIBUTES.has(name) && /^javascript:/i.test(value.trimStart())) return true;
+    }
+    if (html[at - 1] !== "/" && ["style", "title", "textarea", "iframe", "xmp", "noembed", "noframes"].includes(tag)) rawText = tag;
+  }
+  return false;
+}
+
 function checkTree(items) {
   const byId = new Map();
   for (const item of items) {
@@ -306,8 +375,151 @@ function checkTree(items) {
   for (const item of items) visit(item.itemId);
 }
 
+// Splice accepts a deliberately small, static HTML dialect. Match whole tags and quoted
+// attributes, not substrings in user text. The frame sandbox and CSP remain mandatory.
+const PROOF_TAGS = new Set((
+  "html head body meta title style main header footer nav section article aside div span h1 h2 h3 h4 h5 h6 p " +
+  "strong em b i small br hr button a ul ol li dl dt dd figure figcaption blockquote pre code time address " +
+  "mark s u sub sup table thead tbody tr th td svg g path rect circle ellipse line polyline polygon"
+).split(" "));
+const PROOF_ATTRIBUTES = new Set((
+  "id class lang dir title role type style data-part data-component data-c charset name content viewbox " +
+  "width height x y x1 x2 y1 y2 cx cy rx ry r d fill stroke stroke-width transform opacity points"
+).split(" "));
+
+// The HTML parser drops table parts outside these parents. Allowed parents of each table tag ("" is outside a table).
+const TABLE_PARENTS = new Map([
+  ["table", ["", "td", "th"]], ["thead", ["table"]], ["tbody", ["table"]], ["tr", ["table", "thead", "tbody"]],
+  ["td", ["tr"]], ["th", ["tr"]],
+]);
+
+function proofParts(preview) {
+  const invalid = () => fail("INVALID_REQUEST", "Use a complete static HTML proof with named parts, quoted attributes and inline CSS only.");
+  const html = preview.content;
+  if (preview.format !== "html" || !/^<!doctype html>\s*<html[\s>]/i.test(html) || !/<\/html>\s*$/i.test(html)) invalid();
+  const parts = new Set();
+  const tag = /<(\/?)([a-z][a-z0-9]*)\b/iy;
+  // Only HTML spaces separate attributes. Other Unicode spaces become part of a name in the browser.
+  const attr = /[\t\n\f\r ]+([a-z][a-z0-9-]*)[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"<>]*)"|'([^'<>]*)')/iy;
+  const end = /[\t\n\f\r ]*\/?>/y;
+  // CSS URLs (including string URLs in image sets), escapes, imports and comments are outside this subset.
+  const css = (value) => {
+    if (/\\|\/\*|@(?:import|font-face|namespace)|(?:url|src|image|image-set)\s*\(/i.test(value)) invalid();
+  };
+  let at = "<!doctype html>".length, body = false, opened = false, closed = false;
+  // Open table tags, innermost last. Table markup needs explicit, nested end tags.
+  const tables = [];
+  while ((at = html.indexOf("<", at)) !== -1) {
+    tag.lastIndex = at;
+    const match = tag.exec(html);
+    if (!match) invalid();
+    const name = match[2].toLowerCase();
+    if (!PROOF_TAGS.has(name)) invalid();
+    at = tag.lastIndex;
+    const attrs = new Map();
+    for (;;) {
+      end.lastIndex = at;
+      if (end.test(html)) break;
+      attr.lastIndex = at;
+      const pair = attr.exec(html);
+      if (!pair || match[1]) invalid();
+      at = attr.lastIndex;
+      const key = pair[1].toLowerCase(), value = pair[2] ?? pair[3];
+      if (attrs.has(key) || !(PROOF_ATTRIBUTES.has(key) || key.startsWith("aria-"))) invalid();
+      if (["style", "fill", "stroke"].includes(key)) {
+        if (value.includes("&")) invalid();
+        css(value);
+      }
+      attrs.set(key, value);
+    }
+    at = end.lastIndex;
+    if (name === "html") {
+      if (match[1] ? !closed || at !== html.trimEnd().length : opened) invalid();
+      opened = true;
+    }
+    if (TABLE_PARENTS.has(name)) {
+      if (match[1] ? tables.pop() !== name : !TABLE_PARENTS.get(name).includes(tables.at(-1) ?? "")) invalid();
+      if (!match[1]) tables.push(name);
+    }
+    if (name === "body") {
+      if (closed || Boolean(match[1]) !== body || tables.length) invalid();
+      closed = body;
+      body = !closed;
+    }
+    if (match[1]) continue;
+    // Markup inside an HTML title is text, not a selectable region.
+    if (name === "style" || name === "title") {
+      const stop = html.indexOf("<", at);
+      if (html.slice(stop, stop + name.length + 3).toLowerCase() !== `</${name}>`) invalid();
+      if (name === "style") {
+        const rules = html.slice(at, stop);
+        if (rules.includes("&")) invalid(); // SVG style text can decode character references.
+        css(rules);
+      }
+    }
+    const part = attrs.get("data-component") ?? attrs.get("data-c") ?? attrs.get("data-part");
+    if (part !== undefined) {
+      if (!body || ["head", "meta", "style", "title"].includes(name) ||
+          !/^[a-zA-Z][\w-]{0,63}$/.test(part) || parts.has(part) || parts.size >= 128) invalid();
+      parts.add(part);
+    }
+  }
+  if (!parts.size) invalid();
+  return [...parts];
+}
+
+function relayPlan(raw) {
+  shape(raw, ["jobs"]);
+  if (!Array.isArray(raw.jobs) || !raw.jobs.length || raw.jobs.length > LIMITS.items[1]) {
+    fail("INVALID_REQUEST", "A relay needs one job per planned design.");
+  }
+  const ids = new Set();
+  const jobs = raw.jobs.map((job) => {
+    shape(job, ["itemId", "builder"]);
+    const itemId = tokenId(job.itemId, "itemId");
+    if (ids.has(itemId)) fail("INVALID_REQUEST", "Relay jobs must name distinct items.");
+    ids.add(itemId);
+    return { itemId, builder: tokenId(job.builder, "builder") };
+  });
+  return { jobs, requests: [], choice: null, ended: null };
+}
+
+// Run at creation and inside the writer for every new or revised proof, including batch writes.
+function checkProofs(next, previous) {
+  for (const item of next.items) {
+    const old = previous?.items.find((entry) => entry.itemId === item.itemId);
+    if (old && old.rounds?.length === item.rounds?.length) continue;
+    if (!old && next.relay.ended) fail("INVALID_TRANSITION", "The owner ended arrivals.");
+    if (item.kind !== "component" || item.status !== "open" || item.actions !== "accept-revise" ||
+        !next.relay.jobs.some((job) => job.itemId === item.itemId)) {
+      fail("INVALID_REQUEST", "Splice requires a planned, open component with accept-revise actions.");
+    }
+    item.parts = proofParts(item.preview);
+  }
+}
+
+function proofOf(doc, ref) {
+  shape(ref, ["itemId", "round", "contentSha256"]);
+  const item = doc.items.find((entry) => entry.itemId === ref.itemId);
+  if (!item || ref.round !== (item.rounds?.length ?? 0) + 1 || ref.contentSha256 !== item.preview.contentSha256) {
+    fail("STALE_ROUND", "This proof has changed. Nothing was saved.");
+  }
+  return item;
+}
+
+// A Splice mark names one part of the proof: its path is the part name, so two marks never share a cut path.
+function checkParts(item, marks) {
+  if (marks.some((mark) => !item.parts.includes(mark.component) || mark.path !== mark.component)) {
+    fail("INVALID_REQUEST", "Select a named part of the displayed design.");
+  }
+}
+
+function missingJobs(doc) {
+  return doc.relay.jobs.filter((job) => !doc.items.some((item) => item.itemId === job.itemId));
+}
+
 export function normalizeCreate(body) {
-  shape(body, ["actionId", "workflow", "title", "brief", "items"], ["layout", "clarifications", "repo", "herdr", "previous"]);
+  shape(body, ["actionId", "workflow", "title", "brief", "items"], ["layout", "clarifications", "repo", "herdr", "previous", "relay"]);
   shortId(body.actionId, "actionId");
   if (typeof body.workflow !== "string" || !WORKFLOW.test(body.workflow)) {
     fail("INVALID_REQUEST", "workflow uses 1-64 lowercase letters, digits or hyphens, and starts with a letter or digit.");
@@ -351,6 +563,16 @@ export function normalizeCreate(body) {
   }
   out.items = body.items.map(normalizeItem);
   checkTree(out.items);
+  if (body.relay !== undefined) {
+    if (body.workflow !== "splice") fail("INVALID_REQUEST", "A relay needs the splice workflow.");
+    out.relay = relayPlan(body.relay);
+    checkProofs(out);
+    const visible = [out.title, out.brief, out.herdr?.workspace, out.repo?.name, out.repo?.revision,
+      ...out.clarifications.flatMap((c) => [c.question, c.answer])];
+    if (out.relay.jobs.some(({ builder }) => visible.some((s) => s?.toLowerCase().includes(builder.toLowerCase())))) {
+      fail("INVALID_REQUEST", "Keep builder names out of the session header and brief.");
+    }
+  }
   if (!out.items.some((item) => item.status === "open")) {
     fail("INVALID_REQUEST", "At least one feedback item must have status open.");
   }
@@ -493,14 +715,21 @@ export class FeedbackStore {
     }
   }
 
-  #mutate(sessionId, change, { restore = false } = {}) {
+  #mutate(sessionId, change, { restore = false, seen = false, listedOnly = false } = {}) {
     return this.run(async () => {
       const { doc, bytes, dir } = await this.#load(sessionId);
+      if (doc.relay && !seen && dir === this.#sessionDir(sessionId, ARCHIVED)) {
+        fail("INVALID_TRANSITION", "Restore this Splice session before posting.");
+      }
+      if (listedOnly && dir === this.#sessionDir(sessionId, ARCHIVED)) {
+        fail("INVALID_TRANSITION", "An archived Feedback session cannot take new items.");
+      }
       const next = structuredClone(doc);
       const result = change(next);
       if (result.replay) {
         await this.#confirm(dir);
       } else {
+        if (next.relay) checkProofs(next, doc);
         next.revision += 1;
         next.updatedAt = now();
         if (result.onCommit) result.onCommit(next);
@@ -646,7 +875,7 @@ export class FeedbackStore {
       if (doc.seenAt) return { replay: true, value: { seenAt: doc.seenAt, replay: true } };
       doc.seenAt = now();
       return { value: { seenAt: doc.seenAt, replay: false } };
-    });
+    }, { seen: true });
   }
 
   /** Owner: request lazy on-demand expansion of options (such as options 2 and 3) from the waiting runner worker. */
@@ -781,6 +1010,45 @@ export class FeedbackStore {
     });
   }
 
+  /** Agent: append new component previews without changing any existing item or acknowledging a response. */
+  appendItems(sessionId, input) {
+    const body = capture(input);
+    shape(body, ["actionId", "items"]);
+    shortId(body.actionId, "actionId");
+    const requestSha256 = hash(canonical(body));
+    return this.#mutate(sessionId, (doc) => {
+      const actions = (doc.appendActions ??= []);
+      const prior = actions.find((entry) => entry.actionId === body.actionId);
+      if (prior) {
+        receipt(prior, requestSha256);
+        return { replay: true, value: { itemIds: prior.itemIds, status: doc.status, replay: true } };
+      }
+      if (doc.outcome || !["open", "partial"].includes(doc.status)) {
+        fail("INVALID_TRANSITION", "Only an open or partial Feedback session without a final outcome can take new items.");
+      }
+      if (!Array.isArray(body.items) || !body.items.length || doc.items.length + body.items.length > LIMITS.items[1]) {
+        fail("INVALID_REQUEST", `Supply at least one new item and at most ${LIMITS.items[1]} items in total.`);
+      }
+      const at = now();
+      const items = body.items.map(normalizeItem);
+      for (const item of items) {
+        if (item.kind !== "component" || item.status !== "open") {
+          fail("INVALID_REQUEST", "Append takes open component items only.");
+        }
+        if (item.preview.format === "html" && hasScriptMarkup(item.preview.content)) {
+          fail("INVALID_REQUEST", "An appended HTML preview cannot contain scripts.");
+        }
+        item.roundAt = at;
+      }
+      doc.items.push(...items);
+      checkTree(doc.items);
+      if (doc.layout === "single") doc.layout = doc.items.some((item) => item.parentId) ? "tree" : "list";
+      const itemIds = items.map((item) => item.itemId);
+      actions.push({ actionId: body.actionId, requestSha256, itemIds, at });
+      return { value: { itemIds, status: doc.status, replay: false } };
+    }, { listedOnly: true });
+  }
+
   /** Agent: add the next round to one or more items whose last response was "another-round". */
   addRound(sessionId, input) {
     const body = capture(input);
@@ -879,18 +1147,75 @@ export class FeedbackStore {
     }, { restore: true });
   }
 
-  /** Owner: submit one item response or a batch of item responses. The first saved response for each item is final. */
-  respond(sessionId, input) {
+  /** Owner only. A request never answers an item. A pick freezes the selected proof, not its screen position. */
+  splice(sessionId, input) {
     const body = capture(input);
-    shape(body, ["actionId", "responses"], ["note"]);
+    const required = ["sessionId", "actionId", "kind"];
+    if (body?.kind === "request") shape(body, [...required, "proof", "target"], ["reference", "comment", "pickr"]);
+    else if (body?.kind === "pick") shape(body, [...required, "proof"]);
+    else if (body?.kind === "end") shape(body, required);
+    else fail("INVALID_REQUEST", "Expected a request, pick or end.");
     shortId(body.actionId, "actionId");
     const requestSha256 = hash(canonical(body));
     return this.#mutate(sessionId, (doc) => {
+      const relay = doc.relay;
+      if (!relay || body.sessionId !== sessionId) fail("INVALID_REQUEST", "Select the original Splice session.");
+      const prior = [relay.choice, relay.ended, ...relay.requests].find((entry) => entry?.actionId === body.actionId);
+      if (prior) {
+        receipt(prior, requestSha256);
+        return { replay: true, value: { replay: true, actionId: body.actionId } };
+      }
+      if (doc.responseActions.some((r) => r.actionId === body.actionId)) fail("ACTION_CONFLICT", "An answer owns this action ID.");
+      // Another round on every design leaves the status submitted until the rounds arrive. A request stays possible.
+      if (doc.outcome || (doc.status === "submitted" && body.kind !== "request")) fail("INVALID_TRANSITION", "This review is closed.");
+      const entry = { actionId: body.actionId, requestSha256, at: now() };
+      if (body.kind === "end") {
+        const missing = missingJobs(doc).map((job) => job.itemId);
+        if (relay.ended || !missing.length) fail("INVALID_TRANSITION", "No jobs remain.");
+        relay.ended = { ...entry, missing };
+      } else {
+        const item = proofOf(doc, body.proof);
+        if (body.kind === "pick") {
+          if (relay.choice) fail("INVALID_TRANSITION", "This review already has a pick.");
+          relay.choice = { ...entry, proof: body.proof };
+        } else {
+          if (!["all", "builder", "design"].includes(body.target)) fail("INVALID_REQUEST", "Unknown request target.");
+          if (body.reference !== undefined && proofOf(doc, body.reference) === item) fail("INVALID_REQUEST", "Reference another design.");
+          const comment = text(body.comment, "Request", { optional: true });
+          const pickr = normalizePickr(body.pickr, item);
+          checkParts(item, pickr);
+          if (!comment && !pickr.length) fail("INVALID_REQUEST", "Write a request or mark a part.");
+          if (pickr.length && body.target !== "design") fail("INVALID_REQUEST", "Marks belong to one design.");
+          relay.requests.push({ ...entry, proof: body.proof, target: body.target, pickr,
+            ...(body.reference ? { reference: body.reference } : {}), ...(comment ? { comment } : {}) });
+          if (relay.requests.length > 100 || Buffer.byteLength(JSON.stringify(relay.requests)) > LIMITS.content) {
+            fail("INVALID_TRANSITION", "The request thread is full.");
+          }
+        }
+      }
+      return { value: { replay: false, actionId: body.actionId } };
+    });
+  }
+
+  /** Owner: submit one item response or a batch of item responses. The first saved response for each item is final. */
+  respond(sessionId, input) {
+    const body = capture(input);
+    shape(body, ["actionId", "responses"], ["note", "sessionId"]);
+    shortId(body.actionId, "actionId");
+    const requestSha256 = hash(canonical(body));
+    return this.#mutate(sessionId, (doc) => {
+      if (doc.relay) {
+        if (body.sessionId !== sessionId || body.note !== undefined) fail("INVALID_REQUEST", "Use the selected Splice session.");
+        if ([doc.relay.choice, doc.relay.ended, ...doc.relay.requests].some((r) => r?.actionId === body.actionId)) {
+          fail("ACTION_CONFLICT", "A Splice action owns this action ID.");
+        }
+      } else if (body.sessionId !== undefined) fail("INVALID_REQUEST", "Unexpected sessionId.");
       const prior = doc.responseActions.find((entry) => entry.actionId === body.actionId);
       if (prior) {
         receipt(prior, requestSha256);
         return { replay: true, value: { outcome: "submitted", replay: true, itemIds: prior.itemIds, status: doc.status } };
       }
+      if (doc.relay && doc.outcome) fail("INVALID_TRANSITION", "This review is closed.");
       if (!Array.isArray(body.responses) || !body.responses.length) {
         fail("INVALID_REQUEST", "Supply at least one item response.");
       }
@@ -899,7 +1224,11 @@ export class FeedbackStore {
       const validated = [];
       let alreadyAnswered = 0;
       for (const raw of body.responses) {
-        shape(raw, ["itemId", "decision"], ["pick", "comment", "pickr", "round"]);
+        if (doc.relay) {
+          shape(raw, ["itemId", "decision", "round", "contentSha256"], ["comment", "pickr"]);
+          if (raw.decision !== "another-round") fail("INVALID_REQUEST", "Use the Splice pick to choose a proof.");
+          proofOf(doc, { itemId: raw.itemId, round: raw.round, contentSha256: raw.contentSha256 });
+        } else shape(raw, ["itemId", "decision"], ["pick", "comment", "pickr", "round"]);
         tokenId(raw.itemId, "itemId");
         if (seen.has(raw.itemId)) fail("INVALID_REQUEST", `Duplicate response for item ${raw.itemId}.`);
         seen.add(raw.itemId);
@@ -912,11 +1241,13 @@ export class FeedbackStore {
         const item = doc.items.find((entry) => entry.itemId === raw.itemId);
         if (!item) fail("NOT_FOUND", `Item ${raw.itemId} does not exist in this session.`);
         if (item.status !== "open") fail("INVALID_TRANSITION", `Item ${raw.itemId} is ${item.status} and cannot accept a response.`);
-        const pickr = normalizePickr(raw.pickr, item);
         const currentRound = (item.rounds?.length ?? 0) + 1;
         if (raw.round !== undefined && raw.round !== currentRound) {
           fail("STALE_ROUND", `Item ${raw.itemId} now has round ${currentRound}. Nothing was saved.`);
         }
+        // A stale overview can name an option that no longer exists. Check the round before the option.
+        const pickr = normalizePickr(raw.pickr, item);
+        if (doc.relay) checkParts(item, pickr);
         if (item.response) { alreadyAnswered += 1; continue; }
         const allowed = ACTIONS[item.actions];
         if (!allowed.includes(raw.decision)) {
@@ -940,8 +1271,8 @@ export class FeedbackStore {
           }
           pick = validPick ? raw.pick : null;
           if (raw.decision === "another-round") {
-            if (!pick && !hasComment) {
-              fail("INVALID_REQUEST", `Select an option or write a comment before requesting another round on ${raw.itemId}.`);
+            if (!pick && !hasComment && !hasPickr) {
+              fail("INVALID_REQUEST", `Select an option, write a comment or add a Pickr mark before requesting another round on ${raw.itemId}.`);
             }
           } else if (!pick && !hasComment) {
             fail("INVALID_REQUEST", `Pick an option or write a custom comment for item ${raw.itemId}.`);
@@ -978,6 +1309,9 @@ export class FeedbackStore {
       if (note?.trim()) doc.note = doc.note ? `${doc.note}\n\n${note}` : note;
       const openItems = doc.items.filter((entry) => entry.status === "open");
       doc.status = openItems.every((entry) => entry.response !== null) ? "submitted" : "partial";
+      if (doc.status === "submitted" && doc.relay && !doc.relay.ended && missingJobs(doc).length) {
+        fail("INVALID_TRANSITION", "Wait for the other designs, end arrivals, or send a request.");
+      }
       doc.lastResponseAt = at;
       doc.responseActions.push({ actionId: body.actionId, requestSha256, itemIds, at });
       return {
@@ -1011,8 +1345,12 @@ export class FeedbackStore {
         receipt(doc.outcome, requestSha256);
         return { replay: true, value: { outcome: doc.outcome, replay: true } };
       }
-      if (!doc.lastResponseRevision) fail("INVALID_TRANSITION", "An outcome follows at least one submitted response of the owner.");
+      // In Splice, a pick is the owner's final choice and is not an answer of an item.
+      if (!doc.lastResponseRevision && !doc.relay?.choice) fail("INVALID_TRANSITION", "An outcome follows at least one submitted response of the owner.");
       if (doc.outcome) fail("OUTCOME_EXISTS", "This Feedback session already has an outcome.");
+      if (doc.relay && !doc.relay.ended && missingJobs(doc).length) {
+        fail("INVALID_TRANSITION", "Finish the planned arrivals before recording an outcome.");
+      }
       doc.outcome = { actionId: body.actionId, requestSha256, summary: text(body.summary, "Outcome summary"), at: now() };
       return { value: { outcome: doc.outcome, replay: false } };
     });

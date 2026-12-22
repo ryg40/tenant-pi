@@ -23,6 +23,7 @@ import { cwdLabel, formatRelative, formatWhen, gitFacts, memoryGroups, quotaView
 import { quotaChip } from "../extensions/ops-footer/widgets.ts";
 import { accountText, anthropic, contextStub, contextUnknown, copilot, families, fixtures, healthy, HOUR, integration, limits, NOW } from "./footer-fixtures.ts";
 import { meterHome } from "./meter-home.ts";
+import { hasHarness } from "../src/edition.ts";
 
 const widths = [8, 12, 20, 30, 40, 50, 80, 120, 138, 160, 200];
 const settings = { ...defaults, healthUrls: {} };
@@ -689,7 +690,9 @@ test("settings clamp row and timeout budgets and do not persist environment endp
     await saveSettings(settings, path); assert.ok(!(await readFile(path, "utf8")).includes("4317"));
     await writeFile(path, "\n");
     await ensureSettings(path);
-    assert.deepEqual(JSON.parse(await readFile(path, "utf8")), defaults);
+    // An edition without agy writes no antigravityUsage key.
+    const { antigravityUsage: _agy, ...withoutAgy } = defaults;
+    assert.deepEqual(JSON.parse(await readFile(path, "utf8")), hasHarness("agy") ? defaults : withoutAgy);
     assert.match(await readFile(join(path, "..", "settings.example.jsonc"), "utf8"), /\/\/ healthPollSeconds: 10/);
     await saveSettings({ ...defaults, healthUrls: { OK: "http://localhost/ok" } }, path, true);
     assert.equal((await loadLocalSettings(path)).healthUrls.OK, "http://localhost/ok");
@@ -1314,7 +1317,9 @@ async function agyLoginFixture(dir: string) {
     { encoding: "utf8", env: { ...env, LOGIN_EXIT: String(loginExit), STATUS_EXIT: String(statusExit) } });
   return { login, path, before, now };
 }
-test("account login antigravity replaces a recent claim and back-off with one shared rail reading", async t => {
+// The Antigravity login is a part of a kit edition with the harness agy only. The core edition refuses it.
+const AGY_ONLY = { skip: !hasHarness("agy") && "no agy part in this edition" };
+test("account login antigravity replaces a recent claim and back-off with one shared rail reading", AGY_ONLY, async t => {
   const dir = await mkdtemp(join(tmpdir(), "agy-login-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const { login, path, now } = await agyLoginFixture(dir);
@@ -1327,13 +1332,28 @@ test("account login antigravity replaces a recent claim and back-off with one sh
     windows: [{ name: "7d", percent: 37, resetsAt: Date.parse("2026-09-23T07:00:00Z") }],
     other: [{ name: "Claude and GPT models", windows: [{ name: "7d", percent: 99.5, resetsAt: Date.parse("2026-09-28T07:00:00Z") }] }] });
 });
-test("account login antigravity leaves the cache untouched on cancellation or an unconfirmed login", async t => {
+test("account login antigravity leaves the cache untouched on cancellation or an unconfirmed login", AGY_ONLY, async t => {
   const dir = await mkdtemp(join(tmpdir(), "agy-cancel-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const { login, path, before } = await agyLoginFixture(dir);
   assert.equal(login(130, 0).status, 2);
   assert.equal(await readFile(path, "utf8"), before);
   assert.equal(login(0, 1).status, 2);
+  assert.equal(await readFile(path, "utf8"), before);
+});
+test("a kit edition without agy and claude refuses their account logins, runs neither program and keeps the cache",
+  { skip: (hasHarness("agy") || hasHarness("claude")) && "this edition has the agy or the claude part" }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "agy-core-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { login, path, before } = await agyLoginFixture(dir);
+  for (const name of ["claude", "claude1"]) {
+    await writeFile(join(dir, "bin", name), `#!/bin/sh\necho run >> "${join(dir, "runs")}"\n`); await chmod(join(dir, "bin", name), 0o755);
+  }
+  assert.equal(login(0, 0).status, 2);
+  const claude = spawnSync(process.execPath, [join(import.meta.dirname, "../scripts/account.mjs"), "unused", "demo", "login", "claude", "1"],
+    { encoding: "utf8", env: { HOME: dir, PATH: join(dir, "bin"), PI_CODING_AGENT_DIR: join(dir, "profile") } });
+  assert.equal(claude.status, 2);
+  assert.equal(await countRuns(join(dir, "runs")), 0, "no agy and no claude ran");
   assert.equal(await readFile(path, "utf8"), before);
 });
 test("antigravity runtime: off starts no agy; no agy on PATH or exit code 2 gives no row and no alert", async () => {

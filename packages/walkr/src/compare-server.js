@@ -59,7 +59,7 @@ export const hasChatSection = () => existsSync(PHONE_ROUTES_PATH);
 export function sectionsMarkup(hasChat = hasChatSection()) {
   return '<nav class="app-nav" aria-label="Sections">' +
     '<span class="nav-group" role="group" aria-label="Live"><span class="nav-label" aria-hidden="true">Live</span>' +
-    `<a href="/artifactr">Artifactr</a><a href="/walkr" aria-current="page">Walkr</a>${hasChat ? '<a href="/chat">Chatr</a>' : ""}</span>` +
+    `<a href="/artifactr">Artifactr</a><a href="/walkr" aria-current="page">Walkr</a>${hasChat ? '<a href="/chat">Commandr</a>' : ""}</span>` +
     '<span class="nav-group" role="group" aria-label="Preview"><span class="nav-label" aria-hidden="true">Preview</span>' +
     '<a href="/configuratr">Configuratr</a><a href="/travelr">Travelr</a><a href="/memory/">Memory</a></span>' +
     '<a class="logout" href="/logout">Log out</a></nav>';

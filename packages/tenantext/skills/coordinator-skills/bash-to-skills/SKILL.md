@@ -14,9 +14,10 @@ Let `SKILL_ROOT` be the directory that contains this SKILL.md.
 python3 "$SKILL_ROOT/scripts/analyze.py"
 ```
 
-The script reads the Claude Code and Pi session files of this machine, read-only and offline, and prints the report folder. `--help` lists the flags. The request of the user sets the scope: `--days`, `--max-sessions`, `--role`, `--harness`.
+The script reads the session files of the agent programs of this machine, read-only and offline, and prints the report folder. `--help` lists the flags. The request of the user sets the scope: `--days`, `--max-sessions`, `--role`, `--harness`.
 
-- Exit code 3: no session in the window. Raise `--days`, or name the session folder with `--claude-home` or `--pi-home`.
+- Exit code 3: no session in the window. Raise `--days`, or name the session folder with `--pi-home`.
+  For Claude Code sessions, the flag is `--claude-home`. <!-- edition:full-line -->
 - `not parsed` above 0 in the head table of `report.md`: the counts are too low. Tell the user the number.
 
 Completion: `report.md` exists and you read its head table.

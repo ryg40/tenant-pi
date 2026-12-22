@@ -4,7 +4,7 @@
 // `memory_find` for that prompt. It reads only, writes nothing and prints counts only: no prompt, no session id.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { home, stateDir } from "./switch.mjs";
+import { claudeEdition, home, stateDir } from "./switch.mjs";
 
 export const CUTOFFS = Object.freeze([0.3, 0.5]);
 const DAY_FILE = /^shadow-(\d{4}-\d{2}-\d{2})\.jsonl$/;
@@ -90,9 +90,12 @@ export function calledFind(record, events) {
 	return events.calls.some((time) => time >= start && time < end);
 }
 
-/** The default session folders: Claude Code projects, the Pi agent folder and each Pi profile. */
-export function defaultSessionRoots(env = process.env) {
-	const roots = [join(home(env), ".claude", "projects"), join(home(env), ".pi", "agent", "sessions")];
+/**
+ * The default session folders: the Pi agent folder and each Pi profile, and in the full edition (`claude`) the Claude
+ * Code projects first.
+ */
+export function defaultSessionRoots(env = process.env, { claude = claudeEdition() } = {}) {
+	const roots = [...(claude ? [join(home(env), ".claude", "projects")] : []), join(home(env), ".pi", "agent", "sessions")];
 	if (env.PI_CODING_AGENT_DIR) roots.push(join(env.PI_CODING_AGENT_DIR, "sessions"));
 	try {
 		for (const name of readdirSync(join(home(env), ".pi", "profiles"))) roots.push(join(home(env), ".pi", "profiles", name, "sessions"));

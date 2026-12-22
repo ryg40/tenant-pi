@@ -3,6 +3,7 @@
 The store is one directory: `<store>/<slug>/` holds the uploaded bytes in `source` and the facts in `meta.json`.
 Python 3 standard library only.
 """
+from contextlib import contextmanager
 import datetime
 import errno
 import fcntl
@@ -30,6 +31,7 @@ DEFAULT_PORT = 6790
 SLUG = re.compile(r'[A-Za-z0-9_-]{32}')
 SOURCE = 'source'
 META = 'meta.json'
+REPLACING = '.replacing'
 MAX_BYTES = 10 * 1024 * 1024
 RETENTION_MAX = 3650
 # The longest title of an artifact, in characters.
@@ -548,10 +550,51 @@ def archived(meta):
     return parse_time(meta.get('archivedAt')) is not None
 
 
+def move_number(meta):
+    """Count moves within one content revision. A replacement starts a new revision with no moves."""
+    number = meta.get('move')
+    return number if type(number) is int and number > 0 else 0
+
+
+def move_id(meta):
+    """Identify a move even when several writers move the same revision in the same second."""
+    number = move_number(meta)
+    return f"{meta['slug']}:{revision(meta)}:{number}" if number else ''
+
+
+def write_target(meta):
+    return version(meta), move_id(meta)
+
+
+def replacement_pending(folder):
+    """Only a missing marker means that no replacement is pending. The caller holds the directory lock."""
+    try:
+        os.stat(REPLACING, dir_fd=folder, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def matches_target(folder, meta, expected):
+    """Check a conditional write under the directory lock. Classic and CLI writes have no condition. The marker of an
+    interrupted replacement raises ReplacementInterrupted: no new check clears it, only a new replace of the slug."""
+    if expected is None:
+        return True
+    if replacement_pending(folder):
+        raise ReplacementInterrupted(meta['slug'])
+    if expected != write_target(meta):
+        return False
+    # Also reject obvious damage from before the marker. Size alone cannot identify a replacement.
+    try:
+        source = os.stat(SOURCE, dir_fd=folder, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(source.st_mode) and source.st_size == meta.get('byteSize', source.st_size)
+
+
 def state(items, retention=''):
-    """One value that changes when the list of artifacts, one artifact or the retention text changes: a hash of the
-    slugs, their created times, versions, archive status, thumbnail keys and the retention text."""
-    facts = sorted((meta['slug'], meta['createdAt'], version(meta), archived(meta), meta.get('_thumbnail'))
+    """The list hash includes moves, even a restore and re-archive between reads."""
+    facts = sorted((meta['slug'], meta['createdAt'], write_target(meta), archived(meta), meta.get('_thumbnail'))
                    for meta in items)
     return hashlib.sha256(json.dumps([retention, facts]).encode('utf-8')).hexdigest()[:24]
 
@@ -568,6 +611,18 @@ def artifact_meta(store, slug):
     except OSError:
         return None
     return read_meta(store, slug)
+
+
+def replacement_interrupted(store, slug):
+    """True when the directory of `slug` holds the marker of a replacement that did not end, or when the check fails:
+    then the sweep keeps the artifact too. A read with no lock, for an estimate; a write checks under the lock."""
+    try:
+        os.lstat(os.path.join(store, slug, REPLACING))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def expired(store, days, now):
@@ -622,7 +677,8 @@ def sweep(store, days, now):
         try:
             fcntl.flock(folder, fcntl.LOCK_EX)
             meta = artifact_meta(store, slug)
-            if meta is None or not last_change(meta) < limit:
+            # An interrupted replacement may have new bytes but the old expiry time.
+            if meta is None or not last_change(meta) < limit or replacement_pending(folder):
                 continue
             scratch = discard(store, slug)
         except OSError:
@@ -858,11 +914,13 @@ def make_store(store):
     os.chmod(store, 0o700)
 
 
-def add_artifact(store, raw, file_name, content_type, title, repo, origin=None):
+def add_artifact(store, raw, file_name, content_type, title, repo, origin=None, picture=None):
     """Write one artifact into the store and return its facts. `origin` is the key titleFrom: GIVEN, CONTENT or FILE.
+    `picture` is the JPEG of a given picture (given_thumbnail), or None.
 
     The CLI builds the directory under a scratch name inside the store, then renames it to its slug: the server
-    never lists a half-written artifact. A scratch name starts with `.` and is never a slug."""
+    never lists a half-written artifact, and the page and its given picture arrive together. A scratch name starts
+    with `.` and is never a slug."""
     make_store(store)
     scratch = tempfile.mkdtemp(dir=store, prefix='.upload-')
     try:
@@ -875,7 +933,11 @@ def add_artifact(store, raw, file_name, content_type, title, repo, origin=None):
                 'createdAt': iso(now_utc()), 'byteSize': len(raw)}
         if origin is not None:
             meta['titleFrom'] = origin
-        for name, data in ((SOURCE, raw), (META, meta_bytes(meta))):
+        files = [(SOURCE, raw)]
+        if picture is not None:
+            meta[GIVEN_PICTURE] = picture_id(picture)
+            files.append((picture_file(meta), picture))
+        for name, data in (*files, (META, meta_bytes(meta))):
             fd = os.open(os.path.join(scratch, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, 'wb') as handle:
                 handle.write(data)
@@ -888,6 +950,11 @@ def add_artifact(store, raw, file_name, content_type, title, repo, origin=None):
 
 class NotAnArtifact(Exception):
     """A slug that names no artifact of the store."""
+
+
+class ReplacementInterrupted(Exception):
+    """A conditional write found the marker of a replacement that did not end (REPLACING). The write changes nothing.
+    A new `artifactr upload FILE --replace SLUG` repairs the artifact and removes the marker."""
 
 
 class RecordTooLarge(OSError):
@@ -903,7 +970,7 @@ def meta_bytes(meta):
     return data
 
 
-def stage(folder, data, mode=0o600):
+def stage(folder, data, mode=0o600, *, sync=False):
     """Write a new regular file beside the destination. Return its name for os.replace."""
     scratch = '.replace-' + secrets.token_hex(8)
     fd = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600, dir_fd=folder)
@@ -911,6 +978,9 @@ def stage(folder, data, mode=0o600):
         with os.fdopen(fd, 'wb') as handle:
             handle.write(data)
             os.fchmod(handle.fileno(), mode)
+            if sync:
+                handle.flush()
+                os.fsync(handle.fileno())
     except BaseException:
         os.unlink(scratch, dir_fd=folder)
         raise
@@ -918,8 +988,32 @@ def stage(folder, data, mode=0o600):
 
 
 # The store directory is the durable queue. An insert renames a directory into it. A replace or restore touches it.
-# Only servr renders, so uploads (also over SSH and while servr is off) never wait.
-THUMBNAIL_LIMIT = 128 * 1024
+# Only servr draws the automatic pictures, so no upload (also over SSH and while servr is off) waits for one. A given
+# picture (given_thumbnail) is made before its upload writes.
+# The form of each stored picture: width, height and JPEG quality. The key of a picture names its form, so a new form
+# makes each old picture stale: the worker renders the new one and removes the old one (sweep_thumbnails).
+THUMBNAIL_FORM = (1280, 800, 60)
+# The renderer writes a picture over this limit again with a lower quality (artifactr_thumbnail.py), so the key does
+# not depend on the quality that it used. A larger picture fails closed: the worker does not store it, and the server
+# does not send it.
+THUMBNAIL_LIMIT = 256 * 1024
+# The rule of a drawn picture: the largest inline picture of the page, else the top of the page. A new rule gets a
+# new word here, so each picture of an older rule becomes stale and the worker draws it again.
+RENDER_RULE = 'largest-inline'
+# A drawn picture is thumb-KEY.jpg. A given picture (artifactr upload --thumb, artifactr thumb) is picture-KEY.jpg:
+# a server of an older version removes only the pattern thumb-, so it never removes a given picture.
+THUMBNAIL_FILE = re.compile(r'thumb-[0-9a-f]{24}\.jpg')
+PICTURE_FILE = re.compile(r'(thumb|picture)-[0-9a-f]{24}\.jpg')
+# A given picture: the bytes of a PNG, JPEG or WebP file up to this limit. The isolated child makes the stored JPEG of
+# THUMBNAIL_FORM from them; the store keeps and sends only that JPEG. The key givenPicture of meta.json holds the ID
+# of that JPEG: the worker draws no picture over it, and a new version (replace_artifact) drops it. The store keeps
+# no input to make it again, so the old given picture stays until meta.json names its successor.
+PICTURE_INPUT_LIMIT = 10 * 1024 * 1024
+GIVEN_PICTURE = 'givenPicture'
+PICTURE_ID = re.compile(r'[0-9a-f]{24}')
+# The child and its exit codes (artifactr_thumbnail.py): no PyQt6, and a given picture that Qt does not decode.
+BWRAP, PYTHON = '/usr/bin/bwrap', '/usr/bin/python3'
+CHILD_NO_QT, CHILD_NOT_A_PICTURE = 3, 4
 
 
 def notify_thumbnail_worker(store):
@@ -929,19 +1023,74 @@ def notify_thumbnail_worker(store):
         pass  # A missed notification must not fail a committed write. Startup also checks for missing pictures.
 
 
+def given_picture(meta):
+    """The ID of the given picture of the current version of `meta` (the key givenPicture), or None."""
+    value = meta.get(GIVEN_PICTURE)
+    return value if isinstance(value, str) and PICTURE_ID.fullmatch(value) else None
+
+
 def thumbnail_key(meta):
-    return hashlib.sha256(version(meta).encode()).hexdigest()[:24]
+    """The key of the picture of the current version of `meta`: of a given picture, else of THUMBNAIL_FORM. A given
+    picture keeps its key over a change of the form, because the store keeps no input to make it again."""
+    given = given_picture(meta)
+    if given:
+        return hashlib.sha256(f'given {given}\n{version(meta)}'.encode()).hexdigest()[:24]
+    width, height, quality = THUMBNAIL_FORM
+    return hashlib.sha256(f'{width}x{height} q{quality} {RENDER_RULE}\n{version(meta)}'.encode()).hexdigest()[:24]
 
 
 def thumbnail_name(key):
+    """The file name of a drawn picture."""
     return f'thumb-{key}.jpg'
+
+
+def picture_file(meta):
+    """The file name of the current picture of `meta`: picture-KEY.jpg for a given picture, else thumb-KEY.jpg."""
+    key = thumbnail_key(meta)
+    return f'picture-{key}.jpg' if given_picture(meta) else thumbnail_name(key)
+
+
+def drop_old_thumbnails(folder, meta, pattern=PICTURE_FILE):
+    """Remove each picture of the open artifact directory `folder` whose name matches `pattern`, but the current one
+    of `meta`: a picture of an older version, of an older THUMBNAIL_FORM or of an older RENDER_RULE. With `meta`
+    None, remove each one. The caller holds the exclusive lock."""
+    keep = picture_file(meta) if meta else None
+    for name in os.listdir(folder):
+        if name != keep and pattern.fullmatch(name):
+            try:
+                os.unlink(name, dir_fd=folder)
+            except FileNotFoundError:
+                pass
+
+
+def sweep_thumbnails(store):
+    """Remove the stale pictures of each artifact of the store, also of an archived one. The worker runs it once at
+    its start, so the first start after a change of THUMBNAIL_FORM removes each picture of the old form."""
+    for meta in artifacts(store):
+        slug, path = meta['slug'], artifact_dir(store, meta['slug'])
+        if path is None:
+            continue
+        try:
+            folder = os.open(path, NOFOLLOW | os.O_DIRECTORY)
+            try:
+                fcntl.flock(folder, fcntl.LOCK_EX)
+                current = read_meta(store, slug)
+                if current:
+                    drop_old_thumbnails(folder, current)
+            finally:
+                os.close(folder)
+        except OSError:
+            pass  # The next start tries again. A stale picture is never sent: its key is not the current key.
 
 
 def thumbnail_exists(store, meta):
     try:
         folder = os.open(artifact_dir(store, meta['slug']), NOFOLLOW | os.O_DIRECTORY)
         try:
-            info = os.stat(thumbnail_name(thumbnail_key(meta)), dir_fd=folder, follow_symlinks=False)
+            # The picture of an interrupted replacement can show other bytes than the source: no picture then.
+            if replacement_pending(folder):
+                return False
+            info = os.stat(picture_file(meta), dir_fd=folder, follow_symlinks=False)
             return stat.S_ISREG(info.st_mode) and 0 < info.st_size <= THUMBNAIL_LIMIT
         finally:
             os.close(folder)
@@ -960,7 +1109,7 @@ def read_thumbnail(store, slug, key):
             fcntl.flock(folder, fcntl.LOCK_SH)
             meta = read_meta(store, slug)
             if (not meta or archived(meta) or meta.get('contentType') not in ('text/html', 'text/markdown')
-                    or key != thumbnail_key(meta)):
+                    or key != thumbnail_key(meta) or replacement_pending(folder)):
                 return None
             fd = os.open(SOURCE, NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
             try:
@@ -969,29 +1118,149 @@ def read_thumbnail(store, slug, key):
                     return None
             finally:
                 os.close(fd)
-            return read_member(store, slug, thumbnail_name(key), THUMBNAIL_LIMIT)
+            return read_member(store, slug, picture_file(meta), THUMBNAIL_LIMIT)
         finally:
             os.close(folder)
     except OSError:
         return None
 
 
-def render_thumbnail(kind, source):
+class NoPictures(Exception):
+    """This computer cannot run the isolated child: no Bubblewrap, no system Python or no PyQt6."""
+
+
+class PictureRefused(Exception):
+    """A given picture that is no PNG, JPEG or WebP file, is over PICTURE_INPUT_LIMIT, or fails in the child."""
+
+
+def picture_type(data):
+    """`png`, `jpeg` or `webp` by the signature of the bytes, else None."""
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'png'
+    if data.startswith(b'\xff\xd8\xff'):
+        return 'jpeg'
+    if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return 'webp'
+    return None
+
+
+def run_child(kind, data, check):
     """The only render path. No shell, inherited environment, host network, home, store, or fallback outside bwrap."""
     script = Path(__file__).resolve().with_name('artifactr_thumbnail.py')
-    cmd = ['/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session']
-    for lib in ('/usr/lib', '/usr/lib64', '/usr/bin/python3', '/etc/fonts', '/usr/share/fonts'):
+    cmd = [BWRAP, '--unshare-all', '--die-with-parent', '--new-session']
+    for lib in ('/usr/lib', '/usr/lib64', PYTHON, '/etc/fonts', '/usr/share/fonts'):
         cmd.extend(('--ro-bind', lib, lib))
     cmd.extend(('--symlink', 'usr/lib64', '/lib64', '--symlink', 'usr/lib', '/lib', '--dev', '/dev',
                 '--tmpfs', '/tmp', '--ro-bind', str(script), '/render.py', '--',
-                '/usr/bin/python3', '-I', '-B', '/render.py', kind))
+                PYTHON, '-I', '-B', '/render.py', kind,
+                *(str(value) for value in (*THUMBNAIL_FORM, THUMBNAIL_LIMIT))))
     env = {'QT_QPA_PLATFORM': 'offscreen', 'LC_ALL': 'C.UTF-8', 'MALLOC_ARENA_MAX': '1'}
-    done = subprocess.run(cmd, cwd='/', env=env,
-                          input=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=True)
-    data = done.stdout
+    return subprocess.run(cmd, cwd='/', env=env,
+                          input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=check)
+
+
+def stored_form(data):
+    """`data` when it is one JPEG within THUMBNAIL_LIMIT, else None."""
     if len(data) > THUMBNAIL_LIMIT or not data.startswith(b'\xff\xd8') or not data.endswith(b'\xff\xd9'):
         return None
     return data
+
+
+def render_thumbnail(kind, source):
+    """The picture of a page: its largest inline picture, else the top of the page (artifactr_thumbnail.py)."""
+    return stored_form(run_child(kind, source, check=True).stdout)
+
+
+def given_thumbnail(image):
+    """The JPEG in THUMBNAIL_FORM that the isolated child makes from the bytes `image` of a given picture. The store
+    never keeps or sends `image` itself. PictureRefused for a picture that is not valid or fails in the child;
+    NoPictures when this computer cannot run the child."""
+    if len(image) > PICTURE_INPUT_LIMIT:
+        raise PictureRefused(f'the picture is larger than {PICTURE_INPUT_LIMIT // (1024 * 1024)} MiB')
+    if picture_type(image) is None:
+        raise PictureRefused('the picture is not a PNG, JPEG or WebP file')
+    if not (os.access(BWRAP, os.X_OK) and os.access(PYTHON, os.X_OK)):
+        raise NoPictures()
+    try:
+        done = run_child('image', image, check=False)
+    except FileNotFoundError:
+        raise NoPictures() from None
+    except (OSError, subprocess.SubprocessError) as error:
+        raise PictureRefused(f'the isolated child did not make the picture ({type(error).__name__})') from None
+    if done.returncode == CHILD_NO_QT:
+        raise NoPictures()
+    if done.returncode == CHILD_NOT_A_PICTURE:
+        raise PictureRefused('the isolated child could not decode the picture within its limits')
+    data = stored_form(done.stdout) if done.returncode == 0 else None
+    if data is None:
+        raise PictureRefused(f'the isolated child did not make the picture (exit {done.returncode})')
+    return data
+
+
+def picture_id(data):
+    return hashlib.sha256(data).hexdigest()[:24]
+
+
+def set_given_thumbnail(store, slug, picture):
+    """Make the JPEG `picture` (given_thumbnail) the picture of the current version of `slug`, under the lock of
+    replace_artifact. The picture goes in first under its new name, then meta.json names it, then the older pictures
+    go. A failed or interrupted write of meta.json removes the new picture again only while meta.json is surely the
+    old file (see committed): the artifact keeps its old picture, and a picture that a moved meta.json names stays; a
+    record that would be too large raises RecordTooLarge. After meta.json names the new picture, a failed removal of
+    an older one does not fail the call: the next start of the worker removes it (sweep_thumbnails), and it is never
+    sent, because its key is not the current key. NotAnArtifact for a slug that names no artifact;
+    ReplacementInterrupted while a replacement did not end: its source and meta.json can differ."""
+    with locked_artifact(store, slug) as (folder, meta):
+        if replacement_pending(folder):
+            raise ReplacementInterrupted(slug)
+        old = picture_file(meta)
+        meta[GIVEN_PICTURE] = picture_id(picture)
+        name = picture_file(meta)
+        meta_bytes(meta)
+        before = os.stat(META, dir_fd=folder, follow_symlinks=False)
+        scratch = stage(folder, picture)
+        try:
+            os.replace(scratch, name, src_dir_fd=folder, dst_dir_fd=folder)
+        except OSError:
+            os.unlink(scratch, dir_fd=folder)
+            raise
+        if name != old:
+            try:
+                write_meta(folder, meta)
+            except BaseException:
+                if committed(folder, META, before) is False:
+                    unlink_quietly(folder, name)
+                raise
+            drop_stale_pictures(folder, meta)
+    notify_thumbnail_worker(store)
+    return meta
+
+
+def committed(folder, name, before):
+    """False when `name` of the open directory `folder` is surely still the file of the stat `before`: no rename
+    went over it. True when another file is there; None when the stat fails, so nothing is sure. Each file that a
+    rename can put there was made while the file of `before` still had its name, so it has another inode."""
+    try:
+        return not os.path.samestat(before, os.stat(name, dir_fd=folder, follow_symlinks=False))
+    except OSError:
+        return None
+
+
+def unlink_quietly(folder, name):
+    try:
+        os.unlink(name, dir_fd=folder)
+        os.fsync(folder)
+    except OSError:
+        pass
+
+
+def drop_stale_pictures(folder, meta):
+    """drop_old_thumbnails after a committed write. A failure leaves stale pictures for the next sweep and does not
+    fail the write: the new state is already there."""
+    try:
+        drop_old_thumbnails(folder, meta)
+    except OSError:
+        pass
 
 
 def make_thumbnail(store, meta):
@@ -999,7 +1268,9 @@ def make_thumbnail(store, meta):
     slug, kind = meta['slug'], meta.get('contentType')
     if archived(meta) or kind not in ('text/html', 'text/markdown'):
         return False
-    if thumbnail_exists(store, meta):
+    # A given picture stays: the worker never draws over it. The key check below also stops a render that began
+    # before the picture was given.
+    if given_picture(meta) or thumbnail_exists(store, meta):
         return True
     attempted = False
     key = thumbnail_key(meta)
@@ -1008,7 +1279,7 @@ def make_thumbnail(store, meta):
         try:
             fcntl.flock(folder, fcntl.LOCK_SH)
             current = read_meta(store, slug)
-            if not current or archived(current) or thumbnail_key(current) != key:
+            if not current or archived(current) or thumbnail_key(current) != key or replacement_pending(folder):
                 return False
             original = os.stat(SOURCE, dir_fd=folder, follow_symlinks=False)
             source = read_member(store, slug, SOURCE)
@@ -1021,7 +1292,7 @@ def make_thumbnail(store, meta):
                 return True
             fcntl.flock(folder, fcntl.LOCK_EX)
             current = read_meta(store, slug)
-            if not current or archived(current) or thumbnail_key(current) != key:
+            if not current or archived(current) or thumbnail_key(current) != key or replacement_pending(folder):
                 return False
             # A failed metadata rename can leave a new source with the old version.
             latest = os.stat(SOURCE, dir_fd=folder, follow_symlinks=False)
@@ -1032,6 +1303,7 @@ def make_thumbnail(store, meta):
                 except OSError:
                     os.unlink(scratch, dir_fd=folder)
                     raise
+                drop_stale_pictures(folder, current)
         finally:
             os.close(folder)
     except (OSError, subprocess.SubprocessError):
@@ -1042,6 +1314,7 @@ def make_thumbnail(store, meta):
 
 def thumbnail_worker(store, stop):
     """One startup pass and one pass per batch of changes. Try a failed version only once per server run."""
+    sweep_thumbnails(store)
     stamp, tried = None, {}
     while not stop.is_set():
         try:
@@ -1061,27 +1334,43 @@ def thumbnail_worker(store, stop):
         stop.wait(1)
 
 
-def set_archived(store, slug, target):
+@contextmanager
+def locked_artifact(store, slug):
+    """Hold the same directory lock as replace and sweep from the final read through the write."""
     path = artifact_dir(store, slug)
     if path is None or artifact_meta(store, slug) is None:
         raise NotAnArtifact(slug)
-    folder = os.open(path, NOFOLLOW | os.O_DIRECTORY)
+    try:
+        folder = os.open(path, NOFOLLOW | os.O_DIRECTORY)
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise NotAnArtifact(slug) from error
     try:
         fcntl.flock(folder, fcntl.LOCK_EX)
         meta = read_meta(store, slug)
         if meta is None:
             raise NotAnArtifact(slug)
+        yield folder, meta
+    finally:
+        os.close(folder)
+
+
+def set_archived(store, slug, target, expected=None):
+    """Return the move ID under lock, or None for a stale target or a conditional no-op. A conditional write on an
+    interrupted replacement raises ReplacementInterrupted (matches_target)."""
+    with locked_artifact(store, slug) as (folder, meta):
+        if not matches_target(folder, meta, expected) or (expected is not None and archived(meta) == target):
+            return None
         if archived(meta) == target:
-            return
+            return move_id(meta)
         if target:
             meta['archivedAt'] = iso(now_utc())
         else:
             del meta['archivedAt']
+        meta['move'] = move_number(meta) + 1
         write_meta(folder, meta)
         if not target:
             notify_thumbnail_worker(store)
-    finally:
-        os.close(folder)
+        return move_id(meta)
 
 
 def write_meta(folder, meta):
@@ -1093,7 +1382,11 @@ def write_meta(folder, meta):
     try:
         os.replace(scratch, META, src_dir_fd=folder, dst_dir_fd=folder)
     except BaseException:
-        os.unlink(scratch, dir_fd=folder)
+        # After a real rename the scratch name names nothing: the first error goes on to the caller.
+        try:
+            os.unlink(scratch, dir_fd=folder)
+        except FileNotFoundError:
+            pass
         raise
 
 
@@ -1131,7 +1424,7 @@ def restore_artifact(store, slug):
 
 
 def replace_artifact(store, slug, raw, file_name, content_type, title=None, repo=None, keep_repo=True,
-                     found_title=None):
+                     found_title=None, picture=None):
     """Store new bytes under an existing slug and return the new facts.
 
     `slug` and `createdAt` stay; `updatedAt` is now; `revision` is the old revision plus 1; the file name, the
@@ -1143,18 +1436,30 @@ def replace_artifact(store, slug, raw, file_name, content_type, title=None, repo
     Both new files are written beside the old ones first. A failure there removes them and changes nothing. Then
     os.replace moves `source` and then `meta.json` over the old files. A reader gets each file whole, old or new;
     between the two moves it gets the new bytes with the old facts. When the second move fails, the artifact keeps
-    the new bytes with the old facts, and the error goes to the caller. A lock on the artifact directory keeps two
-    replaces of one slug, and a replace and the sweep, apart."""
+    the new bytes with the old facts, and the error goes to the caller. A marker blocks conditional writes and
+    the sweep until a complete replacement repairs the pair. All use the same directory lock.
+
+    Each old picture goes, also a given one: it showed the old content. A drawn picture goes before the marker: the
+    worker can draw it again. A given picture stays until `meta.json` names the new version, because the store keeps
+    no input to make it again; while the marker is there, no reader gets a picture (read_thumbnail). `picture`, the
+    JPEG of a given picture (given_thumbnail), becomes the picture of the new version: it moves in before `source`,
+    so no record names a picture that is not there. An error or an interruption at any step (roll_back) decides
+    from the files on disk, not from the steps that returned: it removes the new picture only while `meta.json` is
+    surely the old file, and a marker that this call made only while `source` is surely the old file too. In any
+    other state the marker and the files stay, for a complete replacement. After `meta.json` moves, a failed removal
+    of an old picture does not fail the call (drop_stale_pictures)."""
     if artifact_meta(store, slug) is None:
         raise NotAnArtifact(slug)
     folder = os.open(os.path.join(store, slug), NOFOLLOW | os.O_DIRECTORY)
-    # The scratch files that are not moved yet: name -> scratch name.
-    scratches = {}
+    # The scratch files that are not moved yet: name -> scratch name. The stats of the old files before any move.
+    scratches, files, before = {}, [], None
     try:
         fcntl.flock(folder, fcntl.LOCK_EX)
         old = read_meta(store, slug)
         if old is None:
             raise NotAnArtifact(slug)
+        before = (os.stat(SOURCE, dir_fd=folder, follow_symlinks=False),
+                  os.stat(META, dir_fd=folder, follow_symlinks=False), replacement_pending(folder))
         origin = GIVEN if title is not None else title_from(old)
         if title is None:
             if origin == FILE and found_title:
@@ -1169,18 +1474,35 @@ def replace_artifact(store, slug, raw, file_name, content_type, title=None, repo
             meta['titleFrom'] = origin
         if archived(old):
             meta['archivedAt'] = old['archivedAt']
-        for name, data in ((SOURCE, raw), (META, meta_bytes(meta))):
-            scratches[name] = stage(folder, data)
-        # Invalidate first: even if only the source rename succeeds, the old picture must not be readable.
-        try:
-            os.unlink(thumbnail_name(thumbnail_key(old)), dir_fd=folder)
-        except FileNotFoundError:
-            pass
-        for name in (SOURCE, META):
+        if picture is not None:
+            meta[GIVEN_PICTURE] = picture_id(picture)
+            files.append((picture_file(meta), picture))
+        files.extend(((SOURCE, raw), (META, meta_bytes(meta))))
+        for name, data in files:
+            scratches[name] = stage(folder, data, sync=True)
+        # A drawn picture goes first: an older server, which does not know the marker, must not send it for the new
+        # source. A given picture stays until meta.json moves.
+        drop_old_thumbnails(folder, None, THUMBNAIL_FILE)
+        # Persist the marker before either rename. A retry keeps the marker of the interrupted write.
+        if not before[2]:
+            marker = os.open(REPLACING, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder)
+            os.close(marker)
+        os.fsync(folder)
+        for name, _ in files:
             os.replace(scratches[name], name, src_dir_fd=folder, dst_dir_fd=folder)
             del scratches[name]
+        # Both renames must be durable before the marker goes.
+        os.fsync(folder)
+        os.unlink(REPLACING, dir_fd=folder)
+        os.fsync(folder)
+        drop_stale_pictures(folder, meta)
         notify_thumbnail_worker(store)
+    except BaseException:
+        if before is not None:
+            roll_back(folder, before, files[0][0] if picture is not None else None)
+        raise
     finally:
+        # A scratch name that moved names nothing: its unlink fails and changes nothing.
         for scratch in scratches.values():
             try:
                 os.unlink(scratch, dir_fd=folder)
@@ -1188,6 +1510,21 @@ def replace_artifact(store, slug, raw, file_name, content_type, title=None, repo
                 pass
         os.close(folder)
     return meta
+
+
+def roll_back(folder, before, picture):
+    """The cleanup of a failed or interrupted replacement, under its lock. `before` holds the stats of `source` and
+    `meta.json` before any move and whether a marker was there. An exception can come after a real rename and before
+    the code notes it, so only the files on disk decide. The new picture `picture` (a name or None) goes only while
+    meta.json is surely the old file: then no record names it. The marker that this call made goes only while
+    source is surely the old file too. In each other state the marker stays: it hides the pictures and refuses
+    conditional writes and the sweep until a complete replacement."""
+    source, meta, pending = before
+    old_meta = committed(folder, META, meta) is False
+    if picture is not None and old_meta:
+        unlink_quietly(folder, picture)
+    if not pending and old_meta and committed(folder, SOURCE, source) is False:
+        unlink_quietly(folder, REPLACING)
 
 
 def delete_artifacts(store, slugs, deleted=lambda slug, left: None):

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
-import { claudeCredentialsPath, detectAnthropicCredentials, normalizePlan } from "../extensions/anthropic-usage/detect.ts";
+import { claudeCredentialsPath, detectAnthropicCredentials, normalizePlan, sourceOrder } from "../extensions/anthropic-usage/detect.ts";
 import { loadAnthropicSettings, parseAnthropicSettings } from "../extensions/anthropic-usage/settings.ts";
 import { ATTEMPT_MS, fileSharedStore, type SharedStore } from "../extensions/anthropic-usage/shared.ts";
 import { ANTHROPIC_STATUS_EVENT, CACHED_READING_MS, createAnthropicStatus, type AnthropicStatusSnapshot } from "../extensions/anthropic-usage/status.ts";
@@ -13,6 +13,7 @@ import { ansiPaint } from "../extensions/ops-footer/paint.ts";
 import { quotaLifetimeFloor } from "../extensions/ops-footer/runtime.ts";
 import { defaults } from "../extensions/ops-footer/settings.ts";
 import { buildView } from "../extensions/ops-footer/view.ts";
+import { hasHarness } from "../src/edition.ts";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,6 +38,8 @@ const SCOPED = { ...PAYLOAD, limits: [
 	{ kind: "weekly_scoped", percent: 56, resets_at: "2026-09-26T09:00:00.000000+02:00", scope: { model: { display_name: "Fable" } } },
 ] };
 const settings = parseAnthropicSettings({});
+// The Claude Code login is a source only in a kit edition with the harness claude. The core edition skips its tests.
+const CLAUDE = hasHarness("claude"), CLAUDE_ONLY = { skip: !CLAUDE && "no Claude Code part in this edition" };
 const respond = (body: unknown, status = 200) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
 const all = { ...defaults, maximumRows: 12 };
 const rowsOf = (data: ReturnType<typeof healthy>, width = 200) => dashboardRows(data, contextStub(), all, width, undefined, NOW).map(stripTerminalSequences);
@@ -59,7 +62,7 @@ test("a malformed payload yields no window and no payload text", () => {
 	}
 });
 
-test("detects the Claude Code login first, then the Pi OAuth login, and honours CLAUDE_CONFIG_DIR", () => {
+test("detects the Claude Code login first, then the Pi OAuth login, and honours CLAUDE_CONFIG_DIR", CLAUDE_ONLY, () => {
 	assert.equal(claudeCredentialsPath({}, HOME), "/home/fixture/.claude/.credentials.json");
 	assert.equal(claudeCredentialsPath({ CLAUDE_CONFIG_DIR: "/srv/claude" }, HOME), "/srv/claude/.credentials.json");
 	const paths: string[] = [];
@@ -87,7 +90,8 @@ test("absent, expired and API-key credentials are absent", () => {
 });
 
 test("the request is one read-only GET with the bearer header, and an error body is never read", async () => {
-	const [credential] = detectAnthropicCredentials({ env: {}, home: HOME, now: NOW, readClaudeFile: claudeFile(login()) });
+	const [credential] = detectAnthropicCredentials({ env: {}, home: HOME, now: NOW, readClaudeFile: claudeFile(login()),
+		readPiCredential: () => ({ type: "oauth", access: SENTINEL, expires: NOW + 60_000 }) });
 	const calls: { url: string; init: RequestInit }[] = [];
 	const fetcher = (async (input: string | URL, init: RequestInit) => { calls.push({ url: String(input), init }); return new Response(JSON.stringify(PAYLOAD)); }) as unknown as typeof fetch;
 	const ok = await fetchAnthropicUsage(credential, undefined, fetcher);
@@ -120,7 +124,7 @@ function service(options: { oauth?: unknown; pi?: unknown; fetcher: typeof fetch
 	return { status, events, requests: () => requests };
 }
 
-test("meters of the Claude Code login share one reading, and only one client asks in five minutes", async () => {
+test("meters of the Claude Code login share one reading, and only one client asks in five minutes", CLAUDE_ONLY, async () => {
 	const dir = mkdtempSync(join(tmpdir(), "anthropic-shared-"));
 	try {
 		let now = NOW;
@@ -152,7 +156,7 @@ test("meters of the Claude Code login share one reading, and only one client ask
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("an active login publishes windows, plan and source, and never the token", async () => {
+test("an active login publishes windows, plan and source, and never the token", CLAUDE_ONLY, async () => {
 	const { status, events } = service({ oauth: login(), pi: { type: "oauth", access: SENTINEL_PI, expires: NOW + 60_000 }, fetcher: respond(PAYLOAD) });
 	const snapshot = await status.refresh(true);
 	assert.deepEqual({ state: snapshot.state, source: snapshot.source, plan: snapshot.plan, windows: snapshot.windows.map(w => w.label) },
@@ -201,7 +205,8 @@ test("a malformed payload and a refused login give no row and leak no text; mode
 test("an hourly Claude poll is never stale in the footer: before, during and after the refresh", async () => {
 	let now = NOW;
 	const fetcher = (async () => new Response(JSON.stringify(PAYLOAD))) as unknown as typeof fetch;
-	const { status, requests } = service({ oauth: login({ expiresAt: NOW + 5 * 3_600_000 }), fetcher, clock: () => now, pollSeconds: 3600 });
+	const { status, requests } = service({ oauth: login({ expiresAt: NOW + 5 * 3_600_000 }), pi: { type: "oauth", access: SENTINEL_PI, expires: NOW + 5 * 3_600_000 },
+		fetcher, clock: () => now, pollSeconds: 3600 });
 	const floor = quotaLifetimeFloor(defaults);
 	let reading = anthropicStatus(await status.refresh(), now, floor)!;
 	assert.equal(reading.staleAfter, 7_200_000, "two times the poll time passes the footer cap");
@@ -215,7 +220,7 @@ test("an hourly Claude poll is never stale in the footer: before, during and aft
 	assert.equal(requests(), 4, "the first reading and one fetch in each of the three hours");
 });
 
-test("a refused Claude Code login falls through to the Pi login; polls respect the interval and the turn minimum", async () => {
+test("a refused Claude Code login falls through to the Pi login; polls respect the interval and the turn minimum", CLAUDE_ONLY, async () => {
 	let now = NOW;
 	const fetcher = (async (_url: string, init: RequestInit) => (init.headers as Record<string, string>).Authorization === `Bearer ${SENTINEL}`
 		? new Response("{}", { status: 401 }) : new Response(JSON.stringify(PAYLOAD))) as unknown as typeof fetch;
@@ -302,13 +307,13 @@ test("a low Claude window raises a quota alert with the short label", () => {
 });
 
 test("settings clamp the poll interval and the environment sets the mode", () => {
-	assert.deepEqual(settings, { mode: "auto", sources: ["claude-code", "pi"], pollSeconds: 300 });
+	assert.deepEqual(settings, { mode: "auto", sources: CLAUDE ? ["claude-code", "pi"] : ["pi"], pollSeconds: 300 });
 	assert.equal(parseAnthropicSettings({ pollSeconds: 1 }).pollSeconds, 60);
 	assert.deepEqual(parseAnthropicSettings({ sources: ["pi", "other"], mode: "loud" }), { mode: "auto", sources: ["pi"], pollSeconds: 300 });
 	assert.equal(loadAnthropicSettings("/nonexistent/anthropic-usage/settings.json", { TENANTEXT_ANTHROPIC_USAGE: "off" }).mode, "off");
 });
 
-test("the doctor reports the Anthropic meter from injected readers only", async () => {
+test("the doctor reports the Anthropic meter from injected readers only", CLAUDE_ONLY, async () => {
 	const base = { dir: "/nonexistent/agent", env: { HOME }, which: async () => true, readCredential: () => undefined };
 	// The doctor uses the real clock, so this login expires one hour from now.
 	const login = (extra: Record<string, unknown> = {}) => ({ accessToken: SENTINEL, expiresAt: Date.now() + 3_600_000, subscriptionType: "max", ...extra });
@@ -327,6 +332,33 @@ test("the doctor reports the Anthropic meter from injected readers only", async 
 	assert.equal((await find({ ...base, readClaudeFile: claudeFile(login({ expiresAt: Date.now() - 1 })), fetcher: counting })).status, "info", "an expired login sends no request");
 	assert.equal((await find({ ...base, env: { HOME, TENANTEXT_ANTHROPIC_USAGE: "off" }, readClaudeFile: claudeFile(login()), fetcher: counting })).status, "info");
 	assert.equal(requests, 1);
+});
+
+test("a kit edition without the harness claude reads no Claude Code login in the meter and the doctor", async () => {
+	assert.deepEqual(sourceOrder(["pi"]), ["pi"]);
+	assert.deepEqual(sourceOrder(["pi", "claude", "agy"]), ["claude-code", "pi"]);
+	const paths: string[] = [];
+	const readClaudeFile = (path: string) => { paths.push(path); return { claudeAiOauth: login() }; };
+	const found = detectAnthropicCredentials({ env: {}, home: HOME, now: NOW, sources: ["claude-code", "pi"], readClaudeFile });
+	assert.deepEqual(found.map(c => c.source), CLAUDE ? ["claude-code"] : []);
+	assert.equal(parseAnthropicSettings({ sources: ["claude-code"] }).sources.includes("claude-code"), CLAUDE);
+	if (CLAUDE) return;
+	let requests = 0;
+	const counting = (async () => { requests++; return new Response(JSON.stringify(PAYLOAD)); }) as unknown as typeof fetch;
+	const checks = await runChecks({ dir: "/nonexistent/agent", env: { HOME }, which: async () => true, readCredential: () => undefined, readClaudeFile, fetcher: counting });
+	assert.equal(checks.find(c => c.id === "anthropic")!.status, "info");
+	assert.deepEqual([paths, requests], [[], 0], "the core edition opens no Claude Code credential file and sends no request");
+});
+
+test("a saved Claude Code source alone keeps the meter off in an edition without it; it reads no Pi login", () => {
+	// Defect: the core dropped the unknown source, kept the default ["pi"], and the meter sent the Pi login.
+	const settings = parseAnthropicSettings({ mode: "on", sources: ["claude-code"] }, ["pi"]);
+	assert.deepEqual([settings.mode, settings.sources], ["off", []]);
+	const readPiCredential = () => ({ type: "oauth", access: "p".repeat(32), expires: NOW + 3_600_000 });
+	assert.deepEqual(detectAnthropicCredentials({ env: {}, home: HOME, now: NOW, sources: settings.sources, readPiCredential }), []);
+	// The user selects Pi: the meter reads the Pi login. The full edition keeps the saved choice.
+	assert.deepEqual(parseAnthropicSettings({ sources: ["claude-code", "pi"] }, ["pi"]).sources, ["pi"]);
+	assert.deepEqual(parseAnthropicSettings({ sources: ["claude-code"] }, ["claude-code", "pi"]).sources, ["claude-code"]);
 });
 
 const five = () => structuredClone(fixtures.find(f => f.name === "three codex, claude, copilot")!.data);
@@ -378,7 +410,7 @@ test("an alert row keeps priority over quiet rows when rows are short", () => {
 	assert.deepEqual(droppedQuotaAccounts(busy, contextStub(), { ...defaults, maximumRows: 5 }, 160, NOW), ["Codex3", "Claude", "Copilot"]);
 });
 
-test("one failed poll in auto mode keeps the last good reading until a window resets or a day passes", async () => {
+test("one failed poll in auto mode keeps the last good reading until a window resets or a day passes", CLAUDE_ONLY, async () => {
 	let now = NOW, fail: number | undefined;
 	const fetcher = (async () => fail ? new Response("private payload text", { status: fail }) : new Response(JSON.stringify(PAYLOAD))) as unknown as typeof fetch;
 	let oauth: unknown = login({ expiresAt: NOW + 3 * CACHED_READING_MS });

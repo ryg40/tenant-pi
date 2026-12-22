@@ -7,6 +7,9 @@ Usage: delegate.py [--harness pi|claude|agy] --role researcher|scout|worker|revi
                    --task <task-file> --result <result-file> [--timeout SECONDS] [--notes <NOTES.md>]
                    [-- <extra native arguments>]
 
+A harness that this kit edition does not start (the core edition starts pi only) exits with usage before the first
+step. spawn.py checks --account.
+
 The steps run as child processes, with their own checks and exit codes:
   spawn  spawn.py with the inputs above (SKILL.md, section B). --harness can stay out when --model is a name of the
          model table (SPAWN.md, "Model table"): spawn.py takes the harness of its row. The roles coordinator and
@@ -26,7 +29,15 @@ The steps run as child processes, with their own checks and exit codes:
 
 On herdr-core the task also goes into the task ledger of the space before the send (watch.py --register), and this
 process is its watcher: at the end it publishes the outcome there. A later coordinator of the space collects it with
-watch.py --collect. Without a ledger record (a ledger error) the flow goes on, and a warning names the cause.
+watch.py --collect. A refused registration (exit 3 or 5 of watch.py, the handoff guard included) stops the flow on each
+platform, and nothing is sent: a handoff sees only the sends of the ledger. After an exit 5 one more registration runs
+first; only its valid registration lets the flow go on, and each other result of it stops the flow with the exit 5.
+Without a ledger record for another cause (a ledger error, a timeout) of a first registration that was not refused,
+the flow goes on on Linux, and a warning names the cause; on macOS it stops. After an exit 3 (also on the retry),
+another watcher holds a task on the pane: the next step names it and says to collect the ledger and read that task,
+with no close command and no send of this task. After another stop, the next step says whether the ledger can hold a
+row of this run, and the coordinator checks the pane (panes.py, last-reply.py) before it closes the pane or sends the
+task to it one time.
 
 When the result file is ready, the output gives the result path, the verdict line, the pane and the close command.
 The verdict line is the first line of the result file that starts with "Verdict" (any case, after Markdown markers
@@ -35,8 +46,8 @@ such as #, -, *), else the first line that is not empty. The pane stays open: re
 The task is never sent a second time, on any exit path. Each failure keeps the exit code of the script of its step,
 and the output names the step and the exit code (`delegate: step <step> ended with exit <code>`). After a failure or a
 stop by SIGTERM or SIGHUP, the output gives each pane that the spawn named (also in its early output), the close
-command and the next step. A step that ends by a signal, and a stop, give the exit 128 + the signal number. Each
-printed command is quoted for the shell.
+command (none after an exit 3 of the registration) and the next step. A step that ends by a signal, and a stop, give
+the exit 128 + the signal number. Each printed command is quoted for the shell.
 Exit codes: 0 the result file is ready | 2 usage, a refused role, a missing task or notes file, or a result file
             that is not empty yet (nothing was started) | 4 the pane waits on a question or an approval
             124 the wait timed out (run watch.py again; do not send again) | other codes: those of the named step
@@ -54,10 +65,19 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from _common import CONTRACT, exit_codes, require_backend, task_publish, task_send_state, this_process  # noqa: E402
+from _common import (CONTRACT, EDITION_HARNESSES, edition_doc, exit_codes, require_backend, task_publish,  # noqa: E402
+                     task_send_state, this_process)
 
+__doc__ = edition_doc(__doc__)
 EXIT = exit_codes("delegate")
 ASK = exit_codes("ask")
+WATCH = exit_codes("watch")
+GUARD = CONTRACT["handoff"]["pending_exit"]["ask"]  # ask.py refused by the handoff guard, with its NOT SENT: line
+# watch.py --register recorded nothing: the pane has an open task, or the registration was refused (the handoff guard
+# and a failed read of the calling terminal under the ledger lock included).
+REG_REFUSED = {WATCH["refused"], CONTRACT["handoff"]["pending_exit"]["watch"]}
+REG_STOP = REG_REFUSED | {WATCH["watched"]}
+REG_PAUSE = 2  # seconds before the second registration after a refusal: a slow read under the lock also refuses
 STEP = CONTRACT["delegate"]["step_line_prefix"]
 SEND_TIMEOUT = 120  # the send only delivers the task; the wait of the result file does the long wait
 GRACE = 120  # the time a child script gets past its own timeout before delegate.py stops it
@@ -115,6 +135,11 @@ def parse(argv):
             usage(f"--{key} is required")
     if not opts.get("harness") and not opts.get("model"):
         usage("--harness is required, unless --model is a name of the model table (spawn.py takes the harness of its row)")
+    # The harnesses of this kit edition (_common.EDITION_HARNESSES; the core edition starts pi only). spawn.py checks
+    # the harness of a model table row too.
+    if opts.get("harness") and opts["harness"] not in EDITION_HARNESSES:
+        usage(f"--harness {opts['harness']} is not part of this kit edition; it starts: {', '.join(EDITION_HARNESSES)}. "
+              "No pane was started.")
     if opts["role"] == "coordinator":
         usage("--role coordinator is refused: delegate.py starts task panes only; a coordinator starts with spawn.py")
     try:
@@ -229,27 +254,62 @@ def launched(out, err):
     return found
 
 
-def show(panes):
+def show(panes, close=True):
     for pane in panes:
         print(f"pane: {pane['shown']}")
-        print(f"close: {pane['close']}")
+        if close:
+            print(f"close: {pane['close']}")
 
 
 def ledger_register(pane, opts):
     """Record the task in the task ledger of the space, claimed for this process in the same write (--held): this
-    process sends and waits, so no row asks for a second send (herdr-core)."""
+    process sends and waits, so no row asks for a second send (herdr-core).
+
+    A refused registration stops the flow with nothing sent, on each platform: a send with no row is one that a handoff
+    cannot see. A refusal can come from a slow read of the calling terminal under the ledger lock, so after an exit 5
+    one new watch.py process registers one more time, after a short pause and outside the lock. Only a valid
+    registration of that retry lets the flow go on: each other result of it (a refusal, an error, a timeout or a signal)
+    stops the flow with the exit of the first refusal. The flow goes on with no row only on Linux, and only for a first
+    result that is no refusal."""
     if not os.environ.get("HC_TERMINAL_ID"):
         return
-    code, out = run(["watch.py", "--register", "--pane", pane["pane_id"], "--prompt-file", opts["task"], "--result",
-                     opts["result"], "--timeout", str(opts["timeout"]), "--held"], timeout=60)
+    argv = ["watch.py", "--register", "--pane", pane["pane_id"], "--prompt-file", opts["task"], "--result",
+            opts["result"], "--timeout", str(opts["timeout"]), "--held"]
+    code, out = run(argv, timeout=60)
+    refusal = code if code in REG_REFUSED else None
+    if refusal is not None:
+        time.sleep(REG_PAUSE)
+        code, out = run(argv, timeout=60)
     data = spawned(out or "")
     watcher = data.get("watcher")
     registered = (code == 0 and isinstance(data.get("key"), str) and isinstance(data.get("space"), str)
                   and isinstance(data.get("files"), dict))
-    if sys.platform == "darwin" and not (registered and isinstance(watcher, dict) and watcher.get("pid") == os.getpid()
-                                        and watcher.get("boot") and watcher.get("start") and watcher.get("host")):
-        fail("send", "watch.py", code or EXIT["error"], out, [pane],
-             "nothing was sent. Check the task ledger before trying again.", sent=False)
+    held = registered and (sys.platform != "darwin" or (
+        isinstance(watcher, dict) and watcher.get("pid") == os.getpid()
+        and watcher.get("boot") and watcher.get("start") and watcher.get("host")))
+    if code in REG_STOP or (not held and (refusal is not None or sys.platform == "darwin")):
+        stop, collect = refusal or code or EXIT["error"], command("watch.py", "--collect")
+        if code == WATCH["watched"]:
+            # Another watch registered a task on this pane first (spawn.py records the pane before it is ready), so
+            # the pane is in use: no close command, and no send of this task.
+            key = data.get("key")
+            task = f"the task {key}" if isinstance(key, str) and re.fullmatch(r"[0-9a-f]{16}", key) else "a task"
+            fail("send", "watch.py", stop, out, [pane], (
+                f"nothing was sent, and no task of this run was recorded: another watcher holds {task} on this pane. "
+                f"Collect the task ledger with `{collect}` and read {task} there. Do not close the pane, and do not "
+                "send this task to it."), sent=False, close=False)
+        # A refusal (5) or a usage or ledger error (2) of watch.py records nothing, but it does not show that the pane
+        # holds no other task. A registration that did not end (a timeout or a signal), an exit 0 that this process
+        # cannot use (no valid reply, or on macOS no watcher identity that it holds) or another exit (a crash) can
+        # leave a row of this run.
+        unsure = code not in REG_STOP | {WATCH["usage"]}
+        fail("send", "watch.py", stop, out, [pane], (
+            "nothing was sent, but the registration did not end or was not confirmed, so the task ledger can hold a "
+            f"row of this run: collect the ledger first with `{collect}`." if unsure else
+            "nothing was sent, and no task of this run was recorded, but the result does not show that the pane holds "
+            "no other task.") + f" Check the pane with `{command('panes.py')}` and "
+            f"`{command('last-reply.py', pane['pane_id'])}` before a close or a send. Only when no other task runs "
+            "on it, close it with the close command above, or send the task to it one time.", sent=False)
     if not registered:
         print("ledger: the task has no record in the task ledger of the space, so another coordinator cannot "
               "collect it. The flow goes on.", file=sys.stderr, flush=True)
@@ -337,8 +397,9 @@ def append_notes(path, pane, opts):
         print(f"notes: could not append the launch line to {path}: {exc}", file=sys.stderr)
 
 
-def fail(step, script, code, out, panes=(), nxt=None, sent=True):
-    """Print the output of the failed step, the panes and the next step; exit with the code of the step."""
+def fail(step, script, code, out, panes=(), nxt=None, sent=True, close=True):
+    """Print the output of the failed step, the panes (with their close commands unless close is False) and the next
+    step; exit with the code of the step."""
     if out and out.strip():
         print(out.rstrip())
     if code is None:
@@ -349,14 +410,15 @@ def fail(step, script, code, out, panes=(), nxt=None, sent=True):
         print(f"{STEP}{step} ended by signal {code - 128}, exit {code} ({script}).")
     else:
         print(f"{STEP}{step} ended with exit {code} ({script}).")
-    show(panes)
+    show(panes, close)
     if nxt:
         print(f"next: {nxt}" + (" Do not send the task again." if sent else ""))
     sys.exit(code)
 
 
 def sent_state(out):
-    """On exit 4 of ask.py: "not_sent", "blocked" (sent, then stopped), or None when ask.py printed neither line."""
+    """On exit 4 (and exit 2 of the handoff guard) of ask.py: "not_sent", "blocked" (sent, then stopped), or None when
+    ask.py printed neither line."""
     for line in (out or "").partition(TAIL)[0].splitlines():  # the screen tail can quote any text
         if line.startswith(NOT_SENT):
             return "not_sent"
@@ -449,6 +511,12 @@ def send_and_wait(address, pane, opts):
                        f"not answer it yourself. After the decision, wait for the result file with `{watch}`.")
             else:
                 nxt = unknown
+        elif code == GUARD and sent_state(out) == "not_sent":
+            sent = False  # the guard refused before any text went in; the ledger row says not_sent
+            nxt = ("nothing was sent: the handoff guard of ask.py refused the send (a handoff retired this coordinator "
+                   "or is pending). The coordinator that owns the work " + (
+                       f"collects the task ledger and follows the decision of task {LEDGER['key']}."
+                       if LEDGER["key"] else "sends the task one time as a new task, or closes the pane."))
         else:
             nxt = {
                 ASK["busy"]: f"nothing was sent. Wait with `{command('ask.py', address, '--wait-only')}`, then send "

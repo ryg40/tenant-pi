@@ -1109,13 +1109,16 @@ def inbox_layout(terminals):
     """The order of the inbox page for a parsed bridge list: `(groups, links, machines)`. `groups` is the list of
     `(space, entries)` of the local rows, `machines` the list of `(machine, entries)` of the checked remote coordinators,
     each entry `(list index, terminal)`, top first; `links` maps the index of a task row to the index of its coordinator.
-    render_inbox draws this order, and the open queue (queue_front.py) uses it to order panes with the same time."""
+    render_inbox draws this order with page_blocks, and the open queue (queue_front.py) uses it to order panes with the
+    same time."""
     local = [(idx, t) for idx, t in enumerate(terminals) if is_local_terminal(t)]
     remote = [(idx, t) for idx, t in enumerate(terminals) if is_remote_coordinator(t)]
 
     # v1 ordering (bridge `list` has no recency/timestamp field yet): inside a group, order by state
     # (blocked, working, idle, then the rest) keeping bridge list order; groups with a waiting pane first,
-    # then the rest in list order of their first pane.
+    # then the rest in list order of their first pane. The local group without a space ("Other", mostly plain
+    # shells) is always the last local group, also with a waiting pane; the page draws it below the machines
+    # (page_blocks).
     def pane_key(entry):
         idx, term = entry
         state = term.get('state') if isinstance(term.get('state'), str) else ''
@@ -1146,14 +1149,22 @@ def inbox_layout(terminals):
     machines = {}
     for idx, term in remote:
         machines.setdefault(term['machine'], []).append((idx, term))
-    return (sorted(groups.items(), key=group_key), links,
+    return (sorted(groups.items(), key=lambda item: (item[0] is None, group_key(item))), links,
             [(machine, sorted(entries, key=pane_key)) for machine, entries in sorted(machines.items(), key=group_key)])
+
+
+def page_blocks(groups, machines, space):
+    """The blocks of the inbox page, top first: each local group with a space, each machine, then the local group
+    without a space ("Other", mostly plain shells), also when it waits. `space(group)` is the space of a local group,
+    None for "Other". The app page (inbox.ts, blocks) draws the same order."""
+    named = [group for group in groups if space(group) is not None]
+    return named + list(machines) + [group for group in groups if space(group) is None]
 
 
 def inbox_terminals(terminals):
     """The terminals of the inbox page in the order of the page, top first."""
     groups, _, machines = inbox_layout(terminals)
-    return [term for _, entries in groups + machines for _, term in entries]
+    return [term for _, entries in page_blocks(groups, machines, lambda group: group[0]) for _, term in entries]
 
 
 def inbox_model(terminals, pwa=None, allow_screen=True, allow_question_answer=True):
@@ -1211,6 +1222,25 @@ def hello_payload(pwa=None, rail_enabled=False):
         },
         'features': features,
     }
+
+
+def _machine_block_html(group):
+    """The block of the checked coordinators of another machine on the inbox page."""
+    waiting, count, machine = group['waiting'], group['count'], group['machine']
+    meta_parts = ([f'{waiting} waiting'] if waiting else []) + [f'{count} coordinator' + ('' if count == 1 else 's')]
+    machine_html = html.escape(machine)
+    return (
+        f'<section class="space-block remote-machine-block" data-machine="{machine_html}" '
+        f'aria-label="Machine {machine_html}">'
+        '<div class="space-head">'
+        '<svg class="i" aria-hidden="true"><use href="#term"/></svg>'
+        f'<span>{machine_html}</span>'
+        f'<span class="space-meta">{" &middot; ".join(meta_parts)}</span>'
+        '</div>'
+        '<div class="pane-list">'
+        + ''.join(_pane_row_html(row) for row in group['rows'])
+        + '</div></section>'
+    )
 
 
 def render_inbox(result, pwa=None, rail_enabled=False, allow_screen=True, allow_question_answer=True,
@@ -1278,31 +1308,19 @@ def render_inbox(result, pwa=None, rail_enabled=False, allow_screen=True, allow_
         if not model['groups'] and not model['machines']:
             parts.append('<p class="inbox-empty">No terminal of the Herdr app runs an agent on this host.</p>')
         else:
-            for group in model['groups']:
+            for group in page_blocks(model['groups'], model['machines'], lambda group: group['space']):
+                if 'machine' in group:
+                    parts.append(_machine_block_html(group))
+                    continue
                 waiting, count, label = group['waiting'], group['count'], group['label']
                 meta_parts = ([f'{waiting} waiting'] if waiting else []) + [f'{count} pane' + ('' if count == 1 else 's')]
+                # data-space names the space ('' for Other): chat-inbox.js puts a fresh row only in its own space.
                 parts.append(
-                    f'<section class="space-block" aria-label="Space {html.escape(label)}">'
+                    f'<section class="space-block" data-space="{html.escape(group["space"] or "")}" '
+                    f'aria-label="Space {html.escape(label)}">'
                     '<div class="space-head">'
                     '<svg class="i" aria-hidden="true"><use href="#folder"/></svg>'
                     f'<span>{html.escape(label)}</span>'
-                    f'<span class="space-meta">{" &middot; ".join(meta_parts)}</span>'
-                    '</div>'
-                    '<div class="pane-list">'
-                    + ''.join(_pane_row_html(row) for row in group['rows'])
-                    + '</div></section>'
-                )
-
-            for group in model['machines']:
-                waiting, count, machine = group['waiting'], group['count'], group['machine']
-                meta_parts = ([f'{waiting} waiting'] if waiting else []) + [f'{count} coordinator' + ('' if count == 1 else 's')]
-                machine_html = html.escape(machine)
-                parts.append(
-                    f'<section class="space-block remote-machine-block" data-machine="{machine_html}" '
-                    f'aria-label="Machine {machine_html}">'
-                    '<div class="space-head">'
-                    '<svg class="i" aria-hidden="true"><use href="#term"/></svg>'
-                    f'<span>{machine_html}</span>'
                     f'<span class="space-meta">{" &middot; ".join(meta_parts)}</span>'
                     '</div>'
                     '<div class="pane-list">'

@@ -70,6 +70,8 @@ The report has `passed` and the ordered `steps`. Each step has its name, its exi
 - With `.git` present, the copy takes the working-tree bytes of the tracked files, including uncommitted edits. Without `.git`, it copies every file except the entries under `.git`, `.local`, `node_modules` and `__pycache__`, so an untracked `.env` is copied too.
 - Some contracts of the kit need Pi 1.2.0 or later. An older candidate can fail them.
 
+The `profile-load` step includes the desktop package for the current platform. On macOS it loads the extension of `computer-use-macos` without running the helper setup script or starting a session. This does not test grant prompts, input or screenshots. The print check disables extensions.
+
 ### Isolation
 
 Each Pi process of the run starts with a minimal environment: `HOME`, `TMPDIR` and the agent directory are inside the run directory, and Pi runs offline with telemetry off. No provider key, session-directory override, Node option or proxy setting of the caller reaches a Pi launch. npm gets empty configuration files and a cache inside the run directory, and install lifecycle scripts do not run.

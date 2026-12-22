@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { setMeter } from "../shared/quota-meters.mjs";
 import { spawnSync } from "node:child_process";
 import {
-	closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync,
+	closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 const claudeCodeDir = join(import.meta.dirname, "..", "claude-code");
@@ -412,4 +412,59 @@ test("Claude status line rows keep the weekly chip and drop the session chip fro
 	assert.equal(saved(), before);
 	setMeter("claude", "2", false, home);
 	assert.deepEqual(JSON.parse(runStatusline(root, stub, live).result.stdout), []);
+});
+
+/** A profile with the Google AI Ultra meter and Antigravity, and the reading of each login in the shared cache. */
+async function googleFooter(t: TestContext) {
+	const { sharedReadingPath } = await import("../extensions/google-ultra-usage/shared.ts");
+	const root = scratch(t);
+	const tenantext = join(import.meta.dirname, "..");
+	const profile = join(root, "profile");
+	const cacheDir = join(root, "cache", "claude-pi-footer");
+	const bin = join(root, "bin");
+	for (const dir of [join(profile, "ops-footer"), join(profile, "anthropic-usage"), cacheDir, bin]) mkdirSync(dir, { recursive: true });
+	writeFileSync(join(profile, "settings.json"), JSON.stringify({ extensions: ["extensions/ops-footer/index.ts", "extensions/google-ultra-usage/index.ts"] }));
+	writeFileSync(join(profile, "ops-footer", "settings.json"), JSON.stringify({ maximumRows: 12, antigravityUsage: "on" }));
+	writeFileSync(join(profile, "anthropic-usage", "settings.json"), JSON.stringify({ mode: "off" }));
+	// `agy` only has to be on the PATH: no background run starts.
+	writeFileSync(join(bin, "agy"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+	const login = { x: "profile-x", y: "profile-y" };
+	writeFileSync(join(profile, "auth.json"), JSON.stringify({ "google-ai-ultra": { type: "oauth", dpopKey: login } }));
+	const now = Date.now();
+	writeFileSync(join(cacheDir, "antigravity-usage.json"), JSON.stringify({
+		at: now - 1000, windows: [{ name: "7d", percent: 40, resetsAt: now + 86_400_000 }],
+		other: [{ name: "Claude and GPT models", windows: [{ name: "7d", percent: 90, resetsAt: now + 86_400_000 }] }],
+	}));
+	const readingOf = (key: { x: string; y: string }) => join(cacheDir, basename(sharedReadingPath({ dpopKey: key })));
+	return {
+		own: readingOf(login), other: readingOf({ x: "other-x", y: "other-y" }),
+		reading: JSON.stringify({ checkedAt: now - 1000, remaining: 75, resetsAt: now + 86_400_000 }),
+		rows: () => runStatusline(root, tenantext, { session_id: "google", cwd: root }, {
+			PATH: `${bin}:${process.env.PATH}`, PI_FOOTER_PROFILE: profile, PI_FOOTER_WIDTH: "200",
+		}).result.stdout.split("\n"),
+	};
+}
+const googleMeter = (row: string) => /\bGoogle\b/.test(row);
+const antigravityMeter = (row: string) => /\bAntigravity\b/.test(row);
+
+test("Claude status line shows the Google reading of the profile login on the Antigravity row, and no reading of another login", async (t) => {
+	const google = await googleFooter(t);
+	writeFileSync(google.other, google.reading);
+	const other = google.rows();
+	assert.ok(other.some(antigravityMeter), "control: the Antigravity meter shows");
+	assert.ok(!other.some(googleMeter), "a reading of another login shows no Google meter");
+
+	writeFileSync(google.own, google.reading);
+	const rows = google.rows();
+	// The value of each meter (Google 75, Antigravity 40 used or 60 left), on one row.
+	assert.ok(rows.some((row) => /\bGoogle\b.*\b75(?:\.\d+)?%/.test(row) && /\bAntigravity\b.*\b(?:40|60)(?:\.\d+)?%/.test(row)), rows.join("\n"));
+});
+
+test("Claude status line shows no Google meter when the reading path is a link to the reading of another login", async (t) => {
+	const google = await googleFooter(t);
+	writeFileSync(google.other, google.reading);
+	symlinkSync(google.other, google.own);
+	const rows = google.rows();
+	assert.ok(rows.some(antigravityMeter), "control: the Antigravity meter shows");
+	assert.ok(!rows.some(googleMeter), rows.join("\n"));
 });

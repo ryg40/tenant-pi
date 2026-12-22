@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { findSkillScript } from "../../src/herdr-skill.ts";
+import { findSkillScript, missingScriptAdvice } from "../../src/herdr-skill.ts";
 import type { Check } from "./checks.ts";
 
 /** Runs one command and gives its standard output. A missing command rejects with the code `ENOENT`. */
@@ -65,11 +65,13 @@ export async function herdrChecks(options: HerdrOptions): Promise<Check[]> {
 	const scripts = ["ask.py", "spawn.py"].map(script => findSkillScript(script, env, home));
 	const lost = scripts.filter(s => !s.path);
 	if (lost.length) checks.push({ id: "herdr-skill", status: "warn",
-		message: `Scripts of the herdr skill not found. Searched: ${lost.flatMap(s => s.searched).join(", ")}. Install the herdr skill or set HERDR_SKILL_DIR.` });
+		message: `Scripts of the herdr skill not found. Searched: ${lost.flatMap(s => s.searched).join(", ")}. ${missingScriptAdvice()}` });
 	else {
 		const folder = dirname(scripts[0].path!);
 		const installed = join(home, ".agents/skills/herdr/scripts");
-		const source = env.HERDR_SKILL_DIR ? "the folder of HERDR_SKILL_DIR" : folder === installed ? "the installed skill" : "the copy of the kit";
+		// The source of the folder that findSkillScript chose: the core kit takes its own copy also when HERDR_SKILL_DIR is set.
+		const source = env.HERDR_SKILL_DIR && folder === join(env.HERDR_SKILL_DIR, "scripts") ? "the folder of HERDR_SKILL_DIR"
+			: folder === installed ? "the installed skill" : "the copy of the kit";
 		checks.push({ id: "herdr-skill", status: "ok", message: `herdr skill scripts: ${folder} (${source}).` });
 	}
 	return checks;

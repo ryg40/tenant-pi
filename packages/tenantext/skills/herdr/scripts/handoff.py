@@ -6,11 +6,15 @@ Usage: handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2|3
                   [--job-limit SECONDS] [--allow-jobs PID[,PID...] --owner-word TEXT]
        handoff.py --check-caller
        handoff.py --reconcile (--file <handoff.md> | --attempt <id>)
+       handoff.py --adopt --attempt <id>
 
 1. Checks: inside Herdr, this pane is a coordinator (a record of init.py or spawn.py), and the
    handoff file exists and is not empty. A bad --roles or --account value fails first: each role of --roles must read
    back from its line of the section below with the same harness, account, model and level (a model ID with a colon:
-   give its name of the model table). A model table that is not valid fails too. A failed check starts
+   give its name of the model table). A model table that is not valid fails too, and so does a name of the model table
+   whose row has a harness that this kit edition does not start. A harness that this kit edition does not start
+   (_common.EDITION_HARNESSES; the core edition starts pi only) fails in --harness, in --roles and as the harness of
+   the new coordinator, and so does --account there. A failed check starts
    nothing. --account applies only when the harness of the new coordinator is claude, or to a model table name.
 2. Appends the open task panes of the workspace to the handoff file. A rerun replaces that section.
    With --roles (the Role models choices of the owner, from role_set.py) it also writes the section
@@ -31,17 +35,23 @@ Usage: handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2|3
 4. The new pane reads the handoff but waits for a separate work prompt. Before the accepted reply is
    committed, a failure rolls back only this invocation's new coordinator. A failed rollback needs owner review.
    When no new coordinator stays, the handoff file gets its text of before the call again (its role models).
-5. Publishing the marker after syncing acceptance transfers ownership. Send work once. Close only after the transcript proves delivery.
-   On uncertainty the successor inspects both panes; the old coordinator never resumes work.
+5. Publishing the marker after syncing acceptance transfers ownership. Send work once. Close on a transcript receipt.
+   After an unknown send, only the verified successor may adopt the work and request checked closure.
 
-Linux file-output jobs can continue with a stopped terminal-root agent. A child of this handoff waits for a delivery
-result on its private input pipe. Only then may it close the verified retired terminal at job end or the time limit.
-Capture-dependent jobs use the bounded wait before spawn. With no job the running agent can run its exit hooks.
-On Linux a verified stdio tool server of Pi (an MCP server) is no job. It ends with Pi.
-On macOS all possible jobs wait before spawn. Only after a failed scan and with the owner's permission, retry with
---allow-jobs unknown --owner-word TEXT. This does not allow a job that a successful scan finds.
+An open wait of the task ledger, each shell, script, delegate.py or starter (timeout, env, nohup, nice, setsid)
+above it that started it, and a numeric tail or cut filter on its output pipe are no jobs: the new coordinator takes
+the wait. On Linux a shell or starter counts only while it waits for its children (the wait or a skipped filter); on
+macOS a shell counts only when its command line runs the wait alone. A filter counts only when no other process and no
+shell above the wait holds a write end of its pipe. On Linux, a long command in a session of its own goes on without the pane when its standard input, output
+and error need nothing that dies with the pane (the agent, the session of the terminal, a tool server). The handoff
+file names it, the handoff stops the terminal-root agent after the commit, and a child of this handoff closes the
+verified retired terminal at job end or --job-limit seconds (default 3) after the delivery result.
+Each other command uses the bounded wait before spawn. With no job the running agent can run its exit hooks.
+A verified stdio tool server of Pi, Claude Code or agy and its descendants are not jobs, even in separate sessions.
+On macOS each other possible job waits before spawn. Only after a failed scan and with the owner's permission, retry
+with --allow-jobs unknown --owner-word TEXT. This does not allow a job that a successful scan finds.
 --allow-jobs with --owner-word lets the named commands of the refusal end with the pane, on the word of the owner. A PID
-that the wait gate would not refuse (not scanned, or a file-output job that the watchdog keeps) exits with usage.
+that the wait gate would not refuse (not scanned, or a command that goes on without the pane) exits with usage.
 
 Exit codes: see the `handoff` entry of contract.json.
 """
@@ -50,12 +60,15 @@ import sys
 if "--reconcile" in sys.argv:
     sys.dont_write_bytecode = True
 
+from contextlib import contextmanager, nullcontext
 import copy
 import datetime
 import fcntl
 import hashlib
 import json
+import math
 import os
+from pathlib import Path
 import re
 import select
 import shlex
@@ -74,8 +87,11 @@ sys.path.insert(0, HERE)
 from _common import (CONTRACT, RETIRED_ROLE, ROLES, TASK_ROLES as PANE_TASK_ROLES, agent_info, clip, core_error_kind,  # noqa: E402
                      core_get, core_harness, core_record, core_role, core_role_tab, core_screen, core_terminals, error_code,
                      exit_codes, hc, herdr, herdr_app_pane, is_retired, live_agents, move_coordinator_links,
-                     _mac_process, absent_pid, parent_pid, read_record, record_path, remove_record, require_backend, require_handoff_ready,
-                     tabs, warn, write_record, LedgerError, handoff_wait, ledger_read, task_authority)
+                     _mac_process, absent_pid, parent_pid, read_record, record_path, remove_record,
+                     require_backend, require_handoff_ready, retired_path, tabs, warn, write_record, LedgerError,
+                     TASK_FILES, handoff_wait, ledger_locked, ledger_read, task_authority)
+import _common  # noqa: E402
+__doc__ = _common.edition_doc(__doc__)
 import free_review  # noqa: E402
 import handoff_attempt as attempts  # noqa: E402
 import handoff_text  # noqa: E402
@@ -116,10 +132,15 @@ TASK_ROLES = ("researcher", "scout", "worker", "reviewer", *EXTRA_SLOTS)
 TASK_NAME = re.compile(r"-(%s)-[0-9]+\Z" % "|".join(PANE_TASK_ROLES))
 # After `hc kill` of the own terminal the helper waits this long for the state "finished", then gives up.
 REMOVE_SECONDS = 60
+SEND_WAIT = 60
+CLOSE_SECONDS = 180
+# watch.py --collect names a missing proof of the removal of the old pane this long after the delivery (and after the
+# --job-limit of listed work), in seconds.
+CLEANUP_CHECK = 30
 ROLLBACK_SECONDS, ROLLBACK_POLL = 10, 0.2
 # The defaults of --job-wait (the wait gate) and --job-limit (the watchdog), in seconds.
 JOB_WAIT = 10
-JOB_LIMIT = 86400
+JOB_LIMIT = 3  # Work in a session of its own goes on after the close. Work in the terminal session passes the gate.
 # The watchdog checks the commands this often; after a failed close it tries again this often and this many times.
 JOB_POLL = 5
 CLOSE_TRIES, CLOSE_PAUSE = 5, 30
@@ -128,7 +149,6 @@ WATCHDOG_READY_SECONDS = 30  # includes a core_get call (20 seconds)
 JOURNAL_WAIT, JOURNAL_POLL = 5, 0.05
 MAX_STANDBY = 86400
 WATCHDOG_FLAG = "--watchdog"
-SCRIPTS = frozenset(n for n in os.listdir(HERE) if n.endswith((".py", ".sh")))
 
 
 def fail(msg, code):
@@ -154,8 +174,16 @@ def parse(argv):
     if not opts["file"]:
         fail("--file is required", EXIT["usage"])
     if opts["harness"] and opts["harness"] not in HARNESSES:
-        fail(f"--harness must be one of {', '.join(HARNESSES)}", EXIT["usage"])
+        fail(f"--harness must be one of {', '.join(_common.EDITION_HARNESSES)}", EXIT["usage"])
+    if opts["harness"] and opts["harness"] not in _common.EDITION_HARNESSES:
+        fail(f"--harness {opts['harness']} is not part of this kit edition; it starts: "
+             f"{', '.join(_common.EDITION_HARNESSES)}. Nothing started.", EXIT["usage"])
     if opts["account"] is not None:
+        # Without the harness claude (the core edition), an account is only the account of a row of the model table.
+        if "claude" not in _common.EDITION_HARNESSES and not table_harness(opts["model"]):
+            fail(f"--account {opts['account']} applies only to a name of the model table in --model: the harness "
+                 f"claude is not part of this kit edition; it starts: {', '.join(_common.EDITION_HARNESSES)}. "
+                 "Nothing started.", EXIT["usage"])
         if opts["account"] not in ACCOUNTS:
             fail(f"--account must be one of {', '.join(ACCOUNTS)}", EXIT["usage"])
         if opts["harness"] and opts["harness"] != "claude" and not opts["model"]:
@@ -205,9 +233,13 @@ def parse_roles(value):
         if account:
             harness = "claude"
         elif harness not in ROLES_HARNESSES:
+            claude = "claude" in _common.EDITION_HARNESSES
             fail(f"bad --roles part {part!r}: the harness must be one of "
-                 f"{', '.join(ROLES_HARNESSES + tuple(ROLES_ACCOUNTS))}; an account applies only to claude",
-                 EXIT["usage"])
+                 f"{', '.join(_common.EDITION_HARNESSES + (tuple(ROLES_ACCOUNTS) if claude else ()))}"
+                 + ("; an account applies only to claude" if claude else ""), EXIT["usage"])
+        if harness not in _common.EDITION_HARNESSES:
+            fail(f"bad --roles part {part!r}: the harness {harness} is not part of this kit edition; it starts: "
+                 f"{', '.join(_common.EDITION_HARNESSES)}", EXIT["usage"])
         if len(fields) == 4 and fields[3] not in model_table.LEVELS:
             fail(f"bad --roles part {part!r}: {fields[3]} is no thinking level ({', '.join(model_table.LEVELS)})"
                  f"{table_hint(fields)}", EXIT["usage"])
@@ -260,7 +292,8 @@ def check_read_back(role_models, parts):
     """Exit with usage unless each role of --roles reads back from its line of the section (spawn.section_roles, the
     reader of the new coordinator) with the same harness, account, model and thinking level, after the model table on
     both sides (model_table.normalize_inputs). A model and level whose joined text `model:thinking` is a model ID of
-    the table is ambiguous, and exits too."""
+    the table is ambiguous, and exits too. So does a table name of a row whose harness this kit edition does not start
+    (_common.EDITION_HARNESSES): the new coordinator could not start it."""
     import spawn  # the reader of the section; spawn.py does not import this module
     table = owner_table()
     saved, spawn.TABLE = spawn.TABLE, table
@@ -281,6 +314,10 @@ def check_read_back(role_models, parts):
                  f"{role}:{part.split(':')[1]}:{found[0]}, or another model", EXIT["usage"])
         want = model_table.normalize_inputs(table, {"harness": harness, "account": account, "model": model,
                                                     "thinking": thinking})
+        if want.get("table") and want["harness"] not in _common.EDITION_HARNESSES:
+            fail(f"bad --roles part {part!r}: the model table name {model} is a model of the harness "
+                 f"{want['harness']}, which is not part of this kit edition; it starts: "
+                 f"{', '.join(_common.EDITION_HARNESSES)}", EXIT["usage"])
         got = back.get(role)
         got = model_table.normalize_inputs(table, got) if got else None
         if got is None or got.get("unusable") or want.get("unusable") or final(got) != final(want):
@@ -295,7 +332,8 @@ def live_app(term):
 
 
 class CallerGone(OSError):
-    """Only confirmed absence counts as success during closure."""
+    """Only verified absence or the end of the same terminal counts as success during closure."""
+    state = "removed"
 
 
 def legacy_caller(me, workspace):
@@ -411,8 +449,13 @@ def verify_caller(core, me, workspace, old, saved, *, retired=False, excluded=Fa
     """Only the role and local record may change, at their respective exclusion steps."""
     if core:
         state, live = core_get(me)
-        if state == "not_found" or (state == "ok" and live.get("state") == "finished"):
+        if state == "not_found":
             raise CallerGone("caller terminal is gone")
+        if state == "ok" and live.get("state") == "finished" and verify_old_terminal(
+                live, me, workspace, old.get("pid"), old.get("created_ms"), (RETIRED_ROLE if retired else "coordinator",)):
+            ended = CallerGone("caller terminal finished")
+            ended.state = "finished"
+            raise ended
         if state != "ok" or live.get("state") != "live":
             raise OSError("caller terminal is not live or cannot be checked")
         labels = live.get("labels") or {}
@@ -430,6 +473,7 @@ def verify_caller(core, me, workspace, old, saved, *, retired=False, excluded=Fa
     record_ok = record_absent(me) if excluded else read_record(me) == saved
     if not record_ok:
         raise OSError("caller record changed")
+    return live
 
 
 def check_file(path):
@@ -665,7 +709,8 @@ def proc_stat(pid):
 def proc_argv(pid):
     try:
         with open(f"/proc/{pid}/cmdline", "rb") as f:
-            return [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
+            raw = f.read()
+            return list(map(os.fsdecode, raw[:-1].split(b"\0"))) if raw.endswith(b"\0") else []
     except OSError:
         return []
 
@@ -723,6 +768,14 @@ def private_reader(pid, streams):
     return reader
 
 
+def fd_flags(pid, fd):
+    with open(f"/proc/{pid}/fdinfo/{fd}", "rb") as f:
+        for line in f:
+            if line.startswith(b"flags:"):
+                return int(line.split()[1], 8)
+    raise ValueError("no descriptor flags")
+
+
 def diverted_stdio(pid, held):
     """Snapshot the SDK's redirected stdio. It saves stdin first, then stdout, with F_DUPFD_CLOEXEC."""
     targets = {fd: fd_target(pid, fd) for fd in sorted(map(int, os.listdir(f"/proc/{pid}/fd")))}
@@ -741,9 +794,7 @@ def diverted_stdio(pid, held):
         return None
     streams = list(links)[1:]
     for fd in streams:
-        with open(f"/proc/{pid}/fdinfo/{fd}", "rb") as f:
-            flags = next((line.split()[1] for line in f if line.startswith(b"flags:")), b"0")
-        if not int(flags, 8) & os.O_CLOEXEC:
+        if not fd_flags(pid, fd) & os.O_CLOEXEC:
             return None
     reader = private_reader(pid, streams)
     if reader and {f"socket:[{peer}]" for _, peer in links.values()} <= held():
@@ -752,7 +803,7 @@ def diverted_stdio(pid, held):
 
 
 def stdio_server_of(owner, pid):
-    """Check Pi's live request and reply sockets, either on stdin/stdout or moved by the SDK."""
+    """Check the live channels, not the launch. Ordinary commands can have the same channels."""
     def held():
         try:
             return {fd_target(owner, fd) for fd in os.listdir(f"/proc/{owner}/fd")}
@@ -760,6 +811,18 @@ def stdio_server_of(owner, pid):
             return set()
 
     streams = [fd_target(pid, n) for n in (0, 1)]
+    if len(set(streams)) == 2 and all(re.fullmatch(r"pipe:\[[0-9]+\]", s or "") for s in streams):
+        # agy uses pipes. A copy of the same end is not a peer.
+        def pipes():
+            ends = {(fd_target(owner, fd), fd) for fd in os.listdir(f"/proc/{owner}/fd") if int(fd) > 2}
+            return {(s, fd_flags(owner, fd) & os.O_ACCMODE) for s, fd in ends if s in streams}
+        try:
+            peers = {(streams[0], os.O_WRONLY), (streams[1], os.O_RDONLY)}
+            return (peers <= pipes() and fd_flags(pid, 0) & os.O_ACCMODE == os.O_RDONLY
+                    and fd_flags(pid, 1) & os.O_ACCMODE == os.O_WRONLY
+                    and streams == [fd_target(pid, n) for n in (0, 1)] and peers <= pipes())
+        except (OSError, ValueError, IndexError):
+            return False
     if streams[0] == os.devnull and (streams[1] or "").startswith("socket:") and streams[1] == fd_target(pid, 2):
         try:
             proof = diverted_stdio(pid, held)
@@ -815,18 +878,20 @@ def remaining_jobs(jobs):
     return [j for j in jobs if alive(j["pid"], j["start"]) is not False]
 
 
-def runs_skill_script(pid):
-    """True when an argument of the process names a script of this folder (ask.py, watch.py, handoff.py, ...)."""
-    for arg in proc_argv(pid):
-        if os.path.basename(arg) in SCRIPTS:
-            if not os.path.isabs(arg):
-                try:
-                    arg = os.path.join(os.readlink(f"/proc/{pid}/cwd"), arg)
-                except OSError:
-                    continue
-            if os.path.realpath(os.path.dirname(arg)) == os.path.realpath(HERE):
-                return True
-    return False
+def linux_launch(pid):
+    argv = tuple(proc_argv(pid))
+    path = proc_exe(pid)
+    return (path, argv) if path and argv else None
+
+
+def runs_skill_script(pid, argv=None):
+    """Only the script position of an interpreter launch can identify a wait."""
+    if argv is None:
+        argv = proc_argv(pid)
+    if len(argv) < 2 or not os.path.isabs(argv[1]):
+        return None
+    folder, script = os.path.split(os.path.realpath(argv[1]))
+    return script if folder == os.path.realpath(HERE) else None
 
 
 def proc_comm(pid):
@@ -876,13 +941,46 @@ def verify_old_terminal(term, address, space, pid, created_ms, allowed_roles=(RE
             and labels.get("skill.role") in allowed_roles)
 
 
-def output_plan(agent, pid):
-    """Only existing regular-file outputs and /dev/null need no reader in the agent."""
-    if not _valid_agent(agent) or not alive(*agent) or fd_target(pid, 0) != "/dev/null":
+def held_streams(pids):
+    """The pipes and sockets on each descriptor of the processes `pids`. None when a live one cannot be read."""
+    held = set()
+    for pid in pids:
+        try:
+            fds = os.listdir(f"/proc/{pid}/fd")
+        except FileNotFoundError:
+            continue  # It ended: it holds nothing.
+        except OSError:
+            return None
+        for fd in fds:
+            try:
+                target = os.readlink(f"/proc/{pid}/fd/{fd}")
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return None
+            if re.fullmatch(r"(?:pipe|socket):\[[0-9]+\]", target):
+                held.add(target)
+    return held
+
+
+def output_plan(agent, pid, dying):
+    """`free` when standard input, output and error of `pid` need nothing that dies with the pane: each is /dev/null,
+    an existing regular file, or a pipe or a socket of which no process of `dying` (held_streams) holds an end.
+    Descriptors above 2 do not count: the background shell of Claude Code holds a private socket there."""
+    if dying is None or not _valid_agent(agent) or not alive(*agent):
         return "gate"
-    for fd in (1, 2):
-        target = fd_target(pid, fd)
-        if not target or not os.path.isabs(target):
+    for fd in (0, 1, 2):
+        target = fd_target(pid, fd) or ""
+        if re.fullmatch(r"pipe:\[[0-9]+\]", target):
+            if target in dying:
+                return "gate"
+            continue
+        if re.fullmatch(r"socket:\[[0-9]+\]", target):
+            peer = unix_peer(int(target[8:-1]))
+            if not peer or {target, f"socket:[{peer}]"} & dying:
+                return "gate"
+            continue
+        if not os.path.isabs(target):
             return "gate"
         try:
             st = os.stat(f"/proc/{pid}/fd/{fd}")
@@ -932,8 +1030,12 @@ def started_at(ticks):
         return "-"
 
 
-def long_commands(agent, me=None):
-    """Return detached jobs in the visible tree, or raise if the Linux scan cannot establish coverage."""
+class UnstableHelpers(ValueError):
+    """A process changed while the scan was checking which subtrees it could skip."""
+
+
+def long_commands(agent, me=None, authority=None):
+    """Check visible jobs under the Linux agent. A session boundary alone neither proves nor rules out work."""
     if not _valid_agent(agent):
         raise ValueError("cannot verify the agent under the terminal root")
     me = os.getpid() if me is None else me
@@ -951,54 +1053,60 @@ def long_commands(agent, me=None):
     for pid, st in table.items():
         kids.setdefault(st[1], []).append(pid)
 
-    def tree(root):
-        out, todo = [], [root]
-        while todo:
-            pid = todo.pop()
-            out.append(pid)
-            todo.extend(kids.get(pid, []))
-        return out
+    # Exclude the driver and its ancestors, not another child of a shell that runs the driver.
+    chain = set()
+    while me in table and me != agent[0] and me not in chain:
+        chain.add(me)
+        me = table[me][1]
+    if me != agent[0]:  # Adoption runs in the successor, outside this tree.
+        chain.clear()
 
-    sid = table[agent[0]][3]
+    harness = proc_comm(agent[0])
+    commands = linux_server_commands(harness) if harness in HARNESSES else set()
     agent_exe = proc_exe(agent[0])
-    servers = proc_comm(agent[0]) == "pi"  # the stdio tool servers of Pi run in sessions of their own
-    candidates = []
+    sid = table[agent[0]][3]
+    candidates, tools = [], set()
     todo = list(kids.get(agent[0], []))
     while todo:
         pid = todo.pop()
-        state, _, _, own, _ = table[pid]
-        if state in ("Z", "X"):
-            continue
-        if own == sid:
-            # Preserve the existing pipe-input helper rule. A socket alone proves no helper identity,
-            # preserving the harness's own `exe` sandbox helper.
-            stdin = fd_target(pid, 0)
-            if stdin and stdin.startswith("pipe:"):
-                if not (proc_comm(pid) == "exe" and agent_exe and proc_exe(pid) == agent_exe):
-                    continue
-            todo.extend(kids.get(pid, []))
-            continue
-        if (servers and table[pid][1] == agent[0] and own == pid and stdio_server_of(agent[0], pid)
-                and (proc_stat(pid) or ())[1:] == table[pid][1:]
-                and (proc_stat(agent[0]) or ())[3:] == table[agent[0]][3:] and proc_comm(agent[0]) == "pi"):
-            # The server and the processes of its own session end with Pi. A descendant in one more session is
-            # work that the server started apart from itself: it stays a job.
-            inside = [pid]
-            while inside:
-                for kid in kids.get(inside.pop(), []):
-                    (inside if table[kid][3] == own else candidates).append(kid)
+        if pid == agent[0]:
+            raise ValueError("cycle in the agent process list")
+        todo.extend(kids.get(pid, []))
+        state, parent, _, own, _ = table[pid]
+        if state in ("Z", "X") or pid in chain:
             continue
         candidates.append(pid)
+        if parent in tools:
+            tools.add(pid)
+        elif parent == agent[0] and commands and own in (sid, pid):
+            if proc_comm(pid) == "exe" and agent_exe and proc_exe(pid) == agent_exe:
+                continue  # A sandbox of the harness can run commands.
+            launch = linux_launch(pid)
+            if (server_launch(launch, commands) and stdio_server_of(agent[0], pid)
+                    and linux_launch(pid) == launch):
+                tools.add(pid)
 
+    parents = {pid: table[pid][1] for pid in candidates}
+    waits = task_waits([p for p in candidates if p not in tools], parents, linux_launch, os.path.realpath(sys.executable),
+                       holders=[agent[0], *candidates, *chain], waiting=linux_waiting, authority=authority)
+    helpers = tools | waits
+    # A moved child or a reused PID anywhere in a skipped tree invalidates the exemption.
+    if (any((proc_stat(p) or ())[1:] != table[p][1:] for p in helpers)
+            or (proc_stat(agent[0]) or ())[3:] != table[agent[0]][3:] or proc_comm(agent[0]) != harness):
+        raise UnstableHelpers("a helper or the terminal agent changed during the job scan")
+
+    # What dies with the pane: the agent, each process of the session of the terminal and each verified tool server.
+    dying = held_streams([agent[0], *tools, *(p for p, st in table.items() if st[3] == sid and st[0] not in ("Z", "X"))])
     jobs = []
     for pid in candidates:
-        state, _, _, _, start = table[pid]
-        if state in ("Z", "X"):
+        if pid in helpers:
             continue
-        sub = tree(pid)
-        if me in sub or any(runs_skill_script(p) for p in sub):
-            continue
-        plan = output_plan(agent, pid)
+        start = table[pid][4]
+        # Work in the session of the terminal dies with it, also with its output in a file. An unreadable launch or an
+        # unverified task operation (e.g. a send without a receipt) stays in the gate too.
+        launch = linux_launch(pid)
+        task = launch and runs_skill_script(pid, launch[1]) in ("watch.py", "delegate.py", "ask.py", "spawn.py")
+        plan = "gate" if table[pid][3] == sid or not launch or task else output_plan(agent, pid, dying)
         jobs.append({"pid": pid, "start": start, "started": started_at(start), "command": shown_command(pid, table),
                      "out": [fd_target(pid, n) or "-" for n in (1, 2)], "plan": plan})
     return jobs
@@ -1057,54 +1165,147 @@ def mac_caffeinate(launch):
 
 
 def mac_server_commands(harness):
-    """Match only literal, enabled stdio launches from the user file. We cannot verify project trust."""
+    """Literal, enabled stdio launches in the harness user file, shared with Linux. Never trust project entries."""
     if harness == "pi":
         profile = os.environ.get("PI_CODING_AGENT_DIR") or os.path.expanduser("~/.pi/agent")
         path = os.path.join(profile, "mcp.json")
+    elif harness == "agy":
+        path = os.path.expanduser("~/.gemini/config/mcp_config.json")
     else:
         profile = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
         path = os.path.join(profile, ".claude.json")
+    return stdio_commands(user_object(path).get("mcpServers"))
+
+
+def user_object(path):
+    """Read only a user configuration file. An unreadable or malformed file proves nothing."""
     try:
-        if not os.path.isfile(path):
-            return set()
-        with open(path, encoding="utf-8") as f:
-            entries = json.load(f).get("mcpServers")
-    except (OSError, ValueError, AttributeError, RecursionError):
-        return set()
+        if os.path.isabs(path) and os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+    except (OSError, ValueError, RecursionError):
+        pass
+    return {}
+
+
+def stdio_commands(entries):
     if not isinstance(entries, dict):
         return set()
     commands = set()
     for entry in entries.values():
-        if not isinstance(entry, dict) or entry.get("enabled", True) is not True or entry.get("type", "stdio") != "stdio":
+        if (not isinstance(entry, dict) or entry.get("enabled", True) is not True
+                or entry.get("disabled", False) is not False or entry.get("type", "stdio") != "stdio"):
             continue
         command, args = entry.get("command"), entry.get("args", [])
         if (isinstance(command, str) and command and "\0" not in command and isinstance(args, list)
-                and all(isinstance(arg, str) for arg in args)):
+                and all(isinstance(arg, str) and "\0" not in arg for arg in args)):
             commands.add((command, *args))
     return commands
 
 
+def local_plugin_source(market, name):
+    """A directory marketplace can launch its registered source instead of the installed copy."""
+    if (not isinstance(market, dict) or not isinstance(market.get("source"), dict)
+            or market["source"].get("source") != "directory" or not isinstance(market.get("installLocation"), str)):
+        return None
+    location = Path(market["installLocation"])
+    plugins = user_object(location / ".claude-plugin/marketplace.json").get("plugins")
+    if isinstance(plugins, list):
+        for plugin in plugins:
+            if isinstance(plugin, dict) and plugin.get("name") == name:
+                folder = plugin.get("source")
+                if isinstance(folder, str) and folder.startswith("./") and ".." not in Path(folder).parts:
+                    return str(location / folder)
+    return None
+
+
+def claude_plugin_commands():
+    """Use only the manifests of enabled user installations, not a project's plugins."""
+    profile = Path(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))
+    enabled = user_object(profile / "settings.json").get("enabledPlugins")
+    installed = user_object(profile / "plugins/installed_plugins.json").get("plugins")
+    markets = user_object(profile / "plugins/known_marketplaces.json")
+    if not isinstance(enabled, dict) or not isinstance(installed, dict):
+        return set()
+    commands = set()
+    for key, records in installed.items():
+        if enabled.get(key) is not True or not isinstance(records, list):
+            continue
+        name, _, market = key.partition("@")
+        for record in records:
+            if not isinstance(record, dict) or record.get("scope") != "user":
+                continue
+            root = record.get("installPath")
+            if not isinstance(root, str) or not os.path.isabs(root):
+                continue
+            manifest = user_object(Path(root) / ".claude-plugin/plugin.json")
+            if manifest.get("name") != name:
+                continue
+            entries = manifest.get("mcpServers")
+            if entries == "./.mcp.json":
+                config = user_object(Path(root) / ".mcp.json")
+                entries = config.get("mcpServers", config)
+            source = local_plugin_source(markets.get(market), name)
+            for command in stdio_commands(entries):
+                for directory in (root, source) if source else (root,):
+                    commands.add(tuple(arg.replace("${CLAUDE_PLUGIN_ROOT}", directory) for arg in command))
+                # This launcher execs a versioned binary in the plugin cache, including a previous version
+                # while it downloads an update. Match only its fixed MCP invocation, never a name alone.
+                if (key == "computer-use-linux@computer-use-linux"
+                        and command == ("${CLAUDE_PLUGIN_ROOT}/bin/computer-use-linux", "mcp")):
+                    cache = Path(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"))
+                    for binary in (cache / "computer-use-linux/plugin").glob("v*/computer-use-linux"):
+                        if re.fullmatch(r"v\d+\.\d+\.\d+", binary.parent.name):
+                            commands.add((str(binary), "mcp"))
+    return commands
+
+
+def linux_server_commands(harness):
+    commands = mac_server_commands(harness)
+    if harness == "claude":
+        commands.update(claude_plugin_commands())
+    # The kit launcher validates the pinned proxy, then execs uvx with the remaining arguments unchanged.
+    for command, *args in list(commands):
+        if (os.path.basename(command) == "python3" and len(args) >= 2 and os.path.isabs(args[0])
+                and os.path.basename(args[0]) == "kit_aws_proxy.py"
+                and re.fullmatch(r"mcp-proxy-for-aws-cli==\d+\.\d+\.\d+", args[1])):
+            commands.add(("uvx", *args[1:]))
+    return commands
+
+
 def mac_server_launch(pid, commands):
-    launch = mac_launch(pid)
+    return server_launch(mac_launch(pid), commands, mac=True)
+
+
+def server_launch(launch, commands, *, mac=False):
+    """Match an executable and its full argument list. Do not print arguments: they can hold secrets."""
     if not launch:
         return False
     path, argv = launch
     for command, *args in commands:
         program = shutil.which(command)
-        if not program:
+        if not program or not os.path.isabs(program):
             continue
+        # uvx can replace itself with the uv binary beside it. Keep every configured argument.
+        if os.path.basename(program) == "uvx":
+            uv = os.path.join(os.path.dirname(program), "uv")
+            if path == os.path.realpath(uv) and argv == (uv, "tool", "uvx", *args):
+                return True
         if argv[0] in (command, program) and argv[1:] == tuple(args):
             # The system /bin/sh dispatches to bash on macOS.
-            if path == os.path.realpath(program) or (program == "/bin/sh" and path == "/bin/bash"):
+            if path == os.path.realpath(program) or (mac and program == "/bin/sh" and path == "/bin/bash"):
                 return True
         # An interpreter can prefix the script path.
         if (len(argv) == len(args) + 2 and argv[1] == program and argv[2:] == tuple(args)
-                and os.path.basename(path) in ("node", "python3", "bash", "sh", "zsh")):
+                and os.path.basename(path) in ("node", "python3", "bash", "sh", "zsh")
+                and path == os.path.realpath(shutil.which(argv[0]) or "")):
             return True
-        # npx replaces argv with its npm exec title. Require the original argument count and a full,
-        # unambiguous match to the configured words. Truncated titles and other npm options stay jobs.
+        # npx replaces argv with its npm exec title. macOS keeps argc; Linux exposes zero padding instead.
+        # Require a full, unambiguous match to the configured words. Other npm options stay jobs.
         if (os.path.basename(program) == "npx" and path == os.path.realpath(shutil.which("node") or "")
-                and len(argv) == len(args) + 2 and not any(argv[1:])):
+                and (len(argv) == len(args) + 2 if mac else len(argv) > 1) and not any(argv[1:])):
             words = args[1:] if args and args[0] in ("-y", "--yes") else args
             if (words and not words[0].startswith("-") and all(re.fullmatch(r"[\w@./:=-]+", w) for w in words)
                     and argv[0] == "npm exec " + " ".join(words)):
@@ -1112,9 +1313,9 @@ def mac_server_launch(pid, commands):
     return False
 
 
-def mac_channels(agent, candidates):
+def mac_links(processes):
     """One bounded lsof read. Match reciprocal device and peer fields, not path names or FD numbers."""
-    pids = ",".join(map(str, [agent, *candidates]))
+    pids = ",".join(map(str, processes))
     try:
         result = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", pids, "-d", "0-999999", "-F0pftdn"],
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
@@ -1133,6 +1334,11 @@ def mac_channels(agent, candidates):
             local, remote = int(local, 16), int(remote, 16)
             if local and remote:
                 links.setdefault(pid, {})[int(fd)] = (kind, local, remote)
+    return links
+
+
+def mac_channels(agent, candidates):
+    links = mac_links([agent, *candidates])
     held = {(kind, peer, local) for fd, (kind, local, peer) in links.get(agent, {}).items() if fd > 2}
     channels = {}
     for pid in candidates:
@@ -1142,9 +1348,681 @@ def mac_channels(agent, candidates):
     return channels
 
 
-def mac_helpers(harness, chain, table, jobs):
-    """A failed tool check never removes a job. Check each descendant separately, parent before child."""
-    if not jobs or harness not in ("pi", "claude"):
+def open_task_wait(argv, ledgers=None, sent=False, authority=None):
+    """Only a live ledger wait can pass to the successor. A missing or malformed row is not proof. `sent`: the send
+    step of delegate.py (its ask.py child) passes only after ask.py wrote its send receipt into the row: before it the
+    send can still run, and a close cuts it. `authority`: (space, old), the space and the record of the old coordinator
+    with its address. The wait passes only with the authority that wait_record requires (task_authority without an
+    ended owner): an unassigned wait, or one of another owner, stays a job. None passes no wait."""
+    try:
+        if not authority or argv.count("--space") != 1 or argv[argv.index("--space") + 1] != authority[0]:
+            return False
+        if argv.count("--task") != 1 or argv.count("--space") != 1:
+            return False
+        key = argv[argv.index("--task") + 1]
+        space = argv[argv.index("--space") + 1]
+        if ledgers is None:
+            ledgers = {}
+        if space not in ledgers:  # One snapshot per space for this scan only.
+            ledgers[space] = ledger_read(space)["tasks"]
+        row = ledgers[space].get(key)
+        if not row or row.get("key") != key or row.get("space") != space:
+            return False
+        if "--pane" in argv and (argv[argv.index("--pane") + 1] != row.get("pane")
+                                 or argv[argv.index("--file") + 1] != row.get("result")):
+            return False
+        if not argv[0].startswith("--") and argv[0] != row.get("pane"):  # delegate.py's ask.py child
+            return False
+        return (type(row.get("attempt")) is int
+                and ((row.get("send") == "none" and not sent)
+                     or (row.get("send") == "sent" and type(row.get("sent_turn")) is int))
+                and handoff_wait(row) is not None
+                and isinstance(row.get("owner"), dict) and task_authority(row, authority[1], allow_ended=False)[0]
+                and shown_row(key, row) and wait_files(row.get("files")))
+    except (IndexError, KeyError, AttributeError, TypeError, ValueError, OverflowError, OSError):
+        return False
+
+
+def mac_task_waits(candidates, table, holders=(), polls=None, authority=None):
+    interpreter = mac_launch(os.getpid())  # Python can run from a framework, not sys.executable.
+    if not interpreter:
+        return set()
+    return task_waits(candidates, {p: table[p][0] for p in candidates}, mac_launch, interpreter[0], mac=True,
+                      holders=holders, polls=polls, authority=authority)
+
+
+def pipe_writers(stream, pids):
+    """The processes of `pids` that hold a write end of the Linux pipe `stream` (pipe:[inode]) on any descriptor. None
+    when a live one cannot be read."""
+    held = set()
+    for pid in pids:
+        try:
+            fds = os.listdir(f"/proc/{pid}/fd")
+        except FileNotFoundError:
+            continue  # It ended: it holds nothing.
+        except OSError:
+            return None
+        for fd in fds:
+            try:
+                if (os.readlink(f"/proc/{pid}/fd/{fd}") == stream
+                        and fd_flags(pid, fd) & os.O_ACCMODE != os.O_RDONLY):
+                    held.add(pid)
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                return None
+    return held
+
+
+def wait_filters(origins, allowed, filters, holders, mac=False):
+    """Follow only verified pipe edges from the standard output of each verified wait itself into numeric display
+    filters. A consumer passes only when no process of `holders` outside `allowed` (the waits and the wrappers that
+    wait for them) and the filters found holds a write end of its input: a pipe that also carries other work, or a
+    holder that cannot be read, keeps it a job. A consumer can itself be a real job.
+
+    An edge joins the standard output of one process to the standard input of the next one: on macOS the reciprocal
+    lsof addresses of the two ends, on Linux the inode that both ends name."""
+    if not origins or not filters:
+        return set()
+    others = set(holders) - set(allowed)
+    links = mac_links(sorted({*origins, *filters, *others})) if mac else {}
+
+    def pipe(pid, fd):
+        if not mac:
+            target = fd_target(pid, fd)
+            return target if target and re.fullmatch(r"pipe:\[[0-9]+\]", target) else None
+        link = links.get(pid, {}).get(fd)
+        if link and link[0] == b"PIPE":
+            return link[1:] if fd else (link[2], link[1])
+        return None
+
+    def writers(stream, pids):
+        if not mac:
+            return pipe_writers(stream, pids)
+        return {pid for pid in pids for kind, *ends in links.get(pid, {}).values()
+                if kind == b"PIPE" and tuple(ends) == stream}
+
+    readers = {}
+    for pid in filters:
+        readers.setdefault(pipe(pid, 0), []).append(pid)
+    readers.pop(None, None)
+    found, todo = set(), list(origins)
+    while todo:
+        stream = pipe(todo.pop(), 1)
+        if stream not in readers:
+            continue
+        if writers(stream, (others | set(filters)) - found) != set():  # None (unreadable) or another writer
+            continue
+        children = readers.pop(stream)
+        found.update(children)
+        todo.extend(children)
+    return found
+
+
+# The real programs that only start another one: a shell, or a starter. A program that can do work of its own, for
+# example python, node or make, stays a job. A starter has no work of its own; a shell can run builtins.
+WAIT_STARTERS = {"timeout", "env", "nohup", "nice", "setsid"}
+WAIT_WRAPPERS = {"sh", "bash", "zsh", "dash", "ksh", "fish"} | WAIT_STARTERS
+# Where a process waits for a child: wait4 or waitid (do_wait), or sigsuspend until SIGCHLD (GNU timeout, zsh).
+WAIT_CHANNELS = ("do_wait", "sigsuspend")
+
+
+def linux_waiting(pid, pause=0.02):
+    """The children of `pid` when it waits for a child at two reads of /proc and does not run between them (the same
+    context switch counts, one thread). A shell that does work of its own beside a wait, such as a loop of builtins,
+    is not waiting. None when this is not proven."""
+    def read():
+        with open(f"/proc/{pid}/wchan", encoding="ascii", errors="replace") as f:
+            channel = f.read().strip().split(".")[0]
+        with open(f"/proc/{pid}/status", encoding="utf-8", errors="replace") as f:
+            fields = dict(line.split(":", 1) for line in f if ":" in line)
+        st = read_stat(pid)
+        return (st[0], st[4], channel,
+                *(fields[name].strip() for name in ("Threads", "voluntary_ctxt_switches", "nonvoluntary_ctxt_switches")))
+    try:
+        first = read()
+        if first[0] != "S" or first[2] not in WAIT_CHANNELS or first[3] != "1":
+            return None
+        with open(f"/proc/{pid}/task/{pid}/children", encoding="ascii") as f:
+            kids = set(map(int, f.read().split()))  # A blocked process cannot start a child.
+        time.sleep(pause)
+        return kids if read() == first else None
+    except (OSError, ValueError, KeyError, IndexError):
+        return None
+
+
+# The background shell of Claude Code, bash form: `source <snapshot> 2>/dev/null || true`, then its setup steps, then
+# `eval '<command>' [< /dev/null] && pwd -P >| <file>`, each step joined with &&. A setup step passes only in one of
+# these whole forms, as words after the quotes are read: a chain of the builtins shopt, setopt, unalias and unset with
+# options and names only and output to /dev/null, with `|| true`; or the exact guard of LD_LIBRARY_PATH below, which
+# loops only over the entries of that variable. Each other step, for example an export, a read, `&`, a loop or a
+# substitution, keeps the shell a job.
+CLAUDE_LIBRARY_GUARD = (
+    'case ":${LD_LIBRARY_PATH:-/}:" in *[:\\;[:cntrl:]][!/]*) __cc_lib_rest="${LD_LIBRARY_PATH}:"; __cc_li'
+    'b_kept=; __cc_lib_drop=; while :; do case "$__cc_lib_rest" in \'\') break;; esac; __cc_lib_size=${#__c'
+    'c_lib_rest}; __cc_lib_entry="${__cc_lib_rest%%[:;[:cntrl:]]*}"; __cc_lib_rest="${__cc_lib_rest#"$__c'
+    'c_lib_entry"?}"; case $((${#__cc_lib_rest} < __cc_lib_size)) in 0*) __cc_lib_drop=1; break;; esac; c'
+    'ase "$__cc_lib_entry" in /*|\'$ORIGIN\'|\'$ORIGIN/\'*|\'${ORIGIN}\'|\'${ORIGIN}/\'*) __cc_lib_kept="${__cc_l'
+    'ib_kept:+${__cc_lib_kept}:}$__cc_lib_entry";; *) __cc_lib_drop=1;; esac; done; case "$__cc_lib_drop"'
+    ' in \'\') ;; *) ( LD_LIBRARY_PATH= ) 2>/dev/null && LD_LIBRARY_PATH="${__cc_lib_kept:-/dev/null/none}"'
+    ';; esac; unset -v __cc_lib_rest __cc_lib_kept __cc_lib_entry __cc_lib_size __cc_lib_drop;; esac')
+_SETUP = r"builtin (?:shopt|setopt|unalias|unset)(?: (?:-[a-z]+|--|[A-Za-z_][A-Za-z0-9_]*))*"
+_SETUP_GROUP = rf"(?:\{{ {_SETUP}(?: ; {_SETUP})* ; \}}|{_SETUP})(?: 2 > /dev/null| > /dev/null 2 >& 1)?"
+# The source step: only the first step of the form, and only of a snapshot of Claude Code (claude_snapshot). A later
+# source step can run any file, so it keeps the shell a job.
+CLAUDE_SOURCE = re.compile(r"source /[^\0]+ 2 > /dev/null \|\| true".replace(" ", "\0"))
+# The setup steps after it, in any order: the builtins and the guard of LD_LIBRARY_PATH, no source.
+CLAUDE_STEPS = tuple(re.compile(pattern) for pattern in (
+    rf"{_SETUP_GROUP}(?: \|\| (?:true|:|{_SETUP_GROUP}))*".replace(" ", "\0"),
+    r"\{ eval ".replace(" ", "\0") + re.escape(CLAUDE_LIBRARY_GUARD) + r" 2 > /dev/null \|\| : ; \}".replace(" ", "\0"),
+))
+
+
+CLAUDE_SNAPSHOT = re.compile(r"snapshot-(?:bash|zsh|sh)-[A-Za-z0-9-]+\.sh")
+PLAIN_WORD = re.compile(r"[A-Za-z0-9_./@%+=,:-]+")  # no quote, no expansion, no glob
+
+
+def clean_environ(entries):
+    """True when no entry of a shell environment (a list of `NAME=value`, None when unread) can add shell code: an
+    exported function of Bash (BASH_FUNC_<name>%%, or an old value that starts with `() {`), a startup file (BASH_ENV,
+    ENV) or another name of SETUP_DENIED. Such code can replace a command of the launcher, also with a child that
+    matches, or set an exit action."""
+    if entries is None:
+        return False
+    for entry in entries:
+        name, _, value = entry.partition("=")
+        if name.startswith("BASH_FUNC_") or name in SETUP_DENIED or value.startswith("() {"):
+            return False
+    return True
+
+
+def linux_environ(pid):
+    """Linux: the environment of `pid` at its start, as Bash imports it, else None."""
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            return [os.fsdecode(entry) for entry in f.read().split(b"\0") if entry]
+    except OSError:
+        return None
+
+
+def mac_environ(pid):
+    """macOS: the environment of `pid` at its start (KERN_PROCARGS2: argc, executable, padding, argv, then the
+    environment and the strings of the kernel), else None."""
+    import ctypes
+
+    try:
+        mib = (ctypes.c_int * 3)(1, 49, pid)
+        buf = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))
+        size = ctypes.c_size_t(len(buf))
+        if ctypes.CDLL(None).sysctl(mib, 3, buf, ctypes.byref(size), None, 0) or size.value < 4:
+            return None
+        argc, = struct.unpack_from("=i", buf)
+        if not 1 <= argc <= size.value:
+            return None
+        raw = buf[4:size.value].partition(b"\0")[2].lstrip(b"\0").split(b"\0")
+        if len(raw) <= argc:
+            return None
+        return [os.fsdecode(entry) for entry in raw[argc:] if entry]
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+# The end of the background form of Claude Code in raw text: the argument of eval as single-quoted parts, with a single
+# quote as "'" or \' between them (the standard forms), then the optional input and the save of the folder.
+CLAUDE_EVAL = re.compile(r"&& eval ((?:'[^']*'|\"'\"|\\')+)(?: < /dev/null)? && pwd -P >\| [A-Za-z0-9_./@%+=,:-]+\Z")
+CLAUDE_EVAL_PART = re.compile(r"'([^']*)'|\"'\"|\\'")
+# The commands of the background form around the eval text (also inside the guard): a function of the snapshot with
+# one of these names replaces the builtin.
+CLAUDE_NAMES = {"eval", "pwd", "true", ":", "builtin", "unset", "unalias", "shopt", "setopt", "case"}
+SNAPSHOT_LIMIT = 8 << 20  # bytes: a larger snapshot is not read, and the form stays a job
+
+
+def claude_snapshot(path):
+    """True for a snapshot of Claude Code: a regular file of this user, named snapshot-<shell>-<id>.sh, directly in
+    the folder shell-snapshots of the configuration of Claude Code (CLAUDE_CONFIG_DIR, else ~/.claude). Claude Code
+    writes that file. Any other sourced file can run work of its own, so it is no proof of the form."""
+    folder = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "shell-snapshots")
+    if not os.path.isabs(path) or not CLAUDE_SNAPSHOT.fullmatch(os.path.basename(path)):
+        return False
+    try:
+        if os.path.realpath(os.path.dirname(path)) != os.path.realpath(folder):
+            return False
+        info = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+
+
+def unquoted_break(script):
+    """True when the script has a newline, a carriage return or a `#` outside quotes, or an open quote. shlex reads
+    these other than the shell does: the shell starts a new command at a newline, and a comment at a `#` that starts a
+    word, so text after them can run work that the tokens do not show."""
+    quote, i = None, 0
+    while i < len(script):
+        ch = script[i]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == "\\":
+            i += 1
+            if i >= len(script) or script[i] in "\n\r":
+                return True  # a line continuation, or a backslash at the end
+        elif ch in "\n\r":
+            return True
+        elif quote == '"':
+            quote = None if ch == '"' else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#":
+            return True
+        i += 1
+    return quote is not None
+
+
+def claude_background_command(script):
+    """The one command of the background form of Claude Code, else None. The first step sources the snapshot of
+    Claude Code (claude_snapshot), and each later step before the eval is a known setup step (CLAUDE_STEPS, no
+    second source): these run only
+    builtins, so a child that runs the command shows that the shell has reached the eval. Raw text that the tokens
+    can hide (unquoted_break) gives None, and the tokens keep each `#`."""
+    if unquoted_break(script):
+        return None
+    lexer = shlex.shlex(script, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        words = list(lexer)
+    except ValueError:
+        return None
+    if words[-5:-1] != ["&&", "pwd", "-P", ">|"] or not PLAIN_WORD.fullmatch(words[-1]):
+        return None
+    words = words[:-5]
+    if words[-2:] == ["<", "/dev/null"]:
+        words = words[:-2]
+    if len(words) < 4 or words[-3:-1] != ["&&", "eval"]:
+        return None
+    steps = "\0".join(words[:-3]).split("\0&&\0")
+    if not CLAUDE_SOURCE.fullmatch(steps[0]) or not claude_snapshot(steps[0].split("\0")[1]):
+        return None
+    if not all(any(step.fullmatch(text) for step in CLAUDE_STEPS) for text in steps[1:]):
+        return None
+    command, raw = words[-1], CLAUDE_EVAL.search(script)
+    # The raw argument of eval: one literal word of single-quoted parts and quoted single quotes, the same text as the
+    # token, and no `$` or backtick in it. Else the outer shell expands it first, and eval runs the result as code.
+    if (not raw or "".join("'" if part[1] is None else part[1] for part in CLAUDE_EVAL_PART.finditer(raw[1])) != command
+            or "$" in command or "`" in command):
+        return None
+    names = shell_words(command)
+    if names is None or snapshot_defines(steps[0].split("\0")[1], CLAUDE_NAMES | set(names)):
+        return None
+    return command
+
+
+def snapshot_defines(path, names):
+    """True when the snapshot of Claude Code at `path` defines a function or an alias of one of `names`, or cannot be
+    read. Such a definition replaces that command of the background form, also with a child that matches."""
+    try:
+        data = read_regular(path, os.stat(path), SNAPSHOT_LIMIT)
+    except OSError:
+        return True
+    if data is None:
+        return True
+    text = data.decode("utf-8", "replace")
+    # A trap sets an action that runs after the command, at its exit or at a signal.
+    if re.search(r"(?:^|[\s;&|(){}'\"`])trap(?![^\s;&|()])", text):
+        return True
+    # Each name= operand of an alias command (at the start of a line or after an operator) defines an alias, not only
+    # the first one.
+    for found in re.finditer(r"(?:^|[;&|(){}])[ \t]*(?:builtin[ \t]+)?alias[ \t]+([^\n]*)", text, re.M):
+        lexer = shlex.shlex(found[1], posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        try:
+            words = list(lexer)
+        except ValueError:  # an open quote, also in prose that names the word alias: each `name=` word of the line
+            words = re.findall(r"(?:^|(?<=[\s'\"]))([^\s'\"=]+=)", found[1])
+        for word in words:
+            if operator_word(word):
+                break
+            if "=" in word and word.split("=", 1)[0] in names:
+                return True
+    for name in names:
+        word = re.escape(name)
+        if re.search(rf"(?:^|[\s;&|(){{}}'\"$]){word}\s*\(\s*\)|\bfunction\s+{word}(?![^\s;&|(){{}}])"
+                     rf"|\balias\s+(?:-\S*\s+)*['\"]?{word}=", text):
+            return True
+    return False
+
+
+# The background form of a wait in Pi (WAIT_FORMS): a poll of its log in the shell, at most 150 short sleeps.
+PI_WAIT_FORM = ("nohup <command> > <log> 2>&1 </dev/null & for i in $(seq 150); do [ -s <log> ] && break; sleep 0.2; "
+                "done; cat <log>")
+_head, *_rest = PI_WAIT_FORM.split("<log>")
+PI_WAIT = re.compile(re.escape(_head).replace(re.escape("<command>"), "(?P<command>.+)")
+                     + r"(?P<log>[A-Za-z0-9_./@%+=,:-]+)"  # one plain word: no quote, no expansion
+                     + "".join(re.escape(part) + "(?P=log)" for part in _rest[:-1]) + re.escape(_rest[-1]))
+
+
+def pi_background_wait(script):
+    """(command, log) of the background form of a wait in Pi, else None."""
+    match = PI_WAIT.fullmatch(script)
+    return (match["command"], match["log"]) if match else None
+
+
+def mac_pi_poll(shell, child):
+    """macOS: True when `child` ((path, argv)) is a step of the poll of the Pi form that the shell `shell` runs: its
+    `seq 150`, a `sleep 0.2` or the `cat <log>` at its end."""
+    _, argv = shell
+    form = pi_background_wait(argv[2]) if len(argv) == 3 and argv[1] == "-c" else None
+    if not form or not child or not child[1]:
+        return False
+    name = os.path.basename(child[0])
+    return (name == os.path.basename(child[1][0])
+            and (name, *child[1][1:]) in (("seq", "150"), ("sleep", "0.2"), ("cat", form[1])))
+
+
+def mac_wait_launcher(pid, wrapper, children):
+    """macOS: True when the wrapper `pid` (path, argv) shows that its only work is the wait below it, one of `children`
+    ((path, argv) each). ps shows no wait channel there, so a shell could run builtins beside the wait. A starter only
+    starts its child. A shell passes only when its environment adds no shell code (clean_environ) and its whole script
+    is a known form around the command of a child: the command alone (also after exec), the background form of Claude
+    Code, or the background form of Pi with its poll (mac_pi_poll). Each other shell stays a job."""
+    path, argv = wrapper
+    if os.path.basename(path) in WAIT_STARTERS:
+        return True
+    if len(argv) != 3 or argv[1] != "-c" or not clean_environ(mac_environ(pid)):
+        return False
+    script = argv[2]
+    command = (claude_background_command(script) or (pi_background_wait(script) or (None,))[0]
+               or (script[5:] if script.startswith("exec ") else script))
+    # A launcher such as /usr/bin/python3 can start the real program under its full path: argv[0] by its name too.
+    return any(command in (shlex.join(args), shlex.join([os.path.basename(args[0]), *args[1:]]))
+               for _, args in children if args)
+
+
+# The operators of one pipeline with redirections. Each other operator (a list, a background job, a subshell, a here
+# document) keeps the shell a job.
+PIPELINE_OPERATORS = {"|", ">", ">>", "<", ">&", "<&", ">|", "&>", "&>>"}
+REDIRECTIONS = PIPELINE_OPERATORS - {"|"}
+LIST_OPERATORS = {";", "&&", "||"}
+# An allow list, not a deny list: the last command of a launcher runs one of these programs, by name or by path: the
+# interpreter of the skill, a shell that runs a launcher script, a starter, or a display filter of a wait
+# (wait_filters). Each other word, a builtin such as eval, trap, builtin, command, exec or source included, an
+# assignment before the command too, keeps the shell a job: it can run work after the wait.
+LAUNCH_COMMANDS = re.compile(r"(?:/[^/]+)*/?(?:python3?(?:\.[0-9]+)?|bash|sh|tail|cut|"
+                             + "|".join(sorted(WAIT_STARTERS)) + ")")
+# The setup statements of a launcher script before its last line: `set` with these options, `sleep <word>`, and
+# assignments to a name outside SETUP_DENIED (these variables run or change shell text later).
+SETUP_SET = {"-u", "-e", "-eu", "-ue", "-o", "-eo", "-uo", "-euo", "-ueo", "pipefail"}
+SETUP_DENIED = {"PS4", "PROMPT_COMMAND", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS"}
+ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)
+SCRIPT_LIMIT = 65536  # bytes: a larger launcher script is no known form
+
+
+def shell_words(text):
+    """The words and operators of one line of shell text, else None when the tokens can hide text (unquoted_break)."""
+    if unquoted_break(text):
+        return None
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return None
+
+
+def operator_word(word):
+    return all(ch in "();<>|&" for ch in word)
+
+
+def plain_expansion(word):
+    """False when the shell can run a command while it expands the word: a command or process substitution, or the
+    old arithmetic form. The tokens have no quotes, so a quoted `$(` counts too (the safe direction)."""
+    return not any(mark in word for mark in ("`", "$(", "$[", "<(", ">("))
+
+
+def split_words(words, operators):
+    parts, part = [], []
+    for word in words:
+        if word in operators:
+            parts.append(part)
+            part = []
+        else:
+            part.append(word)
+    return [*parts, part]
+
+
+def command_words(words):
+    """The words of one simple command without its redirections, else None for another operator or a word that can
+    run a command (plain_expansion). A number before a redirection is its descriptor."""
+    simple, i = [], 0
+    while i < len(words):
+        word = words[i]
+        if not plain_expansion(word):
+            return None
+        if operator_word(word):
+            if word not in REDIRECTIONS or i + 1 >= len(words) or operator_word(words[i + 1]) \
+                    or not plain_expansion(words[i + 1]):
+                return None
+            if simple and simple[-1].isdigit():
+                simple.pop()
+            i += 2
+            continue
+        simple.append(word)
+        i += 1
+    return simple
+
+
+def same_program(word, arg):
+    """True when the command word `word` can have started a child with argv[0] `arg`. A word with a `/` needs the same
+    text. A word without one is a lookup on PATH (the environment and snapshot checks exclude a function or an alias),
+    and a launcher on PATH, such as a pyenv shim, can exec the real program under its absolute path: the word itself
+    or an absolute path that ends in /<word> passes."""
+    return arg == word or ("/" not in word and arg.startswith("/") and arg.endswith("/" + word))
+
+
+def launch_matches(words, children):
+    """True when `words` are one pipeline, and each command of it runs a program of LAUNCH_COMMANDS that a distinct
+    child of `children` ((path, argv) each) runs with the same words. A word with an expansion stands for one argument
+    (a split or an empty expansion gives another count: no match). The command word itself has no expansion."""
+    free = [tuple(args) for _, args in children if args]
+    if not words or not free:
+        return False
+    for segment in split_words(words, {"|"}):
+        simple = command_words(segment)
+        if not simple or "$" in simple[0] or not LAUNCH_COMMANDS.fullmatch(simple[0]):
+            return False
+        match = next((args for args in free if len(args) == len(simple) and same_program(simple[0], args[0])
+                      and all("$" in word or word == arg for word, arg in zip(simple[1:], args[1:]))), None)
+        if match is None:
+            return False
+        free.remove(match)
+    return True
+
+
+def setup_statement(words):
+    """True for a known setup statement of a launcher script (SETUP_SET, SETUP_DENIED)."""
+    if not words:
+        return False
+    if words[0] == "set":
+        return len(words) > 1 and all(word in SETUP_SET for word in words[1:])
+    if words[0] == "sleep":
+        return len(words) == 2 and not operator_word(words[1]) and plain_expansion(words[1])
+    return all((match := ASSIGNMENT.fullmatch(word)) and match[1] not in SETUP_DENIED and plain_expansion(match[2])
+               for word in words)
+
+
+def read_regular(path, info, limit=SCRIPT_LIMIT):
+    """The bytes of the regular file `info` (an os.stat result) through `path`, else None. The caller checked the
+    type before the open: no open of a pipe, which would take bytes from its reader. The open does not block, and the
+    descriptor must be the same regular file. At most `limit` bytes."""
+    handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOCTTY", 0))
+    try:
+        now = os.fstat(handle)
+        if not stat.S_ISREG(now.st_mode) or (now.st_dev, now.st_ino) != (info.st_dev, info.st_ino):
+            return None
+        chunks, size = [], 0
+        while size <= limit:
+            chunk = os.read(handle, limit + 1 - size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        return None if size > limit else b"".join(chunks)
+    finally:
+        os.close(handle)
+
+
+def script_lines(text):
+    """The commands of a launcher script, one logical line each, without blank and comment lines, else None. Bash ends
+    a comment at its newline, also after a backslash, so a comment line that ends in a backslash gives None: the next
+    line is a command. A backslash at the end of another line joins the next line, as in Bash (the two characters go
+    away); a continued line that reaches a comment or the end of the file gives None."""
+    lines, current = [], None
+    for raw in text.split("\n"):
+        line = raw.lstrip() if current is None else current + raw
+        if current is None and line.startswith("#"):
+            if line.rstrip().endswith("\\"):
+                return None
+            continue
+        if (len(line) - len(line.rstrip("\\"))) % 2:  # an odd count: the last backslash is not escaped
+            current = line[:-1]
+            continue
+        current = None
+        if line.strip():
+            lines.append(line.strip())
+    return None if current is not None else lines
+
+
+def linux_script_ends(pid, argv, children):
+    """Linux: True when the bash `pid` runs a script file (`bash <file> [arguments]`), a regular file, has read that
+    file to its end, each line before the last is setup (setup_statement), and the last line runs the command of a
+    child (launch_matches). Bash reads a script one command at a time and keeps the offset of its descriptor at the end
+    of the command that runs, so the command that runs now is the last one, and the setup set no exit action: the
+    shell has no work after it. Descriptor 255 is never opened unless it is a regular file: a pipe there carries the
+    commands of Bash. Any other form, or a file that cannot be read, gives False."""
+    try:
+        if len(argv) < 2 or argv[1].startswith("-") or os.path.basename(proc_exe(pid) or "") != "bash":
+            return False
+        fd = f"/proc/{pid}/fd/255"
+        info = os.stat(fd)  # the open file itself, without an open
+        script = argv[1] if os.path.isabs(argv[1]) else os.path.join(os.readlink(f"/proc/{pid}/cwd"), argv[1])
+        named = os.stat(script)
+        if (not stat.S_ISREG(info.st_mode) or info.st_size > SCRIPT_LIMIT
+                or (named.st_dev, named.st_ino) != (info.st_dev, info.st_ino)):
+            return False
+        with open(f"/proc/{pid}/fdinfo/255", encoding="ascii") as f:
+            pos = int(next(line.split()[1] for line in f if line.startswith("pos:")))
+        data = read_regular(fd, info)
+        if data is None or pos > len(data) or data[pos:].strip():
+            return False
+        lines = script_lines(data.decode("utf-8"))
+        if not lines:
+            return False
+        for line in lines[:-1]:
+            words = shell_words(line)
+            if words is None or not all(setup_statement(part) for part in split_words(words, LIST_OPERATORS)):
+                return False
+        words = shell_words(lines[-1])
+        return words is not None and launch_matches(words, children)
+    except (OSError, ValueError, StopIteration, UnicodeDecodeError, IndexError):
+        return False
+
+
+def linux_wait_launcher(pid, wrapper, children):
+    """Linux: True when the wrapper (path, argv) has no work after the wait that it waits for (linux_waiting proves
+    that it does no work beside it). A starter only starts its child. A shell passes in these forms only: a script of
+    one pipeline, or the background form of Claude Code or of Pi around one pipeline, whose commands match its
+    children (`children`, (path, argv) each; launch_matches), or a script file that has reached its last line
+    (linux_script_ends). Each shell needs an environment that adds no shell code (clean_environ). Each other shell
+    stays a job: it can run work after the wait."""
+    path, argv = wrapper
+    if os.path.basename(path) in WAIT_STARTERS:
+        return True
+    if not clean_environ(linux_environ(pid)):
+        return False
+    if len(argv) == 3 and argv[1] == "-c":
+        script = argv[2]
+        command = claude_background_command(script) or (pi_background_wait(script) or (None,))[0] or script
+        words = shell_words(command)
+        return words is not None and launch_matches(words, children)
+    return linux_script_ends(pid, argv, children)
+
+
+def task_waits(candidates, parents, launch, interpreter, *, mac=False, holders=(), waiting=None, polls=None,
+               authority=None):
+    """Recognize an open wait first. Walk up its launch chain, never back down into sibling work.
+
+    A wrapper joins the chain only when it waits for its children (`waiting`, Linux), has no work after that wait
+    (linux_wait_launcher), and each child is in the chain or a filter that passes. delegate.py, a script of this skill, joins by its launch. With `waiting` None (macOS) ps
+    shows no wait channel, so a wrapper joins only on positive evidence (mac_wait_launcher). `holders`: the processes
+    that can hold a pipe of the chain (wait_filters). A shell of the chain that holds the output pipe of the wait counts
+    as another writer there: its builtins and its other children can have written into it. `polls`: a set that gets
+    the steps of a Pi poll that pass (mac_pi_poll). `authority`: (space, old coordinator) for open_task_wait; None
+    passes no wait."""
+    waits, wrappers, origins, filters, ledgers = set(), set(), set(), set(), {}
+    delegates, shells, launches = set(), set(), {}
+    for pid in candidates:
+        parent = parents[pid]
+        if parent in waits:  # The verified watcher's own polls. Wrappers join only in the reverse pass.
+            waits.add(pid)
+            continue
+        current = launch(pid)
+        if not current:
+            continue
+        path, argv = current
+        launches[pid] = current
+        if path == interpreter:
+            script = runs_skill_script(pid, argv)
+            if script == "delegate.py":
+                delegates.add(pid)
+                wrappers.add(pid)
+            elif ((script == "watch.py" or (parent in delegates and script == "ask.py"))
+                  and open_task_wait(argv[2:], ledgers, sent=script == "ask.py", authority=authority)):
+                waits.add(pid)
+                origins.add(pid)
+        elif os.path.basename(path) in WAIT_WRAPPERS:  # a candidate only: linux_wait_launcher or mac_wait_launcher
+            wrappers.add(pid)
+            if os.path.basename(path) not in WAIT_STARTERS:
+                shells.add(pid)
+        elif ((path == "/usr/bin/tail" and re.fullmatch(r"-(?:n ?)?[0-9]+", " ".join(argv[1:])))
+              or (path == "/usr/bin/cut" and re.fullmatch(r"-c ?[0-9,-]+", " ".join(argv[1:])))):
+            filters.add(pid)  # A display filter, only on the output pipe of a wait (wait_filters).
+    chain, proofs = set(), {}
+    for pid in reversed(candidates):  # Each child comes before its parent.
+        if (pid in origins or pid in chain) and parents[pid] in wrappers:
+            chain.add(parents[pid])
+    while True:  # A wrapper that is no proven wait can make a filter, and with it the wrapper above, a job.
+        found = wait_filters(origins, waits | (chain - shells), filters, holders, mac)
+        kept = set()
+        for pid in reversed(candidates):
+            inner = origins | kept
+            if pid not in chain or not any(parents[child] == pid for child in inner):
+                continue
+            if pid in delegates:
+                kept.add(pid)
+                continue
+            if waiting is None:
+                if mac_wait_launcher(pid, launches[pid], [launches[c] for c in inner if parents[c] == pid]):
+                    kept.add(pid)
+                continue
+            if pid not in proofs:
+                children = [launches[c] for c in candidates if parents[c] == pid and c in launches]
+                proofs[pid] = waiting(pid) if linux_wait_launcher(pid, launches[pid], children) else None
+            if proofs[pid] is not None and proofs[pid] <= inner | found:
+                kept.add(pid)
+        if kept == chain:
+            steps = {pid for pid in candidates if waiting is None and parents[pid] in kept
+                     and mac_pi_poll(launches[parents[pid]], launches.get(pid))}
+            if polls is not None:
+                polls.update(steps)
+            return waits | kept | found | steps
+        chain = kept
+
+
+def mac_helpers(harness, chain, table, jobs, authority=None):
+    """Verify the server's channels and each link of its subtree, parent before child."""
+    if not jobs or harness not in HARNESSES:
         return set()
     agent = next((p for p in reversed(chain) if mac_agent(p, harness)), None)
     if not agent:
@@ -1160,34 +2038,41 @@ def mac_helpers(harness, chain, table, jobs):
         return set()
     before = {pid: _mac_process(pid) for pid in below}
     if not before[agent] or before[agent][0] != table[agent][0]:
-        return set()
-    helpers = set()
-    tools = {}
-    first = mac_channels(agent, candidates)
+        raise UnstableHelpers("the terminal agent changed during the job scan")
+    candidates = [p for p in candidates if before[p] and before[p][0] == table[p][0]]
+    helpers, tools = set(), set()
+    direct = [pid for pid in candidates if table[pid][0] == agent]
+    first = mac_channels(agent, direct)
     if first:
         commands = mac_server_commands(harness)
-        second = mac_channels(agent, candidates)
+        second = mac_channels(agent, direct)
     for pid in candidates:
         parent, _, name = table[pid]
-        if not before[pid] or before[pid][0] != parent:
-            continue
-        if name == "caffeinate" and mac_caffeinate(mac_launch(pid)):
+        if parent in tools:
+            tools.add(pid)  # A descendant needs neither inherited streams nor the server's session.
+        elif name == "caffeinate" and mac_caffeinate(mac_launch(pid)):
             helpers.add(pid)
         elif pid in first and first[pid] == second.get(pid):
             try:
-                session = os.getsid(pid)
+                if harness == "pi" and os.getsid(pid) != pid:
+                    continue
             except OSError:
                 continue
-            if parent == agent:
-                if (harness == "pi" and session != pid) or not mac_server_launch(pid, commands):
-                    continue
-            elif tools.get(parent) != (session, first[pid]):
-                continue
-            tools[pid] = session, first[pid]
-            helpers.add(pid)
-    # Any ancestry change invalidates the proof, including a reused wrapper or agent PID.
-    if not mac_agent(agent, harness) or any(_mac_process(p) != before[p] for p in helpers | {agent}):
-        return set()
+            if mac_server_launch(pid, commands):
+                tools.add(pid)
+    helpers.update(tools)
+    polls = set()
+    helpers.update(mac_task_waits([pid for pid in candidates if pid not in helpers], table, [agent, *candidates],
+                                  polls, authority))
+    # A short-lived direct child can also spoil the shared lsof read for other servers. A step of a Pi poll (a
+    # `sleep 0.2`) ends often: its confirmed exit is no change. A changed live identity always is.
+    # The exception holds only when the first read after the scan already found no process: a replacement that ends
+    # before a second read is still a change.
+    after = {p: _mac_process(p) for p in helpers | set(direct) | {agent}}
+    changed = [p for p, seen in after.items() if seen != before[p]]
+    if not mac_agent(agent, harness) or any(
+            not (p in polls and p not in direct and after[p] is None and absent_pid(p)) for p in changed):
+        raise UnstableHelpers("a helper or the terminal agent changed during the job scan")
     return helpers
 
 
@@ -1218,7 +2103,7 @@ def mac_process_list():
     return table, kids, ps.pid
 
 
-def mac_jobs(root, harness=None):
+def mac_jobs(root, harness=None, *, retired=False, authority=None):
     """Check the complete terminal tree, including siblings of the agent under an interactive shell."""
     for _ in range(2):
         table, kids, pid = mac_process_list()
@@ -1226,6 +2111,9 @@ def mac_jobs(root, harness=None):
             break
     else:
         raise ValueError("ps omitted a parent process")
+    if retired:
+        # Adoption runs in the successor. Only the old root is exempt, not a presumed shell or agent below it.
+        pid = root
     chain = []
     while True:
         if pid <= 1 or pid in chain or pid not in table or table[pid][1]:
@@ -1245,30 +2133,32 @@ def mac_jobs(root, harness=None):
         _, zombie, name = table[pid]
         if pid not in chain and not zombie:
             jobs.append({"pid": pid, "command": safe_program_name(name), "plan": "gate"})
-    helpers = mac_helpers(harness, chain[2:], table, jobs)  # omit ps and handoff.py
+    helpers = mac_helpers(harness, chain if retired else chain[2:], table, jobs, authority)  # omit ps and handoff.py
     return [job for job in jobs if job["pid"] not in helpers]
 
 
-def scan_jobs(agent, root=None, harness=None):
-    if sys.platform == "darwin":
-        try:
-            jobs = mac_jobs(root, harness)
-        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-            return "unknown", [], f"cannot check for running jobs on macOS ({exc})"
-        return ("jobs_found" if jobs else "no_jobs"), jobs, ""
-    if not sys.platform.startswith("linux"):
+def scan_jobs(agent, root=None, harness=None, *, retired=False, authority=None):
+    """(coverage, jobs, detail). `authority`: (space, record of the old coordinator with its address); without it no
+    ledger wait passes (open_task_wait)."""
+    mac = sys.platform == "darwin"
+    if not mac and not sys.platform.startswith("linux"):
         return "unsupported", [], f"Linux /proc job protection is unavailable on {sys.platform}"
-    try:
-        jobs = long_commands(agent)
-    except (OSError, ValueError, IndexError) as exc:
-        return "unknown", [], str(exc)
-    return ("jobs_found" if jobs else "no_jobs"), jobs, ""
+    # A poll can end mid-scan. Rebuild the entire tree and all proofs once, still under the caller's lock.
+    for attempt in range(2):
+        try:
+            jobs = (mac_jobs(root, harness, retired=retired, authority=authority) if mac
+                    else long_commands(agent, authority=authority))
+            return ("jobs_found" if jobs else "no_jobs"), jobs, ""
+        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired) as exc:
+            if isinstance(exc, UnstableHelpers) and not attempt:
+                continue
+            return "unknown", [], f"cannot check for running jobs on macOS ({exc})" if mac else str(exc)
 
 
 def wait_gate(jobs, seconds, pause=JOB_POLL):
     """Wait until each command of `jobs` ends. Exit with jobs_running and the list when `seconds` pass first."""
     what = ("possible jobs of this pane" if sys.platform == "darwin"
-            else "long command(s) of this pane whose output the pane holds (wait gate)")
+            else "long command(s) at risk when the pane closes (wait gate)")
     print(f"handoff waits up to {seconds} s for {len(jobs)} {what}: "
           + "; ".join(f"PID {j['pid']} `{j['command']}`" for j in jobs), flush=True)
     end = time.monotonic() + seconds
@@ -1279,7 +2169,7 @@ def wait_gate(jobs, seconds, pause=JOB_POLL):
         remaining = end - time.monotonic()
         if remaining <= 0:
             reason = ("these processes can end with the pane: " if sys.platform == "darwin"
-                      else "these long commands of this pane still run, and they end with the pane: ")
+                      else "these long commands still run and can end with the pane: ")
             fail(reason
                  + "; ".join(f"PID {j['pid']}" + (f" started {j['started']}" if "started" in j else "")
                              + f" `{j['command']}`" for j in running)
@@ -1342,28 +2232,26 @@ def freeze(agent):
 
 
 def end_old(address, space, created_ms, pid, tries=CLOSE_TRIES, pause=CLOSE_PAUSE,
-            allowed_roles=(RETIRED_ROLE,), app=None):
-    """End the old terminal `address` and remove its core record. Fail closed unless `hc get` confirms the exact
-    address, space, PID, creation time and allowed role. Return True when it is gone or removed."""
-    if not (isinstance(address, str) and address and isinstance(space, str) and space
-            and _valid_pid(pid) and _valid_created_ms(created_ms)):
-        return False
+            allowed_roles=(RETIRED_ROLE,), app=None, remove=True):
+    """Retry only a verified live sender. A direct retry already has a detached removal observer."""
     for attempt in range(tries):
         state, term = core_get(address)
         if state == "not_found":
-            return True
+            return "removed"
         if state == "ok":
             if not verify_old_terminal(term, address, space, pid, created_ms, allowed_roles=allowed_roles):
-                return False
+                return "failed"
             if term.get("state") != "finished":
-                if live_app(term) != app or not record_absent(address):
-                    return False
+                if term.get("state") != "live" or live_app(term) != app or not record_absent(address):
+                    return "failed"
                 hc("kill", address, "--json", timeout=30)
-            if remove_when_finished(address, space, created_ms=created_ms, pid=pid, allowed_roles=allowed_roles):
-                return True
+            result = remove_when_finished(address, space, created_ms=created_ms, pid=pid,
+                                          allowed_roles=allowed_roles, remove=remove)
+            if result != "live":
+                return result
         if attempt + 1 < tries:
             time.sleep(pause)
-    return False
+    return "failed"
 
 
 def read_receipt(stream, seconds):
@@ -1399,9 +2287,10 @@ def sender_in_scope(address, pid, agent, sender):
 
 
 def watchdog(spec):
-    if not isinstance(spec, list) or len(spec) != 10:
+    if not isinstance(spec, list) or len(spec) not in (10, 11):
         return EXIT["usage"]
-    address, space, pid, created_ms, agent, sender, jobs, limit, standby, app = spec
+    address, space, pid, created_ms, agent, sender, jobs, limit, standby, app = spec[:10]
+    reference = spec[10] if len(spec) == 11 else None
     if not (type(standby) is int and 0 < standby <= MAX_STANDBY and type(limit) is int and limit > 0
             and isinstance(jobs, list) and all(_valid_agent(j) for j in jobs)
             and sender_in_scope(address, pid, agent, sender)):
@@ -1418,6 +2307,15 @@ def watchdog(spec):
         return EXIT["send_failed"]
     if read_receipt(sys.stdin.buffer, standby) != b"D":
         return EXIT["send_failed"]  # The acceptance entry keeps the recovery instructions.
+    data = None
+    if reference:
+        try:
+            data = attempts.read_attempt(*reference)
+            if (data["old"] != dict(pane=address, pid=pid, created_ms=created_ms, app=app)
+                    or data["space"] != space or attempts.journal(data) != ("recorded", "delivered", "committed")):
+                return EXIT["close_failed"]
+        except attempts.BAD_DATA:
+            return EXIT["close_failed"]
     state, term = core_get(address)
     if (state != "ok" or term.get("state") != "live" or live_app(term) != app or not record_absent(address)
             or not verify_old_terminal(term, address, space, pid, created_ms, (RETIRED_ROLE,))):
@@ -1428,7 +2326,7 @@ def watchdog(spec):
         deadline = time.monotonic() + REMOVE_SECONDS
         while alive(*sender) is not False:
             if time.monotonic() >= deadline:
-                return EXIT["close_failed"]
+                return EXIT["close_failed"]  # The detached observer of the close writes the cleanup row.
             time.sleep(0.2)
     end = time.monotonic() + limit
     while any(alive(*job) is not False for job in jobs):
@@ -1436,7 +2334,10 @@ def watchdog(spec):
         if remaining <= 0:
             break
         time.sleep(min(JOB_POLL, remaining))
-    return EXIT["done"] if end_old(address, space, created_ms, pid, app=app) else EXIT["close_failed"]
+    result = end_old(address, space, created_ms, pid, app=app, remove=bool(jobs or not reference))
+    if jobs:  # Protected jobs: this watchdog is the only observer. A close retry leaves the row to the observer.
+        record_cleanup(data, result)
+    return EXIT["done"] if result in ("finished", "removed") else EXIT["close_failed"]
 
 
 def abort_watchdog(watch):
@@ -1462,14 +2363,14 @@ def release_watchdog(watch, outcome):
         abort_watchdog(watch)
 
 
-def start_watchdog(me, workspace, created_ms, pid, agent, app, jobs=(), limit=JOB_LIMIT, timeout=0):
+def start_watchdog(me, workspace, created_ms, pid, agent, app, reference=None, jobs=(), limit=JOB_LIMIT, timeout=0):
     """Start a child in its own session. No helper takes descriptors or sends process signals."""
     sender = proc_stat(os.getpid())
     if not (sender and can_stop_agent(agent, pid) and _valid_created_ms(created_ms)):
         return None
     spec = [me, workspace, pid, created_ms, agent, [os.getpid(), sender[4]],
             [[j["pid"], j["start"]] for j in jobs], limit,
-            min(MAX_STANDBY, timeout + 2 * ASK_GRACE + SEND_SECONDS + REMOVE_SECONDS), app]
+            min(MAX_STANDBY, timeout + 2 * ASK_GRACE + SEND_SECONDS + REMOVE_SECONDS + SEND_WAIT), app, reference]
     watch = None
     try:
         watch = subprocess.Popen([sys.executable, os.path.join(HERE, "handoff.py"), WATCHDOG_FLAG, json.dumps(spec)],
@@ -1682,10 +2583,14 @@ def spawn(opts, harness, cwd, handoff_file, sid=None):
     return None, None, code or SPAWN_EXIT["failed"]
 
 
-def start_prompt(path, me):
+def start_prompt(path, me, attempt):
+    script = shlex.quote(os.path.join(HERE, "handoff.py"))
     return (f"Request {uuid.uuid4().hex}. Read the handoff file {path}. Prepare to take over as coordinator from pane {me} "
             f"and to supervise any open task panes that the file lists. Reply with one line that starts with {MARKER} and "
-            "names your first next step. Then end the turn and wait for the second prompt; do not start the work yet.")
+            f"names your first next step, for example: {MARKER}. First step: read the open waits. End this turn without "
+            f"starting work. Wait for 'Request {attempt}.' from {me}. "
+            "If the next input is different or mixed with other text, run this first: "
+            f"`python3 {script} --reconcile --attempt {attempt}`. Follow the report's next step. Never repeat a send.")
 
 
 def ask(pane, prompt, timeout, harness, sid, pin=None, grace=ASK_GRACE):
@@ -1739,40 +2644,169 @@ def lock_journal(f, record_file, wait=JOURNAL_WAIT):
             time.sleep(JOURNAL_POLL)
 
 
+def row_name(key):
+    """The name of a ledger row in the work prompt: its key when the key is plain text."""
+    return f"row {key}" if isinstance(key, str) and re.fullmatch(r"[0-9A-Za-z_-]{1,64}", key) else "a row"
+
+
+def finite_number(value):
+    """True for an int or a float (not a bool) that converts to a finite float."""
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:  # an int too large for a float
+        return False
+
+
+def prompt_text(value):
+    """True for text that the work prompt and a process argument can carry: UTF-8 encodable, with no NUL."""
+    if not isinstance(value, str) or "\0" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:  # for example an unpaired surrogate from a JSON escape
+        return False
+    return True
+
+
+def shown_row(key, task):
+    """True when second_prompt can name the row: each field that it reads has its type, each text that it shows
+    (name, pane, result, files.prompt) is prompt_text, and the deadline is a finite number."""
+    files = task.get("files")
+    return (key == task.get("key") and bool(re.fullmatch(r"[0-9a-f]{16}", key))
+            and prompt_text(task.get("pane")) and _valid_created_ms(task.get("created_ms"))
+            and finite_number(task.get("deadline")) and (files is None or isinstance(files, dict))
+            and all(task.get(field) is None or prompt_text(task[field]) for field in ("name", "result"))
+            and ((files or {}).get("prompt") is None or prompt_text(files["prompt"])))
+
+
+def wait_files(files):
+    """True when the watcher of a recorded wait can use the task files of its row: each path of task_files
+    (TASK_FILES) is prompt_text and absolute, as watch.py --register writes it. A row that is only named in the work
+    prompt needs no such path."""
+    return isinstance(files, dict) and all(prompt_text(files.get(name)) and os.path.isabs(files[name])
+                                           for name in TASK_FILES)
+
+
+def held_sends(space, me, created_ms, until, waits=None, since=None):
+    """Wait for the old pane's own sends, not the task results. Never claim or resend a task.
+
+    Return (held, unread, open_now). held: the open tasks of the old pane without a send receipt, and with `waits`
+    (the snapshot of wait_record, after the commit) each recorded wait that ended blocked before its text went in, and
+    each such task of the old pane that ended at or after `since` (the start of this attempt), a refusal of the handoff
+    guard too: an older one was the decision of the old coordinator. unread: the names of the rows (or the ledger) that
+    cannot be checked; such a row gets no command. open_now: with `waits`, the keys of the recorded waits that this read
+    still gives unchanged and that pass shown_row and wait_files, so that their --handoff command can pass; else None.
+    The read holds the ledger lock."""
+    recorded = {wait["key"]: wait for wait in (waits or {}).get("open_waits", [])}
+
+    def refused_now(task):
+        """A send of the old pane that ended in this attempt: each writer of an outcome dates it (`at`), a refusal of
+        the guard too. A guard refusal of an earlier attempt that was rolled back is no decision of this one."""
+        outcome = task.get("outcome") or {}
+        return since is not None and finite_number(outcome.get("at")) and outcome["at"] >= since
+
+    def unreadable(key):
+        unread.append(row_name(key))
+        if open_now is not None:
+            open_now.discard(key)  # a row named as unreadable gets no command
+
+    while True:
+        held, unread, open_now = {}, [], (set() if waits is not None else None)
+        try:
+            with ledger_locked(space):
+                tasks = ledger_read(space)["tasks"]
+        except LedgerError as exc:
+            print(f"Warning: cannot check the held sends: {exc}. The successor must check the ledger.", flush=True)
+            return {}, ["the task ledger"], None
+        now = time.time()
+        for key, task in tasks.items():
+            try:
+                known = key in recorded and handoff_wait(task) == recorded[key]
+                owner = task.get("owner")
+                mine = (isinstance(owner, dict) and owner.get("address") == me
+                        and owner.get("created_ms") == created_ms and task.get("space") == space)
+                # After the commit, a send that ended before its text went in: the guard of ask.py refused a claim
+                # after the snapshot, or a question came first in this attempt. No wait reads it, and its decision
+                # comes first.
+                unsent = (waits is not None and task.get("state") == "blocked" and task.get("send") == "not_sent"
+                          and (key in recorded or (mine and refused_now(task))))
+                # As handoff_wait: an open send or an interrupted watcher of the old pane, not a final task or a
+                # decision.
+                pending = (mine and (task.get("state") in ("requested", "sent") or (
+                    task.get("state") == "blocked" and (task.get("outcome") or {}).get("exit") in (129, 143)))
+                    and task.get("send") not in ("none", "not_sent")
+                    and not (task.get("send") == "sent" and type(task.get("sent_turn")) is int))
+                if not (known or unsent or pending):
+                    continue
+                # Each row that gets a line or a command passes the checks of the work prompt first: a recorded wait
+                # too, because its watcher reads the same fields, and also its task files.
+                if not shown_row(key, task) or (known and not wait_files(task.get("files"))):
+                    unreadable(key)
+                    continue
+                if known:
+                    open_now.add(key)
+                if unsent or (pending and task["deadline"] > now):
+                    held[key] = task
+            except (AttributeError, TypeError, ValueError, OverflowError, UnicodeError):
+                # One unreadable row must not stop the handoff or hide the other sends. It is named, and it gets no
+                # command: the successor checks the ledger for it.
+                unreadable(key)
+        remaining = until - time.monotonic()
+        if remaining <= 0 or not any(t.get("send") in ("requested", "sending") for t in held.values()):
+            return held, unread, open_now
+        time.sleep(min(0.5, remaining))
+
+
 def wait_record(space, old, pane):
-    """Snapshot before retirement, while the caller still has its coordinator record. Not a claim on any task."""
+    """Snapshot after the retirement and before the unlink, while the caller still has its coordinator record. Not a
+    claim on any task. The read holds the ledger lock, and a registration passes its last guard check under the same
+    lock: a registration after this read meets the retired label. A claim after this read starts ask.py after the
+    retirement, which the guard refuses. So each row that can still send is in this snapshot.
+
+    Return (info, rejected). info goes into the acceptance row. A wait joins open_waits only when it passes shown_row
+    and wait_files, because its watcher reads the same fields and the task files. rejected: the names (row_name) of the
+    rows that cannot be checked or shown; the work prompt names them, with no command."""
     new = read_record(pane) or {}
     info = {"space": space, "old_created_ms": old.get("created_ms"), "new_created_ms": new.get("created_ms"),
             "open_waits": []}
+    rejected = []
+
+    def bad(key):
+        info["wait_error"] = True
+        rejected.append(row_name(key))
     try:
-        tasks = ledger_read(space)["tasks"]
+        with ledger_locked(space):
+            tasks = ledger_read(space)["tasks"]
     except LedgerError as exc:
         print(f"Warning: cannot list open waits: {exc}. The successor must check the ledger.", flush=True)
         info["wait_error"] = True
-        return info
+        return info, rejected
     for key, task in tasks.items():
         try:
             if (key != task.get("key") or task.get("space") != space
                     or (task.get("outcome") is not None and not isinstance(task["outcome"], dict))
                     or not isinstance(task.get("owner"), dict) or not isinstance(task.get("pane"), str)
                     or (task.get("result") is not None and not isinstance(task["result"], str))
-                    or not _valid_created_ms(task.get("created_ms")) or type(task.get("deadline")) not in (int, float)
+                    or not _valid_created_ms(task.get("created_ms")) or not finite_number(task.get("deadline"))
                     or type(task.get("attempt")) is not int):
-                info["wait_error"] = True
+                bad(key)
                 continue
             wait = handoff_wait(task)
             if wait and task_authority(task, old, allow_ended=False)[0]:
+                if not shown_row(key, task) or not wait_files(task.get("files")):
+                    bad(key)
+                    continue
                 info["open_waits"].append(wait)
-        except (AttributeError, TypeError, ValueError, OSError):
+        except (AttributeError, TypeError, ValueError, OverflowError, UnicodeError, OSError):
             # One unreadable row must not roll back the handoff or hide the other waits.
-            info["wait_error"] = True
-    return info
+            bad(key)
+    return info, rejected
 
 
 def record_handoff(path, me, pane, name, status, cause=None, roles=None, account=None, waits=None, attempt=None,
-                   commit=None, verify=None):
+                   commit=None, verify=None, cleanup=None):
     """Append a row. For a transfer, publish its marker while still holding the journal lock."""
-    record_file = os.path.join(os.path.dirname(path), "handoffs.jsonl")
+    record_file = str(attempts.journal_path(path))
     entry = {"time": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "old_pane_id": me, "new_pane_id": pane, "new_name": name, "handoff_file": path, "status": status}
     entry["attempt"] = attempt or uuid.uuid4().hex
@@ -1780,6 +2814,8 @@ def record_handoff(path, me, pane, name, status, cause=None, roles=None, account
         entry["roles"] = roles
     if account is not None:
         entry["account"] = account
+    if status == "cleanup":
+        entry["cleanup"] = cleanup
     if status == "recorded":
         if commit:
             entry["requires_commit"] = True
@@ -1798,6 +2834,11 @@ def record_handoff(path, me, pane, name, status, cause=None, roles=None, account
             # Each handoff of this directory appends to this journal. The exclusive lock holds from the size read to
             # the close, so a rollback cuts only this entry and no entry of another handoff.
             lock_journal(f, record_file)
+            if status == "cleanup":
+                f.seek(0)
+                with os.fdopen(os.dup(f.fileno()), "rb") as stream:
+                    if attempt in attempts.cleanup_rows(stream):
+                        raise FileExistsError("cleanup already recorded")
             # A short write is no failure: write the rest in a loop. On a failure after a partial write, cut the file
             # back to its size before, so no partial line stays for the next append to join.
             size = os.fstat(f.fileno()).st_size
@@ -1823,9 +2864,10 @@ def record_handoff(path, me, pane, name, status, cause=None, roles=None, account
                                              "Inspect the journal.")
                         raise cut_failed from exc
                 raise
-            if commit:
+            if commit or status in ("cleanup", "adopted"):
                 os.fsync(f.fileno())
                 attempts.sync_dir(os.path.dirname(record_file))
+            if commit:
                 attempts.publish(attempts.marker_path(commit), attempts.marker(commit, line), verify=verify)
     except BaseException as exc:
         if cut_failed is not None and exc is not cut_failed:
@@ -1854,28 +2896,106 @@ def finish_attempt(data, status, cause=None):
     return saved
 
 
-def second_prompt(path, record_file, me, question=False, kept=False, notes=(), waits=None):
+def record_cleanup(data, state):
+    """Only the observer of a delivered or adopted transfer records its terminal result."""
+    if data is None:
+        return
+    new = data["candidate"]
+    try:
+        record_handoff(data["handoff_file"], data["old"]["pane"], new["pane"], new["name"], "cleanup",
+                       attempt=data["attempt"], cleanup=state)
+    except FileExistsError:
+        return  # Another observer already recorded the result under the same lock.
+    except OSError:
+        warn(f"Cleanup write unconfirmed. Inspect --reconcile --attempt {data['attempt']}.")
+
+
+def requested(data):
+    if data is not None:
+        try:
+            attempts.save(data, "done", cleanup_requested=True)
+        except OSError:
+            warn(f"Cleanup request write unconfirmed. Inspect --reconcile --attempt {data['attempt']}.")
+
+
+# The background form of the wait commands of the work prompt, for the harness of the new coordinator only. A shell
+# that ends directly after `&` loses the wait: the watcher checks at its start that it descends from the terminal, and
+# that check can take up to 15 s. The Pi form waits for the first line of the watcher (watch_task), not for a time.
+WAIT_FORMS = {
+    "pi": (" Skip the --handoff commands only if the first line of herdr_collect says 'Inherited waits: automatic'."
+           " Run each other command once as " + PI_WAIT_FORM + " with a separate log: the shell stays until the wait"
+           " writes its first line (its start after the check of its terminal, or a refusal), at most 30 s. An empty"
+           " log is no start: collect and check the task."
+           " Shell waits do not wake Pi: collect at the next ledger check, and if the ledger gives no time, check each"
+           " log for completion and collect again."),
+    "claude": " Run each command once with the Bash tool and run_in_background: true, with no nohup and no &.",
+    "agy": (" Run each command once as one background run_command call with BypassSandbox true, the absolute path,"
+            " no shell variable and no chain."),
+}
+
+
+def second_prompt(path, record_file, me, attempt, question=False, kept=False, notes=(), waits=None, held=None,
+                  unread=(), open_now=None, harness="pi"):
     extra = (f" The handoff file now also has the section \"{QUESTION_SECTION[3:]}\": that question is yours."
              if question else "")
     if notes:
         old = f"Leave retired pane {me} open. Inspect it without resuming the old agent."
     elif kept:
-        old = (f"The previous coordinator pane {me} is stopped. Inspect its listed jobs and outputs if it stays open. "
-               f"See \"{JOBS_SECTION[3:]}\" in the handoff file; do not resume the old agent.")
+        old = (f"The previous coordinator pane {me} closes a few seconds after work delivery, and the commands in "
+               f"\"{JOBS_SECTION[3:]}\" of the handoff file go on without it, each in a session of its own: read "
+               "their output files, stop a PID that you do not want, and start each new long command in a worker pane.")
     else:
         old = f"The handoff requests closure of the previous coordinator pane {me} after work delivery."
     note = f" Recovery notes: {'; '.join(notes)}." if notes else ""
     resume = ""
-    if waits and waits.get("wait_error"):
-        resume = " The list of open waits may be incomplete. Check the task ledger before continuing."
-    if waits and waits["open_waits"]:
-        # Leave result paths in the journal. The ledger supplies them to the verified wait, not to a shell.
-        watch = shlex.quote(os.path.join(HERE, "watch.py"))
-        resume += (" Start each command below once in the background."
-                   " Collect the ledger after each wait. Send no prompt to a task pane.\n" + "\n".join(
-                       f'python3 {watch} --task {wait["key"]} --space {shlex.quote(waits["space"])} --wait-only --handoff'
-                       for wait in waits["open_waits"]))
-    return (f"Request {uuid.uuid4().hex}. The handoff is recorded in {record_file}. {old} "
+    if (waits and waits.get("wait_error")) or unread:
+        rows = f" (cannot check {', '.join(unread)})" if unread else ""
+        resume = f" The list of open waits may be incomplete{rows}. Check the task ledger before continuing."
+    watch = shlex.quote(os.path.join(HERE, "watch.py"))
+    commands = []
+    held = held or {}
+    ended = []
+    for wait in (waits or {}).get("open_waits", []):
+        if wait["key"] in held or (open_now is not None and row_name(wait["key"]) in unread):
+            continue  # a held row gets its own line, and a row named as unreadable gets no command
+        if open_now is None or wait["key"] in open_now:
+            commands.append(attempts.wait_command(wait["key"], waits["space"]))
+        else:
+            ended.append(wait["key"])  # The final read no longer gives this wait: its command would refuse.
+    if ended:
+        resume += (f" The recorded waits of the tasks {', '.join(ended)} changed or ended after the handoff snapshot. "
+                   "Collect the ledger for them.")
+    for key, task in held.items():
+        pane, result = task.get("pane"), task.get("result")
+        shown = f"{task.get('name') or pane} ({key})"
+        unsent = task.get("state") == "blocked" and task.get("send") == "not_sent"
+        if task.get("send") == "requested" or unsent:
+            # No sender claimed it, and after the retirement none can: the text never went in.
+            resume += f" Nothing was sent for {shown}." + (
+                " Collect the ledger and follow the decision of this task before you send it again as a new task."
+                if unsent else " You may send this task again as a new task.")
+            prompt_file = (task.get("files") or {}).get("prompt")
+            if isinstance(prompt_file, str) and os.path.isabs(prompt_file):
+                resume += f" Its prompt is in {shlex.quote(prompt_file)}."
+            continue
+        resume += (f" Send unconfirmed for {shown}. Send nothing. Read the task pane first with "
+                   f"hc read {shlex.quote(str(pane))}.")
+        if isinstance(pane, str) and isinstance(result, str) and os.path.isabs(result):
+            left = max(60, int(task["deadline"] - time.time()))
+            commands.append(f"python3 {watch} --pane {shlex.quote(pane)} --file {shlex.quote(result)} --timeout {left}")
+        else:
+            resume += " Inspect the task and its pane without sending input."
+    if harness == "pi":
+        resume += " Call herdr_collect now if available, even without waits."
+    if commands:
+        resume += (WAIT_FORMS[harness]
+                   + " Collect the ledger after each wait. Send no prompt to the panes of these commands."
+                   " A command after a wait in the old shell can stop with it or run later: check its output and never"
+                   " replay the shell command.\n"
+                   + "\n".join(commands))
+    reconcile = shlex.quote(os.path.join(HERE, "handoff.py"))
+    return (f"Request {attempt}. The handoff is recorded in {record_file}. {old} "
+            f"Check the final cleanup state with python3 {reconcile} --reconcile --attempt {attempt}. "
             f"Continue the work of the handoff file {path}.{extra}{note}{resume}")
 
 
@@ -1888,60 +3008,109 @@ def send_second(pane, prompt, harness, sid, pin):
 
 
 def remove_when_finished(address, space, seconds=REMOVE_SECONDS, pause=1.0, created_ms=None, pid=None,
-                         allowed_roles=(RETIRED_ROLE, "coordinator")):
-    """The helper: wait until the terminal `address` is finished or gone, then remove its record from the core.
-
-    It runs `hc rm` one time, and only when `hc get` shows the state "finished" and exact terminal identity (address,
-    space, PID, creation time and allowed role). Fail closed when identity fields are missing or changed.
-    Return True when it ran `hc rm`."""
-    if not (isinstance(address, str) and address and isinstance(space, str) and space
-            and _valid_pid(pid) and _valid_created_ms(created_ms)):
-        return False
+                         allowed_roles=(RETIRED_ROLE, "coordinator"), remove=True):
+    """The only removal path. Confirm the generation even after exit, and absence after a successful rm."""
     end = time.monotonic() + seconds
     while True:
-        code, data, raw = hc("get", address, "--json", timeout=20)
-        if core_error_kind(data) == "not_found":
-            return False
-        if code == 0 and isinstance(data, dict) and data.get("state") == "finished":
-            term = dict(data, address=data.get("address") or address)
-            if not verify_old_terminal(term, address, space, pid, created_ms, allowed_roles=allowed_roles):
-                return False
-            hc("rm", address, "--json", timeout=20)  # housekeeping: a failed removal changes nothing
-            return True
+        state, term = core_get(address)
+        if state == "not_found":
+            return "removed"
+        if state == "ok":
+            if not verify_old_terminal(term, address, space, pid, created_ms, allowed_roles):
+                return "failed"
+            if term.get("state") == "finished":
+                if not remove:
+                    return "finished"
+                code, reply, _ = hc("rm", address, "--json", timeout=20)
+                if code or core_error_kind(reply):
+                    return "failed"
+                return "removed" if core_get(address)[0] == "not_found" else "failed"
+            if term.get("state") != "live":
+                return "failed"
         remaining = end - time.monotonic()
         if remaining <= 0:
-            return False
+            return "live" if state == "ok" else "failed"
         time.sleep(min(pause, remaining))
 
 
-# Starts the command of its arguments in a new session and exits at once (a double fork). So the helper is no
-# descendant of the caller: Claude Code ends the process tree of its background command when the terminal dies,
-# and a new session alone does not take the helper out of that tree. No signal ever goes to the helper: after a
-# failed kill it sees a live terminal, removes nothing and ends after REMOVE_SECONDS.
+def clear_retirement(me, key):
+    """Clear only this handoff's Herdr 1 exclusion, after rollback or verified absence."""
+    path = retired_path(me)
+    try:
+        with open(path, "rb") as f:
+            if json.load(f) != key:
+                return False
+        os.unlink(path)
+        attempts.sync_dir(os.path.dirname(path))
+        return True
+    except FileNotFoundError:
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def observe_removal(file, key, space, address, adoption_deadline=None):
+    data = attempts.read_attempt(file, key)
+    if adoption_deadline is not None:
+        # The successor holds its handoff lock until it knows whether it attempted a close. A refused
+        # guard leaves no work for this observer. A later cleanup has its own deadline and observer.
+        path = record_path(data["candidate"]["pane"]) + ".handoff-lock"
+        with open(path, "rb") as lock:
+            lock_journal(lock, path, wait=CLOSE_SECONDS)
+            data = attempts.read_attempt(file, key)
+            if str(data.get("cleanup_deadline")) != adoption_deadline or data.get("cleanup_requested") is False:
+                return
+    old = data["old"]
+    if (old["pane"] != address or data["space"] != space or attempts.journal(data) not in (
+            ("recorded", "delivered", "committed"), ("recorded", "adopted", "committed"))):
+        return
+    seconds = max(0, data["cleanup_deadline"] - time.time())
+    if data["backend"] == "core":
+        result = remove_when_finished(address, space, seconds=seconds, created_ms=old["created_ms"],
+                                      pid=old["pid"], allowed_roles=(RETIRED_ROLE,))
+        record_cleanup(data, "failed" if result == "live" else result)
+        return
+    end = time.monotonic() + seconds
+    while True:
+        code, reply, _ = herdr("pane", "get", address, timeout=15)
+        if error_code(reply) == "pane_not_found":
+            clear_retirement(address, key)
+            record_cleanup(data, "removed")
+            return
+        pane = ((reply or {}).get("result") or {}).get("pane") or {}
+        if (not code and (pane.get("pane_id") != address or pane.get("workspace_id") != space)
+                or time.monotonic() >= end):
+            record_cleanup(data, "failed")
+            return
+        time.sleep(1)
+
+
+# A new session alone can still die with the caller's process tree. Detach before requesting closure.
 DETACH = ("import subprocess, sys; subprocess.Popen(sys.argv[1:], start_new_session=True, "
           "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)")
 
 
-def start_removal(address, space, created_ms, pid=None):
-    """Start the helper outside the process tree of this command. Best effort: every error is ignored."""
-    if not (_valid_pid(pid) and _valid_created_ms(created_ms)):
-        return
-    code = ("import sys; sys.path.insert(0, {here!r}); import handoff; "
-            "handoff.remove_when_finished(sys.argv[2], sys.argv[1], created_ms={created!r}, pid={pid!r})").format(
-                here=HERE, created=created_ms, pid=pid)
+def start_removal(data):
+    """Start the observer outside the process tree of this command."""
+    code = f"import sys; sys.path.insert(0, {HERE!r}); import handoff; handoff.observe_removal(*sys.argv[1:])"
+    cmd = [sys.executable, "-c", DETACH, sys.executable, "-B", "-c", code,
+           data["handoff_file"], data["attempt"], data["space"], data["old"]["pane"]]
+    if data.get("outcome") == "unknown":  # The successor is closing an adopted handoff.
+        cmd.append(str(data["cleanup_deadline"]))
     try:
-        mid = subprocess.Popen([sys.executable, "-c", DETACH, sys.executable, "-c", code, space, address], cwd=HERE,
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        mid = subprocess.Popen(cmd, cwd=HERE, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
-        return  # housekeeping: the handoff still closes this terminal
+        return False
     try:
-        mid.wait(timeout=10)
+        return mid.wait(timeout=10) == 0
     except (OSError, subprocess.SubprocessError):
         try:
-            mid.kill()  # a hung intermediate does not stay
+            mid.kill()
             mid.wait(timeout=5)
         except (OSError, subprocess.SubprocessError):
             pass
+        return False
 
 
 def rollback(found, workspace, me, pane, name, started, attempt=None):
@@ -2009,7 +3178,7 @@ def rollback(found, workspace, me, pane, name, started, attempt=None):
     return closed()
 
 
-def restore_previous(found, me, workspace, old, saved):
+def restore_previous(found, me, workspace, old, saved, key):
     """Called only before ownership commitment, after verified candidate closure."""
     if not record_absent(me) and read_record(me) != saved:
         return False
@@ -2025,36 +3194,50 @@ def restore_previous(found, me, workspace, old, saved):
         write_record(me, saved)
     except OSError:
         return False
-    return (read_record(me) == saved and (found["backend"] != "core"
-            or set_role(me, workspace, old, RETIRED_ROLE, "coordinator")))
+    if read_record(me) != saved:
+        return False
+    if found["backend"] != "core":
+        return clear_retirement(me, key)
+    return set_role(me, workspace, old, RETIRED_ROLE, "coordinator")
 
 
-def close_previous(found, me, workspace, pane, agent=None, can_stop=False, retired_label_ok=False, *, outcome):
-    """Only the caller may retire itself. Never restore coordinator authority after a committed transfer.
+def close_previous(found, me, workspace, pane, agent=None, can_stop=False, retired_label_ok=False, *,
+                   outcome, transfer=None, guard_adoption=None):
+    """The sender closes after a receipt. The successor closes only after a fresh adoption check.
 
     When the close fails on a verified terminal-root agent whose identity still matches, stop the agent and start a
     verified close-retry watchdog; report actual stop and watchdog readiness honestly."""
-    if outcome != b"D":
+    if outcome != b"D" and not guard_adoption:
         fail(f"No work delivery result. Leave {me} open; inspect {pane}.", EXIT["send_failed"])
     core = found["backend"] == "core"
     old = found.get("record") or {}
     old_pid = old.get("pid")
     old_created_ms = old.get("created_ms")
     allowed = (RETIRED_ROLE,) if retired_label_ok else (RETIRED_ROLE, "coordinator")
-    if core and _valid_pid(old_pid) and _valid_created_ms(old_created_ms):
-        start_removal(me, workspace, old_created_ms, old_pid)
+    if transfer and not start_removal(transfer):
+        if not guard_adoption:
+            record_cleanup(transfer, "failed")
+        fail("Cannot start the cleanup observer. No close requested.", EXIT["close_failed"])
+    acknowledged = False
     detail = "could not verify the original pane"
     identity_changed = False
+    # The detached observer verifies the end and writes the cleanup row. The driver writes `failed` only when a read
+    # shows another terminal at the address: a read error, an app or record change, or a live terminal leaves the
+    # row to the observer, so a later verified removal is never dropped as a duplicate.
+    other_terminal = False
     for attempt in range(3):  # at most two close requests; the last read reconciles an uncertain receipt
         if core:
             state, term = core_get(me)
-            if state == "not_found" or (state == "ok" and term.get("state") == "finished"):
-                return
+            if state == "not_found":
+                return "removed"
             if state == "ok":
+                if term.get("state") == "finished" and verify_old_terminal(
+                        term, me, workspace, old_pid, old_created_ms, allowed):
+                    return "finished"  # The detached observer checks removal separately.
                 if (term.get("state") != "live"
                         or not verify_old_terminal(term, me, workspace, old_pid, old_created_ms,
                                                    allowed_roles=allowed)):
-                    identity_changed = True
+                    identity_changed = other_terminal = True
                     detail = "terminal identity or role changed"
                     break
             else:
@@ -2065,7 +3248,10 @@ def close_previous(found, me, workspace, pane, agent=None, can_stop=False, retir
             try:
                 verify_caller(False, me, workspace, old, None, excluded=True)
             except CallerGone:
-                return
+                if transfer:
+                    clear_retirement(me, transfer["attempt"])
+                    record_cleanup(transfer, "removed")
+                return "removed"
             except OSError as exc:
                 identity_changed = True
                 detail = str(exc)
@@ -2074,16 +3260,21 @@ def close_previous(found, me, workspace, pane, agent=None, can_stop=False, retir
             identity_changed = True
             detail = "caller app, identity or local record changed"
             break
+        if acknowledged:
+            fail(f"Close requested for {me}, but it is still live. Check cleanup with --reconcile.", EXIT["close_failed"])
         if attempt == 2:
             break
-        if core:
-            code, data, detail = hc("kill", me, "--json", timeout=30)
-            err = core_error_kind(data)
-        else:
-            code, data, detail = herdr("pane", "close", me, timeout=30)
-            err = error_code(data)
+        # A retry takes a new lock and repeats the checks. Release it before any cleanup append.
+        with guard_adoption() if guard_adoption else nullcontext():
+            if core:
+                code, data, detail = hc("kill", me, "--json", timeout=30)
+                err = core_error_kind(data)
+            else:
+                code, data, detail = herdr("pane", "close", me, timeout=30)
+                err = error_code(data)
         if (not code and not err) or err in ("pane_not_found", "not_found"):
-            return
+            acknowledged = True
+            requested(transfer)  # The next read, not this acknowledgment, decides closure.
     stop_note = ""
     retry = ""
     if core and not identity_changed:
@@ -2094,16 +3285,122 @@ def close_previous(found, me, workspace, pane, agent=None, can_stop=False, retir
             stop_note = f" The agent of {me} is stopped."
         elif _valid_agent(agent) and alive(agent[0], agent[1]):
             stop_note = f" The agent of {me} was not stopped."
-        watch = start_watchdog(me, workspace, old_created_ms, old_pid, agent, live_app(old)) if retry_safe else None
+        ref = [transfer["handoff_file"], transfer["attempt"]] if transfer else None
+        watch = start_watchdog(me, workspace, old_created_ms, old_pid, agent, live_app(old), ref) if retry_safe else None
         if watch and not (matches_role(me, workspace, old, RETIRED_ROLE) and record_absent(me)):
             abort_watchdog(watch)
             watch = None
         if watch and release_watchdog(watch, outcome):
+            requested(transfer)
             retry = " A detached watchdog accepted the close retry."
         else:
             retry = f" Automatic retry unconfirmed. Inspect {me} before a manual close."
+    elif other_terminal:
+        record_cleanup(transfer, "failed")
     fail(f"could not confirm closure of old pane {me}: {detail[:200]}. Only {pane} owns the work."
          f"{stop_note}{retry} Stop here.", EXIT["close_failed"])
+
+
+def adopt(key, found, me, space, harness, saved, caller):
+    """Acknowledge the committed work without inventing a receipt or replaying a prompt. Hold the caller's lock."""
+    try:
+        data = attempts.read_attempt(saved["handoff_file"], key)
+        old, new = data["old"], data["candidate"]
+        previous = old["pane"]
+        original = dict(old, status={"app": old["app"]})
+        if (not attempts.adoption_generations(data) or data["backend"] != found["backend"]
+                or data["space"] != space or data["harness"] != harness or new["pane"] != me
+                or data["phase"] != "done" or data["outcome"] != "unknown"
+                or (data.get("socket") and data["socket"] != attempts.core_socket())):
+            raise ValueError
+        acceptance, outcome, commitment, row = attempts.journal_details(data)
+        if (acceptance, commitment) != ("recorded", "committed") or not attempts.can_adopt(data, outcome):
+            raise ValueError
+        tasks = attempts.recovery_tasks(data, row)
+    except attempts.BAD_DATA:
+        fail("Only the committed successor can adopt a completed unknown send. Check --reconcile.", EXIT["usage"])
+
+    def check_jobs_and_successor():
+        agent = data.get("agent")
+        if sys.platform.startswith("linux"):
+            live_agent = agent_process(old["pid"], agent[0] if agent else old["pid"])
+            if agent and list(live_agent or ()) != agent:
+                raise ValueError
+            agent = live_agent
+        coverage, jobs, _ = scan_jobs(agent, old["pid"], data.get("old_harness"), retired=True,
+                                      authority=(space, {"address": previous, "created_ms": old.get("created_ms")}))
+        if coverage not in ("no_jobs", "jobs_found") or remaining_jobs(jobs):
+            fail(f"Cannot rule out running jobs in {previous}. Leave it open.", EXIT["close_failed"])
+        live = verify_caller(True, me, space, caller, saved)
+        if attempts.candidate(data, me, new["name"], live, committed=True) != new:
+            raise ValueError
+
+    def check_retired():
+        live = verify_caller(True, previous, space, original, None, retired=True, excluded=True)
+        if not attempts.has_generation(live) or live["status"]["state"] not in ("idle", "done"):
+            fail(f"Check {previous} for work or questions. Leave it open.", EXIT["close_failed"])
+
+    journal = attempts.journal_path(data["handoff_file"])
+
+    def check_records(expected):
+        fresh = attempts.read_attempt(data["handoff_file"], key)
+        if (fresh != data or fresh.get("cleanup_requested") is not data.get("cleanup_requested")
+                or attempts.journal_details(fresh) != ("recorded", expected, "committed", row)):
+            raise ValueError
+        with journal.open("rb") as stream:
+            if key in attempts.cleanup_rows(stream):
+                raise ValueError
+        hold = attempts.adoption_hold(fresh)
+        if hold:
+            fail(f"{hold} Leave {previous} open.", EXIT["close_failed"])
+
+    def verify(expected, lock=None):
+        # The process scan and backend calls can block. Read the local evidence after them.
+        check_jobs_and_successor()
+        check_records(expected)
+        if lock is not None and not os.path.samestat(os.fstat(lock.fileno()), journal.stat()):
+            raise ValueError
+        check_retired()  # Last read before the append or the address-only kill.
+
+    dispatched = False
+
+    @contextmanager
+    def guard_close():
+        nonlocal dispatched
+        with journal.open("rb") as lock:
+            lock_journal(lock, journal)
+            # A job can start or the successor can change while we check the retired terminal.
+            check_jobs_and_successor()
+            check_retired()
+            verify("adopted", lock)
+            dispatched = True  # Even a lost response rules out another invocation.
+            yield
+
+    try:
+        if outcome == "unknown":
+            record_handoff(data["handoff_file"], previous, me, new["name"], "adopted", attempt=key,
+                           verify=lambda: verify("unknown"))
+        else:
+            with journal.open("rb") as lock:
+                lock_journal(lock, journal)
+                verify("adopted", lock)
+        # Give each observer a distinct deadline, even if the wall clock steps back between attempts.
+        deadline = max(time.time() + CLOSE_SECONDS, math.nextafter(data.get("cleanup_deadline", 0), math.inf))
+        try:
+            check_records("adopted")  # Do not overwrite an attempt that changed during the journal sync.
+            # Clear proof of non-dispatch durably before starting the observer or attempting a close.
+            attempts.save(data, "done", cleanup_deadline=deadline, cleanup_requested=None)
+            print(json.dumps(dict(attempt=key, outcome="adopted", **tasks)), flush=True)
+            close_previous(dict(found, record=original), previous, space, me, retired_label_ok=True,
+                           outcome=None, transfer=data, guard_adoption=guard_close)
+        except (SystemExit, *attempts.BAD_DATA):
+            if not dispatched:
+                fresh = attempts.read_attempt(data["handoff_file"], key)
+                if fresh == data and fresh.get("cleanup_requested") is data.get("cleanup_requested"):
+                    attempts.save(fresh, "done", cleanup_deadline=deadline, cleanup_requested=False)
+            raise
+    except attempts.BAD_DATA:
+        fail(f"Cannot verify adoption or closure. Inspect --reconcile --attempt {key}. Never resend.", EXIT["close_failed"])
 
 
 def main():
@@ -2127,7 +3424,9 @@ def main():
         except ValueError:
             sys.exit(EXIT["usage"])
         sys.exit(watchdog(spec))
-    opts = parse(sys.argv[1:])
+    adopting = sys.argv[1:3] == ["--adopt", "--attempt"] and len(sys.argv) == 4
+    if not adopting:
+        opts = parse(sys.argv[1:])
     found = require_backend("handoff", core=True)
     caller = check_caller(found)
     # A background command can outlive the caller's turn. Serialize attempts from the same pane.
@@ -2138,6 +3437,8 @@ def main():
             fail(f"a handoff from {caller[0]} is already running. Do not send another prompt.", EXIT["usage"])
         if read_record(caller[0]) != caller[3]:
             fail(f"pane {caller[0]} no longer owns the work", EXIT["usage"])
+        if adopting:
+            return adopt(sys.argv[3], found, *caller)
         transfer(opts, found, *caller)
 
 
@@ -2181,13 +3482,19 @@ def live_candidate(data, pane, name):
 
 
 def clear_handoff_tag(data, pane, name):
-    """The successor is still waiting for work. Keep the record tagged until the core label is gone."""
+    """The successor is still waiting for work. Keep the record tagged until the core label is gone.
+
+    The successor can write handoff_committed into its record at any time (handoff_refusal): the compares leave that
+    field out, and it goes with the tag."""
+    def same(a, b):
+        return {k: v for k, v in a.items() if k != "handoff_committed"} == (
+            {k: v for k, v in b.items() if k != "handoff_committed"} if isinstance(b, dict) else b)
     try:
         record = read_record(pane)
         target = candidate_target(data, pane)
         if (not record or record.get("handoff_attempt") != data["attempt"]
                 or attempts.candidate(data, pane, name, target) != data["candidate"]
-                or attempts.journal(data)[2] != "committed" or record != read_record(pane)):
+                or attempts.journal(data)[2] != "committed" or not same(record, read_record(pane))):
             raise ValueError
         if data["backend"] == "core" and "skill.handoff" in target["labels"]:
             code, reply, _ = hc("label", pane, "skill.handoff=", timeout=20)
@@ -2195,9 +3502,10 @@ def clear_handoff_tag(data, pane, name):
                 raise OSError
             target = candidate_target(data, pane)
             if (attempts.candidate(data, pane, name, target) != data["candidate"]
-                    or "skill.handoff" in target["labels"] or read_record(pane) != record):
+                    or "skill.handoff" in target["labels"] or not same(record, read_record(pane))):
                 raise ValueError
         del record["handoff_attempt"]
+        record.pop("handoff_committed", None)
         write_record(pane, record)
     except attempts.BAD_DATA:
         warn(f"Cleanup: cannot confirm removal of the handoff tag on {pane}. "
@@ -2216,6 +3524,9 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record):
     if harness not in HARNESSES:
         fail(f"cannot tell the harness of pane {me} ({harness}); give --harness claude, pi or agy",
              EXIT["usage"])
+    if harness not in _common.EDITION_HARNESSES:
+        fail(f"the new coordinator would run {harness}, which is not part of this kit edition; it starts: "
+             f"{', '.join(_common.EDITION_HARNESSES)}. Give --harness pi. Nothing started.", EXIT["usage"])
     if opts["account"] and harness != "claude" and row_harness != harness:
         fail(f"--account applies only to the harness claude or to a name of the model table in --model, and pane {me} "
              f"runs {harness}; give --harness claude", EXIT["usage"])
@@ -2226,7 +3537,8 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record):
     can_stop = can_stop_agent(agent, old_pid) if on_core else False
     jobs = []
     if on_core:
-        coverage, jobs, detail = scan_jobs(agent, old_pid, own_harness)
+        coverage, jobs, detail = scan_jobs(agent, old_pid, own_harness,
+                                           authority=(workspace, dict(old_record, address=me)))
         if coverage in ("unknown", "unsupported"):
             if opts["allow_unknown"]:
                 print(f"Warning: {detail}. The owner allows the handoff without job protection. "
@@ -2240,8 +3552,8 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record):
     elif opts["allow_unknown"]:
         fail("--allow-jobs unknown requires a terminal of the Herdr app.", EXIT["usage"])
     # --allow-jobs: only a command that a wait gate lists. Each job when the agent cannot stop; else each job with the
-    # plan `gate`, and a job with the plan `free` (file output) only when the watchdog is not ready: a ready watchdog
-    # keeps it after the handoff.
+    # plan `gate`, and a job with the plan `free` (it goes on without the pane) only when the watchdog is not ready: a
+    # ready watchdog keeps it after the handoff.
     unknown = sorted(opts["allow_jobs"] - {j["pid"] for j in jobs}) if on_core else []
     if unknown:
         fail(f"--allow-jobs names PID {', '.join(map(str, unknown))}, which the job scan does not list. Nothing "
@@ -2252,9 +3564,10 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record):
         wait_gate(gated, opts["job_wait"])
     jobs = remaining_jobs(free)
 
+    key = uuid.uuid4().hex
     watch = None
     if on_core and jobs:
-        watch = start_watchdog(me, workspace, old_created_ms, old_pid, agent, live_app(old_record), jobs=jobs,
+        watch = start_watchdog(me, workspace, old_created_ms, old_pid, agent, live_app(old_record), [path, key], jobs=jobs,
                                limit=opts["job_limit"], timeout=opts["timeout"] + LAUNCH_SECONDS["core"][harness])
         protected = sorted(j["pid"] for j in jobs if j["pid"] in opts["allow_jobs"])
         if watch and protected:
@@ -2278,7 +3591,7 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record):
     data = None
     try:
         lines = core_open_panes(workspace, me) if on_core else open_panes(workspace, me)
-        data = attempts.begin(path, found["backend"], workspace, me, old_record, harness, sid, started)
+        data = attempts.begin(path, found["backend"], workspace, me, old_record, harness, sid, started, key)
         append_panes(path, text, lines, opts.get("role_models"), jobs_section(path, me, jobs, opts["job_limit"]),
                      free_review.state_on(saved, bind=False))
         appended = True
@@ -2303,13 +3616,17 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record):
             fail(f"launch: spawn.py exit {code} ({reason}) for {pane} {name}",
                  EXIT["startup_question"] if code == SPAWN_EXIT["startup_question"] else EXIT["spawn_failed"])
         print(f"acceptance: waiting up to {opts['timeout']} seconds", flush=True)
-        code, pin = ask(pane, start_prompt(path, me), opts["timeout"], harness, sid)
+        code, pin = ask(pane, start_prompt(path, me, key), opts["timeout"], harness, sid)
         if code != 0:
             fail(f"no fresh {MARKER} from {pane} {name} ({pin})", EXIT["not_accepted"])
         attempts.save(data, "accepted", pin=pin)
+        send_deadline = time.monotonic() + SEND_WAIT
+        if on_core:
+            # Let registered sends start while the old caller still has authority. Recheck before the work prompt.
+            held_sends(workspace, me, old_created_ms, send_deadline)
         if watch and remaining_jobs(jobs) and watch.poll() is not None:
             fail("the prepared watchdog exited before ownership transferred", EXIT["record_failed"])
-        waits = wait_record(workspace, dict(old_record, address=me), pane) if on_core else None
+        waits, rejected = None, []
 
         def verify_commit():
             # The lock can outlast a pane or its local record. Check the receiver before excluding the sender for good.
@@ -2324,9 +3641,13 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record):
                 if not set_role(me, workspace, old_record, "coordinator", RETIRED_ROLE):
                     fail(f"cannot verify retirement of {me}. Inspect both panes and the journal.", EXIT["record_failed"])
                 attempts.save(data, "retired")
+                # After the retirement, before the unlink: no later registration or claim of the caller can send.
+                waits, rejected = wait_record(workspace, dict(old_record, address=me), pane)
             attempts.save(data, "excluding")
             verify_caller(on_core, me, workspace, old_record, saved, retired=on_core)
             excluded = True
+            if not on_core:
+                attempts.publish(Path(retired_path(me)), key)
             os.unlink(record_path(me))  # Unlike best-effort cleanup, exclusion requires success.
             attempts.save(data, "excluded")
             committing = True
@@ -2366,7 +3687,7 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record):
                 if retirement_attempted and not excluded:
                     # The core may have applied the label before a timeout. Check before reporting recovery.
                     excluded = not read_record(me) or not matches_role(me, workspace, old_record, "coordinator")
-                if excluded and not restore_previous(found, me, workspace, old_record, saved):
+                if excluded and not restore_previous(found, me, workspace, old_record, saved, key):
                     print(f"Candidate closed; cannot confirm restoration of {me}. Inspect its record and label.", flush=True)
                 else:
                     print(f"Rolled back candidate {pane}. Check {me} before continuing.", flush=True)
@@ -2399,14 +3720,32 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record):
                 if not kept:
                     notes.append(f"Job protection unconfirmed in {me}; inspect listed jobs and outputs before manual close")
             refresh_handoff_jobs(path, me, jobs, opts["job_limit"])
-        prompt = second_prompt(path, record_file, me, question=question, kept=kept, notes=notes, waits=waits)
-        attempts.save(data, "sending", kept=kept, work_digest=hashlib.sha256(prompt.encode()).hexdigest())
+        held, unread, open_now = (held_sends(workspace, me, old_created_ms, send_deadline, waits, since=started)
+                                  if on_core else ({}, [], None))
+        unread = list(dict.fromkeys(rejected + unread))  # the rows that the snapshot rejected are named too
+        prompt = second_prompt(path, record_file, me, key, question=question, kept=kept, notes=notes, waits=waits,
+                               held=held, unread=unread, open_now=open_now, harness=harness)
+        # The acceptance row predates the final ledger read. Save its decisions, not the prompt or task text.
+        held_rows = [dict(key=key, pane=task["pane"], send=task.get("send"), result=task.get("result"))
+                     for key, task in held.items()]
+        attempts.save(data, "sending", kept=kept, recovery_required=bool(question or notes or opts["allow_unknown"]),
+                      agent=agent, old_harness=own_harness, held_sends=held_rows, unread=unread,
+                      open_now=sorted(open_now) if open_now is not None else None,
+                      work_digest=hashlib.sha256(prompt.encode()).hexdigest())
         status = "unknown"
         ok, why = send_second(pane, prompt, harness, sid, pin)
         status = "delivered" if ok else "unknown"
+        if ok:
+            # Budget the initial checks and close, sender exit, and each bounded watchdog try.
+            retry = CLOSE_TRIES * (20 + 30 + REMOVE_SECONDS + 20 + CLOSE_PAUSE) if can_stop else 0
+            now, grace = time.time(), (opts["job_limit"] if kept else 0)
+            data["cleanup_deadline"] = now + CLOSE_SECONDS + retry + grace
+            if on_core:
+                data["cleanup_check"] = now + CLEANUP_CHECK + grace  # An early word. The observer keeps its deadline.
         attempts.save(data, "sent")
         if not ok:
-            fail(f"work delivery unconfirmed: {why}; only {pane} owns the work. Inspect it before sending any input.",
+            fail(f"work delivery unconfirmed: {why}; only {pane} owns the work. "
+                 f"The successor must run --reconcile --attempt {key} before adoption. Never resend.",
                  EXIT["delivery_unconfirmed"])
         outcome = b"D"
         question_note = " The new coordinator waits on a question or an approval." if why else ""
@@ -2432,22 +3771,31 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record):
         fail("Delivery succeeded but the outcome write is unconfirmed. Inspect the journal.", EXIT["close_failed"])
     try:
         verify_caller(on_core, me, workspace, old_record, saved, retired=on_core, excluded=True)
-    except CallerGone:
+    except CallerGone as exc:
         abort_watchdog(watch)
-        if not notes:
-            return
+        if not on_core:
+            clear_retirement(me, key)
+        record_cleanup(data, exc.state)
+        if notes:
+            fail(f"Cleanup: {'; '.join(notes)}. Inspect {pane} and {record_file}.", EXIT["close_failed"])
+        return
     except OSError as exc:
         abort_watchdog(watch)
+        record_cleanup(data, "failed")
         fail(f"{exc}. No close sent. Only {pane} owns the work.", EXIT["close_failed"])
     else:
-        if kept and not release_watchdog(watch, outcome):
-            notes.append(f"Automatic close unconfirmed for {me}; inspect its jobs before manual close")
+        if kept:
+            if release_watchdog(watch, outcome):
+                requested(data)
+            else:
+                notes.append(f"Automatic close unconfirmed for {me}; inspect its jobs before manual close")
     if notes:
+        record_cleanup(data, "failed")
         print(f"Cleanup: {'; '.join(notes)}. Inspect {pane} and {record_file}.", flush=True)
         sys.exit(EXIT["close_failed"])
     if not kept:
         close_previous(dict(found, record=old_record), me, workspace, pane, agent, can_stop=can_stop,
-                       retired_label_ok=on_core, outcome=outcome)
+                       retired_label_ok=on_core, outcome=outcome, transfer=data)
 
 
 if __name__ == "__main__":

@@ -74,7 +74,9 @@ python3 "$SKILL_ROOT/scripts/collect_sessions.py" \
 
 By default `--harness auto` scans every locally available supported source. Read `$SKILL_ROOT/references/supported-harnesses.md` for source identifiers, storage details, skill locations, and source-specific override flags.
 
-With `--source auto` (the default), the collector reads the Claude Code and Pi sessions from the OpenViking server, and the sessions of the other harnesses from their local files. It takes the server, the key, the account and the user from the `OPENVIKING_*` variables, `ovcli.conf` and the `server` section of `ov.conf`, in the order that `$SKILL_ROOT/references/supported-harnesses.md` gives. When no server is configured or the server does not answer (a connection error, a timeout, HTTP 5xx, a health reply with `healthy: false`), it reads the local files of every harness and prints one `note:` line with the reason. Every other OpenViking failure, for example a refused credential or a missing account, ends the run with one `error:` line and exit code 1. The `sources` entries of `inventory.json` and the `session source` output line name the source of each harness.
+With `--source auto` (the default), the collector reads the Pi sessions from the OpenViking server, and the sessions of the other harnesses from their local files.
+It reads the Claude Code sessions from the OpenViking server too. <!-- edition:full-line -->
+It takes the server, the key, the account and the user from the `OPENVIKING_*` variables, `ovcli.conf` and the `server` section of `ov.conf`, in the order that `$SKILL_ROOT/references/supported-harnesses.md` gives. When no server is configured or the server does not answer (a connection error, a timeout, HTTP 5xx, a health reply with `healthy: false`), it reads the local files of every harness and prints one `note:` line with the reason. Every other OpenViking failure, for example a refused credential or a missing account, ends the run with one `error:` line and exit code 1. The `sources` entries of `inventory.json` and the `session source` output line name the source of each harness.
 
 Useful flags:
 
@@ -87,7 +89,9 @@ Useful flags:
 - `--max-sessions N`: cap on sampled sessions (default 12).
 - `--skills-dir PATH`: nonstandard skill locations.
 - `--include-subagents`: include child or sidechain sessions.
-- `--role ROLE`: keep only the sessions of one Herdr role: `coordinator`, `worker`, `reviewer`, `researcher` or `scout`; repeatable. Each Claude Code session counts as a coordinator session. With `--role`, the Pi sessions come from the local files, also with `--source auto`, and the Pi sessions of other machines are left out. Read "Herdr roles" in the reference for the rule and its limits.
+- `--role ROLE`: keep only the sessions of one Herdr role: `coordinator`, `worker`, `reviewer`, `researcher` or `scout`; repeatable.
+  Each Claude Code session counts as a coordinator session. <!-- edition:full-line -->
+  With `--role`, the Pi sessions come from the local files, also with `--source auto`, and the Pi sessions of other machines are left out. Read "Herdr roles" in the reference for the rule and its limits.
 
 Read `$REPORT_DIR/inventory.json`. If `sessions_sampled` is 0 (the collector then exits with code 3), tell the user there is nothing recent to score in the selected conversation scope (suggest raising `--days` or choosing different projects) and stop. If `skills_found` is 0, continue: the report becomes a case for creating skills, and `skill_coverage` is 0.
 
@@ -207,6 +211,6 @@ python3 "$SKILL_ROOT/scripts/collect_sessions.py" --source openviking \
   --out "$REPORT_DIR" --repo "$REPO" --include-global-skills
 ```
 
-The exit code tells the job the result: 0 means sampled sessions, 3 means no sampled session, 1 or 2 means an error. `--source openviking` reads the Claude Code and Pi sessions from OpenViking only and makes the job fail when the server does not answer; with `--source auto`, the job also reads the local files of the other harnesses, and of every harness when the server does not answer.
+The exit code tells the job the result: 0 means sampled sessions, 3 means no sampled session, 1 or 2 means an error. `--source openviking` reads only the sessions that OpenViking holds and makes the job fail when the server does not answer; with `--source auto`, the job also reads the local files of the other harnesses, and of every harness when the server does not answer.
 
 Step 2 to Step 5 need an agent run, for example a headless agent session that gets this skill and `REPORT_DIR`. This skill has no scheduler.

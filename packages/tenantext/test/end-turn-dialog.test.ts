@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import extension from "../extensions/end-turn-dialog/index.ts";
 import { dialogRows, reminder, type Turn } from "../extensions/next-prompt/dialog.ts";
-import { coordinator, detailed } from "./end-turn-dialog-fixture.ts";
+import { coordinator, decide, detailed } from "./end-turn-dialog-fixture.ts";
 
 const compact = `**REPORT 1** The notes are ready
 - **[1]** Done: Wrote the notes.
@@ -76,4 +76,28 @@ test("Pi requests one continuation with the report labels before final settlemen
   handlers.get("agent_settled")!({}, ctx);
   handlers.get("tool_execution_end")!({ toolName: "ask_user_question", isError: true }, ctx);
   assert.equal(await stop(), undefined);
+});
+
+/** One Pi turn end of a coordinator with this final report: true when the extension asks for a continuation. */
+async function piReminds(t: TestContext, text: string): Promise<boolean> {
+  const env = { ...coordinator(t), TENANTEXT_END_TURN_DIALOG: "on" };
+  for (const [key, value] of Object.entries({ ...env, XDG_STATE_HOME: env.HOME })) {
+    const previous = process.env[key];
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+    process.env[key] = value;
+  }
+  const handlers = new Map<string, (event: object, ctx: object) => any>();
+  extension({ on: (name: string, handler: () => void) => handlers.set(name, handler), getActiveTools: () => ["ask_user_question"] } as unknown as ExtensionAPI);
+  const message = { role: "assistant", stopReason: "stop", content: [{ type: "text", text }] };
+  const ctx = {
+    mode: "tui", hasUI: true, hasPendingMessages: () => false,
+    sessionManager: { getSessionId: () => "s1", getBranch: () => [{ type: "message", message }] },
+  };
+  return (await handlers.get("agent_before_settle")!({ outcome: "completed", entries: [] }, ctx))?.continue === true;
+}
+
+test("Pi: a free Decide row and a Before row get a reminder, a row that waits for its condition gets none", async t => {
+  assert.equal(await piReminds(t, decide("")), true);
+  assert.equal(await piReminds(t, decide("*Before the merge:* ")), true);
+  assert.equal(await piReminds(t, decide("*After the review:* ")), false);
 });

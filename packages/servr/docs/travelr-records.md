@@ -24,7 +24,7 @@ All Travelr files live below `<state folder of servr>/travelr/`, where the state
 | `jobs/failed/<name>.json` | Session jobs whose model answer broke validation rules on both attempts (or on the first attempt followed by a failed retry call), kept for `servr travelr retry <sessionKey>`. | Moved with `os.replace` under the store lock. Folder `0700`, files `0600`. |
 | `jobs/bad/<name>.json` | Corrupt, oversized, symlinked, or schema-invalid job files moved aside by the runner so one broken file never stops the queue. | Moved with `os.replace` under the store lock. Folder `0700`. |
 | `outbox/<name>.json` | Unsent session jobs on a host with `remote` configured, waiting to be sent over SSH to `servr --here travelr put -`. | Atomic temp-file + `os.replace` under the store lock; unlinked after a successful send. Folder `0700`, files `0600`. |
-| `outbox/rejected/<name>.json` | Session jobs refused by the remote `servr --here travelr put -` (exit `4`), moved out of `outbox/` so later starts do not resend them. | Moved with `os.replace` under the store lock. Folder `0700`, files `0600`. |
+| `outbox/rejected/<name>.json` | Session jobs refused by the remote `servr --here travelr put -` (exit `4`), and session jobs of a harness outside this edition of the kit, which the flush refuses locally before any send, with the reason in `outbox/rejected/<name>.reason.txt`. Both move out of `outbox/` so later starts do not resend them. | Moved with `os.replace` under the store lock. Folder `0700`, files `0600`. |
 | `seen/<name>` | Empty marker file on the session host recording that the session already produced a job or was skipped as a task or short session. | Atomic temp-file + `os.replace` under the store lock. Folder `0700`, files `0600`. |
 | `lock` | Exclusive `flock` file guarding short store writes and consistent folds (`store_lock`). | Created with mode `0600`. |
 | `runner.lock` | Non-blocking exclusive `flock` file held for the duration of one `servr travelr run`, `retry`, or `issues` call so only one runner calls the model or refreshes the tracker at a time while `put` never blocks. | Created with mode `0600` (`O_CLOEXEC`). |
@@ -90,7 +90,8 @@ The full job input passed to `check_record(record, job)` and `add_record(record,
 | `endedAt` | `string` | ISO 8601 UTC timestamp of the last transcript entry. |
 | `outcome` | `string \| null` | Last assistant message when it is a dummies report or outcome (up to 1,500 characters), else `null`. |
 | `events` | `array<object>` | Chronological trace digest: at most 200 events, each `text` one line of at most 300 characters, total `text` length at most 32,000 characters. Allowed types: `owner`, `report`, `commit`, `merge`, `push`, `tag`, `check-failed`, `pane`. No raw tool output enters an event. |
-| `harness` | `string` | One of `claude`, `pi`, `agy`. |
+| `harness` | `string` | A harness of this edition of the kit (`server/edition.py`). Each edition takes `pi`. |
+| `harness` | `string` | Full edition only. One of `claude`, `pi` and `agy`. | <!-- edition:full-line -->
 | `createdAt` | `string` | ISO 8601 UTC timestamp when the job file was created. |
 
 `servr travelr put -` accepts at most 256 KiB of UTF-8 JSON, validates the exact key set and event rules above, prints `known` (exit `0`) when `sessionKey` already exists in `jobs/`, `records.jsonl`, or `failed.jsonl`, or stores `jobs/<name>.json`, starts `servr travelr run` detached, and prints `stored` (exit `0`). Content validation errors print `refused` with the reason on stderr, write nothing, and exit `4`. Store or lock errors exit `2`.
@@ -349,7 +350,7 @@ Each issue number on the page is rendered through `link_or_span` / `safe_href` a
 
 For each job, the runner:
 
-1. Validates `jobs/<name>.json` (refusing symlinks and files over 256 KiB). Broken files move to `jobs/bad/<name>.json` so the queue continues.
+1. Validates `jobs/<name>.json` (refusing symlinks and files over 256 KiB). Broken files move to `jobs/bad/<name>.json` so the queue continues, and the runner prints the reason (`<file>\tbad job: <reason>`).
 2. Attaches `workstreams` (all known workstreams of the repository, plus workstreams of other repositories updated in the last 14 days), `initiatives` (`id` and `name`), and `openIssues` (number and title of up to 40 newest open issues of the repository that have no workstream, or `[]` with no stored issue data), excluding `harness`, `createdAt`, and `schemaVersion`.
 3. Runs `pi -p --no-session --no-tools --no-extensions [-e <extension> ...] --no-skills --no-prompt-templates --no-context-files --no-mcp --no-approve --model <model> --thinking <thinking> --system-prompt <task role>` in a new empty private scratch directory with `PI_STDIN_TIMEOUT_MS=0`, writing the fixed prompt and compact JSON input to standard input.
 4. Accepts only one UTF-8 JSON object up to 64 KiB (leading and trailing whitespace allowed; no code fence stripping) and validates it with `check_record`.
@@ -411,7 +412,7 @@ Test seams (environment variables, not settings): `SERVR_TRAVELR_MODEL_COMMAND` 
 ### Session job queue and runner (`servr travelr`)
 
 ```sh
-servr travelr job --harness <claude|pi|agy> --cwd <dir> [--session <id>] [--transcript <file>]
+servr travelr job --harness <harness> --cwd <dir> [--session <id>] [--transcript <file>]
 servr travelr put -
 servr travelr jobs
 servr travelr run [--max N]
@@ -420,9 +421,11 @@ servr travelr issues
 servr travelr drafts
 ```
 
-- `job`: client side, started detached by the session-start hooks of Claude Code, Pi, and `agy`. Scans earlier finished coordinator sessions of the same harness and repository (at most 3 per run), builds and secret-scans each job, and writes into `jobs/` locally (or with `--here`, then launches `servr travelr run` detached when a new job was queued) or into `outbox/` and flushes `outbox/` over SSH via `servr --here travelr put -` when `remote` is configured. A failed SSH send or any non-`4` exit code (including exit `2` from an older CLI) leaves the job in `outbox/` for the next start and exits `0`; a job refused by the remote `put` (exit `4`) moves into `outbox/rejected/`.
+- `job`: client side, started detached by the session-start hook of Pi. `<harness>` is a harness of this edition of the kit: `pi`.
+  In the full edition, `<harness>` is `claude`, `pi` or `agy`, and the session-start hooks of Claude Code and `agy` start the command too. <!-- edition:full-line -->
+  A harness outside this edition of the kit is refused with exit `2`, and its sessions are not read. Scans earlier finished coordinator sessions of the same harness and repository (at most 3 per run), builds and secret-scans each job, and writes into `jobs/` locally (or with `--here`, then launches `servr travelr run` detached when a new job was queued) or into `outbox/` and flushes `outbox/` over SSH via `servr --here travelr put -` when `remote` is configured. A failed SSH send or any non-`4` exit code (including exit `2` from an older CLI) leaves the job in `outbox/` for the next start and exits `0`; a job refused by the remote `put` (exit `4`) moves into `outbox/rejected/`. Before the send, a job of a harness outside this edition of the kit moves into `outbox/rejected/` too, with its reason file `<name>.reason.txt`, and is not sent.
 - `put <file|->`: server side. Reads one session job (up to 256 KiB) from stdin (`-`) or a file, validates its schema, and stores it in `jobs/`. Prints `stored` (and starts `servr travelr run` detached) or `known` (exit `0`), prints `refused` with the reason on stderr and exits `4` for invalid content (writing nothing), or exits `2` on file/store/lock errors.
-- `jobs`: lists queued jobs in `jobs/` (`<sessionKey>\t<endedAt>`) followed by failed sessions in `failed.jsonl` (`<sessionKey>\t<endedAt>\tfailed`).
+- `jobs`: lists queued jobs in `jobs/` (`<sessionKey>\t<endedAt>`) followed by failed sessions in `failed.jsonl` (`<sessionKey>\t<endedAt>\tfailed`), then the files in `jobs/bad/` with the reason of the runner (`<file>\tbad job: <reason>`).
 - `run [--max N]`: acquires `runner.lock` non-blocking (prints `busy` and exits `0` when another runner holds it), processes `jobs/*.json` oldest `endedAt` first until empty or `N` jobs have been handled, refreshes due tracker issues, runs pending issue drift checks and stale-issue drafts under the configured call limits, updates `page.json`, and drains any newly arrived session jobs once before releasing the lock. Exits `0` when done, `2` on invalid config/arguments/store errors, and `3` after two consecutive model call process failures on one session job.
 - `retry <sessionKey>`: finds `jobs/failed/<name>.json`, acquires `runner.lock` (exits `3` with `busy` when held), and runs the job with the same single retry. On success, stores the record (clearing `failed.jsonl`), removes `jobs/failed/<name>.json`, and writes `page.json`. On a second failure, keeps the file and updates `failed.jsonl`. Exits `2` when the key is unknown or config is invalid, and `3` when busy or after two consecutive model call process failures.
 - `issues`: acquires `runner.lock` (exits `3` with `busy` when held), immediately refreshes tracker issues for all configured processed repositories (ignoring `issueRefreshMinutes`), rebuilds `page.json`, and prints one line per processed repository (`<repo>\t<status>`, where `<status>` is `ok`, `failed`, `no token`, or `no tracker`, with no issue text). Exits `0` when finished, `2` on invalid config, refused token file, or store error, and `3` when busy.

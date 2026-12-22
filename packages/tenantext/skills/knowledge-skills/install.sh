@@ -26,7 +26,9 @@ for skill in "$src"/*/; do
   skill=${skill%/}
   [ -f "$skill/SKILL.md" ] || continue
   found=1
-  if [ -d "$home/.claude" ]; then link "$home/.claude/skills" "$skill"; fi
+  # Claude Code only in the full edition: the marker harness_claude.py of the herdr skill (the kit rule of
+  # packages/servr/server/edition.py). The core edition writes nothing below ~/.claude.
+  if [ -d "$home/.claude" ] && [ -f "$src/../herdr/scripts/harness_claude.py" ]; then link "$home/.claude/skills" "$skill"; fi
   # Pi can find a skill in more than one place. The user directory has priority,
   # so this link decides which copy Pi loads.
   if [ -d "$home/.pi/agent" ]; then link "$home/.pi/agent/skills" "$skill"; fi

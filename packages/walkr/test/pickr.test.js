@@ -8,9 +8,18 @@ import { bootCompare } from "../src/compare.js";
 import { CompareStore } from "../src/compare-store.js";
 import {
   PICKR_OVERLAY_ATTR, applyPickrKey, chainFromElement, createWheelStepper,
-  findByPath, hoverSelection, partName, partPathString, renderTextBlocks, safeDom, stepSelection,
+  findByPath, hoverSelection, partName, partPathString, renderTextBlocks, safeDom, spliceParts, stepSelection,
 } from "../src/pickr.js";
 import { tmpRoot } from "./tmp-root.js";
+
+test("Splice part names do not change the saved paths of Compare or ordinary Feedback", (t) => {
+  const { window } = new JSDOM('<div id="before" data-part="hero"><b data-c="title" data-part="after"></b></div>');
+  t.after(() => window.close());
+  const dom = safeDom(window), doc = window.document, hero = doc.querySelector("div"), title = doc.querySelector("b");
+  assert.equal(partPathString(title, doc, dom), "body > #before > title");
+  spliceParts(doc);
+  assert.equal(partPathString(title, doc, dom), "title");
+});
 
 async function makeStore(t) {
   const dir = await fs.mkdtemp(path.join(tmpRoot, "walkr-pickr-"));

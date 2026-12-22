@@ -63,17 +63,13 @@ export const A2UI_COMPOSER = "walkr_composer";
  */
 export const A2UI_DISPLAY = "walkr_display";
 /**
- * The Walkr extension of a WalkrFrame, in `@metadata.extensions`: `true`. Only accepted on a current-round Feedback
- * component preview path (`/_walkr/feedback/o/<cap>/<session>/<item>/preview`); grants `sandbox="allow-same-origin"`
- * (never `allow-scripts`) so Pickr can inspect the preview DOM while archived rounds and answered or Done overviews
- * keep `sandbox=""`.
+ * The Walkr extension of a WalkrFrame, in `@metadata.extensions`: `true`. Pickr can inspect the current component
+ * preview or an open option overview. The server checks the item kind and state; an option can be named "preview".
  */
 export const A2UI_PICKR = "walkr_pickr";
 /**
- * The Walkr extension of a WalkrFrame, in `@metadata.extensions`: `true`. Only accepted on a current-round Feedback
- * option overview path (`/_walkr/feedback/o/<cap>/<session>/<item>/<option>`), and never beside `walkr_pickr`. Grants
- * `sandbox="allow-same-origin"` (never `allow-scripts`) so the page can measure the overview height while archived
- * rounds, answered overviews, and every other Feedback frame keep `sandbox=""`.
+ * The Walkr extension of a WalkrFrame, in `@metadata.extensions`: `true`. The page can measure an open current-round
+ * option overview. It can set `walkr_pickr` on the same frame. Neither extension allows scripts.
  */
 export const A2UI_FIT_OVERVIEW = "walkr_fitOverview";
 /**
@@ -101,8 +97,7 @@ const CHAT_ROLES = ["agent", "owner"];
 const TEXT_DISPLAY = ["pill", "pill-accent", "pill-ok", "pill-warn", "code", "status"];
 const COMPARE_FRAME = /^\/_walkr\/compare\/o\/[a-f0-9]{64}\/[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const FEEDBACK_FRAME = /^\/_walkr\/feedback\/o\/[a-f0-9]{64}\/[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:\/rounds\/[1-9][0-9]{0,2})?\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const FEEDBACK_PREVIEW_FRAME = /^\/_walkr\/feedback\/o\/[a-f0-9]{64}\/[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/preview$/;
-const FEEDBACK_OVERVIEW_FRAME = /^\/_walkr\/feedback\/o\/[a-f0-9]{64}\/[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const FEEDBACK_CURRENT_FRAME = /^\/_walkr\/feedback\/o\/[a-f0-9]{64}\/[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 const JUSTIFY = ["start", "center", "end", "spaceBetween", "spaceAround", "spaceEvenly", "stretch"];
 const ALIGN = ["start", "center", "end", "stretch"];
@@ -388,15 +383,11 @@ function checkComponent(raw, where) {
   if (name === "WalkrFrame" && (!short(raw.label) || typeof raw.frame !== "string" || !(COMPARE_FRAME.test(raw.frame) || FEEDBACK_FRAME.test(raw.frame)))) {
     refuse(`${at}: a WalkrFrame needs a short label and a literal Compare or Feedback frame path.`);
   }
-  const { walkr_fold: fold, walkr_marks: marks, walkr_activeTab: tab, [A2UI_CHAT_ROLE]: chatRole, [A2UI_COMPOSER]: composer, [A2UI_DISPLAY]: display, [A2UI_PICKR]: pickrFrame, [A2UI_FIT_OVERVIEW]: fitOverview } = extensions;
-  if (pickrFrame !== undefined && (pickrFrame !== true || name !== "WalkrFrame" || !FEEDBACK_PREVIEW_FRAME.test(raw.frame))) {
-    refuse(`${at}: ${A2UI_PICKR} needs true on a WalkrFrame with a current-round Feedback preview path.`);
-  }
-  if (fitOverview !== undefined && (fitOverview !== true || name !== "WalkrFrame" || !FEEDBACK_OVERVIEW_FRAME.test(raw.frame))) {
-    refuse(`${at}: ${A2UI_FIT_OVERVIEW} needs true on a WalkrFrame with a current-round Feedback overview path.`);
-  }
-  if (pickrFrame !== undefined && fitOverview !== undefined) {
-    refuse(`${at}: a WalkrFrame takes at most one of ${A2UI_PICKR} and ${A2UI_FIT_OVERVIEW}.`);
+  const { walkr_fold: fold, walkr_marks: marks, walkr_activeTab: tab, [A2UI_CHAT_ROLE]: chatRole, [A2UI_COMPOSER]: composer, [A2UI_DISPLAY]: display } = extensions;
+  for (const key of [A2UI_PICKR, A2UI_FIT_OVERVIEW]) {
+    if (extensions[key] !== undefined && (extensions[key] !== true || name !== "WalkrFrame" || !FEEDBACK_CURRENT_FRAME.test(raw.frame))) {
+      refuse(`${at}: ${key} needs true on a WalkrFrame with a current-round Feedback path.`);
+    }
   }
   if (fold !== undefined && (name !== "Column" || !(short(fold) || binding(fold)))) refuse(`${at}: walkr_fold needs a Column and a short summary or binding.`);
   if (chatRole !== undefined && (name !== "Column" || !CHAT_ROLES.includes(chatRole))) refuse(`${at}: ${A2UI_CHAT_ROLE} needs a Column and one of ${CHAT_ROLES.join(", ")}.`);
@@ -1041,12 +1032,10 @@ export function createA2uiHost(document, { onAction = () => {}, onChange = () =>
       case "WalkrFrame": {
         const frame = make("iframe");
         frame.title = text(c.label);
-        // Compare option frames, checked current-round Feedback component previews (Pickr), and checked current-round
-        // Feedback option overviews (height fit) share the page origin (never allow-scripts).
-        // Archived rounds, answered overviews, and every other Feedback frame keep an opaque origin (sandbox="").
+        // Only current Feedback frames with a checked grant can share the page origin. The response CSP also
+        // checks the item state, so answered overviews stay opaque. Scripts are never allowed.
         const sameOrigin = COMPARE_FRAME.test(c.frame)
-          || (ext[A2UI_PICKR] === true && FEEDBACK_PREVIEW_FRAME.test(c.frame))
-          || (ext[A2UI_FIT_OVERVIEW] === true && FEEDBACK_OVERVIEW_FRAME.test(c.frame));
+          || ((ext[A2UI_PICKR] === true || ext[A2UI_FIT_OVERVIEW] === true) && FEEDBACK_CURRENT_FRAME.test(c.frame));
         frame.setAttribute("sandbox", sameOrigin ? "allow-same-origin" : "");
         frame.src = c.frame;
         return frame;

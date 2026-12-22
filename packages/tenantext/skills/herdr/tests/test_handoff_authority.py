@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+
+from harness_edition import full_edition
 from unittest import mock
 
 import test_core_handoff as fixture
@@ -128,6 +130,7 @@ class Authority(unittest.TestCase):
             self.assertEqual(child.returncode, 0, child.stderr.decode())
             return json.loads(child.stdout)
 
+    @full_edition
     def test_sync_failure_transfers_authority_only_after_publication(self):
         for fault, committed in (("journal", False), ("publication", True)):
             with self.subTest(fault=fault):
@@ -143,6 +146,7 @@ class Authority(unittest.TestCase):
                 self.assertEqual(result["authority"], committed)
                 self.assertEqual(result["commitment"], "committed" if committed else "not committed")
 
+    @full_edition
     def test_candidate_can_act_only_after_commit(self):
         results = self.driver("guard")
         for name, refusal in (("handoff", 2), ("init", 1), ("close", 1), ("spawn", 2)):
@@ -150,6 +154,7 @@ class Authority(unittest.TestCase):
                 self.assertEqual(results["pending:" + name], [refusal, True, []])
                 self.assertEqual(results["committed:" + name][0], 0)
 
+    @full_edition
     def test_retired_caller_cannot_act_even_on_its_own_task(self):
         results = self.driver("retired")
         for name, refusal in (("spawn", 2), ("close", 1)):
@@ -158,6 +163,7 @@ class Authority(unittest.TestCase):
         with self.subTest(task="owner"):
             self.assertFalse(results["retired:owner"])
 
+    @full_edition
     def test_changed_caller_app_prevents_retirement_and_close(self):
         for fault in ("app", "app-after-sync"):
             with self.subTest(fault=fault):
@@ -170,6 +176,7 @@ class Authority(unittest.TestCase):
                     self.assertFalse(result["retired"])
                     self.assertTrue(result["restored"])
 
+    @full_edition
     def test_successor_can_act_after_archive(self):
         result = self.driver("archive")
         self.assertEqual(result["code"], 0)
@@ -177,6 +184,7 @@ class Authority(unittest.TestCase):
 
 
 class CandidateLaunch(fixture.CoreCase):
+    @full_edition
     def test_spawn_tags_the_pending_record_and_terminal(self):
         me = fixture.terminal("t1", role="coordinator")
         core = fixture.FakeCore(me)

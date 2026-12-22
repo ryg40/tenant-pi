@@ -1,6 +1,6 @@
 // Test helpers: a controlled clock, a fake OpenViking server on loopback and isolated stores.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -165,4 +165,16 @@ export async function closedPort() {
 	const { port } = server.address();
 	await new Promise((resolve) => server.close(resolve));
 	return `http://127.0.0.1:${port}`;
+}
+
+/** The number of record lines in the state folder of a sandbox. */
+export function recordLines(state) {
+	if (!existsSync(state)) return 0;
+	return readdirSync(state).reduce((sum, name) => sum + readFileSync(join(state, name), "utf8").trim().split("\n").length, 0);
+}
+
+/** A sandbox in `mode` with a fake OpenViking server that finds nothing. */
+export async function shadowBox(t, mode) {
+	const server = await fakeOpenViking(t, () => ({ status: 200, json: { status: "ok", result: { entries: [] } } }));
+	return { ...sandbox(t, { base: server.base, mode }), server };
 }

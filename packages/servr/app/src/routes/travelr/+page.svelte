@@ -1,30 +1,21 @@
 <script lang="ts">
-	import type { Component } from 'svelte';
+	import { refreshAll } from '$app/navigation';
+	import { tick, type Component } from 'svelte';
 	import type { ApiError } from '../../lib/client/http.ts';
 	import {
-		getTravelrInitiative,
 		getTravelrRepo,
 		listTravelrProposals,
 		listTravelrSessions,
 		listTravelrStaleIssues,
-		type TravelrInitiativeTree,
-		type TravelrProposals,
+		type TravelrInitiative,
+		type TravelrIssue,
 		type TravelrRepoCard,
-		type TravelrSession,
-		type TravelrStaleIssues
+		type TravelrSession
 	} from '../../lib/client/travelr.ts';
-	import {
-		formatAge,
-		formatCompactAge,
-		formatDateShort,
-		formatExact,
-		isExternalHref,
-		plural,
-		safeHref,
-		stageMeta,
-		stateMeta
-	} from '../../lib/travelr/format.ts';
-	import InitiativeTree from '../../lib/travelr/components/InitiativeTree.svelte';
+	import { hasIssueSnapshot, mergedOpen, sessionInitiative } from '../../lib/travelr/derive.ts';
+	import { formatAge, formatCompactAge, formatExact, plural } from '../../lib/travelr/format.ts';
+	import InitiativeInspector from '../../lib/travelr/components/InitiativeInspector.svelte';
+	import IssueLink from '../../lib/travelr/components/IssueLink.svelte';
 	import RepoCardBody from '../../lib/travelr/components/RepoCardBody.svelte';
 	import SessionRow from '../../lib/travelr/components/SessionRow.svelte';
 	import SourceRef from '../../lib/travelr/components/SourceRef.svelte';
@@ -33,39 +24,39 @@
 	let { data } = $props();
 
 	type LoadSlot<T> = { state: 'loading' } | { state: 'ok'; value: T } | { state: 'error'; error: ApiError };
-
-	let trees = $state<Record<string, LoadSlot<TravelrInitiativeTree>>>({});
 	let repoCards = $state<Record<string, LoadSlot<TravelrRepoCard>>>({});
-	let staleSlot = $state<LoadSlot<TravelrStaleIssues> | null>(null);
-	let proposalsSlot = $state<LoadSlot<TravelrProposals> | null>(null);
+	let selected = $state<string | null>(null);
+	const summary = $derived(data.summary.ok ? data.summary.value : null);
+	const failed = $derived(summary?.repos.filter((repo) => repo.isFailed) ?? []);
+	const still = $derived(summary?.initiatives.filter((init) => !init.isUnsorted && init.stateWord === 'still').length ?? 0);
+	let stale = $derived(summary?.counts.staleIssues ? listTravelrStaleIssues() : null);
+	let proposals = $derived(summary?.counts.proposals ? listTravelrProposals() : null);
 
-	// On-demand sessions pagination + lazy virtual list component
+	async function inspect(id: string) {
+		selected = id;
+		await tick();
+		const inspector = document.getElementById('sec-initiatives');
+		inspector?.focus({ preventScroll: true });
+		inspector?.scrollIntoView({ block: 'start' });
+	}
+
+	// Keep the virtual list out of the first page load.
 	let extraSessions = $state<TravelrSession[]>([]);
 	let sessionsCursor = $state<string | null | undefined>(undefined);
 	let sessionsLoading = $state(false);
 	let sessionsError = $state<ApiError | null>(null);
-	let VirtualSessionsComp = $state<Component<{ items: readonly TravelrSession[] }> | null>(null);
+	let VirtualSessionsComp = $state<Component<{
+		items: readonly TravelrSession[];
+		previous: TravelrSession;
+		initiativeFor: (session: TravelrSession) => TravelrInitiative | null;
+		inspect: (id: string) => void;
+	}> | null>(null);
 
-	const summary = $derived(data.summary.ok ? data.summary.value : null);
-	const movingCount = $derived(
-		summary ? summary.initiatives.filter((b) => !b.isUnsorted && b.stateWord !== 'still').length : 0
-	);
-	const stillCount = $derived(
-		summary ? summary.initiatives.filter((b) => !b.isUnsorted && b.stateWord === 'still').length : 0
-	);
-	const remainingSessions = $derived(
-		summary ? Math.max(0, summary.counts.sessions - summary.sessions.length) : 0
-	);
+	const loaded = $derived([...(summary?.sessions ?? []), ...extraSessions]);
+	const nextCursor = $derived(sessionsCursor === undefined ? summary?.sessionsNext : sessionsCursor);
 
-	async function openInitiative(id: string, open: boolean) {
-		const slot = trees[id];
-		if (!open || (slot && slot.state !== 'error')) return;
-		trees = { ...trees, [id]: { state: 'loading' } };
-		const result = await getTravelrInitiative(id);
-		trees = {
-			...trees,
-			[id]: result.ok ? { state: 'ok', value: result.value } : { state: 'error', error: result.error }
-		};
+	function initiativeFor(session: TravelrSession) {
+		return summary ? sessionInitiative(session, summary.initiatives, loaded, !!nextCursor) : null;
 	}
 
 	async function openRepo(name: string, open: boolean) {
@@ -79,30 +70,14 @@
 		};
 	}
 
-	async function openStale(open: boolean) {
-		if (!open || (staleSlot && staleSlot.state !== 'error')) return;
-		staleSlot = { state: 'loading' };
-		const result = await listTravelrStaleIssues();
-		staleSlot = result.ok ? { state: 'ok', value: result.value } : { state: 'error', error: result.error };
-	}
-
-	async function openProposals(open: boolean) {
-		if (!open || (proposalsSlot && proposalsSlot.state !== 'error')) return;
-		proposalsSlot = { state: 'loading' };
-		const result = await listTravelrProposals();
-		proposalsSlot = result.ok ? { state: 'ok', value: result.value } : { state: 'error', error: result.error };
-	}
-
 	async function loadMoreSessions() {
-		if (!summary || sessionsLoading) return;
-		const cursor = sessionsCursor === undefined ? summary.sessionsNext : sessionsCursor;
-		if (!cursor) return;
+		if (!nextCursor || sessionsLoading) return;
 		sessionsLoading = true;
 		sessionsError = null;
 		try {
 			const [mod, result] = await Promise.all([
 				VirtualSessionsComp ? Promise.resolve(null) : import('../../lib/travelr/components/VirtualSessions.svelte'),
-				listTravelrSessions(cursor)
+				listTravelrSessions(nextCursor)
 			]);
 			if (mod) VirtualSessionsComp = mod.default;
 			if (result.ok) {
@@ -120,17 +95,6 @@
 			sessionsLoading = false;
 		}
 	}
-
-	async function openMoreSessions(open: boolean) {
-		if (!open || extraSessions.length > 0 || sessionsLoading) return;
-		await loadMoreSessions();
-	}
-
-	function proposalKindMeta(kind: string): { cls: string; label: string } {
-		if (kind === 'close with evidence') return { cls: 'kind-close', label: 'Close with evidence' };
-		if (kind === 'new text') return { cls: 'kind-rewrite', label: 'New text' };
-		return { cls: 'kind-comment', label: 'Progress comment' };
-	}
 </script>
 
 <svelte:head>
@@ -147,45 +111,33 @@
 				Session expired. <a href="/login?next=/travelr" data-sveltekit-reload>Log in</a> to view Travelr.
 			</p>
 		{:else}
-			<p class="error-state" role="alert">{data.summary.error.message}</p>
+			<p class="error-state" role="alert">
+				{data.summary.error.message}
+				<button type="button" class="action-btn" onclick={() => refreshAll()}>Retry</button>
+			</p>
 		{/if}
 	</section>
 {:else if summary}
-	<div class="travelr-head">
+	<nav class="travelr-head" aria-label="On this page">
 		<h1 class="travelr-title">Travelr</h1>
-		<p class="facts-strip">
-			<span>{plural(summary.counts.initiatives, 'initiative')}</span>
-			<span>{plural(summary.counts.repos, 'repo')}</span>
-			<span>{plural(summary.counts.workstreams, 'workstream')}</span>
-			<span class="fact-strong">{plural(summary.counts.issues, 'issue')}</span>
-			{#if summary.counts.staleIssues > 0}
-				<span class="fact-stale">{summary.counts.staleIssues} stale</span>
-			{/if}
+		<span class="panel-meta">
+			{summary.counts.initiatives - still} moving · {still} still
 			{#if summary.generatedAt}
-				<span title="Page data built {formatExact(summary.generatedAt)}">
+				· <time datetime={summary.generatedAt} title={formatExact(summary.generatedAt)}>
 					Updated {formatAge(summary.generatedAt)}
-				</span>
+				</time>
 			{/if}
-			{#if summary.counts.failedSessions > 0}
-				<span class="fact-warn">{summary.counts.failedSessions} failed</span>
-			{/if}
-		</p>
-	</div>
-
-	<nav class="toc-bar" aria-label="On this page">
-		<div class="toc-links">
-			<span class="toc-label">Jump to</span>
-			<a href="#sec-sessions">Recent sessions <span class="toc-count">{summary.counts.sessions}</span></a>
-			<a href="#sec-initiatives">Initiatives &amp; trees <span class="toc-count">{summary.initiatives.length}</span></a>
-			<a href="#sec-proposals">Proposed updates <span class="toc-count">{summary.counts.proposals}</span></a>
-			<a href="#sec-repos">Repositories <span class="toc-count">{summary.counts.repos}</span></a>
-			<a href="/travelr/repos">All repositories</a>
-		</div>
-		<div class="toc-cues">
-			<span>{movingCount} goals moving, {stillCount} standing still</span>
-			<a href="#sec-proposals">
-				{plural(summary.counts.staleIssues, 'stale issue')} · {plural(summary.counts.proposals, 'draft')}
+		</span>
+		<div class="facts-strip">
+			<a href="#sec-sessions">{plural(summary.counts.sessions, 'session')}</a>
+			<a href="#sec-initiatives">{plural(summary.counts.initiatives, 'initiative')}</a>
+			<a href="#sec-repos">{plural(summary.counts.repos, 'repo')}</a>
+			<span>{plural(summary.counts.workstreams, 'branch', 'branches')}</span>
+			<span>{plural(summary.counts.issues, 'issue record')}</span>
+			<a href="#sec-proposals" class:fact-warn={!!(summary.counts.staleIssues || summary.counts.failedSessions)}>
+				{summary.counts.staleIssues} stale · {plural(summary.counts.failedSessions, 'failed session')} · {plural(summary.counts.proposals, 'draft')}
 			</a>
+			<a href="/travelr/repos">All repositories</a>
 		</div>
 	</nav>
 
@@ -195,380 +147,235 @@
 		</div>
 	{/if}
 
-	<section id="sec-sessions" class="surface-panel" aria-labelledby="sessions-heading">
-		<div class="panel-head">
-			<h2 id="sessions-heading">Recent sessions</h2>
-			<span class="panel-meta">{plural(summary.counts.sessions, 'finished coordinator session')}</span>
-			{#if summary.generatedAt}
-				<div class="panel-actions">
-					<span
-						class="freshness-chip"
-						class:is-stale={summary.pageStale || summary.counts.failedSessions > 0}
-						title="Snapshot generated {formatExact(summary.generatedAt)}"
-					>
-						{#if summary.pageStale}
-							Stale: updated {formatAge(summary.generatedAt)}
-						{:else if summary.counts.failedSessions > 0}
-							Updated {formatAge(summary.generatedAt)} ({summary.counts.failedSessions} failed)
-						{:else}
-							Updated {formatAge(summary.generatedAt)}
-						{/if}
-					</span>
-				</div>
-			{/if}
-		</div>
-
-		{#if summary.sessions.length === 0}
-			<p class="empty-state">No session is processed yet.</p>
-		{:else}
-			<ol class="session-list">
-				{#each summary.sessions as session (session.sessionKey + session.endedAt)}
-					<SessionRow {session} />
-				{/each}
-			</ol>
-			{#if summary.sessionsNext}
-				<details
-					class="sessions-more"
-					ontoggle={(e) => openMoreSessions((e.currentTarget as HTMLDetailsElement).open)}
-				>
-					<summary>All earlier sessions ({remainingSessions} more)</summary>
-					{#if sessionsError}
-						<p class="error-state" role="alert">{sessionsError.message}</p>
-					{/if}
-					{#if extraSessions.length > 0 && VirtualSessionsComp}
-						<VirtualSessionsComp items={extraSessions} />
-					{:else if sessionsLoading}
-						<p class="loading-note">Loading sessions...</p>
-					{/if}
-					{#if sessionsCursor}
-						<div class="load-more-bar">
-							<button type="button" class="action-btn" disabled={sessionsLoading} onclick={loadMoreSessions}>
-								{sessionsLoading ? 'Loading...' : 'Load next 50'}
-							</button>
-							<span class="mute">
-								Showing {summary.sessions.length + extraSessions.length} of {summary.counts.sessions}
-							</span>
-						</div>
-					{/if}
-				</details>
-			{/if}
-		{/if}
-	</section>
-
 	<div class="workspace-grid">
-		<div class="workspace-main">
-			<section id="sec-initiatives" class="surface-panel" aria-labelledby="initiatives-heading">
-				<div class="panel-head">
-					<h2 id="initiatives-heading">Initiatives and path trees</h2>
-					<span class="panel-meta">{movingCount} moving, {stillCount} standing still</span>
-				</div>
-				<div class="initiatives-list">
-					{#each summary.initiatives as init (init.id)}
-						{@const badge = stateMeta(init.stateWord)}
-						{@const treeSlot = trees[init.id]}
-						<article class="init-block" data-color={init.color}>
-							<div class="init-row">
-								<div>
-									<div class="init-title-line">
-										<h3 class="init-name">
-											<a href="/travelr/initiatives/{encodeURIComponent(init.id)}">{init.name}</a>
-										</h3>
-										{#if badge}
-											<span class="init-status-badge {badge.slug}">{badge.label}</span>
-										{/if}
-									</div>
-									{#if init.goal}
-										<p class="init-summary">{init.goal}</p>
-									{/if}
-									{#if init.repos.length > 0}
-										<div class="init-repos">
-											{#each init.repos as repo (repo)}
-												<span class="mini-repo-tag">{repo}</span>
-											{/each}
-										</div>
-									{/if}
-								</div>
-
-								<div>
-									<div class="init-progress-head">
-										<span>
-											{init.activeTotal > 0
-												? `${init.landed} of ${init.activeTotal} active merged or released`
-												: 'No active workstreams'}
-										</span>
-										<span class="init-ws-total">
-											{plural(init.total, 'workstream')} · {plural(init.issueTotal, 'issue')}
-										</span>
-									</div>
-									<div class="seg-bar" role="img" aria-label="{plural(init.total, 'workstream')} by stage">
-										{#each init.stages as s (s.stage)}
-											{#if s.count > 0}
-												{@const sm = stageMeta(s.stage)}
-												<span
-													class="seg-cell seg-{sm.slug}"
-													style:flex-grow={s.count}
-													title="{s.count} {sm.label.toLowerCase()}"
-												></span>
-											{/if}
-										{/each}
-									</div>
-									<div class="init-stage-counts">
-										{#each init.stages as s (s.stage)}
-											{#if s.count > 0}
-												{@const sm = stageMeta(s.stage)}
-												<span class="stage-count-item">
-													<span class="st-swatch st-swatch-{sm.slug}" aria-hidden="true"></span>
-													<strong>{s.count}</strong> {sm.label.toLowerCase()}
-												</span>
-											{/if}
-										{/each}
-									</div>
-								</div>
-
-								<div>
-									{#if init.latest}
-										{@const moment = init.latest.updatedAt || init.latest.milestoneDate || ''}
-										{@const dateShort = formatDateShort(init.latest.milestoneDate || init.latest.updatedAt)}
-										<div class="move-head">
-											<span class="move-age" class:still={!init.isUnsorted && init.stateWord === 'still'}>
-												Moved {formatAge(moment)}
-											</span>
-											{#if dateShort}
-												<time datetime={dateShort}>{dateShort}</time>
-											{/if}
-										</div>
-										<p class="move-detail">
-											<span class="move-ws">
-												{init.latest.primaryRepo ? `${init.latest.primaryRepo} / ` : ''}{init.latest.title}:
-											</span>
-											{init.latest.milestone || 'No milestone recorded yet.'}
-											<SourceRef source={init.latest.milestoneSource} />
-										</p>
-									{:else}
-										<div class="move-head"><span class="move-age still">No activity yet</span></div>
-										<p class="move-detail">No milestone recorded yet.</p>
-									{/if}
-								</div>
-							</div>
-
-							<details
-								class="group-toggle init-tree-details"
-								ontoggle={(e) => openInitiative(init.id, (e.currentTarget as HTMLDetailsElement).open)}
-							>
-								<summary>
-									Path tree ({plural(init.total, 'branch', 'branches')} · {plural(init.issueTotal, 'issue')})
-								</summary>
-								{#if !treeSlot || treeSlot.state === 'loading'}
-									<p class="loading-note">Loading path tree...</p>
-								{:else if treeSlot.state === 'error'}
-									<p class="error-state" role="alert">{treeSlot.error.message}</p>
-								{:else}
-									<InitiativeTree tree={treeSlot.value} staleIssueDays={summary.staleIssueDays} />
+		<div class="workspace-side">
+			{#snippet pin(issues: readonly TravelrIssue[])}
+				{#if failed.length || issues.length}
+					<section class="action-pin" aria-labelledby="pin-heading">
+						<h2 id="pin-heading">Needs attention now</h2>
+						{#each failed as repo (repo.name)}
+							<div class="pin-row">
+								<strong>Update failed</strong>
+								<a class="repo-pill" href="/travelr/repos/{encodeURIComponent(repo.name)}">{repo.name}</a>
+								{#if repo.lastSessionAt}
+									<time datetime={repo.lastSessionAt} title={formatExact(repo.lastSessionAt)}>
+										{formatAge(repo.lastSessionAt)}
+									</time>
 								{/if}
-							</details>
-						</article>
-					{/each}
-				</div>
-			</section>
-
-			<section id="sec-repos" class="surface-panel" aria-labelledby="repos-heading">
-				<div class="panel-head">
-					<h2 id="repos-heading">Repositories and stage tracks</h2>
-					<span class="panel-meta">
-						{plural(summary.counts.repos, 'repository', 'repositories')} ·
-						{plural(summary.counts.workstreams, 'workstream')} ·
-						{plural(summary.counts.issues, 'issue')}
-					</span>
-				</div>
-
-				{#if summary.repos.length === 0}
-					<p class="empty-state">No repositories recorded yet.</p>
-				{:else}
-					<div class="repo-list">
-						{#each summary.repos as repo (repo.name)}
-							{@const cardSlot = repoCards[repo.name]}
-							<article class="repo-card" class:update-failed={repo.isFailed}>
-								<div class="card-head">
-									<div class="card-ident">
-										<h3 class="card-name">
-											<a href="/travelr/repos/{encodeURIComponent(repo.name)}">{repo.name}</a>
-										</h3>
-										{#if repo.isFailed}
-											<span class="repo-status-pill failed">Update failed</span>
-										{:else if repo.isQuiet}
-											<span class="repo-status-pill quiet">
-												Quiet · {repo.lastSessionAt ? formatCompactAge(repo.lastSessionAt) : 'no session'}
-											</span>
-										{:else}
-											<span class="repo-status-pill active">Moved {formatAge(repo.lastSessionAt)}</span>
-										{/if}
-										{#if repo.staleCount > 0}
-											<span class="repo-stale-pill">{plural(repo.staleCount, 'stale issue')}</span>
-										{/if}
-										<span class="card-counts">
-											{plural(repo.workstreamCount, 'workstream')} · {plural(repo.issueCount, 'issue')}
-											{#if repo.unsortedIssueCount > 0}
-												· {repo.unsortedIssueCount} unsorted
-											{/if}
-										</span>
-									</div>
-									<div class="card-meta-top">
-										{#each repo.hosts as host (host)}
-											<span class="host-chip">{host}</span>
-										{/each}
-										{#if repo.lastSessionAt}
-											<time datetime={repo.lastSessionAt} title="Last session {formatExact(repo.lastSessionAt)}">
-												Last session {formatAge(repo.lastSessionAt)}
-											</time>
-										{:else}
-											<span>No session recorded</span>
-										{/if}
-									</div>
-								</div>
-
-								<p class="card-next"><span class="field-label">Next</span>{repo.nextStep}</p>
-
-								<details
-									class="group-toggle repo-card-details"
-									ontoggle={(e) => openRepo(repo.name, (e.currentTarget as HTMLDetailsElement).open)}
-								>
-									<summary>Stage tracks and issues</summary>
-									{#if !cardSlot || cardSlot.state === 'loading'}
-										<p class="loading-note">Loading repository card...</p>
-									{:else if cardSlot.state === 'error'}
-										<p class="error-state" role="alert">{cardSlot.error.message}</p>
-									{:else}
-										<RepoCardBody card={cardSlot.value} />
-									{/if}
-								</details>
-							</article>
+							</div>
 						{/each}
-					</div>
+						{#if issues.length}
+							<div class="pin-row">
+								<strong>{issues.length} merged but still open</strong>
+								{#each issues as issue}
+									<IssueLink href={issue.href} repo={issue.repo} number={issue.number} />
+								{/each}
+							</div>
+						{/if}
+					</section>
+				{/if}
+			{/snippet}
+			{#await stale}
+				{@render pin([])}
+				<p class="loading-note">Checking merged issues...</p>
+			{:then result}
+				{@render pin(result?.ok ? mergedOpen(result.value.items) : [])}
+				{#if result && !result.ok}
+					<p class="error-state" role="alert">
+						Cannot check merged issues. {result.error.message}
+						<button type="button" class="action-btn" onclick={() => stale = listTravelrStaleIssues()}>Retry</button>
+					</p>
+				{/if}
+			{/await}
+
+			<section id="sec-sessions" class="surface-panel" aria-labelledby="sessions-heading">
+				<div class="panel-head">
+					<h2 id="sessions-heading">Activity chronicle</h2>
+					<span class="panel-meta">UTC</span>
+				</div>
+				{#if !summary.sessions.length}
+					<p class="empty-state">No session is processed yet.</p>
+				{:else}
+					<ol class="session-list">
+						{#each summary.sessions as session, i (session.sessionKey + session.endedAt)}
+							<SessionRow {session} previous={summary.sessions[i - 1]} initiative={initiativeFor(session)} {inspect} />
+						{/each}
+					</ol>
+					{#if summary.sessionsNext}
+						<details class="sessions-more" ontoggle={(event) => {
+							if (event.currentTarget.open && !extraSessions.length) void loadMoreSessions();
+						}}>
+							<summary>Earlier sessions ({summary.counts.sessions - summary.sessions.length} more)</summary>
+							{#if extraSessions.length && VirtualSessionsComp}
+								<VirtualSessionsComp items={extraSessions} previous={summary.sessions[summary.sessions.length - 1]}
+									{initiativeFor} {inspect} />
+							{/if}
+							{#if sessionsError}<p class="error-state" role="alert">{sessionsError.message}</p>{/if}
+							{#if nextCursor}
+								<div class="load-more-bar">
+									<button type="button" class="action-btn" disabled={sessionsLoading} onclick={loadMoreSessions}>
+										{sessionsLoading ? 'Loading...' : sessionsError ? 'Retry' : 'Load next 50'}
+									</button>
+									<span class="mute">
+										Showing {loaded.length} of {summary.counts.sessions}
+									</span>
+								</div>
+							{/if}
+						</details>
+					{/if}
 				{/if}
 			</section>
-		</div>
 
-		<aside id="sec-proposals" class="workspace-side" aria-label="Stale issues and proposed tracker updates">
-			<section class="surface-panel" aria-labelledby="stale-heading">
+			<section id="sec-proposals" class="surface-panel" aria-labelledby="proposals-heading">
 				<div class="panel-head">
-					<h2 id="stale-heading">Stale issues</h2>
-					<span class="panel-meta">{summary.counts.staleIssues} of {summary.counts.issues}</span>
+					<h2 id="proposals-heading">Stale issues &amp; drafts</h2>
+					<span class="panel-meta">Read-only · {plural(summary.counts.proposals, 'draft')}</span>
 				</div>
-				{#if summary.counts.staleIssues === 0}
-					<p class="empty-state">No stale issues flagged.</p>
-				{:else}
-					<details
-						class="group-toggle"
-						ontoggle={(e) => openStale((e.currentTarget as HTMLDetailsElement).open)}
-					>
-						<summary>Show {plural(summary.counts.staleIssues, 'stale issue')}</summary>
-						{#if !staleSlot || staleSlot.state === 'loading'}
-							<p class="loading-note">Loading stale issues...</p>
-						{:else if staleSlot.state === 'error'}
-							<p class="error-state" role="alert">{staleSlot.error.message}</p>
-						{:else}
-							<div class="stale-reasons-grid">
-								<div class="stale-stat">
-									<span class="stale-stat-num">{staleSlot.value.counts.merged}</span>
-									<span class="stale-stat-lbl">open, work merged</span>
-								</div>
-								<div class="stale-stat">
-									<span class="stale-stat-num">{staleSlot.value.counts.inactive}</span>
-									<span class="stale-stat-lbl">quiet {staleSlot.value.staleIssueDays}d+</span>
-								</div>
-								<div class="stale-stat">
-									<span class="stale-stat-num">{staleSlot.value.counts.drift}</span>
-									<span class="stale-stat-lbl">text no longer fits</span>
-								</div>
+				{#await stale then result}
+					{#if result?.ok}
+						<div class="stale-reasons-grid">
+							<div class="stale-stat reason-merged"><strong>{result.value.counts.merged}</strong> Merged</div>
+							<div class="stale-stat reason-inactive">
+								<strong>{result.value.counts.inactive}</strong> Quiet {result.value.staleIssueDays}d+
 							</div>
+							<div class="stale-stat reason-drift"><strong>{result.value.counts.drift}</strong> Text drift</div>
+						</div>
+						<details class="group-toggle">
+							<summary>Show {plural(result.value.items.length, 'stale issue')}</summary>
 							<ul class="stale-quick-list">
-								{#each staleSlot.value.items as iss (`${iss.repo}#${iss.number}`)}
-									{@const href = safeHref(iss.href)}
-									{@const label = iss.repo ? `${iss.repo}#${iss.number}` : `#${iss.number}`}
+								{#each result.value.items as issue}
 									<li class="stale-quick-item">
-										{#if href}
-											<a
-												class="issue-num-link"
-												{href}
-												target={isExternalHref(href) ? '_blank' : undefined}
-												rel={isExternalHref(href) ? 'noopener noreferrer' : undefined}
-											>
-												{label}
-											</a>
-										{:else}
-											<span class="issue-num-plain">{label}</span>
-										{/if}
-										{#if iss.stale}
-											<span class="stale-quick-reason">{iss.stale.reason}</span>
-										{/if}
+										<IssueLink href={issue.href} repo={issue.repo} number={issue.number} />
+										{issue.stale?.reason ?? ''}
 									</li>
 								{/each}
 							</ul>
-						{/if}
-					</details>
-				{/if}
-			</section>
-
-			<section class="surface-panel" aria-labelledby="proposals-heading">
-				<div class="panel-head">
-					<h2 id="proposals-heading">Proposed tracker updates</h2>
-					<span class="panel-meta">
-						{plural(summary.counts.proposals, 'draft')} for {plural(summary.counts.staleIssues, 'stale issue')}
-					</span>
-				</div>
-				<div class="readonly-banner">
-					<strong>Read-only view.</strong> Nothing is posted from this page; a coordinator posts a draft only on your
-					word.
-				</div>
-				{#if summary.counts.proposals === 0}
-					<p class="empty-state">No proposed tracker updates.</p>
-				{:else}
-					<details
-						class="group-toggle"
-						ontoggle={(e) => openProposals((e.currentTarget as HTMLDetailsElement).open)}
-					>
-						<summary>Show {plural(summary.counts.proposals, 'draft')}</summary>
-						{#if !proposalsSlot || proposalsSlot.state === 'loading'}
-							<p class="loading-note">Loading proposals...</p>
-						{:else if proposalsSlot.state === 'error'}
-							<p class="error-state" role="alert">{proposalsSlot.error.message}</p>
-						{:else}
-							<ol class="proposal-list">
-								{#each proposalsSlot.value.items as prop (prop.id)}
-									{@const km = proposalKindMeta(prop.kind)}
-									{@const href = safeHref(prop.issueHref)}
-									<li class="proposal-card">
-										<div class="prop-top">
-											<span class="prop-kind {km.cls}">{km.label}</span>
-											<span>
-												<span class="mini-repo-tag">{prop.repo}</span>
-												{#if href}
-													<a
-														class="issue-num-link"
-														{href}
-														target={isExternalHref(href) ? '_blank' : undefined}
-														rel={isExternalHref(href) ? 'noopener noreferrer' : undefined}
-													>
-														#{prop.issueNumber}
-													</a>
-												{:else}
-													<span class="issue-num-plain">#{prop.issueNumber}</span>
-												{/if}
-											</span>
-										</div>
-										<p class="prop-title">{prop.issueTitle}</p>
-										<p class="prop-reason">
-											Reason: {prop.staleReason}
-											<SourceRef source={prop.evidence} />
-										</p>
+						</details>
+					{:else if !result}
+						<p class="empty-state">No stale issues flagged.</p>
+					{:else}
+						<p class="error-state">
+							Stale issues unavailable.
+							<button type="button" class="action-btn" onclick={() => stale = listTravelrStaleIssues()}>Retry</button>
+						</p>
+					{/if}
+				{/await}
+				{#await proposals}
+					<p class="loading-note">Loading drafts...</p>
+				{:then result}
+					{#if result && !result.ok}
+						<p class="error-state" role="alert">
+							Cannot load drafts. {result.error.message}
+							<button type="button" class="action-btn" onclick={() => proposals = listTravelrProposals()}>Retry</button>
+						</p>
+					{:else if result?.ok && result.value.items.length}
+						<ol class="proposal-list">
+							{#each result.value.items as prop (prop.id)}
+								<li class="proposal-card">
+									<div class="prop-top">
+										<span class="prop-kind" class:kind-close={prop.kind === 'close with evidence'}
+											class:kind-rewrite={prop.kind === 'new text'}>{prop.kind}</span>
+										<IssueLink href={prop.issueHref} repo={prop.repo} number={prop.issueNumber} />
+										<SourceRef source={prop.evidence} />
+									</div>
+									<details class="group-toggle">
+										<summary>{prop.issueTitle || 'Read draft'}</summary>
+										<p class="prop-reason">Reason: {prop.staleReason}</p>
 										<blockquote class="prop-draft">{prop.draftLines}</blockquote>
-									</li>
-								{/each}
-							</ol>
-						{/if}
-					</details>
-				{/if}
+									</details>
+								</li>
+							{/each}
+						</ol>
+						<p class="panel-meta">A coordinator posts a draft only on your word.</p>
+					{:else}
+						<p class="empty-state">No proposed tracker updates.</p>
+					{/if}
+				{/await}
 			</section>
-		</aside>
+		</div>
+		<InitiativeInspector initiatives={summary.initiatives} {selected} {inspect} staleIssueDays={summary.staleIssueDays} />
 	</div>
+
+	<section id="sec-repos" class="surface-panel" aria-labelledby="repos-heading">
+		<div class="panel-head">
+			<h2 id="repos-heading">Repositories and stage tracks</h2>
+			<a href="/travelr/repos">All repositories</a>
+			<span class="panel-meta">
+				{plural(summary.counts.repos, 'repository', 'repositories')} ·
+				{plural(summary.counts.workstreams, 'workstream')} ·
+				{plural(summary.counts.issues, 'issue record')}
+			</span>
+		</div>
+
+		{#if summary.repos.length === 0}
+			<p class="empty-state">No repositories recorded yet.</p>
+		{:else}
+			<div class="repo-list">
+				{#each summary.repos as repo (repo.name)}
+					{@const cardSlot = repoCards[repo.name]}
+					<article class="repo-card" class:update-failed={repo.isFailed}>
+						<div class="card-head">
+							<div class="card-ident">
+								<h3 class="card-name">
+									<a href="/travelr/repos/{encodeURIComponent(repo.name)}">{repo.name}</a>
+								</h3>
+								{#if repo.isFailed}
+									<span class="repo-status-pill failed">Update failed</span>
+								{:else if repo.isQuiet}
+									<span class="repo-status-pill quiet">
+										Quiet · {repo.lastSessionAt ? formatCompactAge(repo.lastSessionAt) : 'no session'}
+									</span>
+								{:else}
+									<span class="repo-status-pill active">Moved {formatAge(repo.lastSessionAt)}</span>
+								{/if}
+								{#if repo.staleCount > 0}
+									<span class="repo-stale-pill">{plural(repo.staleCount, 'stale issue')}</span>
+								{/if}
+								<span class="card-counts">
+									{plural(repo.workstreamCount, 'workstream')} ·
+									{#if cardSlot?.state === 'ok' && !hasIssueSnapshot(cardSlot.value.issuesRead)}
+										Issues unavailable
+									{:else}
+										{plural(repo.issueCount, 'issue record')}
+										{#if repo.unsortedIssueCount > 0} · {repo.unsortedIssueCount} unsorted{/if}
+									{/if}
+								</span>
+							</div>
+							<div class="card-meta-top">
+								{#each repo.hosts as host (host)}
+									<span class="host-chip">{host}</span>
+								{/each}
+								{#if repo.lastSessionAt}
+									<time datetime={repo.lastSessionAt} title="Last session {formatExact(repo.lastSessionAt)}">
+										Last session {formatAge(repo.lastSessionAt)}
+									</time>
+								{:else}
+									<span>No session recorded</span>
+								{/if}
+							</div>
+						</div>
+
+						<p class="card-next"><span class="field-label">Next</span>{repo.nextStep}</p>
+
+						<details
+							class="group-toggle repo-card-details"
+							ontoggle={(e) => openRepo(repo.name, (e.currentTarget as HTMLDetailsElement).open)}
+						>
+							<summary>Stage tracks and issues</summary>
+							{#if !cardSlot || cardSlot.state === 'loading'}
+								<p class="loading-note">Loading repository card...</p>
+							{:else if cardSlot.state === 'error'}
+								<p class="error-state" role="alert">
+									{cardSlot.error.message}
+									<button type="button" class="action-btn" onclick={() => openRepo(repo.name, true)}>Retry</button>
+								</p>
+							{:else}
+								<RepoCardBody card={cardSlot.value} />
+							{/if}
+						</details>
+					</article>
+				{/each}
+			</div>
+		{/if}
+	</section>
 {/if}

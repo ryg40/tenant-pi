@@ -133,17 +133,17 @@ class SeenMarks:
             rollout, users = self._load()
         return unseen(items, rollout, users.get(user, set()))
 
-    def mark(self, user, slug, items):
-        """Mark the artifact `slug` as opened by `user`. The marks of the user keep only the slugs of `items` (the
-        store now) that count at all: created after the rollout time. Nothing is written when nothing changes."""
+    def mark(self, user, slug, items, store=None):
+        """Mark a post-rollout artifact. Only a missing directory proves that an unrelated mark can go:
+        a metadata read can skip an artifact temporarily. A failed directory read aborts the write."""
         with self.lock:
             rollout, users = self._load()
-            present = {meta.get('slug') for meta in items
-                       if (parse_time(meta.get('createdAt')) or rollout) > rollout}
-            if slug not in present:
+            if not any(meta.get('slug') == slug and (parse_time(meta.get('createdAt')) or rollout) > rollout
+                       for meta in items):
                 return
             before = users.get(user, set())
-            after = (before & present) | {slug}
+            after = before.intersection(os.listdir(store)) if store is not None else before.copy()
+            after.add(slug)
             if after != before:
                 users[user] = after
                 self._write(rollout, users)

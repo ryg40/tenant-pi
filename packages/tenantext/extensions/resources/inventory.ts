@@ -333,17 +333,22 @@ export function resolveFrom(input: string, baseDir: string, homeDir: string): st
 	return isAbsolute(path) ? resolve(path) : resolve(baseDir, path);
 }
 
-const NON_LOCAL = /^(npm:|git:|github:|https?:|ssh:|builtin:)/;
+const OTHER_NON_LOCAL = /^(git:|github:|https?:|ssh:|builtin:)/;
+
+/** Pi checks the literal prefix before trimming. The version of an npm alias can contain more @ signs. */
+export function piNpmSource(source: string) {
+	if (!source.startsWith("npm:")) return undefined;
+	const spec = source.slice(4).trim();
+	const match = spec.match(/^(@?[^@]+)(?:@(.+))?$/);
+	return { name: match?.[1] ?? spec, version: match?.[2] };
+}
 
 /** Where a package source is installed below the scope directory. `undefined` when the source cannot be read. */
 export function packageRoot(source: string, baseDir: string, homeDir: string): { type: "npm" | "git" | "local"; root: string; identity: string } | undefined {
+	const npm = piNpmSource(source);
+	if (npm) return { type: "npm", root: join(baseDir, "npm", "node_modules", npm.name), identity: `npm:${npm.name}` };
 	const trimmed = source.trim();
-	if (trimmed.startsWith("npm:")) {
-		const spec = trimmed.slice(4).trim();
-		const name = spec.match(/^(@?[^@]+(?:\/[^@]+)?)(?:@(.+))?$/)?.[1] ?? spec;
-		return { type: "npm", root: join(baseDir, "npm", "node_modules", name), identity: `npm:${name}` };
-	}
-	if (!NON_LOCAL.test(trimmed)) {
+	if (!OTHER_NON_LOCAL.test(trimmed)) {
 		const root = resolveFrom(trimmed, baseDir, homeDir);
 		return { type: "local", root, identity: `local:${root}` };
 	}

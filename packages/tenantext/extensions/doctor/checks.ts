@@ -2,6 +2,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { agentDir } from "../../src/agent-dir.ts";
+import { hasHarness } from "../../src/edition.ts";
 import { readAnthropicMeter } from "../anthropic-usage/reader.ts";
 import { readCodexMeter } from "../codex-accounts/reader.ts";
 import { hasGoogleLogin, PROVIDER as GOOGLE_PROVIDER } from "../google-ultra-usage/detect.ts";
@@ -21,7 +22,7 @@ export interface Fix { description: string; apply: () => void }
 export interface Check { id: string; status: CheckStatus; message: string; fix?: Fix }
 export interface DoctorOptions {
 	dir?: string;
-	/** Working directory for the project's wiki settings. Defaults to process.cwd(). */
+	/** Working directory for project settings. Defaults to process.cwd(). */
 	cwd?: string;
 	env?: NodeJS.ProcessEnv;
 	/** Pi's stored credential for a provider. Defaults to reading `auth.json`. */
@@ -91,7 +92,7 @@ export async function runChecks(options: DoctorOptions = {}): Promise<Check[]> {
 
 	checks.push(...wikiEmbeddingChecks({ dir, cwd: options.cwd ?? process.cwd(), env, home: options.home }));
 	checks.push(...await computerUseChecks({ dir, env }));
-	checks.push(...macosComputerUseChecks({ dir, env }));
+	checks.push(...macosComputerUseChecks({ dir, env, home: options.home, cwd: options.cwd }));
 	checks.push(...await herdrChecks({ dir, env, home: options.home, run: options.runCommand }));
 
 	add("git", await which("git") ? "ok" : "warn", await which("git") ? "git is on PATH." : "git is not on PATH. The footer repository row stays empty.");
@@ -140,7 +141,7 @@ export async function runChecks(options: DoctorOptions = {}): Promise<Check[]> {
 	else if (anthropic.source) {
 		const windows = anthropic.windows.map(w => `${w.label} ${Math.round(w.remainingPercent)}%`).join(", ");
 		add("anthropic", "ok", `Anthropic meter: ${anthropic.source.label}${anthropic.plan ? `, plan ${anthropic.plan}` : ""}, ${windows}.`);
-	} else if (!anthropic.tried.length) add("anthropic", "info", "No active Anthropic subscription login found. The Claude meter stays hidden. Log in with Claude Code or use /login anthropic.");
+	} else if (!anthropic.tried.length) add("anthropic", "info", `No active Anthropic subscription login found. The Claude meter stays hidden. ${hasHarness("claude") ? "Log in with Claude Code or use" : "Use"} /login anthropic.`);
 	else add("anthropic", "warn", `An Anthropic login is present, but the usage endpoint gave no reading (${anthropic.tried.join("; ")}). ${anthropic.settings.mode === "on" ? "The footer shows an error chip." : "The Claude meter stays hidden."}`);
 	if (!await which("gh")) add("gh", "info", "GitHub CLI is not on PATH. It is one optional Copilot credential source.");
 

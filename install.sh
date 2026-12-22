@@ -47,13 +47,19 @@ With no options, choose a profile and modules in a terminal.
   --dry-run            Preview the changes before approval.
   --yes                Approve the plan, but not the separate choices below.
   --replace-alias      Approve replacing a conflicting profile command.
+HELP
+      # The Claude Code options are in the full edition only (claude_edition below). The core edition ignores them.
+      [ ! -f "$(dirname "$0")/packages/tenantext/skills/herdr/scripts/harness_claude.py" ] || cat <<'HELP'
   --claude-plugin      Approve the computer-use plugin for Claude Code on Linux.
   --claude-aws         Approve the AWS plugins for Claude Code.
+HELP
+      cat <<'HELP'
   --adopt-aws          Move existing AWS entries to the kit version.
   --dummies            Turn on DUMMIES reports for Pi.
   -h, --help           Show this help and exit.
 
-Warning: Selecting computer-use, computer-use-macos or all with --with approves desktop control.
+Warning: --with computer-use or --with computer-use-macos approves desktop control.
+Warning: --with all includes computer-use on Linux. It excludes computer-use-macos on macOS.
 HELP
       exit 0 ;;
     --inventory) inventory=yes; shift ;;
@@ -80,6 +86,15 @@ HELP
 done
 case ${HOME:-} in /*) ;; *) fail "HOME must be set to an absolute path" ;; esac
 kit=$(cd "$(dirname "$0")" && pwd -P)
+# The edition comes from the two marker files of the herdr skill only (the rule of packages/servr/server/edition.py):
+# harness_claude.py for the Claude Code steps, harness_agy.py for agy. The core edition has neither
+# (scripts/editions/core.txt), so it asks no Claude Code question and writes nothing below ~/.claude. A folder test
+# is no proof: a pull that removes the tracked files of packages/tenantext/claude-code or packages/agy keeps the
+# folder when it holds an ignored file. scripts/kit_inventory.py and packages/tenantext/skills/herdr/install.sh test
+# the same markers.
+herdr_markers=$kit/packages/tenantext/skills/herdr/scripts
+claude_edition=no; [ ! -f "$herdr_markers/harness_claude.py" ] || claude_edition=yes
+agy_edition=no; [ ! -f "$herdr_markers/harness_agy.py" ] || agy_edition=yes
 # With a terminal, the user chooses the profile on a screen: a known profile for an upgrade, or a new name. The
 # conditions are those of the module screen below. Without a terminal, and after an error of the screen, the
 # questions follow.
@@ -123,24 +138,28 @@ if [ "$mode" = upgrade ]; then
   done
 fi
 if [ -z "$name" ]; then ask "Name of $mode profile:"; name=$answer; fi
-# Each platform offers its own computer-use module: computer-use on Linux, computer-use-macos on macOS.
-desktop_module=computer-use
-[ "$(uname -s)" = Darwin ] && desktop_module=computer-use-macos
-# all means every optional module of this platform; it stands alone.
-optional_modules=wiki,hermes,mcp-codemode,$desktop_module,okknow,servr,heliumpublic,walkr,memory
+# The Mac extension has no per-action confirmation. Offer it separately from all.
+all_modules=wiki,hermes,mcp-codemode
+manual_modules=memory-search,agent-mail,confluence
+if [ "$(uname -s)" = Darwin ]; then
+  manual_modules=computer-use-macos,$manual_modules
+else
+  all_modules=$all_modules,computer-use
+fi
+all_modules=$all_modules,okknow,servr,heliumpublic,walkr,memory
 # agy is a module for another harness (Antigravity CLI), so all leaves it out. all leaves out
 # memory-search too: its tool guidelines go into each prompt, and its main store openviking is a manual module.
 # all leaves out agent-mail at first: its hooks run a tracker check in each session.
 # all leaves out confluence: it needs a command that the user installs and an account of a remote service.
 # The AWS rows: the components of config/manifest.json with a git source (scripts/kit_aws.py). all leaves them out.
 aws_modules=aws-core,aws-agents,aws-data-analytics,aws-agents-for-devsecops,aws-startup-advisor,aws-emulator
-manual_modules="memory-search, agent-mail, confluence"
-[ -d "$kit/packages/agy" ] && manual_modules="$manual_modules, agy"
+[ "$agy_edition" = yes ] && manual_modules=$manual_modules,agy
+optional_modules=$all_modules,$manual_modules
 # The checks of a --with value that ask nothing and write nothing. A refused platform exits before the first write.
 check_modules() {
   case ,$modules, in
-    ,all,) modules=$optional_modules ;;
-    *,all,*) fail "all stands alone; use $optional_modules, $manual_modules, $aws_modules, all or none" ;;
+    ,all,) modules=$all_modules ;;
+    *,all,*) fail "all stands alone; use $optional_modules, $aws_modules, all or none" ;;
   esac
   # The memory viewer is a section of servr, the local server of the servr module.
   case ,$modules, in
@@ -161,7 +180,7 @@ check_modules() {
   esac
   # agy is in the full edition only: a clone without the agy package (the core edition) refuses it before a write.
   case ,$modules, in
-    *,agy,*) [ -d "$kit/packages/agy" ] || fail "agy is not in this edition" ;;
+    *,agy,*) [ "$agy_edition" = yes ] || fail "agy is not in this edition" ;;
   esac
   case ,$modules, in
     *,computer-use,*) [ "$(uname -s)" = Linux ] || fail "computer-use supports Linux only. On macOS use computer-use-macos; see docs/guides/modules.md#computer-use" ;;
@@ -228,16 +247,18 @@ if [ -z "$modules" ] && [ "$ui" != plain ] && [ "$approved" != yes ] &&
         [ -z "$claude_aws" ] || set -- "$@" --claude-aws
         [ "$adopt" = no ] || set -- "$@" --adopt-aws
         [ -z "$runtime_choice" ] || set -- "$@" --runtime "$runtime_choice"
-        # A clone without the agy package (the core edition) has no agy: the screen leaves out its item.
+        # A clone without the agy marker or the Claude Code marker (the core edition) has no agy and no Claude Code
+        # plugin: the screen leaves out their items, as edition_absent of scripts/kit_inventory.py does.
         tui_hide=
-        [ -d "$kit/packages/agy" ] || tui_hide=agy
+        [ "$agy_edition" = yes ] || tui_hide=agy
+        [ "$claude_edition" = yes ] || tui_hide=${tui_hide:+$tui_hide,}claude-code-plugin,claude-aws-plugins
         # Ctrl-C ends the run as q does. The screen restores the terminal first; the trap runs after it exits.
         trap 'fail "cancelled"' INT
         if ! profile_state=$(python3 "$kit/scripts/kit_inventory.py" "$@"); then
           echo 'tui:     the inventory did not run (see the line above), so the plain questions follow' >&2
         elif selection=$(printf '%s\n' "$profile_state" |
             python3 "$kit/scripts/kit_tui.py" --inventory - --catalog "$kit/config/catalog.json" --no-remove --hide "$tui_hide" \
-              --choices "$optional_modules,memory-search,agent-mail,confluence,agy,$aws_modules" \
+              --choices "$optional_modules,$aws_modules" \
               --requires aws-agents=aws-core --requires aws-data-analytics=aws-core \
               --requires aws-agents-for-devsecops=aws-core --requires aws-startup-advisor=aws-core \
               --runtime "${runtimes%%,*}" --runtimes "$runtimes" -- python3 "$kit/scripts/kit_inventory.py" "$@"); then
@@ -260,7 +281,7 @@ print(",".join(name for name in data["consent"] if name in known and name in dat
                and name not in ("computer-use", "computer-use-macos")))
 # DUMMIES is active in the profile: its block is there and the Pi switch is on.
 print("on" if "dummies" in data["enable"] else "")
-' "$optional_modules,memory-search,agent-mail,confluence,agy,$aws_modules") || fail "the selection of the screen is not valid"
+' "$optional_modules,$aws_modules") || fail "the selection of the screen is not valid"
           modules=$(printf '%s\n' "$parsed" | sed -n 1p)
           [ -n "$runtime_choice" ] || runtime_choice=$(printf '%s\n' "$parsed" | sed -n 2p)
           tui_consent=$(printf '%s\n' "$parsed" | sed -n 3p)
@@ -276,7 +297,7 @@ print("on" if "dummies" in data["enable"] else "")
       fi ;;
   esac
 fi
-if [ -z "$modules" ]; then ask "Optional modules [$optional_modules, $manual_modules, $aws_modules, all or none]:"; modules=$answer; asked=yes; fi
+if [ -z "$modules" ]; then ask "Optional modules [$optional_modules, $aws_modules, all or none]:"; modules=$answer; asked=yes; fi
 check_modules
 # A module that needs consent and that the screen turned on gets an explicit yes here. A no cancels the run.
 if [ -n "$tui_consent" ]; then
@@ -293,9 +314,9 @@ case ,$modules, in
 esac
 case ,$modules, in
   *,computer-use-macos,*)
-    # --with computer-use-macos is the yes to desktop control. The install starts no driver and requests no grant.
+    # --with computer-use-macos approves desktop control. Setup installs the helper but does not start it.
     if [ "$asked" = yes ]; then
-      ask_yes_no 'computer-use-macos lets the agent read your screen and send input to your Mac. Screenshots, accessibility text and typed text go to the model provider. Cua Driver sends telemetry by default. macOS asks for the grants at the first desktop tool call. Install it? [yes/no]:'
+      ask_yes_no 'computer-use-macos allows desktop and browser control without per-action confirmation on macOS 14 or later. Browser tools can run JavaScript. Screenshots, screen text and typed text can reach the model provider. Setup can replace pi-computer-use.app. Pi can request Accessibility and Screen Recording at startup in terminal UI and RPC modes. Install it? [yes/no]:'
       [ "$answer" = yes ] || fail "cancelled"
     fi ;;
 esac
@@ -332,7 +353,7 @@ except (ValueError, OSError, RuntimeError) as error:
     sys.exit("install: " + str(error))
 PY
 ) || exit 2
-export kit mode name shell modules runtime_choice runtime replace dummies plugin optional_modules claude_aws adopt aws_modules
+export kit mode name shell modules runtime_choice runtime replace dummies plugin optional_modules claude_aws adopt aws_modules claude_edition
 # Python handles JSON and shell quoting; prompts remain plain POSIX sh.
 helper() {
 dry_run=$dry_run python3 - "$1" <<'PY'
@@ -350,8 +371,8 @@ import tempfile
 PLUGIN = 'computer-use-linux@computer-use-linux'
 # The Claude Code plugin of the kit, from the folder marketplace packages/tenantext of the clone.
 TENANTEXT_PLUGIN = 'tenantext@tenantext'
-# The settings that install.sh writes for computer-use-macos: the bundled driver, the core tools, both confirmations.
-MACOS_DESKTOP_DEFAULTS = {'mode': 'bundled', 'toolProfile': 'core', 'confirmAppLaunch': True, 'confirmDangerousActions': True}
+# Block foreground retries, not all input. The package has no tool profile or confirmation settings.
+MACOS_DESKTOP_DEFAULTS = {'browser_use': False, 'headless': True}
 
 
 def fail(message):
@@ -428,7 +449,7 @@ try:
     aws_names = os.environ['aws_modules'].split(',')
     if any(module not in ('wiki', 'hermes', 'mcp-codemode', 'computer-use', 'computer-use-macos', 'okknow', 'servr', 'heliumpublic', 'walkr', 'memory', 'memory-search', 'agent-mail', 'confluence', 'questions', 'agy', *aws_names)
            for module in modules):
-        fail('unknown optional module; use ' + os.environ['optional_modules'] + ', memory-search, agent-mail, confluence, agy, ' + os.environ['aws_modules'] + ', all or none')
+        fail('unknown optional module; use ' + os.environ['optional_modules'] + ', ' + os.environ['aws_modules'] + ', all or none')
     # The launcher ~/.local/bin/<name> would take the place of the wrapper link confluence-kit or of the command
     # confluence of confluence-cli. The plan is the first helper action, so the refusal comes before the first write.
     if 'confluence' in modules and shell != 'none' and name in ('confluence', 'confluence-kit'):
@@ -485,6 +506,7 @@ try:
     herdr_prompt_links = {profile / 'prompts' / (prefix + command + '.md'): kit / 'packages/tenantext' / folder / (command + '.md')
                           for command in ('handoff_coordinator', 'spawn_agent', 'free-review')
                           for prefix, folder in (('', 'skills/herdr/commands'), ('tenantext:', 'shared/commands'))}
+    herdr_link_targets = {herdr_role_set_link: herdr_role_set_script, **herdr_prompt_links}
     choice = os.environ['runtime_choice']
     runtime = Path(os.environ['runtime'])
     tenantext_package = kit / 'packages/tenantext'
@@ -584,7 +606,7 @@ esac'''
     settings = json.loads(settings_path.read_text()) if settings_path.exists() else defaults
     before = json.loads(json.dumps(settings))
     # The built-in Pi theme of the template gives the reply colors of the kit: amber headings, violet inline code.
-    # An upgrade adds it when the key is absent; a theme that the user set stays, as the pi-computer-use values do.
+    # An upgrade adds it when the key is absent; a theme that the user set stays.
     theme = settings.setdefault('theme', defaults['theme'])
     packages = settings.setdefault('packages', [])
     if not isinstance(packages, list):
@@ -599,7 +621,8 @@ esac'''
         tail = '/packages/' + Path(desired).name
         for index, entry in enumerate(packages):
             source = entry.get('source') if isinstance(entry, dict) else entry
-            if not isinstance(source, str):
+            # An npm version can end in a path that looks like a kit directory.
+            if not isinstance(source, str) or source.startswith('npm:'):
                 continue
             resolved = (profile / source).resolve()
             if source == desired or resolved == Path(desired).resolve() or source.rstrip('/').endswith(tail):
@@ -610,13 +633,50 @@ esac'''
                     packages[index] = desired
         if not found:
             packages.append(desired)
-    if 'computer-use-macos' in modules:
-        # The safe defaults of the macOS desktop extension; a value that the user set stays.
-        desktop = settings.setdefault('pi-computer-use', {})
-        if not isinstance(desktop, dict):
-            fail('settings pi-computer-use must be an object')
-        for key, value in MACOS_DESKTOP_DEFAULTS.items():
-            desktop.setdefault(key, value)
+    legacy_macos = None
+    if 'computer-use-macos' in modules and action in ('plan', 'profile'):
+        from scripts import kit_inventory
+        # Upstream can recursively replace the destination. Grant attribution also needs this bundle name.
+        override = os.environ.get('PI_COMPUTER_USE_HELPER_APP_PATH', '').strip(kit_inventory.JS_SPACE)
+        if override and (not Path(override).is_absolute() or Path(override).name != 'pi-computer-use.app'):
+            fail('PI_COMPUTER_USE_HELPER_APP_PATH must name an absolute path to pi-computer-use.app')
+        desktop_path = profile / 'extensions/pi-computer-use.json'
+        # check_macos_sources checks the npm path below the profile, including the install destination.
+        folder = desktop_path.parent
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+            fail('expected a profile directory, not a link or file: ' + str(folder))
+        if desktop_path.is_symlink() or (desktop_path.exists() and not desktop_path.is_file()):
+            fail('expected a regular file, not a link or special file: ' + str(desktop_path))
+        desktop_raw = kit_aws.content(desktop_path)
+        desktop = json.loads(desktop_raw.decode('utf-8')) if desktop_raw is not None else {}
+        # Upstream reads either the top-level object or its computer_use object, not settings.json.
+        values = desktop.get('computer_use', desktop) if isinstance(desktop, dict) else None
+        if not isinstance(values, dict):
+            fail('expected a desktop settings object in ' + str(desktop_path))
+        # Match parseBoolean in the package's src/config.ts. Invalid values select upstream defaults.
+        def valid_desktop_boolean(value):
+            if isinstance(value, str):
+                return value.strip(kit_inventory.JS_SPACE).lower() in (
+                    '1', 'true', 'yes', 'on', 'enabled', '0', 'false', 'no', 'off', 'disabled')
+            return value in (0, 1)  # JSON booleans and the numbers 0 and 1
+
+        desktop_missing = [key for key in MACOS_DESKTOP_DEFAULTS if not valid_desktop_boolean(values.get(key))]
+        for key in desktop_missing:
+            values[key] = MACOS_DESKTOP_DEFAULTS[key]
+        # JSON.parse rejects a non-finite token anywhere in the file, even in an unrelated key.
+        desktop_json = json.dumps(desktop, indent=kit_aws.json_indent(desktop_raw), allow_nan=False) + '\n'
+        desktop_component = manifest['components']['computer-use-macos']
+        desktop_spec = desktop_component['source']['spec']
+        replacement = kit_inventory.npm_parts(desktop_spec)[0]
+        kit_inventory.check_macos_sources(before.get('packages', []), profile, desktop_component)
+        legacy_macos, _ = kit_inventory.npm_entry(packages, kit_inventory.LEGACY_MACOS_PACKAGE)
+        disable_replacement = False
+        if legacy_macos is not None and os.environ.get('INSTALL_SKIP_PACKAGES') != '1':
+            # A filter on dist/index.js does not match the new entry point. Keep a disabled extension off.
+            existing, _ = kit_inventory.npm_entry(packages, replacement)
+            disable_replacement = existing is None and not kit_inventory.macos_extension_enabled(legacy_macos, profile)
+            if disable_replacement:
+                packages.append({'source': 'npm:' + desktop_spec, 'extensions': []})
     adapter_path = profile / 'mcp-adapter.json'
     native_path = profile / 'mcp.json'
     adapter_on = any(map(mcp_to_native.is_adapter, packages))
@@ -629,6 +689,8 @@ esac'''
     models = (kit / 'config/models.example.json').read_text()
     # Claude Code gets the skills that the manifest declares for the package, not each folder with a SKILL.md.
     folder = home / '.claude/skills'
+    # The Claude Code steps of the full edition (claude_edition of the shell part); the core edition has none.
+    claude_edition = os.environ.get('claude_edition') == 'yes'
     skills = [kit / 'packages/tenantext' / item for component in manifest['components'].values()
               if component['source'] == {'kind': 'tree', 'path': 'packages/tenantext'}
               for item in component['resources']['skills']]
@@ -721,8 +783,40 @@ esac'''
         return [dest for dest, src in agent_mail_files.items()
                 if dest.is_symlink() or not dest.is_file() or dest.read_bytes() != src.read_bytes()]
 
+    def herdr_skill(folder):
+        # The files of a Herdr skill (in a kit or an installed skill copy): its SKILL.md with the name herdr and its scripts.
+        try:
+            head = (folder / 'SKILL.md').read_text(encoding='utf-8').split('\n---', 1)[0]
+        except (OSError, UnicodeDecodeError):
+            return False
+        return '\nname: herdr\n' in head + '\n' and all((folder / 'scripts' / name).is_file()
+                                                       for name in ('_common.py', 'role_set.py', 'spawn.py'))
+
+    def other_kit_link(link):
+        # The core edition uses its own copy: a link to the same file of another kit (a full one, or an older one
+        # without marker files) can start other harnesses, so the core replaces it. The resolved target decides, through
+        # each link on the way (also the installed skill path that the skill installer gives): it is that file of a
+        # folder with the files of a Herdr skill. A link to another file, at a lookalike path too, or a dangling link stays.
+        target = herdr_link_targets.get(link)
+        if claude_edition or target is None or not link.is_symlink():
+            return False
+        try:
+            given = link.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return False
+        skill_root = kit / 'packages/tenantext/skills/herdr'
+        tail = (target.relative_to(skill_root) if target.is_relative_to(skill_root)
+                else target.relative_to(kit / 'packages/tenantext')).parts
+        if given.parts[-len(tail):] != tail:
+            return False
+        root = given.parents[len(tail) - 1]
+        # The copy of the Pi commands in packages/tenantext/shared belongs to the skill in packages/tenantext/skills/herdr.
+        return herdr_skill(root.parent / 'skills/herdr' if root.name == 'shared' and root.parent.name == 'tenantext'
+                           else root)
+
     def herdr_link_state(link):
-        # Make or replace only a link into this kit (also dangling); keep another command, prompt or link.
+        # Make or replace only a link into this kit (also dangling), in the core also a link of another kit
+        # (other_kit_link); keep another command, prompt or link.
         if not link.exists() and not link.is_symlink():
             return None
         if link.is_symlink():
@@ -731,6 +825,8 @@ esac'''
                     return None
             except (OSError, RuntimeError):
                 pass
+            if other_kit_link(link):
+                return None
         return 'skipped: ' + str(link) + ' exists and is not a link of this kit'
 
     def herdr_prompts_state():
@@ -802,7 +898,7 @@ esac'''
             print(line)
         if settings_path.exists() and changed:
             print('Proposed settings.json change:')
-            for key in ('theme', 'packages', 'skills', 'pi-computer-use', 'extensions', 'defaultTools'):
+            for key in ('theme', 'packages', 'skills', 'extensions', 'defaultTools'):
                 if before.get(key) != settings.get(key):
                     print(key + ':')
                     print('- ' + json.dumps(before.get(key), ensure_ascii=True))
@@ -821,12 +917,19 @@ esac'''
             else:
                 print('mcp-codemode: after the installs, back up and remove unused adapter files from the profile npm folder')
         if 'computer-use-macos' in modules:
-            print('settings pi-computer-use: ' + json.dumps(settings['pi-computer-use'], ensure_ascii=True)
-                  + ' (no driver start and no macOS grant during the install)')
+            print('desktop: ' + str(desktop_path) + ' (keep valid values; use defaults for missing or invalid keys: '
+                  + (', '.join(key + '=' + json.dumps(values[key]) for key in sorted(desktop_missing)) or 'none') + ')')
+            print('desktop: setup can replace pi-computer-use.app; no helper start or macOS grants during install')
+            if legacy_macos is not None:
+                print('desktop: back up settings.json and remove npm:' + kit_inventory.LEGACY_MACOS_PACKAGE
+                      + ' after installing the replacement; keep the old settings block')
+                if disable_replacement:
+                    print('desktop: leave the replacement disabled because the old filter disables it or is unclear')
         if 'walkr' in modules:
             # Walkr has its own installer for the skills and the Pi prompts; the kit runs it after the profile step.
             print('walkr: package ' + str(kit / manifest['components']['walkr']['source']['path'])
-                  + ' (its setup writes the Walkr skills to ~/.claude, ~/.codex and ~/.agents, and the prompts to the profile)')
+                  + ' (its setup writes the Walkr skills to ' + ('~/.claude, ' if claude_edition else '')
+                  + '~/.codex and ~/.agents, and the prompts to the profile)')
             if (kit / 'packages/walkr/app/package.json').is_file():
                 print('walkr: app build (runs walkr build into packages/walkr/app/build/ when Node 24 and npm are available; keeps the classic page otherwise)')
         if 'memory' in modules:
@@ -870,7 +973,7 @@ esac'''
                   + (' (writes ' + ', '.join(dest.name for dest in changes) + ')' if changes else ' (unchanged)'))
             print('agent-mail: CLI link ' + str(agent_mail_link)
                   + (' (' + agent_mail_link_state() + ')' if agent_mail_link_state() else ''))
-            if (home / '.claude').is_dir():
+            if claude_edition and (home / '.claude').is_dir() and (agent_mail_package / 'claude-code').is_dir():
                 print('agent-mail: Claude Code plugin agent-mail@agent-mail with the check hooks'
                       + (' (install from ' + str(agent_mail_package) + ' when absent, else update)'
                          if shutil.which('claude') else ' skipped: no claude command on PATH'))
@@ -882,16 +985,16 @@ esac'''
         for line in aws_lines + kit_aws.plan_lines(home, profile, aws_rows, modules, os.environ.get('claude_aws') == 'yes',
                                                    adopt, skills=False):
             print(line)
-        if 'computer-use' in modules and (home / '.claude').is_dir() and shutil.which('claude'):
+        if claude_edition and 'computer-use' in modules and (home / '.claude').is_dir() and shutil.which('claude'):
             print('Claude Code plugin: ' + PLUGIN + (' (chosen)' if os.environ.get('plugin') == 'yes'
                                                       else ' (not chosen; --claude-plugin or a yes in a terminal is the yes)'))
-        if (home / '.claude').is_dir():
+        if claude_edition and (home / '.claude').is_dir() and (kit / 'packages/tenantext/claude-code').is_dir():
             print('Claude Code plugin: ' + TENANTEXT_PLUGIN
                   + (' (install from ' + str(kit / 'packages/tenantext') + ' when absent, else update)'
                      if shutil.which('claude') else ' skipped: no claude command on PATH'))
             if shutil.which('claude'):
                 claude_telemetry(home / '.claude/settings.json', plan=True)
-        if (home / '.claude').is_dir() or 'walkr' in modules:
+        if claude_edition and ((home / '.claude').is_dir() or 'walkr' in modules):
             found = list(claude_links())
             links = [dest.name for _, dest, skipped in found if not skipped]
             print('Claude skill links: ' + str(len(links)) + '\ntarget: ' + str(folder))
@@ -910,9 +1013,14 @@ esac'''
         # The switch backs up the profile before its first change, so it comes before the settings write.
         if convert_mcp:
             convert_step()
+        if 'computer-use-macos' in modules and desktop_missing:
+            desktop_path.parent.mkdir(exist_ok=True)
+            if desktop_raw is not None:
+                backup(desktop_path)
+            put(desktop_path, desktop_json, expect=desktop_raw)
+        if settings_path.exists() and (changed or legacy_macos is not None):
+            backup(settings_path)
         if not settings_path.exists() or changed:
-            if settings_path.exists():
-                backup(settings_path)
             put(settings_path, json.dumps(settings, indent=2) + '\n')
         if not models_path.exists():
             put(models_path, models)
@@ -925,6 +1033,11 @@ esac'''
             for spec in specs:
                 print('Installing: ' + spec, flush=True)
                 subprocess.run([str(runtime), 'install', spec], env=env, check=True)
+                if legacy_macos is not None and spec == 'npm:' + desktop_spec:
+                    # Pi matches npm packages by name. Installing a different name leaves the old one active.
+                    old = 'npm:' + kit_inventory.LEGACY_MACOS_PACKAGE
+                    print('Removing: ' + old, flush=True)
+                    subprocess.run([str(runtime), 'remove', old], env=env, check=True)
         if enable_codemode:
             # An install can bring back the adapter. Check the final npm tree and clean it up last.
             mcp_to_native.remove_adapter_npm(profile)
@@ -1143,7 +1256,7 @@ PY
 # nothing, so it comes before the plan and the dry-run exit.
 case ,$modules, in
   *,computer-use,*)
-    if [ ! -d "$HOME/.claude" ]; then
+    if [ "$claude_edition" != yes ] || [ ! -d "$HOME/.claude" ]; then
       plugin=
     elif ! command -v claude >/dev/null 2>&1; then
       echo "plugin:  no claude command on PATH, so no Claude Code plugin"
@@ -1166,8 +1279,12 @@ for row in $(printf '%s\n' "$aws_modules" | tr , ' '); do
   case ,$modules, in *,"$row",*) aws_chosen=$aws_chosen${aws_chosen:+,}$row ;; esac
 done
 # Decide on the kit plugin before approval. Walkr can create ~/.claude later in this run.
+# The core edition has no Claude Code step (claude_edition): no telemetry, no plugin and no AWS plugin question.
 claude_setup=yes
-if [ ! -d "$HOME/.claude" ]; then
+if [ "$claude_edition" != yes ]; then
+  claude_setup=no
+  claude_aws=
+elif [ ! -d "$HOME/.claude" ]; then
   claude_setup=no
   echo 'Claude Code telemetry: skipped: no ~/.claude directory'
   claude_aws=
@@ -1357,10 +1474,10 @@ PY
     fi
     if [ "$walkr_failed" = no ]; then
       node --input-type=module -e '
-        const [setup, home, profile] = process.argv.slice(1);
+        const [setup, home, profile, claude] = process.argv.slice(1);
         const { installSkills } = await import(setup);
-        for (const line of installSkills(home, { global: true, home, piAgentDir: profile })) console.log("walkr:   " + line);
-      ' "$walkr_dir/src/setup.js" "$HOME" "$profile" || walkr_failed=yes
+        for (const line of installSkills(home, { global: true, home, piAgentDir: profile, claude: claude === "yes" })) console.log("walkr:   " + line);
+      ' "$walkr_dir/src/setup.js" "$HOME" "$profile" "$claude_edition" || walkr_failed=yes
     fi
     if [ "$walkr_failed" = no ] && [ "${INSTALL_SKIP_PACKAGES:-}" != 1 ] && [ -f "$walkr_dir/app/package.json" ]; then
       walkr_build_rc=0
@@ -1434,7 +1551,7 @@ if [ "$claude_setup" = yes ]; then
   helper claude-telemetry || exit 1
 fi
 plugin_failed=no
-if [ "$plugin" = yes ]; then
+if [ "$plugin" = yes ] && [ "$claude_edition" = yes ]; then
   # Target live ~/.claude and ~/.claude.json even if run inside a slot session (CLAUDE_CONFIG_DIR set).
   # On a rerun the marketplace exists and its add can fail; continue only when the list names it.
   if (unset CLAUDE_CONFIG_DIR; claude plugin marketplace add agent-sh/computer-use-linux); then :
@@ -1450,13 +1567,14 @@ if [ "$plugin" = yes ]; then
   fi
 fi
 # The Claude Code plugin of the kit: the approval of the run covers it, as it covers the Claude skill links. It comes
-# before the links, because the link step leaves out a command that an installed tenantext plugin ships.
+# before the links, because the link step leaves out a command that an installed tenantext plugin ships. Each plugin
+# step needs its plugin folder too; claude_setup is yes only with the Claude Code marker (the full edition).
 tenantext_failed=no
 if [ "$claude_setup" = yes ]; then
-  helper tenantext-plugin || tenantext_failed=yes
+  [ ! -d "$kit/packages/tenantext/claude-code" ] || helper tenantext-plugin || tenantext_failed=yes
   # The hooks of agent-mail are a plugin of their own, so a host without the module runs no such hook.
   case ,$modules, in
-    *,agent-mail,*) helper agent-mail-plugin || agent_mail_failed=yes ;;
+    *,agent-mail,*) [ ! -d "$kit/packages/agent-mail/claude-code" ] || helper agent-mail-plugin || agent_mail_failed=yes ;;
   esac
 fi
 # The Claude Code AWS plugins after the yes: for the chosen rows, and off for the kit plugins of the other rows.
@@ -1466,9 +1584,9 @@ if [ -n "$claude_aws" ] && { [ -n "$aws_chosen" ] || python3 "$kit/scripts/kit_a
   [ "$adopt" = no ] || set -- "$@" --adopt
   python3 "$kit/scripts/kit_aws.py" "$@" || aws_claude_failed=yes
 fi
-if [ -d "$HOME/.claude" ]; then
+if [ "$claude_edition" = yes ] && [ -d "$HOME/.claude" ]; then
   helper links || { echo 'install: Claude skill links failed after profile success; alias unchanged' >&2; exit 1; }
-else
+elif [ "$claude_edition" = yes ]; then
   echo "skills:  no ~/.claude directory, so no Claude Code skill link"
 fi
 helper alias || { echo 'install: alias setup failed after profile success' >&2; exit 1; }

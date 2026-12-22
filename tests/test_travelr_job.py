@@ -16,8 +16,11 @@ SERVER_DIR = ROOT / 'packages/servr/server'
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
+import edition  # noqa: E402
 import travelr_job  # noqa: E402
 
+# The harnesses of the edition of this tree: a job test of another harness does not run in it.
+EDITION = edition.harnesses()
 SERVR = ROOT / 'packages/servr/skills/servr/scripts/servr'
 
 FAKE_SSH = """#!/bin/sh
@@ -163,6 +166,7 @@ class TravelrJobTests(unittest.TestCase):
         self.assertEqual(1, len(jobs))
         self.assertIn('The check name is', json.loads(jobs[0].read_text(encoding='utf-8'))['outcome'])
 
+    @unittest.skipUnless('claude' in EDITION, 'this edition has no Claude Code')
     def test_credential_shaped_user_line_is_dropped(self):
         now = datetime.now(timezone.utc) - timedelta(minutes=15)
         token = ''.join(['gh', 'p_', 'a1B2c3' * 6])
@@ -247,6 +251,7 @@ class TravelrJobTests(unittest.TestCase):
         remote_job = json.loads(remote_jobs[0].read_text(encoding='utf-8'))
         self.assertEqual(['pi', 'remote-sess-1'], remote_job['sessionKey'].split(':')[-2:])
 
+    @unittest.skipUnless('agy' in EDITION, 'this edition has no agy')
     def test_seen_mark_prevents_second_job(self):
         now = datetime.now(timezone.utc) - timedelta(minutes=15)
         agy_root = self.home / '.gemini' / 'antigravity-cli'
@@ -289,6 +294,67 @@ class TravelrJobTests(unittest.TestCase):
         second = self.run_servr('travelr', 'job', '--harness', 'agy', '--cwd', str(self.repo))
         self.assertEqual(0, second.returncode, second.stderr.decode('utf-8', 'replace'))
         self.assertEqual([], list((self.travelr_dir / 'jobs').glob('*.json')))
+
+    def test_a_harness_outside_the_edition_makes_and_takes_no_job(self):
+        # Defect: the core edition, which has only Pi, reads the sessions of Claude Code or agy, or queues or runs a
+        # job of them, also from a job file that names one.
+        core = self.base / 'core-kit'
+        core.mkdir()
+        store = self.base / 'store'
+        now_iso = _iso(datetime.now(timezone.utc))
+
+        def job(harness):
+            return json.dumps({'schemaVersion': 1, 'sessionKey': f'workstation:{harness}:edition-1',
+                               'repo': 'sample-repo', 'host': 'workstation', 'endedAt': now_iso, 'outcome': None,
+                               'events': [], 'harness': harness, 'createdAt': now_iso}).encode('utf-8')
+
+        with mock.patch.object(edition, 'KIT', core), \
+                mock.patch.object(travelr_job, 'find_candidate_transcripts') as scan:
+            for harness in ('claude', 'agy'):
+                for refused in (lambda: travelr_job.put_job(job(harness), store=store),
+                                lambda: travelr_job.parse_job_bytes(job(harness)),
+                                lambda: travelr_job.run_job(harness, str(self.repo), here=True, store=store)):
+                    with self.assertRaises(travelr_job.records_lib.JobError):
+                        refused()
+            scan.assert_not_called()
+            # A Pi job goes in, so the refusals above are not a refusal of each job.
+            self.assertEqual('stored', travelr_job.put_job(job('pi'), store=store)[0])
+        self.assertEqual(['workstation:pi:edition-1'],
+                         [item['sessionKey'] for item in travelr_job.list_jobs(store=store)])
+
+    def test_an_outbox_of_an_earlier_edition_sends_only_its_jobs_of_this_edition(self):
+        # Defect: the outbox of the core sent each saved job, also one of Claude Code from the last core, and the
+        # sender removed the local copy after the remote took it.
+        now_iso = _iso(datetime.now(timezone.utc))
+        outbox = self.travelr_dir / 'outbox'
+        outbox.mkdir(mode=0o700, parents=True, exist_ok=True)
+        files = {}
+        for harness in ('claude', 'agy', 'pi'):
+            job = {'schemaVersion': 1, 'sessionKey': f'workstation:{harness}:outbox-edition', 'repo': 'sample-repo',
+                   'host': 'workstation', 'endedAt': now_iso, 'outcome': None,
+                   'events': [{'id': 'E1', 'type': 'owner', 'text': 'Check the outbox edition.'}],
+                   'harness': harness, 'createdAt': now_iso}
+            files[harness] = outbox / f'{travelr_job.job_name(job["sessionKey"])}.json'
+            files[harness].write_text(json.dumps(job) + '\n', encoding='utf-8')
+        saved = {harness: path.read_bytes() for harness, path in files.items()}
+        sent = self.base / 'sent'
+        fake_ssh = self.base / 'fake-ssh-record'
+        fake_ssh.write_text(f'#!/bin/sh\ncat >> {shlex.quote(str(sent))}\nexit 0\n', encoding='utf-8')
+        fake_ssh.chmod(0o755)
+        core = self.base / 'core-kit'
+        core.mkdir()
+        with mock.patch.object(edition, 'KIT', core), \
+                mock.patch.dict(os.environ, {'SERVR_SSH_COMMAND': shlex.quote(str(fake_ssh))}):
+            stats = travelr_job.flush_outbox(self.travelr_dir, 'remote-host')
+        self.assertEqual({'sent': 1, 'failed': 0, 'rejected': 2}, stats)
+        self.assertEqual(saved['pi'], sent.read_bytes())
+        self.assertFalse(files['pi'].exists())
+        rejected = outbox / 'rejected'
+        for harness in ('claude', 'agy'):
+            with self.subTest(harness=harness):
+                self.assertFalse(files[harness].exists())
+                self.assertEqual(saved[harness], (rejected / files[harness].name).read_bytes())
+                self.assertTrue((rejected / f'{files[harness].stem}.reason.txt').read_text(encoding='utf-8').strip())
 
     def test_put_rejects_event_text_over_300_chars(self):
         now_iso = _iso(datetime.now(timezone.utc))

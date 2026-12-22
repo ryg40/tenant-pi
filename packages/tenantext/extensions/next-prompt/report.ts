@@ -73,7 +73,7 @@ export type Suggestion =
  * `warning` is true when a readable line is a plain warning or a quote line outside a fence is a quote warning,
  * at any place of the message: one rule for each syntax.
  */
-function readableLines(text: string): { lines: string[]; warning: boolean } {
+export function readableLines(text: string): { lines: string[]; warning: boolean } {
   const out: string[] = [];
   let quoteWarning = false;
   let close: RegExp | undefined;

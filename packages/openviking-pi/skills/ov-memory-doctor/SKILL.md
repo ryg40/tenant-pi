@@ -32,7 +32,9 @@ Run the one command for the host this session runs in:
 | CodeBuddy Code | `node ~/.openviking/agent-integrations/codebuddy/marketplace/openviking-memory/agent-integrations/codebuddy/scripts/ov-memory-doctor.mjs` |
 | Qoder CLI | `node ~/.openviking/agent-integrations/qoder/marketplace/openviking-memory/agent-integrations/qoder/scripts/ov-memory-doctor.mjs` |
 
-On the hosts of the first row the doctor ships in the same plugin as this skill, two directories above it; on Claude Code and Codex it hands over to that host's own doctor, which it recognises from the environment (pass `claude-code` or `codex` as the first argument if it reports another client). With `OPENVIKING_HOME` set, the `~/.openviking` copies live under it instead. Options: `--json` (machine-readable), `--offline` (skip network probes), `--timeout <ms>` (per probe, default 5000), `--no-color`.
+On the hosts of the first row the doctor ships in the same plugin as this skill, two directories above it.
+On Claude Code and Codex it hands over to that host's own doctor, which it recognises from the environment (pass `claude-code` or `codex` as the first argument if it reports another client). <!-- edition:full-line -->
+With `OPENVIKING_HOME` set, the `~/.openviking` copies live under it instead. Options: `--json` (machine-readable), `--offline` (skip network probes), `--timeout <ms>` (per probe, default 5000), `--no-color`.
 
 The report has sections such as Environment, Plugin install, Configuration, Workspace, Connection, Server health and Recent activity, and a Summary listing every ✗/⚠ with a fix. Read the whole report before acting: one root cause usually shows up in several sections (a bad key → "api key rejected" + "system/status → 401").
 
@@ -40,7 +42,7 @@ The API key is never printed in full. Three-segment keys are shown as `account=<
 
 ## Step 2 — map findings to causes
 
-Work top-down; fix the first ✗ and rerun before chasing the next. Findings that only Claude Code or Codex report are in the host sections of [reference.md](reference.md).
+Work top-down; fix the first ✗ and rerun before chasing the next. Findings that only the hosts with a doctor of their own report are in the host sections of [reference.md](reference.md).
 
 | Doctor finding | Meaning | Action |
 |---|---|---|
@@ -57,7 +59,7 @@ Work top-down; fix the first ✗ and rerun before chasing the next. Findings tha
 | `no config outside profile <p>'s cordis.patch.yml` | DeepSeek Harness: the connection is set in the profile's patch file, which the doctor does not read, so its connection checks may target another server than the plugin | Compare with `endpoint` and `apiKey` in that file, or move them to `~/.openviking/ovcli.conf`. |
 | `ZCode's hook runner is off` | `hooks.enabled` is not `true` in `~/.zcode/cli/config.json`, so no hook fires | Re-run the installer, or set `hooks.enabled = true`. |
 | `no 'openviking' MCP server` / `<mcp file> not found` | Hooks may work, but the OpenViking MCP tools are not wired up | Re-run the installer. |
-| `the installer wrote no MCP server` (info) | Antigravity already had an `openviking` server in `~/.gemini/config/mcp_config.json`, and the installer left it as the only one | Nothing to fix; MCP findings then concern that server, not the plugin. |
+| `the installer wrote no MCP server` (info) | Antigravity already had an `openviking` server in `~/.gemini/config/mcp_config.json`, and the installer left it as the only one | Nothing to fix; MCP findings then concern that server, not the plugin. | <!-- edition:full-line -->
 | `the MCP server is tagged for <other client>` | The proxy reads its configuration under another client's name | Re-run the installer for this host. |
 | `skills missing from …` | A skill was removed, or the installer kept a same-named directory it did not write | Re-run the installer; move the unmanaged directory aside first if the user agrees. |
 | `this copy was installed for <other client>` | The doctor was run from another host's copy | Run the command for this host from Step 1. |
@@ -123,7 +125,7 @@ docker logs --tail 100 openviking           # container deployments
 ## Fixing
 
 - Edit `~/.openviking/ovcli.conf` only with the user's agreement; show the change, keep unknown keys, keep mode 0600, never echo the key.
-- Install problems are fixed by re-running the installer for this host, not by editing the host's hook or MCP configuration by hand. The exceptions, the Claude Code and Codex switches named in reference.md, are edited only for the keys named there.
+- Install problems are fixed by re-running the installer for this host, not by editing the host's hook or MCP configuration by hand. The exceptions are the switches named in the host sections of reference.md; edit them only for the keys named there.
 - After changing `url`, installing or updating: restart the host or start a new session. Hooks re-read config per invocation, the MCP proxy does not.
 - Confirm the fix by rerunning the doctor, then by observing an `<openviking-context>` block on the next prompt.
 

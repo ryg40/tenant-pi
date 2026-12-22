@@ -176,8 +176,10 @@ def detect_backend():
     terminal = os.environ.get("HC_TERMINAL_ID")
     if not terminal:
         return {"backend": "herdr1", "line": "herdr1: no HC_TERMINAL_ID"}
-    core_ok, core_why, record = _core_candidate(terminal)
+    # The Herdr 1 lookup first (up to 15 seconds): the record of the core terminal is then the last read of the
+    # selection, and a handoff check that uses it sees a retirement during that lookup.
     h1_ok, h1_why, shell_pid = _herdr1_candidate()
+    core_ok, core_why, record = _core_candidate(terminal)
     line = f"core (terminal {terminal}): {core_why}; herdr1: {h1_why}"
     if core_ok and h1_ok:
         # Both roots are ancestors of this process, so one contains the other: the nearer (inner) root wins.
@@ -487,8 +489,8 @@ def core_error_kind(data):
     return None
 
 
-def core_get(target):
-    """(state, terminal) for a name or an address of herdr-core, read with `hc get`.
+def core_get(target, timeout=20):
+    """(state, terminal) for a name or an address of herdr-core, read with `hc get` within `timeout` seconds.
 
     state "ok": `terminal` is the record, with its address. "not_found": the core knows no such terminal.
     "remote": the target or its address is a terminal of another machine. "error": another failure;
@@ -496,7 +498,7 @@ def core_get(target):
     """
     if not isinstance(target, str) or not target or target.startswith("-") or not core_local(target):
         return "remote" if isinstance(target, str) and "/" in target else "error", target
-    code, data, raw = hc("get", target, "--json", timeout=20)
+    code, data, raw = hc("get", target, "--json", timeout=timeout)
     if code == 3 and core_error_kind(data) == "not_found":
         return "not_found", None
     if code != 0 or not isinstance(data, dict) or core_error_kind(data):
@@ -520,7 +522,7 @@ def ask_reply(output):
 def core_info(terminal):
     """The agent info of a herdr-core terminal in the shape of `herdr agent get`, so the shared code can use it.
 
-    pane_id is the address and agent is the harness (core_harness). A Claude Code terminal also gets
+    pane_id is the address and agent is the harness (core_harness). In a kit edition with Claude Code, a Claude Code terminal also gets
     `agent_session` from the sessions file of its process (claude_core_session), so session_file() finds its
     transcript.
     """
@@ -529,7 +531,8 @@ def core_info(terminal):
     info = {"pane_id": terminal.get("address"), "name": terminal.get("name"), "agent": core_harness(terminal),
             "agent_status": status.get("state"), "cwd": terminal.get("cwd"), "foreground_cwd": foreground.get("cwd"),
             "pid": foreground.get("pid") or terminal.get("pid"), "turn": terminal.get("turn")}
-    if info["agent"] == "claude":
+    # The harness is read once: a kit edition without Claude Code reads no sessions file of a Claude Code process.
+    if info["agent"] == "claude" and "claude" in EDITION_HARNESSES:
         sid = claude_core_session(info["pid"])
         if sid:
             info["agent_session"] = {"kind": "id", "value": sid}
@@ -598,6 +601,42 @@ def session_file(info):
 # ---------------------------------------------------------------------------
 # pi-bolt: the agent name of the retired Pi-Bolt runtime; old pane records still carry it.
 PI_AGENTS = ("pi", "pi-bolt")
+# The harnesses that this kit edition starts: pi, claude with harness_claude.py, agy with harness_agy.py. The core
+# edition leaves out both files (scripts/editions/core.txt), so spawn.py, delegate.py, handoff.py and role_set.py start
+# pi panes only there. The Pi extensions of tenantext read the same files (src/edition.ts).
+EDITION_HARNESSES = tuple(harness for harness, marker in (("pi", None), ("claude", "harness_claude.py"),
+                                                           ("agy", "harness_agy.py"))
+                          if marker is None or os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                           marker)))
+# The options of spawn.py, delegate.py and handoff.py that only the harness claude takes.
+CLAUDE_OPTIONS = ("[--unattended]",)
+# --account of an edition without the harness claude: the account of a row of the model table.
+TABLE_ACCOUNT = ("--account applies only to a name of the model table in this kit edition: it selects that account of "
+                 "the row.")
+
+
+def edition_doc(doc, harnesses=EDITION_HARNESSES):
+    """The usage text `doc` of a herdr script for this kit edition. The full edition gets it unchanged. Another
+    edition gets the summary and the Usage block only: the harness lists name the harnesses of the edition, and the
+    options of the harness claude go when the edition lacks it. --account stays, with the note TABLE_ACCOUNT. The rest
+    of the text describes each harness, and the skill texts of the edition (SKILL.md, SPAWN.md) give it."""
+    if doc is None or {"pi", "claude", "agy"} <= set(harnesses):  # python -OO removes each docstring
+        return doc
+    lines = doc.splitlines()
+    end = next(index for index, line in enumerate(lines) if line.startswith("Usage:"))
+    while end + 1 < len(lines) and lines[end + 1].strip():
+        end += 1
+    text = "\n".join(lines[:end + 1])
+    for listed in ("pi|claude|agy", "claude|pi|agy"):
+        text = text.replace(listed, "|".join(harnesses))
+    if "claude" not in harnesses:
+        for option in CLAUDE_OPTIONS:
+            text = text.replace(f" {option}", "")
+        if "--account" in text:
+            text += "\n\n" + TABLE_ACCOUNT
+    return text + "\n\nSKILL.md and SPAWN.md of the herdr skill describe the inputs, contract.json the exit codes.\n"
+
+
 # The prompt text that must be in the user entry. Pi can keep stray editor characters before it.
 # A prompt up to this length must end the user entry; a longer one must be in it.
 PROMPT_MATCH_CHARS = 200
@@ -703,7 +742,9 @@ def pi_launch_file(cwd, sid):
     custom = os.environ.get("PI_CODING_AGENT_SESSION_DIR")
     if custom and os.path.isabs(custom):
         folders.add(pathlib.Path(custom))
-    hits = {p.absolute() for folder in folders for p in folder.glob(f"*_{sid}.jsonl")}
+    # The sessions folder of the default agent directory can be a link into a profile: one folder, one file. A file
+    # that is itself a link keeps its own path, and open_transcript refuses it.
+    hits = {p for folder in {f.resolve() for f in folders} for p in folder.glob(f"*_{sid}.jsonl")}
     if len(hits) > 1:
         raise ValueError("ambiguous Pi launch")
     return str(hits.pop()) if hits else None
@@ -1362,6 +1403,11 @@ def task_dir(space, key):
     return private_dir(os.path.join(private_dir(os.path.join(private_dir(ledger_dir(space)), "tasks")), key))
 
 
+# The paths of task_files: the watcher of a task joins its output file to dir, writes stdout, appends to stderr and
+# publishes into outcome; a send reads prompt.
+TASK_FILES = ("dir", "prompt", "stdout", "stderr", "outcome")
+
+
 def task_files(space, key):
     folder = task_dir(space, key)
     return {"dir": folder, "prompt": os.path.join(folder, "prompt.md"), "stdout": os.path.join(folder, "stdout.txt"),
@@ -1464,6 +1510,41 @@ def process_alive(proc):
         return False
     start = process_start(proc["pid"])
     return start is not None and start == proc.get("start")
+
+
+# The form of boot_id(): a UUID in lower case (Linux boot_id, and str(uuid.UUID) on macOS). An upper-case copy differs
+# from the live value without a new boot.
+BOOT_FORM = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def start_form():
+    """The form of a process start that process_start writes on this platform: Linux clock ticks, macOS
+    `<seconds>.<microseconds>` (_mac_process). Each integer part has its canonical decimal form, with no leading zero:
+    the text compare of process_ended counts a padded copy of a live start as another process."""
+    whole = r"(?:0|[1-9][0-9]*)"
+    return re.compile(whole + r"\.[0-9]{6}" if sys.platform == "darwin" else whole)
+
+
+def process_ended(proc):
+    """True only for a proven end of the process `proc` (an identity of this_process()): an identity of this host whose
+    boot is over, or on the same boot a PID that is gone or has another start time. False for a live match. None when
+    the identity or a read cannot prove it: a missing field, a field of another type or form (a boot that is no UUID,
+    a start that is not in the canonical form of this platform), another host name, an unreadable boot or process. A
+    damaged record differs from each live value, so a mismatch counts only for fields in the form of the writer."""
+    if (not isinstance(proc, dict) or type(proc.get("pid")) is not int or not 1 < proc["pid"] <= 2**31 - 1
+            or not isinstance(proc.get("boot"), str) or not BOOT_FORM.fullmatch(proc["boot"])
+            or not isinstance(proc.get("start"), str) or not start_form().fullmatch(proc["start"])
+            or proc.get("host") != socket.gethostname()):
+        return None
+    boot = boot_id()
+    if not boot:
+        return None
+    if boot != proc["boot"]:
+        return True
+    start = process_start(proc["pid"])
+    if start is None:
+        return True if absent_pid(proc["pid"]) else None  # a zombie or a hidden process is no proven end
+    return start != proc["start"]
 
 
 def task_terminal(task, need_live=False, get=None):
@@ -1625,6 +1706,9 @@ def task_cause(code, send=None):
                     "show the screen text to the owner; after the decision, send the task one time")
         return ("the pane waits on a question or an approval", "show the screen text to the owner; do not answer it "
                 "yourself; after the decision, wait again with herdr_watch_start wait_only")
+    if code == CONTRACT["ask"]["exit"]["usage"]["code"] and send == "not_sent":  # the handoff guard of ask.py
+        return ("a handoff retired the sender or is pending, so the send was refused; nothing was sent",
+                "the coordinator that owns the work sends the task one time as a new task")
     return TASK_CAUSES.get(code, (f"the watcher ended with exit {code}", "read the output and stderr files of the task"))
 
 
@@ -1684,15 +1768,60 @@ def handoff_wait(task):
     return wait_snapshot(task)
 
 
-def require_handoff_ready(found, script):
-    """Refuse retired callers and uncommitted candidates before any mutation."""
+RECHECK_PAUSE = 0.5  # seconds between the two reads of handoff_recheck after a read error
+# The whole time of the reads of handoff_recheck. It runs under the ledger lock, so it stays well below the lock wait of
+# the other writers (LEDGER_LOCK_SECONDS).
+RECHECK_SECONDS = 5
+
+
+def retired_path(pane):
+    return record_path(pane) + ".retired"
+
+
+class HandoffRefused(Exception):
+    """A check under a lock found a retired caller or an unverified handoff. Its argument is the refusal."""
+
+
+def handoff_status(pane, record, core, live=None):
+    """The authorization of the handoff tag of `record` (handoff_attempt.authorization). A successor that once passed
+    the marker check keeps its authority when its attempt file or journal is gone (an archive moves them): its record
+    then names the attempt in handoff_committed. A pending or other unverified state never uses that field."""
+    import handoff_attempt
+    status = handoff_attempt.authorization(pane, record, core, live)
+    key = record.get("handoff_attempt")
+    if status != "unverified" or not isinstance(key, str) or record.get("handoff_committed") != key:
+        return status
+    try:
+        file = record["handoff_file"]
+        if not handoff_attempt.attempt_path(file, key).exists() or not handoff_attempt.journal_path(file).exists():
+            return "authorized"
+    except (OSError, TypeError, ValueError, KeyError):
+        pass  # A record without a readable handoff file keeps the status of the attempt check.
+    return status
+
+
+def handoff_refusal(found, remember=True, live=None):
+    """None when the caller may change state. Else (stream, line): a retired caller, or a pending or unverified handoff.
+
+    With `remember`, a successor that passes the marker check writes handoff_committed into its own record one time
+    (handoff_status). `live`: a fresh read of the calling terminal (herdr-core) for the marker check, so that the check
+    reads no terminal itself (handoff_recheck runs under the ledger lock)."""
     core = found["backend"] == "core"
     pane = found.get("terminal") if core else os.environ.get("HERDR_PANE_ID")
     if not pane:
-        return
-    if core and is_retired(found.get("record")):
-        print(f"role={RETIRED_ROLE} pane={pane} status=refused: retired coordinator", flush=True)
-        sys.exit(CONTRACT["handoff"]["pending_exit"][script])
+        return None
+    if core:
+        retired = is_retired(found.get("record"))
+    else:
+        try:
+            os.lstat(retired_path(pane))
+            retired = True
+        except FileNotFoundError:
+            retired = False
+        except OSError:
+            retired = True  # An unreadable exclusion cannot authorize a change.
+    if retired:
+        return "out", f"role={RETIRED_ROLE} pane={pane} status=refused: retired coordinator"
     labels = ((found.get("record") or {}).get("labels") or {}) if core else {}
     tag = labels.get("skill.handoff")
     status = "unverified"
@@ -1707,19 +1836,53 @@ def require_handoff_ready(found, script):
         if core and "handoff_attempt" in record and _same_core_generation(found["record"], record) is False:
             record = {}  # The address was reused. The live label still counts.
         if "handoff_attempt" not in record and "skill.handoff" not in labels:
-            return
-        import handoff_attempt
+            return None
         key = record.get("handoff_attempt")
         if key and (tag is None or tag == key):
-            status = handoff_attempt.authorization(pane, record, core)
+            status = handoff_status(pane, record, core, live=live if core else None)
             if status == "authorized":
-                return
+                if remember and record.get("handoff_committed") != key and read_record(pane) == record:
+                    with contextlib.suppress(OSError):
+                        write_record(pane, dict(record, handoff_committed=key))
+                return None
         tag = tag or key
     key = tag if isinstance(tag, str) and re.fullmatch("[0-9a-f]{32}", tag) else "<id>"
     message = ("A handoff is pending. Wait for the work prompt." if status == "pending" else
                "Cannot verify the handoff. Stop and check the records. See recovery in SPAWN.md.")
-    print(f"{message} Inspect handoff.py --reconcile --attempt {key}.", file=sys.stderr)
+    return "err", f"{message} Inspect handoff.py --reconcile --attempt {key}."
+
+
+def refuse_handoff(refusal, script):
+    stream, line = refusal
+    print(line, file=sys.stdout if stream == "out" else sys.stderr, flush=True)
     sys.exit(CONTRACT["handoff"]["pending_exit"][script])
+
+
+def require_handoff_ready(found, script):
+    """Refuse retired callers and uncommitted candidates before any mutation. `handoff.py --check-caller` writes
+    nothing, so the handoff check never writes the record."""
+    refusal = handoff_refusal(found, remember=script != "handoff")
+    if refusal:
+        refuse_handoff(refusal, script)
+
+
+def handoff_recheck(found):
+    """handoff_refusal for a fresh read of the calling terminal, for a check under a lock (herdr-core only).
+
+    A read error gets one more read after a short pause. A second error refuses: the caller can be retired now. Both
+    reads and the pause share RECHECK_SECONDS, because the caller holds the ledger lock. The marker check uses the
+    fresh read: no other read of a terminal or a socket runs under the lock."""
+    end = time.monotonic() + RECHECK_SECONDS
+    state, live = core_get(found.get("terminal"), timeout=(RECHECK_SECONDS - RECHECK_PAUSE) / 2)
+    if state == "error":
+        time.sleep(RECHECK_PAUSE)
+        left = end - time.monotonic()
+        if left > 0:
+            state, live = core_get(found.get("terminal"), timeout=left)
+    if state != "ok":
+        return "err", ("Cannot verify the handoff: the calling terminal cannot be read. Nothing was changed. "
+                       "Stop and check the records.")
+    return handoff_refusal(dict(found, record=live), live=live)
 
 
 def _journal_successor(record, owner, mine, wait=None):
@@ -1732,8 +1895,9 @@ def _journal_successor(record, owner, mine, wait=None):
     if not isinstance(path, str) or not isinstance(start, str) or not start:
         return False
     edges = {}
+    import handoff_attempt
     try:
-        with open(os.path.join(os.path.dirname(path), "handoffs.jsonl"), "rb") as f:
+        with open(handoff_attempt.journal_path(path), "rb") as f:
             for line in f:
                 try:
                     entry = json.loads(line)
@@ -1742,7 +1906,6 @@ def _journal_successor(record, owner, mine, wait=None):
                 if (isinstance(entry, dict) and entry.get("status") == "recorded"
                         and isinstance(entry.get("old_pane_id"), str) and isinstance(entry.get("new_pane_id"), str)):
                     if "requires_commit" in entry or "attempt" in entry:
-                        import handoff_attempt
                         if not handoff_attempt.committed_edge(path, entry, line):
                             continue
                     edges[entry["old_pane_id"]] = entry  # the last accepted handoff of a pane counts
@@ -1794,8 +1957,7 @@ def task_authority(task, me, get=None, *, handoff=False, allow_ended=True):
         return False, "a retired coordinator cannot act on a task"
     record = core_record(me) or {}
     if "handoff_attempt" in record or "skill.handoff" in (me.get("labels") or {}):
-        import handoff_attempt
-        if handoff_attempt.authorization(mine, record, True, live=me) != "authorized":
+        if handoff_status(mine, record, True, live=me) != "authorized":
             return False, "the coordinator handoff is pending or unverified"
     if not handoff and owner.get("address") == mine and owner.get("created_ms") == me.get("created_ms"):
         return True, "owner"

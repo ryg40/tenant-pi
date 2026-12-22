@@ -13,6 +13,11 @@ import tempfile
 import time
 import unittest
 
+from harness_edition import copy_edition_markers, shipped
+
+# The harness of the task pane: claude in the full edition, pi in the core edition (the flow is the same).
+HARNESS = shipped("claude", "pi")[0]
+
 SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Each fake logs its name and arguments, then exits with the code of its variable.
@@ -43,6 +48,7 @@ class Delegate(unittest.TestCase):
         os.makedirs(scripts)
         for name in ("delegate.py", "_common.py"):
             shutil.copy(os.path.join(SKILL, "scripts", name), scripts)
+        copy_edition_markers(scripts)
         for name in ("contract.json", "roles.json"):
             shutil.copy(os.path.join(SKILL, name), os.path.join(self.root, "skill"))
         for name, var in (("spawn.py", "FAKE_SPAWN_EXIT"), ("ask.py", "FAKE_ASK_EXIT"), ("watch.py", "FAKE_WATCH_EXIT")):
@@ -59,7 +65,7 @@ class Delegate(unittest.TestCase):
                     "HERDR_ENV": "1", "HERDR_PANE_ID": "w:me", "HERDR_SKILL_STATE_DIR": os.path.join(self.root, "state")}
 
     def argv(self, *extra):
-        return [sys.executable, self.script, "--harness", "claude", "--role", "worker", "--model", "m",
+        return [sys.executable, self.script, "--harness", HARNESS, "--role", "worker", "--model", "m",
                 "--task", self.task, "--result", self.result, "--timeout", "5", *extra]
 
     def run_delegate(self, *extra, **fake):

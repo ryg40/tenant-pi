@@ -6,6 +6,16 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
+import sys
+
+
+# The Claude plugin puts all skills side by side. The kit nests catch-up one level deeper (as scripts/args.py).
+skills = Path(__file__).resolve().parents[2]
+if skills.name == "coordinator-skills":
+    skills = skills.parent
+sys.path.insert(0, str(skills / "herdr" / "scripts"))
+# The harnesses of this kit edition. The core edition reads no transcript of claude or agy.
+from _common import EDITION_HARNESSES  # noqa: E402
 
 
 ASK = "What timeframe should I cover? For example: /catch-up -12h"
@@ -85,7 +95,7 @@ def window(harness, path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("harness", choices=("claude", "pi", "agy"))
+    parser.add_argument("harness", choices=tuple(h for h in ("claude", "pi", "agy") if h in EDITION_HARNESSES))
     parser.add_argument("transcript", type=Path)
     args = parser.parse_args()
     try:

@@ -42,7 +42,7 @@ Terra accepts text and images, with `none`, `low`, `medium`, `high`, `xhigh`, an
 Pi maps `off` to `none` and `minimal` to `low`.
 The provider copies GPT-6 Astra limits for other uncataloged GPT-6 variants.
 Without a catalog entry, Sol 6.2 and Astra 6.3 have no `off` level.
-Pi 1.10.0 catalogs Astra 6.3 with no `off` level and maps `minimal` to `low`, because the model refuses the efforts `none` and `minimal`.
+Pi 1.11.0 catalogs Astra 6.3 with no `off` level and maps `minimal` to `low`, because the model refuses the efforts `none` and `minimal`.
 The kit lists only Astra 6.3. The `codex-accounts` extension replaces the built-in `openai-codex` provider with the same provider without `gpt-6-astra` and `gpt-6.2-astra`, and the account providers leave them out too. Pi's catalog keeps both entries, so the gateway fallback still finds GPT-6 Astra.
 It uses exact Pi catalog prices when available and pinned API-equivalent estimates for uncataloged variants.
 A missing GPT-6 Astra catalog entry disables the gateway instead of inventing limits.
@@ -60,7 +60,7 @@ Price rates are USD per million tokens. The Luna fallback rate comes from Pi's G
 Not verified: whether that older fallback rate matches the current API price.
 The Sol 6.2 and Astra fallback input, cache-read and output prices come from the OpenAI model pages of Sol 6.2 and Astra 6.2, checked on 2026-11-18.
 Their cache-write prices and their prices above 272,000 input tokens come from the OpenRouter listing.
-Astra 6.3 takes the prices of its Pi 1.10.0 catalog entry, which equal those page prices.
+Astra 6.3 takes the prices of its Pi 1.11.0 catalog entry, which equal those page prices.
 Terra limits and prices come from the [OpenAI model documentation](https://developers.openai.com/api/docs/models/gpt-6.1-terra), checked on 2026-10-26.
 Terra cache writes use the 30-minute retention price.
 Above 272,000 input tokens, Terra doubles input and cache prices and multiplies output prices by 1.5.
@@ -184,22 +184,27 @@ The public gateway does not provide a verified routing status endpoint.
 Blocked-until time and gateway quota-cache duration therefore remain unknown.
 A successful completion does not make routing status fully known.
 
+`tenant-pi account use codex 2` selects `openai-codex-2` and enables its meter; see [the account command](accounts.md).
+
+<!-- edition:full -->
 Use the [account commands](claude-accounts.md#commands) to control individual Codex meters.
 `codex-account use 2` and `codex-account activate 2` both enable the meter for `openai-codex-2`.
 `codex-account deactivate 2` stops polling that slot and hides cached readings. Neither command changes logins, provider registration, models or routing.
 `codex-account status` shows the preferences, not live quota.
+<!-- /edition:full -->
 
 `/codex-accounts limits` publishes the same parsed quota snapshot used by footer consumers.
 The default Pi profile also saves completed collections to `~/.cache/claude-pi-footer/codex-usage.json` when it uses the default cache directory.
-This shares existing readings with the status lines without additional requests. Other Pi profiles do not write that file.
+This shares existing readings with the status lines without additional requests. <!-- edition:full-line -->
+Other Pi profiles do not write that file.
 The writers lock the cache folder only to record a poll start, a reading or a removal.
 The cache keeps the latest pending start for each provider. A confirmed logout can block a late reply even before the first reading.
 A pending start or a removal alone does not count as a new reading.
 The writers compare poll starts per provider. A late poll can update a different provider, but cannot undo a newer reading or logout.
-The status lines clear a missing or empty login on an ordinary refresh, even when no account can poll.
-An older Claude Code cache without a profile key cannot prove which profile collected its readings.
-The status lines honor its poll time but do not display its quota.
-A poll claim or a failed collection keeps that cache untagged. A successful scoped collection starts a new history without importing those readings.
+The status lines clear a missing or empty login on an ordinary refresh, even when no account can poll. <!-- edition:full-line -->
+An older Claude Code cache without a profile key cannot prove which profile collected its readings. <!-- edition:full-line -->
+The status lines honor its poll time but do not display its quota. <!-- edition:full-line -->
+A poll claim or a failed collection keeps that cache untagged. A successful scoped collection starts a new history without importing those readings. <!-- edition:full-line -->
 A disabled meter retains its last good windows under the same age and reset limits as a credential failure.
 A new collection does not reset the age of retained windows. A definite `no login` clears them.
 Collection reads unexpired saved direct-account access tokens and queries the usage endpoint.

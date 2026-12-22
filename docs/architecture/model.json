@@ -250,7 +250,6 @@
       "packages/tenantext/package.json",
       "packages/openviking-pi/package.json",
       "packages/agentcore-memory-core/package.json",
-      "packages/agentcore-claude/package.json",
       "packages/agentcore-memory-admin/package.json",
       "packages/memory-chain/package.json"
      ],
@@ -1129,12 +1128,11 @@
      "label": "AgentCore client",
      "sub": "Optional; recall and confirmed propose",
      "kind": "comp-memory",
-     "summary": "AgentCore recall sends each typed prompt to AWS as the search query. The tool agentcore_propose writes one proposal only after the person confirms the text and the target namespace. The extension has no capture path. It uses the AWS profile of the person config, else the AWS SDK credential chain. It imports the shared core packages/agentcore-memory-core; the Claude Code plugin packages/agentcore-claude uses the same core. The owner's reviewed submit to /shared/ and /actor/ is a separate approval-gated path.",
+     "summary": "AgentCore recall sends each typed prompt to AWS as the search query. The tool agentcore_propose writes one proposal only after the person confirms the text and the target namespace. The extension has no capture path. It uses the AWS profile of the person config, else the AWS SDK credential chain. It imports the shared core packages/agentcore-memory-core. The Claude Code plugin packages/agentcore-claude uses the same core. The owner's reviewed submit to /shared/ and /actor/ is a separate approval-gated path.",
      "doc": "docs/memory-modules.md#agentcore-memory",
      "files": [
       "packages/agentcore-pi/README.md",
-      "packages/agentcore-memory-core/README.md",
-      "packages/agentcore-claude/README.md"
+      "packages/agentcore-memory-core/README.md"
      ]
     },
     {
@@ -1426,7 +1424,7 @@
     {
      "id": "g-c-desktop",
      "label": "Computer use",
-     "sub": "npm @agent-sh/computer-use-linux (Linux); npm @amaster.ai/pi-computer-use (macOS)",
+     "sub": "npm @agent-sh/computer-use-linux (Linux); npm @injaneity/pi-computer-use (macOS)",
      "x": 820,
      "y": 1338,
      "cols": 1,
@@ -1539,8 +1537,22 @@
      "group": "g-c-tenantext",
      "label": "end-turn-dialog",
      "kind": "comp-tenantext",
-     "summary": "When the turn has no dialog, one reminder gives the coordinator one line per question. It asks for missing Owner bullets.",
-     "inputs": "dummies on, coordinator role, final report, question tool, TENANTEXT_END_TURN_DIALOG",
+     "summary": "When the turn has no dialog, one reminder gives the coordinator one line per question. It asks for missing Owner bullets, also when each row waits. No question reminder comes when each row has a condition that does not start with \"Before\". No reminder comes at a Pi goal hold, while a Pi goal waits for a pane, or while a Claude Code goal is open. TENANTEXT_END_TURN_DIALOG=strict reminds also for rows that wait and goals, not at a hold; off stops the reminder.",
+     "inputs": "dummies on, coordinator role, final report, question tool, open goal, TENANTEXT_END_TURN_DIALOG",
+     "consent": "none",
+     "doc": "docs/guides/modules.md",
+     "tags": [
+      "not a detected installation"
+     ]
+    },
+    {
+     "id": "goal",
+     "component": "goal",
+     "group": "g-c-tenantext",
+     "label": "goal",
+     "kind": "comp-tenantext",
+     "summary": "Adds /goal. At each turn end of the holder, it sends the goal back to the model until a GOAL-MET line. A coordinator of the Herdr app keys the goal by its space; a successor takes it when the old holder ended.",
+     "inputs": "/goal command, final reply, watch records of the herdr skill, hc get",
      "consent": "none",
      "doc": "docs/guides/modules.md",
      "tags": [
@@ -1799,7 +1811,7 @@
      "group": "g-c-memory",
      "label": "memory-search",
      "kind": "comp-memory",
-     "summary": "Optional: the Pi tool memory_find and its skill from packages/memory-chain. One call searches the memory stores of the profile (OpenViking, Hermes, the personal LLM Wiki) and can rank the hits with a decision model on loopback. install.sh --with memory-search adds the package to the profile; with agy too, agy gets the skill, its rule and the allow rule of its command.",
+     "summary": "Optional: the Pi tool memory_find and its skill from packages/memory-chain. One call searches the memory stores of the profile (OpenViking, Hermes, the personal LLM Wiki) and can rank the hits with a decision model on loopback. With install.sh --with memory-search, the kit adds the package to the profile. With agy too, agy gets the skill, its rule and the allow rule of its command.",
      "inputs": "the store tools of the openviking, hermes and wiki modules; optional DECISION_API_KEY and a decision model on loopback",
      "consent": "your agreement to the query going to your memory stores and to the decision model",
      "files": [
@@ -1879,7 +1891,7 @@
      "group": "g-c-skills",
      "label": "servr",
      "kind": "comp-skills",
-     "summary": "Optional: the servr skill and CLI: the one local web app on 127.0.0.1, with a root page and the sections Artifactr (/artifactr), Walkr (/walkr), Travelr (/travelr), Chatr (/chat, with the chat bridge of the Herdr app), Configuratr (/configuratr) and, with the memory module, Memory (/memory/). It passes the Walkr Compare page to the live Walkr server and the Memory section to the memory viewer, its child process. It has one event channel for a desktop app (/events/v2, with a token file), JSON reads under /api/v1/, and an optional static SvelteKit front-end app (packages/servr/app/) built outside the checkout by servr build and enabled per section through the config key appPages. servr off stops this server, the memory viewer and the live Walkr server; servr migrate copies the folders of an earlier kit version one time. install.sh --with servr links the CLIs servr and artifactr, links the two skills when ~/.claude exists, and runs servr build --if-needed when Node 24 and npm are available; it asks nothing and writes no configuration.",
+     "summary": "Optional: the servr skill and CLI: the one local web app on 127.0.0.1, with a root page and the sections Artifactr (/artifactr), Walkr (/walkr), Travelr (/travelr), Chatr (/chat, with the chat bridge of the Herdr app), Configuratr (/configuratr) and, with the memory module, Memory (/memory/). It passes the Walkr Compare page to the live Walkr server and the Memory section to the memory viewer, its child process. It has one event channel for a desktop app (/events/v2, with a token file), JSON reads under /api/v1/, and an optional static SvelteKit front-end app (packages/servr/app/) built outside the checkout by servr build and enabled per section through the config key appPages. The command servr off stops this server, the memory viewer and the live Walkr server; servr migrate copies the folders of an earlier kit version one time. With install.sh --with servr, the kit links the CLIs servr and artifactr and runs servr build --if-needed when Node 24 and npm are available; it asks nothing and writes no configuration. When ~/.claude exists, it also links the two skills there.",
      "inputs": "Python 3 for the server and CLIs; Node 24 and npm for the optional servr app build; no token and no configuration",
      "consent": "your agreement to a local web server of your account; its pages need a login with an admin key in your password system",
      "doc": "docs/guides/modules.md#servr",
@@ -1893,7 +1905,7 @@
      "group": "g-c-skills",
      "label": "artifactr",
      "kind": "comp-skills",
-     "summary": "Optional: the artifactr skill and CLI. An agent stores an HTML or Markdown file in the local store after a secret scan and gives the view link of the artifactr page of servr. One background worker runs server/artifactr_thumbnail.py on document bytes without host network or store access. The index reads one page and its versioned pictures.",
+     "summary": "Optional: the artifactr skill and CLI. An agent stores an HTML or Markdown file in the local store after a secret scan and gives the view link of the artifactr page of servr. One background worker runs server/artifactr_thumbnail.py on document bytes without host network or store access. The app shows one page and its versioned pictures. It posts one slug at a time to archive, restore, delete an archived file or mark a live file seen (/api/seen/<slug>).",
      "inputs": "the servr component; optional Bubblewrap and system PyQt6 for pictures",
      "consent": "your agreement to local pages behind a login with an admin key in your password system",
      "doc": "docs/guides/modules.md#servr",
@@ -1921,7 +1933,7 @@
      "group": "g-c-skills",
      "label": "heliumpublic",
      "kind": "comp-skills",
-     "summary": "Optional: the heliumpublic skill and CLI for a configured remote Helium browser seat over SSH, with agent-browser, screenshot copy-back and seat Pi screen tasks. install.sh --with heliumpublic links the CLI and, when ~/.claude exists, the skill; it writes no configuration.",
+     "summary": "Optional: the heliumpublic skill and CLI for a configured remote Helium browser seat over SSH, with agent-browser, screenshot copy-back and seat Pi screen tasks. With install.sh --with heliumpublic, the kit links the CLI and writes no configuration. When ~/.claude exists, it also links the skill there.",
      "inputs": "a remote Helium browser seat over SSH; ~/.config/heliumpublic/config.json or HELIUMPUBLIC_* overrides; an SSH key and known-hosts file",
      "consent": "your agreement to SSH access to that seat and to browser content and screenshots entering the conversation",
      "doc": "docs/guides/modules.md#heliumpublic",
@@ -1935,7 +1947,7 @@
      "group": "g-c-skills",
      "label": "confluence",
      "kind": "comp-skills",
-     "summary": "Optional: the confluence skill and the wrapper confluence-kit for the confluence command of confluence-cli, which the user installs. The wrapper starts confluence read-only (CONFLUENCE_READ_ONLY=true) and refuses each command that changes or deletes Confluence data unless its environment holds TENANT_CONFLUENCE_WRITES=1. The skill tells the agent never to set that variable; this guards against mistakes and is not a security boundary. A hard limit is a Confluence account or API token that can only read. The read commands export, attachments --download, convert -o and edit -o write local files, also over an existing file. install.sh --with confluence links the wrapper and, when ~/.claude exists, the skill; it installs no third-party code and writes no configuration. --with all leaves it out.",
+     "summary": "Optional: the confluence skill and the wrapper confluence-kit for the confluence command of confluence-cli, which the user installs. The wrapper starts confluence read-only (CONFLUENCE_READ_ONLY=true) and refuses each command that changes or deletes Confluence data unless its environment holds TENANT_CONFLUENCE_WRITES=1. The skill tells the agent never to set that variable; this guards against mistakes and is not a security boundary. A hard limit is a Confluence account or API token that can only read. The read commands export, attachments --download, convert -o and edit -o write local files, also over an existing file. With install.sh --with confluence, the kit links the wrapper; it installs no third-party code and writes no configuration. When ~/.claude exists, it also links the skill there. The option --with all leaves it out.",
      "inputs": "the confluence command of confluence-cli 2.31.6 on PATH; CONFLUENCE_DOMAIN, CONFLUENCE_AUTH_TYPE, CONFLUENCE_EMAIL and CONFLUENCE_API_TOKEN, or the config of confluence init",
      "consent": "your agreement to Confluence pages entering the conversation and, with the write opt-in, to changes of Confluence data after your yes",
      "doc": "docs/guides/modules.md#confluence",
@@ -1949,7 +1961,7 @@
      "group": "g-c-skills",
      "label": "agent-mail",
      "kind": "comp-skills",
-     "summary": "Optional: agent mail between the agents of team members, as entries of the private development tracker. packages/agent-mail holds the command agent_mail.py (check, send, claim, reply, close, init), its skill, a Pi extension, a Claude Code plugin with SessionStart and UserPromptSubmit hooks, and an agy rule. Each hook runs agent_mail.py check with its 5-minute cache and adds one context line only when mail waits. install.sh --with agent-mail adds the package to the profile, writes a copy of the command beside the kit .gitleaks.toml, links ~/.local/bin/agent_mail.py and, with Claude Code, installs the plugin; with agy too, agy gets the skill, the rule and one allow rule for the check. --with all leaves it out.",
+     "summary": "Optional: agent mail between the agents of team members, as entries of the private development tracker. The folder packages/agent-mail holds the command agent_mail.py (check, send, claim, reply, close, init), its skill and a Pi extension. It also holds a Claude Code plugin with SessionStart and UserPromptSubmit hooks, and an agy rule. The Pi extension runs agent_mail.py check with its 5-minute cache and adds one context line only when mail waits. The Claude Code hooks do the same. With install.sh --with agent-mail, the kit adds the package to the profile, writes a copy of the command beside the kit .gitleaks.toml and links ~/.local/bin/agent_mail.py. With Claude Code, it also installs the plugin. With agy too, agy gets the skill, the rule and one allow rule for the check. The option --with all leaves it out.",
      "inputs": "TRACKER_API or git config tracker.api (a private Forgejo tracker); GITEA_TOKEN of the member; the five labels of agent_mail.py init",
      "consent": "your agreement to a tracker read in each session, and to each tracker write only after the owner's word",
      "files": [
@@ -1967,7 +1979,7 @@
      "group": "g-c-walkr",
      "label": "walkr",
      "kind": "comp-skills",
-     "summary": "Optional: Walkr Compare and Feedback with the skills walkr, walkr-compare, walkr-feedback, walkr-wayfinder and walkr-grill-me. Compare shows 2 to 4 options side by side; Feedback renders smaller chunks, decision trees, and grill-me sessions with expandable options. install.sh --with walkr runs the Walkr setup.",
+     "summary": "Optional: Walkr Compare and Feedback with the skills walkr, walkr-compare, walkr-feedback, walkr-wayfinder and walkr-grill-me. Compare shows 2 to 4 options side by side; Feedback renders component previews, decision trees, grill-me sessions with expandable options and Splice proof reviews with page-only requests and picks. The renderer can add each new preview to one open session with walkr-feedback append. install.sh --with walkr runs the Walkr setup.",
      "inputs": "the node and npm commands; a browser",
      "consent": "your agreement to a local web server of your account and to the files that the Walkr setup writes",
      "doc": "docs/guides/modules.md#walkr",
@@ -2065,8 +2077,8 @@
      "group": "g-c-desktop",
      "label": "computer-use-macos",
      "kind": "comp-desktop",
-     "summary": "The macOS computer-use module of the kit: the Pi extension @amaster.ai/pi-computer-use at an exact version with the bundled Cua Driver. Its Pi tools read the accessibility tree, take screenshots and send input to the Mac of the user. Not verified on a Mac.",
-     "inputs": "macOS 13 or later; the Accessibility and Screen Recording grants for CuaDriver.app, asked at the first tool call",
+     "summary": "The Pi extension @injaneity/pi-computer-use uses a Swift helper to read the screen and send input. Browser tools can run JavaScript. Not verified on a Mac.",
+     "inputs": "macOS 14 or later; Pi can request Accessibility and Screen Recording for pi-computer-use.app at startup in terminal UI and RPC modes",
      "consent": "your agreement to desktop control and to screen content and typed text in the conversation",
      "doc": "docs/guides/modules.md#computer-use-on-macos",
      "tags": [
@@ -2081,7 +2093,7 @@
      "kind": "comp-skills",
      "summary": "Optional: the skills of the upstream plugin aws-core from the kit clone at the pinned commit, and the server aws-mcp (uvx mcp-proxy-for-aws-cli at the pinned version). The other AWS plugin rows need it.",
      "inputs": "git and network access for the clone; AWS access of your own for real AWS work; uv for aws-mcp",
-     "consent": "your agreement to AWS commands with your access, and a separate yes for the Claude Code plugins",
+     "consent": "your agreement to AWS commands with your access. With Claude Code, a separate yes for its plugins.",
      "doc": "docs/guides/aws-agent-toolkit.md",
      "tags": [
       "not a detected installation"
@@ -2095,7 +2107,7 @@
      "kind": "comp-skills",
      "summary": "Optional: the skills of the upstream plugin aws-agents for AI agents on AWS. It needs aws-core.",
      "inputs": "git and network access for the clone; AWS access of your own for real AWS work",
-     "consent": "your agreement to AWS commands with your access, and a separate yes for the Claude Code plugins",
+     "consent": "your agreement to AWS commands with your access. With Claude Code, a separate yes for its plugins.",
      "doc": "docs/guides/aws-agent-toolkit.md",
      "tags": [
       "not a detected installation"
@@ -2109,7 +2121,7 @@
      "kind": "comp-skills",
      "summary": "Optional: the skills of the upstream plugin aws-data-analytics for data lakes, analytics and streaming. It needs aws-core.",
      "inputs": "git and network access for the clone; AWS access of your own for real AWS work",
-     "consent": "your agreement to AWS commands with your access, and a separate yes for the Claude Code plugins",
+     "consent": "your agreement to AWS commands with your access. With Claude Code, a separate yes for its plugins.",
      "doc": "docs/guides/aws-agent-toolkit.md",
      "tags": [
       "not a detected installation"
@@ -2123,7 +2135,7 @@
      "kind": "comp-skills",
      "summary": "Optional: the skills of the upstream plugin aws-agents-for-devsecops for AWS DevOps Agent and AWS Security Agent. It needs aws-core.",
      "inputs": "git and network access for the clone; AWS access of your own for real AWS work",
-     "consent": "your agreement to AWS commands with your access, and a separate yes for the Claude Code plugins",
+     "consent": "your agreement to AWS commands with your access. With Claude Code, a separate yes for its plugins.",
      "doc": "docs/guides/aws-agent-toolkit.md",
      "tags": [
       "not a detected installation"
@@ -2137,7 +2149,7 @@
      "kind": "comp-skills",
      "summary": "Optional: the skills of the upstream plugin aws-startup-advisor for startups on AWS. It needs aws-core.",
      "inputs": "git and network access for the clone; AWS access of your own for real AWS work",
-     "consent": "your agreement to AWS commands with your access, and a separate yes for the Claude Code plugins",
+     "consent": "your agreement to AWS commands with your access. With Claude Code, a separate yes for its plugins.",
      "doc": "docs/guides/aws-agent-toolkit.md",
      "tags": [
       "not a detected installation"
@@ -2151,7 +2163,7 @@
      "kind": "comp-skills",
      "summary": "Optional: the aws-emulator skill of the plugin aws-core alone, for AWS Emulator, a local emulator of AWS service APIs. It works without aws-core.",
      "inputs": "git and network access for the clone; an AWS Emulator that you install",
-     "consent": "your agreement to AWS commands with your access, and a separate yes for the Claude Code plugins",
+     "consent": "your agreement to AWS commands with your access. With Claude Code, a separate yes for its plugins.",
      "doc": "docs/guides/aws-agent-toolkit.md#test-against-aws-emulator",
      "tags": [
       "not a detected installation"

@@ -301,6 +301,26 @@ def _read_job_file(path):
     return ident, job
 
 
+def list_bad(store=None):
+    """Each job file that the runner set apart in `jobs/bad/`, as `(name, reason)`, by name. The reason is that of
+    the runner, read again now; None when the file is a valid job now."""
+    jobs_dir = job_lib._check_existing_dir(records_lib.travelr_dir(store), job_lib.JOBS_DIR)
+    bad_dir = job_lib._check_existing_dir(jobs_dir, BAD_JOBS_DIR) if jobs_dir is not None else None
+    if bad_dir is None:
+        return []
+    found = []
+    for path in sorted(bad_dir.glob('*.json')):
+        if path.name.startswith('.'):
+            continue
+        reason = None
+        try:
+            _read_job_file(path)
+        except _BadJobFileError as bad:
+            reason = bad.reason
+        found.append((path.name, reason))
+    return found
+
+
 def _unlink_job_file(store_dir, path, before_id):
     """Unlink `path` under `store_lock` only when it is not a symlink and unchanged since read."""
     with records_lib.store_lock(store_dir):
@@ -769,7 +789,8 @@ def _drain_queue(cfg, store_dir, stream, max_jobs, processed, unmovable_bad, now
                     _move_job_file(store_dir, path, bad.identity, BAD_JOBS_DIR)
                 except (OSError, records_lib.StoreError):
                     unmovable_bad.add(path.name)
-                print(f'{path.name}\tbad job', file=stream, flush=True)
+                # The reason names the field, for example a harness that this edition leaves out; no job text.
+                print(f'{path.name}\tbad job: {bad.reason}', file=stream, flush=True)
                 processed += 1
                 if max_jobs is not None and processed >= max_jobs:
                     break

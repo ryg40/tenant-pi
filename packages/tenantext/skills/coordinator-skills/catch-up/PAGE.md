@@ -87,6 +87,8 @@ When more than 12 items remain, split them into linked round sessions:
 
 A runner worker returns these facts to the coordinator and asks nothing.
 
-If the command or runner is unavailable, or creation fails, show the same material in chat. Load the grilling skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi. In `agy`, read its SKILL.md too. Follow "How to ask, by harness" for the question tool and its text fallback. Ask up to three independent questions per round. Wait for each round before the next.
+If the command or runner is unavailable, or creation fails, show the same material in chat. Load the grilling skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi.
+In `agy`, read its SKILL.md too. <!-- edition:full-line -->
+Follow "How to ask, by harness" for the question tool and its text fallback. Ask up to three independent questions per round. Wait for each round before the next.
 
 Show the final numbered list separately. Ask whether to approve exactly that list. Only an explicit yes to that question counts. Save the answers and outcome in the session folder and report the results in chat.

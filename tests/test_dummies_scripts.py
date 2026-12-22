@@ -14,6 +14,7 @@ import io
 import importlib.util
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -26,9 +27,37 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL = ROOT / "packages/tenantext/skills/coordinator-skills/dummies"
-STATE = SKILL / "scripts/state.py"
-PAGE = SKILL / "scripts/page.py"
+SOURCE = ROOT / "packages/tenantext/skills/coordinator-skills/dummies"
+MARKERS = ("harness_claude.py", "harness_agy.py")
+
+
+def skill_copy(base, full):
+    """A copy of the skill in a kit layout below base, with the herdr marker files of the full edition or none (core)."""
+    skill = base / "skills/coordinator-skills/dummies"
+    shutil.copytree(SOURCE, skill, ignore=shutil.ignore_patterns("__pycache__"))
+    herdr = base / "skills/herdr/scripts"
+    herdr.mkdir(parents=True)
+    for marker in MARKERS if full else ():
+        (herdr / marker).write_text("# marker\n", encoding="utf-8")
+    return skill
+
+
+# The cases of claude and agy run in both editions: the scripts run from a copy with the markers of the full edition.
+# setUpModule makes the copies: a module cleanup that is registered at import runs at the end of the first module of a
+# run with more modules, before the tests of this module.
+SKILL = CORE_SKILL = STATE = PAGE = None
+
+
+def setUpModule():
+    global SKILL, CORE_SKILL, STATE, PAGE
+    copies = tempfile.TemporaryDirectory(prefix="tenantpi-dummies-skill-")
+    unittest.addModuleCleanup(copies.cleanup)
+    SKILL = skill_copy(Path(copies.name) / "full", full=True)
+    CORE_SKILL = skill_copy(Path(copies.name) / "core", full=False)
+    STATE = SKILL / "scripts/state.py"
+    PAGE = SKILL / "scripts/page.py"
+
+
 NOW = "2026-01-05T20:07:30+00:00"
 EST = "EST (UTC-05:00)"
 BEGIN, END = "<!-- dummies-autostart:begin -->", "<!-- dummies-autostart:end -->"
@@ -183,6 +212,27 @@ FAKE_HC = textwrap.dedent('''\
     print(os.environ["FAKE_HC_TERMINAL"])
     ''')
 
+# A read sentinel: `python -I -c WATCH <script> <args>` runs the script with an audit hook that writes the real path of
+# each file that the run opens, for a read or a write, to the file WATCH_LOG. The log is open before the hook.
+WATCH = textwrap.dedent('''\
+    import os
+    import runpy
+    import sys
+
+    log = open(os.environ["WATCH_LOG"], "w", encoding="utf-8")
+
+
+    def hook(event, args):
+        if event == "open" and isinstance(args[0], (str, bytes)):
+            log.write(os.path.realpath(os.fsdecode(args[0])) + "\\n")
+            log.flush()
+
+
+    sys.addaudithook(hook)
+    sys.argv = sys.argv[1:]
+    runpy.run_path(sys.argv[0], run_name="__main__")
+    ''')
+
 BODY = textwrap.dedent("""\
     **Important:** VERSION 2.4.0 IS MERGED, BUT THE COMMITS ARE NOT PUSHED.
     **Open:** Clients must read the tool list again. The user approves the push.
@@ -250,6 +300,8 @@ HAND_MADE = textwrap.dedent("""\
 
 
 def load_module(path, name):
+    # The library of the script beside it: another copy of the skill can have another edition.
+    sys.modules.pop("dummies_lib", None)
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -892,6 +944,103 @@ class StateTests(Sandbox):
                 self.assertEqual(live, state.instruction_file("claude", env), f"slot {slot}")
             custom_env = {"HOME": str(self.home), "CLAUDE_CONFIG_DIR": str(custom)}
             self.assertEqual(str(custom / "CLAUDE.md"), state.instruction_file("claude", custom_env))
+
+
+class CoreEditionTests(Sandbox):
+    """The scripts of a core copy (no marker of claude or agy) refuse those harnesses before any read or write."""
+
+    def run_core(self, script, *args, stdin=None, **extra):
+        return subprocess.run([sys.executable, str(CORE_SKILL / "scripts" / script), *args], input=stdin,
+                              capture_output=True, encoding="utf-8", env=self.env(**extra), cwd=self.work)
+
+    def files(self):
+        return {str(path.relative_to(self.home)): path.read_bytes() if path.is_file() else None
+                for path in self.home.rglob("*")}
+
+    def test_state_refuses_claude_and_agy_named_or_detected_before_any_write(self):
+        # Defect: `state.py on --harness claude --autostart` of the core wrote ~/.claude/CLAUDE.md, and agy wrote
+        # ~/.gemini/GEMINI.md; a detected harness did the same.
+        block = "\n".join(load_module(STATE, "dummies_state_core_block").block_lines())
+        for name in (".claude/CLAUDE.md", ".gemini/GEMINI.md"):
+            (self.home / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.home / name).write_text("mine\n" + block + "\n", encoding="utf-8")
+        state = self.home / ".config/dummies-skill/state.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"claude": "on", "agy": "on", "autostart": {
+            "claude": [str(self.home / ".claude/CLAUDE.md")], "agy": [str(self.home / ".gemini/GEMINI.md")]}}))
+        before = self.files()
+        cases = [(("on", "--harness", harness, "--autostart"), {}) for harness in ("claude", "agy")]
+        cases += [((word, *extra), env) for word in ("on", "off", "status")
+                  for env in ({"CLAUDECODE": "1"}, {"ANTIGRAVITY_AGENT": "1"})
+                  for extra in ((("--autostart",) if word == "on" else ()),)]
+        for args, env in cases:
+            with self.subTest(args=args, env=env):
+                result = self.run_core("state.py", *args, **env)
+                self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+                self.assertEqual(before, self.files())
+        # Pi works: the block goes to the Pi instruction file, and the status names that file, pi and no harness of
+        # the full edition.
+        agent_dir = self.work / "agent-dir"
+        result = self.run_core("state.py", "on", "--harness", "pi", "--autostart", PI_CODING_AGENT_DIR=str(agent_dir))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn(BEGIN, (agent_dir / "AGENTS.md").read_text(encoding="utf-8"))
+        status = self.run_core("state.py", "status", "--harness", "pi", PI_CODING_AGENT_DIR=str(agent_dir))
+        self.assertEqual(0, status.returncode, status.stderr)
+        self.assertIn(str(agent_dir / "AGENTS.md"), status.stdout)
+        self.assertEqual({"pi"}, set(re.findall(r"\b(?:claude|pi|agy)\b", status.stdout)))
+        self.assertEqual({path: data for path, data in before.items() if path.startswith((".claude", ".gemini"))},
+                         {path: data for path, data in self.files().items() if path.startswith((".claude", ".gemini"))})
+
+    def run_watched(self, script, *args, **extra):
+        """(result, the files below the sandbox that the run opened) of a script of the core copy: a read sentinel."""
+        log = self.work / "opened.log"
+        result = subprocess.run([sys.executable, "-I", "-c", WATCH, str(CORE_SKILL / "scripts" / script), *args],
+                                capture_output=True, encoding="utf-8", env=self.env(WATCH_LOG=str(log), **extra),
+                                cwd=self.work)
+        root = str(self.work.resolve()) + os.sep
+        opened = {Path(line) for line in log.read_text(encoding="utf-8").splitlines() if line.startswith(root)}
+        return result, opened
+
+    def test_each_command_refuses_claude_and_agy_before_it_opens_a_file(self):
+        # Defect: with CLAUDECODE=1 the core read an existing page in `page.py init`, `recent` and `check` (exit 0),
+        # archived entries in `trim`, read the state file and the body in `add` before the refusal, and wrote the
+        # state file in `state.py log` and `format`.
+        session = self.home / ".claude/projects/-work-demo/session-a.jsonl"
+        session.parent.mkdir(parents=True)
+        session.write_text(json.dumps({"type": "assistant", "message": {
+            "role": "assistant", "model": "claude-example-1"}}) + "\n", encoding="utf-8")
+        page, body = self.home / "DUMMIES.md", self.home / "body.md"
+        state = self.home / ".config/dummies-skill/state.json"
+        page.write_text(HAND_MADE, encoding="utf-8")
+        body.write_text(BODY, encoding="utf-8")
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"pi": "on"}) + "\n", encoding="utf-8")
+        local = ("--project", "demo", "--file", str(page))
+        add = ("add", *local, "--summary", "S", "--body-file", str(body))
+        trim, log_off = ("page.py", "trim", *local), ("state.py", "log", "off")
+        commands = [("page.py", "heading", *local), ("page.py", "init", *local), ("page.py", *add), trim,
+                    ("page.py", "recent", *local), ("page.py", "check", *local),
+                    ("page.py", "init", "--project", "demo", "--file", str(self.home / "new.md"), "--zone", EST),
+                    ("state.py", "status"), ("state.py", "on", "--autostart"), ("state.py", "off"), log_off,
+                    ("state.py", "format", "detailed")]
+        cases = [(command, env) for command in commands for env in (
+            {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "session-a"},
+            {"ANTIGRAVITY_AGENT": "1", "ANTIGRAVITY_CONVERSATION_ID": "c1"},
+            {"HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "FAKE_HERDR_AGENT": json.dumps({"agent": "claude"})})]
+        cases.append((("page.py", *add, "--harness", "claude"), {"CLAUDE_CODE_SESSION_ID": "session-a"}))
+        before = self.files()
+        for (script, *args), env in cases:
+            with self.subTest(script=script, args=args, env=sorted(env)):
+                result, opened = self.run_watched(script, *args, **env)
+                self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+                self.assertEqual(set(), opened)
+                self.assertEqual(before, self.files())
+        # With no detected harness the commands run as before, and the sentinel sees their reads.
+        for (script, *args), read in ((trim, page), (log_off, state)):
+            with self.subTest(script=script, args=args, harness=None):
+                result, opened = self.run_watched(script, *args)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn(read.resolve(), opened)
 
 
 class PageTests(Sandbox):

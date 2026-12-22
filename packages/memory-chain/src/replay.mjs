@@ -13,8 +13,10 @@ import { resolveWorkspaceIdentity } from "../../openviking-pi/shared/workspace-i
 import { resolveEffectivePeerId } from "../../openviking-pi/shared/workspace-peer.mjs";
 import { realClock, testRanker } from "./core.mjs";
 import { runPrompt } from "./shadow.mjs";
+import { claudeEdition } from "./switch.mjs";
 
-export const HARNESSES = Object.freeze(["pi", "claude-code"]);
+/** The harnesses of a sample prompt: `claude-code` only in the full edition, which has Claude Code. */
+export const HARNESSES = Object.freeze(claudeEdition() ? ["pi", "claude-code"] : ["pi"]);
 
 /** A refusal of the command: it writes nothing and exits with a code other than 0. */
 export class Refusal extends Error {}
@@ -31,7 +33,7 @@ export function readSample(path) {
 	if (!Array.isArray(prompts) || !prompts.length) throw new Refusal("the sample file has no prompts list");
 	prompts.forEach((item, index) => {
 		const where = `sample prompt ${index + 1}`;
-		if (!HARNESSES.includes(item?.harness)) throw new Refusal(`${where}: harness is not pi or claude-code`);
+		if (!HARNESSES.includes(item?.harness)) throw new Refusal(`${where}: harness is not ${HARNESSES.join(" or ")}`);
 		if (typeof item.cwd !== "string" || !isAbsolute(item.cwd)) throw new Refusal(`${where}: cwd is not an absolute path`);
 		if (typeof item.prompt !== "string") throw new Refusal(`${where}: prompt is not a string`);
 	});

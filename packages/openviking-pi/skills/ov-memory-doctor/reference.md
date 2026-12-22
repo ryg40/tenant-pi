@@ -142,6 +142,7 @@ Runtime signatures in the server log: `Dimension mismatch` (config), `Dense vect
 | Recall empty and the index never grows after switching the embedding model | Dimension mismatch — every vector write is dropped | startup `EmbeddingRebuildRequiredError`, or log `Dense vector dimension mismatch` while it still runs | Original model, or a fresh workspace |
 | Installer: `Unsupported OS` | Windows | — | Manual install per the host's docs page |
 
+<!-- edition:full -->
 ## Claude Code
 
 The doctor is `hosts/claude-code/ov-memory-doctor.mjs`; `scripts/ov-memory-doctor.mjs` hands over to it. If the report says "this script is not running from the registered install", rerun it from the path it prints — Claude Code executes hooks from that copy.
@@ -177,6 +178,7 @@ The doctor is `hosts/claude-code/ov-memory-doctor.mjs`; `scripts/ov-memory-docto
 - Updates: GitHub installs → `claude plugin marketplace update openviking && claude plugin update openviking-memory@openviking`; TOS installs on Claude Code 2.1.224+ auto-update in the background, or on demand with `claude plugin update openviking-memory@openviking`; older TOS, archive and dev-checkout installs → re-run the installer.
 - `hosts/claude-code/setup.mjs` needs a TTY; on a fresh machine write `ovcli.conf` directly or re-run the installer. Never pipe `claude plugin list` into `grep -q`; capture the output first (early exit under `pipefail` reads as "not installed").
 - `OPENVIKING_MEMORY_ENABLED=0` disables the hooks but not the MCP tools; `OPENVIKING_MCP_URL` has no effect on this plugin.
+<!-- /edition:full -->
 
 ## Codex
 

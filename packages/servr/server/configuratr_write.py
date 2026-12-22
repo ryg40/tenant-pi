@@ -11,7 +11,9 @@ takes the path of each file from its own config (configuratr_page.places), never
   the one entry changes, and each other entry stays as it was.
 
 The server refuses a missing file, a link, a file that is not a JSON object, and a file whose text this module cannot
-write back byte for byte (another indent or number form): a write would change other entries. The version token is
+write back byte for byte (another indent or number form): a write would change other entries. It also refuses each
+write for a harness that this edition of the kit leaves out (edition.harnesses): its settings file, its cell of the
+Herdr table, and a reviewer slot with it, also when the file exists or names it. The version token is
 an HMAC of the file bytes with a random key of this server run, so no hash of a file with secrets reaches the page.
 Python 3 standard library only.
 """
@@ -30,8 +32,8 @@ import threading
 import time
 
 import configuratr_page as page
+import edition
 
-FILES = ('pi', 'claude', 'agy', 'herdr')
 BODY_LIMIT = 16384
 TEXT = re.compile(r'[^\x00-\x1f\x7f]{1,200}')
 LIST_MAX = 200
@@ -108,8 +110,14 @@ def load(path, file):
     return raw, data, newline, stat.S_IMODE(info.st_mode)
 
 
-def version(raw):
-    return hmac.new(VERSION_KEY, raw, hashlib.sha256).hexdigest()
+def version(path, raw):
+    """The version of a preview: the real path of the target file and its bytes. A save that resolves another
+    target (the `pi` launcher selects another profile) or reads other bytes gets another version."""
+    mac = hmac.new(VERSION_KEY, digestmod=hashlib.sha256)
+    for part in (os.fsencode(os.path.realpath(path)), raw):
+        mac.update(len(part).to_bytes(8, 'big'))
+        mac.update(part)
+    return mac.hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -170,8 +178,12 @@ def check_cell(value, slot, harness=None):
         raise bad(f'The value may hold only: {", ".join(sorted(keys))}.')
     out = {}
     if slot:
-        if value.get('harness') not in page.HERDR_HARNESSES:
-            raise bad(f'harness must be one of: {", ".join(page.HERDR_HARNESSES)}.')
+        kept = edition.harnesses()
+        if isinstance(value.get('harness'), str) and value['harness'] in page.HARNESS_LABELS and \
+                value['harness'] not in kept:
+            raise bad(page.not_in_edition(value['harness']))
+        if value.get('harness') not in kept:
+            raise bad(f'harness must be one of: {", ".join(kept)}.')
         out['harness'] = harness = value['harness']
     out['model'] = text_value(value.get('model'), 'model')
     thinking = value.get('thinking')
@@ -194,7 +206,9 @@ def herdr_entry(entry):
     first, _, second = entry.partition('.')
     if first == 'slot' and second in page.HERDR_SLOTS:
         return ('slot', second)
-    if first in page.HERDR_ROLES and second in page.HERDR_HARNESSES:
+    if first in page.HERDR_ROLES and second in page.HARNESS_LABELS and second not in edition.harnesses():
+        raise bad(page.not_in_edition(second))
+    if first in page.HERDR_ROLES and second in edition.harnesses():
         return ('cell', first, second)
     raise bad('The Herdr table needs an entry: <role>.<harness> or slot.<1-4>.')
 
@@ -204,8 +218,11 @@ def check_request(body, need_version):
     if set(body) - {'file', 'key', 'entry', 'value', 'version'}:
         raise bad('The body may hold only file, key, entry, value and version.')
     file, key, entry = body.get('file'), body.get('key'), body.get('entry')
-    if file not in FILES:
-        raise bad(f'file must be one of: {", ".join(FILES)}.')
+    files = edition.harnesses() + ('herdr',)
+    if isinstance(file, str) and file in page.HARNESS_LABELS and file not in files:
+        raise bad(page.not_in_edition(file))
+    if file not in files:
+        raise bad(f'file must be one of: {", ".join(files)}.')
     token = body.get('version')
     if need_version and (type(token) is not str or not re.fullmatch(r'[0-9a-f]{64}', token)):
         raise bad('A save needs the version of its preview.')
@@ -248,6 +265,12 @@ def apply(data, file, key, entry, value):
             raise conflict(f'The parent of {label} is not an object.')
         old = holder.get(name)
         cell = check_cell(value, where[0] == 'slot', None if where[0] == 'slot' else where[2])
+        # A saved slot of a harness that this edition leaves out keeps its meaning: the page does not show it, and a
+        # change of the slot would drop it. The refusal names no part of its value.
+        if where[0] == 'slot' and type(old) is dict and old.get('harness') in page.HARNESS_LABELS \
+                and old.get('harness') not in edition.harnesses():
+            raise conflict(f'{label} is taken: it holds a harness that this edition of the kit leaves out. '
+                           'Nothing changed; choose another slot.')
         if cell is None and old is None:
             return copy.deepcopy(data), label, None, None
         if cell is None:
@@ -303,10 +326,10 @@ def plan(files, body, need_version):
 
 
 def preview(files, home, body):
-    """The answer of a preview: the diff and the version of the file bytes. No file changes."""
+    """The answer of a preview: the diff and the version of the target file and its bytes. No file changes."""
     step = plan(files, body, need_version=False)
     return {'file': step['file'], 'path': page.shown_path(step['path'], home), 'changed': step['changed'],
-            'diff': step['diff'], 'version': version(step['raw'])}
+            'diff': step['diff'], 'version': version(step['path'], step['raw'])}
 
 
 # ---------------------------------------------------------------------------
@@ -381,16 +404,16 @@ def pi_lock(path):
 
 
 def save(files, home, body):
-    """The answer of a save: the diff and the backup path, or a refusal. The file bytes must match the version of the
-    preview."""
+    """The answer of a save: the diff and the backup path, or a refusal. The target file and its bytes must match the
+    version of the preview, before any backup or write."""
     if not isinstance(body, dict):
         raise bad('The body must be a JSON object.')
     # The check of the request comes first: an invalid request never takes a lock.
     file = check_request(body, need_version=True)[0]
     with WRITE_LOCK, (pi_lock(files['pi']) if file == 'pi' and file in files else contextlib.nullcontext()):
         step = plan(files, body, need_version=True)
-        if not hmac.compare_digest(version(step['raw']), step['token']):
-            raise conflict('The file changed after the preview. Nothing changed; load the page again.')
+        if not hmac.compare_digest(version(step['path'], step['raw']), step['token']):
+            raise conflict('The file or its profile changed after the preview. Nothing changed; load the page again.')
         answer = {'file': step['file'], 'path': page.shown_path(step['path'], home), 'changed': step['changed'],
                   'diff': step['diff'], 'backup': None}
         if not step['changed']:

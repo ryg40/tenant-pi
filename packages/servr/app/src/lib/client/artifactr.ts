@@ -15,8 +15,13 @@ export const ArtifactrItem = Schema.Struct({
 	created: Schema.String,
 	updated: Schema.NullOr(Schema.String),
 	version: Schema.String,
+	moveId: Schema.String,
 	size: Schema.Int,
 	archived: Schema.Boolean,
+	archivedAt: Schema.optionalKey(Schema.String),
+	revision: Schema.optionalKey(Schema.Int),
+	titleFrom: Schema.optionalKey(Schema.String),
+	expires: Schema.optionalKey(Schema.String),
 	thumbnail: Schema.NullOr(Schema.String)
 });
 export type ArtifactrItem = typeof ArtifactrItem.Type;
@@ -44,10 +49,11 @@ export const ArtifactrState = Schema.Struct({
 });
 export type ArtifactrState = typeof ArtifactrState.Type;
 
-export const ArtifactrWrite = Schema.Struct({ slug: Schema.String });
+export const ArtifactrWrite = Schema.Struct({ slug: Schema.String, moveId: Schema.optionalKey(Schema.String) });
+export type ArtifactrWrite = typeof ArtifactrWrite.Type;
 
 export type ArtifactrList = 'live' | 'archived';
-export type ArtifactrAction = 'archive' | 'restore' | 'delete';
+export type ArtifactrAction = 'archive' | 'restore' | 'delete' | 'seen';
 
 export const listArtifactrItems = (list: ArtifactrList, query = '', options?: RequestOptions) =>
 	getJson(
@@ -59,6 +65,7 @@ export const listArtifactrItems = (list: ArtifactrList, query = '', options?: Re
 export const getArtifactrState = (options?: RequestOptions) =>
 	getJson('/api/state', decoder(ArtifactrState), { delays: [], ...options });
 
-// The writes of the classic pages, unchanged: POST /api/archive|restore|delete/<slug> with the body {}.
-export const writeArtifact = (action: ArtifactrAction, slug: string, options?: RequestOptions) =>
-	postJson(`/api/${action}/${encodeURIComponent(slug)}`, {}, decoder(ArtifactrWrite), options);
+// All app writes pin the displayed content and move. Only the classic pages send {}.
+export const writeArtifact = (action: ArtifactrAction, item: ArtifactrItem, options?: RequestOptions) =>
+	postJson(`/api/${action}/${encodeURIComponent(item.slug)}`, { version: item.version, moveId: item.moveId },
+		decoder(ArtifactrWrite), options);

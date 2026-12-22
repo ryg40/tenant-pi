@@ -1,39 +1,46 @@
 # Memory chain
 
-Two parts, for Pi and Claude Code:
+Two parts:
 
-- The shadow chain: one fixed, read-only memory search before each eligible user prompt. It runs in shadow only: it measures what the chain would return and writes one record line. It adds nothing to the prompt. The current recall hooks of OpenViking and the LLM Wiki still supply the prompt. Beside the search it asks an optional decider whether the prompt needs a memory search, and writes the answer into the line only (see [the gate trial](#the-gate-trial)).
-- The on-demand search: for Pi, the tool `memory_find` and the skill `memory-search`; for Claude Code, the MCP tool `memory_find` of the plugin; for Claude Code and any shell, the command `scripts/search.mjs` and the plugin skill `memory-search`; for Antigravity CLI (`agy`), the skill `agy-skills/memory-search`, which runs the same command. The model runs it only for a question about earlier work. See [the on-demand search](#the-on-demand-search).
+- The shadow chain: one fixed, read-only memory search before each eligible user prompt. It runs in shadow only: it measures what the chain would return and writes one record line. It adds nothing to the prompt. The current recall of OpenViking and the LLM Wiki still supplies the prompt. Beside the search it asks an optional decider whether the prompt needs a memory search, and writes the answer into the line only (see [the gate trial](#the-gate-trial)).
+- The on-demand search: for Pi, the tool `memory_find` and the skill `memory-search`; for any shell, the command `scripts/search.mjs`.
+  For Claude Code, the MCP tool `memory_find` of the plugin, and the plugin skill `memory-search`, which runs the command. For Antigravity CLI (`agy`), the skill `agy-skills/memory-search`, which runs the same command. <!-- edition:full-line -->
+  The model runs it only for a question about earlier work. See [the on-demand search](#the-on-demand-search).
 
-The kit module `memory-search` (default off) loads the package into a Pi profile: `install.sh --with memory-search` adds the package folder to the `packages` list of the profile. With the `agy` module too, the installer also links the `agy` skill and rule and writes the allow rule of the skill command. The Claude Code plugin is not part of the module. See [memory-search](../../docs/guides/modules.md#memory-search).
+The kit module `memory-search` (default off) loads the package into a Pi profile: `install.sh --with memory-search` adds the package folder to the `packages` list of the profile.
+With the `agy` module too, the installer also links the `agy` skill and rule and writes the allow rule of the skill command. The Claude Code plugin is not part of the module. <!-- edition:full-line -->
+See [memory-search](../../docs/guides/modules.md#memory-search).
 
 ## Parts
 
 | File | Job |
 | --- | --- |
-| `src/core.mjs` | The chain: one clock, stores in parallel, the scope rule, the ranking step, one block. No import of Pi or Claude Code. |
+| `src/core.mjs` | The chain: one clock, stores in parallel, the scope rule, the ranking step, one block. No import of a harness. |
 | `src/stores.mjs` | The stores: OpenViking, the Hermes facts of the project, the approved Hermes global facts, the project wiki. |
 | `src/shadow.mjs` | The eligibility rules, the store set of each harness and one run of the chain (`runPrompt`), for the shadow run and the replay. |
 | `src/record.mjs` | The shadow record writer. It imports nothing from `packages/openviking-pi`. |
 | `src/gate.mjs` | The gate question of the shadow run: one yes-or-no question to the decider for one prompt. See [the gate trial](#the-gate-trial). |
 | `scripts/gate-report.mjs`, `src/gate-report.mjs` | The report command of the gate trial. |
 | `scripts/replay.mjs`, `src/replay.mjs` | The replay command. |
-| `src/decider-rank.mjs` | The decider ranker: `rankWithDecider` and the chain ranker `createDeciderRanker`; also `askNoul`, one yes-or-no question for the gate. No import of Pi, Claude Code or `packages/tenantext`. |
+| `src/decider-rank.mjs` | The decider ranker: `rankWithDecider` and the chain ranker `createDeciderRanker`; also `askNoul`, one yes-or-no question for the gate. No import of a harness or of `packages/tenantext`. |
 | `runtime.mjs`, `index.ts` | The Pi extension: a `before_agent_start` handler and the tool `memory_find`. |
 | `src/find.mjs` | The search of `memory_find`: the store calls, the parsers, the merge, the ranking step and the fitted result. No import of Pi. |
 | `pi-skills/memory-search/SKILL.md` | The short Pi skill that points the model at `memory_find`. Only the `pi` key of `package.json` names this folder. |
 | `scripts/search.mjs`, `src/ondemand.mjs`, `src/stores-ondemand.mjs` | The on-demand command, its run and block, and its store readers. |
-| `.mcp.json`, `scripts/mcp-server.mjs` | The MCP server of the Claude Code plugin: one tool, `memory_find`, over the on-demand command. See [the MCP tool](#the-mcp-tool-memory_find-claude-code). |
-| `skills/memory-search/SKILL.md` | The Claude Code skill of the plugin. Pi does not load it: the `pi` key names `pi-skills` only. |
-| `agy-skills/memory-search/`, `agy-rules/memory-search.md` | The `agy` skill with its command wrapper `scripts/search.mjs`, and the always-on rule that says when to use the skill. `install.sh --with agy,memory-search` links them; see [the skill for `agy`](#the-skill-for-agy). |
-| `hooks/hooks.json`, `scripts/shadow-hook.mjs`, `scripts/shadow-run.mjs`, `src/hook.mjs` | The Claude Code plugin: one `UserPromptSubmit` hook and its detached child. |
+| `.mcp.json`, `scripts/mcp-server.mjs` | The MCP server of the Claude Code plugin: one tool, `memory_find`, over the on-demand command. See [the MCP tool](#the-mcp-tool-memory_find-claude-code). | <!-- edition:full-line -->
+| `skills/memory-search/SKILL.md` | The Claude Code skill of the plugin. Pi does not load it: the `pi` key names `pi-skills` only. | <!-- edition:full-line -->
+| `agy-skills/memory-search/`, `agy-rules/memory-search.md` | The `agy` skill with its command wrapper `scripts/search.mjs`, and the always-on rule that says when to use the skill. `install.sh --with agy,memory-search` links them; see [the skill for `agy`](#the-skill-for-agy). | <!-- edition:full-line -->
+| `hooks/hooks.json`, `scripts/shadow-hook.mjs`, `scripts/shadow-run.mjs`, `src/hook.mjs` | The Claude Code plugin: one `UserPromptSubmit` hook and its detached child. | <!-- edition:full-line -->
 | `src/switch.mjs` | The switch and the folders. It imports nothing from `packages/openviking-pi`. |
 
-The package imports the OpenViking helpers of `../openviking-pi/shared/` by relative path. Both entries work only when they load in place from the kit clone, for example with `claude --plugin-dir packages/memory-chain`.
+The package imports the OpenViking helpers of `../openviking-pi/shared/` by relative path. The Pi extension works only when it loads in place from the kit clone.
+The Claude Code plugin has the same limit, for example with `claude --plugin-dir packages/memory-chain`. <!-- edition:full-line -->
 
-Both entries load the helpers only after the switch says `shadow`. In `off`, a missing or renamed helper leaves the hook silent with exit 0 and the Pi extension loaded.
+The Pi extension loads the helpers only after the switch says `shadow`. In `off`, a missing or renamed helper leaves the Pi extension loaded.
+The Claude Code hook does the same: in `off`, a missing or renamed helper leaves the hook silent with exit 0. <!-- edition:full-line -->
 
-The Claude Code hook does not hold the prompt. In `shadow` it hands the hook input to a detached child process (`scripts/shadow-run.mjs`) through a pipe and exits at once. It hands at most 256 KiB (262,144 bytes). It reads a larger input to its end but keeps no more than the cap in memory, starts no child and writes one `skipped` record line. The child runs the chain and the gate question side by side and writes the record line about 2 seconds later at most: the gate stops at 700 ms, inside the 2-second budget of the chain. The Pi handler does not wait for the run or the gate either.
+The Claude Code hook does not hold the prompt. In `shadow` it hands the hook input to a detached child process (`scripts/shadow-run.mjs`) through a pipe and exits at once. It hands at most 256 KiB (262,144 bytes). It reads a larger input to its end but keeps no more than the cap in memory, starts no child and writes one `skipped` record line. The child runs the chain and the gate question side by side and writes the record line about 2 seconds later at most: the gate stops at 700 ms, inside the 2-second budget of the chain. <!-- edition:full-line -->
+The Pi handler does not wait for the shadow run or the gate.
 
 ## The switch
 
@@ -43,7 +50,8 @@ The Claude Code hook does not hold the prompt. In `shadow` it hands the hook inp
 { "mode": "shadow" }
 ```
 
-`mode` is `off` or `shadow`. No file, a broken file or another value means `off`. In `off` the chain reads no store and writes nothing. Both harnesses read the same file for each prompt.
+`mode` is `off` or `shadow`. No file, a broken file or another value means `off`. In `off` the chain reads no store and writes nothing. Pi reads the file for each prompt.
+Claude Code reads the same file. <!-- edition:full-line -->
 
 The optional key `agentDir` names the Pi agent folder for the on-demand command only, for example `{ "mode": "off", "agentDir": "~/.pi/profiles/<profile>" }`. The shadow run does not read it.
 
@@ -57,13 +65,15 @@ The optional key `agentDir` names the Pi agent folder for the on-demand command 
 
 This section is the scope of the automatic shadow run. The on-demand search (the Pi tool and the command) has a wider scope; see [the on-demand search](#the-on-demand-search).
 
-| Store | Pi | Claude Code | Scope |
-| --- | --- | --- | --- |
-| OpenViking | yes | yes | `peer_scope: "actor"` with the project peer of `workspace-peer.mjs` (git remote, else git root). The chain also asks the legacy peer of the same folder (the path-derived peer of earlier sessions), as the live recall does. A hit under another peer is dropped, also the legacy peer of another folder. A hit outside any peer is a global fact. A refused scope skips the store; the chain never retries without the scope. An explicit peer (`OPENVIKING_PEER_ID`, `actor_peer_id` or `peerId`) is account-wide: the store is left out with the reason `account-wide peer` and sends no request. |
-| Hermes project facts | yes | no | `<agent dir>/projects-memory/<project>/MEMORY.md`. `<project>` is the folder name of the git root, as in Hermes. Repositories with the same root folder name share one store of Hermes project facts; use distinct folder names when you need separate stores. |
-| Project wiki | yes | no | `<project>/.llm-wiki/` or `<project>/.wiki/`. Never `~/.llm-wiki`. Symbolic links are not followed. |
-| Hermes global facts | yes | no | Only the entries in the owner list. |
-| OpenKnowledge | no | no | No read path with access limits exists. The omission line names it. |
+| Store | Pi | Scope |
+| --- | --- | --- |
+| OpenViking | yes | `peer_scope: "actor"` with the project peer of `workspace-peer.mjs` (git remote, else git root). The chain also asks the legacy peer of the same folder (the path-derived peer of earlier sessions), as the live recall does. A hit under another peer is dropped, also the legacy peer of another folder. A hit outside any peer is a global fact. A refused scope skips the store; the chain never retries without the scope. An explicit peer (`OPENVIKING_PEER_ID`, `actor_peer_id` or `peerId`) is account-wide: the store is left out with the reason `account-wide peer` and sends no request. |
+| Hermes project facts | yes | `<agent dir>/projects-memory/<project>/MEMORY.md`. `<project>` is the folder name of the git root, as in Hermes. Repositories with the same root folder name share one store of Hermes project facts; use distinct folder names when you need separate stores. |
+| Project wiki | yes | `<project>/.llm-wiki/` or `<project>/.wiki/`. Never `~/.llm-wiki`. Symbolic links are not followed. |
+| Hermes global facts | yes | Only the entries in the owner list. |
+| OpenKnowledge | no | No read path with access limits exists. The omission line names it. |
+
+In Claude Code, the chain reads only the OpenViking store. <!-- edition:full-line -->
 
 The owner list of global facts is `${XDG_CONFIG_HOME:-~/.config}/tenant-pi/memory-chain/approved-facts.json`:
 
@@ -97,16 +107,22 @@ One JSON line for each eligible prompt in `${XDG_STATE_HOME:-~/.local/state}/ten
 
 A line holds the time, the harness, the result kind (`full`, `partial`, `links`, `timeout`, or `empty` when every store answered or was left out by rule and no hit is permitted), the status, time and hit count of each store, the ranker status and time, the build time, the total time, the store deadline of the run (`storeDeadlineMs`), the omitted stores, the character count of the block, the selected items as `c<n>` with their scores and lengths, the session id (`session`) and the answer of [the gate](#the-gate-trial) (`gate`). It never holds a prompt, a memory text, a source address, a digest or a key.
 
-- `session`: the session id of the harness: `session_id` of the Claude Code hook input, or the id of the Pi session manager. It is set only when the value is an opaque id of at most 128 letters, digits, `.`, `_` and `-`. In Pi it goes into the line only, not into the bypass rules. The report command links a line to its session file through it.
+- `session`: the session id of the harness: the id of the Pi session manager.
+  In Claude Code it is `session_id` of the hook input. <!-- edition:full-line -->
+  It is set only when the value is an opaque id of at most 128 letters, digits, `.`, `_` and `-`. In Pi it goes into the line only, not into the bypass rules. The report command links a line to its session file through it.
 - `gate`: `{ "p": <probability of yes, 4 decimals>, "ms": <call time> }`, or on a fallback `{ "ms": <call time>, "fallback": "<reason>" }` with no probability.
 
-A line of a version before the gate has no `session` and no `gate`. A sample line (a scratch run; the store found no hit of its project):
+A line of a version before the gate has no `session` and no `gate`.
+
+<!-- edition:full -->
+A sample line (a scratch run; the store found no hit of its project):
 
 ```json
-{"v":1,"at":"2026-12-09T06:10:45.325Z","harness":"claude-code","session":"cmp-owner-1","kind":"empty","totalMs":161,"storeDeadlineMs":2000,"steps":{"stores":{"openviking":{"status":"ready","ms":160,"hits":10}},"storesMs":161,"rank":{"status":"none","ms":null},"buildMs":0},"omitted":[{"store":"openknowledge","reason":"no scoped read path"}],"chars":0,"selected":[],"gate":{"p":0.9539,"ms":135}}
+{"v":1,"at":"2026-12-09T06:10:45.325Z","harness":"pi","session":"cmp-owner-1","kind":"empty","totalMs":161,"storeDeadlineMs":2000,"steps":{"stores":{"openviking":{"status":"ready","ms":160,"hits":10}},"storesMs":161,"rank":{"status":"none","ms":null},"buildMs":0},"omitted":[{"store":"openknowledge","reason":"no scoped read path"}],"chars":0,"selected":[],"gate":{"p":0.9539,"ms":135}}
 ```
 
 A hook input over 256 KiB gives a line with only `v`, `at`, `harness`, the kind `skipped` and a fixed `reason` (`input over cap`). It holds no part of the input.
+<!-- /edition:full -->
 
 ## The gate trial
 
@@ -118,7 +134,8 @@ The gate trial measures whether the decider can tell from the prompt alone that 
 - Address, key and transport: those of [the decider ranker](#the-decider-ranker): loopback only, default `http://127.0.0.1:9301`, key from `DECISION_API_KEY`.
 - Limit: 150 ms for each health attempt, one retry after a timeout, then 400 ms for the question: 700 ms at most. The gate runs beside the stores of the chain and ends inside their 2-second budget, so the record line still comes about 2 seconds after the prompt at most. The prompt does not wait for the gate.
 - Fallback: no key, an address that is not on loopback, a decider that is down, slow or busy, an HTTP error, a bad answer and a prompt with no text after the placeholders are removed give no probability. The line holds the reason instead: `no key`, `not loopback`, `decider down`, `decider slow`, `busy`, `decider http <status>`, `bad answer`, `no query` or `decider error`.
-- One decider call at a time in each process: the gate and `rankWithDecider` share the flag `busy`. In Pi the gate runs in the Pi process: a `memory_find` ranking that starts while the gate runs (at most 700 ms after the prompt) takes the fallback `busy`, and a gate that starts during a ranking does too. In Claude Code the gate runs in the detached child of the hook and the ranking in the MCP server: each process has its own flag, and the decider server answers the two calls one after the other.
+- One decider call at a time in each process: the gate and `rankWithDecider` share the flag `busy`. In Pi the gate runs in the Pi process: a `memory_find` ranking that starts while the gate runs (at most 700 ms after the prompt) takes the fallback `busy`, and a gate that starts during a ranking does too.
+  In Claude Code the gate runs in the detached child of the hook and the ranking in the MCP server: each process has its own flag, and the decider server answers the two calls one after the other. <!-- edition:full-line -->
 
 ### The report command
 
@@ -130,9 +147,14 @@ The command reads the day files of the shadow record from `--from` to `--to` (UT
 
 The link to `memory_find`:
 
-- The command finds the session file by the `session` of a line, under the session folders: each `--sessions` folder, else `~/.claude/projects`, `~/.pi/agent/sessions`, `$PI_CODING_AGENT_DIR/sessions` and each `~/.pi/profiles/<profile>/sessions`, two folder levels deep. A file name is `<id>.jsonl` (Claude Code) or `<time>_<id>.jsonl` (Pi).
-- The prompt of a line is the user prompt of the session file nearest to the arrival time of the line, before or after it, at most 10 seconds away. The arrival time is the time of the line `at` (the end of the run) less its run time `totalMs`. Pi writes the user entry after its `before_agent_start` handlers end, so the entry can come after the arrival and after `at`; Claude Code writes it before the hook ends.
-- The session called `memory_find` for that prompt when, before the next user prompt, a tool call has a name that ends with `memory_find` (the Pi tool and the MCP tool of Claude Code), or a codemode tool call names it in its script. A run of the command `scripts/search.mjs` in a shell does not count.
+- The command finds the session file by the `session` of a line, under the session folders: each `--sessions` folder, else `~/.pi/agent/sessions`, `$PI_CODING_AGENT_DIR/sessions` and each `~/.pi/profiles/<profile>/sessions`, two folder levels deep. A Pi file name is `<time>_<id>.jsonl`.
+  With no `--sessions` folder, the command also reads `~/.claude/projects` of Claude Code when that folder exists. The core edition of the kit does not read it. <!-- edition:full-line -->
+  A Claude Code file name there is `<id>.jsonl`. <!-- edition:full-line -->
+- The prompt of a line is the user prompt of the session file nearest to the arrival time of the line, before or after it, at most 10 seconds away. The arrival time is the time of the line `at` (the end of the run) less its run time `totalMs`. Pi writes the user entry after its `before_agent_start` handlers end, so the entry can come after the arrival and after `at`.
+  Claude Code writes it before the hook ends. <!-- edition:full-line -->
+- The session called `memory_find` for that prompt when, before the next user prompt, a tool call has a name that ends with `memory_find` (the Pi tool), or a codemode tool call names it in its script.
+  The MCP tool of Claude Code counts too. <!-- edition:full-line -->
+  A run of the command `scripts/search.mjs` in a shell does not count.
 - A line with no session id, no session file or no matching prompt counts as not linked.
 
 The cutoff 0.30 came from 46 test prompts and is not checked on other prompts; the trial gives that check on real prompts.
@@ -151,11 +173,15 @@ The sample file is JSON. A ranker comparison can use the same format:
 { "prompts": [ { "harness": "pi", "cwd": "/abs/project/folder", "prompt": "..." } ] }
 ```
 
-- `harness` is `pi` or `claude-code`. `cwd` is the absolute project folder of the prompt.
+- `harness` is `pi`.
+  It can also be `claude-code`. <!-- edition:full-line -->
+  `cwd` is the absolute project folder of the prompt.
 - The command opens the sample file read-only. It never writes, copies, renames or moves it.
 - The chain uses the same stores, scope rules, clock and ranker (`testRanker`) as the shadow run, through `runPrompt`. It runs when the switch says `off` too.
 - The prompt rules of the sample harness apply. The task-session marker `OPENVIKING_RECALL_COMPRESS=off` of the replay process does not: a sample prompt stands for a prompt of a primary session. A skipped prompt shows its reason and runs no store and no recall.
-- The current recall is the vendored OpenViking recall `buildRecallBlockDetailed` with the OpenViking config of the sample harness and the peer options of the Pi extension, with no session id. For a `claude-code` prompt it is not the recall of the Claude Code plugin: that plugin resolves the peer by session and folder, can skip a prompt by session, sends a session id for query expansion, and has its own fallback and rendering. The output says this for each prompt. The command does not call the plugin of the host. The chain and the recall of one prompt run one after the other.
+- The current recall is the vendored OpenViking recall `buildRecallBlockDetailed` with the OpenViking config of the sample harness and the peer options of the Pi extension, with no session id.
+  For a `claude-code` prompt it is not the recall of the Claude Code plugin: that plugin resolves the peer by session and folder, can skip a prompt by session, sends a session id for query expansion, and has its own fallback and rendering. The output says this for each prompt. The command does not call the plugin of the host. <!-- edition:full-line -->
+  The chain and the recall of one prompt run one after the other.
 - The current recall runs with a fresh memo state: a private state folder (mode 0700, below `TMPDIR`) that the command removes at its end, also after an error and after `SIGINT`, `SIGTERM` or `SIGHUP`. A kill with `SIGKILL` or a crash can leave the folder. At its end the command gives `OPENVIKING_STATE_DIR` back its earlier value.
 
 The output is Markdown. Without `--out` it goes to standard output. `--out` names a new file outside every git repository; the command creates it with mode 0600. Its folder must exist. The command resolves the folder to its real path once, and checks the real folder and each real ancestor: a git work tree, a `.git` folder or a bare repository is refused. It asks `git rev-parse` and also looks for a `.git` entry or the files of a bare repository; when git cannot run, the output says so. An existing path, a symbolic link at the file, a missing folder or a path inside a git repository is refused: the command writes nothing and exits with a code other than 0. The command makes the file after it checks the sample and before the first request. When a run fails after that, the file keeps what was written and a last line that says that the run failed.
@@ -168,14 +194,14 @@ The command writes no record line, no log line, no persistent cache and no file 
 
 A search that the model starts for one question. It is independent of the switch: the tool registers in `off` and in `shadow`, and the `before_agent_start` handler and its scope rule stay as they are.
 
-The on-demand search reads more than the automatic run. The command reads all memories of the user in OpenViking, all Hermes facts and the personal wiki `~/.llm-wiki` (see [the command](#the-command-scriptssearchmjs-claude-code-and-any-shell)). The Pi tool reads the same personal wiki `~/.llm-wiki` with the reader of the command, not the layered project vault of `wiki_recall`, and reads OpenViking and Hermes through their active native store tools. Only when the personal vault cannot be read does it fall back to `wiki_recall`, whose layered vault can hold a project page. The scope rule of [Stores and scope](#stores-and-scope) covers only the automatic run.
+The on-demand search reads more than the automatic run. The command reads all memories of the user in OpenViking, all Hermes facts and the personal wiki `~/.llm-wiki` (see [the command](#the-command-scriptssearchmjs-any-shell)). The Pi tool reads the same personal wiki `~/.llm-wiki` with the reader of the command, not the layered project vault of `wiki_recall`, and reads OpenViking and Hermes through their active native store tools. Only when the personal vault cannot be read does it fall back to `wiki_recall`, whose layered vault can hold a project page. The scope rule of [Stores and scope](#stores-and-scope) covers only the automatic run.
 
 ### The decider ranker
 
 `rankWithDecider(query, candidates, options)` in `src/decider-rank.mjs` returns `{ ranked, fallback, reason }`.
 
 - Input: `candidates` is `{ id, text }[]`. It takes the first 20 with a unique id and cuts each text to 200 characters. `options.maxCandidates` sets another count from 1 to 32 (`candidateLimit`); the on-demand searches send up to 32 candidates, so all their hits reach the decider. The automatic run keeps 20. The text is the whole candidate, so the cap is 200 characters in total, title included. It removes the OpenViking privacy placeholders (`{{ov_privacy:...}}` and the path form `{{ov_privacy_..._}}`) from each text and from the query. It resolves no placeholder.
-- Request: one `POST /v1/systemone` with one `choice` question over all candidates plus a `none` option, model `pplx-decider-flash-v1.3-Q4_K_M`, key from `DECISION_API_KEY`. The criteria keys are `c1` to `cN`: no candidate id leaves the process. The default address is `http://127.0.0.1:9301`; `options.baseUrl` overrides it only when it passes the loopback check of `owner-popup/decider.ts`.
+- Request: one `POST /v1/systemone` with one `choice` question over all candidates plus a `none` option, model `pplx-decider-flash-v1.3-Q4_K_M`, key from `DECISION_API_KEY`. The criteria keys are `c1` to `cN`: no candidate id leaves the process. The default address is `http://127.0.0.1:9301`; `options.baseUrl` overrides it only when it passes the loopback check `assertLoopbackUrl` of `src/decider-rank.mjs`.
 - Transport: both requests use `node:http` with no agent, to a numeric loopback address (`localhost` maps to `127.0.0.1`). No proxy setting of the process applies. A redirect is not followed: an answer other than 200 is a failure. `checkDeciderHealth` checks its own base URL and returns false for one that is not on loopback.
 - Limits: `GET /health` with 150 ms for each attempt and one retry after a timeout (up to 300 ms), then 600 ms for the question. An option can only make a limit shorter; `deciderLimits(options)` gives the two limits and the `reserveMs` of a ranker. One call at a time in each process: a second call while one runs takes the fallback at once (`reason` `busy`). The gate question of the shadow run (`askNoul`) shares the flag.
 - Keep rule: a candidate stays when its probability is 0.10 or more, or when it is in the top 2; at most 4 stay. `ranked` holds `{ id, p, rank }` in rank order. A ranked answer also holds `order`, every sent id from the highest probability down; both on-demand searches take their pointers in that order.
@@ -183,11 +209,13 @@ The on-demand search reads more than the automatic run. The command reads all me
 
 ### The tool `memory_find` (Pi)
 
-Input: `{ query: string }`. Output: one text block, the compact JSON of `{ excerpts, pointers, unavailable, partial, fallback, next }`, at most 3,000 characters: at most 4 excerpts of 300 characters, the next 6 hits as pointers (store, id, title; in the decider order, or in the merged order on a fallback), the stores that failed, and `next`, one line of fixed text that says what to do with this result. `src/next.mjs` builds it from the result, the same as the MCP tool of Claude Code: with excerpts, answer from them; with only pointers, read the one whose title fits; with no hit and a failed, late or cut store (`unavailable` or `partial`), search one more time with other words, then say that the memory search is not complete (not "nothing known"); with no hit and no failed or cut store, search one more time with other words, then say that the memory holds no answer. The read hint comes only with a hit or a pointer. An empty query returns a text that shows the call form. `src/find.mjs` holds the logic; `runtime.mjs` registers the tool in each mode of the switch.
+Input: `{ query: string }`. Output: one text block, the compact JSON of `{ excerpts, pointers, unavailable, partial, fallback, next }`, at most 3,000 characters: at most 4 excerpts of 300 characters, the next 6 hits as pointers (store, id, title; in the decider order, or in the merged order on a fallback), the stores that failed, and `next`, one line of fixed text that says what to do with this result. `src/next.mjs` builds it from the result: with excerpts, answer from them; with only pointers, read the one whose title fits; with no hit and a failed, late or cut store (`unavailable` or `partial`), search one more time with other words, then say that the memory search is not complete (not "nothing known"); with no hit and no failed or cut store, search one more time with other words, then say that the memory holds no answer.
+The MCP tool of Claude Code builds its `Next:` line the same way. <!-- edition:full-line -->
+The read hint comes only with a hit or a pointer. An empty query returns a text that shows the call form. `src/find.mjs` holds the logic; `runtime.mjs` registers the tool in each mode of the switch.
 
 - It calls two native store tools in parallel through `ctx.executeTool`, so the ranking and the limits of each store stay: `openviking_find` with `{ query, limit: 8, context_type: ["memory"] }` (no `target_uri`) and `memory_search` with `{ query, limit: 8 }`. At the same time it reads the personal wiki `~/.llm-wiki/wiki/` with `personalWikiStore` of `src/stores-ondemand.mjs`, the reader of the command, with the same bounds: the scan can list up to 10,000 page paths, a page read is 128 KB plus one byte, and the reader returns up to eight wiki hits. The owner's vault root can resolve through a link; it resolves one time, the reads stay below the resolved root, and a link below it is skipped. The limit on a replaced file or folder (see [Limits](#limits)) applies to the Pi tool too. The module loads on the first call. Then it calls `rankWithDecider` directly, in the same process, with all hits (up to 24).
 - The wiki reader stops reading new pages after 3 seconds (`WIKI_READ_MS`) and keeps the pages that it scored; `partial` then names `wiki`. The limit is cooperative: the reader checks it before each batch of 64 pages and gives the event loop a turn after each batch, so a batch in progress and the excerpts of the top pages still finish. It scores with the first 32 distinct query terms (`MAX_WIKI_QUERY_TERMS`), so a long pasted text cannot make the excerpt choice slow. A page that the reader lists but cannot open or read also makes `wiki` partial.
-- A wiki hit id is the page path in the `~/` form, which `read` opens. A page whose file or folder name below the vault root holds a character of `UNSAFE_WIKI_NAME` gets no id and is left out, never cut or rewritten: a control character (line breaks included), a format character (zero-width and bidirectional marks), a surrogate, a line or paragraph separator, a space other than U+0020 (Pi `read` changes U+00A0, U+2000 to U+200A, U+202F, U+205F and U+3000 to a plain space, so the id would name another file), or U+FFFD (a name that is not valid UTF-8). Pi strips a leading `@` and expands a leading `~` only at the start of the whole path, which is `~/` or `/` here. The command uses the same reader and the same rule.
+- A wiki hit id is the page path in the `~/` form, which `read` opens. A page whose file or folder name below the vault root holds a character of `UNSAFE_WIKI_NAME` gets no id and is left out, never cut or rewritten: a control character (line breaks included), a format character (zero-width and bidirectional marks), a surrogate, a line or paragraph separator, a space other than U+0020 (Pi before 1.11.0 changes U+00A0, U+2000 to U+200A, U+202F, U+205F and U+3000 to a plain space in `read`, so the id would name another file), or U+FFFD (a name that is not valid UTF-8). Pi expands a leading `~`, and Pi before 1.11.0 strips a leading `@`, only at the start of the whole path, which is `~/` or `/` here. The command uses the same reader and the same rule.
 - Only when the vault cannot be used (no vault folder, a root that cannot be listed, a reader that throws, a module that does not load, or a reply of a bad form: a hit that is not an object with string `source`, `title` and `text`) does the tool call `wiki_recall` with `{ query, max_results: 5 }`; its hit ids are `wiki:<page id>`. A readable vault with no hit, a partial read, or pages that the reader refuses (over 128 KB, a link, an unsafe name) stays local with no `wiki_recall` call: that tool can search its layered vault, another scope, and can send the query to a remote embedder. With `wiki_recall` not active, the wiki store is `unavailable`. The reader and its fallback share one 15-second store deadline: a reader that misses it is `unavailable`, and the fallback gets only the time that is left. The three tool names are literals in `src/find.mjs`; no tool name comes from a hit, a title or the ranker reply.
 - Each store call has a deadline of 15 seconds, and the call also stops when the caller aborts. Its signal aborts then, and the tool stops the wait also when the store ignores the abort.
 - A store is `unavailable` when its tool is not active in the session (no call then), returns `isError`, has text of an unknown form, claims hits (`Found N ...`) of which none parse, misses its deadline, or its parser throws. The hits that a parser read before a throw stay. An explicit empty reply is an available store with no hit.
@@ -198,23 +226,33 @@ Input: `{ query: string }`. Output: one text block, the compact JSON of `{ excer
 
 Nested calls pass the `tool_call` handlers of other extensions like model calls, so a permission extension can block one store; that store is then `unavailable`.
 
-The skill `pi-skills/memory-search/SKILL.md` names the tool and says how to read the result. `package.json` names its folder under `pi.skills`. The tool also has five prompt guidelines (`promptGuidelines`), which Pi adds to the rules of the system prompt while the tool is active. They hold the core text that the MCP server instructions, the two skills and the `agy` rule share: call `memory_find` before an answer to a question about the owner's own work, decisions, preferences, hosts, projects, tools or setup; call it also when the prompt already shows recalled memories or wiki links; ask for it as the first tool call, alone in its turn; answer from its excerpts; do not call it when the question needs no stored fact or when the files of the working folder answer it. Observed with Pi 1.8.0, 17 recall questions and 4 unrelated questions, one session each, no hint in the prompt (the earlier text in brackets): a lower-tier fast model (DeepSeek V4.1 Flash) at thinking `high` called `memory_find` in 8 of 17 sessions (2) and gave 13 right answers (13); a lower-tier model (GPT-6 Luna) at `xhigh` called it in 11 of 17 (4) with 9 right (9). No unrelated question started a search. Of 5 questions that the files of the working folder answer, none started `memory_find`; Luna called `wiki_recall` in 3 of them (4). The text asks for the first call alone in its turn but does not force it: in 3 of the 8 DeepSeek sessions with a `memory_find` call, another tool ran in the same turn. On 5 harder questions that name the owner or a decision and that the files of a small project in the working folder answer (one session each), `memory_find` ran for 1 of them with DeepSeek (1) and for 3 with Luna (1). A Codex model at thinking `high` is not measured with the core text: its gateway refused each try with HTTP 429. With the earlier two guidelines it called `memory_find` in 15 of 17 sessions (3 with no guideline) and gave 13 right answers (9). One search with the tool used about 3,700 characters of context (the skill, the arguments and the result); three direct calls of the store tools used about 11,400.
+The skill `pi-skills/memory-search/SKILL.md` names the tool and says how to read the result. `package.json` names its folder under `pi.skills`. The tool also has five prompt guidelines (`promptGuidelines`), which Pi adds to the rules of the system prompt while the tool is active. They hold the core text: call `memory_find` before an answer to a question about the owner's own work, decisions, preferences, hosts, projects, tools or setup; call it also when the prompt already shows recalled memories or wiki links; ask for it as the first tool call, alone in its turn; answer from its excerpts; do not call it when the question needs no stored fact or when the files of the working folder answer it.
+The MCP server instructions, the two skills and the `agy` rule share the core text. <!-- edition:full-line -->
+Observed with Pi 1.8.0, 17 recall questions and 4 unrelated questions, one session each, no hint in the prompt (the earlier text in brackets): a lower-tier fast model (DeepSeek V4.1 Flash) at thinking `high` called `memory_find` in 8 of 17 sessions (2) and gave 13 right answers (13); a lower-tier model (GPT-6 Luna) at `xhigh` called it in 11 of 17 (4) with 9 right (9). No unrelated question started a search. Of 5 questions that the files of the working folder answer, none started `memory_find`; Luna called `wiki_recall` in 3 of them (4). The text asks for the first call alone in its turn but does not force it: in 3 of the 8 DeepSeek sessions with a `memory_find` call, another tool ran in the same turn. On 5 harder questions that name the owner or a decision and that the files of a small project in the working folder answer (one session each), `memory_find` ran for 1 of them with DeepSeek (1) and for 3 with Luna (1). A Codex model at thinking `high` is not measured with the core text: its gateway refused each try with HTTP 429. With the earlier two guidelines it called `memory_find` in 15 of 17 sessions (3 with no guideline) and gave 13 right answers (9). One search with the tool used about 3,700 characters of context (the skill, the arguments and the result); three direct calls of the store tools used about 11,400.
 
-For a memory question the guidelines ask to run `memory_find` before the start rule of `@zosmaai/pi-llm-wiki` ("Use wiki_recall at the START of every task") and before the other memory tools. That rule stays in the system prompt; `memory_find` calls the wiki store itself. Not every model follows the guidelines each time: in some measured sessions DeepSeek and Luna read the links of the automatic wiki recall, searched the host files or answered from the recalled text. The core text also starts more memory searches for the harder working-folder questions than the earlier text: 13 against 8 over the six measured models in Pi, Claude Code and `agy`. A model can then answer from the memory and not from the files of the folder.
+For a memory question the guidelines ask to run `memory_find` before the start rule of `@zosmaai/pi-llm-wiki` ("Use wiki_recall at the START of every task") and before the other memory tools. That rule stays in the system prompt; `memory_find` calls the wiki store itself. Not every model follows the guidelines each time: in some measured sessions DeepSeek and Luna read the links of the automatic wiki recall, searched the host files or answered from the recalled text. The core text also starts more memory searches for the harder working-folder questions than the earlier text.
+Over the six measured models in Pi, Claude Code and `agy`, it started 13 against 8. <!-- edition:full-line -->
+A model can then answer from the memory and not from the files of the folder.
 
 `install.sh --with memory-search` adds the package folder to the `packages` list of the Pi settings of the profile, so each session of the profile loads the tool and the skill. For one session, `pi -e <clone>/packages/memory-chain/index.ts` loads the tool without the skill.
 
-### The command `scripts/search.mjs` (Claude Code and any shell)
+### The command `scripts/search.mjs` (any shell)
 
 ```sh
 node /abs/path/of/the/clone/packages/memory-chain/scripts/search.mjs [--json] [--no-personal-wiki] [--pi-agent-dir <dir> | --pi-agent-dir=<dir>] -- '<query>'
 ```
 
-It works from any folder when the path names the clone absolutely. It works only in place from the clone, because it imports `../openviking-pi/shared/`; a copied plugin fails at that import. The options go first; `--` ends them, and the query is one single-quoted Bash word in which each single quote is written as `'\''`. The plugin skill `skills/memory-search/SKILL.md` runs it in this form, for example:
+It works from any folder when the path names the clone absolutely. It works only in place from the clone, because it imports `../openviking-pi/shared/`.
+A copied plugin fails at that import. <!-- edition:full-line -->
+The options go first; `--` ends them, and the query is one single-quoted Bash word in which each single quote is written as `'\''`.
+
+<!-- edition:full -->
+The plugin skill `skills/memory-search/SKILL.md` runs it in this form, for example:
 
 ```sh
 node "${CLAUDE_PLUGIN_ROOT}/scripts/search.mjs" -- 'Why does $PATH differ in the owner'\''s profile?'
 ```
+<!-- /edition:full -->
 
 The on-demand scope is wider than the automatic scope. A search that a person or an agent starts on request reads:
 
@@ -233,11 +271,13 @@ The agent folder is, in this order: `--pi-agent-dir`, `PI_CODING_AGENT_DIR`, the
 - Block: at most 4 excerpts of 300 characters (store, id, title, text), then at most 6 pointers (store, id, title; the next hits in the decider order, or in the merged order on a fallback), the `Not available` line and the fallback line; at most 1,600 characters. The two notice lines take their room first and always stay. A title is cut to 120 characters; an id is never cut: a hit with an id over 300 characters prints `(id too long)` in its place. When the block is longer, the excerpts get shorter first (to 80 characters), then pointers go, then excerpts. `--json` prints the same fitted fields as one object with `excerpts`, `pointers`, `unavailable`, `fallback`, `reason` and `stats` (times, hit counts and sizes for each store; no text); an id that is too long is `null` there. The JSON envelope and `stats` are extra to the 1,600 characters.
 - Exit 0 also when every store or the decider is down. Exit 2 only for a wrong call: no query, an unknown option, `--pi-agent-dir` with no folder or followed by a word that starts with `--` (the form `--pi-agent-dir=<path>` takes any path). The error text is fixed text, the usage line and one example call; it never repeats an argument.
 - "Read-only" means the search data: the command changes no memory text, no usage counter and no file of a store, and adds no file beside `sessions.db`.
-- It reads `DECISION_API_KEY` and the OpenViking settings of the Claude Code harness (`loadOvConfig`) from the environment and the config, and prints no key.
+- It reads `DECISION_API_KEY` and the OpenViking settings (`loadOvConfig`) from the environment and the config, and prints no key.
+  The OpenViking settings are those of the Claude Code harness. The core edition of the kit reads those of the Pi harness. <!-- edition:full-line -->
 
+<!-- edition:full -->
 ### The MCP tool `memory_find` (Claude Code)
 
-The plugin file `.mcp.json` starts `scripts/mcp-server.mjs` over standard input and output. The server has one tool, `memory_find` with `{ query: string }`, and server instructions that say when to call it. A call runs the search of [the command](#the-command-scriptssearchmjs-claude-code-and-any-shell) in the server process and returns its block (at most 1,600 characters) and one line `Next: ...`, built by `src/next.mjs` from the result, as the field `next` of [the Pi tool](#the-tool-memory_find-pi). An empty query, another tool name or a search that throws give a tool error with fixed text; no error text repeats an argument. The server answers one call at a time, keeps no state and writes no file. It answers `initialize` with the protocol version of the request when it speaks that version, else with the latest one that it speaks. It takes the agent folder as the command does, from `PI_CODING_AGENT_DIR` or the key `agentDir` of the switch file.
+The plugin file `.mcp.json` starts `scripts/mcp-server.mjs` over standard input and output. The server has one tool, `memory_find` with `{ query: string }`, and server instructions that say when to call it. A call runs the search of [the command](#the-command-scriptssearchmjs-any-shell) in the server process and returns its block (at most 1,600 characters) and one line `Next: ...`, built by `src/next.mjs` from the result, as the field `next` of [the Pi tool](#the-tool-memory_find-pi). An empty query, another tool name or a search that throws give a tool error with fixed text; no error text repeats an argument. The server answers one call at a time, keeps no state and writes no file. It answers `initialize` with the protocol version of the request when it speaks that version, else with the latest one that it speaks. It takes the agent folder as the command does, from `PI_CODING_AGENT_DIR` or the key `agentDir` of the switch file.
 
 Two conditions for the server:
 
@@ -253,7 +293,7 @@ The skill `memory-search` stays for a shell and for a session with no MCP tools.
 
 Full edition only.
 
-`agy-skills/memory-search/SKILL.md` tells the model to run `node <skill folder>/scripts/search.mjs -- '<question>'` with `run_command` and `BypassSandbox`: the terminal sandbox of `agy` hides the network and `~/.config`. The wrapper `agy-skills/memory-search/scripts/search.mjs` imports the command of the package, so the result is the block of [the command](#the-command-scriptssearchmjs-claude-code-and-any-shell).
+`agy-skills/memory-search/SKILL.md` tells the model to run `node <skill folder>/scripts/search.mjs -- '<question>'` with `run_command` and `BypassSandbox`: the terminal sandbox of `agy` hides the network and `~/.config`. The wrapper `agy-skills/memory-search/scripts/search.mjs` imports the command of the package, so the result is the block of [the command](#the-command-scriptssearchmjs-any-shell).
 
 The always-on rule `agy-rules/memory-search.md` (five lines) holds the core text of [the Pi guidelines](#the-tool-memory_find-pi) with the skill in place of the tool. Without the rule and the skill, a lower-tier model (Gemini 4 Neon at its low setting) used the OpenViking tools, `okknow` and file reads one by one. Measured with no hint in the prompt (17 recall questions, one session each): with the skill and the rule it ran the command in 17 of 17 sessions; 15 answers were right with the earlier text, and 16 with the core text (that run loaded the new rule from a scratch workspace beside the earlier rule and skill of `~/.gemini/config`); before, 8 of the 15 sessions that gave an answer were right, and 2 sessions ended at a permission prompt for an MCP tool with no answer. With the rule, 5 questions that the files of a small project in the working folder answer (a function, the test command, the port, an environment variable, the start command) started no memory search, with the earlier and with the core text; the model read the files and answered 5 of 5. On the 5 harder questions of the Pi measure, the command ran for 2 of them with the core text and for 1 with the earlier text.
 
@@ -265,7 +305,8 @@ The always-on rule `agy-rules/memory-search.md` (five lines) holds the core text
 
 A run with `agy` and without `memory-search` removes the two links and the recorded rule. A skill that the off record turns off for `agy` gets no new link, and the run removes the kit's rule link and allow rule. The Configuratr page does not list the `agy` skill folder, so this off state needs a record that you write by hand in `~/.local/share/tenant-pi/skills-off.json`.
 
-A folder `.agents/skills/memory-search` and a file `.agents/rules/memory-search.md` in a workspace, or in a folder above it up to the root of its repository, also load the skill and the rule for that workspace. The command reads the Hermes facts of the agent folder of [the command](#the-command-scriptssearchmjs-claude-code-and-any-shell): set the key `agentDir` of the switch file to a profile that holds `pi-hermes-memory`.
+A folder `.agents/skills/memory-search` and a file `.agents/rules/memory-search.md` in a workspace, or in a folder above it up to the root of its repository, also load the skill and the rule for that workspace. The command reads the Hermes facts of the agent folder of [the command](#the-command-scriptssearchmjs-any-shell): set the key `agentDir` of the switch file to a profile that holds `pi-hermes-memory`.
+<!-- /edition:full -->
 
 ### What leaves the computer
 
@@ -288,4 +329,6 @@ cd packages/memory-chain && npm test
 
 The tests use isolated stores in a temporary home, a fake OpenViking server and a fake decider on loopback. They need no npm dependency and no network.
 
-Not verified: a live Pi or Claude Code session with the switch on; a Codex model with the core text; a live Pi session of a profile of `install.sh --with memory-search`; a second session for each question (one session gives about one call and one right answer more or less); the `agy` core text without the earlier rule and skill beside it; a control run of `agy` without the working-folder clause, so the 0 of 5 near-miss searches is not credited to the clause; the MCP tool, the `agy` skill and the `agy` rule with a model stronger than the three lower-tier models of the measurement; the MCP tool from a plugin that Claude Code installs (not `--plugin-dir`); the `agy` skill and rule from `~/.gemini/config` (the measurement loaded them from a scratch workspace); the command from an installed plugin copy (it imports `../openviking-pi/shared/` by relative path, so it works only in place); the wiki preview form of the `memory_find` parser against a real result; the framing of wiki replies in that parser (a `---` line inside a preview ends the page text there, and a ` — ` inside a wiki path is read as the path and snippet separator); `createDeciderRanker` inside `runChain` against the live decider; the decider under load from the owner-task rail at the same moment; the gate in a live Pi or Claude Code session with the switch in `shadow` (a scratch run of `scripts/shadow-run.mjs` against the live decider gave a probability); a `busy` collision of the gate and a `memory_find` ranking in a live Pi session; the report link on the session files of a full trial (it was checked on one Claude Code and one Pi session file).
+Not verified: a live Pi session with the switch on; a Codex model with the core text; a live Pi session of a profile of `install.sh --with memory-search`; a second session for each question (one session gives about one call and one right answer more or less); the wiki preview form of the `memory_find` parser against a real result; the framing of wiki replies in that parser (a `---` line inside a preview ends the page text there, and a ` — ` inside a wiki path is read as the path and snippet separator); `createDeciderRanker` inside `runChain` against the live decider; the decider under load from the owner-task rail at the same moment; the gate in a live Pi session with the switch in `shadow`; a `busy` collision of the gate and a `memory_find` ranking in a live Pi session; the report link on the session files of a full trial (it was checked on one Pi session file).
+Not verified either: a live Claude Code session with the switch on; the gate in a live Claude Code session with the switch in `shadow` (a scratch run of `scripts/shadow-run.mjs` against the live decider gave a probability); the `agy` core text without the earlier rule and skill beside it; a control run of `agy` without the working-folder clause, so the 0 of 5 near-miss searches is not credited to the clause; the MCP tool, the `agy` skill and the `agy` rule with a model stronger than the three lower-tier models of the measurement; the MCP tool from a plugin that Claude Code installs (not `--plugin-dir`); the `agy` skill and rule from `~/.gemini/config` (the measurement loaded them from a scratch workspace); the command from an installed plugin copy (it imports `../openviking-pi/shared/` by relative path, so it works only in place). <!-- edition:full-line -->
+The report link was also checked on one Claude Code session file. <!-- edition:full-line -->

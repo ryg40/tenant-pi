@@ -5,7 +5,7 @@
 		"/configuratr": ["/api/v1/configuratr/inventory"],
 		"/travelr": ["/api/v1/travelr/summary"],
 		"/travelr/repos": ["/api/v1/travelr/summary"],
-		"/travelr/repos/[name]": ["/api/v1/travelr/repos/{name}"],
+		"/travelr/repos/[name]": ["/api/v1/travelr/repos/{name}", "/api/v1/travelr/proposals"],
 		"/travelr/initiatives/[id]": ["/api/v1/travelr/initiatives/{id}"]
 	}
 }

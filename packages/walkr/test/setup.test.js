@@ -7,7 +7,10 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { AGENTS_BLOCK, RETIRED_SKILL_NAMES, SKILL_NAMES, installSkills, mergeAgentsBlock } from "../src/setup.js";
+import { AGENTS_BLOCK, RETIRED_SKILL_NAMES, SKILL_NAMES, claudeEdition, installSkills as installForEdition, mergeAgentsBlock } from "../src/setup.js";
+
+// The tests cover the Claude Code root too: in the core edition of the kit, the default leaves it out.
+const installSkills = (cwd, options = {}) => installForEdition(cwd, { claude: true, ...options });
 import { tmpRoot } from "./tmp-root.js";
 
 const legacySkill = fs.readFileSync(new URL("./fixtures/mode-skills/legacy-skill.txt", import.meta.url), "utf8");
@@ -71,6 +74,27 @@ test("global setup installs the skills for Claude, Codex, and shared agents with
   assert.equal(fs.existsSync(path.join(home, "AGENTS.md")), false);
   for (const label of ["Claude Code", "Codex", "Shared agents"]) assert.ok(result.some((line) => line.startsWith(`${label} skill`)));
   assert.match(result.join("\n"), /Pi aliases not installed/);
+});
+
+test("global setup with claude: false writes no Claude Code folder", (t) => {
+  const home = fixture(t);
+  const result = installSkills(home, { global: true, home, piAgentDir: path.join(home, "profile"), claude: false });
+  assert.equal(fs.existsSync(path.join(home, ".claude")), false);
+  for (const root of [".codex", ".agents"]) {
+    for (const name of SKILL_NAMES) assert.ok(fs.existsSync(path.join(home, root, "skills", name, "SKILL.md")));
+  }
+  assert.equal(result.some((line) => line.startsWith("Claude Code")), false);
+});
+
+test("in a kit clone without the Claude Code marker of the herdr skill, the default leaves out .claude", (t) => {
+  // Defect: the setup of the core edition of the kit writes the skills below ~/.claude.
+  const scripts = path.join(fixture(t), "herdr-scripts");
+  fs.mkdirSync(scripts);
+  assert.equal(claudeEdition(scripts), false);
+  fs.writeFileSync(path.join(scripts, "harness_claude.py"), "");
+  assert.equal(claudeEdition(scripts), true);
+  // A Walkr clone outside the kit installs for Claude Code as before.
+  assert.equal(claudeEdition(null), true);
 });
 
 test("explicit Pi active profile gets only prompts and ownership metadata, never executable integration", (t) => {

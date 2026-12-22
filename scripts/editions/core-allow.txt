@@ -1,7 +1,9 @@
 # Reviewed findings allowed in the core edition check (scripts/edition_check.py).
 # Format: <kept file> <finding kind> <listed path or target> # <reason>
 # Line numbers are omitted so line shifts do not break entries.
-# An entry that matches no finding is reported as stale-allow and fails --fail.
+# A base name of a file in a listed folder is written <name>@<folder>/: a core tree checked without --source does not
+# know the files of that folder, and only such an entry waits there, when its kept file holds the name (or /static/<name>).
+# An entry that matches no finding is reported as stale-allow and fails --fail (except for report-only kinds).
 
 # Runtime-guarded Python import
 scripts/kit_inventory.py python-import scripts.kit_agy # guarded by packages/agy directory check before the import
@@ -32,7 +34,6 @@ packages/tenantext/extensions/herdr-watch/index.ts names-removed-path auto_appro
 scripts/kit_inventory.py names-removed-path packages/agy/ # MODULES filter and directory existence guard
 
 # Configuratr UI help text
-packages/servr/app/src/lib/configuratr/SkillsTable.svelte names-removed-path scripts/kit_agy.py # Configuratr UI help copy
 packages/servr/server/configuratr_page.py names-removed-path scripts/kit_agy.py # Configuratr HTML help copy
 
 # Publish script directory rules (publish nothing when the folders are absent)
@@ -40,16 +41,137 @@ scripts/publish_check.py names-removed-path packages/agy/ # PUBLISH_DIRS entry; 
 scripts/publish_check.py names-removed-path packages/agy-codemode/ # PUBLISH_DIRS entry; publishes nothing when absent
 
 # The Stop hook runs only when its script exists.
-packages/tenantext/claude-code/hooks/hooks.json names-removed-path end-turn-dialog.mjs # shell file guard
 
 # Guarded tests and edition-check unit test fixture
 packages/tenantext/skills/herdr/tests/test_task_ledger.py names-removed-path agy-cards # skipUnless guards the test when the agy card folder is absent
 packages/tenantext/test/herdr-watch.test.ts names-removed-path auto_approve.py # fixture writes a fake auto_approve.py into its temporary skill folder
-packages/tenantext/test/claude-code.test.ts names-removed-path auto_approve.py # existsSync test guard
-packages/tenantext/test/claude-code.test.ts names-removed-path agy_skip.py # existsSync test guard
-packages/tenantext/test/claude-panel.test.ts names-removed-path packages/agy/ # guarded agy footer test path and skip reason
 tests/test_edition_check.py names-removed-path scripts/kit_agy.py # edition check unit test fixture
 tests/test_install.py names-removed-path packages/agy/ # HAS_AGY guard and skipUnless decorators
 tests/test_install.py names-removed-path scripts/kit_agy.py # guarded full-edition agy install test
 tests/test_install.py names-removed-path agy-skills # guarded full-edition memory-search test
 tests/test_install.py names-removed-path agy-rules # guarded full-edition memory-search test
+
+# Claude Code parts: guards of the installer, the herdr skill and kit_aws
+install.sh names-removed-path packages/tenantext/claude-code/ # plugin folder check before the tenantext plugin step
+install.sh names-removed-path packages/agent-mail/claude-code/ # plugin folder check before the agent-mail plugin step
+scripts/kit_aws.py names-removed-path scripts/kit_aws_claude.py # claude_part: guarded import, None in the core edition
+scripts/kit_aws.py names-removed-path kit_aws_claude.py # claude_part: file check before the guarded import
+scripts/kit_inventory.py names-removed-path scripts/kit_aws_claude.py # docstring of the guarded aws_claude_state
+scripts/kit_inventory.py names-removed-path packages/tenantext/claude-code/ # CLAUDE_EDITION_MARK: the full-edition test of install.sh
+packages/tenantext/skills/herdr/install.sh names-removed-path harness_claude.py # claude_edition: the Claude Code links follow the marker file check of the edition
+packages/tenantext/skills/herdr/scripts/_common.py names-removed-path harness_claude.py # EDITION_HARNESSES marker file check
+packages/tenantext/skills/herdr/scripts/_common.py names-removed-path harness_agy.py # EDITION_HARNESSES marker file check
+packages/tenantext/skills/herdr/scripts/spawn.py python-import harness_claude # reached only for --harness claude, refused before when absent
+packages/tenantext/skills/herdr/scripts/spawn.py names-removed-path packages/tenantext/claude-code/ # --account help text of the claude harness
+packages/tenantext/skills/herdr/scripts/role_set.py names-removed-path claude-slot.sh@packages/tenantext/claude-code/ # comment on the foreground name of the claude harness
+scripts/publish_check.py names-removed-path packages/tenantext/claude-code/ # PUBLISH_DIRS rule; publishes nothing when absent
+scripts/publish_check.py names-removed-path packages/agentcore-claude/ # PUBLISH_DIRS entry; publishes nothing when absent
+tests/test_skill_invariants.py names-removed-path packages/tenantext/claude-code/ # HAS_PLUGIN guard and skipUnless decorators
+docs/architecture/model.json names-removed-path packages/agentcore-claude/ # full-edition architecture model summary
+
+# Comments of kept shared code that name a Claude Code hook which uses it
+packages/agent-mail/shared/mail-line.mjs names-removed-path check-hook.mjs@packages/agent-mail/claude-code/ # comment: the Claude Code hook shares the module
+packages/memory-chain/src/next.mjs names-removed-path mcp-server.mjs # comment: the MCP server shares the next step
+packages/openviking-pi/shared/profile-inject.mjs names-removed-path session-start.mjs@packages/tenantext/claude-code/ # comment on a caller of the helper
+packages/tenantext/shared/bash-mode-rules.mjs names-removed-path bash-mode.mjs@packages/tenantext/claude-code/ # comment: the hooks share the module
+packages/tenantext/shared/bash-mode-rules.mjs names-removed-path bash-mode.mjs@packages/agy/ # comment: the hooks share the module
+
+# Tests that skip their Claude Code part when the plugin folder is absent
+packages/agent-mail/tests/hooks.test.mjs names-removed-path check-hook.mjs@packages/agent-mail/claude-code/ # existsSync test guard
+packages/tenantext/test/command-rules.test.ts names-removed-path pre-tool-use.mjs@packages/tenantext/claude-code/ # existsSync test guard
+packages/tenantext/test/command-rules.test.ts names-removed-path pre-tool-use.mjs@packages/agy/ # existsSync test guard
+packages/tenantext/test/shared.test.ts names-removed-path rules.mjs@packages/tenantext/claude-code/ # existsSync test guard
+tests/test_install.py names-removed-path packages/tenantext/claude-code/ # HAS_PLUGIN guard and skipUnless decorator
+packages/tenantext/skills/herdr/tests/test_edition_markers.py names-removed-path harness_claude.py # the core test removes the marker from its copy
+packages/tenantext/skills/herdr/tests/test_edition_markers.py names-removed-path harness_agy.py # the core test removes the marker from its copy
+
+# Harness words that stay in core (names-harness): Claude model IDs in Pi tests
+packages/openviking-pi/tests/lifecycle.test.mjs names-harness \bclaude\b # Pi Anthropic provider model ID claude-sonnet-4-6 in lifecycle test
+packages/tenantext/test/copilot-usage.test.ts names-harness \bclaude\b # Pi model ID claude-sonnet-5 in copilot-usage test
+packages/tenantext/test/footer-memory.test.ts names-harness \bclaude\b # Pi model ID claude-opus-4-5 in footer-memory test
+packages/tenantext/test/lifecycle.test.ts names-harness \bclaude\b # Pi Anthropic provider model ID claude-sonnet-4-6 in lifecycle test
+
+# Harness words that stay in core (names-harness): Pi Anthropic/Claude quota meter and shared cache path
+packages/tenantext/extensions/ops-footer/openrouter.ts names-harness \bclaude\b # shared claude-pi-footer cache directory path
+packages/tenantext/extensions/ops-footer/render.ts names-harness \bclaude\b # Pi Anthropic/Claude quota row label in ops-footer
+packages/tenantext/extensions/ops-footer/runtime.ts names-harness \bclaude\b # Pi Anthropic/Claude quota meter in ops-footer
+packages/tenantext/extensions/ops-footer/types.ts names-harness \bclaude\b # Pi Anthropic/Claude quota snapshot type in ops-footer
+packages/tenantext/extensions/ops-footer/view.ts names-harness \bclaude\b # Pi Anthropic/Claude quota row label in ops-footer
+packages/tenantext/test/ops-footer.test.ts names-harness \bclaude\b # Pi Anthropic/Claude quota row fixtures in ops-footer test
+
+# Harness words that stay in core (names-harness): CLAUDE.md context file of upstream Pi
+packages/tenantext/skills/coordinator-skills/writing-for-agents/SKILL.md names-harness \bclaude\b # CLAUDE.md context file read by upstream Pi
+
+# Harness words that stay in core (names-harness): edition check, publish check, and core-edition guard tests
+scripts/edition_check.py names-harness \bclaude\b # GENERIC_STEMS plugin format names kept for edition checking
+scripts/edition_check.py names-harness claude-code # GENERIC_STEMS entry kept for edition checking
+scripts/edition_check.py names-harness \.claude\b # GENERIC_STEMS .claude-plugin entry kept for edition checking
+scripts/edition_check.py names-harness \bagy\b # docstring example of generic folder segment
+scripts/publish_check.py names-harness \bclaude\b # full-edition publish rules kept in shared publisher
+scripts/publish_check.py names-harness claude-code # PLUGIN_LOCAL rule kept in shared publisher
+scripts/publish_check.py names-harness \.claude\b # PLUGIN_LOCAL rule kept in shared publisher
+scripts/publish_check.py names-harness \bagy\b # PUBLISH_DIRS entries for full edition (publish nothing when absent)
+tests/test_edition_check.py names-harness \bagy\b # edition check unit test fixture
+tests/test_pi_update.py names-harness \bclaude\b # asserts Pi update install creates no ~/.claude folder
+tests/test_pi_update.py names-harness \.claude\b # asserts Pi update install creates no ~/.claude folder
+packages/tenantext/skills/herdr/tests/harness_edition.py names-harness \bclaude\b # full_edition skip decorator for full-edition tests
+packages/tenantext/skills/herdr/tests/harness_edition.py names-harness \bagy\b # full_edition skip decorator for full-edition tests
+packages/tenantext/skills/herdr/tests/test_edition_markers.py names-harness \bclaude\b # verifies core edition refuses claude panes and handoffs
+packages/tenantext/skills/herdr/tests/test_edition_markers.py names-harness \bagy\b # verifies core edition refuses agy panes
+packages/tenantext/skills/herdr/tests/test_install_link.py names-harness \bclaude\b # verifies core edition writes nothing below ~/.claude
+packages/tenantext/skills/herdr/tests/test_install_link.py names-harness claude-code # checks edition marker folder for full vs core test
+packages/tenantext/skills/herdr/tests/test_install_link.py names-harness \.claude\b # verifies core edition writes nothing below ~/.claude
+packages/tenantext/skills/herdr/scripts/model_table.py names-removed-path statusline-pi-footer.mjs@packages/tenantext/claude-code/ # comments: the Claude Code footer of the full edition writes the meter readings that the table reads
+scripts/pi_links.py names-removed-path statusline-pi-footer.mjs@packages/tenantext/claude-code/ # comment: names the Claude Code footer of the full edition
+packages/tenantext/src/edition.ts names-removed-path harness_claude.py # editionHarnesses: the marker file check of EDITION_HARNESSES
+packages/tenantext/src/edition.ts names-removed-path harness_agy.py # editionHarnesses: the marker file check of EDITION_HARNESSES
+packages/tenantext/skills/herdr/tests/harness_edition.py names-removed-path harness_claude.py # copy_edition_markers: copies a marker file only when it is present
+packages/tenantext/skills/herdr/tests/harness_edition.py names-removed-path harness_agy.py # copy_edition_markers: copies a marker file only when it is present
+
+# The kit rule of the edition: these readers check the marker files of the herdr skill (packages/servr/server/edition.py)
+packages/servr/server/edition.py names-removed-path harness_claude.py # harnesses(): the marker file check of the edition
+packages/servr/server/edition.py names-removed-path harness_agy.py # harnesses(): the marker file check of the edition
+packages/memory-chain/src/switch.mjs names-removed-path harness_claude.py # claudeEdition(): the marker file check of the edition
+packages/tenantext/tracker/store.py names-removed-path harness_claude.py # claude_edition(): the marker file check of the edition
+packages/tenantext/skills/coordinator-skills/bash-to-skills/scripts/analyze.py names-removed-path harness_claude.py # claude_edition(): the marker file check of the edition
+packages/walkr/src/setup.js names-removed-path harness_claude.py # claudeEdition(): the marker file check of the edition
+packages/walkr/install.sh names-removed-path harness_claude.py # the --help roots follow the marker file check of the edition
+packages/walkr/test/setup.test.js names-removed-path harness_claude.py # the test writes a marker into its own scratch folder
+tests/test_bash_to_skills.py names-removed-path packages/tenantext/skills/herdr/scripts/harness_claude.py # the test copies the marker only when it is present
+
+# The Claude account guide leaves the core; two code texts of the full edition name it
+packages/tenantext/shared/claude-accounts.mjs names-removed-path claude-accounts.md # message of the Claude account store, reached only with the harness claude
+packages/tenantext/skills/herdr/scripts/spawn.py names-removed-path claude-accounts.md # usage text of --account, refused in the core before any account use
+
+# The owner-task rail leaves the core: its only producer is the Stop hook of the Claude Code plugin
+docs/architecture/model.json names-removed-path packages/tenantext/owner-popup/ # full-edition architecture model summary
+packages/memory-chain/src/decider-rank.mjs names-removed-path packages/tenantext/owner-popup/ # comment: where the loopback check came from
+packages/tenantext/package.json names-removed-path owner-popup # npm files list; a missing folder packs nothing
+packages/tenantext/tsconfig.json names-removed-path owner-popup # type check glob; it matches no file in the core
+packages/tenantext/skills/coordinator-skills/install.sh names-removed-path harness_claude.py # the Claude Code link follows the marker file check of the edition
+packages/tenantext/skills/knowledge-skills/install.sh names-removed-path harness_claude.py # the Claude Code link follows the marker file check of the edition
+tests/test_knowledge_skills.py names-removed-path packages/tenantext/skills/herdr/scripts/harness_claude.py # the expected links follow the marker file check of the edition
+tests/test_catch_up_window.py names-removed-path harness_claude.py # full_edition: the claude tests skip without the marker; the core test copies no marker
+tests/test_catch_up_window.py names-removed-path harness_agy.py # full_edition: the agy tests skip without the marker; the core test copies no marker
+packages/tenantext/skills/coordinator-skills/skill-doctor/tests/test_openviking_source.py names-removed-path harness_claude.py # full_edition: the local Claude Code source test skips without the marker
+packages/tenantext/skills/coordinator-skills/skill-doctor/tests/test_role_filter.py names-removed-path harness_claude.py # the core test leaves the marker out of its copy
+packages/tenantext/skills/coordinator-skills/skill-doctor/tests/test_role_filter.py names-removed-path harness_agy.py # the core test leaves the marker out of its copy
+tests/test_servr_configuratr.py names-removed-path harness_claude.py # the agreement test writes the markers into its own copies of the skill
+tests/test_servr_configuratr.py names-removed-path harness_agy.py # the agreement test writes the markers into its own copies of the skill
+
+# The marker file checks of the edition in place of a folder check (an older kit can leave its folders behind)
+install.sh names-removed-path packages/tenantext/skills/herdr/scripts/harness_claude.py # --help names the marker file of the Claude Code steps
+install.sh names-removed-path harness_claude.py # claude_edition: the marker file check of the edition
+install.sh names-removed-path harness_agy.py # agy_edition: the marker file check of the edition
+scripts/kit_inventory.py names-removed-path packages/tenantext/skills/herdr/scripts/harness_claude.py # EDITION_MARKERS: the marker file check of the edition
+scripts/kit_inventory.py names-removed-path packages/tenantext/skills/herdr/scripts/harness_agy.py # EDITION_MARKERS: the marker file check of the edition
+packages/tenantext/skills/coordinator-skills/catch-up/scripts/render_page.py names-removed-path harness_claude.py # claude_edition(): the marker file check of the edition
+packages/tenantext/skills/coordinator-skills/dummies/scripts/dummies_lib.py names-removed-path harness_claude.py # edition_harnesses(): the marker file check of the edition
+packages/tenantext/skills/coordinator-skills/dummies/scripts/dummies_lib.py names-removed-path harness_agy.py # edition_harnesses(): the marker file check of the edition
+packages/tenantext/skills/herdr/tests/test_install_link.py names-removed-path harness_claude.py # kit_copy writes stub markers only for a full copy
+packages/tenantext/skills/herdr/tests/test_install_link.py names-removed-path harness_agy.py # kit_copy writes stub markers only for a full copy
+packages/tenantext/test/herdr-watch.test.ts names-removed-path harness_claude.py # the test writes the markers into its own scratch kits
+packages/tenantext/test/herdr-watch.test.ts names-removed-path harness_agy.py # the test writes the markers into its own scratch kits
+tests/test_dummies_scripts.py names-removed-path harness_claude.py # skill_copy writes the markers only into its full copy
+tests/test_dummies_scripts.py names-removed-path harness_agy.py # skill_copy writes the markers only into its full copy
+tests/test_install.py names-removed-path packages/agent-mail/claude-code/ # the core test makes a leftover folder of an older kit

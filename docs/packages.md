@@ -1,6 +1,10 @@
 # In-tree packages
 
-`packages/tenantext` holds the source of the optional Pi package. `packages/openviking-pi` holds a vendored copy of the OpenViking extension for Pi; it is the `openviking` memory module. `packages/agentcore-pi` holds the AgentCore Memory extension for Pi on the shared memory core: recall before each typed prompt and the confirmed propose tool `agentcore_propose`; it is the optional `agentcore` memory module. `packages/agentcore-memory-core` holds the shared memory core for several people: the contract, its implementation and the review CLI. `packages/agentcore-claude` holds the Claude Code plugin of the shared memory: a recall hook and an MCP server with the propose and review tools. `packages/agentcore-memory-admin` holds the registry script of the shared memory, an owner tool. `packages/memory-chain` holds the memory chain in shadow: one scoped memory search before each prompt for Pi and Claude Code, which measures and adds nothing to the prompt. `packages/walkr` holds Walkr Compare and Feedback with its skills and prompts for Claude Code and Pi; it is the optional `walkr` module.
+`packages/tenantext` holds the source of the optional Pi package. `packages/openviking-pi` holds a vendored copy of the OpenViking extension for Pi; it is the `openviking` memory module. `packages/agentcore-pi` holds the AgentCore Memory extension for Pi on the shared memory core: recall before each typed prompt and the confirmed propose tool `agentcore_propose`; it is the optional `agentcore` memory module. `packages/agentcore-memory-core` holds the shared memory core for several people: the contract, its implementation and the review CLI.
+`packages/agentcore-claude` holds the Claude Code plugin of the shared memory: a recall hook and an MCP server with the propose and review tools. <!-- edition:full-line -->
+`packages/agentcore-memory-admin` holds the registry script of the shared memory, an owner tool. `packages/memory-chain` holds the memory chain in shadow: one scoped memory search before each Pi prompt, which measures and adds nothing to the prompt.
+The memory chain does the same for Claude Code. <!-- edition:full-line -->
+`packages/walkr` holds Walkr Compare and Feedback with its skills and prompts for Pi and other agents; it is the optional `walkr` module.
 Each package has its own license metadata, tests and documentation. Each package names its Node range in the `engines` field of its `package.json`. Tenantext pins `@types/node` to a version of the Node line of that range.
 
 ## Kit components
@@ -21,9 +25,12 @@ Facts of the components:
 - The `env` list of each component in `config/manifest.json` names the environment variables that it reads. `coordinator-skills` sends its token to the API of the issue tracker; see [the issue tracker document](agents/issue-tracker.md).
 - `ops-footer` and `doctor` import files of other extensions of the package. The import of a file does not need the other component to be enabled. The only runtime import of `ops-footer` is a file import of `context-meter/service.ts`. `ops-footer` and `context-meter` exchange ownership events. The manifest keeps `context-meter` as a requirement of `ops-footer`: this is a safe choice, not a proven need. Not verified: the behaviour of `ops-footer` and `doctor` when the other extensions are off.
 - `end-turn-dialog` reminds a coordinator to open the question tool for ready dummies actions. [The module guide](guides/modules.md) gives the limits and the off switch.
-- `report-colors` fades the context text below Owner and Agent actions in Pi. Each bullet mark lines up with the first letter after the label. Only the display changes. agy sets its own indent.
+- `goal` adds `/goal <text>`: at each turn end, Pi sends the goal back to the model until a `GOAL-MET:` line. [The module guide](guides/modules.md) gives the limits and the record file.
+- `report-colors` fades the context text below Owner and Agent actions in Pi. Each bullet mark lines up with the first letter after the label. Only the display changes.
+  agy sets its own indent. <!-- edition:full-line -->
 - `next-prompt` shows one faint next-action suggestion in the empty Pi editor, read from the final dummies report, with no model call. [The extension document](../packages/tenantext/docs/next-prompt.md) names its conditions and its setting. Not verified: the suggestion with the editor of another extension.
-- `command-rules` blocks a shell command that matches a deny rule, with the reason as the tool result. The rules are in `packages/tenantext/shared/command-rules.mjs`, and the Claude Code plugin applies the same rules with a `PreToolUse` hook.
+- `command-rules` blocks a shell command that matches a deny rule, with the reason as the tool result. The rules are in `packages/tenantext/shared/command-rules.mjs`.
+  The Claude Code plugin applies the same rules with a `PreToolUse` hook. <!-- edition:full-line -->
 - `context-window`: At session start and on model selection, `TENANTEXT_CONTEXT_WINDOW` can lower the window only for `TENANTEXT_LIMITS_MODEL` (`provider/model`). Other models keep their configured windows. Switching back restores the pane limits. Neither setting changes the profile.
 - `settled-compact`: The default is 400,000 tokens after a run settles, except in print and JSON modes. `TENANTEXT_COMPACT_AT_TOKENS` changes this default. `0` or `off` disables it. For `TENANTEXT_LIMITS_MODEL` only, `TENANTEXT_PANE_COMPACT_AT_TOKENS` instead triggers a summary at a completed turn, even during a run.
 - `hide-huggingface` hides Pi's built-in Hugging Face provider from `/login`, `/model`, `/scoped-models`, and `pi --list-models` by registering a native replacement with no auth methods and no models. It makes no network request.
@@ -32,11 +39,21 @@ Facts of the components:
 - `resources` adds the `/resources` command. The command shows the extensions, skills, prompts and MCP servers of the agent directory, turns each one on or off, and saves named profiles. `docs/resources.md` has the command and the settings syntax. The component declares no environment variable. It follows the reviewed resource settings syntax. Not verified: a load of the component with the kit pin.
 - The extensions of `packages/tenantext` need no `node_modules/` at load time. OpenViking and AgentCore need `npm ci --ignore-scripts` before their first start; see [the memory modules](memory-modules.md).
 - `memory` is the memory viewer: a read-only web app for the memories of several memory systems. It was a separate container app with its own sign-in; in the kit it is a local module with no container, no proxy and no separate sign-in. servr protects the viewer with its login. It is no Pi package: servr, the local server of the `servr` module, starts it as its section `/memory/`. It needs Node 24 and `npm ci --ignore-scripts --omit=dev` (the AWS SDK of its AgentCore source); `install.sh --with memory` runs that step. `npm test` in the package runs its unit tests, which need no network; 2 live checks are skipped. See [memory](guides/modules.md#memory).
-- `walkr` provides Compare and Feedback, from a fork of Human Review 0.8.2 that moved into the kit on 2026-11-10. The release tag `portable/20261122-548259a` is the last release with the retired modes. It keeps its own license file, change log, glossary and tests in `packages/walkr`. It needs Node 20.19 or later and has no runtime dependency; `npm ci --ignore-scripts` installs the two packages that its tests need. The planning skills `walkr-wayfinder` and `walkr-grill-me` use Feedback. Its skills and prompts are templates: `install.sh --with walkr` runs the Walkr setup, which writes them for Claude Code, Codex, the shared agents folder and the Pi profile. See [walkr](guides/modules.md#walkr). `npm test` in the package runs its tests; 2 of them need `HUMAN_REVIEW_TEST_PI_PACKAGE` and are skipped without it.
-- `agy-codemode` (full edition only) is the codemode MCP server of the kit for `agy`: the tools `codemode_read` and `codemode` run a script in the QuickJS sandbox of `@earendil-works/pi-codemode` that calls the MCP tools of the servers of a Pi profile, with the MCP client `@earendil-works/pi-mcp`. It is no Pi package and no manifest component: `scripts/kit_agy.py` writes its `agy` entry with the modules `agy` and `mcp-codemode`. It needs Node 22.19 or later and `npm ci --ignore-scripts --omit=dev`; `install.sh --with agy,mcp-codemode` runs that step. `npm ci --ignore-scripts` and `npm test` in the package run its tests, with no network. See `packages/agy-codemode/README.md` and [codemode in agy](guides/modules.md#codemode-in-agy).
-- `heliumpublic` (`packages/heliumpublic`) holds the skill `heliumpublic` and the Python 3.11+ standard-library CLI `scripts/heliumpublic` for a configured remote Helium browser seat over SSH. `install.sh --with heliumpublic` adds it to the profile, links `~/.local/bin/heliumpublic` and links the skill for Claude Code (and for `agy` with `--with agy`). See [the package README](../packages/heliumpublic/README.md) and [heliumpublic](guides/modules.md#heliumpublic).
-- `confluence` (`packages/confluence`) holds the skill `confluence` and the Python 3 standard-library wrapper `scripts/confluence-kit` for the `confluence` command of confluence-cli, which the user installs; the kit ships no code of confluence-cli. The wrapper runs `confluence` read-only and refuses each change and delete unless its environment holds `TENANT_CONFLUENCE_WRITES=1`; the skill tells the agent never to set that variable and never to call `confluence` directly. This guards against mistakes and is not a security boundary: for a hard limit, give the session a Confluence account or API token that can only read. The read commands `export`, `attachments --download`, `convert -o` and `edit -o` write local files, also over an existing file. `install.sh --with confluence` adds the package to the profile, links `~/.local/bin/confluence-kit` and, when `~/.claude` exists, the skill. See [confluence](guides/modules.md#confluence).
-- `agent-mail` (`packages/agent-mail`) holds the Python 3.11+ standard-library command `agent_mail.py` (agent mail as entries of the private development tracker), the skill `agent-mail`, the Pi extension `extensions/agent-mail`, the Claude Code plugin of the check hooks in `claude-code/` with its folder marketplace `.claude-plugin/marketplace.json`, and the `agy` rule `agy-rules/agent-mail.md`. `install.sh --with agent-mail` adds it to the profile, writes a copy of the command beside the kit `.gitleaks.toml`, links `~/.local/bin/agent_mail.py` and, with Claude Code, links the skill and installs the plugin. `--with all` leaves it out. It has no dependency: `npm test` in the package runs the hook tests with `node --test`, and `python3 -m unittest discover -s tests` runs the command tests. See [the package README](../packages/agent-mail/README.md) and [agent-mail](guides/modules.md#agent-mail).
+- `walkr` provides Compare and Feedback, from a fork of Human Review 0.8.2 that moved into the kit on 2026-11-10. The release tag `portable/20261122-548259a` is the last release with the retired modes. It keeps its own license file, change log, glossary and tests in `packages/walkr`. It needs Node 20.19 or later and has no runtime dependency; `npm ci --ignore-scripts` installs the two packages that its tests need. The planning skills `walkr-wayfinder` and `walkr-grill-me` use Feedback. Its skills and prompts are templates: `install.sh --with walkr` runs the Walkr setup, which writes them for Codex, the shared agents folder and the Pi profile.
+  The setup also writes them for Claude Code. <!-- edition:full-line -->
+  See [walkr](guides/modules.md#walkr). `npm test` in the package runs its tests; 2 of them need `HUMAN_REVIEW_TEST_PI_PACKAGE` and are skipped without it.
+- `agy-codemode` (full edition only) is the codemode MCP server of the kit for `agy`: the tools `codemode_read` and `codemode` run a script in the QuickJS sandbox of `@earendil-works/pi-codemode` that calls the MCP tools of the servers of a Pi profile, with the MCP client `@earendil-works/pi-mcp`. It is no Pi package and no manifest component: `scripts/kit_agy.py` writes its `agy` entry with the modules `agy` and `mcp-codemode`. It needs Node 22.19 or later and `npm ci --ignore-scripts --omit=dev`; `install.sh --with agy,mcp-codemode` runs that step. `npm ci --ignore-scripts` and `npm test` in the package run its tests, with no network. See `packages/agy-codemode/README.md` and [codemode in agy](guides/modules.md#codemode-in-agy). <!-- edition:full-line -->
+- `heliumpublic` (`packages/heliumpublic`) holds the skill `heliumpublic` and the Python 3.11+ standard-library CLI `scripts/heliumpublic` for a configured remote Helium browser seat over SSH. `install.sh --with heliumpublic` adds it to the profile and links `~/.local/bin/heliumpublic`.
+  It also links the skill for Claude Code (and for `agy` with `--with agy`). <!-- edition:full-line -->
+  See [the package README](../packages/heliumpublic/README.md) and [heliumpublic](guides/modules.md#heliumpublic).
+- `confluence` (`packages/confluence`) holds the skill `confluence` and the Python 3 standard-library wrapper `scripts/confluence-kit` for the `confluence` command of confluence-cli, which the user installs; the kit ships no code of confluence-cli. The wrapper runs `confluence` read-only and refuses each change and delete unless its environment holds `TENANT_CONFLUENCE_WRITES=1`; the skill tells the agent never to set that variable and never to call `confluence` directly. This guards against mistakes and is not a security boundary: for a hard limit, give the session a Confluence account or API token that can only read. The read commands `export`, `attachments --download`, `convert -o` and `edit -o` write local files, also over an existing file. `install.sh --with confluence` adds the package to the profile and links `~/.local/bin/confluence-kit`.
+  When `~/.claude` exists, it also links the skill. <!-- edition:full-line -->
+  See [confluence](guides/modules.md#confluence).
+- `agent-mail` (`packages/agent-mail`) holds the Python 3.11+ standard-library command `agent_mail.py` (agent mail as entries of the private development tracker), the skill `agent-mail`, and the Pi extension `extensions/agent-mail`.
+  It also holds the Claude Code plugin of the check hooks in `claude-code/` with its folder marketplace `.claude-plugin/marketplace.json`, and the `agy` rule `agy-rules/agent-mail.md`. <!-- edition:full-line -->
+  `install.sh --with agent-mail` adds it to the profile, writes a copy of the command beside the kit `.gitleaks.toml` and links `~/.local/bin/agent_mail.py`.
+  With Claude Code, it also links the skill and installs the plugin. <!-- edition:full-line -->
+  `--with all` leaves it out. It has no dependency: `npm test` in the package runs the hook tests with `node --test`, and `python3 -m unittest discover -s tests` runs the command tests. See [the package README](../packages/agent-mail/README.md) and [agent-mail](guides/modules.md#agent-mail).
 - `servr` (`packages/servr`) also holds an optional static SvelteKit front-end app in `packages/servr/app/` (SvelteKit 3.5, Svelte 5, Vite 8, Effect Schema 4.2, exact pins in `package.json` and `package-lock.json`). `servr build` builds it with Node 24 into `~/.local/share/tenant-servr/app/<source hash>/` and switches `current` in one rename; no build output stays in the checkout. `install.sh --with servr` runs `servr build --if-needed` when Node 24 and `npm` are available, and keeps the classic pages otherwise. `npm ci --ignore-scripts`, `npm test` and `npm run typecheck` in `packages/servr/app` run its offline unit and build tests. See [the package README](../packages/servr/README.md).
 
 ## Decision-server credential
@@ -50,14 +67,17 @@ Not verified: these requests in a Pi profile.
 
 ## Tenantext (`packages/tenantext`)
 
-Tenantext is a Pi extension suite with a Claude Code plugin under `claude-code/`. The package README is `packages/tenantext/README.md`.
+Tenantext is a Pi extension suite.
+It has a Claude Code plugin under `claude-code/`. <!-- edition:full-line -->
+The package README is `packages/tenantext/README.md`.
 
 | Item | Value |
 | --- | --- |
 | Source | `packages/tenantext` |
-| Claude Code plugin | `claude-code/`; `build-skills.py` builds each skill that `config/manifest.json` declares for the package, from the package sources |
+| Claude Code plugin | `claude-code/`; `build-skills.py` builds each skill that `config/manifest.json` declares for the package, from the package sources | <!-- edition:full-line -->
 | License | MIT, `packages/tenantext/LICENSE`; third-party notices in `packages/tenantext/THIRD_PARTY_NOTICES.md` and `packages/tenantext/licenses/` |
 
+<!-- edition:full -->
 ### Claude permission profile
 
 Tenantext's Claude plugin ships the user-only `/claude-mode` command and the shared controller for the optional `tenant-claude` launcher.
@@ -73,11 +93,16 @@ node packages/tenantext/claude-code/install-launcher.mjs
 
 It preserves unrelated `~/.local/bin/tenant-claude` entries and selects no mode.
 The main `install.sh` remains unchanged. The plugin directory already belongs to the package's shipped file set.
-See [the command interface and safety boundaries](../packages/tenantext/README.md#tenant-claude-permission-profile) before selecting a mode.
+See [the command interface and safety boundaries](../packages/tenantext/docs/claude-code.md#tenant-claude-permission-profile) before selecting a mode.
+<!-- /edition:full -->
 
+### Accounts
+
+The profile launcher includes [`tenant-pi account`](../packages/tenantext/docs/accounts.md). It selects a Codex account for this host and updates Herdr Role models.
+It also selects a Claude account. `tenant-pi account login antigravity` signs in on this host and refreshes the quota rail. <!-- edition:full-line -->
+
+<!-- edition:full -->
 ### Claude accounts
-
-The profile launcher includes [`tenant-pi account`](../packages/tenantext/docs/accounts.md). It selects a Claude or Codex account for this host and updates Herdr Role models. `tenant-pi account login antigravity` signs in on this host and refreshes the quota rail.
 
 `claude-account` keeps the logins of up to three Claude subscription accounts and switches the live login of Claude Code. It changes only the login data, so all accounts share one set of memory, settings and sessions. Install its link from the kit root:
 
@@ -103,9 +128,10 @@ node packages/tenantext/claude-code/install-statusline.mjs apply
 node packages/tenantext/claude-code/install-statusline.mjs remove
 ```
 
-It backs up an existing `settings.json`, records ownership in `tenantext/tenant-kit-statusline.json`, and keeps any user-owned `statusLine` unless `--replace` is passed. The main `install.sh` remains unchanged. See [Claude Code status line](../packages/tenantext/README.md#claude-code-status-line).
+It backs up an existing `settings.json`, records ownership in `tenantext/tenant-kit-statusline.json`, and keeps any user-owned `statusLine` unless `--replace` is passed. The main `install.sh` remains unchanged. See [Claude Code status line](../packages/tenantext/docs/claude-code.md#claude-code-status-line).
 
-The same script adds the keys of the Claude Code panel of the `tenantext` plugin to `<claude-dir>/keybindings.json`: `meta+e` (alt+e) and `ctrl+x e` for the effort switch. It keeps each binding of the user, adds no binding for a key that is bound to another action, and records its own bindings in `tenantext/tenant-kit-keybindings.json`; `remove` deletes only those. The panel shows the waits of the herdr skill above the prompt; the Claude status line has no watch row. See [Claude Code panel](../packages/tenantext/README.md#claude-code-panel).
+The same script adds the keys of the Claude Code panel of the `tenantext` plugin to `<claude-dir>/keybindings.json`: `meta+e` (alt+e) and `ctrl+x e` for the effort switch. It keeps each binding of the user, adds no binding for a key that is bound to another action, and records its own bindings in `tenantext/tenant-kit-keybindings.json`; `remove` deletes only those. The panel shows the waits of the herdr skill above the prompt; the Claude status line has no watch row. See [Claude Code panel](../packages/tenantext/docs/claude-code.md#claude-code-panel).
+<!-- /edition:full -->
 
 ### Publish set
 
@@ -185,7 +211,9 @@ Not verified: live AWS calls, IAM enforcement, clean-client installation, or loa
 
 ## AgentCore memory core (`packages/agentcore-memory-core`)
 
-The core of the shared AgentCore Memory for several people. It is a library, not a kit component: no manifest entry names it. The Pi extension, the Claude Code plugin and the registry script import it by a relative path. The review CLI is part of the package.
+The core of the shared AgentCore Memory for several people. It is a library, not a kit component: no manifest entry names it. The Pi extension and the registry script import it by a relative path.
+The Claude Code plugin imports it the same way. <!-- edition:full-line -->
+The review CLI is part of the package.
 The contract is `src/types.ts`; `src/index.mjs` implements it. The package also holds the review CLI `bin/agentcore-memory.mjs` and offline tests with fake clients.
 The design and its security review are in [the shared memory security document](shared-memory-security.md). The package README is `packages/agentcore-memory-core/README.md`.
 
@@ -193,12 +221,13 @@ The design and its security review are in [the shared memory security document](
 | --- | --- |
 | Source | `packages/agentcore-memory-core`, own code. |
 | License | The repository MIT license covers this code. |
-| Dependency | `@aws-sdk/client-bedrock-agentcore` at the exact version of `package.json`, with a lock file. The Pi extension and the Claude Code plugin get the SDK through the core. |
+| Dependency | `@aws-sdk/client-bedrock-agentcore` at the exact version of `package.json`, with a lock file. The packages that import the core get the SDK through it. |
 | AWS actions | `RetrieveMemoryRecords`, `ListMemoryRecords`, `BatchCreateMemoryRecords` and `BatchUpdateMemoryRecords`. No delete action. |
 | Tests | `npm --prefix packages/agentcore-memory-core ci --ignore-scripts`, then `node --test packages/agentcore-memory-core/tests/`. No AWS credential, no network. |
 
 Not verified: the core against a live store, until the live proof of the shared memory.
 
+<!-- edition:full -->
 ## AgentCore memory Claude Code plugin (`packages/agentcore-claude`)
 
 A Claude Code plugin for the shared AgentCore Memory of several people. A `UserPromptSubmit` hook recalls records for each prompt. A stdio MCP server `agentcore-memory` has the propose and review tools; the package README names them. Both import the core package; the plugin holds no AWS logic. It is not a kit component: no manifest entry names it.
@@ -228,21 +257,30 @@ node --test packages/agentcore-claude/tests/
 ```
 
 Not verified: the plugin with the real core, and every live AWS call.
+<!-- /edition:full -->
 
 ## Memory chain (`packages/memory-chain`)
 
-One fixed, read-only memory search before each eligible user prompt, for Pi and Claude Code. It runs in shadow only: it writes one record line for each prompt and adds nothing to the prompt. The package is the optional module `memory-search` (default off): `install.sh --with memory-search` adds the package to the profile, and with `agy` it also gives `agy` the skill and the rule of the package. See [memory-search](guides/modules.md#memory-search).
+One fixed, read-only memory search before each eligible user prompt of Pi.
+Claude Code gets the same search. <!-- edition:full-line -->
+It runs in shadow only: it writes one record line for each prompt and adds nothing to the prompt. The package is the optional module `memory-search` (default off): `install.sh --with memory-search` adds the package to the profile.
+With `agy`, it also gives `agy` the skill and the rule of the package. <!-- edition:full-line -->
+See [memory-search](guides/modules.md#memory-search).
 The package README is `packages/memory-chain/README.md`. It gives the switch file, the stores and their scope, the time budget, the block limits and the shadow record.
 The package also holds an on-demand search for Pi: the tool `memory_find` calls the native store tools `openviking_find` and `memory_search` and reads the personal wiki `~/.llm-wiki` with the reader of the command, in parallel (`wiki_recall` only as the fallback when the vault cannot be used; that fallback searches its layered vault, which can hold a project page), ranks all their hits (the decider takes up to 32 candidates) with one question to the local decision model on loopback, and returns at most 4 excerpts and 6 pointers in at most 3,000 characters. The short skill `memory-search` points the model at the tool. The tool registers in each mode of the switch; a profile loads the package only with the module `memory-search`.
-For Claude Code and any shell, the on-demand command `node <clone>/packages/memory-chain/scripts/search.mjs -- '<query>'` (an absolute clone path from another folder; the query is one single-quoted Bash word) searches all OpenViking memories of the user, all Hermes facts and the personal wiki `~/.llm-wiki`, ranks the hits with the same decider module and prints one block of at most 1,600 characters; the plugin skill `memory-search` names it. The Pi tool reads the same personal wiki, not the layered project vault of `wiki_recall` (only its fallback does), and reads OpenViking and Hermes through the active native store tools, so it sends what they send (the query to the OpenViking server). The wiki reader sends nothing; only the fallback `wiki_recall` can send the query to a remote embedder of the wiki. Both read more than the automatic shadow search; the project scope rule covers only the automatic run.
-The owner command `node packages/memory-chain/scripts/replay.mjs --sample <file> [--out <file>]` shows the chain block beside the current recall for each prompt of a sample file. The current recall there is the vendored OpenViking recall with the Pi peer options and no session id, not the recall of the Claude Code plugin.
+For any shell, the on-demand command `node <clone>/packages/memory-chain/scripts/search.mjs -- '<query>'` (an absolute clone path from another folder; the query is one single-quoted Bash word) searches all OpenViking memories of the user, all Hermes facts and the personal wiki `~/.llm-wiki`, ranks the hits with the same decider module and prints one block of at most 1,600 characters.
+Claude Code uses the same command; the plugin skill `memory-search` names it. <!-- edition:full-line -->
+The Pi tool reads the same personal wiki, not the layered project vault of `wiki_recall` (only its fallback does), and reads OpenViking and Hermes through the active native store tools, so it sends what they send (the query to the OpenViking server). The wiki reader sends nothing; only the fallback `wiki_recall` can send the query to a remote embedder of the wiki. Both read more than the automatic shadow search; the project scope rule covers only the automatic run.
+The owner command `node packages/memory-chain/scripts/replay.mjs --sample <file> [--out <file>]` shows the chain block beside the current recall for each prompt of a sample file. The current recall there is the vendored OpenViking recall with the Pi peer options and no session id.
+It is not the recall of the Claude Code plugin. <!-- edition:full-line -->
 
 | Item | Value |
 | --- | --- |
 | Source | `packages/memory-chain`, own code. |
 | License | The repository MIT license covers this code. |
 | Dependencies | None. It imports the OpenViking helpers of `packages/openviking-pi/shared/` by relative path. |
-| Load | Only in place from the kit clone: the package folder in the `packages` list of a profile (`install.sh --with memory-search` adds it; its `pi` key names the extension and the Pi skill folder `pi-skills`), the Pi file `packages/memory-chain/index.ts` with `pi -e` for one session, or `claude --plugin-dir packages/memory-chain` (the hook and the skill of `skills`). |
+| Load | Only in place from the kit clone: the package folder in the `packages` list of a profile (`install.sh --with memory-search` adds it; its `pi` key names the extension and the Pi skill folder `pi-skills`), or the Pi file `packages/memory-chain/index.ts` with `pi -e` for one session. |
+| Load (Claude Code) | `claude --plugin-dir packages/memory-chain`: the hook and the skill of `skills` | <!-- edition:full-line -->
 | Switch | `${XDG_CONFIG_HOME:-~/.config}/tenant-pi/memory-chain/settings.json` with `mode` `off` or `shadow`. No file means `off`. The optional key `agentDir` names the Pi agent folder of the on-demand command. |
 
 The package tests use isolated stores and a fake OpenViking server on loopback:
@@ -251,7 +289,8 @@ The package tests use isolated stores and a fake OpenViking server on loopback:
 cd packages/memory-chain && npm test
 ```
 
-Not verified: a live session of either harness with the switch on.
+Not verified: a live Pi session with the switch on.
+Not verified either: a live Claude Code session with the switch on. <!-- edition:full-line -->
 
 ## AgentCore memory admin (`packages/agentcore-memory-admin`)
 

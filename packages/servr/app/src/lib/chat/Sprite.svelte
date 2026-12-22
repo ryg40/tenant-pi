@@ -17,4 +17,15 @@
 <symbol id="folder" viewBox="0 0 24 24"><path d="M3.5 6.5h6l2 2.5h9v10h-17z"/></symbol>
 <symbol id="ask" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.5a2.5 2.5 0 1 1 3.5 2.4c-.8.4-1.1.9-1.1 1.6"/><circle cx="12" cy="16.5" r=".8" fill="currentColor"/></symbol>
 <symbol id="q" viewBox="0 0 24 24"><path d="M8.6 9a3.4 3.4 0 1 1 4.9 3.1c-1 .5-1.5 1.2-1.5 2.3" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><circle cx="12" cy="18.3" r="1.5" fill="currentColor" stroke="none"/></symbol>
+<symbol id="fold" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></symbol>
+<symbol id="menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+<symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18L18 6"/></symbol>
+<symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5v-.5A1.5 1.5 0 0 0 13.5 3h-9A1.5 1.5 0 0 0 3 4.5v9A1.5 1.5 0 0 0 4.5 15H5"/></symbol>
+<symbol id="tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12l3 3 5-6"/></symbol>
+<symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 3"/></symbol>
+<symbol id="wait" viewBox="0 0 24 24"><path d="M12 3l9 9-9 9-9-9zM12 9v4m0 3v.1"/></symbol>
+<symbol id="idle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/></symbol>
+<symbol id="err" viewBox="0 0 24 24"><path d="M12 4l9 16H3zM12 10v4m0 3v.1"/></symbol>
+<symbol id="none" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="3" stroke-dasharray="2 4"/></symbol>
+<symbol id="find" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="M15 15l5 5"/></symbol>
 </defs></svg>

@@ -32,6 +32,20 @@ from pathlib import Path
 from urllib.parse import unquote
 from warp_decoder import ProtobufDecodeError, decode_task
 
+# Kit change: the core edition of the kit reads no file of Claude Code and agy. The herdr skill beside this skill
+# gives the harnesses of the edition (_common.EDITION_HARNESSES): the Claude plugin puts all skills side by side, the
+# kit nests this skill one level deeper. Without the herdr skill, each source stays.
+_SKILLS = Path(__file__).resolve().parents[2]
+if _SKILLS.name == "coordinator-skills":
+    _SKILLS = _SKILLS.parent
+sys.path.append(str(_SKILLS / "herdr" / "scripts"))
+try:
+    from _common import EDITION_HARNESSES
+except ImportError:
+    EDITION_HARNESSES = ("pi", "claude", "agy")
+CLAUDE = "claude" in EDITION_HARNESSES
+AGY = "agy" in EDITION_HARNESSES
+
 MAX_WARP_CONVERSATION_BYTES = 32 * 1024 * 1024
 MAX_MSG_CHARS = 1500
 MAX_TOOL_CHARS = 500
@@ -61,7 +75,8 @@ def parse_args():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
         "--harness",
-        choices=("auto", "all", "claude", "codex", "warp", "pi", "grok", "zcode", "hermes", "agy"),
+        choices=tuple(name for name in ("auto", "all", "claude", "codex", "warp", "pi", "grok", "zcode", "hermes", "agy")
+                      if (name != "claude" or CLAUDE) and (name != "agy" or AGY)),
         default="auto",
         help="session source (default: auto; scans every locally available source)",
     )
@@ -72,11 +87,12 @@ def parse_args():
         help="where to read sessions: auto (Claude Code and Pi from OpenViking when a server is "
              "configured and answers, the other harnesses from the local files), openviking, or local",
     )
-    p.add_argument(
-        "--claude-home",
-        default=os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude"),
-        help="Claude Code config directory (default: CLAUDE_CONFIG_DIR or ~/.claude)",
-    )
+    if CLAUDE:
+        p.add_argument(
+            "--claude-home",
+            default=os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude"),
+            help="Claude Code config directory (default: CLAUDE_CONFIG_DIR or ~/.claude)",
+        )
     p.add_argument("--codex-home", default=os.environ.get("CODEX_HOME", "~/.codex"))
     p.add_argument(
         "--pi-home",
@@ -93,11 +109,12 @@ def parse_args():
         default="~/.zcode",
         help="ZCode home (default: ~/.zcode)",
     )
-    p.add_argument(
-        "--agy-home",
-        default="~/.gemini/antigravity-cli",
-        help="agy (Antigravity CLI) home (default: ~/.gemini/antigravity-cli)",
-    )
+    if AGY:
+        p.add_argument(
+            "--agy-home",
+            default="~/.gemini/antigravity-cli",
+            help="agy (Antigravity CLI) home (default: ~/.gemini/antigravity-cli)",
+        )
     p.add_argument(
         "--hermes-home",
         default=None,
@@ -126,7 +143,9 @@ def parse_args():
         help="score conversations from every project represented in local history",
     )
     p.add_argument("--include-global-skills", action="store_true",
-                   help="also discover skills outside the repo (~/.codex/skills, ~/.agents/skills, ~/.claude/skills, ~/.pi/agent/skills, ~/.grok/skills, ~/.zcode/skills, Hermes home/skills, ~/.gemini/config/skills)")
+                   help="also discover skills outside the repo (~/.codex/skills, ~/.agents/skills, "
+                        + ("~/.claude/skills, " if CLAUDE else "") + "~/.pi/agent/skills, ~/.grok/skills, ~/.zcode/skills, "
+                        + "Hermes home/skills" + (", ~/.gemini/config/skills" if AGY else "") + ")")
     p.add_argument("--days", type=int, default=45, help="only consider sessions modified in the last N days")
     p.add_argument("--max-sessions", type=int, default=12, help="max sessions to sample for scoring")
     p.add_argument("--per-skill", type=int, default=3, help="max sampled sessions per skill")
@@ -182,14 +201,14 @@ def discover_skills(repos, codex_home: Path, extra_dirs, include_global: bool,
     for repo in repos:
         roots.extend((
             repo / ".agents" / "skills",
-            repo / ".claude" / "skills",
+            *((repo / ".claude" / "skills",) if CLAUDE else ()),
             repo / ".codex" / "skills",
         ))
     if include_global:
         roots += [
             codex_home / "skills",
             Path.home() / ".agents" / "skills",
-            Path.home() / ".claude" / "skills",
+            *((Path.home() / ".claude" / "skills",) if CLAUDE else ()),
         ]
         for home in (pi_home, grok_home, zcode_home, hermes_home):
             if home is not None:
@@ -1775,13 +1794,13 @@ def main():
             file=sys.stderr,
         )
         sys.exit(2)
-    claude_home = Path(args.claude_home).expanduser()
+    claude_home = Path(args.claude_home).expanduser() if CLAUDE else None
     codex_home = Path(args.codex_home).expanduser()
     pi_home = Path(args.pi_home).expanduser()
     grok_home = Path(args.grok_home).expanduser()
     zcode_home = Path(args.zcode_home).expanduser()
     hermes_home = resolve_hermes_home(args.hermes_home)
-    agy_home = Path(args.agy_home).expanduser()
+    agy_home = Path(args.agy_home).expanduser() if AGY else None
     out_dir = Path(args.out).expanduser()
     transcripts_dir = out_dir / "transcripts"
     transcripts_dir.mkdir(parents=True, exist_ok=True)
@@ -1839,7 +1858,7 @@ def main():
     def local_files(harness):
         return args.source != "openviking" and harness not in remote
 
-    requested_claude = local_files("claude") and args.harness in ("auto", "all", "claude")
+    requested_claude = CLAUDE and local_files("claude") and args.harness in ("auto", "all", "claude")
     if requested_claude and (claude_home / "projects").is_dir():
         claude_files = find_claude_session_files(
             claude_home,
@@ -1870,7 +1889,7 @@ def main():
                 "modified_at": mtime.isoformat(),
                 "_entries": entries,
             })
-    elif local_files("claude") and args.harness == "claude":
+    elif CLAUDE and local_files("claude") and args.harness == "claude":
         print(
             f"error: Claude Code project history not found at {claude_home / 'projects'}",
             file=sys.stderr,
@@ -2068,7 +2087,7 @@ def main():
         print(f"error: Hermes state.db not found under {args.hermes_home}", file=sys.stderr)
         sys.exit(1)
 
-    requested_agy = local_files("agy") and args.harness in ("auto", "all", "agy")
+    requested_agy = AGY and local_files("agy") and args.harness in ("auto", "all", "agy")
     if requested_agy and (agy_home / "brain").is_dir():
         agy_files = find_agy_session_files(agy_home, cutoff)
         agy_workspaces = load_agy_workspaces(agy_home)
@@ -2093,7 +2112,7 @@ def main():
                 "modified_at": mtime.isoformat(),
                 "_entries": entries,
             })
-    elif local_files("agy") and args.harness == "agy":
+    elif AGY and local_files("agy") and args.harness == "agy":
         print(f"error: agy conversations not found at {agy_home / 'brain'}", file=sys.stderr)
         sys.exit(1)
 

@@ -127,6 +127,20 @@ export function isPickrOverlay(node, dom) {
   return false;
 }
 
+// Only a checked Splice preview opts in. Other documents keep their saved Pickr paths.
+const spliceDocuments = new WeakSet();
+export function spliceParts(frameDocument) { spliceDocuments.add(frameDocument); }
+const SPLICE_NAMES = ["data-component", "data-c", "data-part"];
+
+/**
+ * The path of `el` in a checked Splice preview: its part name, or "" for an unnamed element. The proof check keeps each
+ * name unique and short, so a deep part never shares a cut path with another. Null outside a Splice preview.
+ */
+function splicePath(el, dom) {
+  if (!el || dom.type(el) !== 1 || !spliceDocuments.has(dom.owner(el))) return null;
+  return SPLICE_NAMES.some((name) => (dom.attr(el, name) ?? "").trim()) ? partName(el, dom) : "";
+}
+
 /**
  * The name of one element: `data-component` or `data-c`, else `#id`, else `tag.firstClass`, else `tag`.
  * Cut to PICKR_LIMITS.component characters.
@@ -137,6 +151,10 @@ export function partName(el, dom) {
   if (comp) return comp.slice(0, PICKR_LIMITS.component);
   const shortComp = (dom.attr(el, "data-c") ?? "").trim();
   if (shortComp) return shortComp.slice(0, PICKR_LIMITS.component);
+  if (spliceDocuments.has(dom.owner(el))) {
+    const part = (dom.attr(el, "data-part") ?? "").trim();
+    if (part) return part.slice(0, PICKR_LIMITS.component);
+  }
   const id = (dom.attr(el, "id") ?? "").trim();
   if (id) return `#${id}`.slice(0, PICKR_LIMITS.component);
   const tag = dom.tag(el);
@@ -173,8 +191,13 @@ export function partPath(el, scope, dom = ownDom(scope)) {
   return chain.reverse().map((node) => partStep(node, root, dom));
 }
 
-/** The path string from the root of `scope` down to `el`, joined with ` > ` and cut to PICKR_LIMITS.path characters. */
+/**
+ * The path string from the root of `scope` down to `el`, joined with ` > ` and cut to PICKR_LIMITS.path characters.
+ * In a checked Splice preview, the part name of `el`.
+ */
 export function partPathString(el, scope, dom = ownDom(scope)) {
+  const splice = splicePath(el, dom);
+  if (splice !== null) return dom.contains(pickrRoot(scope, dom), el) ? splice : "";
   const index = scope && dom.type(scope) === 1 ? INLINE_INDEX.get(scope) : null;
   if (index) {
     const direct = index.byElement.get(el);
@@ -246,6 +269,11 @@ export function chainAtPoint(scope, x, y, dom = ownDom(scope)) {
 export function findByPath(scope, targetPath, dom = ownDom(scope)) {
   const root = pickrRoot(scope, dom);
   if (!root || typeof targetPath !== "string" || !targetPath) return null;
+  if (spliceDocuments.has(dom.type(scope) === 9 ? scope : dom.owner(scope))) {
+    const named = [root, ...dom.queryAll(root, SPLICE_NAMES.map((name) => `[${name}]`).join(", "))]
+      .filter((node) => !isPickrOverlay(node, dom) && splicePath(node, dom) === targetPath);
+    return named.length === 1 ? named[0] : null;
+  }
   if (dom.type(scope) === 1) {
     const index = INLINE_INDEX.get(scope);
     if (index) {

@@ -2,6 +2,7 @@ import { contextBar, freeBase, ink, segmentBar, type TextPart } from "../context
 import type { ContextState } from "../context-meter/snapshot.ts";
 import { currentGoogle, freshness, safeText } from "./adapters.ts";
 import { plainPaint, type Paint } from "./paint.ts";
+import { hasHarness } from "../../src/edition.ts";
 import type { Settings } from "./settings.ts";
 import type { ContextService, DashboardSnapshot, IntegrationSnapshot, StatusSnapshot } from "./types.ts";
 import { periodState } from "../../src/period-end.ts";
@@ -131,7 +132,7 @@ function routeHome(quota: QuotaView, accounts: QuotaView["accounts"]): number {
 }
 /**
  * One quota row per provider family, in identity order: all Codex accounts on one row, then the Claude accounts, then Copilot,
- * Google, Antigravity and OpenRouter. Only configured providers have accounts, so a Copilot-only machine gets one row.
+ * Google and Antigravity on one row (`accountFamily`), then OpenRouter. Only configured providers have accounts, so a Copilot-only machine gets one row.
  * With `stack` (the default) each Claude account has a row of its own, one below the other. Without it the Claude accounts share one row.
  * The accounts of a family share their row in identity order, ` · ` apart. Each account has the level of form that it has alone
  * on a row of that width. A family that does not fit wraps at an account boundary to a next row, so no account and no chip is cut.
@@ -511,7 +512,8 @@ function serviceText(s: IntegrationSnapshot, now: number): string {
 /** Every value the footer hides stays here: tokens, cache, cost, host, session, paths, worktrees, all windows with absolute resets, counts, routing, freshness. */
 /** The report line for a missing `Antigravity` row. It holds the reason only, never text of the `agy` payload. */
 function antigravityAbsentLine(absent: DashboardSnapshot["antigravityAbsent"], timeZone?: string): string {
-  if (!absent) return "";
+  // An edition of the kit without agy has no Antigravity row, so the report gives no reason for it.
+  if (!absent || !hasHarness("agy")) return "";
   const reason = absent.reason === "no-agy" ? "agy is not on the PATH"
     : absent.reason === "no-sign-in" ? `no agy sign-in file; on a computer that keeps the sign-in in a keyring, set antigravityUsage to "on"`
     : absent.reason === "back-off" ? `agy asked for a sign-in or did not answer in time; no run until ${new Date(absent.until).toISOString()} (local ${formatLocalTime(absent.until, timeZone)})`

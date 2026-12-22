@@ -20,6 +20,8 @@ import { DEFAULT_CODEX_EXTENSION, runWriter, WRITER_MODEL } from "../owner-popup
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const HOOK_SCRIPT = resolve(HERE, "../claude-code/scripts/owner-popup-hook.mjs");
+// The Stop hook is part of the Claude Code plugin, which the core edition does not have.
+const HAS_HOOK = existsSync(HOOK_SCRIPT);
 const RECEIPT_SCRIPT = resolve(HERE, "../owner-popup/receipt.ts");
 const MOCKUP_FIXTURE = readFileSync(resolve(HERE, "../owner-popup/fixtures/mockup-report.md"), "utf8");
 const COMPACT_FIXTURE = readFileSync(resolve(HERE, "../owner-popup/fixtures/compact-report.md"), "utf8");
@@ -632,7 +634,7 @@ test("1. a task session, an unknown role, or dummies off gets no owner-task card
 });
 
 // Test 2: The Stop hook returns at once with empty output while detached children hang.
-test("2. the Stop hook returns at once with empty output while detached children hang", async (t) => {
+test("2. the Stop hook returns at once with empty output while detached children hang", { skip: !HAS_HOOK && "no claude-code/ in this tree" }, async (t) => {
 	const dir = makeTempDir(t, "owner-popup-t2-");
 	const fakeKit = join(dir, "kit");
 	const fakeProducerDir = join(fakeKit, "packages", "tenantext", "owner-popup");
@@ -1650,7 +1652,7 @@ test("8. producer refuses non-local peer, Host, Origin, 5th socket, >16 KiB fram
 });
 
 // Test 9: a nested `claude -p` run of the coordinator terminal (a hook or a tool starts it) ends no receipt.
-test("9. the Stop of a nested claude -p run in the coordinator terminal keeps the receipt of the delivered answer", async (t) => {
+test("9. the Stop of a nested claude -p run in the coordinator terminal keeps the receipt of the delivered answer", { skip: !HAS_HOOK && "no claude-code/ in this tree" }, async (t) => {
 	const dir = makeTempDir(t, "owner-popup-t9-");
 	const stateDir = join(dir, "state");
 	const eventsDir = join(stateDir, "events");
@@ -2726,7 +2728,7 @@ test("29. the header title is the space from hc get, else Owner tasks, and the c
 });
 
 // Test 30: writer defaults to native Codex with caller/configured agent dir and no extension; gateway model keeps extension and keys.
-test("30. writer uses native model and profile agent dir with no extension, and keeps gateway extension and keys for litellm-codex", async (t) => {
+test("30. writer uses native model and profile agent dir with no extension, and keeps gateway extension and keys for litellm-codex", { skip: !HAS_HOOK && "no claude-code/ in this tree" }, async (t) => {
 	const dir = makeTempDir(t, "owner-popup-t30-");
 	const callerAgentDir = join(dir, "caller-profile");
 	const overrideAgentDir = join(dir, "override-profile");
@@ -2891,7 +2893,7 @@ test("31. missing agent directory or Pi no-login error gives no suggestions and 
 });
 
 // Test 32: invalid explicit piAgentDir or writerModel in settings disables the writer instead of falling back to defaults.
-test("32. invalid explicit piAgentDir or writerModel in settings disables the writer instead of falling back", async (t) => {
+test("32. invalid explicit piAgentDir or writerModel in settings disables the writer instead of falling back", { skip: !HAS_HOOK && "no claude-code/ in this tree" }, async (t) => {
 	const dir = makeTempDir(t, "owner-popup-t32-");
 	const fakeKit = join(dir, "kit");
 	const fakeProducerDir = join(fakeKit, "packages", "tenantext", "owner-popup");

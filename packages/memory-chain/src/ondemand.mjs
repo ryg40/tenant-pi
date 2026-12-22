@@ -7,6 +7,7 @@ import { parseExtraHeaders } from "../../openviking-pi/shared/mcp-proxy-config.m
 import { realClock, runChain } from "./core.mjs";
 import { RANK_LIMITS, deciderLimits, rankWithDecider, stripPrivacyTokens } from "./decider-rank.mjs";
 import { loadOvConfig } from "./shadow.mjs";
+import { claudeEdition } from "./switch.mjs";
 import { hermesDbStore, hermesFactsStore, openvikingAllStore, personalWikiStore, resolveAgentDir } from "./stores-ondemand.mjs";
 
 export const SEARCH_LIMITS = Object.freeze({ maxChars: 1600, excerpts: 4, excerptChars: 300, pointers: 6, minExcerptChars: 80,
@@ -15,8 +16,10 @@ export const SEARCH_LIMITS = Object.freeze({ maxChars: 1600, excerpts: 4, excerp
 export const ID_TOO_LONG = "(id too long)";
 
 /** The on-demand store set, in the order of the merged list. */
-export function onDemandStores({ env = process.env, cwd = process.cwd(), agentDir, personalWiki = true, fetchImpl } = {}) {
-	const cfg = loadOvConfig("claude-code", cwd, env);
+export function onDemandStores({ env = process.env, cwd = process.cwd(), agentDir, personalWiki = true, fetchImpl,
+	claude = claudeEdition() } = {}) {
+	// The OpenViking settings of the Claude Code harness in the full edition, of Pi in the core edition.
+	const cfg = loadOvConfig(claude ? "claude-code" : "pi", cwd, env);
 	const extraHeaders = parseExtraHeaders(env.OPENVIKING_EXTRA_HEADERS, { onWarn: () => {} });
 	const stores = [openvikingAllStore({ cfg, extraHeaders, fetchImpl })];
 	if (personalWiki) stores.push(personalWikiStore({ env }));

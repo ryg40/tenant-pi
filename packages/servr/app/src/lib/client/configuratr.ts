@@ -10,7 +10,8 @@ import { decoder } from './schema.ts';
 
 const Text = Schema.String;
 const MaybeText = Schema.NullOr(Schema.String);
-const Harness = Schema.Literals(['pi', 'claude', 'agy']);
+// A harness of the edition of the server: the answer names them in `harnesses`, so this module lists none.
+const Harness = Text;
 const FileState = Schema.Literals(['ok', 'missing', 'not valid']);
 
 export const ConfiguratrHostLink = Schema.Struct({ name: Text, url: Text });
@@ -52,12 +53,9 @@ export const ConfiguratrSettingsFile = Schema.Struct({
 	controls: Schema.optionalKey(Schema.Array(ConfiguratrControl))
 });
 export type ConfiguratrSettingsFile = typeof ConfiguratrSettingsFile.Type;
-const HarnessFlags = Schema.Struct({ claude: Schema.Boolean, pi: Schema.Boolean, agy: Schema.Boolean });
-const HarnessNotes = Schema.Struct({
-	claude: Schema.optionalKey(MaybeText),
-	pi: Schema.optionalKey(MaybeText),
-	agy: Schema.optionalKey(MaybeText)
-});
+// One entry for each harness of the edition.
+const HarnessFlags = Schema.Record(Harness, Schema.Boolean);
+const HarnessNotes = Schema.Record(Harness, MaybeText);
 export const ConfiguratrSkill = Schema.Struct({
 	name: Text,
 	description: Text,
@@ -93,6 +91,10 @@ export const ConfiguratrChoices = Schema.Struct({
 export type ConfiguratrChoices = typeof ConfiguratrChoices.Type;
 export const ConfiguratrSnapshotButton = Schema.Struct({ slug: MaybeText, last: MaybeText, error: MaybeText });
 export type ConfiguratrSnapshotButton = typeof ConfiguratrSnapshotButton.Type;
+// A harness of the edition, in the order of the columns: its short label, and for a role cell of the Herdr table the
+// thinking levels that Herdr runs as given and the level that it runs a lower one as (null: it refuses a lower one).
+export const ConfiguratrHarness = Schema.Struct({ id: Harness, short: Text, levels: Schema.Array(Text), lowest: MaybeText });
+export type ConfiguratrHarness = typeof ConfiguratrHarness.Type;
 
 export const ConfiguratrInventory = Schema.Struct({
 	edit: Schema.Boolean,
@@ -102,7 +104,8 @@ export const ConfiguratrInventory = Schema.Struct({
 	catalog: FileState,
 	inventoryError: MaybeText,
 	hosts: Schema.Array(Schema.Union([ConfiguratrHostSnapshot, ConfiguratrHostLink])),
-	harnessLabels: Schema.Struct({ pi: Text, claude: Text, agy: Text }),
+	harnessLabels: Schema.Record(Harness, Text),
+	harnesses: Schema.Array(ConfiguratrHarness),
 	groups: Schema.Array(ConfiguratrGroup),
 	settings: Schema.Array(ConfiguratrSettingsFile),
 	skills: Schema.Array(ConfiguratrSkill),
@@ -170,39 +173,6 @@ export const getConfiguratrExplanation = (id: string, options?: RequestOptions) 
 // ---------------------------------------------------------------------------
 export type ChangeBody = { file: string; key: string; entry?: string; value: unknown };
 export type SkillChange = { skill: string; harness: string; on: boolean };
-export type EditKind = Exclude<ControlKind, 'read-only'>;
-
-// The body of the edit control of one settings key. `raw` is the text of the field; a wrong type stays as typed and
-// the server refuses it.
-export function settingsBody(file: string, key: string, kind: EditKind, raw: string, entry = ''): ChangeBody {
-	if (kind === 'levels') return { file, key, entry: entry.trim(), value: raw || null };
-	if (kind === 'bool') return { file, key, value: raw === 'true' };
-	if (kind === 'int') return { file, key, value: /^-?\d+$/.test(raw.trim()) ? Number(raw.trim()) : raw };
-	if (kind === 'list') return { file, key, value: raw.split('\n').map((line) => line.trim()).filter(Boolean) };
-	return { file, key, value: raw };
-}
-
-export type HerdrFields = { role: string; slot: string; harness: string; model: string; thinking: string; action: string };
-
-// The body of a Herdr form: a cell of a role and a harness, or a reviewer slot.
-export function herdrBody(kind: 'cell' | 'slot', fields: HerdrFields): ChangeBody {
-	const entry = kind === 'cell' ? `${fields.role}.${fields.harness}` : `slot.${fields.slot}`;
-	if (fields.action === 'remove') return { file: 'herdr', key: 'roles', entry, value: null };
-	const value: Record<string, string> = { model: fields.model.trim() };
-	if (kind === 'slot') value.harness = fields.harness;
-	if (fields.thinking) value.thinking = fields.thinking;
-	return { file: 'herdr', key: 'roles', entry, value };
-}
-
-// The entry of the role table that a Herdr form names, for the fill of its model and thinking fields.
-export function herdrCurrent(
-	current: readonly ConfiguratrHerdrEntry[],
-	kind: 'cell' | 'slot',
-	fields: Pick<HerdrFields, 'role' | 'harness' | 'slot'>
-): ConfiguratrHerdrEntry | undefined {
-	const entry = kind === 'cell' ? `${fields.role}.${fields.harness}` : `slot.${fields.slot}`;
-	return current.find((item) => item.entry === entry);
-}
 
 // ---------------------------------------------------------------------------
 // The review: preview, then save with the version of the preview
@@ -211,17 +181,24 @@ export type Pending =
 	| { action: 'save'; body: ChangeBody & { version: string } }
 	| { action: 'skills/save'; body: { changes: SkillChange[]; version: string } };
 
-// What the review dialog shows: the path, the diff lines and the note, and the save that Save sends (null: no Save).
-export type ReviewView = { path: string; lines: readonly DiffLine[]; note: string; pending: Pending | null };
+// What the review shows: the path, the diff lines and the note, and the save that Save sends (null: no Save). `refused`:
+// the server or the network refused the preview, and the note says why.
+export type ReviewView = {
+	path: string;
+	lines: readonly DiffLine[];
+	note: string;
+	pending: Pending | null;
+	refused?: boolean;
+};
 
 export const NOTES = {
 	same: 'This value is already in the file. Nothing to save.',
 	save: 'Save writes a backup copy beside the file, then the new file.',
 	noBox: 'No box differs from the page. Nothing to review.',
-	skills: 'Nothing changed yet. Save changes each row above; the Pi settings file gets a backup copy first.'
+	skills: 'Nothing changed yet. The Pi settings file gets a backup copy before a change.'
 } as const;
 
-const failed = (error: ApiError): ReviewView => ({ path: '', lines: [], note: error.message, pending: null });
+const failed = (error: ApiError): ReviewView => ({ path: '', lines: [], note: error.message, pending: null, refused: true });
 
 export async function reviewChange(body: ChangeBody, options?: RequestOptions): Promise<ReviewView> {
 	const preview = await postJson('/api/configuratr/preview', body, decoder(PreviewAnswer), options);
@@ -254,34 +231,45 @@ export function snapshotText(snap: SnapshotAnswer | undefined): string {
 		: `Snapshot saved ${when} (artifact ${snap.slug}).`;
 }
 
-// The note after a Save of the skills table: the rows that did not change as asked, and the changes that were not
-// done after an error.
-export function skillsNote(saved: SaveAnswer): string {
-	const parts = [saved.error ? `Stopped: ${saved.error}` : 'Saved.'];
+// A skill save can return 200 after a failed step or a failed check of the requested state.
+export type SaveKind = 'saved' | 'partial' | 'unchanged';
+
+function skillsNote(saved: SaveAnswer, kind: SaveKind): string {
+	const parts = [kind === 'saved' ? 'Saved.' : kind === 'partial' ? 'Skill change incomplete.' : 'Nothing changed.'];
+	if (saved.error) parts.push(`Stopped: ${saved.error}`);
 	if (saved.backup) parts.push(`Backup copy of the Pi settings: ${saved.backup}.`);
 	if (saved.notDone?.length) parts.push(`Not done: ${saved.notDone.join('; ')}.`);
 	if (saved.failed?.length) parts.push(`Not in the asked state now: ${saved.failed.join('; ')}.`);
-	parts.push('A new session of the harness gets the change.');
+	if (kind === 'saved') parts.push('A new session of the harness gets the change.');
 	return parts.join(' ');
 }
 
-// Save: one POST with the body of the review, no retry. A refusal (for example 409, the file changed after the
-// preview) gives the message of the server and keeps the pending save, so the form keeps its value.
+// Save sends the previewed body once. A refusal keeps the draft but needs a new preview.
+// A completed request (ok) has a separate result (kind): only 'saved' confirms a change.
 export async function confirmSave(
 	pending: Pending,
 	options?: RequestOptions
-): Promise<{ ok: true; view: ReviewView } | { ok: false; note: string }> {
+): Promise<{ ok: true; kind: SaveKind; view: ReviewView } | { ok: false; note: string; outcomeUnknown?: true }> {
 	const saved = await postJson(`/api/configuratr/${pending.action}`, pending.body, decoder(SaveAnswer), options);
-	if (!saved.ok) return { ok: false, note: saved.error.message };
+	if (!saved.ok) {
+		// The server may have written the file before the response failed.
+		const { kind, status, message } = saved.error;
+		if (kind === 'network' || kind === 'decode' || (status !== undefined && status >= 500 && status < 600)) {
+			return { ok: false, outcomeUnknown: true, note: 'Save result unknown: Reload to read the file.' };
+		}
+		return { ok: false, note: message };
+	}
 	const value = saved.value;
-	const said =
-		pending.action === 'skills/save'
-			? skillsNote(value)
-			: value.backup
-				? `Saved. Backup copy: ${value.backup}. A new session of the harness gets the change.`
-				: 'Nothing changed.';
+	const skill = pending.action === 'skills/save';
+	const partial = skill && (value.error != null || value.notDone?.length || value.failed?.length);
+	const kind = partial ? 'partial' : value.changed ? 'saved' : 'unchanged';
+	const said = skill
+		? skillsNote(value, kind)
+		: kind === 'saved'
+			? `Saved.${value.backup ? ` Backup copy: ${value.backup}.` : ''} A new session of the harness gets the change.`
+			: 'Nothing changed.';
 	const note = value.snapshot ? `${said} ${snapshotText(value.snapshot)}` : said;
-	return { ok: true, view: { path: value.path, lines: value.diff, note, pending: null } };
+	return { ok: true, kind, view: { path: value.path, lines: value.diff, note, pending: null } };
 }
 
 // The snapshot button: the answer is the same JSON with 200 (the upload worked) and 502 (it failed).

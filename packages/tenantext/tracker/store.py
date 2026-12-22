@@ -145,6 +145,16 @@ def _mcp_servers(path: Path) -> set:
     return names
 
 
+def claude_edition(here: Path | None = None) -> bool:
+    """True when this kit edition has Claude Code. The kit rule (packages/servr/server/edition.py) is the marker file
+    harness_claude.py of the herdr skill: the core edition leaves it out. In the kit, the herdr skill is in skills/
+    beside this package folder. In the copy of the Claude Code plugin (full edition only), it is the skill folder herdr
+    beside the folder of tracker-site."""
+    here = Path(__file__).resolve().parent if here is None else here
+    return any((root / "herdr" / "scripts" / "harness_claude.py").is_file()
+               for root in (here.parent / "skills", here.parent.parent))
+
+
 class OpenKnowledgeStore:
     """Detects OpenKnowledge. The read and write path is NOT verified and is not used.
 
@@ -163,7 +173,9 @@ class OpenKnowledgeStore:
         self.env = os.environ if env is None else env
         if mcp_config_paths is None:
             home = Path(os.path.expanduser("~"))
-            mcp_config_paths = [home / ".claude.json", home / ".pi" / "agent" / "mcp.json"]
+            # The core edition reads only the MCP settings of Pi.
+            mcp_config_paths = [*([home / ".claude.json"] if claude_edition() else []),
+                                home / ".pi" / "agent" / "mcp.json"]
         self.mcp_config_paths = [Path(p) for p in mcp_config_paths]
 
     @property

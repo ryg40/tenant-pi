@@ -2,6 +2,33 @@
 
 This page is for a user who keeps this repository as the Pi configuration of a profile.
 
+## From an older core or the full edition
+
+Read this section before the pull when this computer had the full edition, or a core of 2026-12-20 or earlier. That kit set up parts for Claude Code and `agy`. This core does not call, change or remove them. The update deletes nothing.
+In the full edition, this section is only for a move to the core: the full edition keeps these parts. <!-- edition:full-line -->
+
+Before the pull, the old kit is still in the clone:
+
+1. When Claude Code is still installed, list its plugins and marketplaces: `claude plugin list` and `claude plugin marketplace list`. An older core and the full edition can both have installed the kit plugins `tenantext@tenantext` and `agent-mail@agent-mail`, with the marketplaces `tenantext` and `agent-mail`. Remove each one that the list shows: `claude plugin uninstall tenantext@tenantext --scope user`, `claude plugin uninstall agent-mail@agent-mail`, `claude plugin marketplace remove tenantext` and `claude plugin marketplace remove agent-mail`. Keep each plugin and marketplace of another source. The pull removes the plugin files from the clone.
+2. After the full edition with `agy`, run `python3 scripts/kit_agy.py remove`. The core does not have that script.
+
+After the pull, find the rest from the kit root and remove it by hand:
+
+| What stays | How to find it | How to remove it |
+| --- | --- | --- |
+| The skill links of the kit in `~/.claude/skills`, also a link through another link (for example `~/.claude/skills/herdr` to `~/.agents/skills/herdr`) | `find ~/.claude/skills -maxdepth 1 -type l -exec sh -c 'case "$(readlink -f "$1")" in "$PWD"/*) echo "$1";; esac' sh {} \;` lists each link whose last target is in this clone. | Remove each listed link with `rm`. Keep `~/.agents/skills/herdr`: Pi uses it. |
+| The Walkr skill copies in `~/.claude/skills` | `~/.claude/.walkr-setup.json` names each copy. | Remove each copy that you did not change, then the manifest. |
+| The settings of the kit in `~/.claude/settings.json` | The `env` entries `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING`, the `deniedMcpServers` entries of `--claude-aws`, and the backups `settings.json.backup-*` | Edit the file. Remove the backups. |
+| The entries of Claude Code and `agy` for the herdr skill | Find them by harness, not by a word in the model ID: a Pi model ID can hold `claude`. In `~/.config/herdr-skill/models.json`, an entry under the key `claude` or `agy` of a role, and a reviewer slot with `"harness": "claude"` or `"harness": "agy"`. In `model-table.json`, a row with that `harness` value. | Remove the entry, the slot or the row. Keep each entry and row of the harness `pi`. |
+
+What the core refuses now, and where it stays:
+
+- `herdr-role-set` refuses a role set with a Claude Code or `agy` label: exit 2, no pane. The choice stays in the Herdr app. Choose a Pi label in its Role models window.
+- The Models section of Configuratr does not show the entries of Claude Code and `agy`. It saves nothing in a reviewer slot that holds one of them: choose another slot.
+- `servr travelr run` moves a queued Travelr job of Claude Code or `agy` to `~/.local/state/tenant-servr/travelr/jobs/bad/` and prints the reason. `servr travelr jobs` lists the file with the reason. A job of the outbox moves to `outbox/rejected/`, beside a file `<name>.reason.txt`. Remove these files when you do not need them.
+- The Anthropic meter is off when its saved source list holds only `claude-code`. To read the Pi login, set `"sources": ["pi"]` in `<profile>/anthropic-usage/settings.json`.
+- A Herdr pane that runs Claude Code or `agy` stays as it is. The core does not make it the coordinator and does not read its transcript.
+
 ## Get the changes
 
 1. Pull the changes. Git merges them with your own commits and stops at a conflict.
@@ -18,7 +45,17 @@ This page is for a user who keeps this repository as the Pi configuration of a p
 
    Each snapshot commit and its tag carry one update block. The block names the Pi pin, the package folders that need `npm ci --ignore-scripts`, and the install templates that changed. A pull over more than one snapshot brings more than one block, and `git log -1` shows only the last one. When the tag of a snapshot has a release entry on the release page of the repository, that entry holds the full release notes.
 
-3. In each open Pi session, type `/reload`. Pi loads the changed extensions, skills and prompts of `packages/tenantext` again.
+3. [Refresh installed copies](#refresh-installed-copies) before you reload Pi. A pull changes files in the clone, not the copies in your home folder.
+4. In each open Pi session, type `/reload`. Pi loads the changed extensions, skills and prompts again.
+
+## Refresh installed copies
+
+Run `git diff --name-only ORIG_HEAD HEAD` to see what changed in the pull. Refresh only the parts that changed and that you use. Links into the clone need no copy step.
+
+When an update block names a package folder on the line `npm ci --ignore-scripts needed in:`, run `npm ci --ignore-scripts` in that folder. Return to the kit root after each run.
+
+<!-- edition:full -->
+If you use `CLAUDE_CONFIG_DIR`, note its value first. Run upgrades outside a Claude Code account slot, with `CLAUDE_CONFIG_DIR` unset. Manual `claude plugin` and `claude mcp` commands use that variable to select the configuration.
 
 2026-12-16: After the pull, run this command from the kit root. It removes only broken `side-browser` links to this clone. An upgrade with `--with agy` (full edition only) already removes the agy link.
 
@@ -36,15 +73,64 @@ except FileNotFoundError:
 PY
 ```
 
-Before you rebuild the [plugin skills](packages/tenantext/README.md#claude-code-plugin), delete `packages/tenantext/claude-code/skills/side-browser` if it exists. The old build created this folder. Git ignores it. After the rebuild, update the plugin if you installed it.
+Before you rebuild the [plugin skills](packages/tenantext/README.md#claude-code-plugin), delete `packages/tenantext/claude-code/skills/side-browser` if it exists. The old build created this folder. Git ignores it.
 
-Run `./install.sh --upgrade <name>` once on each host to add [`account`](packages/tenantext/docs/accounts.md) to the profile launcher. Select the shell that you use.
+If you bundle plugin skills, run `python3 packages/tenantext/claude-code/build-skills.py` before any installer or plugin update.
 
-A pull changes no file of the profile directory. The profile keeps its `settings.json` and `models.json`; see [A template of the kit changed](POST_INSTALL.md#a-template-of-the-kit-changed).
+For a non-slot folder other than `~/.claude`, prefix each manual plugin command with `CLAUDE_CONFIG_DIR` set to that folder. For an installed `tenantext` or `agent-mail` plugin, check the source with `claude plugin marketplace list`. It must point to the package in the clone you pulled.
+<!-- /edition:full -->
 
-When an update block names a package folder on the line `npm ci --ignore-scripts needed in:`, run `npm ci --ignore-scripts` in that folder.
+Warning: An upgrade turns off omitted kit AWS rows in this Pi profile. `--with all` omits AWS, `computer-use-macos`, `agent-mail`, `confluence` and `memory-search`.
+In the full edition, an upgrade removes omitted kit AWS plugins from Claude Code only with `--claude-aws` or your approval at the prompt, and `--with all` also omits `agy`. <!-- edition:full-line -->
 
-With `claude-account` slots (`claude1`, `claude2`, `claude3`), run upgrades outside a slot session, because manual `claude plugin ...` and `claude mcp ...` commands follow `CLAUDE_CONFIG_DIR`. An upgrade reaches each account at its next start, and running sessions keep the old config until they restart. After an update that adds a slot, run `node packages/tenantext/claude-code/install-launcher.mjs --slots` again from the checkout that the `claude1` link points into.
+For the rows below, run `./install.sh --upgrade <name>` from the kit root for each affected profile. Select your shell and all the modules you use in one run. For example, for `main` with only Walkr and agent mail, run `./install.sh --upgrade main --with walkr,agent-mail`.
+
+| What changed | What the upgrade refreshes |
+| --- | --- |
+| Launcher or shell setup | Select `bash` or `zsh` for the named launcher, `pi-core` and the aliases. This adds [`account`](packages/tenantext/docs/accounts.md) to older launchers. Open a new shell in the kit root. The last profile you set up becomes the default. |
+| Profile templates | The installer adds missing files and updates individual settings. Compare existing `settings.json` and `models.json` with [the templates](POST_INSTALL.md#a-template-of-the-kit-changed) by hand. |
+| Module versions or server entries | Select the [npm and AWS modules](#the-module-versions), `mcp-codemode` and `okknow` that you use. The installer keeps your saved `okknow` origin. After npm changes, [apply the peer overrides](POST_INSTALL.md#update-the-npm-modules) again. See also [computer-use](#the-computer-use-version). |
+| Walkr skills or prompts | Select `walkr` for the copies of the Walkr setup: the skills in your home folders and the prompts in `<profile>/prompts`. For the home folders alone, run `walkr setup --global` instead. It does not update Pi prompts. |
+| App pages | Select `servr` or `walkr` for the corresponding build. For the pages alone, run `servr build --if-needed` or `walkr build --if-needed` with Node 24 and npm. Both commands reuse a current build. |
+| Agent mail or the kit `.gitleaks.toml` | Select `agent-mail` for `agent_mail.py` and `.gitleaks.toml` in `~/.local/share/tenant-pi/agent-mail/`. |
+| DUMMIES autostart text | Add `--dummies` to turn on the switch and refresh the block in the profile instruction file. All Pi profiles share the switch. Reports start automatically only in profiles with the block. |
+| Herdr integration | With `herdr` on `PATH`, the installer runs `herdr integration install pi` for the profile. Check for a `herdr:` warning. |
+| `agy` (full edition only) | With `~/.gemini/config` in place, select `agy` for the hooks, allow rules and status line. Herdr integration needs `herdr` on `PATH`. Include `mcp-codemode` for its server entry. The [server list](docs/guides/agy.md#codemode-in-agy) stays yours. Start a new `agy` session. | <!-- edition:full-line -->
+
+If you installed Walkr in a project, run `walkr setup` again from that project's root. This updates the project skills, `.pi/prompts` and the standard Walkr block in `AGENTS.md`. Then return to the kit root.
+
+<!-- edition:full -->
+### Claude Code plugins
+
+Claude Code keeps plugin copies by version, for example in `<config folder>/plugins/cache/tenantext/tenantext/<version>/`. A pull and `/reload` in Pi do not refresh them. A new version refreshes the versioned cache. Claude Code can also load plugins directly from the marketplace folder.
+
+Before you update, follow the [steps for bundled skills and the marketplace](#refresh-installed-copies).
+
+When `~/.claude` already exists and `claude` is on `PATH`, `./install.sh --upgrade <name>` installs or updates `tenantext` there. It adds missing telemetry defaults. If you select `agent-mail`, it also installs or updates that plugin. To update only an installed `tenantext` plugin, run:
+
+```sh
+claude plugin marketplace update tenantext
+claude plugin update tenantext@tenantext --scope user
+```
+
+For `agent-mail`, run `claude plugin marketplace update agent-mail`, then `claude plugin update agent-mail@agent-mail --scope user`.
+
+If you installed the standalone status line or panel keys, run `node packages/tenantext/claude-code/install-statusline.mjs apply` again when their settings change. If you selected another non-slot folder with `CLAUDE_CONFIG_DIR` or `--claude-dir DIR`, pass `--claude-dir DIR` for that folder.
+
+After an update that adds a slot, run `node packages/tenantext/claude-code/install-launcher.mjs --slots` again. Use the checkout that the `claude1` link points into.
+
+With [account slots](packages/tenantext/docs/claude-accounts.md#claude1-claude2-and-claude3), run `claude-account status` to find entries that the slots do not share. Check `plugins` in each `${XDG_STATE_HOME:-$HOME/.local/state}/claude-accounts/<slot>/` folder. The active launcher uses `~/.claude` directly. Other launchers normally link `plugins` to `~/.claude/plugins` at startup. Those slots need no separate update.
+
+The installer skips a slot's own `plugins` folder. For each such folder, repeat the marketplace check and the manual updates for the plugins installed there. Prefix each command with `CLAUDE_CONFIG_DIR` for that slot. For example, after the check, update `tenantext` in slot 2:
+
+```sh
+slot="${XDG_STATE_HOME:-$HOME/.local/state}/claude-accounts/2"
+CLAUDE_CONFIG_DIR="$slot" claude plugin marketplace update tenantext
+CLAUDE_CONFIG_DIR="$slot" claude plugin update tenantext@tenantext --scope user
+```
+
+From the root of the clone you pulled, check `claude plugin list` in each configuration. Use the same `CLAUDE_CONFIG_DIR` prefix as for the update. For `tenantext` and `agent-mail`, each installed version must match `packages/<plugin>/claude-code/.claude-plugin/plugin.json`. Start new Claude Code sessions to load the changes.
+<!-- /edition:full -->
 
 ## Checks
 
@@ -107,15 +193,26 @@ Pi 1.7.0 removes install reports, `enableInstallTelemetry`, its settings methods
 
 Pi 1.8.0 has three breaking changes. On Windows, `getShellConfig()` gives `commandTransport: "env"` for `bash.exe`, and the command goes in the variable that `SHELL_COMMAND_ENV_VAR` names. `SessionManager.open(path)` without `sessionDir` creates the sessions of `/new`, `/fork` and `/clone` in the default folder of the cwd, not in the folder of the opened file. The OpenRouter image API of chat completions is now `openrouter-chat-images`, and `openrouter-images` is the `POST /images` endpoint. No kit file calls `getShellConfig()` or `SessionManager.open()`, and no kit template sets an OpenRouter API. The Tenantext extensions start each program with `execFile` or `spawn` and a fixed program name. The Herdr scripts read Pi sessions in `<agent dir>/sessions/<folder of the cwd>`, the default folder, and no kit launcher opens a session with `--session <path>`. Pi now creates a session folder only at the first write of a session file; the Herdr search of a missing folder finds no file. No kit installer, settings, extension or skill migration is identified. Not verified: Windows, an interactive session and live MCP servers with the new MCP revision 2026-07-28.
 
-Full edition only. `packages/agy-codemode` moves `@earendil-works/pi-codemode` and `@earendil-works/pi-mcp` to 1.8.0. `install.sh` keeps installed 1.7.0 packages, so after this update run `npm ci --ignore-scripts --omit=dev` in `packages/agy-codemode` on a host that uses `agy` with `mcp-codemode`.
+Full edition only. `packages/agy-codemode` moves `@earendil-works/pi-codemode` and `@earendil-works/pi-mcp` to 1.8.0. `install.sh` keeps installed 1.7.0 packages, so after this update run `npm ci --ignore-scripts --omit=dev` in `packages/agy-codemode` on a host that uses `agy` with `mcp-codemode`. <!-- edition:full-line -->
 
 Pi 1.9.1 has no breaking change. It adds radius memberships and a `model` section in the system prompt, fixes the usage in the export header, and stops waiting for the close of an MCP stdio server after about 2.5 s. No kit installer, settings, extension or skill migration is identified. The `wiki` module moves to 0.13.1 in the same update; see [the wiki facts](docs/memory-modules.md#wiki-what-the-pinned-source-does). Not verified: an interactive session and live MCP servers.
 
-Pi 1.10.0 has one breaking change: the `reachesTools` of the `codemode` tool returns no tools. Codemode scripts now wait for the tools of a pending namespace, and an extension declares such a namespace with `pi.registerPendingNamespace()`. No kit extension reads `reachesTools` or registers a tool from a `tool_call` handler. The four `herdr-watch` tools are registered when the extension loads. `openviking-pi` registers its `openviking_*` tools after the handshake, and `before_agent_start` waits for the handshake, so the tools are there before the first turn. Pi now shows a connecting MCP server as a pending namespace. `packages/agy-codemode` stays at `@earendil-works/pi-codemode` and `@earendil-works/pi-mcp` 1.8.0; 1.10.0 of both exists, and its pending namespaces are an optional addition. Pi 1.10.0 adds GPT-6.3 Astra. The kit moves `codex/astra` of `role_set.py` and the alias `astra` of the `codex-auto/astra` gateway route to `gpt-6.3-astra`. The catalog entry has no `off` level and maps `minimal` to `low`, because the model refuses the efforts `none` and `minimal`, so `codex/astra` offers `low` to `max`. Its prices equal those of GPT-6.2 Astra. The kit removes the older Astra versions: the `codex-accounts` extension replaces the built-in `openai-codex` provider with the same provider without `gpt-6-astra` and `gpt-6.2-astra`, the account providers leave them out, and `herdr-role-set --models` leaves them out of the Copilot list. The `model` section of the system prompt now follows a model switch in `before_agent_start`. The `before_agent_start` handlers of `command-rules` and `agent-mail` do not read the model and had no workaround. AGENTS.md through a symlink or Windows path casing is no longer added twice, a symlinked extension file loads once, and Windows file edits in different casing share one queue: no kit change, because no kit file has a workaround and the kit targets Linux and macOS. The new thinking levels from the llama.cpp chat template apply only to the `llama.cpp` provider of Pi. The kit profiles reach llama-swap models through LiteLLM with `openai-completions`, so they are not affected unless a profile uses the `llama.cpp` provider. The removed Radius startup intro, faster long-transcript rendering, faster non-ASCII text layout and fixed cache-miss notices after cache warming need no kit change, because no kit file configures or works around those internal Pi behaviors. The Qwen Token Plan thinking fixes need no kit change, because no kit profile or extension configures that provider. Not verified: an interactive session, live MCP servers, and a live request to `gpt-6.3-astra` or to the gateway route.
+Pi 1.10.0 has one breaking change: the `reachesTools` of the `codemode` tool returns no tools. Codemode scripts now wait for the tools of a pending namespace, and an extension declares such a namespace with `pi.registerPendingNamespace()`. No kit extension reads `reachesTools` or registers a tool from a `tool_call` handler. The four `herdr-watch` tools are registered when the extension loads. `openviking-pi` registers its `openviking_*` tools after the handshake, and `before_agent_start` waits for the handshake, so the tools are there before the first turn. Pi now shows a connecting MCP server as a pending namespace. Pi 1.10.0 adds GPT-6.3 Astra. The kit moves `codex/astra` of `role_set.py` and the alias `astra` of the `codex-auto/astra` gateway route to `gpt-6.3-astra`. The catalog entry has no `off` level and maps `minimal` to `low`, because the model refuses the efforts `none` and `minimal`, so `codex/astra` offers `low` to `max`. Its prices equal those of GPT-6.2 Astra. The kit removes the older Astra versions: the `codex-accounts` extension replaces the built-in `openai-codex` provider with the same provider without `gpt-6-astra` and `gpt-6.2-astra`, the account providers leave them out, and `herdr-role-set --models` leaves them out of the Copilot list. The `model` section of the system prompt now follows a model switch in `before_agent_start`. The `before_agent_start` handlers of `command-rules` and `agent-mail` do not read the model and had no workaround. AGENTS.md through a symlink or Windows path casing is no longer added twice, a symlinked extension file loads once, and Windows file edits in different casing share one queue: no kit change, because no kit file has a workaround and the kit targets Linux and macOS. The new thinking levels from the llama.cpp chat template apply only to the `llama.cpp` provider of Pi. The kit profiles reach llama-swap models through LiteLLM with `openai-completions`, so they are not affected unless a profile uses the `llama.cpp` provider. The removed Radius startup intro, faster long-transcript rendering, faster non-ASCII text layout and fixed cache-miss notices after cache warming need no kit change, because no kit file configures or works around those internal Pi behaviors. The Qwen Token Plan thinking fixes need no kit change, because no kit profile or extension configures that provider. Not verified: an interactive session, live MCP servers, and a live request to `gpt-6.3-astra` or to the gateway route.
+In the full edition, `packages/agy-codemode` stays at `@earendil-works/pi-codemode` and `@earendil-works/pi-mcp` 1.8.0; 1.10.0 of both exists, and its pending namespaces are an optional addition. <!-- edition:full-line -->
+
+Pi 1.11.0 has no breaking change section, but some defaults and tool texts change. It adds Claude Opus 5.6 and Claude Sonnet 5.6 to the provider `anthropic`, with the efforts `low` to `max`; their prices and limits equal those of 5.5. The Copilot catalog has no 5.6 model. It adds `gpt-6.3-astra`, so the role set can offer `copilot/gpt-6.3-astra`. `gemini-helium` is new in the provider `google-ai-ultra` and is its default. The key `google/helium` of the role set needs this model; the catalog of Pi 1.10.0 did not have it. No kit settings template names a default model.
+
+A provider now lists the APIs that it implements in `chatApis`. The `codex-accounts` extension copies each member of the built-in `openai-codex` provider, so the list stays. Its account providers and its gateway provider name their `api`, and `hide-huggingface` has no models. `ModelRuntime.dispose()` stops the old runtime after `/new`, `/resume` or `/fork`. `google-ultra-usage` and `ops-footer` take the model registry from the context of the current session, and `tenant-pi account` makes its own runtime, so no kit code uses a retired one.
+
+The file tools keep a leading `@` and Unicode spaces in a path, and the `@` completion inserts plain paths. No kit extension wraps the completion or removes an `@`. The wiki reader of `memory-chain` still leaves out a page whose name holds a Unicode space other than U+0020, because an older Pi opens another file for it. No kit code reads the new `read` text of an image or the text "Tool X is not available as a direct tool call". No kit template uses `type`, `imageModelOverrides` or `classifierModelOverrides` in `models.json`; an older Pi reads an entry with `type` as a chat model, so remove such entries before a rollback.
+
+The Radius default model and its billing label need no kit change, because no kit profile configures Radius. The footer of the kit does not show that label. The setting `markdown.showLinkUrls`, the box after a compaction, faster rendering, theme colors, the Windows shell lookup, the llama.cpp routing, the Gemini fixes of the providers `google` and `google-vertex`, and the retry of a Claude 5.6 request without strict tool schemas also need none, because no kit file configures or works around them. No kit installer, settings, extension or skill migration is identified. Not verified: an interactive session, live MCP servers, and a live request to a 5.6 model or to `gemini-helium`.
+In the full edition, `packages/agy-codemode` stays at 1.8.0 of both packages, and the `agy/opus` and `agy/sonnet` keys stay at Claude 5.5, because `agy` lists no 5.6 model. <!-- edition:full-line -->
 
 ## The module versions
 
-Each npm module of the kit has an exact version in `source.spec` of `config/manifest.json`: `hermes`, `wiki`, `questions`, `computer-use` and `computer-use-macos`. `pi update --extensions` does not move an exact `npm:` spec. After a kit update that moves a version, run `install.sh --upgrade <name> --with <modules>`. It installs each spec of the manifest, and npm replaces an older range of the profile, also one major behind. To move a module, the maintainer reviews the new version, edits its `source.spec` in `config/manifest.json` and changes each doc line that names the old version. The steps below for `computer-use` add the Claude Code plugin.
+Each npm module of the kit has an exact version in `source.spec` of `config/manifest.json`: `hermes`, `wiki`, `questions`, `computer-use` and `computer-use-macos`. `pi update --extensions` does not move an exact `npm:` spec. When a kit update moves a version, [refresh installed copies](#refresh-installed-copies). The installer uses the manifest versions for the selected npm modules and `questions`. The npm install replaces an older range in the profile, even one major version behind. To move a module, the maintainer reviews the new version, edits its `source.spec` in `config/manifest.json` and changes each doc line that names the old version.
+In the full edition, the steps below for `computer-use` add the Claude Code plugin. <!-- edition:full-line -->
 
 The AWS rows (`aws-core`, `aws-agents`, `aws-data-analytics`, `aws-agents-for-devsecops`, `aws-startup-advisor`, `aws-emulator`) have a `git` source. It is one URL and one full commit in `source.commit`, the same for the six rows. To move them, the maintainer does these steps:
 
@@ -123,20 +220,50 @@ The AWS rows (`aws-core`, `aws-agents`, `aws-data-analytics`, `aws-agents-for-de
 2. Set the new commit in the six rows.
 3. Change each gap fact and doc line that names the old commit or the old proxy version.
 
-Then `install.sh --upgrade <name> --with <the AWS rows>` checks out the new commit in the clone. With `--claude-aws`, it also updates the Claude Code plugins that the kit installed. The run fails when a kit plugin is not at the new commit after the update. See [Agent Toolkit for AWS](docs/guides/aws-agent-toolkit.md#turn-a-row-off-or-move-the-pin).
+Then `install.sh --upgrade <name> --with <the AWS rows>` checks out the new commit in the clone. See [Agent Toolkit for AWS](docs/guides/aws-agent-toolkit.md#turn-a-row-off-or-move-the-pin).
+In the full edition, with `--claude-aws`, it also updates the Claude Code plugins that the kit installed. The run fails when a kit plugin is not at the new commit after the update. <!-- edition:full-line -->
 
 ## The computer-use version
 
-A new version of `computer-use` needs three moves (`pi update --extensions` skips a pinned npm version, from a source reading of the Pi package manager).
+A new version of `computer-use` needs these moves (`pi update --extensions` skips a pinned npm version, from a source reading of the Pi package manager).
 
 1. The kit: change `source.spec` of `computer-use` in `config/manifest.json` to the new exact version. Change each gap fact and each doc line that names the old version. Then run the qualification of the kit pin, as in step 2 of [the Pi version](#the-pi-version). The `profile-load` step installs the new spec and loads its extension and skill.
 2. Each Pi profile: run the `computer-use` line of [the optional modules](INSTALL.md#optional-modules) with the new version, then type `/reload`. Pi replaces the old line of the profile settings, because the package name is the same. The postinstall script downloads the binary of the new version. `install.sh --upgrade <name> --with computer-use` does the same with the spec of the manifest.
-3. Claude Code: run `claude plugin marketplace update computer-use-linux`, then `claude plugin update computer-use-linux@computer-use-linux`, and start a new session. The marketplace gives its newest release, which can differ from the kit pin; see [the Claude Code plugin](docs/guides/modules.md#claude-code-plugin).
+3. Claude Code: run `claude plugin marketplace update computer-use-linux`, then `claude plugin update computer-use-linux@computer-use-linux`, and start a new session. The marketplace gives its newest release, which can differ from the kit pin; see [the Claude Code plugin](docs/guides/modules.md#claude-code-plugin). <!-- edition:full-line -->
 
-A new version of `computer-use-macos` needs the first two moves only; it has no Claude Code plugin.
+### Replace the macOS desktop package
 
-1. The kit: change `source.spec` of `computer-use-macos` in `config/manifest.json`. Check the exact version of its optional runtime `@amaster.ai/pi-computer-use-cua-driver-darwin-universal` and of the Cua Driver in it, and change each gap fact and each doc line that names an old version. The `profile-load` step installs and loads the new spec only when the qualification runs on macOS; on Linux it installs the Linux module.
-2. Each Pi profile, on the Mac, in zsh: run `install.sh --upgrade <name> --with computer-use-macos`, then type `/reload`. A new driver build can need the macOS grants again at the first tool call.
+The module `computer-use-macos` now uses `@injaneity/pi-computer-use@0.5.1` on macOS 14 or later. A direct `pi install` of the new name does not remove the old package.
+It has no Claude Code plugin. <!-- edition:full-line -->
+
+Warning: The new tools do not ask before each action. Screenshots, interface text and typed text can reach the model provider.
+
+Warning: Setup can replace the helper app. In terminal UI and RPC modes, Pi can request new grants before any tool call.
+
+1. Read [computer use on macOS](docs/guides/modules.md#computer-use-on-macos). Check the helper path and project settings before upgrading.
+2. Close the Pi sessions of that profile.
+3. Run `./install.sh --upgrade <name> --with computer-use-macos` in zsh. Include any installed AWS rows you want to keep in `--with`.
+4. Check the profile's package list before restarting Pi. It should contain only the new desktop package. If removal failed, correct the error and repeat the upgrade.
+5. Revoke unused grants for `CuaDriver.app` in System Settings after checking other profiles. The installer does not stop a running driver or remove a separate app.
+6. Start Pi when you are ready to review the grants for `pi-computer-use.app`. Check the new settings with `/computer-use`.
+
+The installer backs up `settings.json`. After installing the new package it runs `pi remove npm:@amaster.ai/pi-computer-use` in that profile. npm normally removes the old bundled driver with the unused runtime dependency. It can keep dependencies that another package uses.
+
+The old `pi-computer-use` block in `settings.json` stays untouched. The new extension ignores it. The installer backs up an existing `extensions/pi-computer-use.json` before setting missing or invalid `browser_use` and `headless` values.
+
+The installer stops before writing if it cannot identify a desktop package safely. Check the indicated `packages` entry in `settings.json`. Pi needs `npm:` at the start of the source, without a leading space. Neither desktop name can be an npm alias for a different package.
+
+The installer checks the package and its extension file under the profile's `npm/node_modules`. It refuses links, unreadable manifests, and a `package.json` larger than 1 MiB. It needs a real package directory, because a package manager such as pnpm can create a link again on each install. For an unexpected layout, restore the original files of the pinned package without changing the filter in `settings.json`. Then retry the upgrade.
+
+Without a profile copy, Pi can use a global installation. An exclusion for its absolute path can miss the profile copy after the upgrade. In this case, the installer requires the old pin (`0.1.46`) or the new kit pin. It refuses a filter that might enable the extension after the upgrade.
+
+To keep the extension off, set `"extensions": []` on the package entry before retrying. This empty list also works with other versions and layouts. It does not bypass the checks for links, unreadable manifests or aliases.
+
+If the profile already lists the replacement, its own filter stays. The inventory reports an unknown state for an unclear filter on that entry.
+
+Otherwise, the installer sets `"extensions": []` on the replacement if a package filter disables the old extension. The installer also treats unclear legacy filters as disabled. The inventory reports an unknown state when it cannot verify the package or extension path. The installer and inventory recognize simple file names and patterns with `*` or `?` up to one directory deep. They do not interpret extended patterns such as `!dist/*.@(js|ts)`. Review the replacement entry before enabling it.
+
+For a later pin change, review the npm archive, including the helper, settings and tool names. Update the manifest, the Herdr read-role exclusions and the documentation together. The `profile-load` check loads this extension only on macOS, without a session.
 
 `/tenantext-doctor` reports the installed version of a profile against the kit pin.
 
@@ -159,10 +286,11 @@ This change renames the optional module `artifacts`. The server is now servr, an
 Do these steps one time on each computer with the old module. With a remote store, do them on both computers.
 
 1. Stop the old server before the pull: `artifacts off`. After the pull, the old CLI is gone; then `servr migrate --stop-old` stops it instead on Linux. On macOS it stops nothing and prints the steps to stop the old server by hand.
-2. Pull the changes, then run `install.sh --upgrade <name>` with `servr` in place of `artifacts` in `--with`. The run adds `<clone>/packages/servr` to the profile and links `servr`, `artifactr` and their two skills.
+2. Pull the changes. When you [refresh installed copies](#refresh-installed-copies), select `servr` in place of `artifacts` in `--with`. The run adds `<clone>/packages/servr` to the profile and links `servr`, `artifactr` and their two skills.
 3. Run `servr migrate --dry-run`, then `servr migrate`. It copies the configuration files of the server and the store into the new folders, keeps their modes, and deletes nothing. A second run says `already migrated`.
 4. Do what each `owner:` line of the migration says: rename the Bitwarden item, or move the Vault secret, to the new name. The key stays the same.
-5. Remove the old entries that the `stale:` lines name, for example the entry `<clone>/packages/artifacts` in the `packages` list of the profile settings, `~/.local/bin/artifacts`, the links `~/.claude/skills/artifacts` and `~/.claude/skills/artifacts-server`, and the agy rule link `~/.gemini/config/rules/tenant-kit-artifacts.md` (full edition only). The installer leaves them.
+5. Remove the old entries that the `stale:` lines name, for example the entry `<clone>/packages/artifacts` in the `packages` list of the profile settings and `~/.local/bin/artifacts`. The installer leaves them.
+   In the full edition, they can also be the links `~/.claude/skills/artifacts` and `~/.claude/skills/artifacts-server`, and the agy rule link `~/.gemini/config/rules/tenant-kit-artifacts.md`. <!-- edition:full-line -->
 6. Start the server: `servr start`. Log in again in the browser with the same key: the session cookie has a new name.
 7. In each `ops-footer/settings.json` with the key `showArtifactServer`, rename the key to `showServr`.
 

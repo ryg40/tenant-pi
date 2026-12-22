@@ -28,7 +28,10 @@
 					{:else if data.first.error.kind === 'version'}
 						<p class="inbox-notice" role="status">A new version of the page loads.</p>
 					{:else}
-						<p class="inbox-notice" role="status">The list of the panes could not be read ({data.first.error.message}). Load the page again.</p>
+						<p class="inbox-notice" role="status">Cannot read the pane list: {data.first.error.message}</p>
+					{/if}
+					{#if data.first.error.kind !== 'login'}
+						<a class="bevel" href="/chat" data-sveltekit-reload>Retry</a>
 					{/if}
 				</div>
 			</div>

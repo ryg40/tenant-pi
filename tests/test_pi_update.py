@@ -456,7 +456,9 @@ class UpdateTests(unittest.TestCase):
                 self.assertTrue(report["passed"], report)
                 component = MANIFEST["components"][cid]
                 spec = component["source"]["spec"]
-                self.assertTrue(any(spec in " ".join(command) for _, command, *_ in self.recorded))
+                # The macOS postinstall would write a helper app outside the qualification profile.
+                [install] = [command for _, command, *_ in self.recorded if spec in command]
+                self.assertIn("--ignore-scripts", install)
                 [expected] = expected
                 self.assertIn("npm:" + spec, expected["packages"])
                 for kind in ("extensions", "skills"):

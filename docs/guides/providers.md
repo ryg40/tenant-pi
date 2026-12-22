@@ -1,10 +1,12 @@
-# Provider guide: Codex, llama-swap and vLLM
+# Provider guide: GitHub Copilot, Google AI Ultra, Codex, llama-swap and vLLM
 
-This guide adds three providers to one Pi profile of the kit. Use each part that you need. No part needs a LiteLLM gateway: Pi connects to the provider directly.
+This guide adds providers to one Pi profile of the kit. Use each part that you need. No part needs a LiteLLM gateway: Pi connects to the provider directly.
 
 | Provider | What it is | How Pi reaches it |
 | --- | --- | --- |
-| Codex | The hosted Codex models of a ChatGPT subscription. | A provider that Pi includes. You log in inside Pi. |
+| GitHub Copilot | The models of a GitHub Copilot plan, from several model makers. | A provider that Pi includes (`github-copilot`). You log in inside Pi. |
+| Google AI Ultra | The Gemini models of a Google AI Ultra plan. | A provider that Pi includes (`google-ai-ultra`). You log in inside Pi. |
+| Codex | The hosted Codex models of a ChatGPT plan. | A provider that Pi includes (`openai-codex`). You log in inside Pi. |
 | llama-swap | A local proxy that starts and stops model servers. It serves an OpenAI-compatible API. | A provider that you register in `models.json` of the profile. |
 | vLLM | A local or LAN inference server. It serves an OpenAI-compatible API. | A provider that you register in `models.json` of the profile. |
 
@@ -26,22 +28,20 @@ The kit runs none of these steps and writes no credential. `install.sh` writes a
 
 ## Where the facts come from
 
-The kit pin is `<pin>` (`runtime.piVersion` in `config/manifest.json`). The Pi 1.0.4 facts in this guide were not read again on the pin. Read the Pi documentation of your installed version when a fact matters.
+The kit pin is `<pin>` (`runtime.piVersion` in `config/manifest.json`). Read the Pi documentation of your installed version when a fact matters.
 
-The Pi facts in this guide were read from the documentation and the source of Pi 1.0.4, and checked with `pi --list-models` on Pi 1.0.4 in an empty profile directory with no network and no provider key. No model request ran. Not verified: a login, a model reply, and each server behaviour.
+- GitHub Copilot, Google AI Ultra and the login of Codex: read from the documentation and the source of Pi 1.11.0, the pin of this release. The Copilot model list comes from `pi --list-models` on Pi 1.11.0 in an empty profile directory with a placeholder in `COPILOT_GITHUB_TOKEN`. No login and no model request ran.
+- The local providers: read from the documentation and the source of Pi 1.0.4, and checked with `pi --list-models` on Pi 1.0.4 in an empty profile directory with no network and no provider key. These facts were not read again on the pin.
 
-## Codex
+Not tested: a real Copilot login, the replies of its models and the reading of its quota meter, a Google AI Ultra login, a Codex login, a model reply of any provider of this guide, and each server behaviour.
+
+## GitHub Copilot
 
 ### What Pi includes
 
-Pi 1.0.4 has two providers for a ChatGPT subscription:
+Pi 1.11.0 includes the provider `github-copilot`. It gives the models of your Copilot plan: models of Anthropic (Claude), Google (Gemini), OpenAI (GPT), xAI (Grok), Moonshot AI (Kimi) and Microsoft (MAI). It also works with GitHub Enterprise. Pi reads the token of the login from `<target>/auth.json`, or from the variable `COPILOT_GITHUB_TOKEN` when you set it.
 
-| Provider name in Pi | Label in `/login` | Note |
-| --- | --- | --- |
-| `openai-codex` | OpenAI Codex (legacy) | The Codex provider of earlier Pi versions. The Tenantext components of the kit use this name. |
-| `openai` | OpenAI, with the method "Sign in with ChatGPT" | The Pi changelog says that this sign-in replaces `openai-codex`. The same provider also accepts an API key. |
-
-Ask the user which provider to use. Recommend `openai-codex` when the profile uses a Tenantext component that names it. Not verified: which models the `openai` sign-in gives with a subscription.
+The quota meter of the kit is on in a new profile. From the login on, it reads the token and sends it to GitHub, read-only. See [the quota meter of the kit](#the-quota-meter-of-the-kit) before you log in.
 
 ### Log in
 
@@ -49,11 +49,111 @@ Ask the user which provider to use. Recommend `openai-codex` when the profile us
 2. Run this inside Pi:
 
    ```text
-   /login
+   /login github-copilot
    ```
 
-3. Select the provider. Pi opens a browser sign-in. On a remote machine, paste the final redirect address or the authorization code into Pi when Pi asks for it.
-4. Pi stores the result in `<target>/auth.json`. The kit does not read, write or copy that file.
+   `/login` with no provider name shows a list. Choose **Sign in with an account**, then **GitHub Copilot**.
+3. Pi asks for a GitHub Enterprise domain. Leave it empty for `github.com`.
+4. Pi shows a code and an address on GitHub. Open the address in a browser on any machine, sign in to the GitHub account that has the Copilot plan, and enter the code.
+5. Pi reads the models of your plan. When a model of the Pi catalog has no policy in your plan yet, Pi turns it on and shows "Enabling models...". Pi stores the result in `<target>/auth.json`. The installer of the kit does not read, write or copy that file. The file holds one entry for each provider login. The `github-copilot` entry is read by the quota meter `copilot-usage` and by `/tenantext-doctor`; the components of other providers read their own entries ([component reads](privacy.md#component-reads-requests-and-writes)). Only Pi writes the file.
+
+Print mode cannot log in. Log in one time in an interactive session. `/logout` removes the login from this profile only.
+
+### Select the model
+
+Ask the user which model they want. Read the list from Pi after the login, because Pi shows a model only when its provider has a credential:
+
+```sh
+env -u PI_CODING_AGENT_SESSION_DIR PI_CODING_AGENT_DIR="$HOME/.pi/profiles/main" pi --list-models github-copilot
+```
+
+Inside Pi, `/model` shows the same list, with the tag `[github-copilot]`. Press `Ctrl+S` on a model to save it as the default of the profile. For one command, add `--model 'github-copilot/<model>'` to the start line.
+
+Observed in the catalog of Pi 1.11.0 for `github-copilot`: `claude-opus-5.5`, `claude-sonnet-5.5`, `claude-haiku-5.5`, `claude-fable-5.2`, `gemini-helium`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-luna`, `gpt-5.3-codex`, `grok-4.7`, `kimi-k3.1-pro` and `mai-code-2`, with older versions of some of them. After the login, the list follows what your plan includes. Not tested: which of these models a plan gives.
+
+Do not register a Copilot model in `models.json`. Pi has the model metadata.
+
+### The quota meter of the kit
+
+The `copilot-usage` component of `packages/tenantext` reads the quota of your plan. It is on in a new profile. It sends no request until the profile has a Copilot provider: the Pi login, `COPILOT_GITHUB_TOKEN`, or `github-copilot` as `defaultProvider` or in an `enabledModels` entry of the settings of the profile.
+
+- `/copilot-usage` in Pi asks GitHub and shows the reading: the plan, each limited window (`premium` on a paid plan, `chat` and `compl` on the free plan), the reset time and the source of the token. `/copilot-usage refresh` also updates the footer.
+- With `ops-footer` on, the footer shows a chip such as `Copilot premium 83%`. The chip turns amber at 25% or less and red at 10% or less.
+- The meter sends the GitHub token of the login to the usage endpoint of GitHub, read-only. Switch the component off with `/resources` when you do not agree to that.
+
+See [Copilot usage](../../packages/tenantext/docs/copilot-usage.md) for the request, the credential sources and the settings. Not tested: a reading of a real plan.
+
+### A role set of the herdr skill with Copilot models
+
+The herdr skill of `packages/tenantext` starts agents in Herdr panes. A role set gives each role one model. A role set key `copilot/<id>` starts a Pi pane with the model `github-copilot/<id>`. The keys come from the live list of Pi on the machine of the space. The skill leaves the older Astra versions `gpt-6-astra` and `gpt-6.2-astra` out of the keys.
+In the full edition, it also leaves the `claude-` models of Copilot out of the keys. <!-- edition:full-line -->
+
+1. List the keys and their thinking levels on the machine of the space. The command starts no pane and writes no file:
+
+   ```sh
+   herdr-role-set --models
+   ```
+
+2. Write the role set. This example uses models of the catalog above. Use the keys that step 1 printed:
+
+   ```json
+   {
+     "version": 1,
+     "space": "<space>",
+     "roles": {
+       "coordinator": { "model": "copilot/gpt-6.2-sol", "thinking": "high" },
+       "researcher": { "model": "copilot/gemini-4-neon", "thinking": "medium" },
+       "worker": { "model": "copilot/gpt-6.1-sol", "thinking": "high" },
+       "reviewer": { "model": "copilot/gpt-6.1-terra", "thinking": "high" }
+     }
+   }
+   ```
+
+3. Preview the start, then start it. The Start button of the window "Role models" in the Herdr app runs the same command:
+
+   ```sh
+   herdr-role-set --set '<the JSON of step 2>' --dry-run
+   herdr-role-set --set '<the JSON of step 2>'
+   ```
+
+A key that is not in the list of step 1 refuses the whole set before anything starts. A coordinator can also start one pane with a Copilot model: `python3 $S/spawn.py --harness pi --role worker --model github-copilot/gpt-6.1-sol --thinking high`, with `$S` the `scripts` folder of the skill. See [the role set](../../packages/tenantext/docs/role-set.md) for the window and the other keys. Not tested: a role set with Copilot keys on a machine with a Copilot login.
+
+## Google AI Ultra
+
+Pi 1.11.0 includes the provider `google-ai-ultra` for the Gemini models of a Google AI Ultra plan.
+
+1. Run `/login google-ai-ultra` inside Pi, or `/login`, **Sign in with an account**, **Google AI Ultra plan**.
+2. In the browser, continue with the Google account that has the plan, and allow the access.
+3. Pi shows "Google AI Ultra plan connected". Select a model with `/model`.
+
+The models of Pi 1.11.0: `gemini-helium` (the default of Pi for this provider), `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen` and `gemini-3.5-flash-lite`. The five models share one monthly allowance of the plan. When it is used up, Pi stops and shows the message of Google. Google ends the login after 7 days; then run `/login` again. Requests on the plan follow the terms of Google for unpaid services: Google can log and review prompts and replies.
+
+The `google-ultra-usage` component of the kit shows the rest of the monthly allowance in the footer and with `/usage`. See [Google AI Ultra usage](../../packages/tenantext/docs/google-ultra-usage.md). The role set key `google/neon` of the herdr skill uses this provider with `gemini-4-neon`.
+
+## Codex
+
+### What Pi includes
+
+Pi 1.11.0 has two providers for a ChatGPT plan:
+
+| Provider name in Pi | Method in `/login` | Note |
+| --- | --- | --- |
+| `openai-codex` | Sign in with an account | The Codex models through ChatGPT, with the Codex limits of the plan. The Tenantext components of the kit use this name. |
+| `openai` | Sign in with ChatGPT | The OpenAI API models on the plan. The same provider also accepts an API key. |
+
+Ask the user which provider to use. Recommend `openai-codex` when the profile uses a Tenantext component that names it. Not verified: which models the `openai` sign-in gives with a plan.
+
+### Log in
+
+1. Start the profile with the start line of [the first start](../../INSTALL.md#first-start).
+2. Run this inside Pi:
+
+   ```text
+   /login openai-codex
+   ```
+
+3. Choose **Sign in with an account**. Pi opens a browser sign-in. On a remote machine, paste the final redirect address or the authorization code into Pi when Pi asks for it.
+4. Pi stores the result in `<target>/auth.json`. The installer of the kit does not read, write or copy that file. The `openai-codex` entries are read by the component `codex-accounts`, by `/tenantext-doctor` and by the command `tenant-pi account` ([component reads](privacy.md#component-reads-requests-and-writes)). Only the code of Pi writes the file: the interactive `/login` in a Pi session, and `tenant-pi account login`, which runs the sign-in of Pi in a terminal and saves the result through the file store of Pi.
 
 Print mode cannot log in. Log in one time in an interactive session.
 
@@ -67,7 +167,7 @@ env -u PI_CODING_AGENT_SESSION_DIR PI_CODING_AGENT_DIR="$HOME/.pi/profiles/main"
 
 Inside Pi, `/model` shows the same list. Press `Ctrl+S` on a model to save it as the default of the profile.
 
-Observed in the bundled catalog of Pi 1.0.4 for `openai-codex`: `gpt-6.1-sol` (the default), `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5` and `gpt-5.3-codex-spark`. Pi can replace this catalog with a newer one. Not verified: which of these models your subscription gives.
+Observed in the catalog of Pi 1.11.0 for `openai-codex`: `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra` and `gpt-5.6-luna`. Pi can replace this catalog with a newer one. Not verified: which of these models your plan gives.
 
 Do not register a Codex model in `models.json`. Pi has the model metadata.
 
@@ -77,7 +177,7 @@ A Codex login belongs to Pi and to one profile. The optional Tenantext gateway u
 
 ### More than one Codex account
 
-Use [`tenant-pi account`](../../packages/tenantext/docs/accounts.md) to sign in to separate slots and select the default for new Pi sessions.
+The interactive `/login openai-codex` in a Pi session signs in the one login of the profile. The command [`tenant-pi account`](../../packages/tenantext/docs/accounts.md) runs in a terminal outside Pi: use it to sign in to separate slots and select the default for new Pi sessions.
 
 Core Pi gives one login for each provider name. A second direct account needs the `codex-accounts` component of `packages/tenantext`. It registers the provider `openai-codex-2` with its own login. The component registers it without the gateway settings: only the gateway provider `litellm-codex` needs `TENANTEXT_LITELLM_BASE_URL` and `TENANTEXT_LITELLM_API_KEY`. See [the module guide](modules.md) for the component and `packages/tenantext/docs/codex-routing.md` for the routes. Without that component, do not offer a second account.
 
@@ -277,7 +377,7 @@ Ask before each step. The first step sends no model request. The second step sen
 
 3. The other providers are still there. Run `pi --list-models` with the same two assignments in front and no search word. Each provider that had a credential before is still in the list.
 
-For Codex, run step 1 with `openai-codex` as the search word after the login, and step 2 with `--model 'openai-codex/<model>'`.
+For a provider that you log in to, run step 1 after the login with its provider name as the search word (`github-copilot`, `google-ai-ultra` or `openai-codex`), and step 2 with `--model '<provider>/<model>'`. A model reply of Copilot counts against the premium requests of the plan.
 
 Record each step in your notes as passed, failed or not run, with the provider name and the model alias. Never record the key or the address of a private server in a file inside the clone. A step that did not run is "not run": write that the provider is unverified, never that it works.
 
@@ -290,13 +390,14 @@ Record each step in your notes as passed, failed or not run, with the provider n
 | An HTTP 404 error on the prompt | `baseUrl` has the wrong prefix. | Run the `curl` line of [the base path](#the-base-path). |
 | An HTTP 401 or 403 error on the prompt | The key is wrong, or the server needs a key and the file has a placeholder. | Set the reference and export the variable. |
 | A model-not-found error from the server | The `id` is not the served name. | Use the exact `id` of `GET /v1/models`. |
-| The Codex model is not in the list | No login in this profile. | Run `/login` in this profile. A login of another profile does not count. |
+| The Copilot, Google AI Ultra or Codex model is not in the list | No login in this profile, or the plan does not include the model. | Run `/login` in this profile. A login of another profile does not count. |
+| `Copilot ✗ error` in the footer | The profile has a Copilot provider, but GitHub refused each token of the meter. | Run `/copilot-usage` for the source and `/tenantext-doctor` for the setup. |
 
 Not verified: the exact error text of each server.
 
 ## Related guides
 
 - [INSTALL.md](../../INSTALL.md): the install and the first start.
-- [Module guide](modules.md): `codex-accounts` and the gateway.
+- [Module guide](modules.md): `codex-accounts`, `copilot-usage`, `google-ultra-usage` and the gateway.
 - [POST_INSTALL.md](../../POST_INSTALL.md): the changes after the install.
 - [Secret handling](../secret-handling.md): how the kit treats a credential.

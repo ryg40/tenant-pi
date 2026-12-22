@@ -1,8 +1,20 @@
 // The switch of the memory chain and its folders. This module imports nothing from
 // `packages/openviking-pi`, so `off` works when a vendored helper is missing or renamed.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+/**
+ * The marker file of the kit rule for Claude Code (packages/servr/server/edition.py): the herdr skill holds
+ * `harness_claude.py` in the full edition, and the core edition leaves it out.
+ */
+export const CLAUDE_MARKER = fileURLToPath(new URL("../../tenantext/skills/herdr/scripts/harness_claude.py", import.meta.url));
+
+/** True when this kit edition has Claude Code. The core edition reads no file of Claude Code. */
+export function claudeEdition(marker = CLAUDE_MARKER) {
+	return existsSync(marker);
+}
 
 export function home(env = process.env) {
 	return env.HOME || homedir();

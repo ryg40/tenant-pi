@@ -14,13 +14,17 @@ import tempfile
 import time
 import unittest
 
-from scripts import pi_links
+from scripts import kit_inventory, pi_links
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'install.sh'
 MANIFEST = json.loads((ROOT / 'config/manifest.json').read_text())
-# agy is in the full edition only: the core edition has no agy package, so its agy cases skip.
-HAS_AGY = (ROOT / 'packages/agy').is_dir()
+# The marker files of the kit edition (scripts/kit_inventory.py EDITION_MARKERS); the core edition has neither.
+MARKERS = {harness: Path(path) for harness, path in kit_inventory.EDITION_MARKERS.items()}
+# agy is in the full edition only, so the agy cases of the core edition skip.
+HAS_AGY = (ROOT / MARKERS['agy']).is_file()
+# The Claude Code plugins of the kit are in the full edition only: the core edition has no plugin step.
+HAS_PLUGIN = (ROOT / MARKERS['claude']).is_file()
 DECLARED_SKILL = next(item for component in MANIFEST['components'].values()
                       if component['source'] == {'kind': 'tree', 'path': 'packages/tenantext'}
                       for item in component['resources']['skills'])
@@ -44,8 +48,8 @@ if sys.argv[1:] == ['--version']:
     print(os.environ.get('FAKE_VERSION'))
 with (p / 'calls.jsonl').open('a') as f:
     f.write(json.dumps({'args': sys.argv[1:], 'profile': str(p), 'parent': os.environ.get('PI_SESSION_ID'), 'session': os.environ.get('PI_CODING_AGENT_SESSION_DIR'), 'path': os.environ['PATH']}) + '\\n')
-if sys.argv[1:2] == ['install']:
-    sys.exit(int(os.environ.get('FAKE_FAIL', '0')))
+if sys.argv[1:2] == ['install'] and (failure := int(os.environ.get('FAKE_FAIL', '0'))):
+    sys.exit(failure)
 ''')
         self.pi.chmod(0o700)
         self.profile = self.home / '.pi/profiles/demo'
@@ -761,7 +765,7 @@ if sys.argv[1:2] == ['install']:
         self.assertTrue((self.profile / 'settings.json').exists())
         self.assertFalse((self.home / '.bashrc').exists())
 
-    def kit_copy(self, kit, *skills):
+    def kit_copy(self, kit, *skills, core=False):
         (kit / 'config').mkdir(parents=True)
         shutil.copy(SCRIPT, kit / 'install.sh')
         for file in ('settings.example.json', 'models.example.json', 'manifest.json'):
@@ -777,7 +781,89 @@ if sys.argv[1:2] == ['install']:
         for skill in skills:
             (kit / 'packages/tenantext' / skill).mkdir(parents=True)
             (kit / 'packages/tenantext' / skill / 'SKILL.md').write_text('skill')
+        if HAS_PLUGIN and not core:
+            # The marker that install.sh tests for the Claude Code steps of the full edition, and the plugin folder.
+            (kit / MARKERS['claude']).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / MARKERS['claude'], kit / MARKERS['claude'])
+            (kit / 'packages/tenantext/claude-code').mkdir(parents=True)
         return kit
+
+    def herdr_kit(self, kit, core):
+        # A kit copy with the herdr skill and the shared Pi commands; the full copy has the marker files of the edition.
+        kit = self.kit_copy(kit, core=core)
+        skill = kit / 'packages/tenantext/skills/herdr'
+        shutil.copytree(ROOT / 'packages/tenantext/skills/herdr', skill,
+                        ignore=shutil.ignore_patterns('tests', '__pycache__', *(p.name for p in MARKERS.values())),
+                        dirs_exist_ok=True)
+        shutil.copytree(ROOT / 'packages/tenantext/shared/commands', kit / 'packages/tenantext/shared/commands')
+        if not core:
+            for marker in MARKERS.values():
+                if not (kit / marker).is_file():
+                    (kit / marker).write_text('# marker\n')
+        return kit
+
+    def test_a_core_install_after_the_full_skill_installer_links_the_core_role_set(self):
+        # Defect: the full skill installer links herdr-role-set through the installed skill path; the core root
+        # installer read the link text, kept the link, and Start ran the full helper, which accepts claude labels.
+        full, core = self.herdr_kit(self.base / 'full', False), self.herdr_kit(self.base / 'core', True)
+        installed = self.home / '.agents/skills/herdr'
+        subprocess.run(['bash', str(full / 'packages/tenantext/skills/herdr/install.sh')], env=self.env,
+                       capture_output=True, check=True, timeout=20)
+        cli = self.home / '.local/bin/herdr-role-set'
+        self.assertEqual(full.resolve() / 'packages/tenantext/skills/herdr/scripts/role_set.py', cli.resolve())
+        self.success(self.run_install('--new', 'demo', '--shell', 'none', '--with', 'none', '--yes',
+                                      script=core / 'install.sh'))
+        helper = cli.resolve()
+        self.assertEqual(core.resolve() / 'packages/tenantext/skills/herdr/scripts/role_set.py', helper)
+        # The CLI link changed, not the shared skill link.
+        self.assertEqual(full.resolve() / 'packages/tenantext/skills/herdr', installed.resolve())
+        payload = json.dumps({'version': 1, 'space': 'sp-demo', 'roles': {'worker': {'model': 'claude/opus'}}})
+        refused = subprocess.run([sys.executable, '-B', '-c', 'import sys, role_set; role_set.validate_payload(sys.argv[1])',
+                                  payload], cwd=helper.parent, env=self.env, capture_output=True, timeout=20)
+        self.assertEqual(2, refused.returncode)
+
+    def test_a_core_upgrade_keeps_a_user_link_at_a_lookalike_path(self):
+        # Defect: the core took a link into a dotfiles tree with lookalike paths for a link of another kit and replaced it.
+        core = self.herdr_kit(self.base / 'core', True)
+        self.success(self.run_install('--new', 'demo', '--shell', 'none', '--with', 'none', '--yes',
+                                      script=core / 'install.sh'))
+        mine = self.home / 'dotfiles/packages/tenantext'
+        links = {self.home / '.local/bin/herdr-role-set': mine / 'skills/herdr/scripts/role_set.py',
+                 self.profile / 'prompts/handoff_coordinator.md': mine / 'skills/herdr/commands/handoff_coordinator.md',
+                 self.profile / 'prompts/tenantext:spawn_agent.md': mine / 'shared/commands/spawn_agent.md'}
+        for link, target in links.items():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text('my custom command')
+            link.unlink()
+            link.symlink_to(target)
+        self.success(self.run_install('--upgrade', 'demo', '--shell', 'none', '--with', 'none', '--yes',
+                                      script=core / 'install.sh'))
+        self.assertEqual({link: target for link, target in links.items()},
+                         {link: Path(os.readlink(link)) for link in links})
+        self.assertEqual({'my custom command'}, {target.read_text() for target in links.values()})
+
+    def test_a_core_kit_with_leftover_folders_of_the_full_edition_calls_and_writes_nothing_of_them(self):
+        # Defect: after a pull from the full edition, packages/tenantext/claude-code and packages/agy stay with an
+        # ignored file, and install.sh took them for the full edition: it called claude and wrote below ~/.claude.
+        kit = self.kit_copy(self.base / 'kit', DECLARED_SKILL, core=True)
+        for leftover in ('packages/tenantext/claude-code/tsconfig.json', 'packages/agent-mail/claude-code/tsconfig.json',
+                         'packages/agy/node_modules/.package-lock.json'):
+            (kit / leftover).parent.mkdir(parents=True, exist_ok=True)
+            (kit / leftover).write_text('{}')
+        for name in ('claude', 'agy'):
+            self.command(name, 'echo "$*" >> "$HOME/' + name + '-calls"\necho "[]"\n')
+        (self.home / '.claude').mkdir()
+        (self.home / '.gemini/config').mkdir(parents=True)
+        before = {path: data for path, data in self.snapshot().items() if path.startswith(('.claude', '.gemini'))}
+        self.success(self.run_install('--new', 'demo', '--shell', 'none', '--with', 'none', '--yes', '--claude-plugin',
+                                      '--claude-aws', script=kit / 'install.sh'))
+        self.assertEqual(2, self.run_install('--upgrade', 'demo', '--shell', 'none', '--with', 'agy', '--yes',
+                                             script=kit / 'install.sh').returncode)
+        self.assertEqual(before, {path: data for path, data in self.snapshot().items()
+                                  if path.startswith(('.claude', '.gemini'))})
+        self.assertFalse((self.home / 'claude-calls').exists())
+        self.assertFalse((self.home / 'agy-calls').exists())
+        self.assertEqual({'agy', 'claude-code-plugin', 'claude-aws-plugins'}, kit_inventory.edition_absent(kit))
 
     def test_plain_and_yes_bypass_the_screen(self):
         # Stubs in a kit copy: the screen records its start outside HOME and aborts; the inventory and the catalog exist.
@@ -809,13 +895,19 @@ if sys.argv[1:2] == ['install']:
         (self.home / '.claude').mkdir()
         result = self.install(shell='none', script=kit / 'install.sh')
         self.success(result)
-        # The plan discloses the skill links: it names their folder.
-        self.assertIn(str(self.home / '.claude/skills'), result.stdout)
         settings = json.loads((self.profile / 'settings.json').read_text())
         self.assertEqual(str(kit / 'packages/tenantext'), settings['packages'][0])
+        if not HAS_PLUGIN:
+            # The core edition writes nothing below ~/.claude and names no Claude skill link.
+            self.assertNotIn(str(self.home / '.claude/skills'), result.stdout)
+            self.assertEqual([], os.listdir(self.home / '.claude'))
+            return
+        # The plan discloses the skill links: it names their folder.
+        self.assertIn(str(self.home / '.claude/skills'), result.stdout)
         skill = kit / 'packages/tenantext' / DECLARED_SKILL
         self.assertEqual(skill, (self.home / '.claude/skills' / skill.name).resolve())
 
+    @unittest.skipUnless(HAS_PLUGIN, 'no Claude Code part in this edition')
     def test_claude_links_skip_a_skill_that_the_manifest_does_not_declare(self):
         # A folder with a SKILL.md outside the published set, for example a draft in the clone, gets no link.
         kit = self.kit_copy(self.base / 'kit', DECLARED_SKILL, 'skills/draft-skill')
@@ -876,40 +968,43 @@ if sys.argv[1:2] == ['install']:
         self.assertEqual(2, self.install(modules='computer-use-macos').returncode)
         self.assertEqual({}, self.snapshot())
 
-    def test_all_means_the_modules_of_this_platform(self):
+    def install_all(self, platform):
         # A closed loopback port: the okknow wizard probe fails at once.
-        for platform, desktop, other in (('Linux', 'computer-use', 'computer-use-macos'),
-                                         ('Darwin', 'computer-use-macos', 'computer-use')):
-            with self.subTest(platform=platform):
-                self.command('uname', 'echo ' + platform + '\n')
-                # agy ran for this user, but all leaves agy out: its folder stays empty.
-                (self.home / '.gemini/config').mkdir(parents=True, exist_ok=True)
-                # all selects walkr too: fake node and npm commands record the step.
-                for name in ('node', 'npm'):
-                    self.command(name, 'echo "' + name + ' $*" >>"$HOME/walkr-calls"\n')
-                self.success(self.install(mode='new' if platform == 'Linux' else 'upgrade', shell='none',
-                                          modules='all', env={'OKKNOW_ORIGIN': 'http://127.0.0.1:1'}))
-                calls = [json.loads(line)['args'] for line in (self.profile / 'calls.jsonl').read_text().splitlines()]
-                requested = {args[1] for args in calls if args[0] == 'install'}
-                for name in ('wiki', 'hermes', desktop):
-                    self.assertIn('npm:' + MANIFEST['components'][name]['source']['spec'], requested)
-                self.assertNotIn('npm:' + MANIFEST['components'][other]['source']['spec'], requested)
-                # all leaves out memory-search: no package entry of the memory chain.
-                packages = json.loads((self.profile / 'settings.json').read_text())['packages']
-                self.assertNotIn(str(ROOT / 'packages/memory-chain'), packages)
-                # all leaves out agent-mail: no package entry and no command copy.
-                self.assertNotIn(str(ROOT / 'packages/agent-mail'), packages)
-                self.assertFalse(os.path.lexists(self.home / '.local/share/tenant-pi/agent-mail'))
-                # all leaves out confluence: no package entry and no wrapper link.
-                self.assertNotIn(str(ROOT / 'packages/confluence'), packages)
-                self.assertFalse(os.path.lexists(self.home / '.local/bin/confluence-kit'))
-                self.assertIn('packages/walkr/src/setup.js', (self.home / 'walkr-calls').read_text())
-                self.assertEqual([], os.listdir(self.home / '.gemini/config'))
-                if platform == 'Linux':
-                    # The Darwin subtest shares this home, so only the first run proves the link.
-                    self.assertTrue((self.home / '.local/bin/okknow').is_symlink())
-                    self.assertTrue((self.home / '.local/bin/heliumpublic').is_symlink())
-                (self.profile / 'calls.jsonl').write_text('')
+        self.command('uname', 'echo ' + platform + '\n')
+        # agy ran for this user, but all leaves agy out: its folder stays empty.
+        (self.home / '.gemini/config').mkdir(parents=True, exist_ok=True)
+        # all selects walkr too: fake node and npm commands record the step.
+        for name in ('node', 'npm'):
+            self.command(name, 'echo "' + name + ' $*" >>"$HOME/walkr-calls"\n')
+        self.success(self.install(shell='none', modules='all', env={'OKKNOW_ORIGIN': 'http://127.0.0.1:1'}))
+        calls = [json.loads(line)['args'] for line in (self.profile / 'calls.jsonl').read_text().splitlines()]
+        return {args[1] for args in calls if args[0] == 'install'}
+
+    def test_all_means_the_modules_of_this_platform(self):
+        requested = self.install_all('Linux')
+        for name in ('wiki', 'hermes'):
+            self.assertIn('npm:' + MANIFEST['components'][name]['source']['spec'], requested)
+        # all leaves out memory-search: no package entry of the memory chain.
+        packages = json.loads((self.profile / 'settings.json').read_text())['packages']
+        self.assertNotIn(str(ROOT / 'packages/memory-chain'), packages)
+        # all leaves out agent-mail: no package entry and no command copy.
+        self.assertNotIn(str(ROOT / 'packages/agent-mail'), packages)
+        self.assertFalse(os.path.lexists(self.home / '.local/share/tenant-pi/agent-mail'))
+        # all leaves out confluence: no package entry and no wrapper link.
+        self.assertNotIn(str(ROOT / 'packages/confluence'), packages)
+        self.assertFalse(os.path.lexists(self.home / '.local/bin/confluence-kit'))
+        self.assertIn('packages/walkr/src/setup.js', (self.home / 'walkr-calls').read_text())
+        self.assertEqual([], os.listdir(self.home / '.gemini/config'))
+        self.assertTrue((self.home / '.local/bin/okknow').is_symlink())
+        self.assertTrue((self.home / '.local/bin/heliumpublic').is_symlink())
+        self.assertIn('npm:' + MANIFEST['components']['computer-use']['source']['spec'], requested)
+        self.assertNotIn('npm:' + MANIFEST['components']['computer-use-macos']['source']['spec'], requested)
+
+    def test_all_on_macos_skips_desktop_packages_and_settings(self):
+        requested = self.install_all('Darwin')
+        for name in ('computer-use', 'computer-use-macos'):
+            self.assertNotIn('npm:' + MANIFEST['components'][name]['source']['spec'], requested)
+        self.assertFalse((self.profile / 'extensions/pi-computer-use.json').exists())
 
     def test_servr_links_the_two_clis_and_the_two_skills_and_writes_no_config(self):
         (self.home / '.claude').mkdir()
@@ -918,7 +1013,8 @@ if sys.argv[1:2] == ['install']:
         for name in ('servr', 'artifactr'):
             self.assertEqual((package / f'skills/{name}/scripts/{name}').resolve(),
                              (self.home / '.local/bin' / name).resolve())
-            self.assertEqual((package / 'skills' / name).resolve(), (self.home / '.claude/skills' / name).resolve())
+            if HAS_PLUGIN:
+                self.assertEqual((package / 'skills' / name).resolve(), (self.home / '.claude/skills' / name).resolve())
         self.assertFalse(os.path.lexists(self.home / '.config/tenant-servr'))
         packages = json.loads((self.profile / 'settings.json').read_text())['packages']
         self.assertIn(str(ROOT / 'packages/servr'), [entry.get('source') if isinstance(entry, dict) else entry
@@ -940,16 +1036,19 @@ if sys.argv[1:2] == ['install']:
         self.assertTrue((self.profile / 'settings.json').is_file())
 
     def test_agy_in_a_clone_without_packages_agy_is_refused_before_a_write(self):
-        # The core edition has no agy package: --with agy stops with one line, also when agy ran for this user.
+        # The core edition has no agy marker: --with agy stops before any step, also when agy ran for this user and a
+        # leftover agy installer script and package folder of the full edition are in the clone.
         kit = self.kit_copy(self.base / 'kit')
+        ran = self.base / 'kit-agy-ran'
+        (kit / 'scripts/kit_agy.py').write_text(f'import pathlib\npathlib.Path({str(ran)!r}).write_text("ran")\n')
+        (kit / 'packages/agy').mkdir(parents=True)
         # ~/.gemini/config: agy ran for this user, the state in which the agy step would write below ~/.gemini.
         (self.home / '.gemini' / 'config').mkdir(parents=True)
         before = self.snapshot()
         result = self.install(shell='none', modules='servr,agy', script=kit / 'install.sh')
         self.assertEqual(2, result.returncode, result.stdout + result.stderr)
-        # The refusal line, not the failure of a missing agy installer script, which also exits 2.
-        self.assertIn('agy is not in this edition', result.stderr)
-        self.assertNotIn('kit_agy', result.stderr)
+        # The refusal, not a failure of the agy step: the agy installer script never ran.
+        self.assertFalse(ran.exists())
         self.assertEqual(before, self.snapshot())
         written = [os.path.relpath(os.path.join(top, name), self.home / '.gemini')
                    for top, dirs, files in os.walk(self.home / '.gemini') for name in dirs + files]
@@ -983,7 +1082,7 @@ if sys.argv[1:2] == ['install']:
         self.assertFalse(os.path.lexists(copy))
         self.assertFalse(os.path.lexists(link))
         self.assertFalse(os.path.lexists(self.home / '.claude/skills/agent-mail'))
-        self.assertNotIn('agent-mail@agent-mail', calls.read_text())
+        self.assertNotIn('agent-mail@agent-mail', calls.read_text() if calls.exists() else '')
         # --with agent-mail: the package, the command copy beside the kit Betterleaks rules, its link, the skill link
         # and the plugin with the hooks.
         self.success(self.install(mode='upgrade', shell='none', modules='agent-mail'))
@@ -991,9 +1090,11 @@ if sys.argv[1:2] == ['install']:
         self.assertEqual((package / 'agent_mail.py').read_bytes(), (copy / 'agent_mail.py').read_bytes())
         self.assertEqual((ROOT / '.gitleaks.toml').read_bytes(), (copy / '.gitleaks.toml').read_bytes())
         self.assertEqual((copy / 'agent_mail.py').resolve(), link.resolve())
-        self.assertEqual((package / 'skills/agent-mail').resolve(), (self.home / '.claude/skills/agent-mail').resolve())
-        self.assertIn('plugin marketplace add ' + str(package), calls.read_text())
-        self.assertIn('plugin install agent-mail@agent-mail --scope user', calls.read_text())
+        if HAS_PLUGIN:
+            self.assertEqual((package / 'skills/agent-mail').resolve(),
+                             (self.home / '.claude/skills/agent-mail').resolve())
+            self.assertIn('plugin marketplace add ' + str(package), calls.read_text())
+            self.assertIn('plugin install agent-mail@agent-mail --scope user', calls.read_text())
 
     def test_with_confluence_installs_the_package_and_the_two_links(self):
         package = ROOT / 'packages/confluence'
@@ -1005,7 +1106,11 @@ if sys.argv[1:2] == ['install']:
         packages = json.loads((self.profile / 'settings.json').read_text())['packages']
         self.assertEqual(1, packages.count(str(package)))
         self.assertEqual((package / 'skills/confluence/scripts/confluence-kit').resolve(), link.resolve())
-        self.assertEqual((package / 'skills/confluence').resolve(), skill.resolve())
+        if HAS_PLUGIN:
+            self.assertEqual((package / 'skills/confluence').resolve(), skill.resolve())
+        else:
+            # The core edition writes nothing below ~/.claude.
+            self.assertEqual([], list((self.home / '.claude').iterdir()))
         self.assertFalse(os.path.lexists(self.home / '.local/bin/confluence'))
 
     @unittest.skipUnless(HAS_AGY, 'no packages/agy in this edition')
@@ -1042,13 +1147,18 @@ if sys.argv[1:2] == ['install']:
         walkr = ROOT / 'packages/walkr'
         env = {'PATH': self.env['PATH'] + ':' + str(Path(shutil.which('node')).parent), 'INSTALL_SKIP_PACKAGES': '1'}
         self.success(self.install(shell='none', modules='walkr', env=env))
-        # Walkr creates ~/.claude. The same run links the kit skills alongside the Walkr files.
-        for name in MANIFEST['components']['walkr']['resources']['skills']:
-            self.assertTrue((self.home / '.claude' / name / 'SKILL.md').is_file())
-        skill = ROOT / 'packages/tenantext' / DECLARED_SKILL
-        link = self.home / '.claude/skills' / skill.name
-        self.assertTrue(link.is_symlink())
-        self.assertEqual(skill, link.resolve())
+        # The full edition: Walkr creates ~/.claude, and the same run links the kit skills alongside the Walkr files.
+        # The core edition: the setup leaves out the Claude Code folder.
+        roots = ('.claude', '.agents') if HAS_PLUGIN else ('.agents',)
+        if HAS_PLUGIN:
+            for name in MANIFEST['components']['walkr']['resources']['skills']:
+                self.assertTrue((self.home / '.claude' / name / 'SKILL.md').is_file())
+            skill = ROOT / 'packages/tenantext' / DECLARED_SKILL
+            link = self.home / '.claude/skills' / skill.name
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(skill, link.resolve())
+        else:
+            self.assertFalse(os.path.lexists(self.home / '.claude'))
         # The state of an install from before the retirement of the other Walkr modes: a link of the kit for a retired
         # command, and a file of another owner with a retired name. The upgrade removes only its own link.
         own = self.home / '.local/bin/walkr-core'
@@ -1059,12 +1169,12 @@ if sys.argv[1:2] == ['install']:
         self.assertFalse(own.is_symlink() or own.exists())
         self.assertEqual('#!/bin/sh\n', foreign.read_text())
         for name in MANIFEST['components']['walkr']['resources']['skills']:
-            for root in ('.claude', '.agents'):
+            for root in roots:
                 skill = (self.home / root / name / 'SKILL.md').read_text()
                 self.assertNotIn('{{', skill)
-        compare = (self.home / '.claude/skills/walkr-compare/SKILL.md').read_text()
+        compare = (self.home / roots[0] / 'skills/walkr-compare/SKILL.md').read_text()
         self.assertIn(str(walkr / 'src/walkr-compare.js'), compare)
-        feedback = (self.home / '.claude/skills/walkr-feedback/SKILL.md').read_text()
+        feedback = (self.home / roots[0] / 'skills/walkr-feedback/SKILL.md').read_text()
         self.assertIn(str(walkr / 'src/walkr-feedback.js'), feedback)
         prompt = (self.profile / 'prompts/walkr-compare.md').read_text()
         self.assertIn(json.dumps(str(self.home / '.agents/skills/walkr-compare/SKILL.md')), prompt)
@@ -1193,14 +1303,162 @@ if sys.argv[1:2] == ['install']:
         self.success(self.install(shell='none', modules='computer-use-macos'))
         spec = 'npm:' + MANIFEST['components']['computer-use-macos']['source']['spec']
         self.assertIn(['install', spec], [json.loads(line)['args'] for line in (self.profile / 'calls.jsonl').read_text().splitlines()])
-        safe = {'mode': 'bundled', 'toolProfile': 'core', 'confirmAppLaunch': True, 'confirmDangerousActions': True}
-        self.assertEqual(safe, json.loads((self.profile / 'settings.json').read_text())['pi-computer-use'])
-        # An upgrade adds a missing default and keeps a value that the user set.
-        settings = json.loads((self.profile / 'settings.json').read_text())
-        settings['pi-computer-use'] = {'toolProfile': 'full'}
-        (self.profile / 'settings.json').write_text(json.dumps(settings))
+        config = self.profile / 'extensions/pi-computer-use.json'
+        self.assertEqual({'browser_use': False, 'headless': True}, json.loads(config.read_text()))
+        self.assertNotIn('pi-computer-use', json.loads((self.profile / 'settings.json').read_text()))
+        # An upgrade repairs invalid values where the extension reads them and keeps custom values.
+        config.write_text(json.dumps({'computer_use': {'browser_use': True, 'headless': 'maybe'}, 'other': 1}))
         self.success(self.install(mode='upgrade', shell='none', modules='computer-use-macos'))
-        self.assertEqual(safe | {'toolProfile': 'full'}, json.loads((self.profile / 'settings.json').read_text())['pi-computer-use'])
+        self.assertEqual({'computer_use': {'browser_use': True, 'headless': True}, 'other': 1},
+                         json.loads(config.read_text()))
+
+    def macos_upgrade_profile(self, extensions):
+        self.command('uname', 'echo Darwin\n')
+        self.profile.mkdir(parents=True)
+        path = self.profile / 'settings.json'
+        old = 'npm:@amaster.ai/pi-computer-use'
+        new = 'npm:' + MANIFEST['components']['computer-use-macos']['source']['spec']
+        other = {'source': old + '-extra@1.0.0', 'skills': []}
+        settings = {'packages': [{'source': old + '@0.1.46', 'extensions': extensions}, other],
+                    'pi-computer-use': {'toolProfile': 'full'}}
+        path.write_text(json.dumps(settings))
+        # Model Pi's name-based install and remove operations in the selected profile.
+        self.pi.write_text(self.pi.read_text() + fr"""
+import re
+path = p / 'settings.json'
+settings = json.loads(path.read_text())
+packages = settings['packages']
+def name(entry):
+    source = entry if isinstance(entry, str) else entry['source']
+    if not source.startswith('npm:'):
+        return source
+    spec = source[4:].strip({kit_inventory.JS_SPACE!r})
+    match = re.fullmatch(r'(@?[^@]+(?:/[^@]+)?)(?:@([^\r\n\u2028\u2029]+))?', spec)
+    return 'npm:' + (match[1] if match else spec)
+action, spec = sys.argv[1:]
+if action == 'install':
+    for index, entry in enumerate(packages):
+        if name(entry) == name(spec):
+            packages[index] = spec if isinstance(entry, str) else dict(entry, source=spec)
+            break
+    else:
+        packages.append(spec)
+if action == 'remove':
+    settings['packages'] = [entry for entry in packages if name(entry) != name(spec)]
+path.write_text(json.dumps(settings))
+""")
+        return path, old, new
+
+    def test_computer_use_macos_replaces_only_the_old_package_after_consent(self):
+        path, old, new = self.macos_upgrade_profile(['dist/index.js'])
+        # An inclusion needs a verified profile copy, not a possible global install.
+        root = self.profile / 'npm/node_modules' / old[4:]
+        (root / 'dist').mkdir(parents=True)
+        (root / 'dist/index.js').touch()
+        manifest = self.base / 'outside.json'
+        manifest.write_text(json.dumps({'name': old[4:], 'version': '0.1.46',
+                                        'pi': {'extensions': ['./dist/index.js']}}))
+        (root / 'package.json').symlink_to(manifest)
+        before = self.snapshot()
+        self.assertEqual(2, self.install(mode='upgrade', shell='none', modules='computer-use-macos').returncode)
+        self.assertEqual(before, self.snapshot())
+        manifest.replace(root / 'package.json')
+        original = path.read_text()
+        settings = json.loads(original)
+        before = self.snapshot()
+        result = self.interactive([('Optional modules', 'computer-use-macos'), ('desktop', 'no')],
+                                  '--upgrade', 'demo', '--shell', 'none', '--yes')
+        self.assertEqual(2, result.returncode)
+        self.assertEqual(before, self.snapshot())
+        self.success(self.install(mode='upgrade', shell='none', modules='computer-use-macos'))
+        current = json.loads(path.read_text())
+        self.assertIn(settings['packages'][1], current['packages'])
+        self.assertIn(new, current['packages'])
+        self.assertNotIn(settings['packages'][0], current['packages'])
+        self.assertEqual(settings['pi-computer-use'], current['pi-computer-use'])
+        self.assertIn(original, [file.read_text() for file in self.profile.glob('settings.json.backup-*')])
+        self.success(self.install(mode='upgrade', shell='none', modules='computer-use-macos'))
+        calls = [json.loads(line)['args'] for line in (self.profile / 'calls.jsonl').read_text().splitlines()]
+        self.assertEqual([['remove', old]], [args for args in calls if args[0] == 'remove'])
+        self.assertLess(calls.index(['install', new]), calls.index(['remove', old]))
+
+    def test_computer_use_macos_keeps_exclusions_disabled(self):
+        path, _, new = self.macos_upgrade_profile([])
+        settings = json.loads(path.read_text())
+        for pattern in ('!dist/index.js', '!dist/*.@(js|ts)'):
+            with self.subTest(pattern=pattern):
+                settings['packages'][0]['extensions'] = [pattern]
+                path.write_text(json.dumps(settings))
+                self.success(self.install(mode='upgrade', shell='none', modules='computer-use-macos'))
+                packages = json.loads(path.read_text())['packages']
+                self.assertIn({'source': new, 'extensions': []}, packages)
+                self.assertNotIn(new, packages)
+
+    def test_computer_use_macos_keeps_a_disabled_npm_alias_off(self):
+        path, old, new = self.macos_upgrade_profile([])
+        settings = json.loads(path.read_text())
+        old_pin = settings['packages'][0]['source']
+        global_file = self.base / 'global' / new[4:].rsplit('@', 1)[0] / 'extensions/computer-use.ts'
+        for source, extensions in ((old + '@' + new, []),
+                                   (new.rsplit('@', 1)[0] + '@' + old_pin, []),
+                                   (new, ['-' + str(global_file)])):
+            with self.subTest(source=source):
+                settings['packages'][0] = {'source': source, 'extensions': extensions}
+                path.write_text(json.dumps(settings))
+                before = self.snapshot()
+                result = self.install(mode='upgrade', shell='none', modules='computer-use-macos')
+                self.assertEqual(2, result.returncode)
+                self.assertEqual(before, self.snapshot())
+
+        legacy = {'source': old + '@' + old_pin, 'extensions': []}
+        settings['packages'][0] = legacy
+        path.write_text(json.dumps(settings))
+        self.success(self.install(mode='upgrade', shell='none', modules='computer-use-macos'))
+        packages = json.loads(path.read_text())['packages']
+        self.assertNotIn(legacy, packages)
+        self.assertIn({'source': new, 'extensions': []}, packages)
+        self.assertNotIn(new, packages)
+
+    def test_computer_use_macos_ignores_finder_metadata_and_stays_off(self):
+        path, _, new = self.macos_upgrade_profile([])
+        entry = {'source': new, 'extensions': ['!extensions/computer-use.ts']}
+        path.write_text(json.dumps({'packages': [entry]}))
+        name, version = new[4:].rsplit('@', 1)
+        root = self.profile / 'npm/node_modules' / name
+        (root / 'extensions').mkdir(parents=True)
+        (root / 'extensions/computer-use.ts').touch()
+        (root / 'extensions/.DS_Store').touch()
+        (root / 'package.json').write_text(json.dumps({'name': name, 'version': version,
+                                                       'pi': {'extensions': ['./extensions']}}))
+        cid = 'computer-use-macos'
+        self.success(self.install(mode='upgrade', shell='none', modules=cid))
+        inv = kit_inventory.Inventory(ROOT, self.profile, self.home, 'demo', self.env)
+        inv.resolve()
+        self.assertIn(entry, inv.registered)
+        self.assertIs(kit_inventory.npm_state(inv, cid, inv.components[cid])['active'], False)
+
+    def test_computer_use_macos_failed_install_keeps_the_old_package(self):
+        path, _, new = self.macos_upgrade_profile(['!dist/index.js'])
+        legacy = json.loads(path.read_text())['packages'][0]
+        result = self.install(mode='upgrade', shell='none', modules='computer-use-macos', env={'FAKE_FAIL': '1'})
+        self.assertEqual(1, result.returncode)
+        self.assertIn(legacy, json.loads(path.read_text())['packages'])
+        calls = [json.loads(line)['args'] for line in (self.profile / 'calls.jsonl').read_text().splitlines()]
+        self.assertIn(['install', new], calls)
+        self.assertFalse(any(args[0] == 'remove' for args in calls))
+
+    def test_computer_use_macos_refuses_unsafe_destinations(self):
+        self.command('uname', 'echo Darwin\n')
+        self.profile.mkdir(parents=True)
+        before = self.snapshot()
+        result = self.install(mode='upgrade', shell='none', modules='computer-use-macos',
+                              env={'PI_COMPUTER_USE_HELPER_APP_PATH': str(self.home)})
+        self.assertEqual(2, result.returncode)
+        self.assertEqual(before, self.snapshot())
+        (self.profile / 'extensions').symlink_to(self.home)
+        before = self.snapshot()
+        self.assertEqual(2, self.install(mode='upgrade', shell='none', modules='computer-use-macos').returncode)
+        self.assertEqual(before, self.snapshot())
 
     def test_computer_use_and_its_plugin_need_their_own_yes(self):
         self.command('uname', 'echo Linux\n')
@@ -1215,15 +1473,25 @@ if sys.argv[1:2] == ['install']:
         self.success(self.install(shell='none', modules='computer-use'))
         spec = 'npm:' + MANIFEST['components']['computer-use']['source']['spec']
         self.assertIn(spec, (self.profile / 'calls.jsonl').read_text())
+        calls = self.home / 'claude-calls'
+        if not HAS_PLUGIN:
+            # The core edition asks no plugin question and calls no claude, also with --claude-plugin.
+            result = self.run_install('--upgrade', 'demo', '--shell', 'none', '--with', 'computer-use', '--yes',
+                                      '--claude-plugin')
+            self.success(result)
+            self.assertFalse(calls.exists())
+            self.assertEqual([], os.listdir(self.home / '.claude'))
+            return
         result = self.interactive([('Claude Code plugin', 'no')],
                                   '--upgrade', 'demo', '--shell', 'none', '--with', 'computer-use', '--yes')
         self.success(result)
-        # The tenantext plugin row runs with ~/.claude; the computer-use plugin needs its yes.
-        self.assertNotIn('computer-use-linux', (self.home / 'claude-calls').read_text())
+        # The tenantext plugin row runs with ~/.claude (full edition); the computer-use plugin needs its yes.
+        self.assertNotIn('computer-use-linux', calls.read_text() if calls.exists() else '')
         self.success(self.run_install('--upgrade', 'demo', '--shell', 'none', '--with', 'computer-use',
                                       '--yes', '--claude-plugin'))
         self.assertIn('computer-use-linux', (self.home / 'claude-calls').read_text())
 
+    @unittest.skipUnless(HAS_PLUGIN, 'no Claude Code part in this edition')
     def test_claude_telemetry_keeps_existing_settings_and_env_values(self):
         self.command('claude', 'echo "[]"\n')
         path = self.home / '.claude/settings.json'
@@ -1247,6 +1515,7 @@ if sys.argv[1:2] == ['install']:
         self.success(self.install(mode='upgrade'))
         self.assertFalse(path.exists())
 
+    @unittest.skipUnless(HAS_PLUGIN, 'no Claude Code plugin in this edition')
     def test_tenantext_plugin_is_installed_or_updated_for_the_user(self):
         (self.home / '.claude').mkdir()
         # No claude command: the row is skipped.
@@ -1270,6 +1539,7 @@ if sys.argv[1:2] == ['install']:
         self.assertEqual(['plugin marketplace update tenantext', 'plugin update tenantext@tenantext --scope user'],
                          [line for line in calls.read_text().splitlines() if '--json' not in line])
 
+    @unittest.skipUnless(HAS_PLUGIN, 'no Claude Code part in this edition')
     def test_claude_plugin_steps_unset_slot_claude_config_dir(self):
         self.command('uname', 'echo Linux\n')
         (self.home / '.claude').mkdir()
@@ -1339,12 +1609,17 @@ print('dummies: on for pi | autostart: AGENTS.md')
         self.success(result)
         self.assertIn('npm:' + MANIFEST['components']['wiki']['source']['spec'], result.stdout)
         self.assertEqual(before, state())
-        # The plugin question comes before the dry-run exit, so its yes is in the plan.
-        result = self.interactive([('Claude Code plugin', 'yes')],
-                                  '--upgrade', 'demo', '--shell', 'none', '--with', 'computer-use', '--dry-run')
+        # The plugin question comes before the dry-run exit, so its yes is in the plan. The core edition asks none
+        # and plans no plugin, also with --claude-plugin.
+        if HAS_PLUGIN:
+            result = self.interactive([('Claude Code plugin', 'yes')],
+                                      '--upgrade', 'demo', '--shell', 'none', '--with', 'computer-use', '--dry-run')
+        else:
+            result = self.run_install('--upgrade', 'demo', '--shell', 'none', '--with', 'computer-use', '--claude-plugin',
+                                      '--dry-run')
         self.success(result)
-        self.assertTrue(any('claude-code-plugin' in line and 'install' in line for line in result.stdout.splitlines()),
-                        result.stdout)
+        self.assertEqual(HAS_PLUGIN, any('claude-code-plugin' in line and 'install' in line
+                                         for line in result.stdout.splitlines()), result.stdout)
         self.assertEqual(before, state())
         self.success(self.run_install('--upgrade', 'demo', '--inventory'))
         # --inventory passes --runtime on and refuses a runtime that a run refuses.
@@ -1370,7 +1645,7 @@ print('dummies: on for pi | autostart: AGENTS.md')
 
     def test_install_creates_missing_tenantext_pi_links_and_keeps_correct_link(self):
         kit = self.kit_copy(self.base / 'kit')
-        (kit / 'packages/tenantext').mkdir(parents=True)
+        (kit / 'packages/tenantext').mkdir(parents=True, exist_ok=True)
         binary, sources = self.fake_pi_runtime(self.base / 'pi-runtime')
         scope = kit / 'packages/tenantext/node_modules/@earendil-works'
 
@@ -1399,7 +1674,7 @@ print('dummies: on for pi | autostart: AGENTS.md')
     def test_upgrade_to_a_new_pi_runtime_moves_the_tenantext_pi_links(self):
         # A Pi runtime upgrade goes to a new folder; links that stay on the old runtime load the old Pi packages.
         kit = self.kit_copy(self.base / 'kit')
-        (kit / 'packages/tenantext').mkdir(parents=True)
+        (kit / 'packages/tenantext').mkdir(parents=True, exist_ok=True)
         old, _ = self.fake_pi_runtime(self.base / 'pi-runtime-a')
         new, sources = self.fake_pi_runtime(self.base / 'pi-runtime-b')
         scope = kit / 'packages/tenantext/node_modules/@earendil-works'
@@ -1413,7 +1688,7 @@ print('dummies: on for pi | autostart: AGENTS.md')
 
     def test_install_keeps_real_folder_and_file_at_tenantext_pi_link_path(self):
         kit = self.kit_copy(self.base / 'kit')
-        (kit / 'packages/tenantext').mkdir(parents=True)
+        (kit / 'packages/tenantext').mkdir(parents=True, exist_ok=True)
         binary, sources = self.fake_pi_runtime(self.base / 'pi-runtime')
         scope = kit / 'packages/tenantext/node_modules/@earendil-works'
         scope.mkdir(parents=True)

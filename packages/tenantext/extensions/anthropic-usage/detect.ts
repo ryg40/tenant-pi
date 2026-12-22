@@ -1,4 +1,5 @@
 import { readClaudeOauth } from "../../shared/claude-accounts.mjs";
+import { EDITION_HARNESSES, hasHarness, type Harness } from "../../src/edition.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -8,7 +9,13 @@ import { join } from "node:path";
  * Reports name the source, never the value.
  */
 export type AnthropicSourceId = "claude-code" | "pi";
-export const SOURCE_ORDER: readonly AnthropicSourceId[] = ["claude-code", "pi"];
+/**
+ * The sources of this kit edition, in priority order. The Claude Code login is a source only in an edition with the
+ * harness claude (src/edition.ts): the core edition reads the Pi login only, also when the settings name claude-code.
+ */
+export const sourceOrder = (harnesses: readonly Harness[] = EDITION_HARNESSES): readonly AnthropicSourceId[] =>
+	hasHarness("claude", harnesses) ? ["claude-code", "pi"] : ["pi"];
+export const SOURCE_ORDER: readonly AnthropicSourceId[] = sourceOrder();
 export const SOURCE_LABELS: Record<AnthropicSourceId, string> = {
 	"claude-code": "Claude Code login",
 	pi: "Pi anthropic login",

@@ -13,14 +13,20 @@ export const defaults: AnthropicUsageSettings = { mode: "auto", sources: [...SOU
 
 export const anthropicSettingsPath = (dir = agentDir()): string => join(dir, "anthropic-usage", "settings.json");
 
-export function parseAnthropicSettings(value: unknown): AnthropicUsageSettings {
-	const out: AnthropicUsageSettings = { ...defaults, sources: [...defaults.sources] };
+/**
+ * `order` is the source list of this kit edition (detect.ts). A saved list that names only a source that the edition
+ * leaves out (`["claude-code"]` in the core) keeps its meaning: no source and mode off, so the meter reads no other
+ * login until the user selects `pi`.
+ */
+export function parseAnthropicSettings(value: unknown, order: readonly AnthropicSourceId[] = SOURCE_ORDER): AnthropicUsageSettings {
+	const out: AnthropicUsageSettings = { ...defaults, sources: [...order] };
 	if (!value || typeof value !== "object") return out;
 	const v = value as Record<string, unknown>;
 	if (v.mode === "auto" || v.mode === "on" || v.mode === "off") out.mode = v.mode;
 	if (Array.isArray(v.sources)) {
-		const sources = SOURCE_ORDER.filter(s => (v.sources as unknown[]).includes(s));
+		const sources = order.filter(s => (v.sources as unknown[]).includes(s));
 		if (sources.length) out.sources = sources;
+		else if ((v.sources as unknown[]).includes("claude-code")) { out.sources = []; out.mode = "off"; }
 	}
 	if (typeof v.pollSeconds === "number" && Number.isFinite(v.pollSeconds)) out.pollSeconds = Math.max(60, Math.min(3600, Math.floor(v.pollSeconds)));
 	return out;

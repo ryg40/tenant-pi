@@ -1,184 +1,276 @@
 <script lang="ts">
-	// The Configuratr app page: the kit of this host in five sections (Modules, Settings, Skills, Models,
-	// Explanations), the markup and the rules of the classic page (configuratr_page.py and web/configuratr.js). A
-	// section opens on demand: the first view draws the Modules section only. Each explanation loads when it opens.
-	// On the local address (`edit`) the page has the edit forms, the skills boxes, the Herdr forms, the snapshot button
-	// and the review dialog; after a save it reads the inventory again, as the classic page loads again.
-	import { onMount, tick, untrack, type Snippet } from 'svelte';
+	// The Configuratr app page: the kit of this host as one matrix. One row for each function (a setting, a skill, a Herdr
+	// role model, a module), one cell for each harness of the edition (`harnesses` of the answer), the rows that differ first. A cell saves one entry at once from its
+	// popover, with the preview, the diff and the backup of the server; the sheet beside the matrix shows the detail of the
+	// selected row. matrix.ts makes the rows and their locks, drafts.ts holds the draft of a cell. An explanation loads
+	// when the Guide of its row opens. Only the local address (`edit`) has controls and the snapshot button.
+	import { onMount, tick, untrack } from 'svelte';
+	import { MediaQuery, SvelteSet } from 'svelte/reactivity';
 	import {
-		confirmSave,
 		getConfiguratrExplanation,
 		getConfiguratrInventory,
-		reviewChange,
-		reviewSkills,
 		takeSnapshot,
-		type ChangeBody,
-		type ConfiguratrInventory,
-		type ReviewView,
-		type SkillChange
+		type ConfiguratrInventory
 	} from '../client/configuratr.ts';
-	import Explanation from './Explanation.svelte';
-	import HerdrForm from './HerdrForm.svelte';
+	import {
+		afterRead, cellBusy, checkDraft, dropDraft, editDraft, holdForRead, isChanged, openDraft, putDraft,
+		refreshDraft, reportSave, savedCell, saveDraft, type CellEdits, type Draft, type DraftValue, type SaveNotices
+	} from './drafts.ts';
 	import { markdownRenderer } from './markdown.ts';
-	import SettingsCard from './SettingsCard.svelte';
-	import SkillsTable from './SkillsTable.svelte';
-	import { SECTIONS, sectionOf, type ExplanationState, type SectionId } from './types.ts';
+	import { findCell, matrixGroups, withSavedEntry, type Cell, type Row } from './matrix.ts';
+	import Matrix from './Matrix.svelte';
+	import Sheet from './Sheet.svelte';
+	import type { Editing, ExplanationState, Tab } from './types.ts';
 
 	let { first }: { first: ConfiguratrInventory } = $props();
 
 	let data = $state.raw<ConfiguratrInventory>(untrack(() => first));
-	// A new value after each read of the inventory: the forms and the boxes start again at the values of the files.
-	let generation = $state(0);
-	let reloadNote = $state<string | null>(null);
+	let alert = $state<string | null>(null);
+	let waitingSkills = $state.raw<string[]>([]);
+	const groups = $derived(matrixGroups(data, waitingSkills));
+	// The harnesses of the edition whose skills are links into the kit: each one but Pi.
+	const linked = $derived(data.harnesses.filter(({ id }) => id !== 'pi').map(({ id }) => data.harnessLabels[id] ?? id));
+	const rows = $derived(groups.flatMap((group) => group.rows));
 
 	// ---------------------------------------------------------------------------
-	// The sections and the explanations, on demand
+	// The sheet: the selected row, its tab and its explanations
 	// ---------------------------------------------------------------------------
-	let opened = $state<Record<SectionId, boolean>>({
-		modules: true,
-		settings: false,
-		skills: false,
-		models: false,
-		explanations: false
-	});
-	let explainOpen = $state<Record<string, boolean>>({});
+	// The width at which the sheet slides over the matrix (the same value in configuratr.css).
+	const narrow = new MediaQuery('max-width: 900px', false);
+	let selected = $state<string | null>(null);
+	let tab = $state<Tab>('values');
+	const row = $derived(rows.find((one) => one.id === selected) ?? null);
 	let explained = $state<Record<string, ExplanationState>>({});
 	const render = markdownRenderer();
-	// The read of each explanation that is on the way: a second open waits for the same read.
-	const loads = new Map<string, Promise<void>>();
 
-	function loadExplanation(id: string): Promise<void> {
-		const known = loads.get(id);
-		if (known) return known;
-		const load = readExplanation(id).finally(() => loads.delete(id));
-		loads.set(id, load);
-		return load;
-	}
-
-	async function readExplanation(id: string) {
+	async function explain(id: string) {
+		const known = untrack(() => explained[id]);
+		if (known && known.kind !== 'error') return;
 		explained[id] = { kind: 'loading' };
 		const answer = await getConfiguratrExplanation(id);
 		if (!answer.ok) {
 			explained[id] = { kind: 'error', message: `The explanation did not load: ${answer.error.message}` };
 			return;
 		}
-		let html: string | null = null;
-		if (answer.value.guide) {
-			try {
-				html = await render(answer.value.guide);
-			} catch {
-				html = null;
-			}
-		}
+		// The renderer can fail to load: the guide then shows as text.
+		const html = answer.value.guide ? await render(answer.value.guide).catch(() => null) : null;
 		explained[id] = { kind: 'ok', value: answer.value, html };
 	}
 
-	function openExplanation(id: string, open: boolean): Promise<void> {
-		explainOpen[id] = open;
-		const known = explained[id];
-		if (open && (!known || known.kind !== 'ok')) return loadExplanation(id);
-		return Promise.resolve();
+	$effect(() => {
+		if (tab === 'guide' && row) for (const id of row.explain) void explain(id);
+	});
+
+	function select(next: Row) {
+		// Hand the draft to the sheet without cancelling it.
+		openId = null;
+		// A module has nothing to edit: its text is the detail.
+		if (next.id !== selected) tab = next.section === 'modules' ? 'guide' : 'values';
+		selected = next.id;
 	}
 
-	// An anchor of the page opens its section (and its explanation) before the browser scrolls to it. The promise
-	// ends when the text of the explanation is in the page; null for an id of no part of the page.
-	function reveal(id: string): Promise<void> | null {
-		const section = sectionOf(id);
-		if (!section) return null;
-		opened[section] = true;
-		if (section === 'explanations' && data.explanations.some((item) => item.id === id)) return openExplanation(id, true);
-		return Promise.resolve();
+	function closeSheet() {
+		const id = selected;
+		selected = null;
+		void tick().then(() => document.getElementById(`row:${id}`)?.focus());
 	}
 
-	function anchorOf(href: string | null): string | null {
-		if (!href?.startsWith('#')) return null;
+	// The anchor of the address: a group of the matrix (#skills, #group-core), or an explanation (#x-<name>), which opens
+	// in the sheet of its module or of the first row that names it.
+	async function reveal() {
+		let id: string;
 		try {
-			return decodeURIComponent(href.slice(1));
+			id = decodeURIComponent(location.hash.slice(1));
 		} catch {
-			return null;
+			return;
 		}
-	}
-
-	// A click on an in-page link: Svelte draws the opened part in a microtask, before the default action scrolls.
-	function clicked(event: MouseEvent) {
-		const link = (event.target as Element | null)?.closest?.('a[href^="#"]');
-		const id = anchorOf(link?.getAttribute('href') ?? null);
-		if (id) void reveal(id);
-	}
-
-	// The anchor of the address (at the start, and after each change of the fragment): open its part, scroll to it,
-	// and scroll again when the text of its explanation came in, unless the fragment changed in that time.
-	async function revealAndScroll(hash: string) {
-		const id = anchorOf(hash);
-		const loaded = id ? reveal(id) : null;
-		if (!id || !loaded) return;
+		const found = rows.find((one) => one.id === `module:${id.slice(2)}`) ?? rows.find((one) => one.explain[0] === id);
+		if (id.startsWith('x-') && found) {
+			select(found);
+			tab = 'guide';
+		}
 		await tick();
-		document.getElementById(id)?.scrollIntoView();
-		await loaded;
-		await tick();
-		if (location.hash === hash) document.getElementById(id)?.scrollIntoView();
+		document.getElementById(id.startsWith('x-') ? `row:${found?.id}` : id)?.scrollIntoView({ block: 'start' });
 	}
 
 	onMount(() => {
-		void revealAndScroll(location.hash);
-		const changed = () => void revealAndScroll(location.hash);
-		window.addEventListener('hashchange', changed);
-		// The capture phase: before the router of SvelteKit and before the default action of the link.
-		document.addEventListener('click', clicked, true);
-		return () => {
-			window.removeEventListener('hashchange', changed);
-			document.removeEventListener('click', clicked, true);
-		};
+		if (!narrow.current && rows[0]) select(rows[0]);
+		if (location.hash) void reveal();
 	});
 
 	// ---------------------------------------------------------------------------
-	// The review dialog: preview, then Save with the version of the preview
+	// The edits: one draft for each cell; the popover shows the draft of its cell
 	// ---------------------------------------------------------------------------
-	let dialog: HTMLDialogElement | undefined = $state();
-	let view = $state.raw<ReviewView>({ path: '', lines: [], note: '', pending: null });
-	let saving = $state(false);
-	let saved = false;
+	let cells = $state.raw<CellEdits>({});
+	const drafts = $derived(Object.values(cells).flatMap(({ draft }) => draft ?? []));
+	const unknown = $derived(Object.values(cells).flatMap((edit) => edit.unknown ?? []));
+	const missing = $derived(unknown.filter(({ matrixId }) => !findCell(groups, matrixId)));
+	let openId = $state<string | null>(null);
+	let notices = $state.raw<SaveNotices>({ latest: null, failures: {} });
+	let readBack = $state('');
+	// The drafts that a read removed. Only the owner closes this notice: the next read can follow at once.
+	let gone = $state.raw<string[]>([]);
+	let reading = $state(false);
+	const rechecking = new SvelteSet<string>();
+	const busy = (id: string) => cellBusy(id, cells, rechecking);
+	const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
-	async function show(next: Promise<ReviewView>) {
-		view = { ...view, pending: null };
-		view = await next;
-		if (dialog && !dialog.open) dialog.showModal();
+	// A resize can turn the docked sheet into a modal while a popover is open.
+	$effect(() => {
+		if (narrow.current && row) openId = null;
+	});
+
+	function drop(id: string) {
+		clearTimeout(timers.get(id));
+		timers.delete(id);
+		cells = dropDraft(cells, id);
 	}
 
-	const onReview = (body: ChangeBody) => void show(reviewChange(body));
-	const onSkills = (changes: SkillChange[], version: string) => void show(reviewSkills(changes, version));
+	function put(draft: Draft) {
+		// A preview or refusal can arrive while another cell is refreshing the inventory.
+		if (reading) holdForRead(rechecking, [draft]);
+		// An undo, or a reload that now matches the draft, must not turn into an edit on the next reload.
+		if (draft.phase === 'idle') drop(draft.cell.id);
+		else cells = putDraft(cells, draft);
+	}
 
-	async function confirm() {
-		const pending = view.pending;
-		if (!pending || saving) return;
-		saving = true;
-		const result = await confirmSave(pending);
-		saving = false;
-		if (result.ok) {
-			view = result.view;
-			saved = true;
-		} else {
-			// The refusal of the server (for example: the file changed after the preview). The form keeps its value.
-			view = { ...view, note: result.note };
+	async function check(draft: Draft) {
+		const done = await checkDraft(draft, data.skillsVersion ?? '');
+		// A newer value of the cell, or no draft any more: this preview is old.
+		if (cells[draft.cell.id]?.draft === draft) put(done);
+	}
+
+	function dismiss() {
+		readBack = '';
+		notices = { ...notices, latest: null };
+	}
+
+	function change(cell: Cell, value: DraftValue) {
+		const next = editDraft(cell, value, cells, rechecking);
+		if (!next) return;
+		put(next);
+		dismiss();
+		clearTimeout(timers.get(cell.id));
+		// A typed value waits for the end of the typing.
+		const typed = ['text', 'number', 'role'].includes(next.control.kind);
+		if (next.phase === 'checking') timers.set(cell.id, setTimeout(() => void check(next), typed ? 300 : 0));
+	}
+
+	function cancel(id: string) {
+		if (cells[id]?.draft?.phase === 'saving') return;
+		if (openId === id) openId = null;
+		drop(id);
+	}
+
+	let saveGeneration = 0;
+	async function save(id: string) {
+		const draft = cells[id]?.draft;
+		if (draft?.phase !== 'ready' || busy(id)) return;
+		const mine = ++saveGeneration;
+		put({ ...draft, phase: 'saving' });
+		const result = await saveDraft(draft);
+		if (!result.ok) {
+			put(result.draft);
+			return;
 		}
+		// Both editors must see the confirmed value before the draft goes away. A skill save can partly fail
+		// and gives no new skillsVersion. Keep that cell unavailable until a fresh inventory arrives.
+		if (result.entry) data = withSavedEntry(data, result.entry);
+		else waitingSkills = [...waitingSkills, id];
+		if (openId === id) openId = null;
+		drop(id);
+		notices = reportSave(notices, id, result, mine === saveGeneration);
+		await reload();
 	}
 
+	// Read the inventory again and put each draft on the new values: the draft keeps its value and gets a new preview.
+	let reloadGeneration = 0;
 	async function reload() {
+		const mine = ++reloadGeneration;
+		reading = true;
+		const atStart = cells;
+		holdForRead(rechecking, drafts);
 		const next = await getConfiguratrInventory();
-		if (next.ok) {
-			data = next.value;
-			generation += 1;
-			reloadNote = null;
-		} else {
-			reloadNote = `The page did not load again: ${next.error.message}`;
+		if (mine !== reloadGeneration) return;
+		reading = false;
+		if (!next.ok) {
+			alert = `The page did not load again: ${next.error.message}`;
+			return;
 		}
+		data = next.value;
+		cells = afterRead(cells, atStart, data);
+		waitingSkills = [];
+		rechecking.clear();
+		alert = null;
+		const matches: string[] = [];
+		const removed: string[] = [];
+		for (const draft of drafts) {
+			if (busy(draft.cell.id)) continue;
+			clearTimeout(timers.get(draft.cell.id));
+			if (draft.phase === 'same') {
+				drop(draft.cell.id);
+				continue;
+			}
+			const moved = refreshDraft(draft, groups);
+			if (!moved) {
+				drop(draft.cell.id);
+				if (isChanged(draft)) removed.push(draft.cell.name);
+				continue;
+			}
+			if (draft.phase === 'unknown' && moved.phase === 'idle') {
+				matches.push(draft.cell.name);
+				if (openId === draft.cell.id) openId = null;
+			}
+			put(moved);
+			if (moved.phase === 'checking') void check(moved);
+		}
+		readBack = matches.length ? `${matches.join(', ')}: The file now holds your value.` : '';
+		if (removed.length) gone = [...gone, ...removed];
 	}
 
-	function closed() {
-		view = { ...view, pending: null };
-		if (!saved) return;
-		saved = false;
-		void reload();
+	const editing: Editing = {
+		get cells() {
+			return cells;
+		},
+		get unknown() {
+			return unknown;
+		},
+		get openId() {
+			return openId;
+		},
+		get saved() {
+			return savedCell(notices);
+		},
+		get failures() {
+			return notices.failures;
+		},
+		busy,
+		change,
+		cancel,
+		save: (id) => void save(id),
+		recheck: () => void reload()
+	};
+
+	function openCell(next: Row, cell: Cell) {
+		if (!narrow.current && selected !== null) select(next);
+		openId = cell.id;
+		// One click on a switch is the change itself: the popover opens with its diff.
+		const draft = cells[cell.id]?.draft ?? openDraft(cell);
+		if (draft?.control.kind === 'switch' && !isChanged(draft)) change(cell, draft.start !== true);
+	}
+
+	// A changed popover stays open on an outside press, except when moving to the docked sheet.
+	function pressed(event: PointerEvent) {
+		if (openId === null || !(event.target instanceof Element)) return;
+		if (event.target.closest('.cfm-pop, .cfm-cell')) return;
+		if (event.target.closest('.cfm-sheet') || !isChanged(cells[openId]?.draft)) openId = null;
+	}
+
+	// Escape cancels a draft only inside its popover. A modal sheet handles its own Escape.
+	function escaped(event: KeyboardEvent) {
+		if (event.key !== 'Escape' || event.defaultPrevented || openId === null || (narrow.current && row)) return;
+		if (event.target instanceof Element && event.target.closest('.cfm-pop')) cancel(openId);
+		else openId = null;
 	}
 
 	// ---------------------------------------------------------------------------
@@ -203,213 +295,109 @@
 		const button = data.snapshotButton;
 		if (!button) return '';
 		const last = button.last ? `Last snapshot ${utc(button.last)}.` : 'No snapshot yet.';
-		return button.error ? `${last} The last upload failed: ${button.error}` : last;
+		const failed = button.error ? ` The last upload failed: ${button.error}` : '';
+		return `${last}${failed} ${
+			button.slug
+				? `It replaces the artifact ${button.slug}; each save of this page makes one too.`
+				: 'No snapshot slug is set: the button makes a new artifact, and a save makes none.'
+		}`;
 	});
-	const levels = $derived(data.choices?.levels ?? []);
+	const anchors = $derived(groups.filter((group) => !group.sub));
 </script>
 
-{#snippet head(id: SectionId, label: string)}
-	<h2>
-		<button type="button" class="cfg-open" aria-expanded={opened[id]} onclick={() => (opened[id] = !opened[id])}
-			>{label}</button
-		>
-	</h2>
-{/snippet}
-
-{#snippet table(heads: readonly string[], body: Snippet)}
-	<div class="cfg-scroll">
-		<table class="cfg-table">
-			<thead>
-				<tr>
-					{#each heads as cell (cell)}<th scope="col">{cell}</th>{/each}
-				</tr>
-			</thead>
-			<tbody>{@render body()}</tbody>
-		</table>
-	</div>
-{/snippet}
+<svelte:window onpointerdown={pressed} onkeydown={escaped} onhashchange={() => void reveal()} />
 
 <main class="cfg">
-	<p class="cfg-facts">
-		<span>Host <strong>{data.host}</strong></span>
-		<span>Inventory read {data.time}</span>
-		{#each data.hosts as host (host.name)}
-			{#if 'url' in host}
-				<span
-					>Other host <a href={host.url} rel="noopener noreferrer" data-sveltekit-reload><strong>{host.name}</strong></a
-					></span
-				>
-			{:else if host.state !== 'ok'}
-				<span
-					>Other host <strong>{host.name}</strong>: no snapshot ({host.state === 'archived'
-						? 'archived'
-						: 'not in this store'})</span
-				>
-			{:else}
-				<span
-					>Other host <a href="/v/{host.slug}" data-sveltekit-reload><strong>{host.name}</strong></a> snapshot {host.time
-						? utc(host.time)
-						: 'time unknown'}</span
-				>
-			{/if}
-		{/each}
-	</p>
-	<nav class="cfg-toc" aria-label="Page sections">
-		{#each SECTIONS as section (section.id)}<a href="#{section.id}">{section.label}</a>{/each}
-	</nav>
-	{#if data.note}<p class="cfg-alert">{data.note}</p>{/if}
-	{#if reloadNote}<p class="cfg-alert" role="status">{reloadNote}</p>{/if}
-	{#if data.edit && data.snapshotButton}
-		{@const button = data.snapshotButton}
-		<div class="cfg-snapshot">
-			<button type="button" id="cfg-snapshot" disabled={snapBusy} onclick={snapshot}>Save snapshot</button>
-			<p class="cfg-note" id="cfg-snapshot-note" role="status">
-				{#if snapText !== null}
-					{snapText}
-				{:else if button.slug}
-					{snapState} It replaces the artifact <code>{button.slug}</code>; each save of this page makes one too.
+	<header class="cfm-top">
+		<h1>Configuratr</h1>
+		<p>
+			<span>Host <strong>{data.host}</strong></span>
+			<span>Inventory read {data.time}</span>
+			{#each data.hosts as host (host.name)}
+				{#if 'url' in host}
+					<span>Other host <a href={host.url} rel="noopener noreferrer" data-sveltekit-reload>{host.name}</a></span>
+				{:else if host.state !== 'ok'}
+					<span>Other host {host.name}: no snapshot ({host.state === 'archived' ? 'archived' : 'not in this store'})</span>
 				{:else}
-					{snapState} No snapshot slug is set: the button makes a new artifact, and a save makes none.
+					<span
+						>Other host <a href="/v/{host.slug}" data-sveltekit-reload>{host.name}</a>, snapshot {host.time ? utc(host.time) : 'time unknown'}</span
+					>
 				{/if}
-			</p>
-		</div>
+			{/each}
+		</p>
+		{#if data.edit && data.snapshotButton}
+			<button type="button" class="cfm-btn" title={snapState} disabled={snapBusy} onclick={snapshot}>Save snapshot</button>
+		{/if}
+	</header>
+	{#if snapText !== null}<p class="cfm-note" role="status">{snapText}</p>{/if}
+	{#if !data.edit}<p class="cfm-note">Edits work only on the local address of Servr. This page is read-only.</p>{/if}
+	{#if data.note}<p class="cfm-alert">{data.note}</p>{/if}
+	{#if data.inventoryError}<p class="cfm-alert" role="status">{data.inventoryError}</p>{/if}
+	{#if data.catalog !== 'ok'}<p class="cfm-alert">The catalog config/catalog.json is {data.catalog}.</p>{/if}
+	{#if alert}
+		<p class="cfm-alert" role="alert">
+			{alert}
+			{#if waitingSkills.length || rechecking.size}<button type="button" class="cfm-btn" disabled={reading} onclick={editing.recheck}>Reload</button>{/if}
+		</p>
 	{/if}
+	{#if gone.length}
+		<p class="cfm-alert" role="alert">
+			Drafts gone, because the page cannot write these cells any more: {gone.join(', ')}.
+			<button type="button" class="cfm-btn" onclick={() => (gone = [])}>Close</button>
+		</p>
+	{/if}
+	{#if missing.length}
+		<p class="cfm-alert" role="alert">
+			Save result unknown: {missing.map((item) => item.name).join(', ')}.
+			<button type="button" class="cfm-btn" disabled={reading} onclick={editing.recheck}>Reload</button>
+		</p>
+	{/if}
+	<nav class="cfm-jump" aria-label="Groups of the matrix">
+		{#each anchors as group (group.id)}<a href="#{group.id}">{group.title}</a>{/each}
+	</nav>
 
-	{#key generation}
-		<section class="cfg-section" id="modules">
-			{@render head('modules', 'Modules')}
-			{#if opened.modules}
-				{#if data.inventoryError}<p class="cfg-alert" role="status">{data.inventoryError}</p>{/if}
-				{#if data.catalog !== 'ok'}<p class="cfg-alert">The catalog config/catalog.json is {data.catalog}.</p>{/if}
-				{#each data.groups as group, index (index)}
-					<section class="cfg-group" id="group-{group.id ?? ''}">
-						<h3>{group.title ?? ''}</h3>
-						{#snippet rows()}
-							{#each group.items as item (item.name)}
-								<tr>
-									<td><a href="#{item.explain}">{item.title}</a> <code>{item.name}</code></td>
-									<td><span class="cfg-state cfg-{item.kind}">{item.state}</span></td>
-									<td>{item.installed ?? ''}</td>
-									<td>{item.pinned ?? ''}</td>
-								</tr>
-							{/each}
-						{/snippet}
-						{@render table(['Item', 'State', 'Installed', 'Pinned'], rows)}
-					</section>
-				{/each}
-			{/if}
-		</section>
+	<div class="cfm-split" class:cfm-docked={row !== null}>
+		<Matrix {groups} harnesses={data.harnesses} labels={data.harnessLabels} {selected} {editing} onOpen={openCell} onClose={() => (openId = null)} onSelect={select} />
+		{#if row}
+			<Sheet
+				{row}
+				{tab}
+				modal={narrow.current}
+				{readBack}
+				harnesses={data.harnesses}
+				labels={data.harnessLabels}
+				{editing}
+				explanations={data.explanations}
+				{explained}
+				onTab={(next) => (tab = next)}
+				onClose={closeSheet}
+			/>
+		{/if}
+	</div>
 
-		<section class="cfg-section" id="settings">
-			{@render head('settings', 'Settings')}
-			{#if opened.settings}
-				{#if data.edit}
-					<p class="cfg-note cfg-edit-note">
-						A harness reads its settings at start, so a new session gets the change. Claude Code also applies most
-						keys to a running session; it reads <code>model</code> and <code>modelSettings</code> only at start. Review
-						shows the changed entry; on Save, Servr keeps a backup copy beside the file
-						(<code>&lt;name&gt;.bak-&lt;time&gt;</code>) and then replaces the file in one step. <code>packages</code>,
-						<code>extensions</code>, <code>skills</code> and <code>enabledPlugins</code> load code at the next start,
-						so they stay read-only here; the boxes of the Skills section write single entries of <code>skills</code>.
-					</p>
-				{:else}
-					<p class="cfg-note">Edits work only on the local address of Servr.</p>
-				{/if}
-				<div class="cfg-cards" class:cfg-editing={data.edit}>
-					{#each data.settings as block (block.harness)}
-						<SettingsCard {block} edit={data.edit} {levels} {onReview} />
-					{/each}
-				</div>
-			{/if}
-		</section>
+	<details class="cfm-help">
+		<summary>How a save works</summary>
+		<ul>
+			<li>Save now writes one entry. Servr keeps a backup copy beside a settings file (<code>&lt;name&gt;.bak-&lt;time&gt;</code>), then replaces the file in one step.</li>
+			<li>A harness reads its settings at its start, so a new session gets the change.{#if 'claude' in data.harnessLabels}{' '}Claude Code applies most keys to a running session too, but not <code>model</code>.{/if}</li>
+			<li>
+				{#if linked.length}A skill of {linked.join(' or ')} is a link into the kit. Off removes the link and writes the name into an off record, so an install does not add the link again.{' '}{/if}For Pi, a save writes one <code>+</code> or <code>-</code> entry in the <code>skills</code> list of the profile.
+			</li>
+			{#if data.skillsOff}<li>{data.skillsOff}</li>{/if}
+			{#if data.edit && data.snapshotButton}<li>{snapState}</li>{/if}
+		</ul>
+	</details>
 
-		<section class="cfg-section" id="skills">
-			{@render head('skills', 'Skills')}
-			{#if opened.skills}
-				<SkillsTable
-					skills={data.skills}
-					labels={data.harnessLabels}
-					version={data.edit ? (data.skillsVersion ?? null) : null}
-					skillsOff={data.skillsOff ?? null}
-					onReview={onSkills}
-				/>
-			{/if}
-		</section>
-
-		<section class="cfg-section" id="models">
-			{@render head('models', 'Models')}
-			{#if opened.models}
-				<p class="cfg-note">
-					The Herdr roles come from <code>{data.modelsFile.path}</code>{data.modelsFile.state === 'ok'
-						? ''
-						: `: the file is ${data.modelsFile.state}`}.
-				</p>
-				{#snippet modelRows()}
-					{#each data.models as row, index (index)}
-						<tr>
-							<td>{row.source}</td>
-							<td>{row.role}</td>
-							<td><a href="#{row.explain}">{row.harness ?? ''}</a></td>
-							<td>{#if row.model === null}<span class="cfg-none">not set</span>{:else}<code>{row.model}</code>{/if}</td>
-							<td>{row.thinking ?? ''}</td>
-						</tr>
-					{/each}
-				{/snippet}
-				{@render table(['Source', 'Role', 'Harness', 'Model', 'Thinking'], modelRows)}
-				{#if data.edit && data.modelsFile.state === 'ok' && data.choices}
-					<div class="cfg-edits">
-						<HerdrForm
-							kind="cell"
-							choices={data.choices}
-							labels={data.harnessLabels}
-							current={data.modelsFile.current ?? []}
-							{onReview}
-						/>
-						<HerdrForm
-							kind="slot"
-							choices={data.choices}
-							labels={data.harnessLabels}
-							current={data.modelsFile.current ?? []}
-							{onReview}
-						/>
-					</div>
-					<p class="cfg-note">
-						Slot 1 wins over the reviewer cell of the same harness (and Claude account); slots 2 to 4 are extra
-						reviewer inputs. A new Herdr pane reads the table at its start.
-					</p>
-				{/if}
-			{/if}
-		</section>
-
-		<section class="cfg-section" id="explanations">
-			{@render head('explanations', 'Explanations')}
-			{#if opened.explanations}
-				{#each data.explanations as item (item.id)}
-					<Explanation
-						{item}
-						open={explainOpen[item.id] ?? false}
-						state={explained[item.id]}
-						onToggle={() => openExplanation(item.id, !(explainOpen[item.id] ?? false))}
-					/>
-				{/each}
-			{/if}
-		</section>
-	{/key}
-
-	{#if data.edit}
-		<dialog id="cfg-review" class="cfg-review" aria-labelledby="cfg-review-title" bind:this={dialog} onclose={closed}>
-			<h2 id="cfg-review-title">Review the change</h2>
-			<p class="cfg-path"><code id="cfg-review-path">{view.path}</code></p>
-			<pre id="cfg-review-diff" class="cfg-diff" hidden={view.lines.length === 0}>{#each view.lines as [sign, text], index (index)}<span
-						class={sign === '+' ? 'cfg-add' : 'cfg-del'}>{`${sign} ${text}\n`}</span
-					>{/each}</pre>
-			<p id="cfg-review-note" role="status">{view.note}</p>
-			<div class="cfg-review-actions">
-				<button type="button" id="cfg-confirm" hidden={view.pending === null} disabled={saving} onclick={confirm}
-					>Save</button
-				>
-				<button type="button" id="cfg-cancel" onclick={() => dialog?.close()}>Close</button>
-			</div>
-		</dialog>
+	{#if notices.latest || readBack}
+		{@const notice = notices.latest}
+		<div
+			class="cfm-toast"
+			class:cfm-ok={notice?.kind === 'saved'}
+			class:cfm-error={notice?.kind === 'partial'}
+			role={notice?.kind === 'partial' ? 'alert' : 'status'}
+		>
+			<span>{notice?.kind === 'saved' ? '✓ ' : ''}{notice?.note} {readBack}</span>
+			<button type="button" class="cfm-btn" onclick={dismiss}>Close</button>
+		</div>
 	{/if}
 </main>

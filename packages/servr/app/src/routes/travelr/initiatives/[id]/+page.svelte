@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { privateTitle } from '../../../../lib/client/session-guard.ts';
 	import { plural, stateMeta } from '../../../../lib/travelr/format.ts';
 	import InitiativeTree from '../../../../lib/travelr/components/InitiativeTree.svelte';
 	import '../../../../lib/travelr/travelr.css';
@@ -7,7 +8,7 @@
 </script>
 
 <svelte:head>
-	<title>{data.tree.ok ? data.tree.value.initiative.name : data.id} - Travelr - servr</title>
+	<title>{privateTitle(`${data.tree.ok ? data.tree.value.initiative.name : data.id} - Travelr - servr`)}</title>
 </svelte:head>
 
 <a class="back-link" href="/travelr">&larr; Back to Travelr overview</a>

@@ -11,7 +11,12 @@ check treats each listed path as absent and prints one line for each finding:
   python-unparsed      a kept Python file does not parse, so its imports were not read;
   names-removed-path   a code file (*.py, *.sh, a JS/TS/Svelte file, *.json, a Python script) names a listed
                        path: by its full path, by the distinctive base name of a removed file, by a /static/<name>
-                       URL of a removed file, or by the distinctive last segment of a listed folder.
+                       URL of a removed file, or by the distinctive last segment of a listed folder;
+  names-harness        a kept text file (no NUL byte in its first 8192 bytes) holds a pattern of the word list
+                       (default: <list>-words.txt beside the list when present); one finding per file and word pattern,
+                       at its first matching line; a pattern with no unescaped uppercase letter matches without case,
+                       and a pattern with an uppercase letter matches with case. The edition list, allow list and word
+                       list files themselves are not scanned for names-harness.
 A base name of a removed file is distinctive when no kept file has the same base name and its stem is not a
 generic one (index, main, README, ...): a generic or shared name cannot be told apart from the kept file. In a
 listed folder only code and style files count (CODE_SUFFIXES): its data files (fixtures, notes) carry names such
@@ -21,12 +26,18 @@ is a compound name (it holds - or _), no kept path has a folder or file of that 
 a plain word such as agy or chat is also the name of a harness or a feature in kept text.
 Report mode is the default: the check prints the findings and a count, and exits 0. With --fail, it exits 1 when
 any finding is not covered by the allow list (default: <list>-allow.txt beside the list when present) or when an
-allow entry matches no finding (stale-allow). With --allow-listed, listed-path-exists is omitted only when every
-entry of the list is present (a full source tree); a tree where some entries are present and others are absent
-still reports each present entry. With --source <commit>, the files of removed folders are read
-from Git at that commit so name and import scans still find them on a reduced tree. It exits 2 for a missing root,
-list, allow file or source commit, and for an invalid or unclear entry (including glob characters or a directory
-entry without a trailing /).
+allow entry matches no finding (stale-allow), except for kinds in REPORT_ONLY_KINDS (and stale-allow entries of those
+kinds), which are printed and counted without failing --fail. The target of an entry for the base name of a file in a
+listed folder may name that folder: <name>@<folder>/. Such an entry is not stale only when the check runs without
+--source and does not know the files of that folder (a reduced tree): the check cannot look for that name. It waits
+only when <name> is a code file (CODE_SUFFIXES), the named kept file is in the files that the name scan read, and the
+file holds /static/<name> as a URL, or <name> is a distinctive base name and the file holds that name as a word. Each
+other entry is judged, and with --source each entry is judged. With --allow-listed, listed-path-exists is omitted only
+when every entry of the list is present (a full source tree); a tree where some entries are present and others are
+absent still reports each present entry. With --source <commit>, the files of removed folders are read from Git at
+that commit so name and import scans still find them on a reduced tree. It exits 2 for a missing root, list, allow
+file, word list or source commit, and for an invalid or unclear entry (including glob characters, a directory entry
+without a trailing /, or a bad word pattern).
 
 The files are the tracked and the untracked, not ignored files when the root is a Git work tree, else each file
 under the root except .git, node_modules, build output and .local. A file that is a link to a place outside the
@@ -39,10 +50,15 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LIST = ROOT / "scripts" / "editions" / "core.txt"
-ALLOW_KINDS = {"names-removed-path", "python-import", "js-import"}
+ALLOW_KINDS = {"names-removed-path", "python-import", "js-import", "names-harness"}
+# Finding kinds (and their stale-allow entries) printed and counted without failing --fail.
+# Phase 4 removes "names-harness" from this set to turn the word check into a gate.
+REPORT_ONLY_KINDS = frozenset({"names-harness"})
+TEXT_CHECK_BYTES = 8192
 GLOB_CHARS = frozenset("*?[")
 SKIP_DIRS = {".git", "node_modules", ".local", "__pycache__", ".svelte-kit", "build"}
 JS_SUFFIXES = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".jsx", ".svelte")
@@ -52,7 +68,10 @@ CODE_SUFFIXES = NAME_SUFFIXES + (".css",)
 # Stems that many folders use: a removed file with such a name is not matched by its base name.
 GENERIC_STEMS = {"index", "main", "readme", "__init__", "__main__", "package", "tsconfig", "config", "setup",
                  "utils", "util", "types", "test", "tests", "conftest", "license", "changelog", "agents",
-                 "skill", "mod", "lib", "app", "server", "client", "data", "fixtures"}
+                 "skill", "mod", "lib", "app", "server", "client", "data", "fixtures",
+                 # The file and folder names of the Claude Code plugin format, which kept code also reads in other
+                 # plugins (the AWS clone of scripts/kit_aws.py), and claude-code, the harness name in kept records.
+                 "hooks", "marketplace", ".mcp", ".claude-plugin", "claude-code"}
 RESOLVE_SUFFIXES = ("", ".ts", ".js", ".mjs", ".cjs", ".mts", ".cts", ".tsx", ".jsx", ".svelte", ".json")
 # A .js specifier of TypeScript names the .ts file.
 SWAP_SUFFIXES = {".js": (".ts", ".tsx"), ".mjs": (".mts",), ".cjs": (".cts",)}
@@ -131,6 +150,51 @@ def default_allow_path(list_path):
     return candidate if candidate.is_file() else None
 
 
+def default_words_path(list_path):
+    """The sibling <stem>-words<suffix> file beside list_path when it exists, else None."""
+    path = Path(list_path)
+    candidate = path.with_name(f"{path.stem}-words{path.suffix}")
+    return candidate if candidate.is_file() else None
+
+
+def compile_word(expr, path="<words>", number=0):
+    """Compile one word-list regular expression.
+
+    A pattern with no unescaped uppercase letter matches without case; a pattern with an uppercase letter matches with
+    case. Raises ListError when the expression holds whitespace or #, or is not a valid regular expression.
+    """
+    where = "%s:%d: " % (path, number) if number else ""
+    if not expr or any(ch.isspace() for ch in expr) or "#" in expr:
+        raise ListError("%sword pattern must not hold whitespace or #: %s" % (where, expr))
+    unescaped = re.sub(r"\\.", "", expr)
+    flags = 0 if any(ch.isupper() for ch in unescaped) else re.IGNORECASE
+    try:
+        return re.compile(expr, flags)
+    except Exception as error:
+        # Broad catch: the exception types that re.compile raises for a bad pattern vary.
+        raise ListError("%sinvalid word pattern %s: %s" % (where, expr, error)) from error
+
+
+def read_words(path):
+    """Word-list entries as (pattern text, compiled regex) tuples. Raises ListError for a missing file or bad line."""
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as error:
+        detail = error.strerror if isinstance(error, OSError) and error.strerror else str(error)
+        raise ListError("cannot read the word list %s: %s" % (path, detail)) from error
+    entries = []
+    seen = set()
+    for number, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line in seen:
+            raise ListError("%s:%d: duplicate word pattern: %s" % (path, number, line))
+        seen.add(line)
+        entries.append((line, compile_word(line, path, number)))
+    return entries
+
+
 def source_tree_files(repo, commit):
     """Repository-relative POSIX paths of all blobs in `commit` from `repo`. Raises ListError on Git failure."""
     result = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "-z", "--name-only", commit],
@@ -156,16 +220,66 @@ def finding_targets(kind, detail):
     """The target values that an allow entry may match for a finding."""
     if kind == "names-removed-path":
         if " (by the name " in detail and detail.endswith(")"):
-            _, _, rest = detail.partition(" (by the name ")
-            return {rest[:-1]}
+            entry, _, rest = detail.partition(" (by the name ")
+            # The base name alone, or with its listed folder: <name>@<folder>/.
+            return {rest[:-1]} | ({rest[:-1] + "@" + entry} if entry.endswith("/") else set())
+        return {detail}
+    if kind == "names-harness":
         return {detail}
     if kind in ("python-import", "js-import"):
         return {detail.split()[0]} if detail else set()
     return set()
 
 
-def apply_allow(findings, allow_entries):
-    """Split findings into (active, allowed); an allow entry that matches nothing adds a stale-allow finding."""
+def is_report_only(finding):
+    """True when a finding is printed and counted without failing --fail."""
+    kind, _path, _line, detail = finding
+    if kind in REPORT_ONLY_KINDS:
+        return True
+    if kind == "stale-allow" and detail and detail.split(None, 1)[0] in REPORT_ONLY_KINDS:
+        return True
+    return False
+
+
+def blocking_findings(findings):
+    """The active findings that fail --fail (everything outside REPORT_ONLY_KINDS)."""
+    return [finding for finding in findings if not is_report_only(finding)]
+
+
+def waits(root, unknown, scanned, kind, a_file, target):
+    """True when an unmatched names-removed-path entry <name>@<folder>/ may still match: the folder is unknown,
+    <name> is a code file (CODE_SUFFIXES), the kept file a_file is in the name scan of check() (scanned, a Scanned),
+    and either a_file holds /static/<name> as a URL, or <name> is a distinctive base name (distinctive_base) and
+    a_file holds <name> as a word."""
+    if not unknown or root is None or scanned is None or kind != "names-removed-path":
+        return False
+    name, sep, folder = target.partition("@")
+    base = PurePosixPath(name)
+    if not sep or folder not in unknown or base.name != name or not base.stem or base.suffix not in CODE_SUFFIXES:
+        return False
+    if a_file not in scanned.files:
+        return False
+    path = Path(root).resolve() / a_file
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    url_literal, url_pattern = static_url(name)
+    if url_literal in text and url_pattern.search(text) is not None:
+        return True
+    if not distinctive_base(name, scanned.kept_bases):
+        return False
+    literal, pattern = word(name)
+    return literal in text and pattern.search(text) is not None
+
+
+def apply_allow(findings, allow_entries, unknown=None, root=None, scanned=None):
+    """Split findings into (active, allowed); an allow entry that matches nothing adds a stale-allow finding.
+
+    unknown: None, or the listed folders whose files the check does not know (unknown_folders); root: the checked
+    tree; scanned: the Scanned of scan() for that tree. An unmatched names-removed-path entry with the target
+    <name>@<folder>/ of such a folder is then not stale when it may still match (waits), because the check could not
+    look for the name. Without scanned, no entry waits."""
     if not allow_entries:
         return list(findings), []
     used = set()
@@ -181,7 +295,7 @@ def apply_allow(findings, allow_entries):
         else:
             active.append(finding)
     for idx, (a_file, a_kind, a_target, _) in enumerate(allow_entries):
-        if idx not in used:
+        if idx not in used and not waits(root, unknown, scanned, a_kind, a_file, a_target):
             active.append(("stale-allow", a_file, None, "%s %s matches no finding" % (a_kind, a_target)))
     return active, allowed
 
@@ -352,8 +466,19 @@ def word(text):
     return text, re.compile(r"(?<![\w.-])%s(?![\w.-])" % re.escape(text))
 
 
+def static_url(name):
+    """(literal, regex) for a /static/<name> URL of a removed file."""
+    return "/static/" + name, re.compile(r"/static/%s(?![\w.-])" % re.escape(name))
+
+
 def distinctive(stem, kept_names):
     return stem.lower() not in GENERIC_STEMS and stem not in kept_names
+
+
+def distinctive_base(base, kept_bases):
+    """True when the base name of a removed file is matched as a word: its stem is not generic and no kept file has
+    the same base name."""
+    return distinctive(PurePosixPath(base).stem, set()) and base not in kept_bases
 
 
 def entry_patterns(entries, files, kept):
@@ -367,8 +492,8 @@ def entry_patterns(entries, files, kept):
         removed = [path] if not entry.endswith("/") else [
             name for name in files if name.startswith(entry) and name.endswith(CODE_SUFFIXES)]
         for base in sorted({PurePosixPath(name).name for name in removed}):
-            patterns.append((base, ("/static/" + base, re.compile(r"/static/%s(?![\w.-])" % re.escape(base)))))
-            if distinctive(PurePosixPath(base).stem, set()) and base not in kept_bases:
+            patterns.append((base, static_url(base)))
+            if distinctive_base(base, kept_bases):
                 patterns.append((base, word(base)))
         last = PurePosixPath(path).name
         if entry.endswith("/") and re.search(r"[-_]", last) and distinctive(last, kept_segments):
@@ -394,11 +519,62 @@ def name_findings(root, name, patterns):
     return findings
 
 
-def check(root, entries, *, allow_listed=False, source_files=None):
+def read_text_file(path):
+    """UTF-8 text of path when it is a text file (no NUL byte in the first TEXT_CHECK_BYTES bytes), else None."""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if b"\x00" in raw[:TEXT_CHECK_BYTES]:
+        return None
+    return raw.decode("utf-8", errors="replace")
+
+
+def word_findings(root, name, words):
+    """One names-harness finding per matching word pattern in a kept text file, at its first matching line."""
+    text = read_text_file(root / name)
+    if text is None:
+        return []
+    lines = text.splitlines()
+    findings = []
+    for expr, pattern in words:
+        for number, line in enumerate(lines, 1):
+            if pattern.search(line):
+                findings.append(("names-harness", name, number, expr))
+                break
+    return findings
+
+
+def _relative_if_inside(root, path):
+    """Repository-relative POSIX path when path lies inside root, else None."""
+    if path is None:
+        return None
+    try:
+        return Path(path).resolve().relative_to(root).as_posix()
+    except (OSError, ValueError):
+        return None
+
+
+class Scanned(NamedTuple):
+    """What the name scan of check() read: files, the kept files scanned for names; kept_bases, the base names of
+    all kept files."""
+    files: frozenset
+    kept_bases: frozenset
+
+
+def check(root, entries, *, allow_listed=False, source_files=None, words=None, skip_words=None):
     """The findings of the tree at root without the listed paths: (kind, path, line or None, detail) tuples."""
+    return scan(root, entries, allow_listed=allow_listed, source_files=source_files,
+                words=words, skip_words=skip_words)[0]
+
+
+def scan(root, entries, *, allow_listed=False, source_files=None, words=None, skip_words=None):
+    """(findings, Scanned): the findings of check() and the files that its name scan read."""
     root = Path(root).resolve()
     files = tree_files(root)
     validate_entries(root, entries, files, source_files=source_files)
+    compiled_words = [(item, compile_word(item)) if isinstance(item, str) else item for item in (words or ())]
+    skipped_words = set(skip_words or ())
     findings = []
     present_entries = []
     for entry in entries:
@@ -416,6 +592,7 @@ def check(root, entries, *, allow_listed=False, source_files=None):
     all_files = set(known_files) | {entry for entry in entries if not entry.endswith("/")}
     kept_names, all_names = module_names(kept), module_names(all_files)
     patterns = entry_patterns(entries, known_files, kept)
+    scanned = set()
     for name in kept:
         path = root / name
         script = "." not in PurePosixPath(name).name and is_python_script(path)
@@ -425,7 +602,20 @@ def check(root, entries, *, allow_listed=False, source_files=None):
             findings += js_findings(root, name, kept_files, entries)
         if name.endswith(NAME_SUFFIXES) or script:
             findings += name_findings(root, name, patterns)
-    return findings
+            scanned.add(name)
+        if compiled_words and name not in skipped_words:
+            findings += word_findings(root, name, compiled_words)
+    return findings, Scanned(frozenset(scanned), frozenset(PurePosixPath(name).name for name in kept))
+
+
+def unknown_folders(root, entries, source_files=None):
+    """The listed folders whose files the check does not know: those with no file in the tree, in a run without
+    --source (a reduced tree). With source_files (--source), the empty set: each allow entry is judged, also for a
+    folder that the source commit lacks."""
+    if source_files is not None:
+        return set()
+    files = tree_files(Path(root).resolve())
+    return {entry for entry in entries if entry.endswith("/") and not any(name.startswith(entry) for name in files)}
 
 
 def summary_line(active, allowed_count, entry_count, *, fail=False, root=None, source=None):
@@ -433,12 +623,14 @@ def summary_line(active, allowed_count, entry_count, *, fail=False, root=None, s
     counts = {}
     for kind, *_ in active:
         counts[kind] = counts.get(kind, 0) + 1
+    report_only_count = len(active) - len(blocking_findings(active))
     mode = "fail" if fail else "report"
+    report_note = " (%d report-only)" % report_only_count if report_only_count else ""
     allowed_note = ", %d allowed" % allowed_count if allowed_count else ""
     where = " in %s" % root if root is not None else ""
     source_note = " (source %s)" % source[:7] if source else ""
-    return "edition check (%s): %d finding(s)%s for %d list entries%s%s%s" % (
-        mode, len(active), allowed_note, entry_count, where, source_note,
+    return "edition check (%s): %d finding(s)%s%s for %d list entries%s%s%s" % (
+        mode, len(active), report_note, allowed_note, entry_count, where, source_note,
         "".join("; %s %d" % item for item in sorted(counts.items())))
 
 
@@ -449,8 +641,11 @@ def main(argv=None):
     parser.add_argument("--allow", default=None,
                         help="the allow list (default: <list>-allow.txt beside --list when present)")
     parser.add_argument("--no-allow", action="store_true", help="ignore any default allow list")
+    parser.add_argument("--words", default=None,
+                        help="the harness word list (default: <list>-words.txt beside --list when present)")
+    parser.add_argument("--no-words", action="store_true", help="ignore any default word list")
     parser.add_argument("--fail", action="store_true",
-                        help="exit 1 when an unallowed finding or a stale allow entry exists")
+                        help="exit 1 when an unallowed finding or a stale allow entry exists, except report-only kinds")
     parser.add_argument("--allow-listed", action="store_true",
                         help="omit listed-path-exists only when every entry of the list is present (a full source tree)")
     parser.add_argument("--source", default=None,
@@ -464,27 +659,44 @@ def main(argv=None):
         return 2
     try:
         entries = read_list(args.list)
+        default_allow = default_allow_path(args.list)
         if args.no_allow:
+            allow_path = None
             allow_entries = []
         elif args.allow is not None:
-            allow_entries = read_allow(args.allow)
+            allow_path = Path(args.allow)
+            allow_entries = read_allow(allow_path)
         else:
-            candidate = default_allow_path(args.list)
-            allow_entries = read_allow(candidate) if candidate is not None else []
+            allow_path = default_allow
+            allow_entries = read_allow(allow_path) if allow_path is not None else []
+        default_words = default_words_path(args.list)
+        if args.no_words:
+            words_path = None
+            words = []
+        elif args.words is not None:
+            words_path = Path(args.words)
+            words = read_words(words_path)
+        else:
+            words_path = default_words
+            words = read_words(words_path) if words_path is not None else []
+        skip_words = {rel for p in (args.list, allow_path, default_allow, words_path, default_words)
+                      if (rel := _relative_if_inside(root, p) or _relative_if_inside(ROOT, p)) is not None}
         source_files = None
         if args.source is not None:
             source_repo = Path(args.source_repo).resolve() if args.source_repo else (
                 root if (root / ".git").exists() else ROOT)
             source_files = source_tree_files(source_repo, args.source)
-        findings = check(root, entries, allow_listed=args.allow_listed, source_files=source_files)
+        findings, scanned = scan(root, entries, allow_listed=args.allow_listed, source_files=source_files,
+                                 words=words, skip_words=skip_words)
+        unknown = unknown_folders(root, entries, source_files)
     except ListError as error:
         print("edition check: %s" % error, file=sys.stderr)
         return 2
-    active, allowed = apply_allow(findings, allow_entries)
+    active, allowed = apply_allow(findings, allow_entries, unknown, root, scanned)
     for kind, name, line, detail in active:
         print("%s %s%s %s" % (kind, name, "" if line is None else ":%d" % line, detail))
     print(summary_line(active, len(allowed), len(entries), fail=args.fail, root=root, source=args.source))
-    return 1 if (args.fail and active) else 0
+    return 1 if (args.fail and blocking_findings(active)) else 0
 
 
 if __name__ == "__main__":

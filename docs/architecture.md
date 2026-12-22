@@ -3,6 +3,7 @@
 `docs/architecture.html` shows the environment that a selected Pi profile uses after installation.
 Git does not track the page: build it with `python3 scripts/architecture_build.py`, then open `docs/architecture.html` from disk in a browser. The page needs no server, network, font download or other file.
 A repository web view can show HTML source instead of the rendered page.
+The build follows the edition of the clone (the marker files that `packages/servr/server/edition.py` reads): a module of a harness that the edition leaves out, its links and each sentence about that harness stay out of the page.
 
 This is a runtime map, not a scan of your machine or an installer pipeline.
 The architecture page describes the resulting process, files and possible data recipients.

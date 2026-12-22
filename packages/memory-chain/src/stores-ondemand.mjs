@@ -29,10 +29,11 @@ const UNREAD = Symbol("unread");
  * The name rule of the wiki reader: a file or folder name below the vault root that holds one of these
  * characters gets no id, so the page is left out, never cut or rewritten. The characters: a control character
  * (Unicode Cc, line breaks included), a format character (Cf: zero-width and bidirectional marks), a surrogate,
- * a line or paragraph separator, a space other than U+0020 (Pi `read` changes U+00A0, U+2000-U+200A, U+202F,
- * U+205F and U+3000 to a plain space before it opens a path, so the id would name another file), and U+FFFD
- * (a name that is not valid UTF-8). Pi strips a leading `@` and expands a leading `~` only at the start of the
- * whole path, which is `~/` or `/` here, so a name that starts with them keeps its id.
+ * a line or paragraph separator, a space other than U+0020 (`read` of Pi before 1.11.0 changes U+00A0,
+ * U+2000-U+200A, U+202F, U+205F and U+3000 to a plain space before it opens a path, so the id would name another
+ * file), and U+FFFD (a name that is not valid UTF-8). Pi expands a leading `~`, and Pi before 1.11.0 strips a
+ * leading `@`, only at the start of the whole path, which is `~/` or `/` here, so a name that starts with them
+ * keeps its id.
  */
 export const UNSAFE_WIKI_NAME = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\uFFFD]|(?! )\p{Zs}/u;
 

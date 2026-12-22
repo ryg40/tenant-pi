@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -9,6 +10,8 @@ import commandRules from "../extensions/command-rules/index.ts";
 const REASON = COMMAND_RULES["find / *"].reason;
 const SECRET = COMMAND_RULES.env.reason;
 const HOOK = fileURLToPath(new URL("../claude-code/scripts/pre-tool-use.mjs", import.meta.url));
+// The core edition has no Claude Code plugin: the tests then check the Pi extension only.
+const HAS_HOOK = existsSync(HOOK);
 
 /** A Pi mock that hands over the first tool_call handler: the command guard. /bash-mode registers after it. */
 function guardMock(take: (fn: unknown) => void): ExtensionAPI {
@@ -56,9 +59,11 @@ test("both harnesses deny credsync approval with usual command prefixes", async 
 	]) {
 		const result = await handler!({ toolName: "bash", input: { command } }) as { block: boolean };
 		assert.equal(result?.block, true, command);
-		const hook = runHook(JSON.stringify({ tool_name: "Bash", tool_input: { command } }));
-		assert.equal(hook.status, 0);
-		assert.equal(JSON.parse(hook.stdout).hookSpecificOutput.permissionDecision, "deny", command);
+		if (HAS_HOOK) {
+			const hook = runHook(JSON.stringify({ tool_name: "Bash", tool_input: { command } }));
+			assert.equal(hook.status, 0);
+			assert.equal(JSON.parse(hook.stdout).hookSpecificOutput.permissionDecision, "deny", command);
+		}
 	}
 });
 
@@ -77,9 +82,11 @@ test("both harnesses allow credsync run, credsync-status and command mentions", 
 		"env -i echo credsync allow",
 	]) {
 		assert.equal(await handler!({ toolName: "bash", input: { command } }), undefined, command);
-		const hook = runHook(JSON.stringify({ tool_name: "Bash", tool_input: { command } }));
-		assert.equal(hook.status, 0);
-		assert.deepEqual(JSON.parse(hook.stdout), {}, command);
+		if (HAS_HOOK) {
+			const hook = runHook(JSON.stringify({ tool_name: "Bash", tool_input: { command } }));
+			assert.equal(hook.status, 0);
+			assert.deepEqual(JSON.parse(hook.stdout), {}, command);
+		}
 	}
 });
 
@@ -97,8 +104,10 @@ test("both harnesses deny an AWS CLI read of a Secrets Manager secret value", as
 	]) {
 		const result = await handler!({ toolName: "bash", input: { command } }) as { block: boolean };
 		assert.equal(result?.block, true, command);
-		const hook = runHook(JSON.stringify({ tool_name: "Bash", tool_input: { command } }));
-		assert.equal(JSON.parse(hook.stdout).hookSpecificOutput.permissionDecision, "deny", command);
+		if (HAS_HOOK) {
+			const hook = runHook(JSON.stringify({ tool_name: "Bash", tool_input: { command } }));
+			assert.equal(JSON.parse(hook.stdout).hookSpecificOutput.permissionDecision, "deny", command);
+		}
 	}
 });
 
@@ -114,8 +123,10 @@ test("both harnesses allow other Secrets Manager calls and mentions of the read"
 		'git commit -m "deny aws secretsmanager get-secret-value"',
 	]) {
 		assert.equal(await handler!({ toolName: "bash", input: { command } }), undefined, command);
-		const hook = runHook(JSON.stringify({ tool_name: "Bash", tool_input: { command } }));
-		assert.deepEqual(JSON.parse(hook.stdout), {}, command);
+		if (HAS_HOOK) {
+			const hook = runHook(JSON.stringify({ tool_name: "Bash", tool_input: { command } }));
+			assert.deepEqual(JSON.parse(hook.stdout), {}, command);
+		}
 	}
 });
 
@@ -143,13 +154,17 @@ test("both harnesses read shell words: quoted option operands and shell -c scrip
 	for (const command of denied) {
 		const result = await handler!({ toolName: "bash", input: { command } }) as { block: boolean };
 		assert.equal(result?.block, true, command);
-		const hook = runHook(JSON.stringify({ tool_name: "Bash", tool_input: { command } }));
-		assert.equal(JSON.parse(hook.stdout).hookSpecificOutput.permissionDecision, "deny", command);
+		if (HAS_HOOK) {
+			const hook = runHook(JSON.stringify({ tool_name: "Bash", tool_input: { command } }));
+			assert.equal(JSON.parse(hook.stdout).hookSpecificOutput.permissionDecision, "deny", command);
+		}
 	}
 	for (const command of allowed) {
 		assert.equal(await handler!({ toolName: "bash", input: { command } }), undefined, command);
-		const hook = runHook(JSON.stringify({ tool_name: "Bash", tool_input: { command } }));
-		assert.deepEqual(JSON.parse(hook.stdout), {}, command);
+		if (HAS_HOOK) {
+			const hook = runHook(JSON.stringify({ tool_name: "Bash", tool_input: { command } }));
+			assert.deepEqual(JSON.parse(hook.stdout), {}, command);
+		}
 	}
 });
 
@@ -157,7 +172,7 @@ function runHook(input: string) {
 	return spawnSync(process.execPath, [HOOK], { input, encoding: "utf8" });
 }
 
-test("the Claude Code hook denies a matching Bash call and fails open", () => {
+test("the Claude Code hook denies a matching Bash call and fails open", { skip: !HAS_HOOK && "no claude-code/ in this tree" }, () => {
 	const denied = runHook(JSON.stringify({ tool_name: "Bash", tool_input: { command: "find / -name x" } }));
 	assert.equal(JSON.parse(denied.stdout).hookSpecificOutput.permissionDecision, "deny");
 	assert.equal(JSON.parse(denied.stdout).hookSpecificOutput.permissionDecisionReason, REASON);

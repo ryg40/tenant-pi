@@ -1,48 +1,21 @@
-// Behavior 1: shadow on and shadow off deliver the same prompt, in the Pi entry and the Claude Code hook.
+// Behavior 1: shadow on and shadow off deliver the same prompt in the Pi entry (the Claude Code hook has its own test file).
 // Also: `off` works with a broken vendored helper, and sessions that are not primary prompts get no run.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { registerMemoryChain } from "../runtime.mjs";
 import { runShadow } from "../src/shadow.mjs";
-import { fakeOpenViking, sandbox, waitFor } from "./helpers.mjs";
+import { recordLines, sandbox, shadowBox as box, waitFor } from "./helpers.mjs";
 
 const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
 const SHARED = fileURLToPath(new URL("../../openviking-pi/shared", import.meta.url));
-const HOOK = join(PACKAGE, "scripts", "shadow-hook.mjs");
 const PROMPT = "how does the alpha build work";
 // The limit of a wait for the shadow record and its request. A wait ends at once when the event
 // happens; the long limit only lets a busy host start the run late.
 const EVENT_MS = 20_000;
-
-function recordLines(state) {
-	if (!existsSync(state)) return 0;
-	return readdirSync(state).reduce((sum, name) => sum + readFileSync(join(state, name), "utf8").trim().split("\n").length, 0);
-}
-
-async function box(t, mode) {
-	const server = await fakeOpenViking(t, () => ({ status: 200, json: { status: "ok", result: { entries: [] } } }));
-	return { ...sandbox(t, { base: server.base, mode }), server };
-}
-
-/** Run the hook script with `input` on standard input. */
-function runHook(script, env, input) {
-	return new Promise((resolve, reject) => {
-		// An async child: the fake server runs in this process and must answer while the hook runs.
-		const proc = spawn(process.execPath, [script], { env, stdio: ["pipe", "pipe", "pipe"] });
-		let stdout = "";
-		let stderr = "";
-		proc.stdout.on("data", (chunk) => { stdout += chunk; });
-		proc.stderr.on("data", (chunk) => { stderr += chunk; });
-		proc.on("error", reject);
-		proc.on("close", (status) => resolve({ status, stdout, stderr }));
-		proc.stdin.end(input);
-	});
-}
 
 for (const mode of ["shadow", "off"]) {
 	test(`Pi entry, mode ${mode}: the prompt and the system prompt stay as they are`, async (t) => {
@@ -67,25 +40,9 @@ for (const mode of ["shadow", "off"]) {
 			assert.equal(server.requests.length, 0);
 		}
 	});
-
-	test(`Claude Code hook, mode ${mode}: no output for the model and exit 0`, async (t) => {
-		const { env, project, state, server } = await box(t, mode);
-		const input = JSON.stringify({ hook_event_name: "UserPromptSubmit", prompt: PROMPT, cwd: project, session_id: "s1" });
-		const child = await runHook(HOOK, env, input);
-		assert.equal(child.status, 0);
-		assert.equal(child.stdout, "");
-		if (mode === "shadow") {
-			// The detached child of the hook writes the record after the hook exits.
-			assert.ok(await waitFor(() => recordLines(state) === 1, EVENT_MS), "one run for the prompt");
-			assert.ok(await waitFor(() => server.requests.length === 1, EVENT_MS), "one OpenViking request");
-		} else {
-			assert.equal(existsSync(state), false);
-			assert.equal(server.requests.length, 0);
-		}
-	});
 }
 
-test("off: a missing vendored helper leaves the hook silent and the Pi extension loaded", async (t) => {
+test("off: a missing vendored helper leaves the Pi extension loaded", async (t) => {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "memory-chain-copy-")));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const copy = join(root, "packages", "memory-chain");
@@ -93,10 +50,6 @@ test("off: a missing vendored helper leaves the hook silent and the Pi extension
 	cpSync(SHARED, join(root, "packages", "openviking-pi", "shared"), { recursive: true });
 	rmSync(join(root, "packages", "openviking-pi", "shared", "workspace-peer.mjs"));
 	const { env, project } = sandbox(t, { mode: "off" });
-	const child = await runHook(join(copy, "scripts", "shadow-hook.mjs"), env, JSON.stringify({ prompt: PROMPT, cwd: project }));
-	assert.equal(child.status, 0);
-	assert.equal(child.stdout, "");
-	assert.equal(child.stderr, "");
 	const runtime = await import(pathToFileURL(join(copy, "runtime.mjs")).href);
 	const handlers = {};
 	runtime.registerMemoryChain({ on: (name, handler) => { handlers[name] = handler; } }, { env, cwd: () => project });
@@ -126,19 +79,4 @@ test("a task session, a bypassed session and a Pi message that is not from the u
 		assert.equal(server.requests.length, 0, item.name);
 		assert.equal(recordLines(state), 0, item.name);
 	}
-});
-
-test("shadow: a hook input over 256 KiB starts no run and writes one line with a reason and no input", async (t) => {
-	const { env, project, state, server } = await box(t, "shadow");
-	const input = JSON.stringify({ prompt: `CAPMARK ${"x".repeat(300 * 1024)}`, cwd: project, session_id: "s1" });
-	const child = await runHook(HOOK, env, input);
-	assert.equal(child.status, 0);
-	assert.equal(child.stdout, "");
-	assert.ok(await waitFor(() => recordLines(state) === 1), "one record line");
-	assert.equal(server.requests.length, 0);
-	const raw = readdirSync(state).map((name) => readFileSync(join(state, name), "utf8")).join("");
-	assert.ok(!raw.includes("CAPMARK"));
-	const line = JSON.parse(raw.trim());
-	assert.equal(typeof line.reason, "string");
-	assert.ok(line.reason);
 });

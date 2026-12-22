@@ -4,7 +4,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { allowedHosts, publicOrigin } from "./allowed-hosts.js";
 import { ensureServer } from "./local-server.js";
-import { feedbackRoot, sessionName } from "./feedback-store.js";
+import { feedbackRoot, LIMITS, sessionName } from "./feedback-store.js";
 import { isCanonicalAbsolute } from "./canonical-path.js";
 import { posixOnlyRefusal } from "./posix-only.js";
 import { connect, disconnect } from "./sheprd-link.js";
@@ -12,9 +12,12 @@ import { REMOTE_TIMEOUT_S, configPath, remoteHost, runRemote } from "./compare-r
 import { fillCreateOrigin, omitFields, unsupportedOriginFields } from "./session-origin.js";
 
 const HELP = `walkr-feedback [--here] <command> (compatibility: walkr feedback)
-  create <absolute-request.json>|-             Submit { actionId, workflow, title, brief, items } (1 to 12 items);
+  create <absolute-request.json>|-             Submit { actionId, workflow, title, brief, items } (1 to ${LIMITS.items[1]} items);
                                                print JSON with the session ID and the private page URL.
                                                With -, the JSON request comes on standard input.
+  append <session-id> <absolute-request.json>|-
+                                               Add { actionId, items } to an open or partial session
+                                               (new component previews only; ${LIMITS.items[1]} items total at most).
   open [<session-id>]                          Print the private page URL of this server run
   list                                         Print the saved Feedback sessions, oldest first
   view <session-id>                            Print one saved Feedback record as JSON (sends no receipt)
@@ -59,7 +62,7 @@ function parse(args) {
   }
   if (command === "open" && !rest.length) return { command };
   if ((command === "view" || command === "received") && rest.length === 1) return { command, session: session(rest[0]) };
-  if ((command === "patch" || command === "round" || command === "outcome") && rest.length === 2) return { command, session: session(rest[0]), input: file(rest[1]) };
+  if (["append", "patch", "round", "outcome"].includes(command) && rest.length === 2) return { command, session: session(rest[0]), input: file(rest[1]) };
   if (command === "wait" && rest.length >= 1) {
     const id = session(rest[0]);
     let seconds = 240;
@@ -213,13 +216,13 @@ export async function runFeedback(argv) {
     const answer = await request(server, `${session}/patch`, { method: "POST", body: await readJson(options.input) });
     return json({ ...answer.result, sessionId: options.session, revision: answer.view.revision });
   }
-  if (options.command === "round") {
-    if (capability.rounds !== 1) {
+  if (options.command === "append" || options.command === "round") {
+    if (options.command === "round" && capability.rounds !== 1) {
       fail("The live Walkr server is older than this command; start it again.");
     }
     let answer;
     try {
-      answer = await request(server, `${session}/round`, { method: "POST", body: await readJson(options.input) });
+      answer = await request(server, `${session}/${options.command}`, { method: "POST", body: await readJson(options.input) });
     } catch (error) {
       if (error.code === "NOT_FOUND" && error.message.includes("Unknown Feedback API route.")) {
         fail("The live Walkr server is older than this command; start it again.");

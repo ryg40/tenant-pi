@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "install.sh"
 MANIFEST = json.loads((ROOT / "config/manifest.json").read_text())
 ROWS = kit_aws.components(MANIFEST)
+# The Claude Code part of the AWS rows; the core edition leaves it out (scripts/editions/core.txt).
+HAS_CLAUDE = kit_aws.claude_part() is not None
 URL, COMMIT = kit_aws.source(ROWS)
 PLUGIN_COMMAND = ["uvx", "--from", "git+https://proxy.example.invalid/proxy@0123456", "mcp-proxy-for-aws",
                   "https://mcp.example.invalid/mcp", "--skip-auth"]
@@ -141,7 +143,9 @@ MUTATIONS = (("plugin", "install"), ("plugin", "uninstall"), ("plugin", "update"
              ("plugin", "marketplace", "remove"), ("mcp", "add-json"), ("mcp", "remove"))
 
 
-class AwsRowTests(unittest.TestCase):
+class AwsRowCase(unittest.TestCase):
+    """The setup and helpers of the install.sh runs for the AWS rows, also for the tests of the Claude Code part."""
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="aws-rows-test-")
         self.addCleanup(temp.cleanup)
@@ -192,20 +196,8 @@ class AwsRowTests(unittest.TestCase):
     def kit_skill(self, cid):
         return kit_aws.expected_skills(self.clone, ROWS[cid])[0]
 
-    def test_the_claude_code_plugins_need_their_own_yes(self):
-        self.success(self.install("aws-core"))
-        # --yes and no terminal: no claude command of the AWS rows changes Claude Code.
-        self.assertEqual([], self.changes())
-        self.success(self.install("aws-core", "--claude-aws", mode="upgrade"))
-        self.assertEqual({"aws-core@agent-toolkit-for-aws"}, set(self.plugins()))
-        # Claude Code gets the kit launcher as in Pi, and the server of the plugin stays off.
-        kit_server = self.claude_file(".claude.json")["mcpServers"]["aws-mcp"]
-        self.assertEqual(self.read("mcp.json")["mcpServers"]["aws-mcp"]["args"], kit_server["args"])
-        self.assertEqual([{"serverCommand": PLUGIN_COMMAND}],
-                         self.claude_file(".claude/settings.json")["deniedMcpServers"])
-        # The installer starts no MCP server.
-        self.assertFalse((self.home / "uvx-calls").exists())
 
+class AwsRowTests(AwsRowCase):
     def test_an_aws_entry_of_the_user_stays_without_the_adopt_flag(self):
         self.profile.mkdir(parents=True)
         theirs = "/elsewhere/agent-toolkit-for-aws/plugins/aws-core/skills"
@@ -225,9 +217,10 @@ class AwsRowTests(unittest.TestCase):
         self.success(self.install("aws-core", "--claude-aws", "--adopt-aws", mode="upgrade"))
         self.assertEqual([self.kit_skill("aws-core")], self.read("settings.json")["skills"])
         self.assertEqual(kit_aws.kit_entry(self.clone), self.read("mcp.json")["mcpServers"]["aws-mcp"])
-        market = self.claude_file(".claude/plugins/known_marketplaces.json")["agent-toolkit-for-aws"]
-        self.assertEqual(str(self.clone), market["source"]["path"])
-        self.assertEqual({"aws-core@agent-toolkit-for-aws"}, set(self.plugins()))
+        if HAS_CLAUDE:
+            market = self.claude_file(".claude/plugins/known_marketplaces.json")["agent-toolkit-for-aws"]
+            self.assertEqual(str(self.clone), market["source"]["path"])
+            self.assertEqual({"aws-core@agent-toolkit-for-aws"}, set(self.plugins()))
 
     def test_an_edited_kit_entry_or_one_without_a_record_is_the_users(self):
         self.success(self.install("aws-core"))
@@ -243,37 +236,6 @@ class AwsRowTests(unittest.TestCase):
         self.success(self.install("aws-core", mode="upgrade"))
         self.assertEqual(edited, self.read("mcp.json")["mcpServers"]["aws-mcp"])
 
-    def test_a_user_plugin_in_the_kit_marketplace_stays(self):
-        self.success(self.install("aws-core"))
-        folder = self.home / ".claude/plugins"
-        # The list calls of the tenantext row create the folder.
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "known_marketplaces.json").write_text(json.dumps(
-            {"agent-toolkit-for-aws": {"source": {"source": "directory", "path": str(self.clone)}}}))
-        user_plugin = [{"scope": "user", "gitCommitSha": "1" * 40}]
-        (folder / "installed_plugins.json").write_text(json.dumps(
-            {"version": 2, "plugins": {"aws-agents@agent-toolkit-for-aws": user_plugin}}))
-        self.success(self.install("aws-core", "--claude-aws", mode="upgrade"))
-        self.success(self.install("aws-core,aws-agents", "--claude-aws", mode="upgrade"))
-        # The plugin of the user stays at its own commit: no uninstall and no update of it.
-        self.assertEqual(user_plugin, self.plugins()["aws-agents@agent-toolkit-for-aws"])
-        self.assertEqual([], [call for call in self.changes() if "aws-agents@agent-toolkit-for-aws" in call])
-        self.assertEqual(COMMIT, self.plugins()["aws-core@agent-toolkit-for-aws"][0]["gitCommitSha"])
-        # A plugin that stays off the pin after the update fails the run.
-        records = folder / "installed_plugins.json"
-        data = json.loads(records.read_text())
-        data["plugins"]["aws-core@agent-toolkit-for-aws"][0]["gitCommitSha"] = "2" * 40
-        records.write_text(json.dumps(data))
-        result = self.install("aws-core", "--claude-aws", mode="upgrade", env={"FAKE_CLAUDE_SHA": "2" * 40})
-        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
-
-    def test_a_failed_uninstall_keeps_the_deny_entry(self):
-        self.success(self.install("aws-core", "--claude-aws"))
-        self.install("none", "--claude-aws", mode="upgrade", env={"FAKE_CLAUDE_FAIL": "uninstall"})
-        # The plugin stays, so its own server stays off until the kit confirms the removal.
-        self.assertIn({"serverCommand": PLUGIN_COMMAND},
-                      self.claude_file(".claude/settings.json").get("deniedMcpServers", []))
-
     def test_turning_a_row_off_removes_only_what_the_kit_wrote(self):
         self.success(self.install("aws-core,aws-agents,aws-emulator", "--claude-aws"))
         settings = self.read("settings.json")
@@ -282,19 +244,21 @@ class AwsRowTests(unittest.TestCase):
         native = self.read("mcp.json")
         native["mcpServers"]["own"] = {"command": "own-server"}
         self.write("mcp.json", native)
-        records = self.home / ".claude/plugins/installed_plugins.json"
-        data = json.loads(records.read_text())
-        data["plugins"]["aws-core@claude-plugins-official"] = [{"scope": "user"}]
-        records.write_text(json.dumps(data))
-        claude_settings = self.claude_file(".claude/settings.json")
-        claude_settings["deniedMcpServers"].append({"serverName": "own"})
-        (self.home / ".claude/settings.json").write_text(json.dumps(claude_settings))
+        if HAS_CLAUDE:
+            records = self.home / ".claude/plugins/installed_plugins.json"
+            data = json.loads(records.read_text())
+            data["plugins"]["aws-core@claude-plugins-official"] = [{"scope": "user"}]
+            records.write_text(json.dumps(data))
+            claude_settings = self.claude_file(".claude/settings.json")
+            claude_settings["deniedMcpServers"].append({"serverName": "own"})
+            (self.home / ".claude/settings.json").write_text(json.dumps(claude_settings))
         self.success(self.install("none", "--claude-aws", mode="upgrade"))
         self.assertEqual(["/elsewhere/own-skills"], self.read("settings.json")["skills"])
         self.assertEqual({"own": {"command": "own-server"}}, self.read("mcp.json")["mcpServers"])
-        self.assertEqual({"aws-core@claude-plugins-official"}, set(self.plugins()))
-        self.assertEqual([{"serverName": "own"}], self.claude_file(".claude/settings.json")["deniedMcpServers"])
-        self.assertEqual({}, self.claude_file(".claude.json").get("mcpServers"))
+        if HAS_CLAUDE:
+            self.assertEqual({"aws-core@claude-plugins-official"}, set(self.plugins()))
+            self.assertEqual([{"serverName": "own"}], self.claude_file(".claude/settings.json")["deniedMcpServers"])
+            self.assertEqual({}, self.claude_file(".claude.json").get("mcpServers"))
         # The clone stays for the other profiles.
         self.assertTrue((self.clone / ".git").is_dir())
 
@@ -474,32 +438,6 @@ class CloneSafetyTests(unittest.TestCase):
             kit_aws.ensure_clone(self.home, self.url, self.first)
         self.assertEqual(self.second, self.git("rev-parse", "HEAD"))
         self.assertFalse(self.marker.exists())
-
-    def test_claude_env_omits_claude_config_dir(self):
-        slot_dir = str(self.home / ".local/state/claude-accounts/2")
-        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": slot_dir}):
-            env = kit_aws.claude_env()
-        self.assertNotIn("CLAUDE_CONFIG_DIR", env)
-
-    def test_claude_json_and_call_pass_env_without_claude_config_dir(self):
-        slot_dir = str(self.home / ".local/state/claude-accounts/2")
-        seen = []
-
-        def record_run(cmd, **kwargs):
-            seen.append((cmd, kwargs.get("env")))
-            if "--json" in cmd:
-                return subprocess.CompletedProcess(cmd, 0, "[]", "")
-            return subprocess.CompletedProcess(cmd, 1, "", "")
-
-        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": slot_dir}):
-            kit_aws.claude_json(record_run, "plugin", "list")
-            kit_aws.claude_apply(self.home, self.clone, ROWS, ["aws-core"], COMMIT, False, run=record_run)
-
-        self.assertTrue(any("--json" in cmd for cmd, _ in seen), "claude_json called run")
-        self.assertTrue(any("--json" not in cmd for cmd, _ in seen), "call inside claude_apply called run")
-        for cmd, env in seen:
-            self.assertIsNotNone(env, f"explicit env passed for {cmd}")
-            self.assertNotIn("CLAUDE_CONFIG_DIR", env, f"CLAUDE_CONFIG_DIR omitted for {cmd}")
 
 
 if __name__ == "__main__":

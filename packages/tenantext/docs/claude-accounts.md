@@ -2,7 +2,7 @@
 
 `claude-account` keeps the logins of up to three Claude subscription accounts and switches the live login of Claude Code between them. The Claude quota meters then show one row for each logged-in account.
 
-Claude Code keeps one login per config folder, `~/.claude` (or `CLAUDE_CONFIG_DIR`). The command swaps only that login. All accounts share one set of memory, settings, plugins, skills and sessions.
+Claude Code keeps one login per config folder, `~/.claude` (or `CLAUDE_CONFIG_DIR`). The command swaps only that login. By default, all accounts share one set of memory, settings, plugins, skills and sessions.
 
 ## Store
 
@@ -177,7 +177,11 @@ Limits:
 
 Herdr starts a Claude pane with one of the slot commands: `spawn.py --harness claude --account 1`, `2` or `3` (`skills/herdr/SPAWN.md`, section 3).
 
-A kit upgrade writes the live files in `~/.claude` and `~/.claude.json`, so the upgrade reaches each account at its next start (the active slot directly, and each non-active slot through its links and copied `.claude.json`). The plugin steps of `install.sh` and `scripts/kit_aws.py` always write the live `~/.claude` and ignore any `CLAUDE_CONFIG_DIR`, because the kit reads its plugins and skills from `~/.claude`. Running sessions keep the old config until they restart. Run upgrades outside a slot session (without `CLAUDE_CONFIG_DIR` set to a slot folder), because manual `claude plugin ...` and `claude mcp ...` commands (including the `okknow` MCP setup) follow `CLAUDE_CONFIG_DIR`. `claude-account status` names the not-shared entries (real entries that also exist in `~/.claude`) of every slot except the live slot, which uses `~/.claude`. A session with `CLAUDE_CONFIG_DIR` set to a slot folder also lists that slot.
+The installer targets the live Claude Code configuration, not a slot folder. The plugin steps of `install.sh` and `scripts/kit_aws.py` ignore `CLAUDE_CONFIG_DIR`. Each launcher gets the shared changes at its next start. A slot with its own `plugins` folder needs a [separate plugin update](../../../UPDATE.md#claude-code-plugins). <!-- edition:full-line -->
+
+Run upgrades outside a slot session, with `CLAUDE_CONFIG_DIR` unset. Manual `claude plugin` and `claude mcp` commands, including the `okknow` MCP setup, follow `CLAUDE_CONFIG_DIR`.
+
+`claude-account status` lists unshared files and folders that also exist in `~/.claude`. Outside a slot session, it omits the list of unshared entries for the live slot. Check the `plugins` folder in each slot, including the live slot.
 
 ## Meters
 
@@ -205,7 +209,7 @@ With a store, the Pi operations footer and the Claude Code status line show each
 - Each poll reads each enabled login at most once. A Keychain refusal shows a meter error until the next poll or manual refresh. During recovery, the footers show one Claude error row.
 - The live slot reads the live login, as the meter does with no store.
 - Each non-active slot reads its slot folder.
-- Each slot has its own shared reading, `~/.cache/claude-pi-footer/usage-<slot>.json`, with the claim rule of the [shared reading](anthropic-usage.md#shared-reading). So a reading of one account never shows under the label of another.
+- Each slot has its own shared reading, `~/.cache/claude-pi-footer/usage-<slot>.json`, with the claim rule of the [shared reading](anthropic-usage.md#shared-reading). So a reading of one account never shows under the label of another. <!-- edition:full-line -->
 - The file of a slot keeps `account`, a short hash of the account id of the reading. A reading with another hash is not used. So after `login` of another account into a slot, the old reading does not show.
 - The kit sends no OAuth refresh request. When the token of a non-active slot is past expiry, the meter starts `CLAUDE_CONFIG_DIR=<slot folder> claude auth status` and does not wait for it. The next refresh reads the new token. The program gets SIGTERM after 20 seconds and SIGKILL 2 seconds later.
 - The renewal runs at most once per hour of the clock for each slot, for every client. The claim is the exclusive create of `~/.cache/claude-pi-footer/renew-<slot>-<period>.json`. The claim of an earlier period is removed.

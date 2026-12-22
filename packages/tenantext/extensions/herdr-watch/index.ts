@@ -1,12 +1,16 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, type Stats, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstat, open, readdir } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Box, Text } from "@earendil-works/pi-tui";
+import { Box, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { findSkillScript, KIT_HERDR_SCRIPTS } from "../../src/herdr-skill.ts";
+import { watchFolder, watchRow } from "../../shared/watch-row.ts";
+import { EDITION_HARNESSES, hasHarness } from "../../src/edition.ts";
+import { findSkillScript, KIT_HERDR_SCRIPTS, missingScriptAdvice } from "../../src/herdr-skill.ts";
 import { SLOTS as CLAUDE_ACCOUNT_SLOTS } from "../../shared/claude-accounts.mjs";
 
 export { findSkillScript };
@@ -14,6 +18,8 @@ export { findSkillScript };
 export const CUSTOM_TYPE = "herdr-watch";
 /** A notice of the task ledger of the space: it waits for the next turn and starts none. */
 export const LEDGER_TYPE = "herdr-watch-ledger";
+/** A session entry for a permission card that the auto-approval answered: a restart does not report that card again. */
+export const ANSWERED_TYPE = "herdr-watch-answered";
 /** The ledger, the watcher and the collection of a task are in watch.py of the herdr skill. */
 export const WATCH_SCRIPT = "watch.py";
 /** The limit of one ledger call of watch.py (--register, --collect, --stop). */
@@ -44,11 +50,15 @@ export const AGY_SPAWN_TIMEOUT_SECONDS = SPAWN_TIMEOUT_SECONDS + 300 + 120;
 export const SPAWN_KILL_GRACE_MS = 5000;
 /** The extension keeps at most this many characters of each output stream of spawn.py. */
 const CAPTURE_LIMIT = 65536;
+/** A JSON peek has no replies, but also includes wait metadata beyond the visible page. */
+const PEEK_LIMIT = 1_048_576;
+/** Protocol 1: complete attempt metadata in peeks and a handoff publisher that ignores SIGUSR1. */
+const FOLLOW_PROTOCOL = 1;
 const KIT_SKILL = resolve(dirname(fileURLToPath(import.meta.url)), "../../skills/herdr");
 
 /** The contract of the herdr skill (contract.json): the exit codes of ask.py and spawn.py and the marker lines of ask.py. */
 interface ExitCodes { [name: string]: { code: number; meaning: string } }
-interface Contract { ask: { exit: ExitCodes; no_new_reply_line: string; no_transcript_line: string; blocked_line_prefix: string }; spawn: { exit: ExitCodes; started_line_prefix: string }; watch: { exit: ExitCodes } }
+interface Contract { ask: { exit: ExitCodes; no_new_reply_line: string; no_transcript_line: string; blocked_line_prefix: string; not_sent_line_prefix: string }; spawn: { exit: ExitCodes; started_line_prefix: string }; watch: { exit: ExitCodes } }
 const skillJson = (name: string): unknown => JSON.parse(readFileSync(join(KIT_SKILL, name), "utf8"));
 const CONTRACT = skillJson("contract.json") as Contract;
 const meanings = (codes: ExitCodes): Readonly<Record<number, string>> => Object.fromEntries(Object.values(codes).map(({ code, meaning }) => [code, meaning]));
@@ -67,15 +77,21 @@ export const NO_NEW_REPLY_LINE = CONTRACT.ask.no_new_reply_line;
 export const NO_TRANSCRIPT_LINE = CONTRACT.ask.no_transcript_line;
 /** On exit 4, ask.py prints this line when the prompt was sent (or none was due) and the pane then stopped. */
 export const BLOCKED_LINE = CONTRACT.ask.blocked_line_prefix;
+/** On exit 3 or 4, and on exit 2 when the handoff guard refused the send, ask.py prints this line: nothing was sent. */
+export const NOT_SENT_LINE = CONTRACT.ask.not_sent_line_prefix;
 /** The answer step of the auto-approval of agy permission cards, beside ask.py (SKILL.md of the herdr skill). */
 export const AUTO_APPROVE_SCRIPT = "auto_approve.py";
 
-export const HARNESSES = ["pi", "claude", "agy"] as const;
+/** The harnesses that herdr_spawn offers: those of this kit edition (src/edition.ts; the core edition starts pi only). */
+export const HARNESSES: readonly string[] = EDITION_HARNESSES;
 /** The roles of roles.json of the herdr skill, in its order. */
 export const ROLES: readonly string[] = Object.keys((skillJson("roles.json") as { roles: Record<string, unknown> }).roles);
 
 /** `prompt` is absent for a wait-only watch: it sends no prompt. `outcome`: the outcome file of a ledger task. */
 interface WatchFiles { dir: string; prompt?: string; stdout: string; stderr: string; outcome?: string }
+
+/** A registration owns its slot even before the claim. Legacy scripts create slot zero but reserve no retry. */
+interface LedgerLaunch { pid?: number; attempt: number; registered?: number }
 
 interface Watch {
 	id: string;
@@ -95,8 +111,12 @@ interface Watch {
 	child?: ChildProcess;
 	/** After an exit 4 of ask.py: the answer step of the auto-approval, and the wait that goes on after an answered card. */
 	resume?: { script: string; ask: string; cwd: string; deadline: number };
-	/** A task of the ledger of the space: a watcher process (watch.py --task) sends and waits; it outlives this session. `ledger`: the ledger file. */
-	task?: { key: string; space: string; script: string; ledger?: string };
+	/** Any watcher that owns the ledger row outlives this session. An observer never sends or answers. */
+	task?: {
+		key: string; space: string; script: string; ledger?: string; inherited?: boolean;
+		/** Only the watcher can claim the attempt. An approval helper also changes watch.pid. */
+		launch?: LedgerLaunch;
+	};
 	/** Why a watch in a terminal of the Herdr app has no task record. */
 	note?: string;
 }
@@ -110,8 +130,10 @@ export interface WatchNotificationDetails {
 	exitCode: number | null;
 	signal: string | null;
 	elapsedMs: number;
-	outputFile: string;
-	stderrFile: string;
+	outputFile?: string;
+	stderrFile?: string;
+	/** A wake-up only, not a reply: herdr_collect must still return the proof. */
+	ledgerOnly?: boolean;
 	truncated: boolean;
 	/** The key of the task in the ledger of the space, when the watch has one. */
 	task?: string;
@@ -124,12 +146,26 @@ export interface WatchNotificationDetails {
 /** The outcome that the watcher of a ledger task wrote (outcome.json of its task folder). */
 export interface LedgerOutcome { id: string; exit: number | null; stdout?: string; cause?: string }
 
-/** The outcome of the watcher of a ledger task, when it is the outcome of the watcher process of this watch. */
-function ledgerOutcome(watch: Watch): LedgerOutcome | undefined {
-	if (!watch.task || !watch.files.outcome) return undefined;
+interface StoredOutcome {
+	id?: unknown; exit?: unknown; stdout?: unknown; cause?: unknown; attempt?: unknown; watcher?: { pid?: unknown };
+}
+
+/** A file or a ledger outcome must name the watcher and the attempt. Older files need the ledger's confirmation. */
+function ownOutcome(launch: LedgerLaunch, row: LedgerRow | undefined, value?: StoredOutcome | null): value is StoredOutcome & { id: string } {
+	if (!launch.pid || typeof value?.id !== "string" || value.watcher?.pid !== launch.pid) return false;
+	if (value.attempt !== undefined && value.attempt !== launch.attempt) return false;
+	if (!row) return value.attempt === launch.attempt;
+	if (!claimedBy(launch, row)) return false;
+	// The file can land before the ledger write. A finished row must confirm the same publication.
+	return row.watcher ? row.watcher.pid === launch.pid && row.files?.stdout === value.stdout : row.outcome?.id === value.id;
+}
+
+function ledgerOutcome(watch: Watch, row?: LedgerRow): LedgerOutcome | undefined {
+	const task = watch.task;
+	if (!task?.launch || !watch.files.outcome) return undefined;
 	try {
-		const value = JSON.parse(readFileSync(watch.files.outcome, "utf8")) as { id?: unknown; exit?: unknown; stdout?: unknown; cause?: unknown; watcher?: { pid?: unknown } };
-		if (typeof value.id !== "string" || value.watcher?.pid !== watch.pid) return undefined;
+		const value = JSON.parse(readFileSync(watch.files.outcome, "utf8")) as StoredOutcome;
+		if (!ownOutcome(task.launch, row ?? ledgerRow(task.ledger, task.key), value)) return undefined;
 		return {
 			id: value.id, exit: typeof value.exit === "number" ? value.exit : null,
 			...(typeof value.stdout === "string" ? { stdout: value.stdout } : {}),
@@ -139,13 +175,55 @@ function ledgerOutcome(watch: Watch): LedgerOutcome | undefined {
 }
 
 /** The row of a task in the ledger file, as watch.py wrote it, or undefined (no file, a failed read). */
-interface LedgerRow { state?: unknown; send?: unknown; sent_turn?: unknown; outcome?: { id?: unknown } | null; watcher?: { pid?: unknown } | null; files?: { stdout?: unknown } | null }
-function ledgerRow(file: string | undefined, key: string): LedgerRow | undefined {
+interface LedgerRow {
+	pane?: string; attempt?: number; claim_attempt?: number; claim_pid?: number | null; state?: unknown; send?: unknown; sent_turn?: unknown;
+	outcome?: StoredOutcome | null;
+	watcher?: { pid?: unknown } | null; files?: { stdout?: unknown } | null;
+}
+
+function claimedBy(launch: LedgerLaunch, row: LedgerRow | undefined): boolean {
+	if (!launch.pid || row?.attempt !== launch.attempt) return false;
+	// A numbered reservation also requires its own claim. Older writers can leave unknown claim fields intact.
+	if (launch.registered && row.claim_pid !== launch.pid) return false;
+	const publisher = row.watcher ?? (row.state === "ready" || row.state === "blocked" ? row.outcome?.watcher : undefined);
+	// Only use a saved PID alone after recovery if it names this attempt.
+	return publisher ? publisher.pid === launch.pid : row.claim_attempt === row.attempt && row.claim_pid === launch.pid;
+}
+
+/** Only a verified file carries reply text. A verified ledger publication still names the same wake. */
+function publication(watch: Watch, row?: LedgerRow): { id: string; file?: LedgerOutcome } | undefined {
+	const file = ledgerOutcome(watch, row);
+	if (file) return { id: file.id, file };
+	const launch = watch.task?.launch;
+	if (launch && (row?.state === "ready" || row?.state === "blocked") && ownOutcome(launch, row, row.outcome)) {
+		return { id: row.outcome.id };
+	}
+}
+
+function ledgerRows(file: string | undefined): Record<string, LedgerRow> | undefined {
 	if (!file) return undefined;
+	try { return JSON.parse(readFileSync(file, "utf8")).tasks; } catch { return undefined; }
+}
+
+function ledgerRow(file: string | undefined, key: string): LedgerRow | undefined {
+	return ledgerRows(file)?.[key];
+}
+
+/** watch.py --collect --peek --json. Only the script decides who may collect and which waits the handoff covers. */
+interface PeekRow {
+	key?: string; authority?: boolean; state?: string; pane?: string; outcome?: string | null;
+	exit?: number | null; handoff?: boolean; interrupted?: boolean; attempt?: number; claim_pid?: number | null;
+}
+
+const interruption = (attempt: number) => `interrupted-${attempt}`;
+const wakeId = (key: string, outcome: string) => `${key}:${outcome}`;
+
+/** The writer replaces the file. A read error is never proof that it stayed unchanged. */
+function ledgerStamp(file: string): string | undefined {
 	try {
-		const row = (JSON.parse(readFileSync(file, "utf8")) as { tasks?: Record<string, unknown> }).tasks?.[key];
-		return row && typeof row === "object" ? row as LedgerRow : undefined;
-	} catch { return undefined; }
+		const { dev, ino, mtimeNs, ctimeNs } = statSync(file, { bigint: true });
+		return `${dev}:${ino}:${mtimeNs}:${ctimeNs}`;
+	} catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : undefined; }
 }
 
 /** True when the ledger file names this task as collected with this outcome (by any session). A failed read is false. */
@@ -157,11 +235,11 @@ function ledgerCollected(file: string | undefined, key: string, outcome: string)
 /** The output file of the attempt that the watch runs or ran: a ledger watcher names its own file in its outcome, and
  * the ledger row names the file of the running attempt. Never the file of an earlier attempt. */
 function attemptStdout(watch: Watch): string {
-	if (!watch.task) return watch.files.stdout;
-	const outcome = ledgerOutcome(watch);
-	if (outcome?.stdout) return outcome.stdout;
+	if (!watch.task || watch.task.inherited) return watch.files.stdout;
 	const row = ledgerRow(watch.task.ledger, watch.task.key);
-	return row?.watcher?.pid === watch.pid && typeof row.files?.stdout === "string" ? row.files.stdout : watch.files.stdout;
+	const outcome = ledgerOutcome(watch, row);
+	if (outcome?.stdout) return outcome.stdout;
+	return watch.task.launch && claimedBy(watch.task.launch, row) && typeof row?.files?.stdout === "string" ? row.files.stdout : watch.files.stdout;
 }
 
 /** The line of a notification whose reply herdr_collect had collected already. */
@@ -207,7 +285,7 @@ export function startedPane(stderr: string): { pane_id: string; name: string } |
 /** The limit of spawn.py for a harness: an agy spawn also waits for the first turn. */
 export function spawnTimeoutSeconds(harness: string | undefined): number {
 	// No harness: a name of the model table gives it, and it can be agy.
-	return harness === "agy" || !harness ? AGY_SPAWN_TIMEOUT_SECONDS : SPAWN_TIMEOUT_SECONDS;
+	return harness === "agy" || (!harness && hasHarness("agy")) ? AGY_SPAWN_TIMEOUT_SECONDS : SPAWN_TIMEOUT_SECONDS;
 }
 
 /** A word that a POSIX shell reads as one argument. */
@@ -282,7 +360,8 @@ export function buildNotification(watch: Watch, outcome?: LedgerOutcome, collect
 	const outputFile = outcome?.stdout ?? attemptStdout(watch);
 	const raw = readText(outputFile), stderr = readText(watch.files.stderr).trim();
 	const replyOk = !watch.task || (outcome?.exit === 0 && watch.exitCode === 0);
-	const stdout = replyOk ? raw : withoutReply(raw, PANE_STILL_WORKS.has(watch.exitCode ?? -1));
+	// A refused send (the NOT SENT line, for example the handoff guard on exit 2) has no reply: its status lines stay.
+	const stdout = replyOk ? raw : withoutReply(raw, PANE_STILL_WORKS.has(watch.exitCode ?? -1) || hasMarker(raw, NOT_SENT_LINE));
 	const shown = head(stdout, REPLY_LIMIT), rest = stdout.length - shown.length;
 	const status = statusOf(watch.exitCode, watch.signal, stdout);
 	const lines = ["<herdr-task-notification>", `task: ${titleOf(watch)}`, `pane: ${paneOf(watch)}`, `status: ${status}`, `exit: ${exitOf(watch)}`, `output file: ${outputFile}`];
@@ -309,6 +388,16 @@ export function buildNotification(watch: Watch, outcome?: LedgerOutcome, collect
 	};
 }
 
+/** A notice never carries reply text, a previous card's output, or a command to close the pane. */
+function ledgerNotice(watch: Watch, outcome: string, status: string, superseded = false): ReturnType<typeof buildNotification> {
+	const key = watch.task!.key, pane = shownPane(watch.pane);
+	const action = superseded ? "This notice needs no action. Leave the current wait unchanged." : "Collect before acting. This notification contains no reply.";
+	const content = ["<herdr-task-notification>", `task: ${watch.id}`, `pane: ${pane}`, `status: ${status}`,
+		`ledger task: ${key}. ${action}`, "</herdr-task-notification>"].join("\n");
+	return { content, details: { id: watch.id, pane, status, task: key, outcome, ledgerOnly: true,
+		exitCode: watch.exitCode ?? null, signal: watch.signal ?? null, elapsedMs: (watch.endedAt ?? Date.now()) - watch.startedAt, truncated: false } };
+}
+
 function summary(watch: Watch, now = Date.now()): string {
 	const elapsed = formatElapsed((watch.endedAt ?? now) - watch.startedAt);
 	const parts = [watch.id, watch.state, `pane=${shownPane(watch.pane)}`];
@@ -316,7 +405,7 @@ function summary(watch: Watch, now = Date.now()): string {
 	if (watch.label) parts.push(`label=${watch.label}`);
 	if (watch.task) parts.push(`task=${watch.task.key}`);
 	parts.push(`elapsed=${elapsed}`);
-	if (watch.state === "running") parts.push(`pid=${watch.pid}`);
+	if (watch.state === "running") parts.push(watch.child ? `pid=${watch.pid}` : "following ledger");
 	else if (watch.endedAt) parts.push(`exit=${exitOf(watch)} (${statusOf(watch.exitCode, watch.signal, readText(attemptStdout(watch)))})`);
 	return parts.join("  ");
 }
@@ -324,7 +413,8 @@ function summary(watch: Watch, now = Date.now()): string {
 /** Plain data of one watch for tool details. */
 function record(watch: Watch) {
 	return {
-		id: watch.id, pane: watch.pane, name: watch.name ?? null, label: watch.label ?? null, state: watch.state, pid: watch.pid,
+		id: watch.id, pane: watch.pane, name: watch.name ?? null, label: watch.label ?? null, state: watch.state,
+		pid: watch.task?.inherited && !watch.child ? null : watch.pid, ...(watch.task ? { task: watch.task.key } : {}),
 		elapsedMs: (watch.endedAt ?? Date.now()) - watch.startedAt, exitCode: watch.exitCode ?? null, signal: watch.signal ?? null,
 	};
 }
@@ -359,22 +449,25 @@ function signalGroup(pid: number, signal: NodeJS.Signals): boolean {
 
 /** Stop the process group of the child (ask.py and the herdr client), else the child alone. */
 function terminate(watch: Watch, signal: NodeJS.Signals = "SIGTERM"): void {
-	if (signalGroup(watch.pid, signal)) return;
+	if (!watch.child || watch.child.exitCode !== null || watch.child.signalCode !== null || signalGroup(watch.pid, signal)) return;
 	try { watch.child?.kill(signal); } catch { /* already gone */ }
 }
 
 const text = (value: string) => [{ type: "text" as const, text: value }];
 
-interface SpawnRun { code: number | null; signal: string | null; stdout: string; stderr: string; timedOut: boolean; aborted: boolean }
+interface SpawnRun { code: number | null; signal: string | null; stdout: string; stdoutCut: boolean; stderr: string; timedOut: boolean; aborted: boolean }
 
 /** Run spawn.py with an argument list and no shell, in a process group of its own. A timeout or an abort ends the group. */
-function runSpawn(script: string, args: string[], cwd: string, limitSeconds: number, abort?: AbortSignal, sessionFile?: string): Promise<SpawnRun> {
+function runSpawn(script: string, args: string[], cwd: string, limitSeconds: number, abort?: AbortSignal, sessionFile?: string, stdoutLimit = CAPTURE_LIMIT): Promise<SpawnRun> {
 	return new Promise((done, fail) => {
 		// PI_SESSION_FILE names the transcript of this session, as the bash tool of Pi does: spawn.py reads the role models in it.
 		const env = sessionFile ? { ...process.env, PI_SESSION_FILE: sessionFile } : process.env;
 		const child = spawn("python3", [script, ...args], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-		let stdout = "", stderr = "", timedOut = false, aborted = false;
-		child.stdout?.setEncoding("utf8").on("data", (chunk: string) => { stdout = (stdout + chunk).slice(-CAPTURE_LIMIT); });
+		let stdout = "", stderr = "", stdoutCut = false, timedOut = false, aborted = false;
+		child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+			stdoutCut ||= stdout.length + chunk.length > stdoutLimit;
+			stdout = (stdout + chunk).slice(-stdoutLimit);
+		});
 		child.stderr?.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-CAPTURE_LIMIT); });
 		let killTimer: NodeJS.Timeout | undefined;
 		const send = (signal: NodeJS.Signals) => {
@@ -388,7 +481,7 @@ function runSpawn(script: string, args: string[], cwd: string, limitSeconds: num
 		const settle = () => { clearTimeout(timer); clearTimeout(killTimer); abort?.removeEventListener("abort", onAbort); };
 		abort?.addEventListener("abort", onAbort, { once: true });
 		child.once("error", error => { settle(); fail(new Error(`Could not start python3: ${error.message}`)); });
-		child.once("close", (code, signal) => { settle(); done({ code, signal, stdout, stderr, timedOut, aborted }); });
+		child.once("close", (code, signal) => { settle(); done({ code, signal, stdout, stdoutCut, stderr, timedOut, aborted }); });
 	});
 }
 
@@ -443,8 +536,95 @@ function stringEnum<T extends readonly string[]>(values: T, options: { descripti
 	return Type.Unsafe<T[number]>({ type: "string", enum: [...values], ...options });
 }
 
-export default function herdrWatch(pi: ExtensionAPI) {
+/** The same records and rules as the Claude Code panel. Only ESRCH proves that a process is gone. */
+async function readWatchRow(folder: string) {
+	const seen = new Map<string, Stats>();
+	return watchRow(folder, Date.now(), {
+		list: async dir => {
+			if (!(await lstat(dir)).isDirectory()) return [];
+			return (await readdir(dir, { withFileTypes: true })).map(entry => ({ name: entry.name, isFile: entry.isFile() }));
+		},
+		read: async path => {
+			const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+			try {
+				const stat = await file.stat();
+				if (!stat.isFile()) return "";
+				seen.set(path, stat);
+				return await file.readFile("utf8");
+			} finally { await file.close(); }
+		},
+		alive: async pid => {
+			try { process.kill(pid, 0); return true; }
+			catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+		},
+		remove: async path => {
+			// The writer can replace a record between the read and the process check.
+			const before = seen.get(path), now = lstatSync(path);
+			if (before && before.dev === now.dev && before.ino === now.ino && before.ctimeMs === now.ctimeMs) unlinkSync(path);
+		},
+	});
+}
+
+function showWatchRow(ctx: ExtensionContext) {
+	if (ctx.mode !== "tui") return;
+	const folder = watchFolder(process.env);
+	if (!folder) return;
+	let row: string | undefined;
+	let requestRender: (() => void) | undefined;
+	let busy = false, stopped = false;
+	const refresh = async () => {
+		if (busy || stopped) return;
+		busy = true;
+		try {
+			const next = await readWatchRow(folder);
+			if (stopped || next === row) return;
+			if (next === undefined) {
+				ctx.ui.setWidget(CUSTOM_TYPE, undefined);
+				requestRender = undefined;
+			} else if (row === undefined) {
+				// Replacing a widget moves it past the other widgets above the editor.
+				ctx.ui.setWidget(CUSTOM_TYPE, (tui, theme) => {
+					requestRender = () => tui.requestRender();
+					return { render: width => [truncateToWidth(theme.fg("accent", row ?? next), width)], invalidate() {} };
+				});
+			} else {
+				row = next;
+				requestRender?.();
+				return;
+			}
+			row = next;
+		} catch { /* A stale UI must not stop the watch. */ }
+		finally { busy = false; }
+	};
+	return { refresh, hide() {
+		stopped = true;
+		try { if (row !== undefined) ctx.ui.setWidget(CUSTOM_TYPE, undefined); } catch { /* A stale UI must not stop recovery. */ }
+	} };
+}
+
+/** `kitScripts`: the scripts folder of the herdr skill in this kit; a test gives a folder of fake scripts. Pi passes `pi` alone. */
+export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SCRIPTS }: { kitScripts?: string } = {}) {
 	const watches = new Map<string, Watch>();
+	let row: ReturnType<typeof showWatchRow>;
+	let timer: NodeJS.Timeout | undefined;
+	const lifetime = new AbortController();
+	// A wake belongs to its attempt, not the latest row for its key. Only message_end confirms delivery.
+	type PendingWake = { watch: Watch; attempt?: number; message: ReturnType<typeof buildNotification> };
+	const pending = new Map<string, PendingWake>();
+	const handled = new Set<string>(); // Confirmed notifications, answered cards and acknowledged replies.
+	const covered = (id: string) => pending.has(id) || handled.has(id);
+	function resolveWake(id: string) {
+		pending.delete(id);
+		handled.add(id);
+	}
+	let idleLedger: { file: string; stamp: string } | undefined;
+	let incomplete = false;
+	let compatiblePeek: boolean | undefined;
+	const followed = new Set<string>();
+	// Only the ledger can stop a key permanently. A failed stop silences just the local attempt.
+	const stopping = new Set<string>();
+	const stoppedAttempts = new Map<string, number>();
+	let registering = 0;
 	let stateDir: string | undefined;
 	let counter = 0;
 	let closed = false;
@@ -463,26 +643,57 @@ export default function herdrWatch(pi: ExtensionAPI) {
 		if (!task) return true;
 		const row = ledgerRow(task.ledger, task.key);
 		// Each attempt has its own output file. A failed outcome write can leave the watcher in the row.
-		return sentKeys.has(task.key) && row?.send === "sent" && typeof row.sent_turn === "number"
+		return !!task.launch && claimedBy(task.launch, row) && sentKeys.has(task.key) && row?.send === "sent" && typeof row.sent_turn === "number"
 			&& row.files?.stdout === stdout && (row.state === "blocked" || (row.state === "sent" && row.watcher?.pid === watch.pid));
 	};
-	/** True in a coordinator session (the role of its terminal, from the ledger peek at the session start): it gets the pre-report rule of herdr_collect. */
-	let coordinator = false;
-	// A watcher of a ledger task outlives the session and Pi: only a session-owned ask.py ends with them.
-	const onExit = () => { for (const watch of watches.values()) if (watch.state === "running" && !watch.task) terminate(watch); };
+	let coordinator: boolean | undefined;
+	// A handoff observer can become the only publisher. Never terminate its process group on release.
+	function release(watch: Watch) {
+		if (!watch.task) return terminate(watch);
+		if (!watch.child) return;
+		watch.child.unref();
+		if (!watch.task.inherited || ledgerRow(watch.task.ledger, watch.task.key)?.watcher?.pid === watch.pid) return;
+		// Only the observer gets this signal. watch.py ignores it from just before the claim.
+		try { watch.child.kill("SIGUSR1"); } catch { /* already gone */ }
+	}
+	const onExit = () => {
+		lifetime.abort();
+		for (const watch of watches.values()) release(watch);
+	};
 	let exitHook = false;
 
-	function deliver(watch: Watch): void {
+	function track(watch: Watch) {
+		watches.set(watch.id, watch);
+		if (!exitHook && (!watch.task || watch.task.inherited)) { process.on("exit", onExit); exitHook = true; }
+	}
+
+	function deliver({ content, details }: ReturnType<typeof buildNotification>): void {
 		if (closed) return;
-		const outcome = ledgerOutcome(watch), task = watch.task;
-		const collected = !!(task && outcome && (acked.has(`${task.key}:${outcome.id}`) || ledgerCollected(task.ledger, task.key, outcome.id)));
-		const { content, details } = buildNotification(watch, outcome, collected);
 		try {
 			pi.sendMessage({ customType: CUSTOM_TYPE, content, display: true, details }, { triggerTurn: true, deliverAs: "followUp" });
-		} catch { /* the runtime is gone */ }
+		} catch { return; } // Keep the wake pending for the next authorized peek.
 		try {
-			if (ui?.hasUI) ui.ui.notify(`herdr-watch ${titleOf(watch)}: pane ${paneOf(watch)} finished: ${details.status} (exit ${exitOf(watch)})`, isReply(details) ? "info" : "warning");
+			if (ui?.hasUI) ui.ui.notify(`herdr-watch ${titleOf(details)}: pane ${paneOf(details)} finished: ${details.status} (exit ${details.exitCode ?? details.signal ?? "none"})`, isReply(details) ? "info" : "warning");
 		} catch { /* a stale context */ }
+	}
+
+	function sendWake({ watch, attempt, message }: PendingWake, current?: LedgerRow) {
+		// Pi does not expose custom follow-ups in hasPendingMessages. Keep them here until Pi settles.
+		if (coordinator && ui?.isIdle?.() === false) return;
+		// An unclaimed retry has no number. The next real attempt supersedes it, even if it uses the predicted number.
+		const next = attempt === undefined ? watch.task!.launch!.attempt : attempt + 1;
+		deliver(current?.attempt !== undefined && current.attempt >= next
+			? ledgerNotice(watch, message.details.outcome!, `earlier wait superseded by attempt ${current.attempt}`, true)
+			: message);
+	}
+
+	/** Close and peek both offer a wake here. A retry sends the stored wake, never a reconstruction from the row. */
+	function offer(watch: Watch, attempt: number | undefined, message: ReturnType<typeof buildNotification>, current?: LedgerRow) {
+		const id = wakeId(watch.task!.key, message.details.outcome!);
+		if (covered(id)) return;
+		const wake = { watch, attempt, message };
+		pending.set(id, wake);
+		sendWake(wake, current);
 	}
 
 	function finish(watch: Watch, code: number | null, signal: string | null): void {
@@ -492,13 +703,18 @@ export default function herdrWatch(pi: ExtensionAPI) {
 		watch.signal = signal;
 		watch.child = undefined;
 		if (watch.state !== "running") return;
-		// A stop is durable and silent, also when another session (a successor) recorded it: no notification follows.
-		if (watch.task && ledgerRow(watch.task.ledger, watch.task.key)?.state === "stopped") {
-			watch.state = "stopped";
-			return;
-		}
-		watch.state = "done";
-		deliver(watch);
+		const task = watch.task;
+		const row = task && ledgerRow(task.ledger, task.key);
+		watch.state = row?.state === "stopped" ? "stopped" : "done";
+		if (closed || watch.state === "stopped" || row?.state === "collected") return;
+		if (!task?.launch) return deliver(buildNotification(watch));
+		const launch = task.launch, result = publication(watch, row);
+		// Without a reservation or claim the next number is only a prediction. Another launch can use it.
+		const attempt = result || claimedBy(launch, row) ? launch.attempt : launch.registered;
+		const outcome = result?.id ?? (attempt === undefined ? `unclaimed-${randomUUID()}` : interruption(attempt));
+		const message = result?.file ? buildNotification(watch, result.file)
+			: ledgerNotice(watch, outcome, `${result ? row?.state : "wait interrupted"}; call herdr_collect`);
+		offer(watch, attempt, message, row);
 	}
 
 	function readPrompt(params: { prompt?: string; prompt_file?: string }, ctx: ExtensionContext): string {
@@ -553,6 +769,9 @@ export default function herdrWatch(pi: ExtensionAPI) {
 			finish(watch, code, signal);
 			return;
 		}
+		// Capture this decision before the helper runs. A later card has a different publication ID.
+		const task = watch.task;
+		const card = task && publication(watch, ledgerRow(task.ledger, task.key));
 		let output = "";
 		const child = spawn("python3", [resume.script, "answer", "--pane", watch.pane], { cwd: resume.cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
 		if (child.pid === undefined) {
@@ -563,7 +782,13 @@ export default function herdrWatch(pi: ExtensionAPI) {
 		child.stderr?.setEncoding("utf8").on("data", (chunk: string) => { output = (output + chunk).slice(-CAPTURE_LIMIT); });
 		follow(watch, child, (answerCode, answerSignal) => {
 			try { if (output.trim()) appendFileSync(watch.files.stderr, `${output.trimEnd()}\n`); } catch { /* the folder is gone */ }
-			if (answerCode !== 0 || answerSignal || watch.state !== "running" || closed) {
+			const answered = answerCode === 0 && !answerSignal;
+			if (answered && task && card) {
+				resolveWake(wakeId(task.key, card.id));
+				// The row keeps the card until the next claim. Only the session file carries the answer past a restart.
+				try { pi.appendEntry(ANSWERED_TYPE, { task: task.key, outcome: card.id }); } catch { /* a stale runtime */ }
+			}
+			if (!answered || watch.state !== "running" || closed) {
 				finish(watch, code, signal);
 				return;
 			}
@@ -573,11 +798,11 @@ export default function herdrWatch(pi: ExtensionAPI) {
 				next = watch.task ? startWatcher(watch, true, resume.cwd, left)
 					: startAsk(watch, [resume.ask, watch.pane, "--wait-only", "--timeout", String(left), "--max-chars", String(ASK_MAX_CHARS)], resume.cwd, "w", "a");
 			} catch {
-				finish(watch, code, signal);
+				finish(watch, null, null);
 				return;
 			}
 			if (next.pid === undefined) {
-				next.once("error", () => finish(watch, code, signal));
+				next.once("error", () => finish(watch, null, null));
 				return;
 			}
 			follow(watch, next, (c, s) => askEnded(watch, c, s));
@@ -589,7 +814,7 @@ export default function herdrWatch(pi: ExtensionAPI) {
 	 * Without a prompt, ask.py runs with --wait-only: it sends nothing and prints the last reply when the pane settles.
 	 */
 	/** watch.py beside ask.py, in a terminal of the Herdr app (HC_TERMINAL_ID): then each watch is a task of the ledger of the space. */
-	function ledgerScript(ask = findAskScript().path): string | undefined {
+	function ledgerScript(ask = findAskScript(process.env, homedir(), kitScripts).path): string | undefined {
 		if (!process.env.HC_TERMINAL_ID || !ask) return undefined;
 		const script = join(dirname(ask), WATCH_SCRIPT);
 		return existsSync(script) ? script : undefined;
@@ -602,31 +827,48 @@ export default function herdrWatch(pi: ExtensionAPI) {
 
 	/** One ledger call of watch.py, and the last JSON line of its output. */
 	async function ledgerCall(script: string, args: string[], cwd: string, abort?: AbortSignal) {
-		const run = await runSpawn(script, args, cwd, LEDGER_CALL_SECONDS, abort);
+		const signal = abort ? AbortSignal.any([abort, lifetime.signal]) : lifetime.signal;
+		if (signal.aborted) throw new Error("Ledger call cancelled.");
+		const run = await runSpawn(script, args, cwd, LEDGER_CALL_SECONDS, signal, undefined, args.includes("--peek") ? PEEK_LIMIT : CAPTURE_LIMIT);
 		return { ...run, json: lastJsonLine(run.stdout) };
 	}
 
 	/** Start the watcher of a ledger task: a session of its own and no pipe, so it outlives this session and Pi. */
-	function startWatcher(watch: Watch, waitOnly: boolean, cwd: string, timeout?: number): ChildProcess {
+	function startWatcher(watch: Watch, waitOnly: boolean, cwd: string, timeout?: number, registered?: number): ChildProcess {
 		const task = watch.task as NonNullable<Watch["task"]>;
-		const args = [task.script, "--task", task.key, "--space", task.space, ...(waitOnly ? ["--wait-only"] : []), ...(timeout ? ["--timeout", String(timeout)] : [])];
-		return spawn("python3", args, { cwd, detached: true, stdio: "ignore" });
+		const attempt = registered || (ledgerRow(task.ledger, task.key)?.attempt ?? 0) + 1;
+		const args = [task.script, "--task", task.key, "--space", task.space, ...(waitOnly ? ["--wait-only"] : []),
+			...(timeout ? ["--timeout", String(timeout)] : []), ...(registered ? ["--attempt", String(registered)] : [])];
+		// Retire the previous launch even if starting a retry fails before it gets a PID.
+		task.launch = { attempt, registered };
+		const child = spawn("python3", args, { cwd, detached: true, stdio: "ignore" });
+		task.launch.pid = child.pid;
+		return child;
 	}
 
 	/**
 	 * Record the task in the ledger of the space before the send, then start its watcher. Undefined when the ledger did not
 	 * record it: the caller keeps the session-owned ask.py, and the note says that a restart loses the reply.
 	 */
-	async function launchTask(watch: Watch, input: { pane: string; timeout: number; result?: string }, script: string, ctx: ExtensionContext): Promise<ChildProcess | string> {
+	async function launchTask(watch: Watch, input: { pane: string; timeout: number; result?: string }, script: string, ctx: ExtensionContext): Promise<ChildProcess | Watch | string> {
 		const args = ["--register", "--pane", input.pane, ...(watch.files.prompt ? ["--prompt-file", watch.files.prompt] : ["--wait-only"]),
 			...(input.result ? ["--result", input.result] : []), "--timeout", String(input.timeout), ...(watch.label ? ["--label", watch.label] : []), ...sessionArgs(ctx)];
 		let reg: Awaited<ReturnType<typeof ledgerCall>>;
-		try { reg = await ledgerCall(script, args, ctx.cwd); } catch (error) { return error instanceof Error ? error.message : String(error); }
-		const json = reg.json as { key?: unknown; space?: unknown; rearm?: unknown; watched?: unknown; final?: unknown; state?: unknown; ledger?: unknown; files?: { stdout?: unknown; stderr?: unknown; prompt?: unknown; outcome?: unknown } } | undefined;
+		registering++;
+		try { reg = await ledgerCall(script, args, ctx.cwd); }
+		catch (error) {
+			if (closed) throw error;
+			return error instanceof Error ? error.message : String(error);
+		} finally { registering--; }
+		const json = reg.json as { key?: unknown; space?: unknown; attempt?: unknown; rearm?: unknown; watched?: unknown; final?: unknown; state?: unknown; ledger?: unknown; files?: { stdout?: unknown; stderr?: unknown; prompt?: unknown; outcome?: unknown } } | undefined;
+		if (closed) throw new Error("The session shut down during registration.");
+		const checked = reg.code === WATCH_EXIT.watched || reg.code === WATCH_EXIT.refused ? await recheck(ctx) : undefined;
 		if (reg.code === WATCH_EXIT.watched && json?.final) {
 			throw new Error(`The turn of the pane ${shownPane(input.pane)} has the final task ${String(json.key)} (${String(json.state)}): one task per turn, and a stop is not revived. No watch starts; herdr_collect with show ${String(json.key)} shows a collected reply.`);
 		}
 		if (reg.code === WATCH_EXIT.watched && json?.watched) {
+			const attached = typeof json.key === "string" && checked?.get(json.key);
+			if (!watch.scripts && attached) return attached;
 			throw new Error(`The pane ${shownPane(input.pane)} has an open task ${String(json.key)}: a running watcher, a send in progress or a reply that waits for a collect. No second watch starts; call herdr_collect.`);
 		}
 		const files = json?.files;
@@ -643,12 +885,12 @@ export default function herdrWatch(pi: ExtensionAPI) {
 			dir: dirname(files.stdout), ...(watch.files.prompt ? { prompt: typeof files.prompt === "string" ? files.prompt : watch.files.prompt } : {}),
 			stdout: files.stdout, stderr: files.stderr, ...(typeof files.outcome === "string" ? { outcome: files.outcome } : {}),
 		};
-		return startWatcher(watch, !watch.files.prompt || json.rearm === true, ctx.cwd);
+		const registered = typeof json.attempt === "number" && Number.isSafeInteger(json.attempt) && json.attempt > 0
+			? json.attempt : json.rearm ? undefined : 0;
+		return startWatcher(watch, !watch.files.prompt || json.rearm === true, ctx.cwd, undefined, registered);
 	}
 
-	async function launch(input: { pane: string; prompt?: string; timeout: number; label?: string; ask: string; name?: string; scripts?: string; result?: string }, ctx: ExtensionContext): Promise<Watch> {
-		// The rule of delegate.py: a result file with content would end the wait at once with an old result.
-		if (input.result && existsSync(input.result) && statSync(input.result).size > 0) throw new Error(`The result file has content already, so the wait would end at once: ${input.result}. Use a new path.`);
+	function makeWatch(input: { pane: string; prompt?: string; name?: string; scripts?: string; label?: string }): Watch {
 		stateDir ??= mkdtempSync(join(tmpdir(), "herdr-watch-"));
 		const id = `w${++counter}`;
 		const dir = join(stateDir, id);
@@ -658,15 +900,23 @@ export default function herdrWatch(pi: ExtensionAPI) {
 			files.prompt = join(dir, "prompt.md");
 			writeFileSync(files.prompt, input.prompt);
 		}
-		const send = files.prompt === undefined ? ["--wait-only"] : ["--file", files.prompt];
-		const watch: Watch = {
+		return {
 			id, pane: input.pane, name: input.name, scripts: input.scripts, label: oneLine(input.label ?? "", LABEL_LIMIT) || undefined,
 			pid: 0, startedAt: Date.now(), files, state: "running",
 		};
+	}
+
+	async function launch(input: { pane: string; prompt?: string; timeout: number; label?: string; ask: string; name?: string; scripts?: string; result?: string }, ctx: ExtensionContext): Promise<Watch> {
+		// The rule of delegate.py: a result file with content would end the wait at once with an old result.
+		if (input.result && existsSync(input.result) && statSync(input.result).size > 0) throw new Error(`The result file has content already, so the wait would end at once: ${input.result}. Use a new path.`);
+		const watch = makeWatch(input);
+		const { files } = watch;
+		const send = files.prompt === undefined ? ["--wait-only"] : ["--file", files.prompt];
 		const answer = join(dirname(input.ask), AUTO_APPROVE_SCRIPT);
 		if (existsSync(answer)) watch.resume = { script: answer, ask: input.ask, cwd: ctx.cwd, deadline: watch.startedAt + input.timeout * 1000 };
 		const script = ledgerScript(input.ask);
 		const task = script ? await launchTask(watch, input, script, ctx) : undefined;
+		if (typeof task === "object" && "state" in task) return task;
 		if (typeof task === "string") watch.note = `No task record in the ledger (${task}): a restart or a coordinator change loses this reply.`;
 		// The ordinary ask.py (no ledger task): only a watch that sends its prompt itself has the proof of the send, so a
 		// wait-only watch answers no card. An earlier send of this session to the same pane is no proof of this turn.
@@ -677,9 +927,8 @@ export default function herdrWatch(pi: ExtensionAPI) {
 			const message = await new Promise<string>(done => child.once("error", e => done(e.message)));
 			throw new Error(`Could not start python3: ${message}`);
 		}
-		watches.set(id, watch);
+		track(watch);
 		follow(watch, child, (code, signal) => askEnded(watch, code, signal));
-		if (!exitHook && !watch.task) { process.on("exit", onExit); exitHook = true; }
 		ui = ctx;
 		return watch;
 	}
@@ -700,10 +949,15 @@ export default function herdrWatch(pi: ExtensionAPI) {
 		if (params.wait_only && (params.prompt !== undefined || params.prompt_file !== undefined)) throw new Error("wait_only takes no prompt and no prompt_file.");
 		const prompt = params.wait_only ? undefined : readPrompt(params, ctx);
 		const timeout = timeoutOf(params.timeout_seconds);
-		const ask = findAskScript();
-		if (!ask.path) throw new Error(`ask.py of the herdr skill was not found. Searched: ${ask.searched.join(", ")}. Set HERDR_SKILL_DIR to the skill directory or install the herdr skill.`);
+		const ask = findAskScript(process.env, homedir(), kitScripts);
+		if (!ask.path) throw new Error(`ask.py of the herdr skill was not found. Searched: ${ask.searched.join(", ")}. ${missingScriptAdvice(kitScripts)}`);
 		const result = params.result_file?.trim() ? resolve(ctx.cwd, params.result_file.trim()) : undefined;
 		const watch = await launch({ pane, prompt, timeout, label: params.label, ask: ask.path, result }, ctx);
+		if (watch.task?.inherited) {
+			const status = watch.state === "running" ? "The original deadline stays in effect." : "Call herdr_collect for the outcome.";
+			const body = `No prompt was sent. Attached to watch ${watch.id} for ledger task ${watch.task.key} on pane ${shownPane(watch.pane)}. ${status}`;
+			return { content: text(body), details: { id: watch.id, pane: watch.pane, task: watch.task.key, attached: true, promptSent: false } };
+		}
 		const body = [...watchLines(watch, timeout), ...fileLines(watch.files)].join("\n");
 		return { content: text(body), details: { id: watch.id, pane, pid: watch.pid, files: watch.files, ...(watch.task ? { task: watch.task.key } : {}) } };
 	}
@@ -721,8 +975,8 @@ export default function herdrWatch(pi: ExtensionAPI) {
 		if (params.extra_args?.includes("--unattended")) throw new Error("--unattended is an option of spawn.py, not a native argument. Set unattended to true.");
 		const prompt = readPrompt(params, ctx);
 		const timeout = timeoutOf(params.timeout_seconds);
-		const found = findSkillScript("spawn.py");
-		if (!found.path) throw new Error(`spawn.py of the herdr skill was not found. Searched: ${found.searched.join(", ")}. Set HERDR_SKILL_DIR to the skill directory or install the herdr skill.`);
+		const found = findSkillScript("spawn.py", process.env, homedir(), kitScripts);
+		if (!found.path) throw new Error(`spawn.py of the herdr skill was not found. Searched: ${found.searched.join(", ")}. ${missingScriptAdvice(kitScripts)}`);
 		const scripts = dirname(found.path), ask = join(scripts, "ask.py");
 		if (!existsSync(ask)) throw new Error(`ask.py of the herdr skill was not found beside spawn.py: ${ask}.`);
 		if (abort?.aborted) throw new Error("The tool call was stopped before spawn.py started. No pane was started.");
@@ -788,29 +1042,153 @@ export default function herdrWatch(pi: ExtensionAPI) {
 
 	function shutdown(): void {
 		closed = true;
+		clearInterval(timer);
+		row?.hide();
+		row = undefined;
+		onExit();
 		for (const watch of watches.values()) {
-			if (watch.state !== "running") continue;
-			// The watcher of a ledger task goes on and publishes its outcome in the ledger; Pi does not wait for it.
-			if (watch.task) { watch.child?.unref(); continue; }
-			watch.state = "stopped";
-			terminate(watch);
+			if (watch.state === "running" && !watch.task) watch.state = "stopped";
 		}
 		if (exitHook) { process.off("exit", onExit); exitHook = false; }
 	}
 
-	/**
-	 * After a start, a reload, a new or a resumed session: list the open tasks of the ledger that this pane may collect. It
-	 * reads no reply and changes nothing (--peek), and its notice waits for the next turn: it starts no turn and sends no input.
-	 */
-	async function recover(ctx: ExtensionContext): Promise<void> {
+	/** A handoff child may only observe another process's outcome. Its exit code and pid are not that outcome's.
+	 * Read a fresh authorized peek on exit. If the child is lost, the timer still follows the same key. */
+	function followTask(watch: Watch, ctx: ExtensionContext) {
+		const task = watch.task!;
+		const child = startAsk(watch, [task.script, "--task", task.key, "--space", task.space, "--wait-only", "--handoff"], ctx.cwd, "w", "w");
+		if (!child.pid) { child.once("error", () => {}); return; }
+		followed.add(task.key);
+		follow(watch, child, () => {
+			watch.child = undefined;
+			if (!closed && watch.state === "running") void recheck(ctx);
+		});
+	}
+
+	/** A ledger wake-up deliberately carries no reply. Only collect can check the pane and return the proof. */
+	function wake(watch: Watch, row: PeekRow, outcome: string, current: LedgerRow) {
+		const status = `${row.interrupted ? "wait interrupted" : row.state} in the ledger; call herdr_collect`;
+		watch.state = "done";
+		watch.endedAt = Date.now();
+		watch.exitCode = typeof row.exit === "number" ? row.exit : null;
+		release(watch);
+		offer(watch, row.attempt ?? current.attempt ?? 0, ledgerNotice(watch, outcome, status), current);
+	}
+
+	function reconcile(ctx: ExtensionContext, script: string, space: string, ledger: string, rows: PeekRow[], retry: Set<string>) {
+		// Take the stamp before the read, so a concurrent registration invalidates it. Even a foreign
+		// open row needs peeks: a journal entry or the owner's exit can grant authority without a write.
+		const stamp = ledgerStamp(ledger);
+		const tasks = ledgerRows(ledger);
+		if (stamp && (stamp === "missing" || (tasks && Object.values(tasks).every(t => t.state === "collected" || t.state === "stopped")))) {
+			idleLedger = { file: ledger, stamp };
+		}
+		if (!tasks) return;
+		// The peek grants authority over the key, not just its latest attempt. A final task cancels all its wakes.
+		const authorized = new Set(rows.filter(r => r.authority === true && r.state !== "stopped" && r.state !== "collected").map(r => r.key));
+		for (const [id, wake] of pending) {
+			const key = wake.watch.task!.key, current = tasks[key];
+			if (!current || current.state === "stopped" || current.state === "collected"
+				|| (wake.attempt !== undefined && stoppedAttempts.get(key) === wake.attempt)) {
+				pending.delete(id);
+			} else if (coordinator && authorized.has(key) && !stopping.has(key) && retry.has(id) && ctx.isIdle?.()) {
+				sendWake(wake, current);
+			}
+		}
+		const attached = new Map<string, Watch>();
+		const active = new Map<string, Watch>();
+		const inherited = new Map<string, Watch>();
+		for (const w of watches.values()) {
+			if (!w.task) continue;
+			if (w.state === "running") active.set(w.task.key, w);
+			if (w.task.inherited) inherited.set(w.task.key, w);
+		}
+		for (const row of rows) {
+			const key = row.key;
+			if (!coordinator || row.authority !== true || !key || !/^[0-9a-f]{16}$/.test(key) || stopping.has(key)) continue;
+			// A stop or acknowledgment can land while the peek checks the other terminals.
+			const current = tasks[key];
+			if (!current || current.state === "stopped" || current.state === "collected") continue;
+			if (current.attempt !== undefined && stoppedAttempts.get(key) === current.attempt) continue;
+			const pane = row.pane ?? current.pane;
+			if (typeof pane !== "string" || !pane || row.state === "collected" || row.state === "stopped") continue;
+			let watch = active.get(key);
+			// The original watcher owns delivery and any decision to resume after an approval.
+			if (watch && !watch.task?.inherited) continue;
+			if (!watch && registering) continue;
+			// A new claim invalidates the snapshot. A peek can recover an outcome from disk
+			// while the stored row still says sent, but only for that attempt.
+			if ((row.attempt !== undefined && current.attempt !== undefined && row.attempt !== current.attempt)
+				|| (row.claim_pid !== undefined && row.claim_pid !== current.claim_pid)) {
+				if (watch) attached.set(key, watch);
+				continue;
+			}
+			const ended = row.state === "ready" || row.state === "blocked";
+			if (ended && current.state !== "sent" && current.outcome?.id && current.outcome.id !== row.outcome) continue;
+			if (!ended && current.state !== "sent" && current.state !== "requested") continue;
+			const interrupted = interruption(row.attempt ?? current.attempt ?? 0);
+			const outcome = row.interrupted ? interrupted : ended ? row.outcome : undefined;
+			if (ended && !outcome) continue;
+			// A local close also covers the startup grace period before a peek reports the interruption.
+			if (covered(wakeId(key, outcome ?? interrupted))) {
+				const previous = inherited.get(key);
+				if (previous) attached.set(key, previous);
+				continue;
+			}
+			// A legacy peek can authorize pending local wakes, but cannot start an inherited wait.
+			if (!compatiblePeek) continue;
+			if (!watch) {
+				watch = makeWatch({ pane });
+				watch.task = { key, space, script, ledger, inherited: true };
+				track(watch);
+			}
+			attached.set(key, watch);
+			// No snapshot for an owner restart or a manual takeover: follow by peek alone.
+			const handoff = row.handoff === true;
+			if (handoff && !followed.has(key)) {
+				try { followTask(watch, ctx); } catch { /* The next peek can retry a failed launch. */ }
+			}
+			// A handoff may resume an interrupted attempt. Do not announce its old exit instead of the new result.
+			if (outcome && !(handoff && watch.child)) wake(watch, row, outcome, current);
+		}
+		for (const [key, watch] of active) {
+			if (!watch.task?.inherited || attached.has(key)) continue;
+			// No longer authorized, collected, or stopped. Release only the observer.
+			watch.state = tasks[key]?.state === "collected" ? "done" : "stopped";
+			watch.endedAt = Date.now();
+			release(watch);
+		}
+		return compatiblePeek ? attached : undefined;
+	}
+
+	async function recover(ctx: ExtensionContext, startup: boolean) {
 		const script = ledgerScript();
-		if (!script) return;
-		let run: Awaited<ReturnType<typeof ledgerCall>>;
-		try { run = await ledgerCall(script, ["--collect", "--peek", "--json", ...sessionArgs(ctx)], ctx.cwd); } catch { return; }
-		const groups = run.json?.groups as Record<string, Array<{ line?: unknown; authority?: unknown }>> | undefined;
-		if (run.code === 0) coordinator = run.json?.role === "coordinator";
-		if (closed || run.code !== 0 || !groups) return;
-		const open = Object.values(groups).flat().filter(row => row.authority === true);
+		if (closed || !ctx.hasUI || !script) return;
+		idleLedger = undefined;
+		// Do not retry a new send that races this peek. Never queue two copies while a turn runs.
+		const retry = new Set(ctx.isIdle?.() ? pending.keys() : []);
+		const run = await ledgerCall(script, ["--collect", "--peek", "--json", ...sessionArgs(ctx)], ctx.cwd);
+		if (closed) return;
+		if (run.code !== 0 && !run.stdoutCut) {
+			// A temporary hc failure is not proof that the terminal uses another backend.
+			if (/the task ledger needs a pane of the Herdr app|no herdr-core command|HC_TERMINAL_ID is not a terminal address/.test(run.stderr)
+				|| /this process does not descend from the terminal|the terminal is not live/.test(run.stderr)) coordinator = false;
+			return;
+		}
+		const { groups, space, ledger, role } = run.json ?? {};
+		if (run.stdoutCut || !groups || typeof groups !== "object") {
+			if (incomplete) return;
+			incomplete = true;
+			ctx.ui.notify("herdr-watch: incomplete ledger peek. Automatic notifications may stop. Call herdr_collect.", "error");
+			return;
+		}
+		incomplete = false;
+		compatiblePeek = run.json?.follow_protocol === FOLLOW_PROTOCOL;
+		coordinator = typeof role === "string" ? role === "coordinator" : undefined;
+		const rows = Object.values(groups).flat() as PeekRow[];
+		const attached = typeof space === "string" && typeof ledger === "string" ? reconcile(ctx, script, space, ledger, rows, retry) : undefined;
+		if (!startup) return attached;
+		const open = rows.filter(row => row.authority === true && row.state !== "collected" && row.state !== "stopped");
 		if (!open.length) return;
 		const content = ["<herdr-task-ledger>", `This pane may collect ${open.length} open task(s) of the space. Call herdr_collect before your next report: it collects each finished reply one time.`,
 			typeof run.json?.text === "string" ? run.json.text : "", "</herdr-task-ledger>"].join("\n");
@@ -818,11 +1196,52 @@ export default function herdrWatch(pi: ExtensionAPI) {
 		try { if (ctx.hasUI) ctx.ui.notify(`herdr-watch: ${open.length} open task(s) in the ledger of this space; herdr_collect collects them.`, "info"); } catch { /* a stale context */ }
 	}
 
+	// Serialize peeks. A tool or child that finishes during a peek needs one more read, not that older snapshot.
+	let peeking: ReturnType<typeof recover> | undefined;
+	async function recheck(ctx: ExtensionContext, startup = false) {
+		if (peeking) await peeking;
+		if (closed) return;
+		peeking ??= recover(ctx, startup).catch(() => undefined).finally(() => { peeking = undefined; });
+		return peeking;
+	}
+
 	pi.on("session_start", (_event, ctx) => {
 		ui = ctx;
-		if (ctx.hasUI) void recover(ctx);
+		clearInterval(timer);
+		row?.hide();
+		row = showWatchRow(ctx);
+		void row?.refresh();
+		if (ctx.hasUI && process.env.HC_TERMINAL_ID) {
+			// Restore only notifications that led to a reply. A usage limit may have cut off the last turn.
+			// An answered card needs no reply: the answer was the decision.
+			let answered = false;
+			for (const entry of (ctx.sessionManager?.getBranch?.() ?? []).slice().reverse()) {
+				if (entry.type === "custom" && entry.customType === ANSWERED_TYPE) {
+					const d = entry.data as { task?: unknown; outcome?: unknown } | undefined;
+					if (typeof d?.task === "string" && typeof d.outcome === "string") resolveWake(wakeId(d.task, d.outcome));
+					continue;
+				}
+				if (entry.type === "message" && entry.message.role === "assistant" && entry.message.stopReason === "stop") answered = true;
+				if (!answered || entry.type !== "custom_message" || entry.customType !== CUSTOM_TYPE) continue;
+				const d = entry.details as WatchNotificationDetails | undefined;
+				if (d?.task && d.outcome) resolveWake(wakeId(d.task, d.outcome));
+			}
+			void recheck(ctx, true);
+		}
+		if (!row && !(ctx.hasUI && process.env.HC_TERMINAL_ID)) return;
+		timer = setInterval(() => {
+			void row?.refresh();
+			if (peeking || coordinator === false) return;
+			if (idleLedger && !registering && ![...watches.values()].some(w => w.state === "running")
+				&& ledgerStamp(idleLedger.file) === idleLedger.stamp) return;
+			void recheck(ctx);
+		}, 10_000);
+		timer.unref?.();
 	});
-	pi.on("session_shutdown", () => shutdown());
+	pi.on("session_shutdown", shutdown);
+	pi.on("agent_settled", (_event, ctx) => {
+		if (pending.size && coordinator) void recheck(ctx);
+	});
 	// A notification of a ledger reply enters the context of this session here. When herdr_collect took that reply while the
 	// notification waited in the queue, it names the task and does not repeat the reply. Else a success counts as received:
 	// herdr_collect then gives a short line for it. The outcome id, not the key, counts: a timeout notice never stands for a reply.
@@ -830,14 +1249,15 @@ export default function herdrWatch(pi: ExtensionAPI) {
 		const message = event.message as { role?: string; customType?: string; details?: WatchNotificationDetails };
 		const d = message.details;
 		if (message.role !== "custom" || message.customType !== CUSTOM_TYPE || typeof d?.task !== "string" || typeof d.outcome !== "string" || d.collected) return undefined;
-		const id = `${d.task}:${d.outcome}`;
+		const id = wakeId(d.task, d.outcome);
+		resolveWake(id);
 		const ledger = [...watches.values()].find(watch => watch.task?.key === d.task)?.task?.ledger;
 		if (acked.has(id) || ledgerCollected(ledger, d.task, d.outcome)) {
 			const content = ["<herdr-task-notification>", `task: ${titleOf(d)}`, `pane: ${paneOf(d)}`, `status: ${d.status}`, collectedLine(d.task, d.outcome), "</herdr-task-notification>"].join("\n");
 			return { message: { ...event.message, content, details: { ...d, collected: true } } as typeof event.message };
 		}
 		// Delivered only for the proof that it carried: a cut reply is not whole (watch.py also never counts a notice for a result file).
-		if (d.exitCode === 0 && !d.truncated) delivered.add(id);
+		if (!d.ledgerOnly && d.exitCode === 0 && !d.truncated) delivered.add(id);
 		return undefined;
 	});
 	// The pre-report rule of herdr_collect goes to a coordinator session only, not to a task session.
@@ -873,7 +1293,8 @@ export default function herdrWatch(pi: ExtensionAPI) {
 		label: "Herdr spawn",
 		executionMode: "sequential",
 		description: "Start a task session in a new Herdr pane with spawn.py of the herdr skill, send it the task, and wait for its reply in the background. "
-			+ `The call returns when spawn.py has started the pane (about 10 to 60 seconds, at most ${SPAWN_TIMEOUT_SECONDS} seconds; an agy pane also waits for the turn of its first message, the role prompt file, at most ${AGY_SPAWN_TIMEOUT_SECONDS} seconds), with the pane id, the agent name and a task id. `
+			+ `The call returns when spawn.py has started the pane (about 10 to 60 seconds, at most ${SPAWN_TIMEOUT_SECONDS} seconds${hasHarness("agy")
+				? `; an agy pane also waits for the turn of its first message, the role prompt file, at most ${AGY_SPAWN_TIMEOUT_SECONDS} seconds` : ""}), with the pane id, the agent name and a task id. `
 			+ "Then the watch runs in the background. When the pane finishes, the reply arrives as a <herdr-task-notification> message that starts a turn. "
 			+ "A failed start returns an error and starts no watch.",
 		promptSnippet: "Start a task session in a new Herdr pane, send the task, and get its reply later as a task notification",
@@ -885,30 +1306,41 @@ export default function herdrWatch(pi: ExtensionAPI) {
 				+ "A notification with a timeout or a blocked status has no close line: the pane still works or waits for the user, so do not close it.",
 		],
 		parameters: Type.Object({
-			harness: Type.Optional(stringEnum(HARNESSES, { description: "The agent program: pi, claude or agy (the Antigravity CLI; it gets the role prompt and the task like the other harnesses). Omit it only when model is a name of the model table of the owner: its row gives the harness." })),
+			harness: Type.Optional(stringEnum(HARNESSES, { description: hasHarness("claude") || hasHarness("agy")
+				? "The agent program: pi, claude or agy (the Antigravity CLI; it gets the role prompt and the task like the other harnesses). Omit it only when model is a name of the model table of the owner: its row gives the harness."
+				: "The agent program: pi, the only harness of this kit edition. Omit it only when model is a name of the model table of the owner: its row gives the harness." })),
 			role: stringEnum(ROLES, { description: "The role of the task session. coordinator is refused: a coordinator is a primary session." }),
-			account: Type.Optional(stringEnum(CLAUDE_ACCOUNT_SLOTS, { description: "As spawn.py --account. claude: start claude1, claude2 or claude3 in place of claude. With a name of the model table (in model, or named by the role models in force or models.json): that account of its row, for one launch, also for pi; it starts even when the meter shows that account bad, with a warning. spawn.py refuses it for another harness with an exact model ID." })),
-			model: Type.Optional(Type.String({ description: "A name of the model table of the owner (for example opus5.5xhigh or astra medium; SPAWN.md, \"Model table\"): the row gives the harness, the account, the model ID and, at the end of the name, the level. Else pi: provider/model or a name that pi --list-models finds one time. claude: a model ID or a CLI alias. agy: a slug of agy models. Omit it only when the role models in force or models.json of the herdr skill name a model for the role and the harness: without a model, spawn.py starts no pi or claude pane and the call returns its exit 2; agy starts with its default model. With role models in force, give the same launch or omit it: spawn.py resolves a table name on both sides and compares the harness, the account, the model ID and the level. Another launch, a role choice that does not resolve, or a model, provider, thinking or effort flag in extra_args (for claude also --settings), is refused with exit 5 unless owner_word is given. An exact model ID skips name resolution. Pi limits still match the final provider/model. With limits for this role, put --model before -- and omit --model and --provider from extra_args." })),
-			thinking: Type.Optional(Type.String({ description: "off, minimal, low, medium, high, xhigh or max. Omit it for the level of the role models in force (same harness and account; an agy slug that carries an effort keeps it), else of models.json or of the harness." })),
+			// A kit edition without the harness claude keeps the account of a row of the model table (spawn.py --account).
+			account: Type.Optional(hasHarness("claude")
+				? stringEnum(CLAUDE_ACCOUNT_SLOTS, { description: "As spawn.py --account. claude: start claude1, claude2 or claude3 in place of claude. With a name of the model table (in model, or named by the role models in force or models.json): that account of its row, for one launch, also for pi; it starts even when the meter shows that account bad, with a warning. spawn.py refuses it for another harness with an exact model ID." })
+				: Type.String({ description: "As spawn.py --account: with a name of the model table (in model, or named by the role models in force or models.json), that account of its row, for one launch. It starts even when the meter shows that account bad, with a warning. spawn.py refuses it with an exact model ID." })),
+			model: Type.Optional(Type.String({ description: "A name of the model table of the owner (for example opus5.6xhigh or astra medium; SPAWN.md, \"Model table\"): the row gives the harness, the account, the model ID and, at the end of the name, the level. Else pi: provider/model or a name that pi --list-models finds one time. "
+				+ (hasHarness("claude") ? "claude: a model ID or a CLI alias. " : "") + (hasHarness("agy") ? "agy: a slug of agy models. " : "")
+				+ "Omit it only when the role models in force or models.json of the herdr skill name a model for the role and the harness: without a model, spawn.py starts no "
+				+ (hasHarness("claude") ? "pi or claude pane" : "pi pane") + " and the call returns its exit 2" + (hasHarness("agy") ? "; agy starts with its default model" : "") + ". With role models in force, give the same launch or omit it: spawn.py resolves a table name on both sides and compares the harness, the account, the model ID and the level. Another launch, a role choice that does not resolve, or a model, provider, thinking or effort flag in extra_args" + (hasHarness("claude") ? " (for claude also --settings)" : "") + ", is refused with exit 5 unless owner_word is given. An exact model ID skips name resolution. Pi limits still match the final provider/model. With limits for this role, put --model before -- and omit --model and --provider from extra_args." })),
+			thinking: Type.Optional(Type.String({ description: "off, minimal, low, medium, high, xhigh or max. Omit it for the level of the role models in force (same harness and account" + (hasHarness("agy") ? "; an agy slug that carries an effort keeps it" : "") + "), else of models.json or of the harness." })),
 			cwd: Type.String({ description: "Absolute working directory of the new agent" }),
 			prompt: Type.Optional(Type.String({ description: "The task text. Give this or prompt_file." })),
 			prompt_file: Type.Optional(Type.String({ description: "Path of a file with the task. Give this or prompt." })),
 			timeout_seconds: Type.Optional(Type.Integer({ minimum: 1, description: `Seconds that ask.py waits for the reply. Default ${DEFAULT_TIMEOUT_SECONDS}.` })),
 			label: Type.Optional(Type.String({ description: "A short label for the notification" })),
 			result_file: Type.Optional(Type.String({ description: "In a pane of the Herdr app: the result file that the task writes. The watcher then waits for this file, not for the end of the turn, and herdr_collect shows its verdict line. Elsewhere it is ignored." })),
-			unattended: Type.Optional(Type.Boolean({ description: "claude write roles only: allow edits in advance; the auto mode still decides each shell command. Only when the user asks for an unattended worker. Default false." })),
+			...(hasHarness("claude") ? {
+				unattended: Type.Optional(Type.Boolean({ description: "claude write roles only: allow edits in advance; the auto mode still decides each shell command. Only when the user asks for an unattended worker. Default false." })),
+			} : {}),
 			strict: Type.Optional(Type.Boolean({ description: "Hard tool limits of the role (SPAWN.md). Only when the user asks for them. Default false." })),
 			owner_word: Type.Optional(Type.String({ description: "A later word of the owner for this task or this role, as spawn.py --owner-word. Only when the owner chose inputs that differ from the role models in force (exit 5 of spawn.py); give the words of the owner." })),
 			extra_args: Type.Optional(Type.Array(Type.String(), { description: "Native arguments of the harness, passed after --" })),
 		}),
-		execute: async (_id, params, signal, _onUpdate, ctx) => spawnAndWatch(params, signal, ctx),
+		// account has another schema in each edition and unattended is in the full edition only, so their static type is unknown here.
+		execute: async (_id, params, signal, _onUpdate, ctx) => spawnAndWatch(params as SpawnParams, signal, ctx),
 	});
 
 	pi.registerTool({
 		name: "herdr_watch_start",
 		label: "Herdr watch start",
 		executionMode: "sequential",
-		description: "Send a prompt to an agent in a Herdr pane that exists and wait for its reply in the background. With wait_only, send nothing and only wait for the reply of the turn that runs. Returns at once with a task id. When the pane finishes, the reply arrives as a <herdr-task-notification> message that starts a turn. Runs ask.py of the herdr skill. For a new task session, use herdr_spawn.",
+		description: "Send a prompt to an agent in a Herdr pane that exists and wait for its reply in the background. With wait_only, send nothing and only wait for the reply of the turn that runs. Returns at once with a task id. When the pane finishes, the reply arrives as a <herdr-task-notification> message that starts a turn. For an automatic inherited wait, attach without sending a prompt. For a new task session, use herdr_spawn.",
 		promptSnippet: "Send a prompt to a Herdr pane and get its reply later as a task notification",
 		promptGuidelines: [
 			"Send a prompt to a pane that exists with herdr_watch_start, not with the blocking ask.py, unless the user says to wait for the reply or not to use the watch.",
@@ -948,15 +1380,20 @@ export default function herdrWatch(pi: ExtensionAPI) {
 		name: "herdr_watch_stop",
 		label: "Herdr watch stop",
 		executionMode: "sequential",
-		description: "Stop one Herdr pane watch: SIGTERM to its ask.py process or its watcher. The pane itself keeps running; only the wait stops. A task of the ledger stays stopped: no later session collects or waits on it again.",
+		description: "Stop one Herdr pane watch: SIGTERM to its ask.py process or its watcher. The pane itself keeps running. When the ledger confirms the stop, no later session collects or waits on that task.",
 		parameters: Type.Object({ id: Type.String({ description: "A task id from herdr_watch_start, or the key of a ledger task from herdr_collect" }) }),
 		execute: async (_id, params, signal, _onUpdate, ctx) => {
 			// The id of the watch, or the key of its ledger task: a key stops its running attempt (after a re-arm, the new
 			// one). A key with no running watch here is stopped in the ledger, also when an earlier attempt of it is done.
 			const watch = watches.get(params.id) ?? [...watches.values()].find(item => item.task?.key === params.id && item.state === "running");
 			const script = ledgerScript();
+			const stopTask = async (path: string, key: string) => {
+				stopping.add(key);
+				try { return await ledgerCall(path, ["--stop", key], ctx.cwd, signal); }
+				finally { stopping.delete(key); }
+			};
 			if (!watch && script && /^[0-9a-f]{16}$/.test(params.id)) {
-				const run = await ledgerCall(script, ["--stop", params.id], ctx.cwd, signal);
+				const run = await stopTask(script, params.id);
 				return { content: text(run.code === 0 ? run.stdout.trim() : `The stop failed: ${run.stderr.trim().slice(-STDERR_LIMIT)}`), isError: run.code !== 0, details: { task: params.id, exitCode: run.code } };
 			}
 			if (!watch) throw new Error(`No watch with id ${params.id}. ${list()}`);
@@ -965,9 +1402,13 @@ export default function herdrWatch(pi: ExtensionAPI) {
 			watch.state = "stopped";
 			let note = "";
 			if (watch.task) {
-				// The ledger records the stop too, so no later session waits on this task again.
-				const run = await ledgerCall(watch.task.script, ["--stop", watch.task.key], ctx.cwd, signal).catch((error: unknown) => ({ code: null, stderr: String(error) }));
-				if (run.code !== 0) note = ` The ledger did not record the stop (${run.stderr.trim().slice(-STDERR_LIMIT)}): another session can still collect or wait on task ${watch.task.key}.`;
+				const { key, ledger } = watch.task;
+				const attempt = ledgerRow(ledger, key)?.attempt;
+				const run = await stopTask(watch.task.script, key).catch((error: unknown) => ({ code: null, stderr: String(error) }));
+				if (run.code !== 0) {
+					if (attempt !== undefined) stoppedAttempts.set(key, attempt);
+					note = ` The ledger did not confirm the stop (${run.stderr.trim().slice(-STDERR_LIMIT)}). Check task ${key} with herdr_collect.`;
+				}
 			}
 			terminate(watch);
 			const body = `Stopped watch ${titleOf(watch)}. No notification follows for it. The pane ${shownPane(watch.pane)} keeps running: the prompt can be delivered already. Read its last reply later with last-reply.py of the herdr skill.${note}`;
@@ -994,6 +1435,7 @@ export default function herdrWatch(pi: ExtensionAPI) {
 		if (run.code !== 0 || typeof json?.text !== "string") {
 			return { content: text(`herdr_collect failed (exit ${run.code ?? run.signal}). Nothing was collected; each finished reply stays ready.\n${run.stderr.trim().slice(-STDERR_LIMIT)}`), isError: true, details: { exitCode: run.code } };
 		}
+		if (run.json?.role === "coordinator") coordinator = true;
 		const items = (json.collected ?? []).filter(item => typeof item.key === "string" && typeof item.outcome === "string").map(item => `${item.key}:${item.outcome}`);
 		const done: string[] = [];
 		let note = "";
@@ -1005,13 +1447,18 @@ export default function herdrWatch(pi: ExtensionAPI) {
 				const key = item.split(":")[0];
 				if (!ok.has(key)) continue;
 				acked.add(item);
+				resolveWake(item);
 				delivered.delete(item);
 				done.push(key);
 			}
 			const why = (result?.refused ?? []).map(item => `${String(item.key)}: ${String(item.why)}`).join("; ") || ack.stderr.trim().slice(-STDERR_LIMIT);
 			if (done.length < items.length) note = `\nNot acknowledged (${why}): ${items.filter(item => !ok.has(item.split(":")[0])).join(", ")}. These replies stay ready and come again at the next herdr_collect, marked as shown before.`;
 		}
-		return { content: text(json.text + note), ...(note ? { isError: true } : {}), details: { ledger: json.ledger, next_check: json.next_check ?? null, collected: done, remaining: json.remaining ?? 0, groups: json.groups } };
+		// Collect can finish before the first peek. Check this script's protocol and any completed peek.
+		const automatic = ctx.hasUI && run.json?.role === "coordinator" && run.json.follow_protocol === FOLLOW_PROTOCOL
+			&& compatiblePeek !== false && !incomplete;
+		const header = automatic ? "Inherited waits: automatic\n" : incomplete ? "Incomplete ledger peek. Check inherited waits manually.\n" : "";
+		return { content: text(header + json.text + note), ...(note ? { isError: true } : {}), details: { automatic, ledger: json.ledger, next_check: json.next_check ?? null, collected: done, remaining: json.remaining ?? 0, groups: json.groups } };
 	}
 
 	/** The pre-report rule of herdr_collect for a coordinator session (before_agent_start adds it). */
@@ -1027,12 +1474,15 @@ export default function herdrWatch(pi: ExtensionAPI) {
 		description: "Collect each finished task reply of this space one time and show the task ledger: requested, done with proof, running with the agent, blocked with the decision, and the next check. "
 			+ "One call gives one page: a long reply comes as its file path, its size and a part, and the page says how many ready replies wait for the next call. "
 			+ "It also takes the tasks of an earlier coordinator when the handoff journal names this pane as its accepted successor, or when that coordinator has ended and this pane holds the coordinator record of the space. "
-			+ "It reads nothing of a pane whose live terminal differs from its record, sends no input, starts no turn and closes nothing.",
+			+ "It reads nothing of a pane whose live terminal differs from its record, sends no input and closes nothing. In Pi, only a first line of 'Inherited waits: automatic' confirms automatic follow of inherited waits.",
 		promptSnippet: "Collect the finished task replies of this space and show the task ledger",
 		parameters: Type.Object({
 			show: Type.Optional(Type.String({ description: "The key of a collected task: show its reply again, and collect nothing." })),
 		}),
-		execute: async (_id, params, signal, _onUpdate, ctx) => collect(params, signal, ctx),
+		execute: async (_id, params, signal, _onUpdate, ctx) => {
+			try { return await collect(params, signal, ctx); }
+			finally { void recheck(ctx); }
+		},
 	});
 
 	pi.registerCommand(CUSTOM_TYPE, {

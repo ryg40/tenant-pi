@@ -55,7 +55,7 @@ NEVER = re.compile(r'/(?:walkr|_walkr|logout|login|api)(?:[/?#]|$)')
 # The paths whose request changes state, and each path below them: a GET of /walkr starts walkr-compare, /logout ends
 # the session, /memory starts the memory child, the others are write routes of Artifactr, Configuratr and the push
 # control. allowed() refuses each one, and the phone profiler of the full edition, when present, blocks each one in the browser.
-STATE_PATHS = ('/walkr', '/_walkr/', '/logout', '/memory', '/api/archive/', '/api/restore/', '/api/delete/',
+STATE_PATHS = ('/walkr', '/_walkr/', '/logout', '/memory', '/api/archive/', '/api/restore/', '/api/delete/', '/api/seen/',
                '/api/configuratr/', '/chat/push/subscribe', '/chat/push/unsubscribe', '/chat/push/held')
 TIMEOUT = 60
 # The encodings of a browser. The script decodes gzip and deflate always, br and zstd when the module is there.

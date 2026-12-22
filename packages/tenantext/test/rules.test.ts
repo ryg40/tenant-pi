@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { RULES_BLOCK, RULES_VERSION, estimateTokensFromText } from "../src/rules.ts";
+import { RULES_BLOCK, estimateTokensFromText } from "../src/rules.ts";
 
 test("rule block stays within the per-turn budget", () => {
 	const tokens = estimateTokensFromText(RULES_BLOCK);
@@ -21,10 +21,4 @@ test("rule block itself obeys the 25-word descriptive limit per bullet sentence"
 			assert.ok(words <= 25, `${words} words: ${sentence}`);
 		}
 	}
-});
-
-test("Claude Code plugin carries the identical rule block", async () => {
-	const cc = (await import("../claude-code/scripts/rules.mjs")) as { RULES_BLOCK: string; RULES_VERSION: number };
-	assert.equal(cc.RULES_BLOCK, RULES_BLOCK);
-	assert.equal(cc.RULES_VERSION, RULES_VERSION);
 });

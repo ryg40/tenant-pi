@@ -12,10 +12,12 @@
  *   - the memory and service rows (OpenViking, OpenKnowledge through okknow, servr)
  *   - while ask.py or watch.py of the herdr skill waits on another pane for this pane: one row that names each wait
  *     (see watchLine)
+ *   - while the transcript holds an open /goal of agy: a first row at the right, `◎ /goal active (1h)` (see goalStep)
  *
  * The script never opens <gemini>/antigravity-cli/settings.json or a login file of agy; antigravitySignInMtime of
  * antigravity.ts only calls statSync on the sign-in file. The transcript must be a regular file, not a link; below
- * ~/.gemini/antigravity-cli/ only brain/<id>/.system_generated/logs/transcript.jsonl is read (see scanTranscript). A run on the foreground waits on no network call: a stale reading starts one detached
+ * ~/.gemini/antigravity-cli/ only brain/<id>/.system_generated/logs/transcript.jsonl is read (see scanTranscript and
+ * transcriptPath). A run on the foreground waits on no network call: a stale reading starts one detached
  * run with --refresh-quota <meter> or --refresh-usage [slot] under an exclusive flock lock (see withLock). The cache folder
  * <XDG_CACHE_HOME or ~/.cache>/claude-pi-footer/ is shared with the Claude Code status line of the kit.
  * When tenantext or one of its modules cannot load, the script prints one plain line and exits 0.
@@ -56,7 +58,7 @@ const GEMINI_CONFIG = process.env.AGY_CONFIG_DIR || join(HOME, ".gemini", "confi
 const AGY_OV_STATE = process.env.AGY_OV_STATE_DIR || join(HOME, ".local", "state", "agy-openviking");
 const OV_STATE = join(process.env.OPENVIKING_HOME || join(HOME, ".openviking"), "state");
 const CACHE = join(process.env.XDG_CACHE_HOME || join(HOME, ".cache"), "claude-pi-footer");
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const NO_REFRESH = process.env.PI_FOOTER_NO_REFRESH === "1";
 // The report mode (--report) reads only: it starts no refresh run and writes no cache file.
 let READ_ONLY = false;
@@ -224,7 +226,7 @@ export function freshScan(path) {
     path, offset: 0, dev: null, ino: null, startedAt: null, model: null, lastInputTokens: null,
     totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     estimates: { prompt: 0, assistant: 0, think: 0, tools: 0 },
-    sys: null, tools: 0, state: "idle",
+    sys: null, tools: 0, state: "idle", goal: null,
   };
 }
 
@@ -234,8 +236,25 @@ function parseTimestamp(value) {
   return undefined;
 }
 
+/**
+ * The /goal of agy in one transcript entry: { at } for a typed `/goal <text>` (agy adds its Slash Command note to the
+ * row), null for a reply of the model with the end marker GOAL_COMPLETE or GOAL_CANCELLED, else undefined. A new /goal
+ * replaces the old one, and Esc or a restart leaves the goal open. A marker anywhere in a reply ends the line, also a
+ * quoted one: the line goes too early rather than stay for a goal that ended.
+ */
+export function goalStep(entry) {
+  const text = typeof entry.content === "string" ? entry.content : "";
+  if (entry.type === "USER_INPUT" && /^\s*<USER_REQUEST>\s*\/goal[ \t]+\S/.test(text) && text.includes("/goal is a [Slash Command]")) {
+    return { at: parseTimestamp(entry.created_at) ?? null };
+  }
+  if (entry.type === "PLANNER_RESPONSE" && /<!-- GOAL_(COMPLETE|CANCELLED) -->/.test(text)) return null;
+  return undefined;
+}
+
 export function handleAgyEntry(scan, entry) {
   if (!entry || typeof entry !== "object") return;
+  const goal = goalStep(entry);
+  if (goal !== undefined) scan.goal = goal;
   if (scan.startedAt === null) {
     const ts = parseTimestamp(entry.created_at);
     if (ts !== undefined) scan.startedAt = ts;
@@ -310,13 +329,26 @@ function allowedTranscriptPath(path, home) {
 }
 
 /**
+ * The transcript path to read. agy 1.6.1 names ~/.gemini/antigravity/brain/<id>/... in its input and writes the file
+ * to ~/.gemini/antigravity-cli/brain/<id>/...: when nothing is at the named path, the same path below antigravity-cli.
+ * The boundary of scanTranscript applies to the result.
+ */
+export function transcriptPath(path, home = HOME) {
+  const rel = relative(join(home, ".gemini", "antigravity"), resolve(path));
+  if (!rel.startsWith(`brain${sep}`)) return path;
+  try { lstatSync(path); return path; } catch { return join(home, ".gemini", "antigravity-cli", rel); }
+}
+
+/**
  * Read new complete lines only from a regular file inside the transcript boundary. Do not follow a final link.
- * A new file at the path (another dev or inode) or a shorter file starts a fresh scan.
+ * A new file at the path (another dev or inode) or a shorter file starts a fresh scan. When the transcript cannot
+ * confirm the goal (no file at the path, or a complete line that does not parse), the goal goes and the other data
+ * stays: the goal row goes too early rather than too late. A line without its end waits for the next run.
  */
 export function scanTranscript(path, previous, home = HOME) {
   let scan = previous && previous.path === path ? previous : freshScan(path);
   const real = allowedTranscriptPath(path, home);
-  if (real === undefined) return scan;
+  if (real === undefined) return { ...scan, goal: null };
   if (!real) return freshScan(path);
   let fd;
   try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return freshScan(path); }
@@ -344,8 +376,9 @@ export function scanTranscript(path, previous, home = HOME) {
       const end = data.lastIndexOf(0x0a);
       if (end < 0) { carry = Buffer.from(data); continue; }
       for (const line of data.subarray(0, end).toString("utf8").split("\n")) {
-        if (!line) continue;
-        try { handleAgyEntry(scan, JSON.parse(line)); } catch { /* skip broken line */ }
+        if (!line.trim()) continue;
+        // A broken line can hold the end marker of the goal.
+        try { handleAgyEntry(scan, JSON.parse(line)); } catch { scan.goal = null; }
       }
       carry = Buffer.from(data.subarray(end + 1));
     }
@@ -918,7 +951,7 @@ async function collect(input, now, modules, cache) {
   const usagePollMs = usageInterval();
 
   cache.scan = typeof input.transcript_path === "string" && input.transcript_path
-    ? scanTranscript(input.transcript_path, cache.scan) : freshScan("");
+    ? scanTranscript(transcriptPath(input.transcript_path), cache.scan) : freshScan("");
   const scan = cache.scan;
 
   const cwd = input.workspace?.current_dir || input.cwd || process.cwd();
@@ -1058,7 +1091,15 @@ async function main(raw) {
     const line = watchLine(process.env, now);
     if (line) watch = paint.fg("accent", (await load("extensions/ops-footer/widgets.ts")).fit(line, width));
   } catch { watch = undefined; }
-  process.stdout.write([...above, ...below, ...(watch ? [watch] : [])].join("\n"));
+  let goal;
+  try { // The goal row is optional in the same way. It is the first row, at the right, next to the input box above it.
+    if (cache.scan?.goal) {
+      const [{ goalLine }, { fit, justify }] = await Promise.all([load("extensions/goal/line.ts"), load("extensions/ops-footer/widgets.ts")]);
+      const text = paint.fg("accent", fit(goalLine("active", cache.scan.goal.at, now), width));
+      goal = justify("", text, width) ?? text;
+    }
+  } catch { goal = undefined; }
+  process.stdout.write([...(goal ? [goal] : []), ...above, ...below, ...(watch ? [watch] : [])].join("\n"));
 
   try { writeJson(cachePath, cache); } catch { /* optional */ }
   if (now % 100 === 0) {

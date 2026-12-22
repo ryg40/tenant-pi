@@ -13,6 +13,8 @@ import sys
 import tempfile
 import time
 import unittest
+
+from harness_edition import full_edition
 from unittest import mock
 
 SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -165,6 +167,7 @@ class PiLimits(unittest.TestCase):
 
 
 class NameRules(unittest.TestCase):
+    @full_edition
     def test_the_name_rules_of_the_table(self):
         # (arguments, launch or None for exit 2); without a table file, the exact inputs work as before.
         cases = [
@@ -226,6 +229,7 @@ class NameRules(unittest.TestCase):
             models = {"roles": {"worker": {"pi": {"model": "quickhigh", "thinking": "low"}}}}
             self.assertEqual(run_spawn(home, "--harness", "pi", models=models)[0], spawn.EXIT["invalid"])
 
+    @full_edition
     def test_an_agy_handoff_target_passes_its_level_and_spawn_builds_the_slug_from_it(self):
         # The Start of the Herdr app stages `/handoff_coordinator agy slug high`: the command takes harness, model and
         # thinking level from its arguments, handoff.py gives them to spawn.py, and spawn.py builds the slug of the row.
@@ -253,6 +257,7 @@ class RoleModelsGuard(unittest.TestCase):
                         "message": {"role": "user", "content": line}})
         return out
 
+    @full_edition
     def test_names_are_compared_after_resolution(self):
         invalid, refused = spawn.EXIT["invalid"], spawn.EXIT["role_models"]
         pi_exact = ("--harness", "pi", "--model", "prov-1/model-q")
@@ -372,6 +377,7 @@ class BadAccount(unittest.TestCase):
             "at": at or int(time.time() * 1000), "account": account,
             "limits": [{"kind": "weekly_all", "percent": used, "resets_at": "2999-01-01T00:00:00Z"}]})
 
+    @full_edition
     def test_a_bad_active_account_starts_no_pane_and_an_explicit_account_passes(self):
         login = json.loads(json.dumps(TABLE))
         login["rows"][0]["accounts"]["1"]["login"] = False

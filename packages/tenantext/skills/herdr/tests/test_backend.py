@@ -11,6 +11,8 @@ import sys
 import tempfile
 import unittest
 
+from harness_edition import full_edition
+
 SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(SKILL, "scripts")
 with open(os.path.join(SKILL, "contract.json"), encoding="utf-8") as _f:
@@ -57,6 +59,9 @@ elif cmd == "herdr-core" and a[:1] == ["send"] and "FAKE_RESULT" in os.environ:
     with open(os.environ["FAKE_RESULT"], "w") as f:
         f.write("Verdict: done")
     print(json.dumps({{"started": True, "turn": 1, "wait": {{"reason": "status", "ended": True, "status": "done", "turn": 2}}}}))
+elif cmd == "herdr-core" and a[:1] == ["wait"] and "FAKE_RESULT" in os.environ:
+    # A ledger send has no --wait: the next bare wait of the caller waits for the turn of that send.
+    print(json.dumps({{"reason": "status", "ended": True, "status": "done", "turn": 2}}))
 else:
     print(json.dumps({{"result": {{}}}}))
 '''
@@ -151,6 +156,7 @@ class Backend(unittest.TestCase):
                 # delegate.py and watch.py --blocked are ported: delegate.py starts spawn.py, and watch.py waits.
                 self.assert_each_script_does_nothing(skip=("spawn", "init", "panes", "delegate", "watch"), **fake)
 
+    @full_edition
     def test_spawn_on_a_live_ancestor_terminal_with_stale_herdr_values_starts_with_hc_run_only(self):
         me = str(os.getpid())
         for stale in ({"FAKE_H1_LIVE": "0"}, {"FAKE_H1_LIVE": "1", "FAKE_H1_PID": str(self.stranger.pid)}):
@@ -164,6 +170,7 @@ class Backend(unittest.TestCase):
                 h1 = [c for c in calls if c[0] == "herdr" and c[1:3] != ["pane", "process-info"]]
                 self.assertEqual((h1, [c for c in calls if c[0] == "herdr-app"]), ([], []))
 
+    @full_edition
     def test_failed_herdr1_agent_list_keeps_the_live_prompt_and_starts_no_pane(self):
         prompts = os.path.join(self.env["HERDR_SKILL_STATE_DIR"], "prompts")
         os.makedirs(prompts)
@@ -180,6 +187,7 @@ class Backend(unittest.TestCase):
         self.assertIn("No pane was started.", p.stderr)
         self.assertFalse(any(c[1:3] in (["pane", "split"], ["tab", "create"], ["agent", "start"]) for c in calls))
 
+    @full_edition
     def test_delegate_retries_only_the_taken_name_and_sends_the_task_once(self):
         argv = ["delegate.py", "--harness", "claude", "--role", "scout", "--model", "m", "--cwd", self.root,
                 "--task", "HANDOFF", "--result", "NO-RESULT", "--timeout", "5"]

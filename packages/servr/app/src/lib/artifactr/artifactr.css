@@ -1,632 +1,329 @@
-/* The Artifactr app pages: the main list (table and gallery) and the archive. The rules follow the classic page
-   (packages/servr/server/web/index.css); each rule sits below .artifactr, so the other app pages keep their look. */
+/* Scope the shared Live and Archived controls to their app pages. */
 .artifactr {
-	/* The size container of the narrow table (the @container rule below). It holds the table and the Sort select, so
-	   both change at one width. */
-	container: artifactr / inline-size;
+	overflow-wrap: anywhere;
+	--dock-height: 38vh;
 }
 
-.artifactr .facts {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 2px 14px;
-	margin: 0 0 10px;
-	color: var(--mute);
-	font-size: var(--fs-11-5);
-}
-
-.artifactr .note {
-	margin: 0 0 10px;
-	color: var(--danger);
-}
-
-.artifactr .filter,
-.artifactr select {
-	padding: 5px 9px;
-	border: 1px solid var(--strong-border);
-	border-radius: 7px;
-	background: var(--input-bg);
-	color: var(--txt);
-	font: inherit;
-}
-
-.artifactr .filter {
-	width: min(28rem, 100%);
-}
-
-.artifactr .filter::placeholder {
-	color: var(--faint);
-	opacity: 1;
-}
-
-.artifactr .tools {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 8px 14px;
-	margin: 0 0 12px;
-}
-
-.artifactr .views {
-	display: inline-flex;
-	border: 1px solid var(--strong-border);
-	border-radius: 7px;
-}
-
-.artifactr .views button {
-	padding: 5px 12px;
-	border: 0;
-	border-radius: 6px;
-	background: transparent;
-	color: var(--txt);
-	font: inherit;
-	cursor: pointer;
-}
-
-.artifactr .views button:hover {
-	background: var(--accent-soft);
-}
-
-.artifactr .views button[aria-pressed='true'] {
-	background: var(--btn-bg);
-	color: var(--btn-fg);
-	font-weight: 700;
-}
-
-/* The button "New only": the look of a view button in its own frame. With no new row it is off and muted. */
-.artifactr .new-only {
-	padding: 5px 12px;
-	border: 1px solid var(--strong-border);
-	border-radius: 7px;
-	background: transparent;
-	color: var(--txt);
-	font: inherit;
-	font-variant-numeric: tabular-nums;
-	cursor: pointer;
-}
-
-.artifactr .new-only:hover:enabled {
-	background: var(--accent-soft);
-}
-
-.artifactr .new-only[aria-pressed='true'] {
-	background: var(--btn-bg);
-	color: var(--btn-fg);
-	font-weight: 700;
-}
-
-.artifactr .new-only:disabled {
-	color: var(--mute);
-	cursor: default;
-}
-
-.artifactr .sorter {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	color: var(--mute);
-	font-size: var(--fs-11-5);
-}
-
-/* The table sorts with the buttons of its header row. Below 600px the header row is hidden and the select shows
-   (the @container rule below). */
-.artifactr[data-view='table'] .sorter {
-	display: none;
-}
-
-.artifactr .empty {
-	color: var(--mute);
-}
-
-.artifactr table {
-	width: 100%;
-	border-collapse: collapse;
-}
-
-.artifactr th,
-.artifactr td {
-	padding: 7px 12px;
-	border-bottom: 1px solid var(--hair);
-	text-align: left;
-	vertical-align: middle;
-}
-
-.artifactr thead th {
-	position: sticky;
-	top: 0;
-	z-index: 1;
-	border-bottom-color: var(--card-border);
-	background: var(--rail);
-	color: var(--mute);
-	font-size: var(--fs-11);
-	font-weight: 700;
-	white-space: nowrap;
-}
-
-.artifactr thead button {
-	all: unset;
-	cursor: pointer;
-	display: inline-flex;
-	gap: 5px;
-	align-items: center;
-	border-radius: 4px;
-}
-
-.artifactr thead button:focus-visible {
-	outline: 2px solid var(--focus);
-	outline-offset: 2px;
-}
-
-.artifactr th[aria-sort='ascending'] .dir::after {
-	content: '\25B2';
-	font-size: 0.7em;
-}
-
-.artifactr th[aria-sort='descending'] .dir::after {
-	content: '\25BC';
-	font-size: 0.7em;
-}
-
-.artifactr th[aria-sort='ascending'],
-.artifactr th[aria-sort='descending'] {
-	color: var(--strong-txt);
-}
-
-.artifactr tbody tr:hover {
-	background: var(--accent-soft);
-}
-
-.artifactr .hidden-label {
-	position: absolute;
-	width: 1px;
-	height: 1px;
-	overflow: hidden;
-	clip: rect(0 0 0 0);
-	white-space: nowrap;
-}
-
-/* Keep the type tile under the stored picture until it loads. */
-.artifactr .thumb {
-	width: 4.4rem;
-	padding-right: 0;
-}
-
-.artifactr .thumb a {
-	display: block;
-	position: relative;
-	width: 3.4rem;
-	height: 2.2rem;
-	overflow: hidden;
-	border: 1px solid var(--card-border);
-	border-radius: 5px;
-	background: var(--rail);
-	text-decoration: none;
-}
-
-.artifactr .tile {
-	position: absolute;
-	inset: 0;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	overflow: hidden;
-	color: var(--mute);
-	font: 700 var(--fs-11)/1.3 var(--mono);
-	letter-spacing: 0.04em;
-	text-transform: uppercase;
-}
-
-.artifactr .thumb img {
-	position: absolute;
-	inset: 0;
-	width: 100%;
-	height: 100%;
-	object-fit: cover;
-}
-
+.artifactr .line,
 .artifactr .pager {
 	display: flex;
 	align-items: center;
-	gap: 16px;
-	margin: 10px 0;
+	flex-wrap: wrap;
+	gap: 6px 9px;
 }
 
-.artifactr .pager button:disabled {
-	color: var(--mute);
-	cursor: default;
-}
+.artifactr .push { margin-left: auto; }
+.artifactr .header { margin-bottom: 10px; }
+.artifactr .retention { margin-left: auto; color: var(--mute); }
+.artifactr .phone { display: none; }
 
-.artifactr a.title {
-	font-weight: 700;
-	text-decoration: none;
-}
-
-.artifactr a.title:hover {
-	text-decoration: underline;
-}
-
-.artifactr .name .title {
-	display: block;
-}
-
-/* The mark "New" of a row that the signed-in user has not opened: a word in the colors of the count badge of the band. */
-.artifactr .new-mark {
-	display: inline-block;
-	margin-left: 6px;
-	padding: 0 6px;
-	border-radius: 999px;
-	background: var(--brand);
-	color: var(--brand-ink);
-	font-size: 0.75em;
-	font-weight: 700;
-	line-height: 1.5;
-	vertical-align: 0.1em;
-}
-
-.artifactr .file:empty {
-	display: none;
-}
-
-.artifactr .file {
-	margin-right: 10px;
-	color: var(--mute);
-	font-size: var(--fs-11-5);
-	overflow-wrap: anywhere;
-}
-
-.artifactr .row-action,
-.artifactr a.download {
-	padding: 2px 8px;
+.artifactr button:not(.inspect),
+.artifactr a,
+.artifactr select,
+.artifactr input[type='search'] {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	padding: 6px 10px;
 	border: 1px solid var(--strong-border);
-	border-radius: 6px;
+	border-radius: 7px;
 	background: var(--card);
 	color: var(--txt);
-	font: var(--fs-11)/1.45 var(--sans);
+	text-decoration: none;
+	font: 650 var(--fs-12)/1.35 var(--sans);
 	cursor: pointer;
 }
 
-.artifactr .row-action:hover,
-.artifactr a.download:hover {
-	background: var(--accent-soft);
+.artifactr button.phone { display: none; }
+
+.artifactr button:not(.inspect):enabled:hover, .artifactr a:hover {
+	box-shadow: inset 0 0 0 1px currentColor;
 }
 
-.artifactr a.download {
-	display: inline-block;
-	text-decoration: none;
-	white-space: nowrap;
+.artifactr :is(a[aria-current], a.primary, button.primary, button[aria-pressed='true']):not(.inspect) {
+	color: var(--btn-fg);
+	background: var(--btn-bg);
+	border-color: var(--btn-bg);
 }
 
-.artifactr .row-action.danger {
+.artifactr nav a span {
+	font: 700 var(--fs-11)/1.45 var(--mono);
+	background: var(--chip);
+	color: var(--txt);
+	padding: 0 6px;
+	border-radius: 999px;
+}
+
+.artifactr button.danger {
 	border-color: var(--danger);
+	background: var(--danger-soft);
 	color: var(--danger);
 }
 
-.artifactr .row-action.danger:hover,
-.artifactr .row-action.danger.armed {
-	background: var(--danger-soft);
+.artifactr button.mark {
+	border-color: var(--accent);
+	color: var(--accent);
+	background: var(--accent-soft);
 }
 
-/* The confirm dialog of a Delete in the archive. The dialog has no padding, so a click on the dialog itself is a click
-   on its backdrop, outside .confirm-box. */
-.artifactr .confirm {
-	width: min(26rem, calc(100vw - 24px));
-	padding: 0;
+.artifactr button:disabled { opacity: 0.6; cursor: default; }
+
+.artifactr .tools {
+	padding: 9px;
+	margin-bottom: 10px;
 	border: 1px solid var(--card-border);
-	border-top: 4px solid var(--danger);
-	border-radius: 12px;
+	border-radius: 10px;
+	background: var(--rail);
+}
+
+.artifactr input[type='search'] {
+	flex: 1 1 12rem;
+	min-width: 0;
+	background: var(--input-bg);
+	color: var(--txt);
+	font-weight: 400;
+	cursor: text;
+}
+
+.artifactr input::placeholder { color: var(--faint); opacity: 1; }
+.artifactr .options label { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.artifactr select { max-width: 15rem; min-width: 0; }
+
+.artifactr .split {
+	display: grid;
+	grid-template-columns: minmax(0, 52fr) minmax(0, 48fr);
+	align-items: start;
+	gap: 12px;
+}
+
+.artifactr .pane {
+	min-width: 0;
+	border: 1px solid var(--card-border);
+	border-radius: 10px;
 	background: var(--card);
-	color: var(--txt);
-}
-
-/* The half of the screen away from the Delete click of the row, so no button of the dialog is under that click. */
-.artifactr .confirm.top {
-	margin-top: 16px;
-	margin-bottom: auto;
-}
-
-.artifactr .confirm.bottom {
-	margin-top: auto;
-	margin-bottom: 16px;
-}
-
-.artifactr .confirm::backdrop {
-	background: rgb(0 0 0 / 45%);
-}
-
-.artifactr .confirm-box {
-	padding: 6px 18px 16px;
-}
-
-/* At most 2 lines of the title (the h2 has the full title in its title attribute), so a long title does not make the
-   dialog higher than the half of a short screen. */
-.artifactr .confirm h2 {
-	display: -webkit-box;
-	-webkit-box-orient: vertical;
-	-webkit-line-clamp: 2;
-	line-clamp: 2;
 	overflow: hidden;
-	margin: 8px 0;
-	color: var(--strong-txt);
-	font-size: 0.99rem;
-	overflow-wrap: anywhere;
 }
 
-.artifactr .confirm-actions {
-	display: flex;
-	gap: 10px;
-	justify-content: flex-end;
+.artifactr .pane-head, .artifactr .group {
+	padding: 10px 12px;
+	background: var(--rail);
+	border-bottom: 1px solid var(--hair);
 }
 
-.artifactr .confirm .row-action {
-	padding: 6px 14px;
-	font-size: var(--fs-13);
+.artifactr .group strong { font-family: var(--mono); }
+.artifactr .selection { margin-top: 8px; }
+.artifactr .pager { justify-content: center; padding: 8px; }
+.artifactr .empty { padding: 0 14px; }
+
+.artifactr article {
+	display: grid;
+	grid-template-columns: auto 96px minmax(0, 1fr);
+	align-items: start;
+	gap: 6px 12px;
+	border-left: 4px solid var(--hair);
+	border-bottom: 1px solid var(--hair);
+	padding: 11px 12px;
 }
 
-.artifactr .none {
-	color: var(--mute);
-}
-
-.artifactr .type {
-	display: inline-block;
-	padding: 1px 8px;
-	border: 1px solid var(--strong-border);
-	border-radius: 999px;
-	font: var(--fs-11)/1.5 var(--mono);
-	white-space: nowrap;
-}
-
-.artifactr button.repo {
-	all: unset;
+.artifactr article.new { border-left-color: var(--brand); }
+.artifactr article.archived { border-left-color: var(--dash); }
+.artifactr article.focused { background: var(--accent-soft); }
+.artifactr article.chosen { box-shadow: inset 0 0 0 2px var(--accent); }
+.artifactr .box { grid-row: 1 / 3; display: grid; place-items: center; }
+.artifactr .select-rows, .artifactr .box { cursor: pointer; }
+.artifactr input[type='checkbox'] {
+	width: 18px;
+	height: 18px;
+	margin: 0;
+	accent-color: var(--btn-bg);
 	cursor: pointer;
-	padding: 1px 8px;
-	border-radius: 999px;
-	background: var(--chip);
+}
+
+.artifactr .inspect {
+	display: grid;
+	grid-column: 2 / -1;
+	grid-template-columns: subgrid;
+	text-align: left;
+	align-items: start;
+	padding: 0;
+	border: 0;
+	background: transparent;
 	color: var(--txt);
-	font: var(--fs-11)/1.5 var(--mono);
-	white-space: nowrap;
+	font: inherit;
+	cursor: pointer;
 }
 
-.artifactr button.repo:hover {
-	box-shadow: inset 0 0 0 1px var(--strong-border);
-	color: var(--strong-txt);
+.artifactr .inspect:hover strong { text-decoration: underline; }
+.artifactr .inspect strong { color: var(--strong-txt); font: 800 var(--fs-14)/1.3 var(--sans); }
+.artifactr .meta { margin-top: 5px; color: var(--mute); font-size: var(--fs-11-5); }
+
+.artifactr .repo, .artifactr .tag {
+	padding: 1px 6px;
+	border: 1px solid var(--card-border);
+	border-radius: 5px;
+	background: var(--chip);
+	font: 650 var(--fs-11)/1.4 var(--mono);
 }
 
-.artifactr button.repo:focus-visible {
-	outline: 2px solid var(--focus);
-	outline-offset: 2px;
+.artifactr .tag { border-radius: 999px; }
+.artifactr .tag.new { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
+.artifactr .tag.new::before {
+	content: '';
+	display: inline-block;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--brand);
+	box-shadow: 0 0 0 2px var(--brand-ink);
+	margin: 0 6px 1px 1px;
 }
 
-.artifactr .created {
-	display: block;
+.artifactr .tag.seen::before { content: '\2713'; margin-right: 3px; color: var(--green); }
+.artifactr .tag.archived { border: 1px dashed var(--dash); }
+.artifactr .tag.soon { color: var(--amber); }
+.artifactr .tag.expired { color: var(--danger); background: var(--danger-soft); }
+
+.artifactr article .actions { grid-column: 3; gap: 6px; }
+.artifactr article .actions :is(button, a) { padding: 4px 8px; font-size: var(--fs-11-5); }
+
+.artifactr .picture {
+	display: grid;
+	place-items: center;
+	position: relative;
+	aspect-ratio: 1.6;
+	border: 1px solid var(--card-border);
+	border-radius: 6px;
+	background: var(--rail);
 	color: var(--mute);
-	font-size: var(--fs-11);
-	white-space: nowrap;
+	font: 700 var(--fs-13)/1.3 var(--mono);
+	overflow: hidden;
 }
 
-.artifactr td.size {
-	white-space: nowrap;
-	font-variant-numeric: tabular-nums;
+.artifactr .picture img {
+	position: absolute;
+	width: 100%;
+	height: 100%;
+	inset: 0;
+	object-fit: cover;
 }
 
-/* The gallery: one grid of cards at least 320px wide. A window narrower than one card gives one column. */
+.artifactr aside.pane {
+	position: sticky;
+	top: 10px;
+	max-height: calc(100vh - 20px);
+	overflow-y: auto;
+}
+
+.artifactr .inspector { display: grid; gap: 12px; padding: 14px; }
+.artifactr h2 { margin: 0; color: var(--strong-txt); font: 800 var(--fs-16)/1.35 var(--sans); }
+.artifactr .inspector .picture { width: 100%; max-height: 36vh; font-size: var(--fs-20); }
+.artifactr .inspector img { object-fit: contain; }
+.artifactr .inspector .actions { border-top: 1px solid var(--hair); padding-top: 10px; }
+.artifactr dl {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	gap: 6px 14px;
+	margin: 0;
+	font-size: var(--fs-12);
+}
+
+.artifactr dt { color: var(--mute); font-weight: 650; }
+.artifactr dd { margin: 0; font-family: var(--mono); }
+
 .artifactr .gallery {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
-	gap: 14px;
-	padding-bottom: 14px;
+	grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+	gap: 10px;
+	padding: 10px;
 }
 
-.artifactr .card {
-	position: relative;
-	display: flex;
-	flex-wrap: wrap;
-	align-content: flex-start;
-	align-items: center;
-	gap: 4px 10px;
-	padding: 10px 11px 11px;
+.artifactr .gallery article {
+	grid-template-columns: auto minmax(0, 1fr);
+	border: 1px solid var(--hair);
+	border-left-width: 4px;
+	border-radius: 8px;
+}
+
+.artifactr .gallery .inspect { grid-template-columns: 1fr; gap: 8px; }
+.artifactr .gallery article .actions { grid-column: 2; }
+.artifactr .gallery .picture { width: 100%; }
+
+.artifactr.docked { padding-bottom: calc(var(--dock-height) + 20px); }
+.artifactr.docked aside.pane { max-height: calc(100vh - 100px); }
+.artifactr.docked:has(.failures) aside.pane { max-height: calc(100vh - var(--dock-height) - 26px); }
+.artifactr.docked .inspector .picture { max-height: 26vh; }
+.artifactr .dock {
+	position: fixed;
+	z-index: 2;
+	bottom: 8px;
+	inset-inline: 8px;
+	margin: 0 auto;
+	max-width: 1100px;
+	max-height: var(--dock-height);
+	overflow-y: auto;
+	padding: 10px 14px max(10px, env(safe-area-inset-bottom));
+	border: 1px solid var(--accent);
+	border-radius: 12px;
+	background: var(--accent-soft);
+	box-shadow: 0 4px 24px rgb(0 0 0 / 30%);
+}
+
+.artifactr .dock p { margin: 0; }
+/* Reserve space for follow-up actions, but show them only when a new tap can act. */
+.artifactr .dock .guarded button { visibility: hidden; }
+.artifactr .dock [role='status']:not(:empty) + .picked { margin-top: 8px; }
+.artifactr .failures { padding-left: 18px; max-height: 12vh; overflow-y: auto; }
+
+.artifactr dialog {
+	width: min(32rem, calc(100vw - 24px));
 	border: 1px solid var(--card-border);
-	border-radius: 9px;
+	border-radius: 12px;
+	padding: 0;
 	background: var(--card);
+	color: var(--txt);
 }
 
-.artifactr .card:hover {
-	border-color: var(--strong-border);
-}
-
-.artifactr .card .thumb,
-.artifactr .card .name {
-	flex-basis: 100%;
-	width: auto;
-	padding-right: 0;
-}
-
-.artifactr .card .thumb {
-	margin-bottom: 6px;
-}
-
-.artifactr .card .meta {
-	color: var(--mute);
-	font-size: var(--fs-11-5);
-}
-
-.artifactr .card .file {
-	display: none;
-}
-
-/* A 16:10 box from the top padding (62.5% of the width). */
-.artifactr .card .thumb a {
-	box-sizing: content-box;
-	width: auto;
-	height: 0;
-	padding-top: 62.5%;
-	border-radius: 6px;
-}
-
-.artifactr .card .tile {
+.artifactr dialog::backdrop { background: rgb(0 0 0 / 55%); }
+/* Put confirmation in the half of the screen opposite the tap. Scroll the list, not the buttons. */
+.artifactr .confirm { margin-block: auto 8px; border-top: 4px solid var(--danger); }
+.artifactr .confirm.top { margin-block: 8px auto; }
+.artifactr .confirm-box {
+	display: flex;
 	flex-direction: column;
-	gap: 6px;
-	padding: 0 16px;
-	font-size: var(--fs-11-5);
-	text-align: center;
+	gap: 8px;
+	max-height: calc(50dvh - 20px);
+	padding: 14px;
 }
 
-/* A click on a card opens the viewer: the title link covers the card. The repo button, the actions and the
-   download link stay above it. */
-.artifactr .card a.title::after {
-	content: '';
-	position: absolute;
-	inset: 0;
+.artifactr .confirm ul { margin: 0; padding-left: 18px; overflow-y: auto; }
+.artifactr .confirm li { padding: 4px 0; }
+
+@media (max-width: 860px) {
+	.artifactr .split { grid-template-columns: minmax(0, 1fr); }
+	.artifactr aside, .artifactr .retention { display: none; }
+	.artifactr .phone, .artifactr button.phone { display: inline-flex; }
+	.artifactr .options { flex-basis: 100%; }
+	.artifactr .options:not(.expanded),
+	.artifactr:not(.selecting) :is(.box, .selection, .select-rows) { display: none; }
+	.artifactr:not(.selecting) .gallery article { grid-template-columns: minmax(0, 1fr); }
+	.artifactr:not(.selecting) .gallery article :is(.inspect, .actions) { grid-column: 1; }
+	.artifactr:not(.selecting) :where(div:not(.gallery)) > article { grid-template-columns: 0 80px minmax(0, 1fr); }
+	.artifactr .pane-head .push:not(button) { display: none; }
 }
 
-.artifactr .card .row-action,
-.artifactr .card button.repo,
-.artifactr .card a.download {
-	position: relative;
-	z-index: 1;
+@media (max-width: 600px) {
+	.artifactr article, .artifactr:not(.selecting) article { grid-template-columns: auto minmax(0, 1fr); gap: 6px; padding: 8px; }
+	.artifactr .inspect { grid-template-columns: 56px minmax(0, 1fr); gap: 8px; }
+	.artifactr article .actions { grid-column: 2; }
+	.artifactr:not(.selecting) article :is(.inspect, .actions) { grid-column: 1 / -1; }
+	.artifactr.selecting article .actions { display: none; }
+	.artifactr .meta { gap: 4px 7px; }
+	.artifactr .pane-head { padding: 8px; }
+	.artifactr .dock { padding-inline: 10px; }
 }
 
-.artifactr .card a.title:focus-visible {
-	outline: 0;
-}
-
-/* The ring stays inside the card. */
-.artifactr .card a.title:focus-visible::after {
-	outline: 2px solid var(--focus);
-	outline-offset: -4px;
-	border-radius: 9px;
-}
-
-/* A touch screen (a coarse pointer): each control is a target of at least 44px by 44px, and the buttons of a row stand
-   8px apart, also when they wrap. A fine pointer keeps the look above. */
-@media (pointer: coarse) {
-	.artifactr .row-action,
-	.artifactr a.download,
-	.artifactr .views button,
-	.artifactr .new-only,
-	.artifactr button.repo,
-	.artifactr thead button,
-	.artifactr .filter,
-	.artifactr select {
-		box-sizing: border-box;
-		min-block-size: 44px;
-		min-inline-size: 44px;
-	}
-
-	.artifactr a.download,
-	.artifactr button.repo {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-	}
-
-	.artifactr .row-actions {
-		display: inline-flex;
-		flex-wrap: wrap;
-		gap: 8px;
-	}
-
-	/* The small links: "N archived", the titles of the archive and "Back to artifactr". The text keeps its size. */
-	.artifactr .facts a,
-	.artifactr td.title > a,
-	.artifactr .back a {
-		display: inline-flex;
-		align-items: center;
-		box-sizing: border-box;
-		min-block-size: 44px;
-		min-inline-size: 44px;
-	}
-
-	.artifactr .facts {
-		align-items: center;
-	}
-}
-
-@media (max-width: 700px) {
-	.artifactr th,
-	.artifactr td {
-		padding: 6px 8px;
-	}
-}
-
-/* The narrow table (a phone): below a container width of 600px each row of the main list and of the archive is a
-   block, with no side scroll. Line 1 holds the cells with no label: the name with its actions (main list), or the
-   title and the actions (archive). Each cell with a data-label follows below, with its label before the value, and
-   these cells wrap as the width allows. The header row is hidden: a screen reader reads the labels in place of the
-   column headers, and the Sort select stands in for the sort buttons. The preview tile is hidden: the title opens the
-   viewer, and the Type cell names the type. */
-@container artifactr (width < 600px) {
-	.artifactr table,
-	.artifactr tbody,
-	.artifactr tbody tr,
-	.artifactr tbody td {
-		display: block;
-	}
-
-	.artifactr thead,
-	.artifactr tbody td.thumb {
-		display: none;
-	}
-
-	.artifactr tbody tr[data-slug] {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: baseline;
-		column-gap: 16px;
-		padding: 10px 2px;
-		border-bottom: 1px solid var(--hair);
-	}
-
-	/* The line break after the cells of line 1. */
-	.artifactr tbody tr[data-slug]::after {
-		content: '';
-		order: 1;
-		flex-basis: 100%;
-	}
-
-	.artifactr tbody td {
-		min-inline-size: 0;
-		padding: 0;
-		border: 0;
-		overflow-wrap: anywhere;
-	}
-
-	.artifactr tbody td.name,
-	.artifactr tbody td.title {
-		flex: 1 1 0;
-	}
-
-	.artifactr tbody td.actions {
-		flex: none;
-	}
-
-	.artifactr tbody td[data-label] {
-		order: 2;
-		margin-block-start: 6px;
-	}
-
-	/* The space after the label is text, so a screen reader reads the label and the value as two words. */
-	.artifactr tbody td[data-label]::before {
-		content: attr(data-label) ' ';
-		margin-inline-end: 3px;
-		color: var(--mute);
-		font-size: var(--fs-11);
-		font-weight: 700;
-	}
-
-	.artifactr tbody button.repo {
-		white-space: normal;
-	}
-
-	.artifactr[data-view='table'] .sorter {
-		display: inline-flex;
-	}
-
-	/* A select is as wide as its longest option, for example a long repo name: it gets no wider than the tools row. */
-	.artifactr .tools label {
-		min-inline-size: 0;
-	}
-
-	.artifactr .tools select {
-		max-inline-size: 100%;
-	}
+@media (max-width: 860px), (pointer: coarse) {
+	.artifactr :is(button, a, select, input[type='search'], .box, .select-rows) { min-height: 44px; min-width: 44px; }
+	.artifactr .actions { gap: 8px; }
 }

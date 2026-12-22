@@ -184,7 +184,7 @@
         "operationId": "listArtifactrItems",
         "tags": ["artifactr"],
         "summary": "One page of the main list or of the archive",
-        "description": "One page of 15 rows or 12 gallery cards. The main list defaults to the most recent change first. The archive has creation time order, newest first. Filters and ordering precede the page cut. Use page for direct access or next as cursor with the same options. The state value matches /api/state.",
+        "description": "One page of 15 rows or 12 gallery cards. The main list defaults to the most recent change first. The archive defaults to creation time, newest first. Both lists apply filters and ordering before pagination. Repo counts cover the entire selected list before filtering. Use page for direct access or next as cursor with the same options. The state value matches /api/state.",
         "parameters": [
           {"name": "state", "in": "query", "required": false, "description": "live (the default) or archived.", "schema": {"type": "string", "enum": ["live", "archived"]}},
           {"name": "page", "in": "query", "description": "Page number, starting at 1.", "schema": {"type": "integer"}},
@@ -192,7 +192,8 @@
           {"name": "filter", "in": "query", "schema": {"type": "string"}},
           {"name": "repo", "in": "query", "schema": {"type": "string"}},
           {"name": "new", "in": "query", "description": "1 selects the signed-in user's unopened artifacts. With none or with no readable marks, this filter is off.", "schema": {"type": "string"}},
-          {"name": "sort", "in": "query", "schema": {"type": "string", "enum": ["name", "type", "repo", "updated", "size"]}},
+          {"name": "sort", "in": "query", "schema": {"type": "string", "enum": ["name", "type", "repo", "updated", "created", "size"]}},
+          {"name": "group", "in": "query", "description": "Group exact repository names, empty last. Overrides sort and dir: newest creation first, then slug descending.", "schema": {"type": "string", "enum": ["repo"]}},
           {"name": "dir", "in": "query", "schema": {"type": "string", "enum": ["asc", "desc"]}},
           {"name": "cursor", "in": "query", "description": "The next value of an earlier answer.", "schema": {"type": "string"}}
         ],
@@ -202,7 +203,7 @@
             "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ArtifactrPage"}}}
           },
           "400": {
-            "description": "INVALID_REQUEST: a state other than live or archived, or a parameter twice. BAD_CURSOR: the cursor is not the next value of an answer.",
+            "description": "INVALID_REQUEST: a state other than live or archived, or a parameter twice. BAD_CURSOR: the cursor is invalid, or its row disappeared outside descending time order.",
             "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiError"}}}
           },
           "401": {"$ref": "#/components/responses/Unauthorized"},
@@ -641,7 +642,7 @@
       "ArtifactrItem": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["slug", "title", "file", "repo", "type", "created", "updated", "version", "size", "archived", "thumbnail"],
+        "required": ["slug", "title", "file", "repo", "type", "created", "updated", "version", "moveId", "size", "archived", "thumbnail"],
         "properties": {
           "slug": {"type": "string"},
           "title": {"type": "string", "description": "The title, or the slug when the artifact has none."},
@@ -651,8 +652,13 @@
           "created": {"type": "string", "description": "An ISO 8601 time in UTC."},
           "updated": {"type": ["string", "null"], "description": "The time of the last replace, or null."},
           "version": {"type": "string", "description": "Changes with each replace (the value of /api/state/<slug>)."},
+          "moveId": {"type": "string", "description": "Identity of the last archive or restore of this revision. Empty when no move is recorded."},
           "size": {"type": "integer", "description": "The size of the file in bytes."},
           "archived": {"type": "boolean"},
+          "archivedAt": {"type": "string", "description": "Archive time, if archived."},
+          "revision": {"type": "integer", "description": "Number of replacements."},
+          "titleFrom": {"type": "string", "enum": ["given", "file", "content"]},
+          "expires": {"type": "string", "description": "UTC expiration time or never. Omitted for unknown retention."},
           "thumbnail": {"type": ["string", "null"], "description": "Version key for /a/{slug}?thumb={key}, or null without a picture."}
         }
       },
@@ -824,7 +830,7 @@
       "ConfiguratrInventory": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["edit", "host", "time", "note", "catalog", "inventoryError", "hosts", "harnessLabels", "groups", "settings", "skills", "models", "modelsFile", "explanations"],
+        "required": ["edit", "host", "time", "note", "catalog", "inventoryError", "hosts", "harnessLabels", "harnesses", "groups", "settings", "skills", "models", "modelsFile", "explanations"],
         "properties": {
           "edit": {"type": "boolean", "description": "True on the local address only: the page draws the edit controls."},
           "host": {"type": "string", "description": "The host name of this server."},
@@ -834,6 +840,7 @@
           "inventoryError": {"type": ["string", "null"], "description": "A fixed text of the last inventory failure, or null."},
           "hosts": {"type": "array", "items": {"anyOf": [{"$ref": "#/components/schemas/ConfiguratrHostLink"}, {"$ref": "#/components/schemas/ConfiguratrHostSnapshot"}]}, "description": "The other hosts of the config key configuratr.hosts."},
           "harnessLabels": {"$ref": "#/components/schemas/ConfiguratrHarnessLabels"},
+          "harnesses": {"type": "array", "items": {"$ref": "#/components/schemas/ConfiguratrHarness"}, "description": "The harnesses of this edition of the kit, in the order of the columns of the page: Pi always, Claude Code and agy in the full edition only. settings, links, locks, hints, harnessLabels and choices.herdrHarnesses name only these."},
           "groups": {"type": "array", "items": {"$ref": "#/components/schemas/ConfiguratrGroup"}},
           "settings": {"type": "array", "items": {"$ref": "#/components/schemas/ConfiguratrSettingsFile"}},
           "skills": {"type": "array", "items": {"$ref": "#/components/schemas/ConfiguratrSkill"}},
@@ -869,11 +876,23 @@
       "ConfiguratrHarnessLabels": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["pi", "claude", "agy"],
+        "required": ["pi"],
+        "description": "The label of each harness of the edition.",
         "properties": {
           "pi": {"type": "string"},
           "claude": {"type": "string"},
           "agy": {"type": "string"}
+        }
+      },
+      "ConfiguratrHarness": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "short", "levels", "lowest"],
+        "properties": {
+          "id": {"type": "string", "enum": ["pi", "claude", "agy"]},
+          "short": {"type": "string", "description": "The label of the column on a narrow page."},
+          "levels": {"type": "array", "items": {"type": "string"}, "description": "The thinking levels that Herdr runs as given for a role cell of this harness."},
+          "lowest": {"type": ["string", "null"], "description": "The level that Herdr runs a lower level as, or null when Herdr refuses a lower level."}
         }
       },
       "ConfiguratrGroup": {
@@ -954,7 +973,8 @@
       "ConfiguratrMarks": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["claude", "pi", "agy"],
+        "required": ["pi"],
+        "description": "A mark for each harness of the edition.",
         "properties": {
           "claude": {"type": "boolean"},
           "pi": {"type": "boolean"},

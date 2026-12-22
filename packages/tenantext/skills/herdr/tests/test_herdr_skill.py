@@ -23,6 +23,7 @@ os.environ["HERDR_SKILL_RESOURCES"] = os.path.join(os.environ["HERDR_SKILL_STATE
 os.environ.pop("HC_TERMINAL_ID", None)
 
 import _common  # noqa: E402
+from harness_edition import full_edition, shipped  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("spawn", os.path.join(SKILL, "scripts", "spawn.py"))
 spawn = importlib.util.module_from_spec(spec)
@@ -91,6 +92,7 @@ class IsolatedConfig(unittest.TestCase):
 
 
 class ModelDefaults(IsolatedConfig):
+    @full_edition
     def test_missing_file_uses_harness_default(self):
         for harness in ("pi", "claude"):
             r = spawn.resolve(opts(harness=harness), CFG)
@@ -98,6 +100,7 @@ class ModelDefaults(IsolatedConfig):
             self.assertIsNone(r["thinking"])
             self.assertEqual(spawn.model_message(r), "model: harness default")
 
+    @full_edition
     def test_one_role_selects_the_launch_harness(self):
         self.write_models({"roles": {"scout": {
             "pi": {"model": "example/model", "thinking": "high"},
@@ -126,6 +129,7 @@ class ModelDefaults(IsolatedConfig):
         self.assertIsNone(r["model"])
         self.assertEqual(r["thinking"], "high")
 
+    @full_edition
     def test_request_model_skips_file_and_its_thinking(self):
         self.write_models({"roles": {"scout": {"claude": {"model": "file-alias", "thinking": "high"}}}})
         r = spawn.resolve(opts(harness="claude", model="request-alias"), CFG)
@@ -138,11 +142,13 @@ class ModelDefaults(IsolatedConfig):
             resolve.assert_called_once_with("request")
         self.assertEqual((r["model"], r["thinking"]), ("example/request", "medium"))
 
+    @full_edition
     def test_request_thinking_wins_and_claude_minimum_is_applied(self):
         self.write_models({"roles": {"scout": {"claude": {"model": "example-alias", "thinking": "off"}}}})
         self.assertEqual(spawn.resolve(opts(harness="claude"), CFG)["thinking"], "low")
         self.assertEqual(spawn.resolve(opts(harness="claude", thinking="high"), CFG)["thinking"], "high")
 
+    @full_edition
     def test_home_fallback_and_xdg_precedence(self):
         home_path = os.path.join(os.environ["HOME"], ".config", "herdr-skill", "models.json")
         os.makedirs(os.path.dirname(home_path))
@@ -157,6 +163,7 @@ class ModelDefaults(IsolatedConfig):
                     os.environ["XDG_CONFIG_HOME"] = value
                 self.assertEqual(spawn.resolve(opts(harness="claude"), CFG)["model"], "home-alias")
 
+    @full_edition
     def test_bad_shape_has_path_and_reason(self):
         bad = [(None, "root must be an object"), ({"models": {}}, "root has unknown keys"),
                ({"roles": []}, "roles must be an object"),
@@ -190,6 +197,7 @@ class ModelDefaults(IsolatedConfig):
             self.assertIn(self.models_path + ": ", err.getvalue())
             self.assertGreater(len(err.getvalue().split(self.models_path + ": ")[1].strip()), 0)
 
+    @full_edition
     def test_dry_run_keeps_stdout_json_and_reports_model_source(self):
         self.write_models({"roles": {"scout": {"claude": {"model": "example-alias"}},
                                      "coordinator": {"claude": {"model": "example-alias"}}}})
@@ -223,26 +231,38 @@ class Launch(IsolatedConfig):
         self.assertNotIn("--model", args)
         self.assertNotIn("--thinking", args)
 
+    @full_edition
     def test_coordinator_is_primary_and_has_no_contract(self):
-        r = spawn.resolve(opts(harness="claude", role="coordinator", model="claude-opus-5-5", thinking="medium"), CFG)
+        r = spawn.resolve(opts(harness="claude", role="coordinator", model="claude-opus-5-6", thinking="medium"), CFG)
         self.assertEqual(r["session"], "primary")
         self.assertNotIn("FINAL_COMPRESSED_CONTEXT", spawn.system_prompt(r, CFG))
         args = spawn.native_args(r, CFG, False, "t-coordinator-2", write=False)
-        self.assertEqual(args[:4], ["--model", "claude-opus-5-5", "--effort", "medium"])
+        self.assertEqual(args[:4], ["--model", "claude-opus-5-6", "--effort", "medium"])
 
+    @full_edition
     def test_subagent_has_the_contract_and_interactive_has_not(self):
         r = spawn.resolve(opts(harness="claude", role="reviewer"), CFG)
         self.assertIn("FINAL_COMPRESSED_CONTEXT", spawn.system_prompt(r, CFG))
         r = spawn.resolve(opts(harness="claude", role="worker", interactive=True), CFG)
         self.assertNotIn("FINAL_COMPRESSED_CONTEXT", spawn.system_prompt(r, CFG))
 
+    @full_edition
     def test_default_launch_removes_only_the_desktop_tools_of_read_roles(self):
-        # Pi matches `*` against the whole name; the pattern covers the Linux and the macOS extension.
+        # Keep the Linux and legacy macOS tools excluded.
         pattern = re.compile("^" + ".*".join(map(re.escape, spawn.PI_DESKTOP_TOOLS.split("*"))) + "$")
         for name in ("computer_use_linux_click", "computer_use_click", "computer_use_tools"):
             self.assertRegex(name, pattern)
         self.assertNotRegex("read", pattern)
-        desktop = {"pi": ("--exclude-tools", spawn.PI_DESKTOP_TOOLS),
+        with mock.patch.object(sys, "platform", "darwin"):
+            r = spawn.resolve(opts(harness="pi", role="reviewer"), CFG)
+            args = spawn.native_args(r, CFG, False, "t-reviewer-1", write=False)
+            self.assertEqual(set(args[args.index("--exclude-tools") + 1].split(",")),
+                             {"computer_use_*", "find_roots", "observe_ui", "search_ui", "expand_ui", "inspect_ui",
+                              "act_ui", "read_text", "wait_for", "launch_browser", "navigate_browser", "evaluate_browser"})
+        tools = [spawn.PI_DESKTOP_TOOLS]
+        if sys.platform == "darwin":
+            tools.extend(spawn.PI_MACOS_DESKTOP_TOOLS)
+        desktop = {"pi": ("--exclude-tools", ",".join(tools)),
                    "claude": ("--disallowedTools", "mcp__plugin_computer-use-linux_computer-use-linux")}
         for harness in ("pi", "claude"):
             for role in _common.ROLES:
@@ -255,6 +275,7 @@ class Launch(IsolatedConfig):
                     if other != flag or r["access"] != "read":
                         self.assertNotIn(other, args, (harness, role))
 
+    @full_edition
     def test_each_claude_session_starts_in_auto_mode(self):
         for role in _common.ROLES:
             for extra in ({}, {"strict": True}, {"interactive": True}):
@@ -265,15 +286,20 @@ class Launch(IsolatedConfig):
             r = spawn.resolve(opts(harness="pi", role=role), CFG)
             self.assertNotIn("--permission-mode", spawn.native_args(r, CFG, False, f"t-{role}-1", write=False))
 
+    @full_edition
     def test_strict_read_roles_cannot_edit(self):
         r = spawn.resolve(opts(harness="claude", role="scout", strict=True), CFG)
         args = spawn.native_args(r, CFG, False, "t-scout-1", write=False)
         self.assertIn("Edit Write NotebookEdit", args[args.index("--disallowedTools") + 1])
         r = spawn.resolve(opts(harness="pi", role="reviewer", strict=True), CFG)
         args = spawn.native_args(r, CFG, False, "t-reviewer-1", write=False)
-        self.assertEqual(set(args[args.index("--exclude-tools") + 1].split(",")), {"edit", "write", spawn.PI_DESKTOP_TOOLS})
+        expected = {"edit", "write", spawn.PI_DESKTOP_TOOLS}
+        if sys.platform == "darwin":
+            expected.update(spawn.PI_MACOS_DESKTOP_TOOLS)
+        self.assertEqual(set(args[args.index("--exclude-tools") + 1].split(",")), expected)
         self.assertIn("Strict launch", spawn.system_prompt(r, CFG))
 
+    @full_edition
     def test_the_shipped_catalog_gives_no_mcp_server(self):
         self.assertEqual(_common.mcp_servers(_common.load_catalog()), {})
         self.assertEqual(_common.load_launch(CFG), {})
@@ -286,6 +312,7 @@ class Launch(IsolatedConfig):
             r = spawn.resolve(opts(harness="pi", role=role, strict=True), CFG)
             self.assertNotIn("--mcp-config", spawn.native_args(r, CFG, False, f"t-{role}-1", write=False))
 
+    @full_edition
     def test_strict_claude_with_no_mcp_entry_gets_an_empty_mcp_configuration(self):
         r = spawn.resolve(opts(harness="claude", role="researcher", strict=True), CFG)
         args = spawn.native_args(r, CFG, False, "t-researcher-1", write=True)
@@ -293,6 +320,7 @@ class Launch(IsolatedConfig):
         self.assertEqual(json.load(open(args[args.index("--mcp-config") + 1])), {"mcpServers": {}})
         self.assertNotIn("mcp__", args[args.index("--allowedTools") + 1])
 
+    @full_edition
     def test_the_machine_file_gives_the_mcp_servers_and_their_tool_names(self):
         example = os.path.join(SKILL, "resources.local.example.json")
         with mock.patch.object(_common, "MACHINE_CATALOG", example):
@@ -313,6 +341,7 @@ class Launch(IsolatedConfig):
             r = spawn.resolve(opts(harness="pi", role="researcher"), CFG)
             self.assertNotIn("--mcp-config", spawn.native_args(r, CFG, False, "t-researcher-1", write=False))
 
+    @full_edition
     def test_headers_helper_is_optional_and_expands_home(self):
         resources = {
             "plain": {"group": "web", "kind": "mcp", "locations": [{"url": "http://localhost/plain"}]},
@@ -367,6 +396,7 @@ class Launch(IsolatedConfig):
         for banned in ("DonSeTch MCP only", "do not change to another search tool", "Do not change to another"):
             self.assertNotIn(banned, text)
 
+    @full_edition
     def test_scout_and_researcher_are_both_context_gatherers(self):
         prompts = {}
         for role in ("researcher", "scout"):
@@ -441,10 +471,12 @@ class Launch(IsolatedConfig):
         args = spawn.native_args(r, CFG, False, "t-scout-1", write=False)
         self.assertEqual(args[args.index("--skill") + 1], SKILL)
 
+    @full_edition
     def test_claude_thinking_minimum_is_low(self):
         r = spawn.resolve(opts(harness="claude", role="worker", thinking="off"), CFG)
         self.assertEqual(r["thinking"], "low")
 
+    @full_edition
     def test_no_argument_has_a_line_break(self):
         # Herdr refuses agent arguments with line breaks.
         for harness in ("pi", "claude"):
@@ -692,6 +724,7 @@ class Roles258(unittest.TestCase):
         self.assertNotIn(self.MARKER, out)
         self.assertNotIn(self.NOTE, out)
 
+    @full_edition
     def test_primary_interactive_and_unrecorded_panes_get_no_note(self):
         interactive = spawn.resolve(opts(harness="claude", role="worker", model="test-model", interactive=True), CFG)
         for record in ({"session": "primary"}, interactive, None, {}):
@@ -716,7 +749,8 @@ class Roles258(unittest.TestCase):
 
 class Roles256(IsolatedConfig):
     def prompt(self, role):
-        resolved = spawn.resolve(opts(harness="claude", role=role), CFG)
+        # The role texts of the edition: claude in the full edition, else pi.
+        resolved = spawn.resolve(opts(harness=shipped("claude", "pi")[0], role=role), CFG)
         return spawn.system_prompt(resolved, CFG)
 
     def practice(self, role):
@@ -762,7 +796,7 @@ class Roles255(IsolatedConfig):
                     "which entry you used, which entries failed, and the exact error of each.\n"
                     "Stop and report only when no entry works, or when the task forbids the\n"
                     "entries that are left.")
-        for harness in ("pi", "claude"):
+        for harness in shipped("pi", "claude"):
             for role, first, second in (("researcher", "web", "local"), ("scout", "local", "web")):
                 with self.subTest(harness=harness, role=role):
                     r = spawn.resolve(opts(harness=harness, role=role), CFG)
@@ -780,6 +814,7 @@ class Roles255(IsolatedConfig):
                     self.assertNotIn("**Report.**", text)
                     self.assertNotRegex(text, r"\{[a-z_:]+\}")
 
+    @full_edition
     def test_scout_pointer_keeps_the_machine_web_mcp_configuration(self):
         example = os.path.join(SKILL, "resources.local.example.json")
         with mock.patch.object(_common, "MACHINE_CATALOG", example):
@@ -807,6 +842,7 @@ class Roles255(IsolatedConfig):
 
 
 class Roles257(IsolatedConfig):
+    @full_edition
     def test_unattended_worker_allows_edits_without_a_blanket_shell_rule(self):
         for strict in (False, True):
             with self.subTest(strict=strict):
@@ -818,6 +854,7 @@ class Roles257(IsolatedConfig):
                 self.assertNotIn("Bash(*)", allowed.split())
                 self.assertEqual(args[args.index("--permission-mode") + 1], "auto")
 
+    @full_edition
     def test_read_roles_keep_the_read_only_shell_rules(self):
         read_tools = ("Read Grep Glob Bash(rg:*) Bash(ls:*) Bash(cat:*) Bash(git log:*) "
                       "Bash(git diff:*) Bash(git show:*) Bash(git status:*) Bash(git grep:*)")
@@ -833,7 +870,7 @@ class Roles254(IsolatedConfig):
     def setUp(self):
         super().setUp()
         self.resolved = {harness: spawn.resolve(opts(harness=harness, role="coordinator"), CFG)
-                         for harness in ("pi", "claude")}
+                         for harness in shipped("pi", "claude")}
         self.prompts = {harness: spawn.system_prompt(r, CFG) for harness, r in self.resolved.items()}
 
     def test_pi_spawn_rule_points_to_the_skill(self):
@@ -845,12 +882,12 @@ class Roles254(IsolatedConfig):
                     self.assertNotIn(removed, text)
 
     def test_claude_lookup_routing(self):
-        expected = ("7. In Claude Code, a read-only lookup that needs no other model and no visible pane "
-                    "goes to the Agent tool (Explore or web-fetch). A ticket, a review or work for another "
-                    "model goes to a Herdr pane.")
+        # Work for another model goes to a Herdr pane in each edition. The route to the Agent tool of Claude Code is a
+        # full-line of the full edition; the core snapshot leaves it out.
         for harness, text in self.prompts.items():
             with self.subTest(harness=harness):
-                self.assertIn(expected, text.splitlines())
+                self.assertTrue(any("another model" in line and "Herdr pane" in line for line in text.splitlines()))
+                self.assertEqual("Agent tool" in text, "claude" in _common.EDITION_HARNESSES)
 
     def test_result_format_ban_is_absent(self):
         for harness, text in self.prompts.items():
@@ -895,6 +932,7 @@ class Roles253(IsolatedConfig):
         self.assertNotIn("do not use another search provider", text)
         self.assertIn("roles", example["comment"])
 
+    @full_edition
     def test_role_prompts_include_unscoped_and_matching_entries_only(self):
         resources = {
             "all-roles": {"group": "web", "order": 1, "title": "All roles"},
@@ -937,6 +975,7 @@ class Roles253(IsolatedConfig):
                 path = self.write_catalog(roles)
                 self.assertEqual(_common.load_catalog(path)["example"]["roles"], roles)
 
+    @full_edition
     def test_invalid_roles_stop_launch_with_path_and_reason(self):
         bad = (None, "scout", {}, 1, True, ["unknown"], ["scout", "unknown"],
                [None], [1], [True], [{}], [["scout"]], [""])
@@ -979,7 +1018,7 @@ class Roles253(IsolatedConfig):
 
 class Roles263(IsolatedConfig):
     def test_reviewer_task_priority_has_only_the_task_rule(self):
-        for harness in ("pi", "claude"):
+        for harness in shipped("pi", "claude"):
             with self.subTest(harness=harness):
                 resolved = spawn.resolve(opts(harness=harness, role="reviewer"), CFG)
                 text = spawn.system_prompt(resolved, CFG)
@@ -1035,7 +1074,7 @@ class Roles262(IsolatedConfig):
 
     def test_rendered_pointers_and_list_command_name_the_role(self):
         command = f"python3 {spawn.HERE}/resources.py"
-        for harness in ("pi", "claude"):
+        for harness in shipped("pi", "claude"):
             for role, group in (("researcher", "local"), ("scout", "web")):
                 with self.subTest(harness=harness, role=role):
                     text = spawn.system_prompt(spawn.resolve(opts(harness=harness, role=role), CFG), CFG)
@@ -1057,7 +1096,7 @@ class Roles262(IsolatedConfig):
                                      ("scout", "local-machine", "harness-web")):
             with self.subTest(role=role), mock.patch.object(spawn, "load_catalog", return_value=resources), \
                     mock.patch.object(_common, "resolve_resource", wraps=_common.resolve_resource) as resolve:
-                text = spawn.system_prompt(spawn.resolve(opts(harness="claude", role=role), CFG), CFG)
+                text = spawn.system_prompt(spawn.resolve(opts(harness=shipped("claude", "pi")[0], role=role), CFG), CFG)
                 note = next(line for line in text.splitlines() if line.startswith("Not found on this machine"))
                 self.assertEqual(note, "Not found on this machine when you started: "
                                  + resources[first]["title"] + ", " + resources[pointer]["title"]

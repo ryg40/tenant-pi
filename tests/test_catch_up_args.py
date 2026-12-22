@@ -18,15 +18,15 @@ class CatchUpArgsTests(unittest.TestCase):
     def test_worker_with_scouts_and_question(self):
         question = ("I want to know if we can utilize codeql local cli and make sure that downstream alerts "
                     "dont prevent deploys in a secure environment")
-        args = parse("claude1 fable5.2 medium with sonnet5.5 medium context-swarm -48hrs. " + question)
+        args = parse("claude1 fable5.2 medium with sonnet5.6 medium context-swarm -48hrs. " + question)
         self.assertEqual(args["runner"], dict(harness="claude", account="1", model="fable5.2", thinking="medium"))
-        self.assertEqual(args["scouts"], dict(model="sonnet5.5", thinking="medium"))
+        self.assertEqual(args["scouts"], dict(model="sonnet5.6", thinking="medium"))
         self.assertEqual(args["windowHours"], 48)
         self.assertEqual(args["question"], question)
         self.assertEqual(args["unclear"], [])
 
     def test_scouts_without_a_runner(self):
-        args = parse("with sonnet5.5 medium context-swarm -7d")
+        args = parse("with sonnet5.6 medium context-swarm -7d")
         self.assertIsNone(args["runner"])
         self.assertEqual(args["unclear"], [])
 

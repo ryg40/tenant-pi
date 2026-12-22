@@ -26,6 +26,31 @@ export function dialogRows(text: string, turn: Turn): Action[] {
   return report.actions.filter(row => !needsGrilling(row) || missingContext(row));
 }
 
+/** `TENANTEXT_END_TURN_DIALOG=strict`: a reminder for each report with rows, also for rows that wait and while a goal is open. */
+function strict(): boolean {
+  return process.env.TENANTEXT_END_TURN_DIALOG?.trim().toLowerCase() === "strict";
+}
+
+/** A row that can be asked now: it has no condition, or its condition starts with "Before". Spaces are no condition. */
+function ready(row: Action): boolean {
+  const condition = row.condition?.trim();
+  return !condition || /^before\b/i.test(condition);
+}
+
+/**
+ * True when the rows get no reminder: no question row is ready, and each Owner row has its context bullets.
+ * When a reminder comes, it still holds each row of `dialogRows`, also the rows that wait.
+ */
+export function quiet(rows: Action[]): boolean {
+  return !strict() && !rows.some(row => missingContext(row) || (!needsGrilling(row) && ready(row)));
+}
+
+/** True when an open goal stops the reminder. A check that fails counts as no goal, so the reminder comes. */
+export async function quietForGoal(open: () => boolean | Promise<boolean>): Promise<boolean> {
+  if (strict()) return false;
+  try { return await open() === true; } catch { return false; }
+}
+
 export function reminder(rows: Action[], tool: string): string {
   const rewrite = rows.some(missingContext)
     ? "Rewrite the report once in syntax 2 with two context bullets directly below each Owner row (no empty line; start each line with four spaces and `- `): what the named thing is, then what the answer starts or stops." : "";

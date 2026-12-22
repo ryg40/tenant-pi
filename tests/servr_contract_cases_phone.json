@@ -107,6 +107,7 @@
     {"id": "healthz-serve-owner", "path": "/healthz", "method": "GET", "address": "serve", "sign_in": "owner", "expect": {"status": 404}},
     {"id": "artifact-serve-owner", "path": "/a/{slug}", "method": "GET", "address": "serve", "sign_in": "owner", "expect": {"status": 404, "type": "text/html; charset=utf-8", "policy": "page"}},
     {"id": "state-serve-owner", "path": "/api/state", "method": "GET", "address": "serve", "sign_in": "owner", "expect": {"status": 404}},
+    {"id": "seen-serve-owner", "path": "/api/seen/{slug}", "method": "POST", "address": "serve", "sign_in": "owner", "headers": {"Origin": "{serve_origin}", "Content-Type": "application/json"}, "body": "{}", "expect": {"status": 404}},
     {"id": "archive-serve-owner", "path": "/api/archive/{slug}", "method": "POST", "address": "serve", "sign_in": "owner", "headers": {"Origin": "{serve_origin}", "Content-Type": "application/json"}, "body": "{}", "expect": {"status": 404}},
     {"id": "static-script-loopback-none", "path": "/static/chat.js", "method": "GET", "address": "loopback", "sign_in": "none", "expect": {"status": 200, "type": "text/javascript; charset=utf-8", "cache": "no-cache"}},
     {"id": "static-serve-owner", "path": "/static/chat.js", "method": "GET", "address": "serve", "sign_in": "owner", "expect": {"status": 200, "type": "text/javascript; charset=utf-8", "cache": "no-cache"}},

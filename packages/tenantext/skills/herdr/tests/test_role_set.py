@@ -4,6 +4,7 @@ Uses a fake herdr-core / hc executable first on a restricted PATH. Never calls t
 """
 import contextlib
 import hashlib
+import importlib
 import inspect
 import io
 import json
@@ -20,7 +21,11 @@ SCRIPT = os.path.join(SCRIPTS, "role_set.py")
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 import role_set  # noqa: E402
+from harness_edition import full_edition, shipped  # noqa: E402
 
+# An agent beside Pi in the coordinator tests: Claude Code in the full edition, Pi in the core, which leaves out a
+# pane of a harness outside the edition (role_set.foreign_agent).
+OTHER_AGENT = "claude-code" if shipped("claude") else "pi"
 MUTATING_VERBS = frozenset({"send", "run", "kill", "label", "rm", "rename", "close", "write", "type", "typed"})
 
 
@@ -119,9 +124,9 @@ if sub == "connect":
             typed = "".join(c[3] for c in map(json.loads, f) if c[1:3] == ["typed", target])
         shown = scr.get("input", "") + ("" if scr.get("no_echo") else typed)
         box = textwrap.wrap(shown, 38) or [""]
-        return "\\n".join(["\u276f /tenantext:handoff_coordinator claude claude-opus-5-5 max", "\u23fa The handoff failed.",
+        return "\\n".join(["\u276f /tenantext:handoff_coordinator claude claude-opus-5-6 max", "\u23fa The handoff failed.",
                           "\u2500" * 40, *[("\u276f " if i == 0 else "  ") + row for i, row in enumerate(box)],
-                          "\u2500" * 40, "  claude-opus-5-5 \u00b7 idle"])
+                          "\u2500" * 40, "  claude-opus-5-6 \u00b7 idle"])
     while True:
         head = inp.read(9)
         if len(head) < 9: sys.exit(0)
@@ -152,6 +157,8 @@ if sub == "connect":
             log_typed(attached, payload.decode(), "viewer")
 fl, pos = parse_opts(args[1:], {{"--if", "--timeout"}} if sub == "send" else set())
 rec = terms.get(pos[0] if pos else "")
+if sub == "get" and pos == ["t90"] and os.environ.get("HC_TERMINAL_ID") == "t90":
+    reply({{"address": "t90", "state": "live", "pid": os.getppid()}})
 if sub in ("get", "send") and rec is None: reply({{"error": {{"kind": "not_found"}}}}, 3)
 if sub == "get":
     snap = json.loads(json.dumps(rec))
@@ -369,12 +376,12 @@ class RoleSetTests(unittest.TestCase):
     def coordinator_space(self, tab="tb-main"):
         """t1 (older) and t2 (newer) agents and a newest shell in `tab`, an old coordinator t3 in another tab,
         and a coordinator t4 of another space."""
-        t1, t2 = self.term("t1", tab, app="claude-code"), self.term("t2", tab, app="pi")
+        t1, t2 = self.term("t1", tab, app=OTHER_AGENT), self.term("t2", tab, app="pi")
         t1["created_ms"] -= 30000
         shell = self.term("t5", tab)
         shell["created_ms"] += 30000
-        t3 = self.term("t3", "tb-old", app="claude-code", role="coordinator")
-        t4 = self.term("t4", tab, space="sp-other", app="claude-code", role="coordinator")
+        t3 = self.term("t3", "tb-old", app=OTHER_AGENT, role="coordinator")
+        t4 = self.term("t4", tab, space="sp-other", app=OTHER_AGENT, role="coordinator")
         self.write_state({"t1": t1, "t2": t2, "t3": t3, "t4": t4, "t5": shell})
         for addr, space in (("t3", "sp-demo"), ("t4", "sp-other")):
             self.write_coordinator_record(addr, space)
@@ -430,7 +437,7 @@ class RoleSetTests(unittest.TestCase):
             self.assertEqual(self.labels_now(), {"t9": retired_role, "t10": "coordinator"})
             self.assertEqual(self.record("t10")["role"], "coordinator")
         with self.subTest(case="beside an older agent"):
-            older = self.term("t8", tab, app="claude-code")
+            older = self.term("t8", tab, app=OTHER_AGENT)
             older["created_ms"] -= 30000
             retired = self.term("t9", tab, app="antigravity", role=retired_role)
             self.write_state({"t6": labelled, "t7": named, "t8": older, "t9": retired})
@@ -531,19 +538,21 @@ class RoleSetTests(unittest.TestCase):
                 self.assert_bad_input(self.run_raw(["--set", json.dumps(item)] if isinstance(item, dict) else item))
 
     def test_codex_astra_is_gpt_6_3_astra_without_off_or_minimal(self):
-        # Pi 1.10.0 catalogs gpt-6.3-astra with off null and minimal mapped to low; the rail offers neither.
+        # Pi 1.11.0 catalogs gpt-6.3-astra with off null and minimal mapped to low; the rail offers neither.
         self.assertEqual(role_set.map_label("codex/astra", "low"), ("pi", "openai-codex/gpt-6.3-astra", "low"))
         self.assertEqual(role_set.thinking_levels_for("codex/astra"), ("low", "medium", "high", "xhigh", "max"))
         self.assertEqual(role_set.thinking_levels_for("codex/sol"), role_set.PROVIDER_THINKING["codex"])
 
-    def test_models_lists_copilot_without_claude_ids(self):
+    def test_models_lists_the_copilot_ids_of_the_edition(self):
         self.write_listing([("openai-codex", "gpt-6-sol"), ("github-copilot", "gpt-6-sol"), ("github-copilot", "claude-opus-5.5"),
-                            ("github-copilot", "grok-4.7"), ("anthropic", "claude-opus-5-5")])
+                            ("github-copilot", "grok-4.7"), ("anthropic", "claude-opus-5-6")])
         proc = self.run_raw(["--models"])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         out = json.loads(proc.stdout.strip())
-        self.assertEqual((out["version"], out["ok"], out["providers"]["copilot"]["models"]),
-                         (1, True, ["copilot/gpt-6-sol", "copilot/grok-4.7"]))
+        # The full edition leaves the claude- IDs of Copilot out; the core, which has no Claude Code, keeps them.
+        copilot = ["copilot/gpt-6-sol", "copilot/grok-4.7"] if shipped("claude") else [
+            "copilot/gpt-6-sol", "copilot/claude-opus-5.5", "copilot/grok-4.7"]
+        self.assertEqual((out["version"], out["ok"], out["providers"]["copilot"]["models"]), (1, True, copilot))
         self.assertEqual(self.calls(), [])
         with self.subTest(case="retired astra ids"):
             self.write_listing([("github-copilot", "gpt-6-astra"), ("github-copilot", "gpt-6.2-astra"),
@@ -610,6 +619,7 @@ class RoleSetTests(unittest.TestCase):
                          [("pi", "github-copilot/grok-4.7", "max")])
         self.assertEqual(len(self.sends()), 1)
 
+    @full_edition
     def test_dry_run_sends_nothing_and_changes_no_terminal(self):
         space = "sp-demo"
         self.write_claude_transcript(4100, "sess-coord-dry", 10000, 200000, 4000)
@@ -645,6 +655,7 @@ class RoleSetTests(unittest.TestCase):
             self.assert_no_mutation()
             self.assertEqual((real.returncode, self.assert_real_stdout(real.stdout)), (0, ([], {"version": 1, "ok": True, "done": 0})))
 
+    @full_edition
     def test_terminal_with_an_agent_never_gets_a_launch(self):
         space, wtab = "sp-demo", role_tab("sp-demo", "worker")
         pdir = os.path.join(self.state_dir, "panes")
@@ -702,6 +713,7 @@ class RoleSetTests(unittest.TestCase):
                 self.assertNotIn("internal error", last["error"])
                 self.assertEqual((actions, self.sends()), ([], []))
 
+    @full_edition
     def test_agy_launch_sends_the_first_message_of_spawn_to_the_new_pane(self):
         space, wtab = "sp-demo", role_tab("sp-demo", "worker")
         agy_fg = {"foreground": {"pid": 4301, "cwd": self.work_cwd, "name": "agy", "argv": ["agy", "--model", "x"]}}
@@ -750,6 +762,7 @@ class RoleSetTests(unittest.TestCase):
             self.assertEqual((actions[0]["terminal"], actions[0]["first_message"]), ("t30", "not sent"))
             self.assertTrue(actions[0]["first_message_error"])
 
+    @full_edition
     def test_agy_launch_sends_no_first_message_to_a_terminal_that_runs_another_app(self):
         space, wtab = "sp-demo", role_tab("sp-demo", "worker")
         other = {"status": {"app": "claude-code", "state": "idle"},
@@ -763,6 +776,7 @@ class RoleSetTests(unittest.TestCase):
         self.assertIn("claude", actions[0]["first_message_error"])
         self.assertEqual([addr for _, addr, text in self.sends() if actions[0]["role_prompt"] in text], [])
 
+    @full_edition
     def test_no_handoff_at_or_below_200000_tokens_or_with_unknown_tokens(self):
         space = "sp-demo"
         payload = {"version": 1, "space": space, "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"}}}
@@ -840,7 +854,7 @@ class RoleSetTests(unittest.TestCase):
                 real = self.run_helper(payload)
                 self.assertEqual(real.returncode, 0 if want_staged else 1, real.stdout + real.stderr)
                 if want_staged:
-                    self.assert_staged("t33", ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-5", "max"])
+                    self.assert_staged("t33", ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-6", "max"])
                 else:
                     self.assert_action_fail(real.returncode, real.stdout, done=0)
                     self.assertEqual(self.delivered(), [])
@@ -852,8 +866,9 @@ class RoleSetTests(unittest.TestCase):
                 self.assertEqual((real.returncode, self.assert_real_stdout(real.stdout)),
                                  (0, ([{"version": 1, "action": "handoff_staged", "terminal": "t33", "ok": True}],
                                       {"version": 1, "ok": True, "done": 1})), real.stdout + real.stderr)
-                self.assert_staged("t33", ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-5", "max"])
+                self.assert_staged("t33", ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-6", "max"])
 
+    @full_edition
     def test_handoff_command_carries_the_task_role_choices_last(self):
         roles = {"coordinator": {"model": "claude/fable", "thinking": "medium"},
                  "reviewer": {"model": "codex/astra", "thinking": "low"},
@@ -866,8 +881,9 @@ class RoleSetTests(unittest.TestCase):
         # A run with a handoff sends no role models notice (assert_staged: no `hc send`).
         self.assert_staged("t33", [
             "/tenantext:handoff_coordinator", "claude", "claude-fable-5-2", "medium",
-            f"roles=researcher:claude:claude-sonnet-5-5:high,worker:claude:claude-opus-5-5:medium,reviewer:pi:{role_set.CODEX_MODELS['codex/astra']}:low"])
+            f"roles=researcher:claude:claude-sonnet-5-6:high,worker:claude:claude-opus-5-6:medium,reviewer:pi:{role_set.CODEX_MODELS['codex/astra']}:low"])
 
+    @full_edition
     def test_handoff_command_is_in_the_answer_with_unknown_tokens_and_null_without_choice_or_coordinator(self):
         coord = {"coordinator": {"model": "claude/fable", "thinking": "medium"}}
         worker = {"worker": {"model": "claude/opus", "thinking": "medium"}}
@@ -878,8 +894,10 @@ class RoleSetTests(unittest.TestCase):
         args = "claude claude-fable-5-2 medium"
         for label, term, roles, want in (
                 ("claude", claude, {**coord, **worker},
-                 f"/tenantext:handoff_coordinator {args} roles=worker:claude:claude-opus-5-5:medium"),
+                 f"/tenantext:handoff_coordinator {args} roles=worker:claude:claude-opus-5-6:medium"),
                 ("pi", pi, coord, f"/handoff_coordinator {args}"),
+                ("google/helium", pi, {"coordinator": {"model": "google/helium", "thinking": "minimal"}},
+                 "/handoff_coordinator pi google-ai-ultra/gemini-helium minimal"),
                 ("pi in the top-level agent only", pi_agent, coord, f"/handoff_coordinator {args}"),
                 ("no coordinator choice", claude, worker, None),
                 ("no live coordinator", shell, coord, None)):
@@ -894,6 +912,7 @@ class RoleSetTests(unittest.TestCase):
                 last = json.loads(real.stdout.splitlines()[-1])
                 self.assertEqual((real.returncode, last["handoff_command"]), (0, want), real.stdout)
 
+    @full_edition
     def test_an_agy_coordinator_choice_and_a_live_agy_coordinator_both_stage_handoff(self):
         payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "agy/neon", "thinking": "xhigh"}}}
         self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
@@ -928,7 +947,7 @@ class RoleSetTests(unittest.TestCase):
                          (0, ([{"version": 1, "action": "handoff_staged", "terminal": "t34", "ok": True}],
                               {"version": 1, "ok": True, "done": 1})), out + err)
         want_words = ["/handoff_coordinator", "agy", "gemini-4-neon-xhigh",
-                      f"roles=worker:claude:claude-opus-5-5:medium,reviewer:pi:{role_set.CODEX_MODELS['codex/astra']}:low"]
+                      f"roles=worker:claude:claude-opus-5-6:medium,reviewer:pi:{role_set.CODEX_MODELS['codex/astra']}:low"]
         self.assert_staged("t34", want_words)
         self.assertEqual("".join(part for _, part in self.typed()), " ".join(want_words) + " ")
         self.assertTrue(any("--if-app=antigravity" in call for call in self.type_calls()), self.type_calls())
@@ -938,8 +957,8 @@ class RoleSetTests(unittest.TestCase):
                     "worker": {"model": "claude/opus", "thinking": "medium"},
                     "researcher": {"model": "claude/sonnet", "thinking": "high"}}
     NOTICE_TEXT = ('[Herdr app Start] The owner chose these role models in the window "Role models": '
-                   "researcher (also scout): --harness claude --model claude-sonnet-5-5 --thinking high; "
-                   "worker: --harness claude --model claude-opus-5-5 --thinking medium; "
+                   "researcher (also scout): --harness claude --model claude-sonnet-5-6 --thinking high; "
+                   "worker: --harness claude --model claude-opus-5-6 --thinking medium; "
                    f"reviewer: --harness pi --model {role_set.CODEX_MODELS['codex/astra']} --thinking low. Start each pane of these roles with these "
                    "inputs. They come before the local models file and before your memory of earlier defaults. A later "
                    "word of the owner for one task or one role comes before them. A role that this line does not name "
@@ -951,10 +970,11 @@ class RoleSetTests(unittest.TestCase):
             coord["status"]["msg"] = msg
         self.write_state({"t33": coord})
 
+    @full_edition
     def test_dry_run_role_models_text_gives_copy_text_for_task_roles_and_null_without_one(self):
         expected_inputs = (
-            "researcher (also scout): --harness claude --model claude-sonnet-5-5 --thinking high",
-            "worker: --harness claude --model claude-opus-5-5 --thinking medium",
+            "researcher (also scout): --harness claude --model claude-sonnet-5-6 --thinking high",
+            "worker: --harness claude --model claude-opus-5-6 --thinking medium",
             f"reviewer: --harness pi --model {role_set.CODEX_MODELS['codex/astra']} --thinking low",
         )
         payload = {"version": 1, "space": "sp-demo", "roles": self.NOTICE_ROLES}
@@ -991,6 +1011,7 @@ class RoleSetTests(unittest.TestCase):
         no_task = self.run_helper({"version": 1, "space": "sp-demo", "roles": roles}, dry_run=True)
         self.assertEqual((no_task.returncode, json.loads(no_task.stdout)["role_models_text"]), (0, None))
 
+    @full_edition
     def test_start_with_no_handoff_tells_the_coordinator_the_role_models_once(self):
         self.write_claude_transcript(5101, "sess-5101", 50000, 0, 0)
         self.notice_coordinator("idle")
@@ -1004,6 +1025,7 @@ class RoleSetTests(unittest.TestCase):
         again = self.run_helper(payload)
         self.assertEqual((again.returncode, self.assert_real_stdout(again.stdout)[0], self.sends()), (0, [], []), again.stdout + again.stderr)
 
+    @full_edition
     def test_role_models_notice_waits_for_the_end_of_a_turn(self):
         self.write_claude_transcript(5101, "sess-5101", 50000, 0, 0)
         self.notice_coordinator("working", msg="Run the tests")
@@ -1154,6 +1176,7 @@ class RoleSetTests(unittest.TestCase):
         # The input side of the last finished turn (2000 + 79000): not output, not totalTokens, not the aborted turn.
         self.assertEqual(self.pi_meter(payload), (81000, 81000, False))
 
+    @full_edition
     def test_coordinator_tokens_reports_every_space_in_one_call_with_fallback(self):
         self.write_claude_transcript(6101, "sess-exp", 100000, 20000, 0)
         self.write_claude_transcript(6102, "sess-exp-fb", 350000, 0, 0)
@@ -1206,6 +1229,7 @@ class RoleSetTests(unittest.TestCase):
             proc = self.run_raw(["--coordinator-tokens"])
             self.assertEqual((proc.returncode, json.loads(proc.stdout.strip())), (0, {"version": 1, "ok": True, "spaces": {}}))
 
+    @full_edition
     def test_start_hands_off_a_first_tab_coordinator_with_no_role_record(self):
         space = "sp-unlabeled"
         self.write_claude_transcript(6201, "sess-t1d7", 14662, 300000, 0)
@@ -1225,8 +1249,8 @@ class RoleSetTests(unittest.TestCase):
                          (0, ([{"version": 1, "action": "handoff_staged", "terminal": "t1d7", "ok": True}],
                               {"version": 1, "ok": True, "done": 1})), real.stdout + real.stderr)
         # The command is typed with a trailing space for the owner's text, and nothing presses Enter.
-        self.assert_staged("t1d7", ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-5", "max"])
-        self.assertEqual("".join(part for _, part in self.typed()), "/tenantext:handoff_coordinator claude claude-opus-5-5 max ")
+        self.assert_staged("t1d7", ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-6", "max"])
+        self.assertEqual("".join(part for _, part in self.typed()), "/tenantext:handoff_coordinator claude claude-opus-5-6 max ")
 
         with self.subTest(case="second tab unlabeled is not a coordinator"):
             tab2 = self.term("t1d8", "tb-second", space=space, app="claude-code", status_state="idle", pid=6201, fg_name="claude", where="tenant-herdr / 2")
@@ -1243,6 +1267,7 @@ class RoleSetTests(unittest.TestCase):
             out3 = json.loads(dry3.stdout.strip())
             self.assertEqual((dry3.returncode, out3["coordinator_tokens"], out3["handoff"]), (0, 50000, False))
 
+    @full_edition
     def test_start_sends_nothing_to_a_first_tab_target_that_is_not_safe(self):
         space = "sp-unlabeled"
         payload = {"version": 1, "space": space,
@@ -1335,6 +1360,7 @@ class RoleSetTests(unittest.TestCase):
             dry = json.loads(self.run_helper(payload, dry_run=True).stdout.strip())
             self.assertTrue(dry["role_models"], dry)
 
+    @full_edition
     def test_a_fallback_coordinator_that_changes_before_the_stage_gets_nothing(self):
         space = "sp-unlabeled"
         payload = {"version": 1, "space": space, "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"}}}
@@ -1357,12 +1383,13 @@ class RoleSetTests(unittest.TestCase):
                                      (0, ([], {"version": 1, "ok": True, "done": 0}), []), real.stdout + real.stderr)
                     self.assertIn("t1d7", real.stderr)
 
+    @full_edition
     def test_start_types_nothing_when_a_handoff_command_is_already_in_the_input(self):
         payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"}}}
         self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
         coord = self.term("t33", "tb-coord", app="claude-code", status_state="idle", role="coordinator", pid=5104, fg_name="claude")
         # The second form is the command of Pi and agy. An owner draft before the command and the wrap of the box keep it.
-        for draft in ("/tenantext:handoff_coordinator claude claude-opus-5-5 max ",
+        for draft in ("/tenantext:handoff_coordinator claude claude-opus-5-6 max ",
                       "owner note first /handoff_coordinator pi sol high "):
             with self.subTest(draft=draft):
                 self.write_state({"t33": coord}, screens={"t33": {"input": draft}})
@@ -1371,6 +1398,7 @@ class RoleSetTests(unittest.TestCase):
                                  (0, ([], {"version": 1, "ok": True, "done": 0}), []), real.stdout + real.stderr)
                 self.assertIn("already in the input", real.stderr)
 
+    @full_edition
     def test_start_types_nothing_when_the_input_cannot_be_read_safely(self):
         payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"}}}
         self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
@@ -1380,7 +1408,7 @@ class RoleSetTests(unittest.TestCase):
         scrolled = "\n".join(["Pi transcript", "\u2500" * 17 + " \u2191 2 more " + "\u2500" * 13,
                               "  draft row three", "  draft row four", rule, "  sol \u00b7 idle"])
         for case, screen in (("an incomplete screen", {"complete": False}),
-                             ("no input box", {"text": "\u23fa Done.\n\u276f \n  claude-opus-5-5 \u00b7 idle"}),
+                             ("no input box", {"text": "\u23fa Done.\n\u276f \n  claude-opus-5-6 \u00b7 idle"}),
                              ("a scroll marker over a hidden command", {"text": scrolled})):
             with self.subTest(case=case):
                 self.write_state({"t33": coord}, screens={"t33": screen})
@@ -1390,16 +1418,19 @@ class RoleSetTests(unittest.TestCase):
                 self.assertIn("type this command yourself", real.stderr)
 
     def test_a_stage_whose_read_back_does_not_show_the_command_is_not_staged(self):
-        payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"}}}
-        self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
-        self.write_state({"t33": self.term("t33", "tb-coord", app="claude-code", status_state="idle", role="coordinator",
-                                           pid=5104, fg_name="claude")}, screens={"t33": {"no_echo": True}})
-        code, out, err = self.run_inprocess(payload, mock.patch.object(role_set, "STAGE_ECHO_SECONDS", 0.5))
+        # The stage does not depend on the harness: a Pi coordinator over the token limit, in each edition.
+        payload = {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "codex/sol", "thinking": "high"}}}
+        self.write_state({"t33": self.term("t33", "tb-coord", app="pi", status_state="idle", role="coordinator",
+                                           pid=5104, fg_name="pi")}, screens={"t33": {"no_echo": True}})
+        tokens = role_set.HANDOFF_TOKEN_LIMIT + 1
+        code, out, err = self.run_inprocess(payload, mock.patch.object(role_set, "STAGE_ECHO_SECONDS", 0.5),
+                                            mock.patch.object(role_set, "coordinator_context",
+                                                              return_value=(self.state_path, tokens)))
         actions, last = self.assert_action_fail(code, out, done=0)
         self.assertEqual(actions, [], out + err)
         self.assertIn("look at the coordinator terminal t33", last["error"])
         # One write, and no second one in the same run.
-        self.assert_staged("t33", ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-5", "max"])
+        self.assert_staged("t33", ["/handoff_coordinator", "pi", role_set.CODEX_MODELS["codex/sol"], "high"])
 
     def stage_case(self, **state):
         """A coordinator t33 at its prompt above 200000 tokens, the state of the fake `hc`, and the payload of a run."""
@@ -1408,6 +1439,7 @@ class RoleSetTests(unittest.TestCase):
                                            pid=5104, fg_name="claude")}, **state)
         return {"version": 1, "space": "sp-demo", "roles": {"coordinator": {"model": "claude/opus", "thinking": "max"}}}
 
+    @full_edition
     def test_a_refusal_of_hc_type_types_nothing_by_another_path(self):
         # blocked is a refusal of the run (exit 1); a status that changed after the last read of the helper, checked by
         # the core as it types, and a held draft of an earlier `hc type` are skips (exit 0).
@@ -1425,15 +1457,17 @@ class RoleSetTests(unittest.TestCase):
                                      (0, ([], {"version": 1, "ok": True, "done": 0})), real.stdout + real.stderr)
                 self.assertEqual((len(self.type_calls()), self.delivered()), (1, []))
 
+    @full_edition
     def test_a_core_without_hc_type_stages_by_the_viewer_method(self):
         real = self.run_helper(self.stage_case(type_errors={"t33": ["needs_update", 1]}))
         actions, last = self.assert_real_stdout(real.stdout)
         self.assertEqual((real.returncode, last), (0, {"version": 1, "ok": True, "done": 1}), real.stdout + real.stderr)
         self.assertEqual([(a["action"], a.get("method"), bool(a.get("detail"))) for a in actions],
                          [("handoff_staged", "viewer", True)])
-        self.assert_staged("t33", ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-5", "max"])
+        self.assert_staged("t33", ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-6", "max"])
         self.assertEqual((len(self.type_calls()), self.typed("hc type")), (1, []))
 
+    @full_edition
     def test_an_hc_without_the_subcommand_type_stages_by_the_viewer_method(self):
         # The core names type_draft in its hello, but this hc refuses the word type (usage, exit 2): the CLI alone
         # decides, by a check that types nothing.
@@ -1441,9 +1475,10 @@ class RoleSetTests(unittest.TestCase):
         actions, last = self.assert_real_stdout(real.stdout)
         self.assertEqual((real.returncode, last), (0, {"version": 1, "ok": True, "done": 1}), real.stdout + real.stderr)
         self.assertEqual([(a["action"], a.get("method")) for a in actions], [("handoff_staged", "viewer")])
-        self.assert_staged("t33", ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-5", "max"])
+        self.assert_staged("t33", ["/tenantext:handoff_coordinator", "claude", "claude-opus-5-6", "max"])
         self.assertEqual(len([c for c in self.type_calls() if "--help" not in c]), 1, self.type_calls())
 
+    @full_edition
     def test_an_uncertain_hc_type_reply_types_nothing_more(self):
         # unavailable can come after the core typed the text: a second `hc type` or the viewer method could double it.
         real = self.run_helper(self.stage_case(type_errors={"t33": ["unavailable", 5]}))
@@ -1510,6 +1545,8 @@ class RoleSetTests(unittest.TestCase):
             assert_tokens_fail(code, out_buf.getvalue(), out_buf.getvalue() + err_buf.getvalue())
 
         with self.subTest(case="deadline expiring during transcript scan fails without partial success"):
+            if not shipped("claude"):
+                self.skipTest("the core reads no transcript of Claude Code")
             # Write a fast first space and a >1024-line second transcript so the deadline expires inside the scan.
             self.write_claude_transcript(6300, "sess-fast", 50000, 0, 0)
             sdir = os.path.join(self.home, ".claude", "sessions")
@@ -1616,6 +1653,7 @@ class RoleSetTests(unittest.TestCase):
                 code = exc.code if isinstance(exc.code, int) else 1
         return code, out.getvalue(), err.getvalue()
 
+    @full_edition
     def test_agy_coordinator_with_single_presence_lock_counts_transcript(self):
         proc_root = os.path.join(self.root, "proc")
         agy_home = os.path.join(self.root, "agy-state-tokens")
@@ -1732,9 +1770,16 @@ class RoleSetTests(unittest.TestCase):
         (agy/opus, levels low and medium), and two rows with the model of claude/fable."""
         with open(os.path.join(os.path.dirname(SCRIPTS), "model-table.example.json"), encoding="utf-8") as f:
             table = json.load(f)
+        # The example of the skill holds Pi rows only; the rows of claude and agy are the fixture of these tests.
+        table["rows"].insert(0, {"alias": "deep", "also": ["deep-claude"], "harness": "claude", "family": "claude",
+                                 "accounts": {"1": {"model": "<model-id>"}, "2": {"model": "<model-id>"}},
+                                 "thinking": ["low", "medium", "high", "xhigh", "max"]})
+        table["rows"].append({"alias": "slug", "also": [], "harness": "agy", "family": "antigravity",
+                              "accounts": {"antigravity": {"model": "<agy-slug>-<level>"}},
+                              "thinking": ["low", "medium", "high"]})
         rows = {r["alias"]: r for r in table["rows"]}
         for entry in rows["deep"]["accounts"].values():
-            entry["model"] = "claude-opus-5-5"
+            entry["model"] = "claude-opus-5-6"
         rows["quick"]["accounts"]["1"]["model"] = "openai-codex/gpt-6.3-astra"
         rows["quick"]["accounts"]["2"] = {"model": "openai-codex-2/gpt-6.3-astra", **({} if login else {"login": False})}
         rows["gateway-quick"]["accounts"]["gateway"]["model"] = "google-ai-ultra/gemini-4-neon"
@@ -1782,6 +1827,7 @@ class RoleSetTests(unittest.TestCase):
         return self.read_with_table(table, lambda: role_set.spawn.effective(role_set.model_table.normalize_inputs(
             role_set.spawn.TABLE, inputs)))
 
+    @full_edition
     def test_old_labels_follow_one_row_of_the_table_at_each_level_that_the_row_lists(self):
         table = self.example_table(login=True)
         self.write_table(table)
@@ -1792,13 +1838,14 @@ class RoleSetTests(unittest.TestCase):
         self.assertEqual(set(labels), {label for keys in role_set.ROLE_MODELS.values() for label in keys})
         # (label, level, the row that it follows or None, its launch now: account, model, level; else the exact model)
         for label, level, row, launch in (
-                ("claude/opus", "xhigh", "table/claude/deep", ("2", "claude-opus-5-5", "xhigh")),
-                ("claude/opus", None, "table/claude/deep", ("2", "claude-opus-5-5", None)),
+                ("claude/opus", "xhigh", "table/claude/deep", ("2", "claude-opus-5-6", "xhigh")),
+                ("claude/opus", None, "table/claude/deep", ("2", "claude-opus-5-6", None)),
                 ("codex/astra", "medium", "table/pi/quick", ("2", "openai-codex-2/gpt-6.3-astra", "medium")),
                 ("google/neon", "low", "table/pi/gateway-quick", ("gateway", "google-ai-ultra/gemini-4-neon", "low")),
                 ("google/neon", "xhigh", None, "google-ai-ultra/gemini-4-neon"),  # the row lists no xhigh
                 ("agy/neon", None, "table/agy/slug", ("antigravity", "gemini-4-neon-high", "high")),  # default effort
                 ("agy/neon", "xhigh", None, "gemini-4-neon-xhigh"),
+                ("agy/helium", "medium", None, "gemini-helium-medium"),
                 # agy/opus has the default effort medium and the levels low to high.
                 ("agy/opus", None, "table/agy/agy-opus", ("antigravity", "claude-opus-5-5-medium", "medium")),
                 ("claude/fable", "high", None, "claude-fable-5-2"),  # two rows have its model
@@ -1847,6 +1894,68 @@ class RoleSetTests(unittest.TestCase):
                 for dry in (True, False):
                     self.assert_bad_input(self.run_helper({"version": 1, "space": space, "roles": roles}, dry_run=dry))
 
+    def pi_coordinator(self, tokens=None):
+        """(terminal, patch): a Pi coordinator t33 at its prompt, and the patch of its context for a run in this
+        process: `tokens` input tokens (above HANDOFF_TOKEN_LIMIT: a planned handoff), or None (unknown: no handoff)."""
+        term = self.term("t33", "tb-coord", app="pi", status_state="done", role="coordinator", pid=5104, fg_name="pi")
+        context = (self.state_path, tokens) if tokens is not None else (None, None)
+        return term, mock.patch.object(role_set, "coordinator_context", return_value=context)
+
+    def test_a_row_of_a_harness_outside_the_kit_edition_is_not_offered_and_starts_nothing(self):
+        # The core edition starts pi only (_common.EDITION_HARNESSES; here set so in each kit edition). --models gives
+        # no row of claude or agy, and a payload with the label of such a row is bad input before any send or launch:
+        # also a choice that goes only into the role models notice (a reviewer slot) or the handoff text (the
+        # coordinator). spawn.py refuses a Claude account before it imports harness_claude, which that edition leaves
+        # out.
+        space = "sp-demo"
+        table = self.example_table()
+        self.write_table(table)
+        self.write_listing([("google-ai-ultra", "gemini-4-neon"), ("openai-codex-2", "gpt-6.3-astra")])
+        # The edition sets the fixed labels at import: load role_set again as the core edition, and again at the end.
+        with mock.patch.object(role_set.spawn._common, "EDITION_HARNESSES", ("pi",)):
+            importlib.reload(role_set)
+        self.addCleanup(importlib.reload, role_set)
+        core = (mock.patch.object(role_set.spawn._common, "EDITION_HARNESSES", ("pi",)),)
+        coordinator, context = self.pi_coordinator(role_set.HANDOFF_TOKEN_LIMIT + 1)
+        terminals = {"t33": coordinator, "t12": self.term("t12", role_tab(space, "worker")),
+                     "t13": self.term("t13", role_tab(space, "reviewer"))}
+        with self.subTest(case="--models"):
+            code, lines, err = self.run_main(["--models"], *core)
+            got = lines[0]["table"]
+            self.assertEqual((code, {r["harness"] for r in got["rows"] + got["left_out"]}), (0, {"pi"}), err)
+            self.assertIn("table/pi/quick", [r["label"] for r in got["rows"]])
+            self.assertEqual({"pi"}, {entry["harness"] for entry in got["labels"].values()})
+            # The active accounts are a saved setting: the answer gives the map of the file as it is.
+            self.assertEqual(table["active"], got["active"])
+        pi = {"model": "table/pi/quick", "thinking": "medium"}
+        for case, roles in (("a launch of a claude row", {"worker": {"model": "table/claude/deep", "thinking": "high"}}),
+                            ("a launch of an agy row", {"worker": {"model": "table/agy/slug", "thinking": "medium"}}),
+                            ("an agy row in a reviewer slot: the notice only",
+                             {"worker": pi, "reviewer2": {"model": "table/agy/slug", "thinking": "low"}}),
+                            ("a claude row for the coordinator: the handoff text only",
+                             {"coordinator": {"model": "table/claude/deep", "thinking": "high"}, "worker": pi})):
+            for dry in (True, False):
+                with self.subTest(case=case, dry_run=dry):
+                    self.write_state(dict(terminals))
+                    argv = ["--set", json.dumps({"version": 1, "space": space, "roles": roles})]
+                    code, lines, err = self.run_main(argv + (["--dry-run"] if dry else []), *core, context)
+                    self.assertEqual((code, [line["ok"] for line in lines], self.calls()),
+                                     (role_set.EXIT["invalid"], [False], []), lines)
+        with self.subTest(case="a launch of a pi row starts"):
+            self.write_state(dict(terminals))
+            argv = ["--set", json.dumps({"version": 1, "space": space, "roles": {"worker": pi}})]
+            code, lines, err = self.run_main(argv, *core)
+            self.assertEqual((code, [t for _, t, _ in self.sends() if t != "t33"]), (0, ["t12"]), lines)
+        with self.subTest(case="a claude account in spawn.py"), contextlib.ExitStack() as stack:
+            for ctx in (*core, mock.patch.dict(sys.modules, {"harness_claude": None}),
+                        mock.patch.object(role_set.spawn.shutil, "which", return_value=None),
+                        contextlib.redirect_stderr(io.StringIO())):
+                stack.enter_context(ctx)
+            with self.assertRaises(SystemExit) as refused:
+                role_set.spawn.check_account_program("2")
+            self.assertEqual(refused.exception.code, role_set.spawn.EXIT["invalid"])
+
+    @full_edition
     def test_a_launch_that_the_table_refuses_refuses_the_whole_run_before_the_first_launch(self):
         space = "sp-demo"
         terminals = {"t12": self.term("t12", role_tab(space, "worker")), "t13": self.term("t13", role_tab(space, "reviewer"))}
@@ -1884,6 +1993,7 @@ class RoleSetTests(unittest.TestCase):
             models = sorted(w[w.index("--provider") + 1] + "/" + w[w.index("--model") + 1] for w in words)
             self.assertEqual(models, ["google-ai-ultra/gemini-4-neon", "openai-codex-2/gpt-6.3-astra"])
 
+    @full_edition
     def test_a_handoff_target_that_spawn_would_refuse_refuses_the_start_before_the_first_send(self):
         # A valid first worker and a planned handoff: with a model table, the helper resolves the new coordinator as
         # spawn.py will (the listing of Pi or agy too), before it sends anything.
@@ -1912,6 +2022,7 @@ class RoleSetTests(unittest.TestCase):
                     self.assert_action_fail(real.returncode, real.stdout, done=0)
                     self.assertEqual(self.delivered(), [], real.stdout)
 
+    @full_edition
     def test_a_followed_label_starts_the_row_of_its_level_or_nothing(self):
         # (case, table, worker choice, the agy slug or Pi model that starts, or a marker of the refusal)
         space = "sp-demo"
@@ -1980,6 +2091,7 @@ class RoleSetTests(unittest.TestCase):
                 return exc.code, err.getvalue(), None
         return 0, err.getvalue(), role_set.spawn.effective(launch)
 
+    @full_edition
     def test_a_text_keeps_the_checks_of_the_row_of_its_choice_or_the_start_refuses(self):
         # Each text of the helper (the role models line, the roles= value) as the new coordinator reads it (spawn.py,
         # handoff.py): with the text as its source, spawn.py refuses the worker of a row with no login, as the helper
@@ -2004,7 +2116,7 @@ class RoleSetTests(unittest.TestCase):
                  {"model": "table/pi/quick.", "thinking": "low"}, (False, True)),
                 # A name of the table that equals the exact model of a label that follows no row: no text reads back.
                 ("a name that equals the exact model of the label",
-                 {"rows": [row("claude-opus-5-5", "claude-sonnet-5-5", harness="claude", account="2")]},
+                 {"rows": [row("claude-opus-5-6", "claude-sonnet-5-6", harness="claude", account="2")]},
                  {"model": "claude/opus", "thinking": "high"}, (False, False))):
             with self.subTest(case=case):
                 self.write_table(table)
@@ -2033,6 +2145,7 @@ class RoleSetTests(unittest.TestCase):
                 self.assert_action_fail(real.returncode, real.stdout, done=0)
                 self.assertEqual(self.delivered(), [], real.stdout)
 
+    @full_edition
     def test_a_choice_that_roles_cannot_hold_skips_the_notice_and_refuses_a_handoff(self):
         # A Copilot ID with a colon: the role models line can hold it, the roles= value and the notice record cannot.
         # With no planned handoff the notice is skipped, as before the model table, and the worker starts.
@@ -2060,6 +2173,7 @@ class RoleSetTests(unittest.TestCase):
                     self.assertEqual(real.returncode, 0, real.stdout + real.stderr)
                     self.assertEqual([t for _, t, _ in self.sends()], ["t12"])
 
+    @full_edition
     def test_a_part_that_the_handoff_reader_refuses_changes_no_other_choice(self):
         # A reader of roles= that refuses one part (as the reader of another branch can) refuses that part only: the
         # handoff text is not given, and the refusal names that choice. The notice record is read by spawn.py, not by
@@ -2121,6 +2235,7 @@ class RoleSetTests(unittest.TestCase):
         listed = json.loads(self.run_raw(["--models"]).stdout)
         self.assertEqual(out, {"version": 1, "ok": True, "table": listed["table"]})
 
+    @full_edition
     def test_models_gives_the_table_for_each_status_and_keeps_its_answer(self):
         self.write_listing([("github-copilot", "gpt-6-sol")])
         keys = {"version", "status", "error", "active", "rows", "left_out", "labels"}
@@ -2165,6 +2280,7 @@ class RoleSetTests(unittest.TestCase):
             out = json.loads(proc.stdout)
             self.assertEqual((proc.returncode, out["ok"], out["table"]["status"]), (1, False, "invalid"))
 
+    @full_edition
     def test_each_text_form_reads_back_with_the_launch_of_the_helper(self):
         import handoff
         self.write_table(self.example_table())
@@ -2221,7 +2337,7 @@ class RoleSetTests(unittest.TestCase):
 
     # A Start compares what the owner chose: the row of the model table, and whether the account is fixed or follows
     # the active account of the row. With the example table (active Claude account 2), both choices
-    # give the same launch today: claude2, claude-opus-5-5, medium.
+    # give the same launch today: claude2, claude-opus-5-6, medium.
     FIXED = {"reviewer": {"model": "claude/opus", "thinking": "medium", "account": "2"}}
     FOLLOWS = {"reviewer": {"model": "table/claude/deep", "thinking": "medium"}}
 
@@ -2274,6 +2390,7 @@ class RoleSetTests(unittest.TestCase):
             want = role_set.notice_value(self.payload_roles(first))
         self.assertEqual((notice or {}).get("value"), want, notice)
 
+    @full_edition
     def test_a_start_after_a_paste_of_the_other_kind_of_choice_sends_its_notice_again(self):
         # The paste has the same launch today and is the newest source: only the notice of the Start puts the fixed
         # account (or the name that follows the active account) in force again. The same rule in both directions.
@@ -2287,17 +2404,20 @@ class RoleSetTests(unittest.TestCase):
             with self.subTest(case=case):
                 self.assert_the_notice_restores(first, paste)
 
+    @full_edition
     def test_a_start_after_a_paste_of_another_row_with_the_same_launch_sends_its_notice_again(self):
         # fable-a and fable-b have one account each and the same launch: the paste of the other row is another
         # choice, and the row decides the checks of spawn.py (the login, the quota).
         self.assert_the_notice_restores({"worker": {"model": "table/claude/fable-a", "thinking": "medium"}},
                                         {"worker": {"model": "table/claude/fable-b", "thinking": "medium"}})
 
+    @full_edition
     def test_a_start_that_repeats_the_newest_choice_sends_nothing(self):
         for case, choice in (("a fixed account", self.FIXED), ("a table name", self.FOLLOWS)):
             with self.subTest(case=case):
                 self.assertIsNone(self.second_start(choice, choice))
 
+    @full_edition
     def test_a_planned_handoff_keeps_a_fixed_account_fixed_and_a_table_name_following(self):
         import handoff
         table = self.example_table()
@@ -2317,8 +2437,8 @@ class RoleSetTests(unittest.TestCase):
         # After the handoff the owner makes Claude account 1 active: the name follows it, the fixed account stays.
         table["active"]["claude"] = "1"
         section = self.read_with_table(table, lambda: role_set.spawn.section_roles(handoff.roles_section(parsed)))
-        for role, account, want in (("worker", None, (0, ("claude", "1", "claude-opus-5-5", "medium"))),
-                                    ("reviewer", "2", (0, ("claude", "2", "claude-opus-5-5", "medium"))),
+        for role, account, want in (("worker", None, (0, ("claude", "1", "claude-opus-5-6", "medium"))),
+                                    ("reviewer", "2", (0, ("claude", "2", "claude-opus-5-6", "medium"))),
                                     ("reviewer", "1", (role_set.spawn.EXIT["role_models"], None))):
             with self.subTest(role=role, account=account):
                 code, err, launch = self.spawn_decision(table, section, role, account)

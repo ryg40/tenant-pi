@@ -11,15 +11,17 @@ const version = spec.split("@").at(-1);
 
 function profile(desktop?: Record<string, unknown>): string {
 	const dir = mkdtempSync(join(tmpdir(), "doctor-cu-macos-"));
-	writeFileSync(join(dir, "settings.json"), JSON.stringify({ packages: [`npm:${spec}`], ...(desktop ? { "pi-computer-use": desktop } : {}) }));
-	const root = join(dir, "npm", "node_modules", "@amaster.ai", "pi-computer-use");
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ packages: [`npm:${spec}`] }));
+	mkdirSync(join(dir, "extensions"));
+	writeFileSync(join(dir, "extensions", "pi-computer-use.json"), JSON.stringify(desktop ?? {}));
+	const root = join(dir, "npm", "node_modules", "@injaneity", "pi-computer-use");
 	mkdirSync(root, { recursive: true });
 	writeFileSync(join(root, "package.json"), JSON.stringify({ version }));
-	// A placeholder file at the driver path; the checks never start it.
-	const bin = join(dir, "npm", "node_modules", "@amaster.ai", "pi-computer-use-cua-driver-darwin-universal", "bin", "CuaDriver.app", "Contents", "MacOS");
+	// A placeholder at the configured helper path. The doctor must not start it.
+	const bin = join(dir, "pi-computer-use.app", "Contents", "MacOS");
 	mkdirSync(bin, { recursive: true });
-	writeFileSync(join(bin, "cua-driver"), "");
-	chmodSync(join(bin, "cua-driver"), 0o755);
+	writeFileSync(join(bin, "bridge"), "");
+	chmodSync(join(bin, "bridge"), 0o755);
 	return dir;
 }
 
@@ -27,10 +29,13 @@ const status = (checks: { id: string; status: string }[]) => Object.fromEntries(
 
 test("macOS doctor checks stay off other platforms and warn when the safe defaults change", () => {
 	assert.deepEqual(status(macosComputerUseChecks({ dir: profile(), env: {}, platform: "linux" })), { "computer-use-macos": "warn" });
-	const safe = status(macosComputerUseChecks({ dir: profile({ mode: "bundled", toolProfile: "core" }), env: {}, platform: "darwin" }));
+	const dir = profile({ computer_use: { browser_use: false, headless: true } });
+	const env = { PI_COMPUTER_USE_HELPER_APP_PATH: join(dir, "pi-computer-use.app"), PI_COMPUTER_USE_BROWSER_USE: "", PI_COMPUTER_USE_HEADLESS: "" };
+	const safe = status(macosComputerUseChecks({ dir, cwd: dir, env, platform: "darwin" }));
 	assert.equal(safe["computer-use-macos-version"], "ok");
-	assert.equal(safe["computer-use-macos-driver"], "ok");
+	assert.equal(safe["computer-use-macos-helper"], "ok");
 	assert.equal(safe["computer-use-macos-settings"], "ok");
-	const full = status(macosComputerUseChecks({ dir: profile({ toolProfile: "full", confirmDangerousActions: false }), env: {}, platform: "darwin" }));
+	assert.equal(status(macosComputerUseChecks({ dir, env: { ...env, PI_CU_SOCKET_PATH: "" }, platform: "darwin" }))["computer-use-macos-helper"], "warn");
+	const full = status(macosComputerUseChecks({ dir: profile({ browser_use: true, headless: false }), cwd: dir, env, platform: "darwin" }));
 	assert.equal(full["computer-use-macos-settings"], "warn");
 });

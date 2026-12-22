@@ -22,6 +22,7 @@ os.environ.pop("HC_TERMINAL_ID", None)
 
 import free_review  # noqa: E402
 import handoff  # noqa: E402
+from harness_edition import full_edition  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("spawn_free_review", os.path.join(SKILL, "scripts", "spawn.py"))
 spawn = importlib.util.module_from_spec(spec)
@@ -130,6 +131,7 @@ class FreeReview(unittest.TestCase):
         self.assertIn("## Scope\nDocs only.\nNo edits.\n## Checks\nRead the diff.\n", text)
         self.assertNotEqual(os.path.realpath(derived), os.path.realpath(self.task))
 
+    @full_edition
     def test_the_strict_free_reviewer_of_the_successor_follows_the_old_coordinator_and_no_copy_in_the_notes(self):
         # The notes of the old coordinator: two generated copies of an earlier file and a fenced example of the section
         # whose inner line has an info string, with the state off (no copy may turn it on); examples whose inner fence

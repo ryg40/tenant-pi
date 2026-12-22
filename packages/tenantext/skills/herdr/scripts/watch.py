@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wait until a result file exists and is not empty. The panel of Claude Code and the status line of agy name the wait.
+"""Wait until a result file exists and is not empty. Pi, Claude Code and agy show the wait.
 
 Usage: watch.py --pane <pane-id> --file <path> [--timeout SECONDS] [--blocked] [--task KEY --space ID]
        watch.py --collect [--peek] [--session ID] [--delivered KEY:OUTCOME,...] [--json]
@@ -7,7 +7,7 @@ Usage: watch.py --pane <pane-id> --file <path> [--timeout SECONDS] [--blocked] [
        watch.py --show <key>
        watch.py --register --pane <pane> (--prompt-file <file> [--held] | --wait-only) [--result <file>]
                 [--timeout SECONDS] [--label TEXT] [--session ID]
-       watch.py --task <key> --space <space> [--wait-only] [--timeout SECONDS | --handoff]
+       watch.py --task <key> --space <space> [--wait-only] [--attempt NUMBER] [--timeout SECONDS | --handoff]
        watch.py --stop <key>
 
 The pane is the target that writes the file. The command writes the watch record of ask.py for it, checks the file
@@ -32,10 +32,14 @@ The task ledger (herdr-core only): one private file per space lists each task pa
             On a mismatch the task is blocked and nothing of it is read. It sends no input, starts no watcher and
             closes nothing. --peek changes nothing and shows no reply. --delivered names the replies that reached
             this session as a notification; a task with a result file still comes on the page, because the
-            notification names the file only. --json prints one JSON object.
+            notification names the file only. --json reports the follow_protocol for both collect and peek.
+            In a JSON peek, the coordinator gets wait metadata even for open tasks that do not fit in the text.
+            Only a matching handoff may resume a wait.
 --show      the reply of a collected task again (until the retention removes the task, 7 days after its end).
---register  record a task before its send (the herdr-watch extension and delegate.py do it); print its key as JSON.
+--register  record a task before its send and return its key and reserved attempt number as JSON.
             --held: the calling process sends and waits itself (delegate.py), so the task is claimed for it.
+--attempt   with --task: claim only the attempt reserved by this registration, never a later wait. Without
+            --attempt, the wait takes a new attempt number.
 --task      the watcher of one task, independent of the agent process: it sends the task one time with ask.py
             (never with --wait-only), waits for the reply or the result file, and publishes the outcome in the ledger.
             The pane that starts it needs the authority of --collect over the task. herdr-core counts a turn when it
@@ -62,6 +66,8 @@ identity of your terminal or of the pane cannot be checked (a lookup error), or 
 the pane is a file task that the turn count no longer matches (read its result file, then stop the task): nothing was
 recorded or read.
 """
+import atexit
+import contextlib
 import hashlib
 import json
 import os
@@ -70,15 +76,17 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import (CONTRACT, TASK_FINAL, LedgerError, agent_info, begin_watch, clip, core_get, core_harness,  # noqa: E402
-                     core_record, core_role, core_screen, core_terminals, detect_backend, herdr_app_pane, ledger_path,
-                     handoff_wait, ledger_read, ledger_update, new_task_key, process_alive, process_start, read_record,
-                     require_backend, say_name, screen_tail, spawn_owner, task_apply_outcome, task_authority,
-                     task_files, task_publish, task_send_state, task_session_id, task_session_problem, task_terminal,
-                     task_turn_problem, task_wait_end, this_process, turn_problem, wait_snapshot)
+from _common import (CONTRACT, TASK_FINAL, HandoffRefused, LedgerError, agent_info, begin_watch, clip, core_get,  # noqa: E402
+                     core_harness, core_record, core_role, core_screen, core_terminals, detect_backend, herdr_app_pane,
+                     handoff_recheck, handoff_wait, ledger_path, ledger_read, ledger_update, locked_file, new_task_key,
+                     process_alive, process_start, read_record, refuse_handoff, require_backend, require_handoff_ready,
+                     say_name, screen_tail, spawn_owner, task_apply_outcome, task_authority, task_dir, task_files,
+                     task_publish, task_send_state, task_session_id, task_session_problem, task_terminal, task_turn_problem,
+                     task_wait_end, this_process, turn_problem, wait_snapshot, watch_dir)
 
 POLL_SECONDS = 2
 STATUS_SECONDS = 10  # --blocked: how often the status of the pane is read
@@ -101,6 +109,7 @@ PATH_CHARS = 4096  # a proof path on a page (PATH_MAX of Linux)
 SHOW_CHARS = 40000  # --show: one collected reply
 NEXT_CHECK_SECONDS = 300
 START_GRACE = 60  # a requested task with no watcher yet: its watcher can still be starting
+FOLLOW_PROTOCOL = 1  # Complete attempt metadata in peeks and SIGUSR1 protection before a handoff claim.
 
 
 def answer(pane, backend, task=None):
@@ -114,11 +123,14 @@ def answer(pane, backend, task=None):
         return "blocked", None
     if task is None:
         return auto_approve.answer(pane, backend)
+    # The wait of a task can outlive its coordinator. auto_approve checks the caller itself before each key (a caller
+    # that is gone, retired or in a handoff presses no key, and the wait ends with exit 4); this callback adds the claim.
 
     def may_press(space):
         if backend != "core" or space != task["space"]:
             return False
-        # Accept a few milliseconds between this read and the key so a slow key cannot block other ledger writes.
+        # No lock until the key, so a slow key cannot block other ledger writes: the helper runs this read in its
+        # final checks and discards a run that takes longer than its FRESH_SECONDS.
         try:
             row = ledger_read(space)["tasks"].get(task["key"])
         except (OSError, RecursionError):
@@ -220,7 +232,10 @@ def main():
     if sys.argv[1:2] and sys.argv[1] in ("--collect", "--register", "--task", "--stop", "--ack", "--show"):
         return ledger_main(sys.argv[1:])
     opts = parse(sys.argv[1:])
-    reader = status_reader(opts["pane"]) if opts["blocked"] else None
+    # A held ledger task exists only on herdr-core. delegate.py starts this wait after its send step, and a handoff
+    # can have closed its terminal by then.
+    found = {"backend": "core"} if opts["task"] else None
+    reader = status_reader(opts["pane"], found) if opts["blocked"] else None
     record = read_record(opts["pane"])
     name = record.get("name") if isinstance(record, dict) else None
     begin_watch(opts["pane"], say_name(name) or name, opts["timeout"])
@@ -260,6 +275,18 @@ def caller(found=None):
     return me, me["labels"]["herdr.space"]
 
 
+def caller_again(me, space):
+    """A fresh record of the caller of the first check, read by its address: the same live terminal (created_ms), a pane
+    of the Herdr app in the same space. The chain of parents is not checked again: a wait in the background form of Pi
+    lives on below process 1 when its shell ends. Exit 2 elsewhere."""
+    state, live = core_get(me["address"])
+    labels = (live.get("labels") or {}) if state == "ok" else {}
+    if (state != "ok" or live.get("state") != "live" or live.get("created_ms") != me.get("created_ms")
+            or labels.get("herdr.space") != space or not labels.get("herdr.tab")):
+        fail(f"the calling terminal {me['address']} is gone or changed. Nothing was done.")
+    return dict(live, address=live.get("address") or me["address"])
+
+
 def fail(msg, code=2):
     print(f"error: {msg}", file=sys.stderr)
     sys.exit(code)
@@ -297,8 +324,9 @@ def watcher_identity(parent=False):
 def fingerprint(task):
     """The fields that a concurrent watcher, collect or acknowledgment changes: a row with another fingerprint
     changed after it was checked."""
-    return json.dumps([task.get("state"), task.get("watcher"), task.get("attempt"), task.get("send"),
-                       outcome_id(task), task.get("delivery"), task.get("owner"), task.get("deadline")], sort_keys=True)
+    return json.dumps([task.get("state"), task.get("watcher"), task.get("attempt"), task.get("claim_pid"),
+                       task.get("claim_attempt"), task.get("send"), outcome_id(task), task.get("delivery"), task.get("owner"),
+                       task.get("deadline")], sort_keys=True)
 
 
 def outcome_id(task):
@@ -341,7 +369,10 @@ def read_outcome(task):
             outcome = json.load(f)
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return outcome if isinstance(outcome, dict) and outcome.get("watcher") == task.get("watcher") else None
+    if not isinstance(outcome, dict) or outcome.get("watcher") != task.get("watcher"):
+        return None
+    # Older files have only the full process identity.
+    return outcome if outcome.get("attempt", task.get("attempt")) == task.get("attempt") else None
 
 
 def recover(task, now):
@@ -357,7 +388,7 @@ def recover(task, now):
                     cause="the send was interrupted, so the delivery is not known",
                     decision="read the pane with last-reply.py; do not send the task again")
     elif (task.get("deadline") or 0) <= now:
-        task.update(state="blocked", watcher=None, cause="the watcher ended and the deadline passed",
+        task.update(state="blocked", watcher=None, outcome=None, cause="the watcher ended and the deadline passed",
                     decision="wait again with herdr_watch_start wait_only; never send the task again")
     else:
         return False
@@ -395,6 +426,8 @@ def register(argv):
     if found.get("backend") != "core":
         fail(f"this pane is not a terminal of herdr-core that can be read now ({found.get('line')}), so the target "
              "cannot be checked. Nothing was recorded or read.", WATCH_EXIT["refused"])
+    require_handoff_ready(found, "watch")
+    backend = found
     me, space = caller(found)
     get = cached_get()
     state, term = get(o["pane"])
@@ -447,12 +480,20 @@ def register(argv):
             "result": result, "timeout": timeout, "registered_at": now, "deadline": now + timeout,
             "send": "requested" if prompt is not None else "none", "sent_turn": None, "reg_turn": turn,
             "wait_turn": live_end if wait_only else None,
-            "watcher": None, "attempt": 0, "state": "requested" if prompt is not None else "sent",
+            "watcher": None, "attempt": 1, "claim_attempt": 1, "claim_pid": None,
+            "state": "requested" if prompt is not None else "sent",
             "outcome": None, "cause": None, "decision": None, "collected": None, "stopped": None}
     if o.get("held"):  # delegate.py sends and waits itself: the row is claimed for it in the same write
-        task.update(send="sending", state="sent", watcher=watcher_identity(parent=True), attempt=1)
+        proc = watcher_identity(parent=True)
+        task.update(send="sending", state="sent", watcher=proc, claim_pid=proc["pid"])
 
     def change(data):
+        # The handoff can retire the caller during the checks above. Check again under the lock: the handoff driver
+        # takes its snapshot of the open waits under the same lock after the retirement, so the snapshot has each row
+        # that passes here.
+        refusal = handoff_recheck(backend)
+        if refusal:
+            raise HandoffRefused(refusal)
         # The rows of this pane generation, newest first: the choice never depends on the order of the keys.
         rows = sorted(((key, other) for key, other in data["tasks"].items()
                        if other.get("pane") == address and other.get("created_ms") == task["created_ms"]),
@@ -500,7 +541,11 @@ def register(argv):
                 return "changed", dict(other), None
             if checked[key][1]:
                 return "refused", dict(other), checked[key][1]
-            other.update(timeout=timeout, deadline=now + timeout, armed_at=now, watcher=None, wait_turn=end)
+            # Reserve the number before launch. Even a watcher that never claims this wait has its own interruption.
+            attempt = (other.get("attempt") or 0) + 1
+            other.update(timeout=timeout, deadline=now + timeout, armed_at=now, wait_turn=end,
+                         attempt=attempt, files=attempt_files(other, attempt), watcher=None, claim_attempt=attempt, claim_pid=None,
+                         state="sent", outcome=None, cause=None, decision=None)
             return "rearm", dict(other), None
         if result:
             task["ended_at_registration"] = [key for key, row in ended.items() if data["tasks"].get(key) == row]
@@ -515,6 +560,9 @@ def register(argv):
                       encoding="utf-8") as f:
                 f.write(prompt)
         how, found, why = ledger_update(space, change)
+    except HandoffRefused as exc:
+        shutil.rmtree(files["dir"], ignore_errors=True)  # the ledger was not written
+        refuse_handoff(exc.args[0], "watch")
     except (LedgerError, OSError) as exc:
         fail(f"{exc}. Nothing was recorded.")
     if how != "new":
@@ -539,13 +587,10 @@ def register(argv):
              "when the file is empty, read the pane with last-reply.py. Stop the task with herdr_watch_stop or "
              f"watch.py --stop {found['key']} before a new wait on this pane. Nothing was recorded or read.",
              WATCH_EXIT["refused"])
-    if how == "rearm":  # the files of the next attempt: its watcher writes its own output file
-        print(json.dumps({"key": found["key"], "rearm": True, "space": space, "result": found.get("result"),
-                          "files": attempt_files(found, (found.get("attempt") or 0) + 1),
-                          "ledger": ledger_path(space), "pane": found["pane"], "name": found.get("name")}))
-        return
-    reply = {"key": task["key"], "space": space, "result": result, "files": task["files"],
-             "ledger": ledger_path(space), "pane": address, "name": task.get("name")}
+    reply = {"key": found["key"], "space": space, "result": found.get("result"), "files": found["files"],
+             "attempt": found["attempt"], "ledger": ledger_path(space), "pane": address, "name": found.get("name")}
+    if how == "rearm":
+        reply["rearm"] = True
     if sys.platform == "darwin" and o.get("held"):
         reply["watcher"] = task["watcher"]  # Publish with the identity we checked, not a second fallible read.
     print(json.dumps(reply))
@@ -576,6 +621,48 @@ def read_problem(key, space, result):
             or task_session_problem(task, term, "wait_session"))
 
 
+_task_watch = None
+
+
+def show_task_watch(task, term=None):
+    """The wait thread starts the display at most once, even when a follower takes over the wait."""
+    global _task_watch
+    try:
+        if _task_watch is None:
+            _task_watch = threading.Thread(target=_write_task_watch, args=(task, term), daemon=True)
+            _task_watch.start()
+    except Exception:
+        pass
+
+
+def _write_task_watch(task, term):
+    """Only the display competes for this lock. It never decides who claims the wait."""
+    try:
+        folder = task_dir(task["space"], task["key"])
+        pane = os.path.basename(watch_dir())
+        lock = contextlib.ExitStack()
+        while True:
+            try:
+                lock.enter_context(locked_file(folder, f"watch-{pane}.lock", "watch record", 0))
+                break
+            except LedgerError:
+                time.sleep(POLL_SECONDS)
+                if time.time() >= task["deadline"]:
+                    return
+        record = None
+        try:
+            atexit.register(lock.close)  # begin_watch registers removal last, so it runs before the unlock.
+            name = task.get("name")
+            labels = (term or {}).get("labels") or {}
+            record = begin_watch(task["pane"], say_name(name, labels.get("where")) or name,
+                                 max(1, int(task["deadline"] - time.time())))
+        finally:
+            if not record:
+                lock.close()
+    except Exception:
+        pass
+
+
 def follow_handoff(key, space, me):
     """The old watcher can still run when the work prompt arrives. Follow only its claim, never a second send."""
     while True:
@@ -594,12 +681,13 @@ def follow_handoff(key, space, me):
             fail(f"task {key}: cannot verify the old watcher. Collect the ledger.")
         if not alive:
             return row
+        show_task_watch(row)
         time.sleep(POLL_SECONDS)
 
 
 def watch_task(argv):
     """The watcher of one task. It needs no agent process: it ends with the outcome in the ledger."""
-    o = ledger_opts(argv, ("task", "space", "timeout"), ("wait_only", "handoff"))
+    o = ledger_opts(argv, ("task", "space", "timeout", "attempt"), ("wait_only", "handoff"))
     handoff = o.get("handoff")
     if handoff and (not o.get("wait_only") or "timeout" in o):
         usage("--handoff needs --wait-only and keeps the original deadline")
@@ -620,13 +708,19 @@ def watch_task(argv):
     me, mine = caller(found)
     if mine != space:
         fail(f"task {key} is a task of the space {space}, and this pane is in {mine}. This watcher ends.")
+    # The background form of Pi keeps its shell until this first line: from here on the wait needs no parent.
+    print(f"started: the wait of task {key} passed its caller check.", flush=True)
     proc = watcher_identity()
 
     def claim(data):
         task = data["tasks"].get(key)
         if not task:
             return "missing", None
-        if fingerprint(task) != before:
+        # A legacy watcher increments attempt without updating the reservation fields. Never reuse its old slot.
+        reserved = (not handoff and "claim_pid" in task and task["claim_pid"] is None
+                    and task.get("claim_attempt", task.get("attempt")) == task.get("attempt")
+                    and not task.get("watcher") and not task.get("outcome"))
+        if fingerprint(task) != before or ("attempt" in o and (not reserved or str(task.get("attempt")) != o["attempt"])):
             return "changed", task
         if task.get("state") in TASK_FINAL or task.get("state") == "ready":
             return "final", task
@@ -654,13 +748,16 @@ def watch_task(argv):
             return "sent", task  # the task is never sent a second time
         elif not problem:
             task["send"] = "sending"
-        attempt = (task.get("attempt") or 0) + 1
+        # Only the numbered child of a registration claims its reserved number. Any other wait takes a new number, so
+        # a direct wait after a failed numbered child never repeats the interruption of that child.
+        attempt = task["attempt"] if "attempt" in o else (task.get("attempt") or 0) + 1
         if override:
             task.update(timeout=override, deadline=now + override)
         if handoff:
-            task.update(owner={"address": me["address"], "created_ms": me["created_ms"], "session": None}, outcome=None)
-        task.update(watcher=proc, state="sent", cause=None, decision=None, attempt=attempt,
-                    files=attempt_files(task, attempt))
+            task.update(owner={"address": me["address"], "created_ms": me["created_ms"], "session": None})
+        # The previous timeout or interruption is not the outcome of this attempt.
+        task.update(watcher=proc, claim_attempt=attempt, claim_pid=proc["pid"], state="sent", outcome=None,
+                    cause=None, decision=None, attempt=attempt, files=attempt_files(task, attempt))
         return "ok", dict(task)
     try:
         row = follow_handoff(key, space, me) if handoff else ledger_read(space)["tasks"].get(key)
@@ -669,7 +766,7 @@ def watch_task(argv):
         original = wait_snapshot(row) if handoff else None
         for retry in range(2):
             if handoff:
-                me, _ = caller()  # the coordinator can change while the previous watcher still runs
+                me = caller_again(me, space)  # the coordinator can change while the previous watcher still runs
             get = cached_get()
             allowed, why = task_authority(row, me, get, handoff=handoff)
             if not allowed:
@@ -681,6 +778,10 @@ def watch_task(argv):
                 if problem:
                     fail(f"task {key}: {problem}. This watcher ends.")
             before = fingerprint(row)
+            if handoff:
+                # Pi sends SIGUSR1 to stop an observer. Its ledger read can race this claim.
+                # From here we either publish or exit on refusal. An explicit --stop still uses SIGTERM.
+                signal.signal(signal.SIGUSR1, signal.SIG_IGN)
             how, task = ledger_update(space, claim)
             if not handoff or how != "changed" or retry:
                 break
@@ -698,11 +799,14 @@ def watch_task(argv):
         fail(f"task {key}: {why}. This watcher ends.")
     files = task["files"]
     timeout = max(1, int(task["deadline"] - time.time()))
-    outcome = {"watcher": proc, "exit": None, "stdout": files["stdout"]}
+    if not problem:
+        show_task_watch(task, term)
+    outcome = {"watcher": proc, "attempt": task["attempt"], "exit": None, "stdout": files["stdout"]}
     with open(files["stdout"], "w", encoding="utf-8") as out, open(files["stderr"], "a", encoding="utf-8") as err:
         def ask(*args):
+            env = dict(os.environ, HERDR_WATCH_PARENT=str(os.getpid()))
             p = subprocess.run([sys.executable, os.path.join(HERE, "ask.py"), task["pane"], *args,
-                                "--max-chars", str(MAX_CHARS)], stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+                                "--max-chars", str(MAX_CHARS)], stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env)
             out.flush()
             return p.returncode if p.returncode >= 0 else 128 - p.returncode
         if problem:
@@ -894,6 +998,8 @@ def collect(argv):
         fail(f"{exc}. Nothing was collected.")
     terminals = core_terminals(space)
     now = time.time()
+    import handoff_attempt
+    alerts = list(handoff_attempt.cleanup_alerts(space, now))
     # Phase 1, without the lock: the checks read the live terminals and the proof files.
     checks, views, proofs, gone = {}, {}, {}, {}
     shared, ended = None, {}
@@ -963,7 +1069,8 @@ def collect(argv):
 
     def render(page, rows_view, changed=()):
         """The page object for the replies in `page` ([(key, mode)]): the ledger rows, the replies and the text."""
-        groups = {"requested": [], "done": [], "running": [], "blocked": []}
+        groups = {"requested": [], "done": [], "running": [],
+                  "blocked": [dict(key=None, state=None, authority=False, line=line) for line in alerts]}
         on_page = dict(page)
 
         def add(group, key, task, line, authority=True):
@@ -1029,10 +1136,13 @@ def collect(argv):
                                 "task record, so no watch was armed. Decision: if it is yours, read it with "
                                 "last-reply.py and close it after you verify the result."})
         hidden = 0
+        omitted = []
         # Keep all retirement notices: unlike active rows they will not appear on another page.
         while len(json.dumps(groups)) + retirement_chars > BASE_CHARS:
             name = max(groups, key=lambda g: len(groups[g]))
-            groups[name].pop()
+            row = groups[name].pop()
+            if peek and row["authority"] and row["key"] and row["state"] not in TASK_FINAL:
+                omitted.append((name, row))
             hidden += 1
         running = [t.get("deadline") for k, t in rows_view.items() if t.get("state") == "sent"
                    and isinstance(t.get("deadline"), (int, float)) and t["deadline"] > now]
@@ -1069,8 +1179,32 @@ def collect(argv):
                          f"--ack {ack}")
         text = "\n".join(lines + bodies)
         role = (me.get("labels") or {}).get("skill.role") or core_role(me)  # the extension gives the pre-report rule to a coordinator
+        if peek and o.get("json") and role == "coordinator":
+            # The human page is bounded. Keep compact metadata for every open wait, even past its last line:
+            # a hidden task can be the only one that finishes while Pi is idle.
+            for name, row in omitted:
+                del row["line"]
+                groups[name].append(row)
+            for name, rows in groups.items():
+                for row in rows:
+                    key = row.get("key")
+                    if not row["authority"] or not key or row["state"] in TASK_FINAL:
+                        continue
+                    task = views[key]
+                    # A restart of the owner can collect, but has no handoff snapshot. Pi can still follow the ledger.
+                    valid = checks[key][0] == "ok"
+                    # An older watcher can leave a prior outcome on a re-armed sent row.
+                    interrupted = valid and name == "blocked" and (row["state"] == "sent" or not row["outcome"])
+                    # A claim can land during this peek without changing the reserved number.
+                    if "claim_pid" in task and task.get("claim_attempt", task.get("attempt")) == task.get("attempt"):
+                        row["claim_pid"] = task["claim_pid"]
+                    row.update(pane=bounded(task.get("pane")), attempt=task.get("attempt") or 0,
+                               exit=None if interrupted else (task.get("outcome") or {}).get("exit"),
+                               handoff=bool(valid and handoff_wait(task) and sent_turn_known(task)
+                                            and task_authority(task, me, get, handoff=True)[0]),
+                               interrupted=interrupted)
         return {"space": space, "ledger": ledger_path(space), "role": role, "peek": peek, "groups": groups,
-                "collected": replies,
+                "follow_protocol": FOLLOW_PROTOCOL, "collected": replies,
                 "remaining": remaining, "hidden_rows": hidden, "next_check": next_check, "ack": ack, "text": text}
 
     def size(out):
@@ -1144,6 +1278,10 @@ def collect(argv):
         print(out["text"])
 
 
+class NothingAcked(Exception):
+    """The change of --ack acknowledged no item. Its argument is the list of refused items."""
+
+
 def ack(argv):
     """--ack KEY:OUTCOME,...: the caller has the replies of a page. Each task whose shown outcome is still its outcome
     becomes collected, one time. A task that was not shown, or that has another outcome now, stays as it is."""
@@ -1181,9 +1319,16 @@ def ack(argv):
                                      "session": o.get("session"), "at": time.time(), "how": delivery.get("how")}
                 task["state"] = "collected"
                 acked.append(key)
+        if not acked:
+            raise NothingAcked(refused)  # under the lock: the ledger stays as it is, with no write and no prune
         return acked, refused
     try:
-        acked, refused = ledger_update(space, change)
+        # A call that acknowledges no item writes nothing: no authority (a retired caller, a pending candidate) takes
+        # no lock, and stale outcomes leave the lock before the write.
+        acked, refused = (ledger_update(space, change) if any(ok for ok, _ in allowed.values())
+                          else change({"tasks": tasks}))
+    except NothingAcked as exc:
+        acked, refused = [], exc.args[0]
     except LedgerError as exc:
         fail(f"{exc}. Nothing was acknowledged; the replies come again at the next collect.")
     if o.get("json"):

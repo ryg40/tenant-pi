@@ -53,8 +53,9 @@ import sys
 # A run of the script leaves no cache directory in the skill directory.
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from dummies_lib import (FORMATS, HARNESSES, Stop, detect_harness, herdr_agent, home,  # noqa: E402
-                         local_log_path, project_slug, short, state_path, write_text)
+from dummies_lib import (EDITION_HARNESSES, FORMATS, HARNESSES, Stop, detect_harness, edition_harness,  # noqa: E402
+                         harness_options, herdr_agent, home, local_log_path, project_slug, short, state_path,
+                         write_text)
 
 ROLES = ("coordinator", "researcher", "scout", "worker", "reviewer")
 BEGIN = "<!-- dummies-autostart:begin -->"
@@ -356,8 +357,10 @@ def status_line(data, harness, path, agent, env=None):
         project = project_slug()
         log = ("on (okknow)" if shutil.which("okknow") else
                f"on (local file {short(local_log_path(project or '<project>', env=env))})")
-    # A session of claude or pi shows the other one of the two, as before agy. An agy session shows both.
-    shown = [one for one in HARNESSES if one != harness and (harness == "agy" or one != "agy")]
+    # A session of claude or pi shows the other one of the two, as before agy. An agy session shows both. A harness
+    # that this kit edition lacks is not shown.
+    shown = [one for one in HARNESSES if one != harness and (harness == "agy" or one != "agy")
+             and one in EDITION_HARNESSES]
     others = "".join(f"{one}: {data.get(one, 'off')} | " for one in shown)
     form = data.get("format", FORMATS[0])
     return (f"dummies: {data.get(harness, 'off')} for {harness} | {others}"
@@ -385,8 +388,6 @@ def set_shared(key, value, env=None, out=print):
 
 def run(word, named=None, autostart=False, env=None, out=print, value=None):
     env = os.environ if env is None else env
-    if word in SHARED:
-        return set_shared(word, value, env, out)
     # Select the backend one time. HC_TERMINAL_ID means a terminal of the Herdr app: its role comes from the
     # app only, also when legacy variables of another pane are inherited. The app record never goes to the
     # harness detection: in the app the harness comes from the argument and the markers, as before.
@@ -396,8 +397,13 @@ def run(word, named=None, autostart=False, env=None, out=print, value=None):
     else:
         agent = herdr_agent(env)
         harness = detect_harness(named, env, agent)
+    # A harness that this kit edition lacks is refused before the state file and its instruction file are read, also
+    # for log and format. These need no harness: with no detected harness they run as before.
+    edition_harness(harness)
+    if word in SHARED:
+        return set_shared(word, value, env, out)
     if harness is None:
-        raise Stop(2, "the harness is not known: add --harness pi, --harness claude or --harness agy")
+        raise Stop(2, f"the harness is not known: add {harness_options()}")
     path = state_path(env)
     try:
         data = load_state(path)
@@ -472,7 +478,7 @@ def main(argv=None):
     parser.add_argument("word", nargs="?", default="status", choices=("status", "on", "off", *SHARED))
     parser.add_argument("value", nargs="?", choices=(*SHARED["log"], *SHARED["format"]),
                         help="with log: on or off; with format: compact or detailed")
-    parser.add_argument("--harness", choices=HARNESSES)
+    parser.add_argument("--harness", choices=EDITION_HARNESSES)
     parser.add_argument("--autostart", action="store_true",
                         help="with on: add the autostart block to the user instruction file of the harness")
     args = parser.parse_args(argv)

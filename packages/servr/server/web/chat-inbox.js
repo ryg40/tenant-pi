@@ -291,7 +291,9 @@ const updateSpaceMeta = (spaceBlock) => {
   const count = rows.length;
   const parts = [];
   if (waiting > 0) parts.push(`${waiting} waiting`);
-  parts.push(`${count} pane${count === 1 ? "" : "s"}`);
+  // The block of another machine counts coordinators (render_inbox of chat_front.py).
+  const noun = spaceBlock.dataset.machine !== undefined ? "coordinator" : "pane";
+  parts.push(`${count} ${noun}${count === 1 ? "" : "s"}`);
   meta.textContent = parts.join(" \u00b7 ");
 };
 
@@ -783,32 +785,66 @@ const hydrateSlot = async (slot) => {
 };
 
 const hydrateWaiting = async (onlyPending = false) => {
-  const slots = [...document.querySelectorAll(".inbox-q-slot[data-q-slot]")];
-  // A fresh row can have been prepended before the local rows.
-  const remote = (slot) => Number(slot.dataset.qSlot.includes("/"));
-  for (const slot of slots.sort((a, b) => remote(a) - remote(b))) {
+  // Page order, top first, also after freshRow.
+  for (const slot of document.querySelectorAll(".inbox-q-slot[data-q-slot]")) {
     if (stopped) break;
     if (onlyPending && !slot.querySelector(".inbox-q-fallback")) continue;
     if (!(await hydrateSlot(slot))) break;
   }
 };
 
-// The row of one pane from a fresh GET of /chat, put in place of its old row (or at the top of the list), with its
-// question peeked. The rest of the page stays, with each pick and owner-row draft. Null when the list has no such row.
+// The block of a space or a machine: its key, the same on the page and in a fresh list. A block of a page from an
+// older server has no data-space: its key matches no fresh block, so no row goes into it.
+const blockKey = (block) => block.dataset.machine !== undefined ? `machine:${block.dataset.machine}`
+  : block.dataset.space !== undefined ? `space:${block.dataset.space}` : `page:${block.getAttribute("aria-label")}`;
+
+// The row of one pane from a fresh GET of /chat, with its question peeked: in place of its old row, or else at the
+// top of the block of its own space or machine. A block that the page does not have comes in at its place in the
+// fresh list, with only this row. The rest of the page stays, with each pick and owner-row draft. Null when the list
+// has no such row.
 const freshRow = async (address, old) => {
   try {
     const response = await fetch("/chat", { credentials: "same-origin", cache: "no-store" });
     if (!response.ok) return null;
     const doc = new DOMParser().parseFromString(await response.text(), "text/html");
     const found = doc.querySelector(`.pane-row[data-address="${CSS.escape(address)}"]`);
-    if (!found) return null;
+    const home = found?.closest(".space-block");
+    if (!home) return null;
     const row = document.importNode(found, true);
-    if (old?.isConnected) {
+    const from = old?.isConnected ? old.closest(".space-block") : null;
+    if (from && blockKey(from) === blockKey(home)) {
       old.replaceWith(row);
+      updateSpaceMeta(from);
     } else {
-      const list = document.querySelector(".pane-list");
-      if (list) list.prepend(row);
-      else document.querySelector(".inbox-pad")?.append(row);
+      // The pane changed its space, or the page did not show it. A block that it leaves empty goes away.
+      if (old?.isConnected) old.remove();
+      if (from && !from.querySelector(".pane-row")) from.remove();
+      else updateSpaceMeta(from);
+      const blocks = [...document.querySelectorAll(".space-block")];
+      const pageBlock = (fresh) => blocks.find((block) => blockKey(block) === blockKey(fresh));
+      let block = pageBlock(home);
+      if (!block) {
+        block = document.importNode(home, true);
+        block.querySelector(".pane-list").replaceChildren();
+        let next = null;
+        for (let later = home.nextElementSibling; later && !next; later = later.nextElementSibling) {
+          if (later.matches(".space-block")) next = pageBlock(later);
+        }
+        // The earlier of two places: that next block of the fresh list, and the first block of a later kind (the
+        // spaces of this machine, then the other machines, then Other: data-space ""). A block that the fresh list
+        // no longer has can stand between them.
+        const kind = (item) => item.dataset.machine !== undefined ? 1 : item.dataset.space === "" ? 2 : 0;
+        const later = blocks.find((item) => kind(item) > kind(block));
+        if (later && (!next || blocks.indexOf(later) < blocks.indexOf(next))) next = later;
+        if (next) next.before(block);
+        else if (blocks.length) blocks.at(-1).after(block);
+        else {
+          document.querySelector(".inbox-empty")?.remove();
+          document.querySelector(".inbox-pad")?.append(block);
+        }
+      }
+      block.querySelector(".pane-list").prepend(row);
+      updateSpaceMeta(block);
     }
     const slot = row.querySelector(".inbox-q-slot[data-q-slot]");
     if (slot) hydrateSlot(slot);

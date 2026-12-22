@@ -31,7 +31,7 @@ Without a terminal: `okknow setup --origin <url> --yes`. With `--yes`, setup sen
 
 | Harness | List tools | Call a tool |
 |---|---|---|
-| Claude Code | `/mcp`, or the deferred tool list | `mcp__okknow__exec`, `mcp__okknow__write`, ... |
+| Claude Code | `/mcp`, or the deferred tool list | `mcp__okknow__exec`, `mcp__okknow__write`, ... | <!-- edition:full-line -->
 | Pi with the `codemode` tool (native MCP) | `return (await describeNamespace("okknow"))?.tools` in a codemode script | `await tools.mcp__okknow__exec({ command: "ls projects" })`, a `CallToolResult`: read `content`, check `isError` |
 | Shell | `okknow tools` | `okknow call <tool> '<json>'` |
 
@@ -78,20 +78,25 @@ The CLI talks only to the configured origin. It refuses another origin from `--o
 | Item | Location |
 |---|---|
 | Skill | The package `packages/okknow` of the kit clone, a `packages` entry of the Pi profile |
-| Claude Code skill | `~/.claude/skills/okknow`, a link into the clone, when `~/.claude` exists |
+| Claude Code skill | `~/.claude/skills/okknow`, a link into the clone, when `~/.claude` exists | <!-- edition:full-line -->
 | CLI | `~/.local/bin/okknow`, a link to `scripts/okknow` of this skill |
 | User config | Written by `okknow setup`, which the installer runs |
 | Pi MCP | The server `okknow` in `<profile>/mcp.json`, with the header `Authorization: !<home>/.local/bin/okknow auth-header`. Pi connects at session start. |
 
 Pi runs the `!<command>` header command when it connects. It uses the command output as the header value.
 
-`okknow auth-header`: Claude Code sets `CLAUDE_CODE_MCP_SERVER_URL` for a header helper, and `auth-header` refuses a URL that is not under the configured origin. Pi sets no such variable, so for Pi the only rule is that standard output is not a terminal. Any process of the user that runs `okknow auth-header` into a pipe gets the header. That process already has the two credential variables in its environment, so it gets nothing new. The header is always for the configured origin: `auth-header` reads no origin from its caller.
+`okknow auth-header` writes the header for an agent harness.
+Claude Code sets `CLAUDE_CODE_MCP_SERVER_URL` for a header helper, and `auth-header` refuses a URL that is not under the configured origin. <!-- edition:full-line -->
+Pi sets no URL variable for a header helper, so for Pi the only rule is that standard output is not a terminal.
+Any process of the user that runs `okknow auth-header` into a pipe gets the header. That process already has the two credential variables in its environment, so it gets nothing new. The header is always for the configured origin: `auth-header` reads no origin from its caller.
 
+<!-- edition:full -->
 Claude Code MCP is a separate step of the user. The header helper runs the CLI with the credentials of the Claude Code process. Run this step in a shell with `CLAUDE_CONFIG_DIR` unset:
 
 ```sh
 claude mcp add-json -s user okknow "{\"type\":\"http\",\"url\":\"$(okknow origin)/mcp\",\"headersHelper\":\"$HOME/.local/bin/okknow --json auth-header\"}"
 ```
+<!-- /edition:full -->
 
 ## Server host
 
@@ -99,7 +104,9 @@ A server host runs the OK server and has its content directory on disk. Record t
 
 - `okknow doctor` also checks the `server.lock` file and that no other OK process uses the directory (Linux only).
 - The CLI refuses a document name that is a path in that directory.
-- `scripts/okknow-guard` blocks an agent write into that directory. It reads a hook payload on standard input and exits 2 to block. Wire it as a Claude Code `PreToolUse` hook for `Bash`, `Write` and `Edit`. Without the `volume` entry it allows every call.
+- `scripts/okknow-guard` blocks an agent write into that directory. It reads a hook payload on standard input and exits 2 to block.
+  Wire it as a Claude Code `PreToolUse` hook for `Bash`, `Write` and `Edit`. <!-- edition:full-line -->
+  Without the `volume` entry it allows every call.
 
 A client, such as a laptop, has no `volume` entry and needs none of this.
 
@@ -132,5 +139,5 @@ Do not give `okknow` to an agent that reads untrusted web pages. A prompt inject
 | `okknow: command not found` | Run `~/.local/bin/okknow`, or put `~/.local/bin` on `PATH`. The kit launcher of a profile with the module adds it. |
 | `refused: ... has the origin ...` from `setup --yes` | The config has another origin. Add `--replace-origin` to replace it, or run `okknow setup` in a terminal. |
 | MCP `okknow` missing in Pi | Check `/mcp`, then run `/mcp reconnect okknow`. |
-| MCP `okknow` missing in Claude Code | `claude mcp get okknow`. The header helper needs the two credential variables in the Claude Code process environment. |
+| MCP `okknow` missing in Claude Code | `claude mcp get okknow`. The header helper needs the two credential variables in the Claude Code process environment. | <!-- edition:full-line -->
 | `Concurrent overwrite refused` | Wait the stated seconds, read again, retry. The CLI retries once if the page did not change. |

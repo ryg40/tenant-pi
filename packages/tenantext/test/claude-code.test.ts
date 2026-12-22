@@ -29,7 +29,7 @@ test("the Claude Code plugin ships the Herdr runtime and command without drift",
 		"commands/spawn_agent.md", "commands/free-review.md",
 		"roles/contract.md", "roles/coordinator.md", "roles/researcher.md", "roles/reviewer.md",
 		"roles/scout.md", "roles/worker.md", "scripts/_common.py", "scripts/ask.py", "scripts/close.py",
-		"scripts/credsync-launch.sh", "scripts/delegate.py", "scripts/free_review.py", "scripts/handoff.py", "scripts/handoff_attempt.py", "scripts/handoff_text.py", "scripts/init.py", "scripts/last-reply.py", "scripts/mcp-bearer-helper.sh", "scripts/model_table.py",
+		"scripts/credsync-launch.sh", "scripts/delegate.py", "scripts/free_review.py", "scripts/handoff.py", "scripts/handoff_attempt.py", "scripts/handoff_text.py", "scripts/harness_agy.py", "scripts/harness_claude.py", "scripts/init.py", "scripts/last-reply.py", "scripts/mcp-bearer-helper.sh", "scripts/model_table.py",
 		"scripts/panes.py", "scripts/resources.py", "scripts/role_models_text.py", "scripts/role_set.py", "scripts/spawn.py",
 		"scripts/watch.py",
 	];
@@ -38,6 +38,8 @@ test("the Claude Code plugin ships the Herdr runtime and command without drift",
 	// The agy auto-approver and skip switch are absent from a tree without agy (the core edition).
 	if (existsSync(join(source, "scripts/auto_approve.py"))) expected.push("scripts/auto_approve.py");
 	if (existsSync(join(source, "scripts/agy_skip.py"))) expected.push("scripts/agy_skip.py");
+	// Each guide of the skill (a Markdown file beside SKILL.md) is runtime text; the core edition has fewer guides.
+	expected.push(...files(source).filter((path) => !path.includes("/") && path.endsWith(".md") && !expected.includes(path)));
 	// Optional MCP files join the runtime if the kit adds them.
 	if (existsSync(join(source, "mcp"))) expected.push(...files(join(source, "mcp")).map((path) => `mcp/${path}`));
 	expected.sort();

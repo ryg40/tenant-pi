@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { RULES_BLOCK, RULES_VERSION } from "../src/rules.ts";
 
 const pkg = join(import.meta.dirname, "..");
 const shared = join(pkg, "shared");
@@ -26,4 +28,12 @@ test("the Claude Code plugin carries byte-equal copies of the shared files", (t)
 	for (const module of ["claude-accounts.mjs", "quota-meters.mjs", "codex-cache.mjs", "command-rules.mjs", "bash-mode-rules.mjs"]) {
 		assert.deepEqual(readFileSync(join(plugin, "scripts", module)), readFileSync(join(shared, module)), module);
 	}
+	assert.deepEqual(readFileSync(join(plugin, "hooks", "watch-row.ts")), readFileSync(join(shared, "watch-row.ts")), "watch-row.ts");
+});
+
+test("the Claude Code plugin carries the rule block of src/rules.ts", async (t) => {
+	if (!existsSync(plugin)) return t.skip("no claude-code/ in this tree");
+	const copy = (await import(pathToFileURL(join(plugin, "scripts", "rules.mjs")).href)) as { RULES_BLOCK: string; RULES_VERSION: number };
+	assert.equal(copy.RULES_BLOCK, RULES_BLOCK);
+	assert.equal(copy.RULES_VERSION, RULES_VERSION);
 });

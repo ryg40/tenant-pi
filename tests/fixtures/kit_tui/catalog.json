@@ -390,9 +390,9 @@
       "name": "computer-use-macos",
       "group": "desktop",
       "title": "Computer use on macOS",
-      "description": "Tools that read the screen and send input to your Mac through Cua Driver, on macOS 13 or later. Not verified on a Mac.",
-      "when_on": "Screenshots, screen text and typed text go to the model provider. Cua Driver sends telemetry by default. At the first desktop tool call, the driver starts and macOS asks for Accessibility and Screen Recording. The core tool profile is not an allowlist, and a yes to an app launch is not a yes to each action.",
-      "when_off": "The agent cannot see or control your Mac through this module.",
+      "description": "The Pi extension reads the screen and sends input through pi-computer-use.app on macOS 14 or later. --with all leaves it out. Not verified on a Mac.",
+      "when_on": "Screen content and typed text can reach the model provider. Setup can replace the helper app. Pi can request Accessibility and Screen Recording at startup in terminal UI and RPC modes. All eleven tools register without per-action confirmation. Browser tools can run JavaScript.",
+      "when_off": "The installer leaves any existing desktop package in the profile.",
       "default": "ask",
       "needs": ["macos", "consent"],
       "docs": "docs/guides/modules.md#computer-use-on-macos"

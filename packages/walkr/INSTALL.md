@@ -59,7 +59,7 @@ The script asks where the skills go, then asks for approval. It never uses `sudo
 | --- | --- |
 | `--bin-dir <dir>` | Link the commands into `<dir>` in place of `~/.local/bin`. |
 | `--project <dir>` | Install the skills into the project `<dir>`. The directory must be inside your home directory or inside the clone. |
-| `--global` | Install the skills for your user, in `~/.claude`, `~/.codex` and `~/.agents`. |
+| `--global` | Install the skills for your user. See [Where the skills go](#where-the-skills-go). |
 | `--skip-setup` | Link the commands only. Install no skills. |
 | `--skip-build` | Do not build the app page. The classic page stays. |
 | `--dry-run` | Print each action. Change nothing. |
@@ -83,8 +83,9 @@ Examples:
 
 `walkr setup` installs five skills: `walkr`, `walkr-compare`, `walkr-feedback`, `walkr-wayfinder` and `walkr-grill-me`. It removes the skills and the Pi prompts of the retired modes that an earlier setup wrote and that are unchanged; see [Commands and skills](docs/modes.md#conflicts-and-updates).
 
-- Project: `<project>/.claude/skills`, `<project>/.agents/skills`, Pi prompt aliases in `<project>/.pi/prompts`, and a short block in `<project>/AGENTS.md`.
-- Global: `~/.claude/skills`, `~/.codex/skills` and `~/.agents/skills`. Global setup installs no Pi prompt aliases.
+- Project: `<project>/.agents/skills`, Pi prompt aliases in `<project>/.pi/prompts`, and a short block in `<project>/AGENTS.md`.
+- Global: `~/.codex/skills` and `~/.agents/skills`. Global setup installs no Pi prompt aliases.
+- Claude Code: `<project>/.claude/skills`, or `~/.claude/skills` with `--global`. In a clone of the tenant-pi kit, setup writes them only when the kit edition has Claude Code. <!-- edition:full-line -->
 
 Setup stops with a conflict message when a target file is a link or was changed by hand. It changes no file in that case. Setup also stops if a same-name skill folder holds other files. Only you decide whether to move that folder outside the skill roots before running setup again.
 
@@ -124,7 +125,7 @@ Give the same `--bin-dir` as for the install. The script removes each link in `<
 The script does not remove the skills. Remove only unchanged files that Walkr setup wrote in [Where the skills go](#where-the-skills-go):
 
 - the `SKILL.md` recorded in `.walkr-setup.json` for `walkr`, `walkr-compare`, `walkr-feedback`, `walkr-wayfinder` and `walkr-grill-me`; keep any user-owned folder and its contents,
-- the `.walkr-setup.json` file in each of `.claude`, `.codex`, `.agents` and `.pi`,
+- the `.walkr-setup.json` file in each skill folder root of [Where the skills go](#where-the-skills-go) and in `.pi`,
 - the files `walkr.md`, `walkr-compare.md`, `walkr-feedback.md`, `walkr-wayfinder.md` and `walkr-grill-me.md` in `.pi/prompts` of a project,
 - the block between `<!-- walkr:start -->` and `<!-- walkr:end -->` in `AGENTS.md` of a project.
 
@@ -151,7 +152,7 @@ node src/cli.js build --if-needed   # optional: the app page, needs Node.js 24
 
 ### `walkr: command not found`
 
-`<bin>` is not on `PATH`. The installer prints a warning in that case. Add the line to your shell startup file, for example `~/.bashrc` or `~/.zshrc`:
+`<bin>` is not on `PATH`. The installer prints a warning in that case. Add the line to your shell startup file, for example `~/.bashrc`. On macOS, use `~/.zshenv`, because each zsh reads it, also `zsh -c` and `ssh <host> <command>`:
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"

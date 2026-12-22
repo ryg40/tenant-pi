@@ -24,6 +24,7 @@ const [immutable, version] = process.argv.slice(1);
 const quiet = () => {};
 let reloaded = false;
 globalThis.window = globalThis;
+globalThis.addEventListener = quiet;
 globalThis.location = { reload: () => { reloaded = true; } };
 globalThis.sessionStorage = { getItem: () => null, setItem: quiet };
 globalThis.Node = class { get firstChild() { return null; } get nextSibling() { return null; } };
@@ -103,6 +104,17 @@ describe('build output (Seam B)', () => {
 			}
 		}
 		expect(styleHits).toEqual([]);
+	});
+
+	it('uses only defined CSS tokens when there is no fallback', () => {
+		// The app loads theme.css separately. Search the built sheets to include component styles.
+		const css = (file: string) => readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+		const app = walkFiles(join(outDir, '_app')).filter((file) => file.endsWith('.css')).map(css).join('\n');
+		const theme = css(join(APP_ROOT, '../server/web/theme.css'));
+		const defined = new Set(Array.from(`${theme}\n${app}`.matchAll(/(--[\w-]+)\s*:/g), (match) => match[1]));
+		// This also checks the inner var() of a fallback such as var(--optional, var(--required)).
+		const required = new Set(Array.from(app.matchAll(/var\(\s*(--[\w-]+)\s*\)/g), (match) => match[1]));
+		expect([...required].filter((token) => !defined.has(token))).toEqual([]);
 	});
 
 	it('writes the cache list of the Chatr worker when present, or omits worker and chat route', () => {

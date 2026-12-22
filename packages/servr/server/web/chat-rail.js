@@ -128,7 +128,7 @@ export function mountOwnerRail(slot, { onDraftChange = null } = {}) {
     let state = "ready";
 
     if (sessionEnded) {
-      label = "Session ended. Reload to sign in again.";
+      label = "Session ended. Load the page again.";
       tone = "warn";
       state = "ended";
     } else if (connecting && showConnecting) {

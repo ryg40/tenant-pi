@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The model table of the owner: short names such as opus5.5xhigh or astra medium for spawn.py --model.
+"""The model table of the owner: short names such as opus5.6xhigh or astra medium for spawn.py --model.
 
 Usage: model_table.py active                     show the active account of each account family
        model_table.py active <family> <account>  make <account> the active account of <family>
@@ -238,7 +238,7 @@ def split_name(table, text):
     """(rows, level or None) for a table name, or ([], None) when `text` is no table name.
 
     A whole name that matches a row has no level. Else the longest level word at the end is the level, with or without
-    a separator before it (opus5.5xhigh, opus5.5 xhigh and opus5.5-xhigh are equal). No regard to case."""
+    a separator before it (opus5.6xhigh, opus5.6 xhigh and opus5.6-xhigh are equal). No regard to case."""
     name = _norm(text)
     if is_exact(table, name):
         return [], None
@@ -576,8 +576,8 @@ def claude_meter(account, model, folder, now):
 
 
 def _scoped(display_name, model):
-    """True when the model scope `display_name` of a Claude limit (for example "Opus 5.5") names `model`
-    (claude-opus-5-5): the words of the name, joined with `-`, are in the model ID."""
+    """True when the model scope `display_name` of a Claude limit (for example "Opus 5.6") names `model`
+    (claude-opus-5-6): the words of the name, joined with `-`, are in the model ID."""
     words = [w for w in re.split(r"[^a-z0-9]+", display_name.lower()) if w]
     return bool(words) and "-".join(words) in "-".join(w for w in re.split(r"[^a-z0-9]+", model.lower()) if w)
 

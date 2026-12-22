@@ -12,6 +12,9 @@ COMPONENT = ROOT / "packages/tenantext/skills/knowledge-skills"
 NAMES = {Path(skill).name for skill in
          json.loads((ROOT / "config/manifest.json").read_text())["components"]["knowledge-skills"]["resources"]["skills"]}
 PIN = "66571d24bdfd08faae2a5e91849b01f9686a2a9c"
+# The installer links Claude Code only in an edition with Claude Code (the herdr marker of the kit edition rule).
+CLAUDE = (ROOT / "packages/tenantext/skills/herdr/scripts/harness_claude.py").is_file()
+LINKED = (".claude", ".pi/agent") if CLAUDE else (".pi/agent",)
 
 
 class KnowledgeSkillsTests(unittest.TestCase):
@@ -85,7 +88,9 @@ class KnowledgeSkillsTests(unittest.TestCase):
             for _ in range(2):
                 result = self.install(home)
                 self.assertEqual("", result.stderr)
-                for harness in (".claude", ".pi/agent"):
+                # Defect: the core edition writes a skill link below ~/.claude.
+                self.assertEqual(CLAUDE, (home / ".claude/skills").exists())
+                for harness in LINKED:
                     directory = home / harness / "skills"
                     self.assertEqual(NAMES, {path.name for path in directory.iterdir()})
                     for name in NAMES:
@@ -106,7 +111,7 @@ class KnowledgeSkillsTests(unittest.TestCase):
     def test_existing_files_and_directories_stay_links_are_replaced(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
-            skills = home / ".claude/skills"
+            skills = home / LINKED[0] / "skills"
             skills.mkdir(parents=True)
             directory = skills / "okf-knowledge-base"
             directory.mkdir()

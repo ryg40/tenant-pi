@@ -19,6 +19,7 @@ sys.dont_write_bytecode = True
 import argparse
 import copy
 import html
+import importlib.util
 import json
 import re
 from pathlib import Path
@@ -27,6 +28,10 @@ ROOT = Path(__file__).resolve().parents[1]
 MODEL_REL = "docs/architecture/model.json"
 LOCAL_REL = "docs/architecture/local-values.json"
 MANIFEST_REL = "config/manifest.json"
+# The edition filter of Servr: the catalog items and the sentences of the harnesses that an edition leaves out.
+EDITION_REL = "packages/servr/server/edition.py"
+# The text fields of a node, an edge, a group, a view, a tour step and the meta object that the edition filter reads.
+TEXT_KEYS = ("label", "sub", "summary", "inputs", "consent", "title", "text", "intro")
 PUBLIC_OUT = "docs/architecture.html"
 LOCAL_OUT = "docs/architecture-local.html"
 
@@ -244,14 +249,53 @@ def check(graph, root):
             fail("tour_target", f"tour[{index}]")
 
 
+def edition_model(model, root):
+    """(model, absent, text): the model of the kit edition at `root`, the catalog items that this edition leaves out,
+    and the sentence filter of the edition for the texts of the manifest (None when nothing is absent).
+
+    The core edition has no Claude Code and no agy (packages/servr/server/edition.py reads the marker files). Its model
+    has no node of an absent item, no edge or tour step of such a node, and no sentence about an absent harness in a
+    text field. The full edition, and a tree without the Servr edition file, keep the model as it is.
+    """
+    path = root / EDITION_REL
+    if not path.is_file():
+        return model, frozenset(), None
+    spec = importlib.util.spec_from_file_location("architecture_edition", path)
+    edition = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(edition)
+    absent = edition.absent_items(root)
+    if not absent:
+        return model, absent, None
+    model = copy.deepcopy(model)
+
+    def clean(item):
+        for key in TEXT_KEYS:
+            if isinstance(item.get(key), str):
+                item[key] = edition.text(item[key], root)
+
+    gone = set()
+    for view in model["views"]:
+        dropped = {node["id"] for node in view["nodes"] if node.get("component") in absent}
+        gone.update((view["id"], node) for node in dropped)
+        view["nodes"] = [node for node in view["nodes"] if node["id"] not in dropped]
+        view["edges"] = [edge for edge in view["edges"] if edge["from"] not in dropped and edge["to"] not in dropped]
+        for item in (view, *view["groups"], *view["nodes"], *view["edges"]):
+            clean(item)
+    model["tour"] = [step for step in model["tour"] if (step["view"], step["node"]) not in gone]
+    for item in (model["meta"], *model["tour"]):
+        clean(item)
+    return model, absent, lambda value: edition.text(value, root)
+
+
 def build(root=ROOT, local=False):
-    """The graph of the public edition, or of the local edition with `local`."""
+    """The graph of the public edition, or of the local edition with `local`, for the kit edition of `root`."""
     root = Path(root)
     model = load_json(root / MODEL_REL, MODEL_REL)
     manifest = load_json(root / MANIFEST_REL, MANIFEST_REL)["components"]
     placeholders = model["placeholders"]
     for name in sorted(set(placeholders) - tokens([model["views"], model["tour"], model["meta"]])):
         fail("placeholder_unused", name)
+    model, absent, edition_text = edition_model(model, root)
     values = dict(placeholders)
     if local:
         extra = load_json(root / LOCAL_REL, LOCAL_REL)
@@ -280,8 +324,10 @@ def build(root=ROOT, local=False):
                     fail("unknown_component", f"{view['id']}.{node['id']}")
                 seen.add(cid)
                 component_node(node, manifest[cid], root)
+                if edition_text:
+                    node["gaps"] = [[code, kept] for code, fact in node["gaps"] if (kept := edition_text(fact))]
         layout(view)
-    if seen != set(manifest):
+    if seen != set(manifest) - absent:
         fail("component_missing", "components")
     check(graph, root)
     return graph

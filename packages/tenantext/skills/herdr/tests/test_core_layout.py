@@ -24,6 +24,7 @@ os.environ.setdefault("HERDR_SKILL_RESOURCES", os.path.join(os.environ["HERDR_SK
 os.environ.pop("HC_TERMINAL_ID", None)
 
 import _common  # noqa: E402
+from harness_edition import full_edition  # noqa: E402
 
 
 def load(script):
@@ -148,6 +149,7 @@ class SayName(CoreCase):
                  (("shell", None), None)]
         self.assertEqual([_common.say_name(*args) for args, _ in cases], [want for _, want in cases])
 
+    @full_edition
     def test_the_spawn_json_of_a_worker_holds_its_owner_name(self):
         code, _ = self.spawn_run(terminal("t1"), "worker")
         self.assertEqual(code, 0)
@@ -183,6 +185,7 @@ class ParallelLaunch(CoreCase):
                 self.assertEqual([c[0] for c in core.calls], ["ls", "run", "ls", "run"])
                 self.assertEqual({core.terminals[p]["name"] for p in ("t99", "t100")}, {"proj-scout-1", "proj-scout-2"})
 
+    @full_edition
     def test_a_busy_space_times_out_before_creation(self):
         me = terminal("t1")
         core = FakeCore(me)
@@ -193,6 +196,7 @@ class ParallelLaunch(CoreCase):
 
 
 class CoordinatorLink(CoreCase):
+    @full_edition
     def test_the_new_pane_links_to_the_coordinator_of_the_caller_and_a_new_coordinator_gets_no_link(self):
         def linked(address, role, link=None):
             t = terminal(address, role=role)
@@ -220,6 +224,7 @@ class CoordinatorLink(CoreCase):
 
 
 class RoleTabs(CoreCase):
+    @full_edition
     def test_each_role_gets_its_own_tab_in_the_space_and_a_coordinator_the_tab_of_the_caller(self):
         me = terminal("t1")
         tabs = {}
@@ -231,6 +236,7 @@ class RoleTabs(CoreCase):
         self.assertNotEqual(tabs["scout"], tabs["researcher"])
         self.assertEqual(tabs["coordinator"], {"tb1"})
 
+    @full_edition
     def test_a_handoff_coordinator_goes_below_the_caller_and_a_worker_splits_the_largest_pane(self):
         me = terminal("t1")
         _common.write_record("t1", {"pane_id": "t1", "role": "coordinator", "backend": "herdr-core",
@@ -336,6 +342,7 @@ class StartupQuestion(CoreCase):
         self.assertEqual(json.loads(out)["status"], "blocked")
         return err.getvalue()
 
+    @full_edition
     def test_stderr_ends_with_the_screen_of_the_new_terminal(self):
         core = FakeCore(terminal("t1"))
         plain = core.__call__
@@ -344,6 +351,7 @@ class StartupQuestion(CoreCase):
         self.assertTrue(err.rstrip().endswith(self.QUESTION))
         self.assertLess(err.index("startup question"), err.index(self.QUESTION))
 
+    @full_edition
     def test_a_failed_screen_read_keeps_exit_4_and_names_the_read_command(self):
         core = FakeCore(terminal("t1"))
         plain = core.__call__

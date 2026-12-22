@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { agentDir } from "../../src/agent-dir.ts";
@@ -23,12 +23,33 @@ export function sharedReadingPath(credential: unknown): string {
 	return join(sharedCacheDir(), `google-ultra-${login}.json`);
 }
 
+/** A reading holds three numbers and the model shares. A larger file is not one. */
+const MAX_READING_BYTES = 65_536;
+
+/**
+ * The text of the reading at `path` itself: never through a symbolic link (that names the file of another login), never
+ * a file that is not regular or has a second name, never more than `MAX_READING_BYTES`. Any failure gives no text.
+ */
+function readReading(path: string): string | undefined {
+	let fd: number | undefined;
+	try {
+		fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+		const info = fstatSync(fd);
+		if (!info.isFile() || info.nlink !== 1 || info.size > MAX_READING_BYTES) return undefined;
+		return readFileSync(fd, "utf8");
+	} catch { return undefined; }
+	finally { if (fd !== undefined) try { closeSync(fd); } catch { /* The reading is optional. */ } }
+}
+
 export function fileSharedStore(path: string) {
-	function read(now: number): GoogleReading | undefined {
+	/** `maxAge`: a reader that never asks Google itself (the Claude Code status line) keeps a reading until the next poll of a Pi footer. */
+	function read(now: number, maxAge = POLL_MS): GoogleReading | undefined {
 		try {
 			// Only the footer reads the file. Never forward strings or extra fields from disk.
-			const { checkedAt, remaining, resetsAt } = JSON.parse(readFileSync(path, "utf8"));
-			if (!Number.isSafeInteger(checkedAt) || checkedAt <= 0 || checkedAt > now || now - checkedAt >= POLL_MS) return;
+			const text = readReading(path);
+			if (text === undefined) return;
+			const { checkedAt, remaining, resetsAt } = JSON.parse(text);
+			if (!Number.isSafeInteger(checkedAt) || checkedAt <= 0 || checkedAt > now || now - checkedAt >= maxAge) return;
 			if (typeof remaining !== "number" || remaining < 0 || remaining > 100 || !Number.isSafeInteger(resetsAt) || resetsAt <= now)
 				return { state: "unknown", checkedAt };
 			return { state: "ok", checkedAt, remaining, resetsAt };

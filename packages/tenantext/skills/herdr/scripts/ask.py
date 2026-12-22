@@ -10,6 +10,7 @@ Usage: ask.py <pane-id-or-agent-name> (--file <prompt-file> | --text "<prompt>")
 --wait-only sends no prompt: it waits until the pane settles and prints the last reply.
 --task KEY --space ID (herdr-core, set by the watcher of watch.py --task): after the send, write the send receipt
 (sent or uncertain, and the turn count) into that task of the task ledger. A failed write only prints a warning.
+With --task, the send is a plain `hc send`, so the receipt comes before the reply wait (`hc wait`).
 
 On herdr-core (a pane of the Herdr app) the target is a local, live terminal (a name or an address such as t13).
 The prompt goes out one time. For agy, follow the matching transcript turn. Other agents use `hc send --wait`.
@@ -40,7 +41,8 @@ from _common import (AGY_NOTE, CONTRACT, DISK_NOTE, PI_AGENTS, agent_info, agy_t
                      claude_core_session, claude_session_id, clip, find_agy_transcript, core_error_kind, core_get,
                      core_info, core_screen, ensure_layout, error_code, exit_codes,
                      find_pi_session, hc, herdr, herdr_app_pane, line_count, pi_disk_session, pi_turn_done,
-                     read_record, require_backend, require_herdr_env, save_pi_session, say_name, saved_pi_session, screen_tail,
+                     handoff_refusal, read_record, refuse_handoff, require_backend, require_handoff_ready,
+                     require_herdr_env, save_pi_session, say_name, saved_pi_session, screen_tail,
                      session_file, LedgerError, ledger_update, task_session_id)
 from role_models_text import ACCOUNTS, quote_notice_lines  # noqa: E402
 
@@ -49,8 +51,9 @@ NO_NEW_REPLY_LINE = CONTRACT["ask"]["no_new_reply_line"]
 NO_TRANSCRIPT_LINE = CONTRACT["ask"]["no_transcript_line"]
 API_ERROR_NOTE = CONTRACT["ask"]["api_error_note"]
 NO_BLOCK_NOTE = CONTRACT["ask"]["no_block_note"]
-# The first word of the line before the screen on exit 3 or 4: NOT_SENT, the prompt was not sent; BLOCKED (exit 4
-# only), the prompt was sent, then the target stopped on a question or an approval.
+# The first word of the line before the screen on exit 3 or 4, and of the line before a handoff refusal (exit 2):
+# NOT_SENT, the prompt was not sent; BLOCKED (exit 4 only), the prompt was sent, then the target stopped on a
+# question or an approval.
 NOT_SENT = CONTRACT["ask"]["not_sent_line_prefix"]
 BLOCKED = CONTRACT["ask"]["blocked_line_prefix"]
 # The next step after BLOCKED where the auto-approval applies. ask.py itself answers no card.
@@ -291,12 +294,14 @@ def send(target, info, prompt, timeout, start):
 # ---------------------------------------------------------------------------
 def core_target(found, target, exit_code):
     """(caller address, terminal, info) for a target on herdr-core. Exit with `exit_code` for a bad target."""
-    me = herdr_app_pane(found)
-    if not me:
-        print(f"error: the herdr-core terminal {found['terminal']} is no local pane of the Herdr app "
-              "(no herdr.space or herdr.tab label). Nothing was sent.", file=sys.stderr)
-        sys.exit(exit_code)
-    mine = me.get("address") or found["terminal"]
+    mine = None  # The wait-only child of a ledger wait has no caller record (main).
+    if "record" in found:
+        me = herdr_app_pane(found)
+        if not me:
+            print(f"error: the herdr-core terminal {found['terminal']} is no local pane of the Herdr app "
+                  "(no herdr.space or herdr.tab label). Nothing was sent.", file=sys.stderr)
+            sys.exit(exit_code)
+        mine = me.get("address") or found["terminal"]
     state, terminal = core_get(target)
     why = {"not_found": "no terminal has this name or address",
            "remote": "it is a terminal of another machine; the skill acts only on local terminals",
@@ -348,8 +353,10 @@ def core_blocked(info, elapsed, sent):
     sys.exit(EXIT["blocked"])
 
 
-def core_send(info, prompt, deadline, start):
-    """Send once. For agy, observe the transcript separately; other agents use `hc send --wait`.
+def core_send(info, prompt, deadline, start, wait=True):
+    """Send once. For agy, observe the transcript separately; other agents use `hc send --wait`. With `wait` False the
+    send returns when the text went in, with its turn; the next bare `hc wait` of the same caller waits for that turn
+    (herdr-core keeps the turn of the last send of each caller).
 
     The wait object is None when the send started no turn. Exit when nothing was typed (3 or 4) or when the
     delivery is not known (2).
@@ -357,7 +364,7 @@ def core_send(info, prompt, deadline, start):
     address = info["pane_id"]
     remaining = max(1, int(deadline - time.time()))
     args = ["send", "--json"]
-    if info.get("agent") != "agy":
+    if info.get("agent") != "agy" and wait:
         args += ["--wait", "--timeout", str(remaining)]
     if info.get("agent_status") in ("idle", "done"):
         args += ["--if", info["agent_status"]]
@@ -547,6 +554,9 @@ def observe_agy(info, prompt, start, deadline, current, screen, max_chars, *, co
 
 def ask_core(found, target, opts):
     prompt = None if opts["wait_only"] else read_prompt(opts)
+    if prompt is not None and "record" not in found:  # Each send checks its caller (core_target, handoff_refusal).
+        print(f"{NOT_SENT} no record of the calling terminal; nothing was typed.", flush=True)
+        sys.exit(CONTRACT["backend"]["refusal_exit"]["ask"])
     mine, terminal, info = core_target(found, target, EXIT["usage"])
     address = info["pane_id"]
     status = info.get("agent_status")
@@ -558,17 +568,21 @@ def ask_core(found, target, opts):
     if prompt is not None and status == "blocked":
         core_blocked(info, 0, sent=False)
 
-    # The record names the wait in the Claude Code panel and the agy status line. It is written before the start, so its I/O never shortens the wait.
-    labels = terminal.get("labels")
-    begin_watch(address, say_name(info.get("name"), labels.get("where") if isinstance(labels, dict) else None)
-                or info.get("name"), opts["timeout"], watcher=mine)
+    # A watch.py --task parent already shows the whole wait, also after this child exits.
+    if os.environ.get("HERDR_WATCH_PARENT") != str(os.getppid()):
+        labels = terminal.get("labels")
+        begin_watch(address, say_name(info.get("name"), labels.get("where") if isinstance(labels, dict) else None)
+                    or info.get("name"), opts["timeout"], watcher=mine)
     path = session_file(info)  # Claude Code: the transcript before the send; Pi has no path before it
     offset = line_count(path) if path and prompt is not None else 0
     start = time.time()
     deadline = start + opts["timeout"]
     turn0 = terminal.get("turn")
     if prompt is not None:
-        wait, sent_turn = core_send(info, prompt, deadline, start)
+        # A ledger send writes its receipt when the text went in, not at the end of the turn: a coordinator handoff
+        # waits for the receipts of the old pane before its close.
+        early = bool(opts.get("task"))
+        wait, sent_turn = core_send(info, prompt, deadline, start, wait=not early)
         # (None, None): the delivery is uncertain. Each other return typed the prompt.
         task_receipt(opts, "uncertain" if wait is None and sent_turn is None else "sent",
                      sent_turn if isinstance(sent_turn, int) else turn0, task_session_id(terminal))
@@ -578,6 +592,8 @@ def ask_core(found, target, opts):
         turn0 = sent_turn if isinstance(sent_turn, int) else turn0
         if wait is None:
             core_late_start(info, turn0, deadline, start)
+        elif early:
+            wait = None  # the first `hc wait` of core_follow waits for the turn of this send
     else:
         if status == "blocked":
             core_blocked(info, 0, sent=True)
@@ -923,6 +939,13 @@ def handoff_turn(data, offset, harness, prompt, sender, work, sid):
                 if not work and isinstance(content, list) and content and all(b["type"] == "tool_result" for b in content):
                     reply = ""
                     continue
+                # Claude Code writes some rows itself as a user row with isMeta, for example the text of a loaded skill
+                # or a picture that a tool read. Before the work prompt such a row is no input of a person.
+                if (not work and row.get("isMeta")
+                        and not (row.get("isCompactSummary") or row.get("isVisibleInTranscriptOnly")
+                                 or "toolUseResult" in row)):
+                    reply = ""
+                    continue
                 if (row.get("isMeta") or row.get("isCompactSummary") or row.get("isVisibleInTranscriptOnly")
                         or "toolUseResult" in row):
                     raise ValueError
@@ -954,6 +977,22 @@ def ask_handoff(found, pane, opts):
     if not core:
         require_herdr_env()
     sender = found["terminal"] if core else None
+    if work:
+        # The retired sender may deliver only the exact committed work request, not an arbitrary --handoff.
+        import handoff_attempt as attempts
+        try:
+            key = request[1]
+            data = json.loads(attempts.index_path(key).read_bytes())
+            if (data["attempt"] != key or data["phase"] != "sending" or data["requires_commit"] is not True
+                    or data["backend"] != found["backend"] or data["candidate"]["pane"] != pane
+                    or data["old"]["pane"] != (sender or os.environ["HERDR_PANE_ID"])
+                    or data["pin"] != pin or data["work_digest"] != hashlib.sha256(prompt.encode()).hexdigest()
+                    or attempts.journal(data) != ("recorded", None, "committed")):
+                raise ValueError
+        except attempts.BAD_DATA:
+            sys.exit(EXIT["usage"])
+    else:
+        require_handoff_ready(found, "ask")
     path = pin[0] if work else None
     start = time.monotonic()
     deadline = start + opts["timeout"]
@@ -993,17 +1032,23 @@ def ask_handoff(found, pane, opts):
                 finish("work input already present")
 
         # A lost CLI reply can follow a successful paste. Observe the same request even after a timeout.
+        held = False
         if core:
-            hc("send", "--json", "--if", state, "--if-app", receiver["app"], "--", pane, prompt,
-               timeout=opts["timeout"] + 30)
+            code, result, _ = hc("send", "--json", "--if", state, "--if-app", receiver["app"], "--", pane, prompt,
+                                 timeout=opts["timeout"] + 30)
+            held = code == 124 or (isinstance(result, dict) and result.get("hold_reason") == "draft")
         else:
             herdr("agent", "prompt", pane, prompt, timeout=opts["timeout"] + 30)
+        input_seen = False
         while True:
             _, state, file, data = stable_snapshot(receiver, file, before)
             try:
                 received, reply = handoff_turn(data, offset, harness, prompt, sender, work, receiver["sid"])
-            except FileNotFoundError:  # Wait for the matching full agy row, never skip the cut input.
+            except FileNotFoundError:  # A compact agy input is visible, but its full row can lag.
+                input_seen = True
                 received, reply = False, ""
+            # An unfinished line can also be input. Only a complete, exact match proves receipt.
+            input_seen = input_seen or received or (len(data) > offset and not data.endswith(b"\n"))
             remaining = deadline - time.monotonic()
             if received and work:  # Later writes or read errors cannot undo delivery.
                 if state == "working" and remaining <= 0:
@@ -1012,8 +1057,11 @@ def ask_handoff(found, pane, opts):
                     finish("question", pin, EXIT["blocked"])
                 finish("received", pin, EXIT["reply"])
             if not work and reply and state in ("idle", "done") and data.endswith(b"\n"):
+                # The first nonblank line of the final reply (the reply is stripped) starts with the marker; the next
+                # character is no letter, digit, "-" or "_", and a letter or digit follows on that line. Later lines do
+                # not count.
                 marker = CONTRACT["handoff"]["accepted_marker"]
-                if not re.fullmatch(re.escape(marker) + r":?[ \t]+\S[^\r\n]*", reply):
+                if not re.match(re.escape(marker) + r"(?![\w-])[^\r\n]*?[^\W_]", reply):
                     finish("no marker")
                 if harness == "pi":
                     save_pi_session({"pane_id": pane}, path)
@@ -1022,6 +1070,8 @@ def ask_handoff(found, pane, opts):
             if remaining <= 0 or stalled or (not work and state == "blocked"):
                 if not file:
                     finish("no transcript")
+                if held and not input_seen:
+                    finish(CONTRACT["ask"]["exit"]["no_turn"]["handoff_hold"])
                 if state == "working":
                     finish("turn still working")
                 finish("no marker" if received else "no turn")
@@ -1033,12 +1083,21 @@ def ask_handoff(found, pane, opts):
 
 
 def main():
-    found = require_backend("ask", core=True)
+    # The wait-only child of a ledger wait (watch.py --task) can outlive the terminal of its coordinator, or live below
+    # process 1: its parent checked the caller at its start, so the child takes herdr-core and reads no caller.
     target, opts = parse(sys.argv[1:])
+    child = os.environ.get("HERDR_WATCH_PARENT") == str(os.getppid()) and opts["wait_only"]
+    found = {"backend": "core"} if child else require_backend("ask", core=True)
     if "handoff" in opts:
         if opts["wait_only"] or opts["task"]:
             sys.exit(EXIT["usage"])
         return ask_handoff(found, target, opts)
+    if not opts["wait_only"]:
+        refusal = handoff_refusal(found)
+        if refusal:
+            # A watcher and delegate.py read this line: nothing was sent, so a handoff names the task in its work prompt.
+            print(f"{NOT_SENT} a handoff retired this sender or is pending; nothing was typed.", flush=True)
+            refuse_handoff(refusal, "ask")
     if found["backend"] == "core":
         return ask_core(found, target, opts)
     require_herdr_env()

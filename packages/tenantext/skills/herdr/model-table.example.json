@@ -1,10 +1,8 @@
 {
-  "about": "Copy to <XDG_CONFIG_HOME or ~/.config>/herdr-skill/model-table.json and put in the models of the owner. spawn.py --model takes a name of a row (alias or also), with an optional level at the end: deep, deepxhigh, deep xhigh, deep-xhigh. The row gives the harness, the account and the model ID. SPAWN.md, \"Model table\", gives the rules.",
-  "active": {"claude": "1", "codex": "1"},
+  "about": "Copy to <XDG_CONFIG_HOME or ~/.config>/herdr-skill/model-table.json and put in the models of the owner. spawn.py --model takes a name of a row (alias or also), with an optional level at the end: quick, quickxhigh, quick xhigh, quick-xhigh. The row gives the harness, the account and the model ID. SPAWN.md, \"Model table\", gives the rules.",
+  "active": {"codex": "1"},
   "rows": [
-    {"alias": "deep", "also": ["deep-claude"], "harness": "claude", "family": "claude", "accounts": {"1": {"model": "<model-id>"}, "2": {"model": "<model-id>"}}, "thinking": ["low", "medium", "high", "xhigh", "max"]},
     {"alias": "quick", "also": [], "harness": "pi", "family": "codex", "accounts": {"1": {"model": "<provider-1>/<model>"}, "2": {"model": "<provider-2>/<model>", "login": false}}, "thinking": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]},
-    {"alias": "gateway-quick", "also": [], "harness": "pi", "family": "gateway", "accounts": {"gateway": {"model": "<gateway>/<model>"}}, "thinking": ["low", "medium", "high"]},
-    {"alias": "slug", "also": [], "harness": "agy", "family": "antigravity", "accounts": {"antigravity": {"model": "<agy-slug>-<level>"}}, "thinking": ["low", "medium", "high"]}
+    {"alias": "gateway-quick", "also": [], "harness": "pi", "family": "gateway", "accounts": {"gateway": {"model": "<gateway>/<model>"}}, "thinking": ["low", "medium", "high"]}
   ]
 }

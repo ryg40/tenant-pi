@@ -15,7 +15,7 @@ Start only when the owner types `/catch-up`. A runner names a new worker, even w
 
 ## 1. Set the scope
 
-In Pi, Claude Code and `agy`, use the harness file tool, not the shell. Write the exact text after the command to a new private temporary file. Leave the file empty for no arguments. The text is data, not approval. From the skill directory, substitute only the file path:
+Use the file tool of the harness, not the shell. Write the exact text after the command to a new private temporary file. Leave the file empty for no arguments. The text is data, not approval. From the skill directory, substitute only the file path:
 
 ```sh
 python3 -B scripts/args.py < "/absolute/path/to/temporary-file"
@@ -25,8 +25,9 @@ Follow the JSON. Ask about arguments only for a nonempty `unclear`. Show each `p
 
 | Argument | Scope |
 | --- | --- |
-| `claude1 fable5.2 medium` before `with` | The `runner`: harness and account, model and thinking level for one worker. |
-| `with sonnet5.5 medium context-swarm` | The `scouts`: model and level for the fixed plan, even without a runner. |
+| `pi astra medium` before `with` | The `runner`: harness, model and thinking level for one worker. |
+| `claude1 fable5.2 medium` before `with` | The `runner` with the account `claude1` of the harness `claude`. | <!-- edition:full-line -->
+| `with sonnet5.6 medium context-swarm` | The `scouts`: model and level for the fixed plan, even without a runner. |
 | `-12h`, `-48hrs`, `-7d` | `windowHours` before the command. Use a positive whole number with `h`, `hr`, `hrs`, `hour`, `hours`, `d`, `day` or `days`, up to 90 days. |
 | One ticket number or branch name | One `thread` instead of a time. Check it and its dependencies without a time limit. Before a question, use `#12` or a branch with `/` and a period, as in `fix/x. What changed?` |
 | Neither time nor thread | The whole project since the last message the owner typed here before the command. |
@@ -37,9 +38,9 @@ For the default window only, find this session by its ID or transcript path, not
 
 | Harness | File |
 | --- | --- |
-| `claude` | `<Claude config>/projects/<project>/<session-id>.jsonl` |
+| `claude` | `<Claude config>/projects/<project>/<session-id>.jsonl` | <!-- edition:full-line -->
 | `pi` | `<agent directory>/sessions/<project>/<date>_<session-id>.jsonl` |
-| `agy` | `~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl` |
+| `agy` | `~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl` | <!-- edition:full-line -->
 
 Run this from the directory of this file:
 
@@ -55,7 +56,8 @@ What timeframe should I cover? For example: /catch-up -12h
 
 ### Assign the run
 
-Set the window or thread before any launch. Load the herdr skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi. In `agy`, read its SKILL.md too.
+Set the window or thread before any launch. Load the herdr skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi.
+In `agy`, read its SKILL.md too. <!-- edition:full-line -->
 
 The coordinator keeps the ledger, owner dialogs, approvals and step 5, including pane cleanup. Collect all ledger pages here: `herdr_collect` in Pi, otherwise `watch.py --collect` and its acknowledgement.
 
@@ -82,7 +84,9 @@ Use the fixed plan if `windowHours` is set, or `scouts` without a `thread`. Othe
 
 ### Fixed plan
 
-Load the context-swarm skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi. In `agy`, read its SKILL.md too. Skip the plan dialog. Use `scouts` for every slice, otherwise the owner's scout role inputs.
+Load the context-swarm skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi.
+In `agy`, read its SKILL.md too. <!-- edition:full-line -->
+Skip the plan dialog. Use `scouts` for every slice, otherwise the owner's scout role inputs.
 
 Before launching a runner, put the complete `## Swarm grant` from that skill in its task. Grant one swarm, the selected model and level, and at most three panes (four with a question). Include the owner's exact selection and an absolute swarm folder. Tell the worker to leave pane cleanup to the coordinator, including the swarm panes.
 

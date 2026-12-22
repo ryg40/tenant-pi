@@ -13,7 +13,7 @@ import termios
 import time
 import unittest
 
-from scripts import kit_tui
+from scripts import kit_inventory, kit_tui
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/kit_tui.py'
@@ -129,8 +129,9 @@ class KitTuiTests(unittest.TestCase):
             planner = ['env', 'HOME=' + home, sys.executable, '-B', str(ROOT / 'scripts/kit_inventory.py'),
                        '--kit', str(ROOT), '--profile', home + '/demo', '--name', 'demo', '--json']
             inventory = json.loads(subprocess.run(planner, capture_output=True, check=True, timeout=60).stdout)
+            # install.sh hides the items that the clone does not hold (agy and Claude Code in the core edition).
             model = kit_tui.Model(inventory, json.loads((ROOT / 'config/catalog.json').read_text()), {'servr'},
-                                  planner=planner)
+                                  planner=planner, hide=kit_inventory.edition_absent(ROOT))
             items = {item.name: item for item in model.items}
             model.toggle(items['servr'])
             model.refresh()

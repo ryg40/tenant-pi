@@ -1,7 +1,9 @@
 import { execFile } from "node:child_process";
-import { accessSync, constants, readFileSync, statSync } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
+import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { piNpmSource } from "../resources/inventory.ts";
 import type { Check } from "./checks.ts";
 
 const PACKAGE = "@agent-sh/computer-use-linux";
@@ -122,34 +124,40 @@ export async function computerUseChecks(options: ComputerUseOptions): Promise<Ch
 	return checks;
 }
 
-const MACOS_PACKAGE = "@amaster.ai/pi-computer-use";
-const MACOS_SPEC = /^npm:@amaster\.ai\/pi-computer-use(?:@(.+))?$/;
-const MACOS_RUNTIME = "@amaster.ai/pi-computer-use-cua-driver-darwin-universal";
-/** The settings that install.sh writes for computer-use-macos; the package uses the same defaults. */
-const MACOS_SAFE: Record<string, unknown> = { mode: "bundled", toolProfile: "core", confirmAppLaunch: true, confirmDangerousActions: true };
+const MACOS_PACKAGE = "@injaneity/pi-computer-use";
+const LEGACY_MACOS_PACKAGE = "@amaster.ai/pi-computer-use";
 
-/**
- * Read-only checks of the computer-use-macos module of a profile: version against the kit pin, the bundled
- * driver app, the safe settings. The checks start no driver and no app, so they request no macOS grant;
- * the grants stay unchecked until the first computer_use tool call.
- */
-export function macosComputerUseChecks(options: Omit<ComputerUseOptions, "arch" | "runDoctor">): Check[] {
-	const { dir } = options;
+// Follow src/platform/macos/helper-path.mjs without loading the extension or starting the helper.
+function macosHelperPath(env: NodeJS.ProcessEnv, home: string, cwd: string): string {
+	const override = env.PI_COMPUTER_USE_HELPER_APP_PATH?.trim();
+	if (override) return resolve(cwd, override);
+	const system = "/Applications/pi-computer-use.app";
+	if (existsSync(system)) {
+		try { accessSync("/Applications", constants.W_OK); return system; } catch { /* use the per-user app */ }
+	}
+	return join(home, "Applications", "pi-computer-use.app");
+}
+
+export function macosComputerUseChecks(options: Omit<ComputerUseOptions, "arch" | "runDoctor"> & { home?: string; cwd?: string }): Check[] {
+	const { dir, env, cwd = process.cwd() } = options;
 	const settings = record(readJson(join(dir, "settings.json")));
 	const sources = (Array.isArray(settings.packages) ? settings.packages : [])
 		.map(entry => typeof entry === "string" ? entry : record(entry).source)
-		.filter((source): source is string => typeof source === "string");
-	const listed = sources.map(source => MACOS_SPEC.exec(source.trim())).find(Boolean);
-	if (!listed) return [];
-
+		.filter((source): source is string => typeof source === "string")
+		.map(piNpmSource);
+	const listed = sources.find(source => source?.name === MACOS_PACKAGE);
 	const checks: Check[] = [];
 	const add = (id: string, status: Check["status"], message: string) => checks.push({ id, status, message });
+	if (sources.some(source => source?.name === LEGACY_MACOS_PACKAGE)) {
+		add("computer-use-macos-legacy", "warn", "The profile still lists the old macOS desktop package. See UPDATE.md before you replace it.");
+	}
+	if (!listed) return checks;
 	if ((options.platform ?? process.platform) !== "darwin") {
 		add("computer-use-macos", "warn", `The profile lists ${MACOS_PACKAGE}, which the kit offers on macOS only. On Linux use the computer-use module.`);
 		return checks;
 	}
 	const manifestSpec = record(record(record(record(readJson(options.manifest ?? kitManifest())).components)["computer-use-macos"]).source).spec;
-	const pin = typeof manifestSpec === "string" ? manifestSpec.split("@").at(-1) : listed[1];
+	const pin = typeof manifestSpec === "string" ? manifestSpec.split("@").at(-1) : listed.version;
 	const pinSource = typeof manifestSpec === "string" ? "the kit pin" : "the version of the profile line";
 	const modules = join(dir, "npm", "node_modules");
 	const root = join(modules, ...MACOS_PACKAGE.split("/"));
@@ -164,18 +172,33 @@ export function macosComputerUseChecks(options: Omit<ComputerUseOptions, "arch" 
 		add("computer-use-macos-version", "warn", `${MACOS_PACKAGE} ${installed} is installed, but ${pinSource} is ${pin}. See UPDATE.md for a pin move.`);
 	}
 
-	// npm puts the optional runtime beside the package or inside it.
-	const driver = [join(root, "node_modules"), modules]
-		.map(base => join(base, ...MACOS_RUNTIME.split("/"), "bin", "CuaDriver.app", "Contents", "MacOS", "cua-driver"))
-		.find(executable);
-	if (driver) add("computer-use-macos-driver", "ok", `The bundled CuaDriver.app is in place: ${driver}.`);
-	else add("computer-use-macos-driver", "warn", `No bundled CuaDriver.app found in ${MACOS_RUNTIME}. The desktop tools fail until npm installs that optional runtime; see docs/guides/modules.md#computer-use-on-macos.`);
+	const home = options.home ?? env.HOME ?? homedir();
+	const defaultSocket = join(home, "Library", "Caches", "pi-computer-use", "bridge.sock");
+	const socket = env.PI_CU_SOCKET_PATH ?? defaultSocket;
+	if (socket === "") {
+		add("computer-use-macos-helper", "warn", "PI_CU_SOCKET_PATH is empty. Unset it to use the default helper socket.");
+	} else if (socket !== defaultSocket) {
+		add("computer-use-macos-helper", "info", "PI_CU_SOCKET_PATH selects an external socket. The doctor does not contact it.");
+	} else {
+		const app = macosHelperPath(env, home, cwd);
+		if (executable(join(app, "Contents", "MacOS", "bridge"))) {
+			add("computer-use-macos-helper", "ok", `The helper executable is present in ${app}.`);
+		} else {
+			add("computer-use-macos-helper", "warn", `No helper executable in ${app}. Pi can retry setup at startup in terminal UI and RPC modes or on a tool call.`);
+		}
+	}
 
-	const own = record(settings["pi-computer-use"]);
-	const changed = Object.entries(MACOS_SAFE).filter(([key, value]) => key in own && own[key] !== value).map(([key]) => `${key}=${JSON.stringify(own[key])}`);
-	if (changed.length) add("computer-use-macos-settings", "warn", `The profile settings change the safe defaults of the desktop tools: ${changed.join(", ")}. The kit writes mode=bundled, toolProfile=core and both confirmations on.`);
-	else add("computer-use-macos-settings", "ok", "The desktop tools use the safe defaults: bundled driver, core tools, app-launch and dangerous-action confirmations.");
+	const config = record(readJson(join(dir, "extensions", "pi-computer-use.json")));
+	const own = record(config.computer_use ?? config);
+	const overrides = existsSync(join(cwd, ".pi", "computer-use.json"))
+		|| [env.PI_COMPUTER_USE_BROWSER_USE, env.PI_COMPUTER_USE_HEADLESS]
+			.some(value => /^(1|true|yes|on|enabled|0|false|no|off|disabled)$/i.test(value?.trim() ?? ""));
+	if (own.browser_use !== false || own.headless !== true || overrides) {
+		add("computer-use-macos-settings", "warn", "Check /computer-use. The profile differs from browser_use=false and headless=true, or a project file or environment variable can override it.");
+	} else {
+		add("computer-use-macos-settings", "ok", "The profile sets browser_use=false and headless=true. These settings do not disable managed browser tools.");
+	}
 
-	add("computer-use-macos-readiness", "info", "Not checked: the macOS Accessibility and Screen Recording grants. The doctor starts no driver; CuaDriver.app asks for the grants at the first computer_use tool call.");
+	add("computer-use-macos-readiness", "info", "The doctor checks no grants. Pi can request Accessibility and Screen Recording for pi-computer-use.app at startup in terminal UI and RPC modes.");
 	return checks;
 }

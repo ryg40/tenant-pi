@@ -162,11 +162,13 @@ class PassTests(unittest.TestCase):
             ('POST', f'/_walkr/feedback/api/sessions/{sid}/seen'),
             ('POST', f'/_walkr/feedback/api/sessions/{sid}/expand'),
             ('POST', f'/_walkr/feedback/api/sessions/{sid}/respond'),
+            ('POST', f'/_walkr/feedback/api/sessions/{sid}/splice'),
         ]
         for method, path in passed_post:
             self.assertEqual(200, send(port, method, path, headers, '{}')[0], path)
         for path in (
             '/_walkr/feedback/api/sessions',
+            f'/_walkr/feedback/api/sessions/{sid}/append',
             f'/_walkr/feedback/api/sessions/{sid}/patch',
             f'/_walkr/feedback/api/sessions/{sid}/received',
             f'/_walkr/feedback/api/sessions/{sid}/outcome',
@@ -282,7 +284,7 @@ FEEDBACK_CALLS = {
     '/sessions/${item.sessionId}/${item.op}': [('POST', '/_walkr/feedback/api/sessions/{session}/{op}')],
 }
 COMPARE_OPS = {'submit', 'archive', 'restore', 'delete'}
-FEEDBACK_OPS = {'expand', 'respond', 'archive', 'restore', 'delete'}
+FEEDBACK_OPS = {'expand', 'respond', 'splice', 'archive', 'restore', 'delete'}
 
 
 class PageRefs(html.parser.HTMLParser):

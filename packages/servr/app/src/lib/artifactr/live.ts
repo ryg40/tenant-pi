@@ -2,10 +2,9 @@
 import type { ApiError, Result } from '../client/http.ts';
 import {
 	getArtifactrState, listArtifactrItems,
-	type ArtifactrAction, type ArtifactrItem, type ArtifactrList, type ArtifactrPage, type ArtifactrState
+	type ArtifactrItem, type ArtifactrList, type ArtifactrPage, type ArtifactrState
 } from '../client/artifactr.ts';
 import type { BandContext } from '../client/shell.ts';
-import type { RowActions } from './list.ts';
 
 export const POLL_MS = 3000;
 export type LiveSnapshot = ArtifactrPage & { error: ApiError | null };
@@ -27,13 +26,18 @@ export function createLiveList(
 	let generation = 0;
 	let busy = false;
 	let loading = false;
+	let stopped = false;
 
 	async function reload() {
+		// A batch can finish after tab navigation. Do not publish its old query into the new tab.
+		if (stopped) return;
 		const mine = ++generation;
 		loading = true;
-		const result = await reads.listItems(list, query());
+		const requested = query();
+		const result = await reads.listItems(list, requested);
 		if (mine !== generation) return;
 		loading = false;
+		if (requested !== query()) return;
 		if (!result.ok) {
 			snapshot = { ...snapshot, error: result.error };
 		} else {
@@ -43,8 +47,10 @@ export function createLiveList(
 		onChange(snapshot);
 	}
 
-	function watchKey(value: { state: string; archiveState?: string }) {
-		return list === 'archived' ? value.archiveState ?? value.state : value.state;
+	function changed(value: ArtifactrState) {
+		if (list === 'live' || !value.archiveState) return value.state !== snapshot.state;
+		// A live arrival changes the tab count. A new live thumbnail needs no archive reload.
+		return value.archiveState !== snapshot.archiveState || value.count !== snapshot.counts.live + snapshot.counts.archived;
 	}
 
 	async function poll() {
@@ -53,7 +59,7 @@ export function createLiveList(
 		try {
 			const mine = generation;
 			const state = await reads.getState();
-			if (state.ok && mine === generation && watchKey(state.value) !== watchKey(snapshot)) await reload();
+			if (state.ok && mine === generation && changed(state.value)) await reload();
 		} finally {
 			busy = false;
 		}
@@ -65,12 +71,9 @@ export function createLiveList(
 		},
 		poll,
 		reload,
-		removed(slug: string) {
-			// Drop only after the server confirmed a write. Refill the page even if the next poll is minutes away.
-			snapshot = { ...snapshot, items: snapshot.items.filter((item) => item.slug !== slug) };
-			onChange(snapshot);
+		async written() {
 			band?.refresh();
-			void reload();
+			await reload();
 		},
 		start() {
 			if (list === 'live') band?.sync();
@@ -80,6 +83,7 @@ export function createLiveList(
 			};
 			document.addEventListener('visibilitychange', onVisible);
 			return () => {
+				stopped = true;
 				generation++;
 				clearInterval(timer);
 				document.removeEventListener('visibilitychange', onVisible);
@@ -88,15 +92,18 @@ export function createLiveList(
 	};
 }
 
-// One click on a row action of a page: the row leaves the list only after a write that succeeded. A failed write
-// (for example 409 NOT_ARCHIVED) leaves the row and gives its typed error for the note of the page.
-export async function pressRow(
-	actions: RowActions,
-	list: { removed(slug: string, action: ArtifactrAction): void },
-	item: ArtifactrItem,
-	action: ArtifactrAction
-): Promise<ApiError | null> {
-	const result = await actions.press(item, action);
-	if (result.kind === 'done') list.removed(item.slug, action);
-	return result.kind === 'failed' ? result.error : null;
+// The badge contains slugs only. Resolve their titles and versions before a cross-page selection.
+// Read a bounded set of pages, never taking another slug to fill a gap after a concurrent change.
+export async function readTargets(list: ArtifactrList, slugs: ReadonlySet<string>, newOnly = false) {
+	const found = new Map<string, ArtifactrItem>();
+	let pages = 1;
+	for (let page = 1; page <= pages && found.size < slugs.size; page++) {
+		const result = await listArtifactrItems(list, (newOnly ? 'new=1&' : '') + 'page=' + page);
+		if (!result.ok) return result;
+		if (page === 1) pages = result.value.pages;
+		for (const item of result.value.items) {
+			if (slugs.has(item.slug) && !found.has(item.slug)) found.set(item.slug, item);
+		}
+	}
+	return { ok: true, value: found } as const;
 }

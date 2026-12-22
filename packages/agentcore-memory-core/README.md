@@ -1,6 +1,8 @@
 # AgentCore memory core
 
-This package is the one core of the shared AgentCore Memory for several people. The Pi extension, the Claude Code plugin, the review CLI and the registry script use it. It holds the config, the namespace builder, recall, propose, the proposal list, approve, reject and the record metadata.
+This package is the one core of the shared AgentCore Memory for several people. The Pi extension, the review CLI and the registry script use it.
+The Claude Code plugin uses it too. <!-- edition:full-line -->
+It holds the config, the namespace builder, recall, propose, the proposal list, approve, reject and the record metadata.
 
 The contract is `src/types.ts`. It holds types and function signatures only. `src/index.mjs` implements it. The other tickets build against `src/types.ts` and do not change it.
 

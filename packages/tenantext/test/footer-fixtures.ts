@@ -106,7 +106,7 @@ export const fixtures: Fixture[] = [
   change("copilot low premium", d => { d.limits = undefined; d.session.provider = "github-copilot"; d.session.model = "claude-sonnet-5"; d.copilot = copilot(18); }),
   change("three codex, claude, copilot", d => { d.limits!.accounts.push(codexNoLogin()); d.anthropic = anthropic(); d.copilot = copilot(); }),
   change("three codex, three claude", families),
-  change("claude only", d => { d.limits = undefined; d.session.provider = "anthropic"; d.session.model = "claude-opus-5-5"; d.anthropic = anthropic(); }),
+  change("claude only", d => { d.limits = undefined; d.session.provider = "anthropic"; d.session.model = "claude-opus-5-6"; d.anthropic = anthropic(); }),
   change("dirty repo", d => { Object.assign(d.git, { staged: 2, unstaged: 4, untracked: 1, ahead: 3, behind: 2 }); }),
   change("extra worktrees", d => { d.git.worktrees = 3; }),
   change("cwd differs", d => { d.session.cwd = "/home/dev/tenantext/extensions/ops-footer"; }),

@@ -3,8 +3,18 @@
 # Writes only into $HOME, the bin directory and the clone. Never uses sudo.
 set -eu
 
+# The user skill folders of --global. In a kit clone, the kit edition decides as `walkr setup` does (claudeEdition of
+# src/setup.js): the core edition of the kit has no harness_claude.py in its herdr skill and writes no ~/.claude.
+global_roots='~/.claude, ~/.codex, ~/.agents'
+skill_harnesses='Claude Code, Codex and Pi'
+herdr_scripts="$(dirname "$0")/../tenantext/skills/herdr/scripts"
+case $(basename "$(cd "$(dirname "$0")/.." && pwd -P)") in
+  packages) [ ! -d "$herdr_scripts" ] || [ -f "$herdr_scripts/harness_claude.py" ] ||
+    { global_roots='~/.codex, ~/.agents'; skill_harnesses='Codex and Pi'; } ;;
+esac
+
 usage() {
-  cat <<'EOF'
+  cat <<EOF
 Usage: ./install.sh [options]
 
 Install the Walkr commands and agent skills from this clone.
@@ -12,7 +22,7 @@ Install the Walkr commands and agent skills from this clone.
 Options:
   --bin-dir <dir>    Link the commands into <dir> (default: ~/.local/bin).
   --project <dir>    Install the skills into the project <dir>.
-  --global           Install the skills for your user (~/.claude, ~/.codex, ~/.agents).
+  --global           Install the skills for your user ($global_roots).
   --skip-setup       Link the commands only. Do not install skills.
   --skip-build       Do not build the app page. The classic page stays.
   --dry-run          Print each action. Change nothing.
@@ -195,7 +205,7 @@ if [ -z "$scope" ]; then
   if [ "$yes" = yes ]; then
     scope=project; project=.
   else
-    say "Walkr installs three agent skills for Claude Code, Codex and Pi."
+    say "Walkr installs three agent skills for $skill_harnesses."
     ask "Install skills for [p]roject $cwd, [g]lobal (your user), or [s]kip? [p/g/s]:"
     case $answer in
       p|project|'') scope=project; project=. ;;

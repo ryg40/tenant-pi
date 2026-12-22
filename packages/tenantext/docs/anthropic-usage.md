@@ -1,10 +1,11 @@
 # Anthropic usage
 
-`extensions/anthropic-usage/` meters the Anthropic subscription quota in the operations footer. It needs no settings on a machine that has an active Claude Code login or an active Pi `anthropic` OAuth login.
+`extensions/anthropic-usage/` meters the Anthropic subscription quota in the operations footer. It needs no settings on a machine that has an active Pi `anthropic` OAuth login.
+An active Claude Code login works too. <!-- edition:full-line -->
 
 The extension only reads. It never refreshes a token and never writes a credential file.
 
-One command of the kit writes a credential: `claude-account`, which the owner runs to switch between up to three Claude accounts. See [Claude accounts](claude-accounts.md). The meter still writes no credential. With that account store, the meter shows one row for each account.
+One command of the kit writes a credential: `claude-account`, which the owner runs to switch between up to three Claude accounts. See [Claude accounts](claude-accounts.md). The meter still writes no credential. With that account store, the meter shows one row for each account. <!-- edition:full-line -->
 
 ## Verification state
 
@@ -15,7 +16,7 @@ One command of the kit writes a credential: `claude-account`, which the owner ru
 | A live request from this extension inside Pi | Not verified |
 | The extension loads in a profile of the kit | The `profile-load` step of the kit qualification loads it, with no session. Not verified in a session |
 | The Pi `anthropic` OAuth login as a source | Not verified live. The tests use a fixture credential |
-| The Claude Code login on macOS | Not verified. Claude Code can keep the login in the macOS keychain. Then the file does not exist and this source is absent |
+| The Claude Code login on macOS | Not verified. Claude Code can keep the login in the macOS keychain. Then the file does not exist and this source is absent | <!-- edition:full-line -->
 | The set of `subscriptionType` values | Not verified. The allow-list holds `free`, `pro`, `max`, `team` and `enterprise` |
 
 ## Request
@@ -44,10 +45,10 @@ The extension ignores every other field of the response. A window that is null, 
 
 ## Credential sources
 
-| Order | Source id | Where |
-| --- | --- | --- |
-| 1 | `claude-code` | The Claude Code file `~/.claude/.credentials.json`, object `claudeAiOauth`. The extension reads `accessToken`, `expiresAt` (epoch milliseconds) and `subscriptionType`. `CLAUDE_CONFIG_DIR` replaces `~/.claude` when it is set |
-| 2 | `pi` | The Pi stored credential for the provider `anthropic`, only when its type is `oauth` and it has `access` and `expires` |
+| Source id | Where |
+| --- | --- |
+| `claude-code` | The Claude Code file `~/.claude/.credentials.json`, object `claudeAiOauth`. The extension reads `accessToken`, `expiresAt` (epoch milliseconds) and `subscriptionType`. `CLAUDE_CONFIG_DIR` replaces `~/.claude` when it is set | <!-- edition:full-line -->
+| `pi` | The Pi stored credential for the provider `anthropic`, only when its type is `oauth` and it has `access` and `expires` |
 
 A credential is active only when all of these are true:
 
@@ -55,16 +56,17 @@ A credential is active only when all of these are true:
 - The expiry time is a number.
 - The expiry time is later than the current time.
 
-An API-key credential has no subscription quota. The extension treats it as absent. A token past its expiry is absent. The owner of the login refreshes it: Claude Code for the file, Pi for the Pi login.
+An API-key credential has no subscription quota. The extension treats it as absent. A token past its expiry is absent. Pi refreshes its own login.
+Claude Code refreshes its file. <!-- edition:full-line -->
 
-The meter tries each active credential in order. HTTP 401 or 403 moves to the next one. Any other failure stops the walk.
+The meter tries each active credential in the order of the table. HTTP 401 or 403 moves to the next one. Any other failure stops the walk.
 
 ## States
 
 | State | Footer |
 | --- | --- |
 | A source gives a reading | A `Claude` row (short form `CL`) after the Codex accounts and before Copilot: `Claude [7d 41%]` |
-| An account store of `claude-account` exists | One `Claude` row with each slot, `Claude1`, `Claude2` and `Claude3` (short forms `CL1`, `CL2`, `CL3`). `*` marks the slot of the live login. See [Claude accounts](claude-accounts.md#meters) |
+| An account store of `claude-account` exists | One `Claude` row with each slot, `Claude1`, `Claude2` and `Claude3` (short forms `CL1`, `CL2`, `CL3`). `*` marks the slot of the live login. See [Claude accounts](claude-accounts.md#meters) | <!-- edition:full-line -->
 | No active credential, or `mode: off` | Nothing, and no request. An earlier reading is not reused |
 | An active credential, but the request fails or the response has no known window (`mode: auto`), with an earlier good reading | The row stays with the last good reading and no error chip. The snapshot state is `unknown`. This lasts until a window of that reading resets, or until the reading is 24 hours old |
 | The same failure with no earlier good reading, or after that limit | Nothing. `/anthropic-usage` shows the fixed error text |
@@ -77,6 +79,7 @@ The plan comes from `subscriptionType` through the allow-list. It shows in `/ant
 
 The footer asks for a refresh on its health poll. The meter answers at most once per `pollSeconds` (default 300). When the provider of the active model is `anthropic`, a settled turn refreshes after 60 seconds.
 
+<!-- edition:full -->
 ### Shared reading
 
 The endpoint answers HTTP 429 when several clients of one login poll it. So every meter that uses the Claude Code login shares one reading in `$XDG_CACHE_HOME/claude-pi-footer/usage.json` (default `~/.cache/claude-pi-footer/usage.json`):
@@ -87,7 +90,10 @@ The endpoint answers HTTP 429 when several clients of one login poll it. So ever
 
 With an account store of `claude-account`, each slot has its own file, `usage-<slot>.json`, with the same rules. One request in 5 minutes per account stays the limit.
 
-The file holds only the times and the percentages, with mode `600`. A Claude Code status line that uses the same file and the same rules shares the reading too. A meter that uses the Pi login does not use the file. `/tenantext-doctor` still asks the endpoint directly.
+The file holds only the times and the percentages, with mode `600`. A Claude Code status line that uses the same file and the same rules shares the reading too.
+<!-- /edition:full -->
+
+A meter that uses the Pi login reads and writes no shared reading file. `/tenantext-doctor` asks the endpoint directly.
 
 Events: the extension publishes `tenantext:anthropic:status`. It listens for `tenantext:anthropic:refresh`.
 
@@ -106,19 +112,22 @@ Events: the extension publishes `tenantext:anthropic:status`. It listens for `te
 Optional file: `~/.pi/agent/anthropic-usage/settings.json` (or under `PI_CODING_AGENT_DIR`).
 
 ```json
-{ "mode": "auto", "sources": ["claude-code", "pi"], "pollSeconds": 300 }
+{ "mode": "auto", "sources": ["pi"], "pollSeconds": 300 }
 ```
 
 | Key | Values |
 | --- | --- |
 | `mode` | `auto` (default), `on` (also show an error chip), `off`. `TENANTEXT_ANTHROPIC_USAGE` overrides it |
-| `sources` | Any subset. The order is fixed: `claude-code`, then `pi`. Unknown ids are ignored |
+| `sources` | The source ids to use. Unknown ids are ignored |
 | `pollSeconds` | 60 to 3600 |
+
+The default of `sources` is `["claude-code", "pi"]`, and the order is fixed: `claude-code`, then `pi`. <!-- edition:full-line -->
 
 ## Privacy
 
 The token stays inside the Authorization header. The bus snapshot, the footer, `/anthropic-usage` and the doctor name the source id, never the value and never a file path. The snapshot holds only the state, a fixed error text, the source id, the plan, the window labels, the percents and the reset times. Error text is one of a fixed set of strings, for example `HTTP 401`.
 
-The footer adapter accepts only the window labels `7d`, `opus`, `sonnet` and `fable` (a `5h` window does not cross), the source ids `claude-code` and `pi`, the slots `1` and `2`, and the five plan values. Any other value does not cross. A slot entry crosses only as its slot, its active mark, its state, its plan and its windows: no token, path or email.
+The footer adapter accepts only the window labels `7d`, `opus`, `sonnet` and `fable` (a `5h` window does not cross), the source id `pi` and the five plan values. Any other value does not cross.
+It also accepts the source id `claude-code` and the slots `1` and `2`. A slot entry crosses only as its slot, its active mark, its state, its plan and its windows: no token, path or email. <!-- edition:full-line -->
 
-Warning: The extension reads a live OAuth access token from a file of another program. Keep `~/.claude/.credentials.json` at mode `0600`.
+Warning: The extension reads a live OAuth access token from a file of another program. Keep `~/.claude/.credentials.json` at mode `0600`. <!-- edition:full-line -->

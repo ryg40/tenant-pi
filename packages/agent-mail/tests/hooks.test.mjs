@@ -2,7 +2,7 @@
 // One line when mail waits, no line when nothing waits, and no line and no failure when the check fails.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HOOK = join(here, "..", "claude-code", "scripts", "check-hook.mjs");
+// The core edition has no Claude Code plugin: its hook tests skip there.
+const NO_HOOK = !existsSync(HOOK) && "no claude-code/ in this tree";
 const EXTENSION = join(here, "..", "extensions", "agent-mail", "index.ts");
 const LINE = "agent-mail: 1 unread (#7)";
 
@@ -55,7 +57,7 @@ function hookEnv(home, mode) {
 		AGENT_MAIL_CACHE_DIR: join(home, ".cache", "agent-mail") };
 }
 
-test("Claude Code hook: one line when mail waits, none when nothing waits or the check fails", () => {
+test("Claude Code hook: one line when mail waits, none when nothing waits or the check fails", { skip: NO_HOOK }, () => {
 	const home = scratchHome();
 	for (const [mode, expected] of [["mail", LINE + "\n"], ["none", ""], ["fail", ""]]) {
 		const done = runHook(home, mode);
@@ -69,7 +71,7 @@ test("Claude Code hook: one line when mail waits, none when nothing waits or the
 	}
 });
 
-test("Claude Code hook: a check after a failure within 5 minutes does not run the command", () => {
+test("Claude Code hook: a check after a failure within 5 minutes does not run the command", { skip: NO_HOOK }, () => {
 	const home = scratchHome();
 	for (let run = 0; run < 2; run += 1) {
 		const done = runHook(home, "fail");

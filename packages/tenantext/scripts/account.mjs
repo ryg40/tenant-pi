@@ -11,12 +11,16 @@ import { DEFAULT_CODEX_ACCOUNTS as accounts, PRIMARY_CODEX_PROVIDER, validateCod
 import { codexAccountsSettingsPath } from "../extensions/codex-accounts/config.ts";
 import { agyCommand, antigravityReadingPath, antigravitySignInMtime, refreshAntigravity } from "../extensions/ops-footer/antigravity.ts";
 import { loadLocalSettings, settingsPath } from "../extensions/ops-footer/settings.ts";
+import { hasHarness } from "../src/edition.ts";
 
 const [runtime, name, ...args] = process.argv.slice(2);
 const [verb = "status", family, slot, option] = args;
 const profile = process.env.PI_CODING_AGENT_DIR;
 const command = `${name} account`;
-const help = `Usage: ${command} [status]
+// The Claude and Antigravity accounts are in a kit edition with the harness claude or agy only (src/edition.ts). The
+// core edition manages Codex accounts: it reads no Claude Code login and runs no agy.
+const withClaude = hasHarness("claude"), withAgy = hasHarness("agy");
+const help = withClaude || withAgy ? `Usage: ${command} [status]
        ${command} login <claude|codex> <1|2|3> [--no-browser]
        ${command} login antigravity [--no-browser]
        ${command} use <claude|codex> <1|2|3>
@@ -26,6 +30,12 @@ const help = `Usage: ${command} [status]
 Only the owner runs login, use and adopt. Changes apply on this host only.
 Use --no-browser with Codex or Antigravity. Sign in to Codex 1 first.
 Antigravity has one login per host. Sign in at a terminal to refresh the quota rail.
+The use command selects the account for new sessions, enables its meter and updates Herdr Role models.` : `Usage: ${command} [status]
+       ${command} login codex <1|2|3> [--no-browser]
+       ${command} use codex <1|2|3>
+       ${command} help
+
+Only the owner runs login and use. Changes apply on this host only. Sign in to Codex 1 first.
 The use command selects the account for new sessions, enables its meter and updates Herdr Role models.`;
 const { AccountError, SLOTS } = claude;
 const account = accounts[Number(slot) - 1];
@@ -198,13 +208,13 @@ async function loginAntigravity() {
 
 async function status() {
 	const active = JSON.parse(table("active", "--check"));
-	const report = claude.status();
-	if (report.recovery) console.log(report.recovery);
+	const report = withClaude ? claude.status() : undefined;
+	if (report?.recovery) console.log(report.recovery);
 	const read = await codexReader();
 	const path = join(profile, "settings.json");
 	const provider = existsSync(path) && JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")).defaultProvider;
 	const current = providerSlot(provider);
-	for (const family of ["claude", "codex"]) {
+	for (const family of withClaude ? ["claude", "codex"] : ["codex"]) {
 		const isClaude = family === "claude", label = isClaude ? "Claude" : "Codex";
 		const local = isClaude ? report.slots.find(s => s.active)?.slot : current;
 		const selected = active?.[family];
@@ -218,8 +228,8 @@ async function status() {
 		}
 		if (local && selected && local !== selected) console.log(`${label} accounts differ. To use ${local} in both places: ${command} use ${family} ${local}`);
 	}
-	antigravityStatus();
-	if (!report.recovery && !report.liveSaved) console.log(`Save the live Claude login first: ${command} adopt claude <slot>`);
+	if (withAgy) antigravityStatus();
+	if (report && !report.recovery && !report.liveSaved) console.log(`Save the live Claude login first: ${command} adopt claude <slot>`);
 	if (!current) console.log("New Pi sessions do not default to direct Codex.");
 	if (!active) console.log("This host has no Herdr model table.");
 }
@@ -229,6 +239,9 @@ async function main() {
 	if (["help", "--help"].includes(verb) && args.length === 1) return console.log(help);
 	if (!profile || !isAbsolute(profile)) throw new AccountError("Run this command from the profile launcher.");
 	if (verb === "status" && args.length <= 1) return status();
+	if ((family === "claude" && !withClaude) || (family === "antigravity" && !withAgy)) {
+		throw new AccountError(`${family === "claude" ? "Claude" : "Antigravity"} accounts are not part of this kit edition. It manages Codex accounts only.\n${help}`);
+	}
 	if (family === "antigravity") {
 		if (verb !== "login" || args.length !== (slot === "--no-browser" ? 3 : 2)) {
 			throw new AccountError(`Antigravity has one login per host and no slots. Run: ${command} login antigravity [--no-browser]`);

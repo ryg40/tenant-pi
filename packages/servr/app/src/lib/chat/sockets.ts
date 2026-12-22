@@ -4,8 +4,8 @@
 // that still wait. A peek reads the open question of a waiting pane up to `session.ready` and closes. A send opens its
 // own short socket, checks the question or request again at session.ready, and sends one command without retrying.
 import type { AnswerPayload, CardState, QuestionRequest } from './cards.ts';
-import { isClaudeAgent, isPiAgent, isInboxQuestion, text } from './cards.ts';
-import { canAnswerCard, NEEDS } from './inbox.ts';
+import { isClaudeAgent, isPiAgent, isInboxQuestion, inputKey, questionFormKey, questionName, text, utf8Bytes, MAX_FRAME_BYTES } from './cards.ts';
+import { canAnswerCard, matchesQuestion, NEEDS } from './inbox.ts';
 
 export const PEEK_TIMEOUT_MS = 3000;
 export const PEEK_CLOSE_WAIT_MS = 2500;
@@ -58,25 +58,43 @@ const parse = (data: unknown): Line | null => {
 		return null;
 	}
 };
-const questionKey = (line: Line) => JSON.stringify([line.turn, line.item]);
 
-// Match chat-cards.js: sort object properties, never the questions or options in an array.
-const questionFormKey = (form: unknown) => JSON.stringify(form, (_, value: unknown) =>
-	value && typeof value === 'object' && !Array.isArray(value)
-		? Object.fromEntries(Object.keys(value).sort().map((key) => [key, (value as Line)[key]]))
-		: value);
+// Same request envelope as chat-cards.js. An incomplete replacement withdraws
+// the previous controls even when the bridge reuses its request id.
+export function validOffer(line: Line, address: string, session: string | null) {
+	if (line.type === 'hello') return line.address === undefined || line.address === address;
+	if (line.type === 'session.ready') return line.session === undefined || line.session === session;
+	if (line.type !== 'request.open' || !session) return false;
+	if (line.v !== 1 || !/^[A-Za-z0-9._-]{1,128}$/.test(text(line.id)) ||
+		line.session !== session || !/^[A-Za-z0-9-]{1,128}$/.test(session) ||
+		(line.arg_truncated !== undefined && typeof line.arg_truncated !== 'boolean') ||
+		utf8Bytes(JSON.stringify(line)) > MAX_FRAME_BYTES) return false;
+	for (const field of ['tool', 'summary', 'arg']) {
+		const value = line[field];
+		if (value == null) continue;
+		if (typeof value !== 'string' || (field === 'tool' && !value) ||
+			[...value].length > (field === 'arg' ? 2000 : 128) ||
+			/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]/u.test(value) ||
+			(field !== 'arg' && /[\t\r\n]/.test(value))) return false;
+	}
+	if (line.expires_at == null) return true;
+	const expires = text(line.expires_at);
+	return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(expires) && Date.parse(expires) > Date.now();
+}
 
-const sameOffer = (current: QuestionRequest | undefined, latest: Found['question'], questions = current?.questions) =>
-	current && latest?.type === 'request.open' && latest.id === current.id && latest.session === current.session
-	&& latest.item === current.item && latest.respond.free_text === current.respond.free_text
-	&& questionFormKey(latest.questions) === questionFormKey(questions);
+// The ledger of the page holds this key of each question or permission with an answer that went out and that nobody
+// refused. Both views share it. It keeps a key after the card went, and across a replay.
+export const sentKey = (address: string, session: string | null, line: Line) => JSON.stringify([address, session, questionName(line)]);
 
 // The state of a session that the socket replays: the open questions, the state and the kind of its block.
 class Session {
+	constructor(private address: string) {}
+
 	open = new Map<string, QuestionLine>();
-	requests = new Map<string, QuestionRequest>();
-	answered = new Map<string, Line>();
+	requests = new Map<string, Line>();
+	answered: Line[] = [];
 	id: string | null = null;
+	noSession = false;
 	state: string | null = null;
 	kind: string | null = null;
 	agent: string | null = null;
@@ -88,15 +106,21 @@ class Session {
 			this.agent = typeof line.agent === 'string' ? line.agent : null;
 			this.canSend = line.can_send === true;
 			this.reason = typeof line.read_only_reason === 'string' ? line.read_only_reason : null;
-		} else if (line.type === 'session.changed') {
+		} else if (line.type === 'error' && line.code === 'no_session') {
+			this.noSession = true;
+		} else if (line.type === 'session.changed' || line.type === 'session.snapshot') {
 			this.open.clear();
 			this.requests.clear();
-			this.answered.clear();
+			this.answered = [];
 			this.id = null;
 			this.state = null;
 			this.kind = null;
-		} else if (line.type === 'session.snapshot' || line.type === 'session.state') {
-			if (line.type === 'session.snapshot') this.id = typeof line.session === 'string' ? line.session : null;
+			if (line.type === 'session.changed') return;
+			this.id = typeof line.session === 'string' ? line.session : null;
+			if (this.id) this.noSession = false;
+		}
+		if (line.type !== 'request.open' && line.type !== 'question.open' && line.session != null && line.session !== this.id) return;
+		if (line.type === 'session.snapshot' || line.type === 'session.state') {
 			if (typeof line.state === 'string') {
 				this.state = line.state;
 				this.kind = line.state === 'blocked' ? (typeof line.kind === 'string' ? line.kind : null) : null;
@@ -104,40 +128,43 @@ class Session {
 				this.kind = line.kind;
 			}
 		} else if (line.type === 'request.open' && typeof line.id === 'string') {
-			if (isInboxQuestion(line, this.agent)) this.requests.set(line.id, line);
-			else this.requests.delete(line.id);
+			this.requests.set(line.id, line);
 		} else if (line.type === 'request.closed' && typeof line.id === 'string') {
 			this.requests.delete(line.id);
 		} else if (line.type === 'question.open' && typeof line.item === 'string') {
-			this.open.set(questionKey(line), line as QuestionLine);
+			this.open.set(line.item, line as QuestionLine);
 		} else if ((line.type === 'question.answered' || line.type === 'item.removed') && typeof line.item === 'string') {
-			this.open.delete(questionKey(line));
-			if (line.type === 'question.answered') this.answered.set(line.item, line);
-			for (const [id, req] of this.requests) if (req.item === line.item) this.requests.delete(id);
+			this.open.delete(line.item);
+			if (line.type === 'question.answered') this.answered.push(line);
 		}
 	}
 
-	latest(): Found['question'] {
-		const question = [...this.open.values()].at(-1) ?? null;
-		const [req] = this.requests.values();
-		if (this.requests.size === 1 && (isClaudeAgent(this.agent) || isPiAgent(this.agent))
-			&& (!req.item || !question || req.item === question.item)) return req;
-		return question;
+	private get question(): Found['question'] {
+		const label = [...this.open.values()].at(-1);
+		if (label && !matchesQuestion(label, this.id)) return null;
+		const req = [...this.requests.values()].findLast((line): line is QuestionRequest => isInboxQuestion(line, this.agent)
+			&& !this.answered.some((end) => end.item === line.item));
+		if (!req || !(isClaudeAgent(this.agent) || isPiAgent(this.agent))) return label ?? null;
+		if (!matchesQuestion(req, this.id) || !validOffer(req, this.address, this.id)) return null;
+		// A label of another item is a newer question than the request.
+		return !label || !req.item || req.item === label.item ? req : label;
 	}
 
 	found(): Found {
-		return { ok: true, session: this.id, question: this.latest(), kind: this.kind, state: this.state,
+		return { ok: true, session: this.id, question: this.question, kind: this.kind, state: this.state,
 			agent: this.agent, canSend: this.canSend, reason: this.reason };
 	}
 }
 
-const fatal = (line: Line) => line.type === 'exit' || line.type === 'servr.closed' || (line.type === 'error' && line.fatal === true);
+export const fatal = (line: Line) => line.type === 'exit' || line.type === 'servr.closed'
+	|| (line.type === 'error' && (line.fatal === true || line.code === 'busy'));
 
 export type SocketsOptions = {
 	open: OpenSocket;
 	// The socket address of a pane: /chat/ws/<address> on the host of the page.
 	url?: (address: string) => string;
 	nextId?: () => string;
+	sentRequests?: Set<string>;
 };
 
 let idBase = '';
@@ -158,6 +185,7 @@ export class InboxSockets {
 	private readonly open: OpenSocket;
 	private readonly url: (address: string) => string;
 	private readonly nextId: () => string;
+	private readonly sent: Set<string>;
 
 	constructor(options: SocketsOptions) {
 		this.open = options.open;
@@ -165,6 +193,7 @@ export class InboxSockets {
 			options.url ??
 			((address) => `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/chat/ws/${address}`);
 		this.nextId = options.nextId ?? defaultNextId;
+		this.sent = options.sentRequests ?? new Set();
 	}
 
 	// The page hides: close the socket that runs; the queue waits for resume().
@@ -263,7 +292,7 @@ export class InboxSockets {
 				this.stopped
 					? Promise.resolve(failed)
 					: this.run<PeekResult>(address, failed, (socket, finish) => {
-							const session = new Session();
+							const session = new Session(address);
 							let open = true;
 							const end = (value: PeekResult) => {
 								open = false;
@@ -275,8 +304,9 @@ export class InboxSockets {
 								if (!open) return;
 								const line = parse(event.data);
 								if (!line) return;
-								if (line.type === 'session.ready') end(session.found());
-								else if (fatal(line)) end(failed);
+								if (fatal(line) || ((line.type === 'hello' || line.type === 'session.ready')
+									&& !validOffer(line, address, session.id))) end(failed);
+								else if (line.type === 'session.ready') end(session.noSession ? failed : session.found());
 								else session.read(line);
 							});
 							socket.addEventListener('error', () => open && end(failed));
@@ -299,22 +329,38 @@ export class InboxSockets {
 		return this.peekOnce(address);
 	}
 
+	reserved(card: CardState) {
+		return this.sent.has(sentKey(card.address, card.session, card.offer));
+	}
+
+	available(address: string, { session, question }: Found) {
+		return !!question && (question.type !== 'request.open' || validOffer(question, address, session))
+			&& !this.sent.has(sentKey(address, session, question));
+	}
+
 	// Send one answer from an inline card. `replace` draws a new slot when the question is no longer the one
 	// of the card (another question, answered elsewhere, no longer blocked).
-	sendAnswer(address: string, payload: AnswerPayload, card: CardState, replace: (change: SlotChange) => void): Promise<void> {
+	sendAnswer(address: string, payload: AnswerPayload, card: CardState, currentCard: () => boolean,
+		replace: (change: SlotChange) => void): Promise<void> {
+		const currentGrant = () => !this.stopped && currentCard();
 		return this.slot(
 			() => {
-				if (this.stopped) return Promise.resolve();
+				if (!currentGrant()) {
+					card.setOutcome('refused', 'the question changed');
+					return Promise.resolve();
+				}
 				return this.run<void>(address, undefined, (socket, finish) => {
-					const session = new Session();
+					const session = new Session(address);
 					let frameBytes = 64 * 1024;
 					let readyOnce = false;
+					let replaying = true;
 					let sent = false;
 					let cmdId: string | null = null;
 					let outcomeSeen = false;
 					let cardReplaced = false;
-					let current = card.request;
-					let currentAgent = card.agent;
+					let current: Found['question'] = card.offer;
+					let currentSession = card.session;
+					let currentForm = card.inputKey;
 					let closed = false;
 					let waitTimer: ReturnType<typeof setTimeout> | undefined;
 					let settleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -328,19 +374,22 @@ export class InboxSockets {
 					const replaceFromSnapshot = () => {
 						const next = session.found();
 						const latest = next.question;
-						const answered = session.answered.get(current ? current.item ?? '' : card.item);
+						const old = current ?? card.offer;
+						const answered = session.id === currentSession && session.answered.findLast((line) => line.item === old.item);
 						const asking = (session.state === null || session.state === 'blocked')
 							&& (session.kind === null || session.kind === 'question');
 						// This socket still owes the original result, but the row may hold a newer draft.
-						if (sent && !answered && asking && canAnswerCard(next) && currentAgent === session.agent && sameOffer(current, latest)) return;
-						current = undefined;
+						if (sent && current && !answered && asking && latest && matchesQuestion(latest, next.session)
+							&& canAnswerCard(next, address) && currentForm === inputKey(address, next.session, next.agent, latest)) return;
+						current = null;
 						cardReplaced = true;
-						if (answered) replace({ kind: 'answered', line: answered, state: session.state });
+						if (answered && !(asking && this.available(address, next))) replace({ kind: 'answered', line: answered, state: session.state });
 						else if (session.state !== null && session.state !== 'blocked') replace({ kind: 'notBlocked', state: session.state });
 						else if (session.kind === 'permission' || session.kind === 'auth') replace({ kind: 'needs', words: NEEDS[session.kind] });
 						else if (asking && latest && Array.isArray(latest.questions) && latest.questions.length > 0) {
-							if (canAnswerCard(next) && latest.type === 'request.open') current = latest;
-							currentAgent = session.agent;
+							current = latest;
+							currentSession = next.session;
+							currentForm = inputKey(address, next.session, next.agent, latest);
 							replace({ kind: 'card', found: next });
 						} else replace({ kind: 'plain' });
 					};
@@ -359,18 +408,24 @@ export class InboxSockets {
 						if (closed) return;
 						const line = parse(event.data);
 						if (!line) return;
+						if ((line.type === 'hello' || line.type === 'session.ready') && !validOffer(line, address, session.id)) {
+							failEnd();
+							close();
+							return;
+						}
 						if (line.type === 'servr.hello') {
 							const limits = line.limits && typeof line.limits === 'object' ? (line.limits as Line) : {};
 							if (typeof limits.command_bytes === 'number' && Number.isFinite(limits.command_bytes)) frameBytes = limits.command_bytes;
 						} else if (line.type === 'question.answered' && typeof line.item === 'string') {
 							session.read(line);
-							if (sent && line.item === card.item && !cardReplaced) {
-								current = undefined;
+							if (!replaying && sent && !cardReplaced && session.id === card.session && line.item === card.offer.item) {
+								current = null;
 								cardReplaced = true;
 								replace({ kind: 'answered', line, state: session.state });
 								if (outcomeSeen) close();
 							}
 						} else if (line.type === 'session.ready') {
+							replaying = false;
 							if (readyOnce) {
 								// A later snapshot can confirm the current card or replace it.
 								replaceFromSnapshot();
@@ -380,21 +435,17 @@ export class InboxSockets {
 							readyOnce = true;
 							const next = session.found();
 							const latest = next.question;
-							const matches = payload.type === 'request.respond'
-								? latest?.type === 'request.open' && latest.id === payload.request_id && latest.session === payload.session
-									&& session.agent === card.agent && sameOffer(card.request, latest, card.list)
-								: latest?.type === 'question.open' && latest.item === payload.item
-									&& card.session === next.session
-									&& questionFormKey(latest.questions) === questionFormKey(card.list);
-							const stillOpen = matches && !session.answered.has(card.item) &&
+							const stillOpen = latest && questionFormKey(address, next.session, next.agent, latest) === card.formKey &&
+								this.available(address, next) &&
 								(session.state === null || session.state === 'blocked') &&
 								(session.kind === null || session.kind === 'question');
 							if (!stillOpen) {
 								replaceFromSnapshot();
+								card.setOutcome('refused', 'the question changed');
 								close();
 								return;
 							}
-							if (!canAnswerCard(next) || (payload.type === 'question.answer' && !isClaudeAgent(session.agent))) {
+							if (session.noSession || !canAnswerCard(next, address) || (payload.type === 'question.answer' && !isClaudeAgent(session.agent))) {
 								card.setOutcome('refused', 'the stream is read-only');
 								close();
 								return;
@@ -408,15 +459,27 @@ export class InboxSockets {
 								close();
 								return;
 							}
+							// The queue and the snapshot both wait. Recheck the page grant at the write.
+							if (!currentGrant() || this.active !== socket || socket.readyState !== OPEN ||
+								(latest?.type === 'request.open' && !validOffer(latest, address, session.id))) {
+								card.setOutcome('refused', 'the question changed');
+								close();
+								return;
+							}
+							this.sent.add(sentKey(address, card.session, card.offer));
 							sent = true;
 							clearTimeout(waitTimer);
 							waitTimer = setTimeout(() => {
 								if (!outcomeSeen) card.setLost();
 								close();
 							}, SEND_ANSWER_TIMEOUT_MS);
-							socket.send(frame);
-						} else if (line.type === 'command.result' && sent && line.id === cmdId) {
+							try { socket.send(frame); } catch {
+								failEnd();
+								close();
+							}
+						} else if (line.type === 'command.result' && sent && !outcomeSeen && line.id === cmdId) {
 							outcomeSeen = true;
+							if (line.result === 'refused') this.sent.delete(sentKey(address, card.session, card.offer));
 							clearTimeout(waitTimer);
 							// Always finish the original card. The inbox shows its result separately if it left the row.
 							card.setOutcome(text(line.result), text(line.reason));
@@ -426,6 +489,7 @@ export class InboxSockets {
 						} else if (line.type === 'servr.error') {
 							if (sent && !outcomeSeen) {
 								outcomeSeen = true;
+								this.sent.delete(sentKey(address, card.session, card.offer));
 								card.setOutcome('refused', 'servr refused the answer frame');
 							}
 							close();
@@ -433,7 +497,8 @@ export class InboxSockets {
 							failEnd();
 							close();
 						} else {
-							if (line.type === 'session.changed') current = undefined;
+							if (line.type === 'session.changed') current = null;
+							if (line.type === 'session.changed' || line.type === 'session.snapshot') replaying = true;
 							session.read(line);
 						}
 					});

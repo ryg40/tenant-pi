@@ -4,9 +4,11 @@ the store and gives out no field of the Walkr record (port, PID, agent token); t
 store over ssh."""
 import base64
 import datetime
+import errno
 import email.message
 import fcntl
 import gzip
+import hashlib
 from html.parser import HTMLParser
 import http.client
 import http.server
@@ -125,6 +127,45 @@ def seed_config(home, port):
     path.chmod(0o600)
 
 
+def png(width, height, rgb):
+    """The bytes of a PNG file of one color."""
+    def chunk(name, data):
+        return struct.pack('>I', len(data)) + name + data + struct.pack('>I', zlib.crc32(name + data))
+
+    header = struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)
+    pixels = (b'\0' + rgb * width) * height
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(pixels)) + chunk(b'IEND', b'')
+
+
+def inline_image(data):
+    return b'<img src="data:image/png;base64,' + base64.b64encode(data) + b'">'
+
+
+def jpeg_facts(data):
+    """(width, height, the RGB of the middle pixel, the RGB of the top left pixel) of JPEG bytes, decoded by Qt of
+    the system Python apart from the store code."""
+    script = ('import sys\nfrom PyQt6.QtGui import QImage\nq = QImage.fromData(sys.stdin.buffer.read(), b"JPEG")\n'
+              'assert not q.isNull()\nc = lambda x, y: list(q.pixelColor(x, y).getRgb()[:3])\n'
+              'print(q.width(), q.height(), *c(q.width() // 2, q.height() // 2), *c(0, 0))')
+    done = subprocess.run(['/usr/bin/python3', '-I', '-B', '-c', script], input=data, capture_output=True,
+                          env={'QT_QPA_PLATFORM': 'offscreen'}, check=True)
+    values = [int(value) for value in done.stdout.split()]
+    return values[0], values[1], tuple(values[2:5]), tuple(values[5:8])
+
+
+def near(rgb, expected):
+    return all(abs(a - b) <= 16 for a, b in zip(rgb, expected))
+
+
+def renderer_missing():
+    """The reason why this computer cannot run the isolated renderer, or None."""
+    if not os.access('/usr/bin/bwrap', os.X_OK) or not os.access('/usr/bin/python3', os.X_OK):
+        return 'the isolated renderer needs Bubblewrap and system Python'
+    if subprocess.run(['/usr/bin/python3', '-I', '-B', '-c', 'import PyQt6.QtGui'], capture_output=True).returncode:
+        return 'the isolated renderer needs PyQt6'
+    return None
+
+
 def health_pid(port):
     try:
         status, _, body = request(port, '/healthz')
@@ -226,7 +267,7 @@ class Scratch:
         try:
             fcntl.flock(folder, fcntl.LOCK_SH)
             return {path.name: path.read_bytes() for path in (self.store / slug).iterdir()
-                    if not re.fullmatch(r'thumb-[0-9a-f]{24}\.jpg', path.name)}
+                    if not re.fullmatch(r'(thumb|picture)-[0-9a-f]{24}\.jpg', path.name)}
         finally:
             os.close(folder)
 
@@ -261,23 +302,265 @@ class UploadTests(unittest.TestCase):
                     self.assertNotIn(str(scratch.store), repr(call))
                     self.assertNotIn(MARKER, repr(call))
 
+    def test_the_first_start_replaces_and_removes_each_picture_of_an_older_form(self):
+        from tests.test_servr_walkr import server_modules
+        store = server_modules()[0].store_lib
+        root = Scratch(self).store
+        live, archived, failed = (store.add_artifact(root, f'<p>{n}</p>'.encode(), 'page.html', 'text/html', 'test', None)
+                                  for n in range(3))
+
+        def picture(meta):
+            return root / meta['slug'] / store.thumbnail_name(store.thumbnail_key(meta))
+
+        def first_form(meta):
+            # A picture of the first form, as an older install has it: its key came from the version alone.
+            key = hashlib.sha256(store.version(meta).encode()).hexdigest()[:24]
+            path = root / meta['slug'] / f'thumb-{key}.jpg'
+            path.write_bytes(b'old picture')
+            return key, path
+
+        old = {meta['slug']: first_form(meta) for meta in (live, archived, failed)}
+        store.archive_artifact(root, archived['slug'])
+        for _, path in old.values():
+            self.assertTrue(path.is_file())
+        # An old picture is never current: the page shows the type tile until the new picture is there.
+        self.assertFalse(store.thumbnail_exists(root, live))
+        self.assertIsNone(store.read_thumbnail(root, live['slug'], old[live['slug']][0]))
+
+        def render(kind, source):
+            if source == b'<p>2</p>':
+                raise FileNotFoundError('no renderer')
+            return b'new picture'
+
+        stop = threading.Event()
+        with mock.patch.object(store, 'render_thumbnail', side_effect=render):
+            worker = threading.Thread(target=store.thumbnail_worker, args=(root, stop))
+            worker.start()
+            try:
+                end = time.monotonic() + 10
+                while not picture(live).is_file() and time.monotonic() < end:
+                    time.sleep(0.05)
+            finally:
+                stop.set()
+                worker.join(10)
+        self.assertEqual(b'new picture', store.read_thumbnail(root, live['slug'], store.thumbnail_key(live)))
+        # Also an archived artifact and a failed render keep no picture of the old form.
+        for meta in (live, archived, failed):
+            self.assertFalse(old[meta['slug']][1].exists(), meta['title'])
+            self.assertEqual(meta is live, picture(meta).is_file(), meta['title'])
+        # A replace removes each picture, also one of an older form.
+        _, seeded = first_form(live)
+        store.replace_artifact(root, live['slug'], b'<p>new</p>', 'page.html', 'text/html')
+        self.assertFalse(seeded.exists())
+        self.assertFalse(picture(live).exists())
+
+    def test_a_picture_over_the_limit_is_not_stored(self):
+        from tests.test_servr_walkr import server_modules
+        store = server_modules()[0].store_lib
+        for size, kept in ((store.THUMBNAIL_LIMIT, True), (store.THUMBNAIL_LIMIT + 1, False)):
+            done = subprocess.CompletedProcess([], 0, stdout=b'\xff\xd8' + bytes(size - 4) + b'\xff\xd9')
+            with self.subTest(size=size), mock.patch.object(store.subprocess, 'run', return_value=done):
+                self.assertEqual(kept, store.render_thumbnail('text/html', b'<p>page</p>') is not None)
+
     def test_thumbnail_renders_an_inline_screenshot(self):
         from tests.test_servr_walkr import server_modules
-        if not os.access('/usr/bin/bwrap', os.X_OK) or not os.access('/usr/bin/python3', os.X_OK):
-            self.skipTest('the isolated renderer needs Bubblewrap and system Python')
-        if subprocess.run(['/usr/bin/python3', '-I', '-B', '-c', 'import PyQt6.QtGui'], capture_output=True).returncode:
-            self.skipTest('the isolated renderer needs PyQt6')
-
-        def chunk(name, data):
-            return struct.pack('>I', len(data)) + name + data + struct.pack('>I', zlib.crc32(name + data))
-
-        header = struct.pack('>IIBBBBB', 1200, 800, 8, 2, 0, 0, 0)
-        pixels = (b'\0' + b'\x10\x80\xff' * 1200) * 800
-        png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(pixels))
-               + chunk(b'IEND', b''))
-        source = b'<img src="data:image/png;base64,' + base64.b64encode(png) + b'">'
-        picture = server_modules()[0].store_lib.render_thumbnail('text/html', source)
+        if renderer_missing():
+            self.skipTest(renderer_missing())
+        source = inline_image(png(1200, 800, b'\x10\x80\xff'))
+        store = server_modules()[0].store_lib
+        picture = store.render_thumbnail('text/html', source)
         self.assertTrue(picture and picture.startswith(b'\xff\xd8') and picture.endswith(b'\xff\xd9'))
+        # The picture has the form that its key names: the frame header (baseline or progressive) holds its size.
+        frame = re.search(rb'\xff[\xc0\xc2]..\x08(..)(..)', picture, re.DOTALL)
+        self.assertEqual(store.THUMBNAIL_FORM[:2], (int.from_bytes(frame[2]), int.from_bytes(frame[1])))
+
+    def given_store(self):
+        from tests.test_servr_walkr import server_modules
+        return server_modules()[0].store_lib, Scratch(self).store
+
+    def test_a_given_picture_is_the_picture_and_the_worker_does_not_draw_over_it(self):
+        store, root = self.given_store()
+        given = store.add_artifact(root, b'<p>one</p>', 'page.html', 'text/html', 'one', None, picture=b'given one')
+        drawn = store.add_artifact(root, b'<p>two</p>', 'page.html', 'text/html', 'two', None)
+        late = store.add_artifact(root, b'<p>three</p>', 'page.html', 'text/html', 'three', None)
+
+        def render(kind, source):
+            self.assertNotEqual(b'<p>one</p>', source, 'the worker drew a page with a given picture')
+            # A picture given while the worker draws this page: the drawing must not replace it.
+            if source == b'<p>three</p>':
+                store.set_given_thumbnail(root, late['slug'], b'given three')
+            return b'drawn'
+
+        with mock.patch.object(store, 'render_thumbnail', side_effect=render):
+            for meta in (given, drawn, late):
+                store.make_thumbnail(root, meta)
+            self.assertEqual(b'drawn', store.read_thumbnail(root, drawn['slug'], store.thumbnail_key(drawn)))
+            # `artifactr thumb` on a page that has a drawn picture, then the next worker start and passes.
+            store.set_given_thumbnail(root, drawn['slug'], b'given two')
+            store.sweep_thumbnails(root)
+            for meta in (given, drawn, late):
+                store.make_thumbnail(root, store.read_meta(root, meta['slug']))
+        for meta, picture in ((given, b'given one'), (drawn, b'given two'), (late, b'given three')):
+            current = store.read_meta(root, meta['slug'])
+            self.assertEqual(picture, store.read_thumbnail(root, meta['slug'], store.thumbnail_key(current)))
+        # The drawn picture of the old key is gone, not only hidden.
+        self.assertIsNone(store.read_member(root, drawn['slug'], store.thumbnail_name(store.thumbnail_key(drawn))))
+
+    def test_a_new_version_without_a_given_picture_drops_the_old_one(self):
+        store, root = self.given_store()
+        old = store.add_artifact(root, b'<p>old</p>', 'page.html', 'text/html', 'page', None, picture=b'old')
+        slug = old['slug']
+        meta = store.replace_artifact(root, slug, b'<p>new</p>', 'page.html', 'text/html')
+        self.assertIsNone(store.read_member(root, slug, store.picture_file(old)))
+        self.assertIsNone(store.read_thumbnail(root, slug, store.thumbnail_key(meta)))
+        with mock.patch.object(store, 'render_thumbnail', side_effect=lambda kind, source: b'drawn ' + source):
+            store.make_thumbnail(root, meta)
+        self.assertEqual(b'drawn <p>new</p>', store.read_thumbnail(root, slug, store.thumbnail_key(meta)))
+        # A new version with a given picture gets that one.
+        meta = store.replace_artifact(root, slug, b'<p>newer</p>', 'page.html', 'text/html', picture=b'newer')
+        self.assertEqual(b'newer', store.read_thumbnail(root, slug, store.thumbnail_key(meta)))
+
+    def test_a_failed_replace_or_thumb_never_loses_the_given_picture(self):
+        store, root = self.given_store()
+        real_replace, real_open, real_unlink = os.replace, os.open, os.unlink
+        left = []
+        for command, fail in (('replace', 'marker'), ('replace', 'picture'), ('replace', 'source'),
+                              ('replace', 'meta.json'), ('thumb', 'picture'), ('thumb', 'meta.json'),
+                              ('replace', 'old picture'), ('thumb', 'old picture'), ('replace', 'after source'),
+                              ('replace', 'after meta.json'), ('thumb', 'after meta.json')):
+            old = store.add_artifact(root, b'<p>one</p>', 'page.html', 'text/html', 'page', None, picture=b'old')
+            slug, old_name = old['slug'], store.picture_file(old)
+
+            def replace(src, dst, **kw):
+                if dst == fail or (fail == 'picture' and dst.startswith('picture-')):
+                    raise OSError(errno.EIO, 'test')
+                real_replace(src, dst, **kw)
+                if fail == f'after {dst}':
+                    # An interruption after the real rename, before the code can note it.
+                    raise KeyboardInterrupt
+
+            def opened(path, *args, **kw):
+                if fail == 'marker' and path == store.REPLACING:
+                    raise OSError(errno.EIO, 'test')
+                return real_open(path, *args, **kw)
+
+            def unlink(path, **kw):
+                if fail == 'old picture' and path == old_name:
+                    raise OSError(errno.EIO, 'test')
+                return real_unlink(path, **kw)
+
+            with self.subTest(command=command, fail=fail), mock.patch.object(store.os, 'replace', replace), \
+                    mock.patch.object(store.os, 'open', opened), mock.patch.object(store.os, 'unlink', unlink):
+                call = ((lambda: store.set_given_thumbnail(root, slug, b'new')) if command == 'thumb' else
+                        lambda: store.replace_artifact(root, slug, b'<p>two</p>', 'page.html', 'text/html',
+                                                       picture=b'new'))
+                if fail == 'old picture':
+                    # After meta.json moved, a failed removal of the old picture is no failure of the write.
+                    meta = call()
+                    self.assertEqual(b'new', store.read_thumbnail(root, slug, store.thumbnail_key(meta)))
+                    left.append((slug, old_name))
+                    continue
+                if fail.startswith('after '):
+                    with self.assertRaises(KeyboardInterrupt):
+                        call()
+                    now = store.read_meta(root, slug)
+                    store.sweep_thumbnails(root)
+                    # The picture that the committed meta.json names stays.
+                    self.assertEqual(b'new' if fail == 'after meta.json' else b'old',
+                                     store.read_member(root, slug, store.picture_file(now)))
+                    if command == 'replace':
+                        # A source moved: the marker stays and refuses a conditional write.
+                        self.assertTrue(store.replacement_interrupted(root, slug))
+                        with self.assertRaises(store.ReplacementInterrupted):
+                            store.set_archived(root, slug, True, store.write_target(now))
+                    continue
+                with self.assertRaises(OSError):
+                    call()
+                self.assertEqual(old, store.read_meta(root, slug))
+                self.assertEqual(b'old', store.read_member(root, slug, old_name))
+                if fail != 'meta.json' or command == 'thumb':
+                    # No source moved: the old version is whole, and its picture is still sent.
+                    self.assertEqual(b'old', store.read_thumbnail(root, slug, store.thumbnail_key(old)))
+                    self.assertFalse(store.replacement_interrupted(root, slug))
+        # The next start removes the old pictures that a failed removal left.
+        store.sweep_thumbnails(root)
+        for slug, name in left:
+            self.assertIsNone(store.read_member(root, slug, name))
+
+    def test_a_server_of_the_previous_version_keeps_a_given_picture(self):
+        store, root = self.given_store()
+        fresh = store.add_artifact(root, b'<p>one</p>', 'page.html', 'text/html', 'one', None, picture=b'given one')
+        drawn = store.add_artifact(root, b'<p>two</p>', 'page.html', 'text/html', 'two', None)
+        store.set_given_thumbnail(root, drawn['slug'], b'given two')
+        # The sweep and the worker of the previous version remove each thumb-KEY.jpg but the one of their own key,
+        # and that key never names a given picture.
+        for meta in (fresh, drawn):
+            for path in (root / meta['slug']).iterdir():
+                if re.fullmatch(r'thumb-[0-9a-f]{24}\.jpg', path.name):
+                    path.unlink()
+        for meta, picture in ((fresh, b'given one'), (drawn, b'given two')):
+            current = store.read_meta(root, meta['slug'])
+            self.assertEqual(picture, store.read_thumbnail(root, meta['slug'], store.thumbnail_key(current)))
+
+    def test_a_file_that_is_no_picture_or_over_the_limit_stores_nothing_and_changes_nothing(self):
+        store, _ = self.given_store()
+        scratch = Scratch(self)
+        slug = scratch.upload('page.html', '<p>kept</p>\n')
+        folder = scratch.store / slug
+        meta = store.read_meta(scratch.store, slug)
+        (folder / store.picture_file(meta)).write_bytes(b'drawn')
+        before = scratch.files(slug), sorted(os.listdir(folder))
+        page = scratch.base / 'new.html'
+        page.write_text('<p>new</p>\n')
+        # Over the limit: a PNG that decodes, with bytes after its end.
+        pictures = {'text': b'not a picture', 'over the limit': png(64, 64, b'\0\0\xff') + bytes(10 * 1024 * 1024)}
+        if not renderer_missing():
+            pictures['broken PNG'] = b'\x89PNG\r\n\x1a\n' + bytes(64)
+        for name, data in pictures.items():
+            picture = scratch.base / 'picture.png'
+            picture.write_bytes(data)
+            for args in (('upload', str(page), '--thumb', str(picture)),
+                         ('upload', str(page), '--replace', slug, '--thumb', str(picture)),
+                         ('thumb', slug, str(picture))):
+                with self.subTest(picture=name, command=args[0], replace='--replace' in args):
+                    self.assertEqual(2, scratch.cli(*args).returncode)
+                    self.assertEqual([slug], os.listdir(scratch.store))
+                    self.assertEqual(before, (scratch.files(slug), sorted(os.listdir(folder))))
+                    self.assertEqual(b'drawn', store.read_thumbnail(scratch.store, slug, store.thumbnail_key(meta)))
+
+    def test_a_given_picture_comes_from_the_isolated_child(self):
+        if renderer_missing():
+            self.skipTest(renderer_missing())
+        store, _ = self.given_store()
+        scratch = Scratch(self)
+        chart = scratch.base / 'chart.png'
+        chart.write_bytes(png(900, 500, b'\x20\xa0\x40'))
+        slug = scratch.upload('page.html', '<p>chart</p>\n', '--thumb', str(chart))
+        meta = store.read_meta(scratch.store, slug)
+        # The stored picture is a JPEG that the child made from the given picture.
+        _, _, middle, _ = jpeg_facts(store.read_thumbnail(scratch.store, slug, store.thumbnail_key(meta)))
+        self.assertTrue(near(middle, (0x20, 0xa0, 0x40)), middle)
+        # `thumb` gives a stored page another picture.
+        chart.write_bytes(png(500, 900, b'\xa0\x20\x40'))
+        scratch.ok('thumb', slug, str(chart))
+        meta = store.read_meta(scratch.store, slug)
+        _, _, middle, _ = jpeg_facts(store.read_thumbnail(scratch.store, slug, store.thumbnail_key(meta)))
+        self.assertTrue(near(middle, (0xa0, 0x20, 0x40)), middle)
+
+    def test_the_picture_of_a_page_is_its_largest_inline_picture(self):
+        from tests.test_servr_walkr import server_modules
+        if renderer_missing():
+            self.skipTest(renderer_missing())
+        store = server_modules()[0].store_lib
+        # The largest area is neither the first, the last, the widest nor the tallest. A larger image in a comment
+        # is not on the page.
+        thin, wide, large, tall = (png(40, 900, b'\xff\0\0'), png(700, 80, b'\0\0\xff'),
+                                   png(300, 300, b'\0\xc0\x40'), png(150, 400, b'\xff\xff\0'))
+        hidden = b'<!-- ' + inline_image(png(800, 800, b'\xff\0\xff')) + b' -->'
+        page = (b'<h1>Results</h1><p>The run.</p>' + hidden
+                + b''.join(inline_image(data) for data in (thin, wide, large, tall)))
+        _, _, middle, _ = jpeg_facts(store.render_thumbnail('text/html', page))
+        self.assertTrue(near(middle, (0, 0xc0, 0x40)), middle)
 
     def test_a_scan_finding_stops_the_upload_and_stores_nothing(self):
         scratch = Scratch(self)
@@ -454,7 +737,7 @@ class ServerTests(unittest.TestCase):
                 received += chunk
         self.assertIn(b'\r\nConnection: close\r\n', received)
 
-    def test_another_local_user_cannot_archive(self):
+    def test_another_local_user_cannot_archive_or_mark_seen(self):
         from tests.test_servr_walkr import server_modules
         server, _ = server_modules()
         path = '/api/archive/' + self.html
@@ -467,8 +750,12 @@ class ServerTests(unittest.TestCase):
         before = self.scratch.files(self.html)
         with mock.patch.object(server, 'peer_refusal', return_value='Another local user.'), \
                 mock.patch.object(server, 'login_refusal', return_value=None):
-            self.assertEqual(403, server.Handler.route(handler).status)
+            for action in ('archive', 'seen'):
+                handler.path = f'/api/{action}/{self.html}'
+                handler.requestline = f'POST {handler.path} HTTP/1.1'
+                self.assertEqual(403, server.Handler.route(handler).status)
         self.assertEqual(before, self.scratch.files(self.html))
+        handler.server.seen.mark.assert_not_called()
         handler.rfile.read.assert_not_called()
 
     def test_archive_and_restore_change_the_list_but_not_the_version_or_source(self):
@@ -495,6 +782,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(live['artifact'], saved['artifact'])
         meta = json.loads(path.read_text())
         datetime.datetime.strptime(meta.pop('archivedAt'), '%Y-%m-%dT%H:%M:%SZ')
+        meta.pop('move', None)
         self.assertEqual(before, meta)
         self.assertEqual(0o640, path.stat().st_mode & 0o777)
         stamp = path.stat().st_ino
@@ -517,7 +805,82 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(live['artifact'], restored['artifact'])
         self.assertEqual(live['count'], restored['count'])
         self.assertIn(self.html.encode(), request(self.port, '/artifactr')[2])
-        self.assertEqual(before, json.loads(path.read_text()))
+        meta = json.loads(path.read_text())
+        meta.pop('move', None)
+        self.assertEqual(before, meta)
+
+    def test_undo_and_delete_cannot_target_another_writers_archive(self):
+        headers = {'Origin': f'http://127.0.0.1:{self.port}', 'Content-Type': 'application/json'}
+
+        def post(action, item):
+            target = {key: item[key] for key in ('version', 'moveId')}
+            status, _, body = request(self.port, f'/api/{action}/{self.html}', method='POST', headers=headers,
+                                      body=json.dumps(target))
+            return status, json.loads(body)
+
+        def read(kind):
+            items = json.loads(request(self.port, '/api/v1/artifactr/items?state=' + kind)[2])['items']
+            return next(item for item in items if item['slug'] == self.html)
+
+        original = read('live')
+        status, receipt = post('archive', original)
+        self.assertEqual(200, status)
+        undo = {**original, 'moveId': receipt['moveId']}
+        pending = read('archived')
+        self.scratch.ok('restore', self.html)
+        self.scratch.ok('archive', self.html)
+        archived = self.scratch.files(self.html)
+        for action, target in (('restore', undo), ('delete', pending)):
+            self.assertEqual(409, post(action, target)[0])
+            self.assertEqual(archived, self.scratch.files(self.html))
+
+    def test_a_replacement_cannot_be_deleted_or_moved_by_an_old_selection(self):
+        headers = {'Origin': f'http://127.0.0.1:{self.port}', 'Content-Type': 'application/json'}
+        self.scratch.ok('archive', self.html)
+        old = json.loads(request(self.port, '/api/v1/artifactr/items?state=archived')[2])['items'][0]
+        source = self.scratch.base / 'replacement.html'
+        source.write_text('<h1>Replacement</h1>')
+        self.scratch.ok('upload', '--replace', self.html, str(source))
+        replaced = self.scratch.files(self.html)
+        for action in ('delete', 'restore'):
+            status, _, _ = request(self.port, f'/api/{action}/{self.html}', method='POST', headers=headers,
+                                   body=json.dumps({'version': old['version'], 'moveId': old['moveId']}))
+            self.assertEqual(409, status)
+            self.assertEqual(replaced, self.scratch.files(self.html))
+
+    def test_conditional_delete_keeps_an_interrupted_replacement_of_the_same_size(self):
+        from tests.test_servr_walkr import server_modules
+        store = server_modules()[0].store_lib
+        self.scratch.ok('archive', self.html)
+        old = json.loads(request(self.port, '/api/v1/artifactr/items?state=archived')[2])['items'][0]
+        target = {key: old[key] for key in ('version', 'moveId')}
+        original = self.scratch.files(self.html)
+        replacement = b'x' * len(original['source'])
+        replace = os.replace
+
+        def interrupt(src, dst, **kwargs):
+            if dst == store.META:
+                raise OSError('interrupted metadata rename')
+            replace(src, dst, **kwargs)
+
+        with mock.patch.object(store.os, 'replace', interrupt), self.assertRaises(OSError):
+            store.replace_artifact(self.scratch.store, self.html, replacement, 'new.html', 'text/html')
+        headers = {'Origin': f'http://127.0.0.1:{self.port}', 'Content-Type': 'application/json'}
+        # The refusal has its own code: a new check cannot clear the marker, only a new replace.
+        def refused(action):
+            status, _, body = request(self.port, f'/api/{action}/{self.html}', method='POST', headers=headers,
+                                      body=json.dumps(target))
+            self.assertEqual((409, 'REPLACE_INTERRUPTED'), (status, json.loads(body)['error']['code']), action)
+
+        for action in ('delete', 'restore', 'archive'):
+            refused(action)
+        retained = self.scratch.files(self.html)
+        self.assertEqual(replacement, retained['source'])
+        self.assertEqual(original['meta.json'], retained['meta.json'])
+        # A CLI command has no condition, so the marker does not stop it.
+        # A seen write of the live item gets the refusal.
+        self.scratch.ok('restore', self.html)
+        refused('seen')
 
     def test_delete_removes_only_an_archived_artifact(self):
         headers = {'Origin': f'http://127.0.0.1:{self.port}', 'Content-Type': 'application/json'}

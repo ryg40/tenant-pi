@@ -1,11 +1,6 @@
 <script lang="ts">
 	import Configuratr from '../../lib/configuratr/Configuratr.svelte';
-	// The order of the classic page: the page frame (index.css), configuratr.css, configuratr-look.css; then the parts
-	// of the app page.
-	import '../../lib/configuratr/configuratr-base.css';
 	import '../../lib/configuratr/configuratr.css';
-	import '../../lib/configuratr/configuratr-look.css';
-	import '../../lib/configuratr/configuratr-app.css';
 
 	let { data } = $props();
 </script>

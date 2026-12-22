@@ -1,21 +1,18 @@
 <script lang="ts">
-	import type { TravelrSession } from '../../client/travelr.ts';
-	import { formatAge, formatExact } from '../format.ts';
+	import type { TravelrInitiative, TravelrSession } from '../../client/travelr.ts';
+	import { formatDateShort, formatExact } from '../format.ts';
 	import SourceRef from './SourceRef.svelte';
 
-	let {
-		session,
-		virtualIndex,
-		virtualStart,
-		measure
-	}: {
+	let { session, previous, initiative, inspect, virtualIndex, measure }: {
 		session: TravelrSession;
+		previous?: TravelrSession;
+		initiative: TravelrInitiative | null;
+		inspect: (id: string) => void;
 		virtualIndex?: number;
-		virtualStart?: number;
 		measure?: (node: HTMLLIElement | null) => void;
 	} = $props();
 	const failed = $derived(session.state === 'update failed');
-	const outcome = $derived(session.outcome || (failed ? 'Session update failed.' : 'No outcome recorded.'));
+	const day = $derived(formatDateShort(session.endedAt));
 
 	function bindRow(node: HTMLLIElement, _index: number | undefined) {
 		if (!measure) return;
@@ -31,30 +28,29 @@
 	}
 </script>
 
-<li
-	class="session-row"
-	class:is-failed={failed}
-	class:virtual-row={virtualStart !== undefined}
-	data-index={virtualIndex}
-	style:transform={virtualStart !== undefined ? `translateY(${virtualStart}px)` : undefined}
-	use:bindRow={virtualIndex}
->
-	<time class="session-time" datetime={session.endedAt} title={formatExact(session.endedAt)}>
-		{formatAge(session.endedAt)}
-	</time>
-	{#if session.repo}
-		<a class="repo-pill" href="/travelr/repos/{encodeURIComponent(session.repo)}" title="Open {session.repo}">
-			{session.repo}
-		</a>
-	{:else}
-		<span class="repo-pill">unknown</span>
+<li class="session-row" data-index={virtualIndex} use:bindRow={virtualIndex}>
+	{#if !previous || formatDateShort(previous.endedAt) !== day}
+		<h3 class="chronicle-day">{day || 'Unknown date'}</h3>
 	{/if}
-	<span class="session-host">{session.host}</span>
-	<span class="session-outcome">
-		{outcome}
+	<div class="chronicle-entry" class:is-failed={failed}>
+		<div class="chronicle-head">
+			{#if session.repo}
+				<a class="repo-pill" href="/travelr/repos/{encodeURIComponent(session.repo)}">{session.repo}</a>
+			{/if}
+			{#if initiative}
+				<button type="button" class="session-focus" onclick={() => inspect(initiative.id)}>
+					{initiative.name}
+				</button>
+			{/if}
+			{#if failed}<span class="session-state-failed">Update failed</span>{/if}
+			<span class="session-host">{session.host}</span>
+			{#if day && session.endedAt !== day}
+				<time datetime={session.endedAt} title={formatExact(session.endedAt)}>
+					{formatExact(session.endedAt).slice(11, 16)}
+				</time>
+			{/if}
+		</div>
+		{#if !failed}{session.outcome || 'No outcome recorded.'}{/if}
 		<SourceRef source={session.source} />
-	</span>
-	{#if failed}
-		<span class="session-state-failed">update failed</span>
-	{/if}
+	</div>
 </li>

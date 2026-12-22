@@ -29,6 +29,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(ROOT / "scripts"))
 
+import edition_blocks  # noqa: E402
 import edition_check  # noqa: E402
 from check import stamp_path  # noqa: E402
 from publish_check import (  # noqa: E402
@@ -335,8 +336,12 @@ def chain_error(root, branch, parent, published, remote):
     return f"local {branch} {state}; no snapshot built; move it back: {move}"
 
 
-def snapshot_tree(root, paths, source_ref):
-    """The tree object of exactly `paths` as they are in `source_ref`, written with a temporary index."""
+def snapshot_tree(root, paths, source_ref, edition="full"):
+    """The tree object of exactly `paths` as they are in `source_ref`, written with a temporary index.
+
+    Each reader of a snapshot tree uses this function, so each check of the core reads the text of the core: the
+    core tree leaves out the marked parts of the Markdown files (scripts/edition_blocks.py).
+    """
     with tempfile.TemporaryDirectory(prefix="tenant-pi-portable-") as temp:
         env = dict(os.environ, GIT_INDEX_FILE=str(Path(temp) / "index"))
         git("read-tree", "--empty", root=root, env=env)
@@ -347,6 +352,7 @@ def snapshot_tree(root, paths, source_ref):
             mode, kind, blob = entry.split("\t", 1)[0].split()
             if kind != "blob" or mode not in ("100644", "100755"):
                 raise SystemExit(f"not a regular file in {source_ref}: {path}")
+            blob = edition_blocks.edition_blob(root, path, blob, edition)
             git("update-index", "--add", "--cacheinfo", f"{mode},{blob},{path}", root=root, env=env)
         return git("write-tree", root=root, env=env)
 
@@ -367,7 +373,7 @@ def snapshot(root, paths, source_ref, branch, *, message, identity=None, tag=Non
     check_snapshot_branch(root, branch, edition=edition)
     if tag is not None:
         git("check-ref-format", f"refs/tags/{tag}", root=root)
-    tree = snapshot_tree(root, paths, source_ref)
+    tree = snapshot_tree(root, paths, source_ref, edition)
     parent = git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}", root=root, check_call=False)
     if parent and git("rev-parse", f"{parent}^{{tree}}", root=root) == tree:
         return parent, tree, False
@@ -486,7 +492,8 @@ def extract_snapshot_tar(bundle, destination):
 
 
 def check_snapshot_edition(root, tree, source_ref, edition):
-    """Run edition_check in fail mode on the extracted snapshot tree with the source commit's file list."""
+    """Run edition_check in fail mode on the extracted snapshot tree with the source commit's file list, then the
+    dead-link check of the same tree (check_snapshot_links)."""
     list_rel = EDITION_LIST_REL[edition]
     allow_rel = EDITION_ALLOW_REL[edition]
     archive = subprocess.run(["git", "archive", "--format=tar", tree], cwd=root, capture_output=True)
@@ -500,19 +507,44 @@ def check_snapshot_edition(root, tree, source_ref, edition):
         try:
             entries = edition_check.read_list(temp / list_rel)
             allow_entries = edition_check.read_allow(temp / allow_rel)
+            words_path = edition_check.default_words_path(temp / list_rel)
+            words = edition_check.read_words(words_path) if words_path is not None else ()
+            skip_words = {list_rel, allow_rel}
+            if words_path is not None:
+                skip_words.add(words_path.relative_to(temp).as_posix())
             source_files = edition_check.source_tree_files(root, source_ref)
-            findings = edition_check.check(temp, entries, allow_listed=False, source_files=source_files)
+            findings = edition_check.check(temp, entries, allow_listed=False, source_files=source_files,
+                                           words=words, skip_words=skip_words)
         except edition_check.ListError as error:
             raise SystemExit(f"edition check: {error}") from None
         active, allowed = edition_check.apply_allow(findings, allow_entries)
+        blocking = edition_check.blocking_findings(active)
         line = edition_check.summary_line(active, len(allowed), len(entries), fail=True, source=source_ref)
-        if active:
-            for kind, name, lineno, detail in active:
-                print("%s %s%s %s" % (kind, name, "" if lineno is None else ":%d" % lineno, detail), file=sys.stderr)
-            print(line, file=sys.stderr)
+        stream = sys.stderr if blocking else sys.stdout
+        for kind, name, lineno, detail in active:
+            print("%s %s%s %s" % (kind, name, "" if lineno is None else ":%d" % lineno, detail), file=stream)
+        print(line, file=stream, flush=True)
+        if blocking:
             raise SystemExit("edition check failed; no snapshot built")
-        print(line, flush=True)
+        check_snapshot_links(temp)
         return line
+
+
+def check_snapshot_links(tree_dir):
+    """Run the dead-link check `scripts/doc_check.py` of the extracted snapshot in `tree_dir` on its own text.
+
+    The text of an edition can lose a link target that the source text has: a file of the edition list, or a heading
+    in a full-only part. The check of the source text cannot see that, so this check reads the snapshot.
+    """
+    script = Path(tree_dir) / "scripts" / "doc_check.py"
+    if not script.is_file():
+        raise SystemExit("dead-link check: the snapshot holds no scripts/doc_check.py; no snapshot built")
+    result = subprocess.run([sys.executable, "-B", str(script)], cwd=tree_dir, text=True, capture_output=True,
+                            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+    stream = sys.stderr if result.returncode else sys.stdout
+    print(result.stdout + result.stderr, end="", file=stream, flush=True)
+    if result.returncode:
+        raise SystemExit("dead-link check of the snapshot failed; no snapshot built")
 
 
 PACKAGE_LOCKS = (":(glob)packages/*/package-lock.json", ":(glob)packages/*/*/package-lock.json")
@@ -562,7 +594,7 @@ def update_block(root, previous, source, edition="full"):
         lines.append("- Run `servr build` when you use the servr app pages.")
     return lines + [f"- Install templates changed: {', '.join(templates)}; a profile keeps its own copy."
                     if templates else "- Install templates: unchanged.",
-                    f"- Run: `{UPDATE_COMMAND}`, then `/reload` in Pi.",
+                    f"- Run: `{UPDATE_COMMAND}`, refresh installed copies as in `UPDATE.md`, then `/reload` in Pi.",
                     "- A clean clone at this tag needs no test run."]
 
 
@@ -694,8 +726,10 @@ def main(argv=None):
         paths = publish_files(publish_tracked(ROOT, head), root=ROOT, ref=head)
     else:
         paths = publish_files(publish_tracked(ROOT, head), root=ROOT, ref=head, edition=args.edition)
+    # The tree of the snapshot; its build also stops on a broken edition marker before the long checks.
+    candidate_tree = snapshot_tree(ROOT, paths, head, args.edition)
     if published is not None:
-        chain_check(ROOT, branch, snapshot_tree(ROOT, paths, head), published,
+        chain_check(ROOT, branch, candidate_tree, published,
                     (remote, args.remote_branch), edition=args.edition)
     record = check_set(ROOT)
     tags_before = release_tags(ROOT, edition=args.edition)
@@ -706,7 +740,6 @@ def main(argv=None):
     print(f"check ok: publish set ({len(names)} files)")
     edition_info = None
     if args.edition != "full":
-        candidate_tree = snapshot_tree(ROOT, paths, head)
         check_line = check_snapshot_edition(ROOT, candidate_tree, head, args.edition)
         list_rel = EDITION_LIST_REL[args.edition]
         allow_rel = EDITION_ALLOW_REL[args.edition]

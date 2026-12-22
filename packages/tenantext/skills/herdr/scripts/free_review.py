@@ -293,7 +293,7 @@ def do_off(opts):
 
 def do_status(_opts):
     me = caller()
-    on = bool(me) and state_on(me[0], me[1], me[2])
+    on = bool(me) and state_on(me[0], me[1], me[2], bind=False)
     config, error = read_config()
     total = sums()
     print(json.dumps({"state": "on" if on else "off", "model": (config or {}).get("model"),
@@ -469,6 +469,8 @@ def main(argv=None):
     opts = parse(argv[1:], valued)
     if opts.get("notes") and not os.path.isfile(opts["notes"]):
         usage(f"--notes is not an existing file: {opts['notes']}")
+    if argv[0] not in ("status", "report"):
+        _common.require_handoff_ready(_common.require_backend("free_review", core=True), "free_review")
     verb(opts)
     sys.exit(EXIT["ok"])
 

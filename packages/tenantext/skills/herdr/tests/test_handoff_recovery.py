@@ -82,7 +82,7 @@ def driver(root, stop):
 
     with mock.patch.object(common, "hc", transport), mock.patch.object(os, "unlink", remove), \
             mock.patch.multiple(handoff, hc=transport, spawn=spawn, ask=send, record_handoff=record,
-                                agent_process=lambda *_: None, scan_jobs=lambda *_: ("no_jobs", [], "")):
+                                agent_process=lambda *_: None, scan_jobs=lambda *_, **__: ("no_jobs", [], "")):
         handoff.transfer(handoff.parse(["--file", file, "--harness", "pi"]), found, *handoff.check_caller(found))
 
 
@@ -104,9 +104,10 @@ class Recovery(unittest.TestCase):
         phases = {"launch": "launch", "retire": "accepted", "unlink": "excluding",
                   "journal": "excluded", "send": "sending"}
         for point, phase in phases.items():
-            with self.subTest(point=point), tempfile.TemporaryDirectory() as folder:
+            with self.subTest(point=point), tempfile.TemporaryDirectory() as folder, \
+                    tempfile.TemporaryDirectory(dir="/tmp") as sock_dir:
                 root = Path(folder)
-                env = dict(HOME=folder, PATH=str(root), HC_SOCKET=str(root / "core"), HC_TERMINAL_ID="t1",
+                env = dict(HOME=folder, PATH=str(root), HC_SOCKET=str(Path(sock_dir) / "core"), HC_TERMINAL_ID="t1",
                            HERDR_SKILL_STATE_DIR=str(root / "state"))
                 # A CLI lookup could start a core. Trap it as well as any attempt to mutate the fake server.
                 for tool in ("hc", "herdr-core", "herdr"):
@@ -164,6 +165,65 @@ class Recovery(unittest.TestCase):
                     finally:
                         server.shutdown()
                         worker.join()
+        with self.subTest(point="Herdr 1 marker, the driver ended, commits while the report reads, or is unproven"):
+            native = sys.platform  # CoreHandoff patches the shared sys module to linux
+            case = fixture.CoreHandoff()
+            case.setUp()
+            self.addCleanup(case.doCleanups)
+            # The identity of the driver and its end are real process reads: they need the platform of this machine.
+            platform = mock.patch.object(common.sys, "platform", native)
+            platform.start()
+            self.addCleanup(platform.stop)
+            attempts, marker = handoff.attempts, Path(common.retired_path("t1"))
+
+            def removal_named(mode):
+                """Does the report of a Herdr 1 driver that stopped between the marker and the record unlink name the
+                removal of the marker?"""
+                fixture.coordinator_record("t1")
+                data = attempts.begin(case.file, "herdr1", "sp1", "t1", dict(pid=1234, agent="claude"), "claude", None,
+                                      time.time())
+                driver = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+                self.addCleanup(lambda: driver.poll() is None and (driver.kill(), driver.wait()))
+                identity = dict(common.this_process(), pid=driver.pid, start=common.process_start(driver.pid))
+                self.assertIsNotNone(identity["start"])
+                if mode == "another host name":
+                    identity["host"] += "-renamed"
+                elif mode == "a damaged boot, the driver runs":
+                    identity["boot"] = 42
+                elif mode == "a numeric start, the driver runs":
+                    identity["start"] = json.loads(identity["start"])  # the same number, not the text that is written
+                elif mode == "a padded start, the driver runs":
+                    identity["start"] = "0" + identity["start"]  # the same number in a form that no writer gives
+                attempts.save(data, "excluding", driver=identity,
+                              candidate=dict(pane="t9", name="new", created=time.time(), created_ms=None, pid=4242))
+                attempts.publish(marker, data["attempt"])
+
+                def end():
+                    driver.kill()
+                    driver.wait()
+
+                if mode in ("ended", "another host name"):
+                    end()
+
+                def observe(_, pane):
+                    if pane == "t1":
+                        return dict(pane_id=pane, workspace_id="sp1")
+                    if mode == "commits while the report reads" and driver.poll() is None:  # after the old pane read
+                        os.unlink(common.record_path("t1"))
+                        attempts.save(data, "excluded")
+                        handoff.record_handoff(case.file, "t1", "t9", "new", "recorded", attempt=data["attempt"],
+                                               commit=data)
+                        end()
+                    return None
+
+                agent = lambda pane: dict(pane_id=pane, pid=1234, agent="claude")
+                with mock.patch.multiple(attempts, observe=observe, herdr_agent=agent):
+                    report = attempts.report(attempts.read_attempt(case.file, data["attempt"]))
+                return str(marker) in report["next"]
+
+            modes = ("ended", "commits while the report reads", "another host name", "a damaged boot, the driver runs",
+                     "a numeric start, the driver runs", "a padded start, the driver runs")
+            self.assertEqual([removal_named(mode) for mode in modes], [True, False, False, False, False, False])
 
     def test_launch_keeps_success_when_a_helper_holds_stdout(self):
         with tempfile.TemporaryDirectory() as folder:

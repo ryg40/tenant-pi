@@ -416,9 +416,9 @@ class ReleaseClassTests(RepositoryCase):
     def test_update_block_without_relevant_changes(self):
         self.invoke("stamp")
         notes = self.notes.read_text()
-        for line in ("- Pi pin: unchanged (1.2.3)", "- No package line needed.", "- Install templates: unchanged.",
-                     "- Run: `git pull`, then `/reload` in Pi."):
+        for line in ("- Pi pin: unchanged (1.2.3)", "- No package line needed.", "- Install templates: unchanged."):
             self.assertIn(f"\n{line}\n", notes)
+        self.assertRegex(notes, r"(?m)^- .*`git pull`.*`UPDATE\.md`.*`/reload`")
 
     def test_update_block_names_a_changed_lock_file_and_pin(self):
         (self.root / "packages/demo").mkdir(parents=True)
@@ -673,6 +673,8 @@ class CoreEditionTests(PublisherFixture, RepositoryCase):
         (self.root / "scripts/editions/core.txt").write_text("drop.txt\n")
         (self.root / "scripts/editions/core-allow.txt").write_text("# empty\n")
         (self.root / "drop.txt").write_text("drop\n")
+        # The dead-link check of the snapshot: the stub passes; a test writes a failing one.
+        (self.root / "scripts/doc_check.py").write_text("print('doc check valid: stub')\n")
         git(self.root, "add", "-A")
         git(self.root, "commit", "-qm", "core edition fixture")
         git(self.root, "remote", "add", "github", "https://example.invalid/owner/full.git")
@@ -692,7 +694,7 @@ class CoreEditionTests(PublisherFixture, RepositoryCase):
             kwargs.setdefault("root", self.root)
             return real_git(*args, **kwargs)
 
-        core_paths = ("keep.txt", "scripts/editions/core.txt", "scripts/editions/core-allow.txt")
+        core_paths = ("keep.txt", "scripts/doc_check.py", "scripts/editions/core.txt", "scripts/editions/core-allow.txt")
         output = io.StringIO()
         with mock.patch.object(publish_portable, "ROOT", self.root), \
                 mock.patch.object(publish_portable, "git", side_effect=local_git), \
@@ -727,6 +729,24 @@ class CoreEditionTests(PublisherFixture, RepositoryCase):
         tags = snapshot_tags(self.root, "portable-core", edition="core")
         self.assertEqual(1, len(tags))
         self.assertRegex(tags[0], r"^core/[0-9]{8}-[0-9a-f]{7}$")
+
+    def test_core_edition_refuses_a_dead_link_of_the_snapshot_text(self):
+        # The dead-link check of the snapshot records each run in a file outside the snapshot.
+        scratch = tempfile.TemporaryDirectory(prefix="tenant-pi-doc-check-")
+        self.addCleanup(scratch.cleanup)
+        ran = Path(scratch.name) / "ran"
+        (self.root / "scripts/doc_check.py").write_text(
+            f"import pathlib\npathlib.Path({str(ran)!r}).write_text('ran')\n"
+            "print('anchor_missing: keep.md:1')\nraise SystemExit(1)\n")
+        git(self.root, "commit", "-qam", "a dead link in the core text")
+        self.make_stamp()
+        before = git(self.root, "show-ref")
+        # The only change from a passing core run is the failing dead-link check of the snapshot text: it ran, and
+        # the run stopped with no new ref.
+        with self.assertRaises(SystemExit):
+            self.run_core("--edition", "core", "--remote", "core-remote")
+        self.assertTrue(ran.is_file())
+        self.assertEqual(before, git(self.root, "show-ref"))
 
     def test_core_edition_refuses_when_github_remote_is_missing(self):
         git(self.root, "remote", "remove", "github")

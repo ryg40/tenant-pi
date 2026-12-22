@@ -33,6 +33,7 @@
       "./extensions/herdr-watch/index.ts",
       "./extensions/next-prompt/index.ts",
       "./extensions/report-colors/index.ts",
+      "./extensions/goal/index.ts",
       "./extensions/end-turn-dialog/index.ts",
       "./extensions/cross-session-recall/index.ts",
       "./extensions/command-rules/index.ts",

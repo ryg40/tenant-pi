@@ -278,8 +278,8 @@ def resolve_walkr(*, templates=None, walkr_root=None, home=None, path_env=None):
                 if info:
                     return info
 
-    # 3. Rendered walkr-grill-me SKILL.md written by Walkr setup (full or core edition).
-    for rel in (".agents", ".claude", ".codex"):
+    # 3. Rendered walkr-grill-me SKILL.md written by Walkr setup: ~/.claude only in an edition with Claude Code.
+    for rel in WALKR_SKILL_ROOTS:
         skill_md = home_dir / rel / "skills" / "walkr-grill-me" / "SKILL.md"
         if not skill_md.is_file():
             continue
@@ -298,6 +298,20 @@ def resolve_walkr(*, templates=None, walkr_root=None, home=None, path_env=None):
     raise RenderError(
         "Walkr templates not found. Install the optional walkr module, or pass --templates / --walkr-root."
     )
+
+
+def claude_edition():
+    """True when this kit edition has Claude Code: the marker file harness_claude.py of the herdr skill (the rule of
+    packages/servr/server/edition.py). The kit nests catch-up below coordinator-skills; the Claude Code plugin puts
+    the skills side by side. The core edition has no marker and reads nothing below ~/.claude."""
+    skills = Path(__file__).resolve().parents[2]
+    if skills.name == "coordinator-skills":
+        skills = skills.parent
+    return (skills / "herdr" / "scripts" / "harness_claude.py").is_file()
+
+
+# The folders of the rendered Walkr skills that this edition searches, in order.
+WALKR_SKILL_ROOTS = (".agents", ".claude", ".codex") if claude_edition() else (".agents", ".codex")
 
 
 def overview_height(facts, pattern, part_count):

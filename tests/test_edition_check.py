@@ -9,6 +9,23 @@ import unittest
 from scripts import edition_check
 
 
+def stale(test, findings, allow, *context):
+    """The (kept file, kind, target) of each allow entry that apply_allow reports as stale. Each entry runs alone, so
+    the answer reads no word of the diagnostic text and no order. apply_allow marks each matching entry used, so the
+    whole list must report a stale finding for the files of the same entries."""
+    alone = {entry[:3] for entry in allow if any(
+        kind == "stale-allow" for kind, *_ in edition_check.apply_allow(findings, [entry], *context)[0])}
+    batch = edition_check.apply_allow(findings, allow, *context)[0]
+    test.assertCountEqual([entry[0] for entry in allow if entry[:3] in alone],
+                          [path for kind, path, *_ in batch if kind == "stale-allow"])
+    return alone
+
+
+def entries(allow):
+    """The (kept file, kind, target) of each allow entry."""
+    return {entry[:3] for entry in allow}
+
+
 def write(root, name, text=""):
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -97,6 +114,48 @@ class EditionCheckTest(unittest.TestCase):
         active, _ = edition_check.apply_allow(findings, edition_check.read_allow(meta / "stale-allow.txt"))
         self.assertEqual({kind for kind, *_ in active}, {"stale-allow"})
 
+    def test_only_a_name_entry_of_an_unknown_folder_waits_and_only_without_source(self):
+        # A reduced tree: plugin/ is gone, so without --source the check cannot build the name hook-run.mjs.
+        root = self.tree({"pkg/kept.mjs": "// the hook hook-run.mjs\n"})
+        allow = [("pkg/kept.mjs", "names-removed-path", "hook-run.mjs@plugin/", "comment"),
+                 ("pkg/kept.mjs", "names-removed-path", "bogus-marker.py", "typo"),
+                 ("pkg/kept.mjs", "names-removed-path", "bogus-marker.py@other/", "typo")]
+        unknown = edition_check.unknown_folders(root, ["plugin/"])
+        self.assertEqual({"plugin/"}, unknown)
+        _, scanned = edition_check.scan(root, ["plugin/"])
+        self.assertEqual(entries(allow[1:]), stale(self, [], allow, unknown, root, scanned))
+        # With --source, each entry is judged, also when the source commit lacks the folder.
+        self.assertEqual(set(), edition_check.unknown_folders(root, ["plugin/"], []))
+        self.assertEqual(entries(allow), stale(self, [], allow, set()))
+        # The folder form matches a by-name finding of the folder.
+        finding = ("names-removed-path", "pkg/kept.mjs", 1, "plugin/ (by the name hook-run.mjs)")
+        active, allowed = edition_check.apply_allow([finding], allow[:1], set())
+        self.assertEqual(([], [finding]), (active, allowed))
+
+    def test_a_malformed_or_unmatchable_entry_of_an_unknown_folder_is_stale_without_source(self):
+        # The entry waits only for a distinctive code-file base name that a kept file of the name scan holds as a
+        # word. The tree is not a Git work tree, so the scan skips build/.
+        root = self.tree({"pkg/kept.mjs": "// the hook hook-run.mjs, probe-twin.mjs\n",
+                          "pkg/notes.md": "hook-run.mjs\n", "pkg/probe-twin.mjs": "", "scripts/kit_inventory.py": "# loads index.js\n",
+                          "build/ignored.py": "# unique-hook.py\n"})
+        allow = [("no-such-kept-file.md", "names-removed-path", "@plugin/", "probe"),
+                 ("pkg/kept.mjs", "names-removed-path", "@plugin/", "no base name"),
+                 ("pkg/kept.mjs", "names-removed-path", "other-hook.mjs@plugin/", "not in the file"),
+                 ("pkg/notes.md", "names-removed-path", "hook-run.mjs@plugin/", "file not scanned"),
+                 ("scripts/kit_inventory.py", "names-removed-path", "index.js@plugin/", "generic stem"),
+                 ("pkg/kept.mjs", "names-removed-path", "probe-twin.mjs@plugin/", "name of a kept file"),
+                 ("build/ignored.py", "names-removed-path", "unique-hook.py@plugin/", "skipped by the scan"),
+                 ("pkg/kept.mjs", "names-removed-path", "hook-run.mjs@plugin/", "may match")]
+        unknown = edition_check.unknown_folders(root, ["plugin/"])
+        findings, scanned = edition_check.scan(root, ["plugin/"])
+        self.assertEqual(entries(allow[:-1]), stale(self, findings, allow, unknown, root, scanned))
+        # Without the Scanned of the check, no entry waits.
+        self.assertEqual(entries(allow), stale(self, findings, allow, unknown, root))
+        # The present folder with its file plugin/unique-hook.py still gives no finding in the skipped file.
+        write(root, "plugin/unique-hook.py")
+        findings, _ = edition_check.scan(root, ["plugin/"])
+        self.assertNotIn("build/ignored.py", {path for _kind, path, *_ in findings})
+
     def test_source_list_finds_names_from_removed_folder(self):
         repo = self.tree({
             "pkg/extra/special-helper.mjs": "export const x = 1;\n",
@@ -165,6 +224,81 @@ class EditionCheckTest(unittest.TestCase):
             full = edition_check.main(["--root", str(root), "--list", str(meta / "core.txt"),
                                        "--no-allow", "--fail", "--allow-listed"])
         self.assertEqual(full, 0)
+
+    def test_names_harness_scans_kept_text_files_and_allow_removes_finding(self):
+        root = self.tree({
+            "docs/guide.md": "intro\nUses Alpha here\nand alpha again\nBETA_FLAG=1\n",
+            "docs/lower.md": "beta_flag is lowercase\n",
+            "dropped/gone.md": "Alpha BETA_FLAG\n",
+        })
+        (root / "docs/image.bin").write_bytes(b"\x89PNG\r\n\x1a\n\x00Alpha BETA_FLAG\n")
+        meta = self.tree({
+            "core.txt": "dropped/\n",
+            "core-words.txt": "# harness patterns\n\\balpha\\b\nBETA_[A-Z_]+\n",
+            "core-allow.txt": "docs/guide.md names-harness \\balpha\\b # kept model mention\n",
+        })
+        words = edition_check.read_words(meta / "core-words.txt")
+        findings = edition_check.check(root, ["dropped/"], allow_listed=True, words=words)
+        harness = [(kind, path, line, detail) for kind, path, line, detail in findings if kind == "names-harness"]
+        self.assertCountEqual(harness, [
+            ("names-harness", "docs/guide.md", 2, r"\balpha\b"),
+            ("names-harness", "docs/guide.md", 4, "BETA_[A-Z_]+"),
+        ])
+        active, allowed = edition_check.apply_allow(findings, edition_check.read_allow(meta / "core-allow.txt"))
+        self.assertCountEqual([(kind, path, line, detail) for kind, path, line, detail in allowed],
+                              [("names-harness", "docs/guide.md", 2, r"\balpha\b")])
+        self.assertCountEqual([(kind, path, line, detail) for kind, path, line, detail in active],
+                              [("names-harness", "docs/guide.md", 4, "BETA_[A-Z_]+")])
+
+    def test_names_harness_is_report_only_in_fail_mode_while_other_kinds_still_fail(self):
+        root = self.tree({
+            "docs/guide.md": "Mentions Alpha\n",
+            "pkg/kept.py": "x = 1\n",
+        })
+        meta = self.tree({
+            "core.txt": "pkg/gone.py\n",
+            "core-words.txt": "\\balpha\\b\n",
+            "core-allow.txt": "docs/other.md names-harness \\balpha\\b # stale report-only entry\n",
+        })
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            only_harness = edition_check.main(["--root", str(root), "--list", str(meta / "core.txt"), "--fail"])
+        self.assertEqual(only_harness, 0)
+        harness_lines = [line for line in out.getvalue().splitlines() if line.startswith("names-harness ")]
+        self.assertTrue(any("docs/guide.md" in line and r"\balpha\b" in line for line in harness_lines), out.getvalue())
+        write(root, "pkg/kept.py", "import gone\n")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with_import = edition_check.main(["--root", str(root), "--list", str(meta / "core.txt"), "--fail"])
+        self.assertEqual(with_import, 1)
+
+    def test_static_url_match_waits_without_source_for_generic_and_shared_names(self):
+        prefix = "/static/"
+        root = self.tree({
+            "web/page.js": f'const a = "{prefix}index.js";\nconst b = "{prefix}probe-twin.mjs";\n',
+            "web/plain.js": 'const a = "index.js";\n',
+            "web/probe-twin.mjs": "",
+            "docs/notes.md": f"{prefix}index.js\n",
+        })
+        allow = [
+            ("web/page.js", "names-removed-path", "index.js@plugin/", "static URL of generic stem"),
+            ("web/page.js", "names-removed-path", "probe-twin.mjs@plugin/", "static URL of shared name"),
+            ("web/plain.js", "names-removed-path", "index.js@plugin/", "not a static URL"),
+            ("docs/notes.md", "names-removed-path", "index.js@plugin/", "file not in name scan"),
+        ]
+        unknown = edition_check.unknown_folders(root, ["plugin/"])
+        findings, scanned = edition_check.scan(root, ["plugin/"])
+        self.assertEqual(entries(allow[2:]), stale(self, findings, allow, unknown, root, scanned))
+        # With --source (empty unknown), every unmatched entry is judged.
+        self.assertEqual(entries(allow), stale(self, findings, allow, set(), root, scanned))
+        # When source supplies plugin/index.js, the static-URL finding matches index.js@plugin/.
+        findings_with_source = edition_check.check(root, ["plugin/"], source_files=["plugin/index.js"])
+        active_matched, allowed_matched = edition_check.apply_allow(findings_with_source, allow[:1], set())
+        self.assertEqual(active_matched, [])
+        self.assertTrue(allowed_matched)
+        self.assertCountEqual([finding for finding in findings_with_source if finding[1] == "web/page.js"
+                               and allow[0][2] in edition_check.finding_targets(finding[0], finding[3])],
+                              allowed_matched)
 
 
 if __name__ == "__main__":

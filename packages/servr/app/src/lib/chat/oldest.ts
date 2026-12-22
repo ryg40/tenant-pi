@@ -23,7 +23,7 @@ export const RETRY_MS = 15000;
 const HREF_RE = /^\/chat(?:\/[ts]\/[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)?)?$/;
 
 export type QueueItem =
-	| { type: 'pane'; key: string; since: number; href: string; address: string }
+	| { type: 'pane'; key: string; since: number; href: string; address: string; kind?: string | null }
 	| { type: 'rail'; key: string; since: number; href: string; surface: string; label: string; address?: string };
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null | undefined;
 
@@ -79,7 +79,10 @@ export type MoverOptions = {
 	keep?: () => void;
 	reveal?: (item: QueueItem) => void;
 	revealInPlace?: ((item: QueueItem) => void) | null;
-	go: (href: string) => void;
+	// A split inbox handles all destinations locally, without leaving /chat or consuming its mover.
+	openHere?: (item: QueueItem) => void;
+	onQueue?: (items: QueueItem[] | null) => void;
+	go?: (href: string) => void;
 	show?: (item: QueueItem | null) => void;
 	storage?: StorageLike;
 	now?: () => number;
@@ -95,6 +98,8 @@ export function createOldestMover({
 	keep = () => {},
 	reveal = () => {},
 	revealInPlace = null,
+	openHere,
+	onQueue = () => {},
 	go,
 	show = () => {},
 	storage = session(),
@@ -128,6 +133,12 @@ export function createOldestMover({
 			return;
 		}
 		const hold = busy() || held() || keptWaits();
+		if (openHere) {
+			if (busy() || (hold && !tapped)) return show(item);
+			done();
+			openHere(item);
+			return;
+		}
 		if (isHere(item)) {
 			if (!inbox) {
 				if (!hold) reveal(item);
@@ -161,13 +172,19 @@ export function createOldestMover({
 		moved = true;
 		show(null);
 		if (!item.href.startsWith(SCREEN_PREFIX)) store.set(SEEK_KEY, String(now()));
-		go(item.href);
+		go?.(item.href);
 	};
 
 	return {
 		update(payload: unknown) {
 			const list = parseItems(payload);
-			if (list === null) return;
+			if (list === null) {
+				live = false;
+				show(null);
+				onQueue(null);
+				return;
+			}
+			onQueue(list);
 			const fresh = list.some((item) => !seen.has(item.key));
 			for (const item of list) seen.add(item.key);
 			items = list;
@@ -182,8 +199,10 @@ export function createOldestMover({
 			}
 			settle();
 		},
-		pause() {
+		pause(keepList = false) {
 			live = false;
+			show(null);
+			if (!keepList) onQueue(null);
 		},
 		seek() {
 			seeking = true;
@@ -197,11 +216,12 @@ export function createOldestMover({
 			if (seeking) settle();
 		},
 		tap() {
-			if (!seeking) return;
+			if (!live) return;
+			seeking = true;
 			tapped = true;
 			settle();
 		},
-		target,
+		target: () => live ? target() : null,
 		seeking: () => seeking
 	};
 }
@@ -229,7 +249,13 @@ export function followQueue(
 ) {
 	let source: SourceLike | null = null;
 	let retry: ReturnType<typeof setTimeout> | null = null;
+	let reconnect: ReturnType<typeof setTimeout> | undefined;
+	const cancelReconnect = () => {
+		clearTimeout(reconnect);
+		reconnect = undefined;
+	};
 	const close = () => {
+		cancelReconnect();
 		if (retry !== null) clearTimeout(retry);
 		retry = null;
 		source?.close();
@@ -242,14 +268,21 @@ export function followQueue(
 		source = current;
 		current.addEventListener('message', (event) => {
 			if (source !== current) return;
+			cancelReconnect();
 			try {
 				mover.update(JSON.parse(String(event.data)));
 			} catch {
-				// An answer that is no JSON changes nothing.
+				mover.pause();
 			}
 		});
 		current.addEventListener('error', () => {
-			if (source !== current || current.readyState !== 2) return;
+			if (source !== current) return;
+			if (current.readyState !== 2) {
+				// Keep the last badges, but never move on a stale queue.
+				mover.pause(true);
+				reconnect ??= setTimeout(() => mover.pause(), RETRY_MS);
+				return;
+			}
 			close();
 			retry = setTimeout(() => {
 				retry = null;

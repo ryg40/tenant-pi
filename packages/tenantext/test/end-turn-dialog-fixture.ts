@@ -18,6 +18,11 @@ export const detailed = `The notes are ready.
 - **[D]** Check the notes.
 - **[E]** *After approval:* Publish the notes.`;
 
+/** A report with one Owner row and its two context bullets. `condition` is empty or `*<condition>:* `. */
+export const decide = (condition: string) => `Work waits.\n\n---\n\n## Owner\n\n- **[A]** ${condition}Decide: Publish the notes now.
+    - The notes are the release notes of the kit.
+    - A yes publishes them.`;
+
 export function coordinator(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), "end-turn-dialog-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));

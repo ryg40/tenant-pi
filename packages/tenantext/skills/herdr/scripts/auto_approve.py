@@ -36,7 +36,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (CONTRACT, CORE_APP_HARNESS, STATE_DIR, agent_info, core_get, core_harness,  # noqa: E402
-                     core_screen, error_code, exit_codes, hc, herdr, herdr_app_pane, require_backend, screen_tail)
+                     core_screen, detect_backend, error_code, exit_codes, handoff_refusal, hc, herdr, herdr_app_pane,
+                     refuse_handoff, require_backend, require_handoff_ready, screen_tail)
 
 RULES = CONTRACT["auto_approve"]
 EXIT = exit_codes("auto_approve")
@@ -49,6 +50,10 @@ BACKENDS = CONTRACT["backend"]["names"]
 CHECK_SECONDS = 10  # after a press: how long the card may take to go
 CHECK_POLL = 0.5
 READ_SECONDS = 20  # the longest status, screen or key call
+# The final checks before each key (the caller, the claim, the status and the card) run within FRESH_SECONDS, so the
+# key acts on an authority of at most that age. A slower run is discarded and repeated, at most FRESH_TRIES times.
+FRESH_SECONDS = 1.0
+FRESH_TRIES = 3
 REQUEST_CHARS = 120
 SCREEN_LINES = 60
 SPACE_ID = re.compile(r"[^\s\x00-\x1f\x7f]{1,256}")
@@ -238,8 +243,8 @@ def pane_screen(backend, pane):
 
 def press_key(backend, pane):
     """Press the key of option 1 one time. Return (pressed, why). On herdr-core the press needs the blocked kind
-    `permission` and the app of agy at the time of the key. Herdr 1 has no such guard: answer() reads the status and
-    the card again directly before it calls this."""
+    `permission` and the app of agy at the time of the key. Herdr 1 has no such guard. On both backends answer() reads
+    the status and the card again directly before it calls this."""
     if backend == "core":
         code, data, raw = hc("keys", pane, KEY, "--if-blocked", "permission", "--if-app", "antigravity", "--json",
                              timeout=READ_SECONDS)
@@ -250,10 +255,14 @@ def press_key(backend, pane):
     return code == 0, f"exit {code}: {raw[:200]}"
 
 
-def card_stays(backend, pane, card):
-    """True when the pane is blocked and its screen shows the same card as `card`."""
+def card_stays(backend, pane, card, space=None):
+    """True when the pane is blocked and its screen shows the same card as `card`. With `space`: also only in that
+    space, with agy, and on herdr-core with the blocked kind permission, as at the approval."""
     facts = pane_facts(backend, pane)
     if facts is None or facts.get("status") != "blocked":
+        return False
+    if space is not None and (facts.get("space") != space or facts.get("harness") != "agy"
+                              or (backend == "core" and facts.get("kind") != "permission")):
         return False
     return same_card(card, parse_card(pane_screen(backend, pane)))
 
@@ -280,6 +289,54 @@ def write_log(log, entry):
     return ""
 
 
+def select_caller(ledger):
+    """The backend selection of the caller, one time before the final checks: it walks the parents of the terminal
+    (on macOS one ps call for each), so it has no short time limit. None for a ledger wait (`ledger`) that is not on
+    herdr-core; another caller exits with the refusal, as before."""
+    found = detect_backend() if ledger else require_backend("auto_approve", core=True)
+    if ledger and found["backend"] != "core":
+        return None
+    return found
+
+
+def caller_may_press(ledger, found):
+    """The caller check of this helper before each key, the retry too, whatever a callback of the caller checks: a
+    watcher that started before an update of this folder imports this file at its first card, and its old callback
+    checks only its claim. `found` is the result of select_caller(). The calling terminal is read again, because the
+    selection walks the parents of the terminal after it reads it, and the handoff check uses that fresh read. A
+    ledger wait (`ledger`) gets False on a refusal, so its wait ends with exit 4; another caller exits with the
+    refusal, as before."""
+    live = None
+    if found["backend"] == "core":
+        state, live = core_get(found.get("terminal"), timeout=READ_SECONDS)
+        if (state != "ok" or live.get("state") != "live"
+                or live.get("created_ms") != (found.get("record") or {}).get("created_ms")):
+            if not ledger:
+                refuse_handoff(("err", "Cannot verify the handoff: the calling terminal cannot be read again or changed."
+                                       " No key was sent."), "auto_approve")
+            return False
+        found = dict(found, record=live)
+    refusal = handoff_refusal(found, remember=not ledger, live=live)
+    if refusal and not ledger:
+        refuse_handoff(refusal, "auto_approve")
+    return refusal is None
+
+
+def final_checks(may_act, backend, pane, card, space, clock=time.monotonic):
+    """The checks directly before a key: "stays" (press now), "changed" (the status or the card changed), "refused" (the
+    switch, the caller or the claim: may_act) or "slow". Each read can take up to READ_SECONDS, and the owner can
+    turn the switch off, or the caller or its task can end, during a read. So a run that takes longer than FRESH_SECONDS is discarded and the checks run again, at most FRESH_TRIES
+    times; then "slow", and no key goes out."""
+    for _ in range(FRESH_TRIES):
+        start = clock()
+        if not may_act():
+            return "refused"
+        stays = card_stays(backend, pane, card, space)
+        if clock() - start <= FRESH_SECONDS:
+            return "stays" if stays else "changed"
+    return "slow"
+
+
 def answer(pane, backend, sleep=time.sleep, clock=time.monotonic, *, may_press=None):
     """One check of a blocked pane. Return (outcome, line).
 
@@ -302,24 +359,52 @@ def answer(pane, backend, sleep=time.sleep, clock=time.monotonic, *, may_press=N
     card = parse_card(pane_screen(backend, pane))
     if card is None:
         return "blocked", f"{LINE} not answered: the screen is not an agy permission card."
+    # watch.py can also call answer directly. Before each key this helper checks the caller, and a ledger wait
+    # (may_press) also its claim: a refusal there gives "blocked" (exit 4 of the wait), never the exit 2 of a refused
+    # command.
+    ledger = may_press is not None
+    found = select_caller(ledger)
+    if found is None:
+        return "blocked", None
+
+    def may_act():
+        # Every authority of the key, again in each timed run of final_checks: the switch of the space (off or
+        # unreadable: no key), the caller (role, generation, handoff) and the claim of a ledger wait. card_stays then
+        # checks the status, the space, the harness, the kind and the card.
+        return is_on(backend, space) and caller_may_press(ledger, found) and (not ledger or may_press(space))
+
+    if not may_act():  # a refused caller writes no log
+        return "blocked", None
     try:
         os.makedirs(folder(), mode=0o700, exist_ok=True)
         log = open(log_path(), "a", encoding="utf-8")
     except OSError as exc:
         return "blocked", f"{LINE} not answered: cannot write the log {log_path()} ({exc}); no key was sent."
-    note = ""
+    note, sent = "", 0
     try:
         for _ in range(MAX_PRESSES):
-            if backend != "core" and not card_stays(backend, pane, card):
+            # After the first key the retry can fail: the line then says that the first key went out.
+            nokey = "no key was sent" if not sent else "the first key went out, and no second key was sent"
+            # Each key, the first too: the switch, the caller and the claim, then the card, then the key at once
+            # (final_checks).
+            # The log and the backend selection have no short time limit, so they come before these checks. The
+            # herdr-core key checks only the kind of the card, not which card it is.
+            final = final_checks(may_act, backend, pane, card, space, clock)
+            if final == "refused":
+                return "blocked", (f"{LINE} {nokey}: the switch, the caller or the claim refused the retry.{note}"
+                                   if sent else None)
+            if final == "slow":
+                return "blocked", (f"{LINE} not answered: the checks before the key took longer than {FRESH_SECONDS} s "
+                                   f"{FRESH_TRIES} times; {nokey}.{note}")
+            if final == "changed":
                 pressed, why = False, "the status or the card changed before the key"
-            elif may_press is not None and not may_press(space):
-                return "blocked", None
             else:
                 pressed, why = press_key(backend, pane)
             if not pressed:
                 if not card_stays(backend, pane, card):
-                    return "moved", f"{LINE} no key was sent: the pane left the card before the press ({why}).{note}"
-                return "blocked", f"{LINE} not answered: the press of option 1 was refused ({why}).{note}"
+                    return "moved", f"{LINE} {nokey}: the pane left the card before the press ({why}).{note}"
+                return "blocked", f"{LINE} not answered: the press of option 1 was refused ({why}); {nokey}.{note}"
+            sent += 1
             note = write_log(log, {"time": now_text(), "backend": backend, "space": space, "pane": pane,
                                    "harness": "agy", "kind": card["kind"], "request": card["request"]}) or note
             if card_gone(backend, pane, card, sleep, clock):
@@ -434,6 +519,7 @@ def do_answer(opts):
     if not pane or pane.startswith("-"):
         usage("answer needs --pane <pane-id>")
     found = require_backend("auto_approve", core=True)
+    require_handoff_ready(found, "auto_approve")
     outcome, line = answer(pane, found["backend"])
     if line:
         print(line)
@@ -450,6 +536,8 @@ def main(argv=None):
     if command not in commands:
         usage(f"unknown command {command!r}")
     run, valued = commands[command]
+    if command in ("on", "off"):
+        require_handoff_ready(require_backend("auto_approve", core=True), "auto_approve")
     run(parse(rest, valued))
 
 

@@ -7,6 +7,38 @@ import subprocess
 import tempfile
 
 HARNESSES = ("claude", "pi", "agy")
+
+
+def edition_harnesses(here=None):
+    """The harnesses of this kit edition, in the order of HARNESSES: pi, and claude and agy when the herdr skill holds
+    their marker file `scripts/harness_claude.py` or `scripts/harness_agy.py` (the rule of
+    packages/servr/server/edition.py). The core edition has neither. The kit nests this skill below coordinator-skills;
+    the Claude Code plugin puts the skills side by side. Without a herdr skill beside, each harness stays."""
+    here = os.path.dirname(os.path.realpath(__file__)) if here is None else here
+    skill = os.path.dirname(here)
+    for root in (os.path.dirname(skill), os.path.dirname(os.path.dirname(skill))):
+        scripts = os.path.join(root, "herdr", "scripts")
+        if os.path.isdir(scripts):
+            return tuple(one for one in HARNESSES
+                         if one == "pi" or os.path.isfile(os.path.join(scripts, f"harness_{one}.py")))
+    return HARNESSES
+
+
+EDITION_HARNESSES = edition_harnesses()
+
+
+def harness_options(*extra):
+    """The options that name a harness of this edition, for a message: `--harness pi, --harness claude or ...`."""
+    words = [f"--harness {one}" for one in ("pi", "claude", "agy") if one in EDITION_HARNESSES] + list(extra)
+    return ", ".join(words[:-1]) + " or " + words[-1] if len(words) > 1 else words[0]
+
+
+def edition_harness(harness):
+    """The harness, or a refusal with exit 2 when this kit edition lacks it. Each script calls it before its first
+    read or write of a file of the harness, also for a harness that it detected."""
+    if harness is not None and harness not in EDITION_HARNESSES:
+        raise Stop(2, f"the harness {harness} is not part of this kit edition: use {harness_options()}")
+    return harness
 # The agent names of a Herdr record for each harness. herdr-core names an agy pane `antigravity`.
 HERDR_NAMES = {"claude": "claude", "pi": "pi", "agy": "agy", "antigravity": "agy"}
 # The two forms of the report, the default first. `REPORT.md` gives the compact form, `DETAILED.md` the detailed form.

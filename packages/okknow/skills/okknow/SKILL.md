@@ -13,16 +13,19 @@ Use the first path that works.
 
 | Order | Path | How |
 |---|---|---|
-| 1 | MCP server `okknow` | Claude Code: tools `mcp__okknow__<tool>`. Pi: in a `codemode` script, `await tools.mcp__okknow__<tool>({...})`; a call resolves to a `CallToolResult` (read the text of `content`, check `isError`) or rejects with an `Error`. Omit the `cwd` argument. |
+| 1 | MCP server `okknow` in Claude Code | Tools `mcp__okknow__<tool>`. Omit the `cwd` argument. | <!-- edition:full-line -->
+| 1 | MCP server `okknow` in Pi | In a `codemode` script, `await tools.mcp__okknow__<tool>({...})`; a call resolves to a `CallToolResult` (read the text of `content`, check `isError`) or rejects with an `Error`. Omit the `cwd` argument. |
 | 2 | CLI `okknow` | `okknow read <doc>`, `ls <dir>`, `search <query>`, `write <doc> <file> --summary ...`, `asset put <file> <dest>`, `doctor`. When `okknow` is not on `PATH`, run `~/.local/bin/okknow`. |
 | Never | Write, edit, move, or delete files in the content directory of the server | Writes bypass the collaboration server, lose attribution, and conflict with open editors. |
 | Never | `ok mcp`, `ok start` or `npx @inkeep/open-knowledge` against the content directory of a running server | OK allows one server process per project. |
 
+<!-- edition:full -->
 Claude Code has the MCP server only after a step of the user; the kit installer does not add it. Until then, a Claude Code session uses path 2. Run this step in a shell with `CLAUDE_CONFIG_DIR` unset:
 
 ```sh
 claude mcp add-json -s user okknow "{\"type\":\"http\",\"url\":\"$(~/.local/bin/okknow origin)/mcp\",\"headersHelper\":\"$HOME/.local/bin/okknow --json auth-header\"}"
 ```
+<!-- /edition:full -->
 
 Credentials come from `OPENKNOWLEDGE_USERNAME` and `OPENKNOWLEDGE_PASSWORD` at run time. Do not print, copy, or pass them. Do not run `okknow auth-header`; it exists only for the agent harness.
 

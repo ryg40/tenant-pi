@@ -156,7 +156,7 @@ def export_publish_set(root, commit, edition, destination):
         raise ScanError(f"cannot read tracked files at {commit[:8]}")
     try:
         paths = publish_files(tracked, root=root, ref=commit, edition=edition)
-        tree = snapshot_tree(root, paths, commit)
+        tree = snapshot_tree(root, paths, commit, edition)
     except (Invalid, SystemExit, subprocess.CalledProcessError, OSError) as exc:
         raise ScanError(f"cannot build {edition} publish set at {commit[:8]}: {exc}") from exc
     try:

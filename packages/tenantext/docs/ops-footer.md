@@ -14,7 +14,7 @@ All rows are the Pi footer below the editor. Layout v4 sets no widget. In layout
 | 2 Model | `example-provider/example-model · high` on the left: provider muted, model in text weight, thinking level bold. Usage and costs stay on the right | From 40 columns |
 | 3 Location and repository | Directory name, branch, original `pwd`, changed `cwd`, and Git facts on the left. Right: agent state, `queued`, duration, session name, `@host`, and the `/ops-footer report` hint (on a narrow row its short cue `report`) | From 40 columns |
 | 4 Context bar | Proportional `sys`, `prompt`, `assistant`, `think`, `tools`, and `free` blocks; threshold markers; totals inside the bar | Always |
-| 5 and later: Quota | One row per provider family: all Codex accounts (`Codex1 · Codex2 · ...`) on one row, then one row for each Claude account, then `Copilot`, `Google`, `Antigravity` and `OpenRouter`. A Copilot-only machine has one Copilot row | When quotas exist and the row budget permits |
+| 5 and later: Quota | One row per provider family: all Codex accounts (`Codex1 · Codex2 · ...`) on one row, then one row for each Claude account, then `Copilot`, `Google` and `OpenRouter` (see [Quota rows](#quota-rows)). A Copilot-only machine has one Copilot row | When quotas exist and the row budget permits |
 | Right of the quota rows: Memory | OpenViking connectivity and activity; LLM Wiki status, assigned model, and manual capture advice below it; OpenKnowledge (okknow) state and activity below that; the servr state below OpenKnowledge. In layout v3 this place is directly below the costs | When an integration is present or the `servr` CLI reports a state |
 | Last: Services and alerts | Failed or stale services, MCP problems, pending prompts, blocked work, reviews, deployments, flagged output, footer conflict | When it has content |
 
@@ -60,18 +60,34 @@ An alert appears only for actionable or threshold-crossed state. Steady healthy 
 
 ### Quota rows
 
-Each provider family has one row, except Claude: all Codex accounts on one row, then one row for each Claude account, then one row each for `Copilot`, `Google`, `Antigravity` and `OpenRouter`. The families keep the identity order below. On a row with two or more accounts, the accounts stand in identity order with ` · ` between them:
+Each provider family has one row, except Claude: all Codex accounts on one row, then one row for each Claude account, then one row each for `Copilot`, `Google` and `OpenRouter`.
+`Google` and `Antigravity` are one family: Google AI Ultra and Antigravity share the `Google` row. <!-- edition:full-line -->
+The families keep the identity order below. On a row with two or more accounts, the accounts stand in identity order with ` · ` between them:
 
 ```text
 Codex1   [7d 80%] ↺ 6d 5h  end 10-05 · Codex2 [7d 60%] ↺ 5d 5h  ◂ routed · Codex3 [7d 45%] ↺ 2d 5h
-Claude1* [7d 41%]   ↺ 4d 5h   [fable 78%] ↺ 4d 5h
-Claude2  [7d 70%]   ↺ 4d 5h   [fable 90%] ↺ 4d 5h
-Claude3  [⚠ 7d 20%] ↺ 4d 5h   [fable 50%] ↺ 4d 5h
+Claude   [7d 41%] ↺ 4d 5h   [fable 78%] ↺ 4d 5h
 Copilot  [premium 83%] ↺ 8d 17h
 Google   [month 99.9%] ↺ 15d 6h
 ```
 
+<!-- edition:full -->
+With an `agy` sign-in, Antigravity shares the `Google` row:
+
+```text
+Google   [month 99.9%] ↺ 15d 6h · Antigravity [Gemini 7d 72%] ↺ 5d 1h [Claude 7d 78%] ↺ 4d 20h
+```
+
+With the account store of `claude-account` (see [Claude accounts](claude-accounts.md#meters)), each Claude account has a row of its own, the Claude stack:
+
+```text
+Claude1* [7d 41%]   ↺ 4d 5h   [fable 78%] ↺ 4d 5h
+Claude2  [7d 70%]   ↺ 4d 5h   [fable 90%] ↺ 4d 5h
+Claude3  [⚠ 7d 20%] ↺ 4d 5h   [fable 50%] ↺ 4d 5h
+```
+
 The Claude accounts stand one below the other, so their chips line up in columns: the first chip, its reset and the second chip. With full account labels, the minimum chip width is ten cells. With short labels, it can drop to eight. Color chips always use at least the minimum width. Without color, the footer pads each chip before a later chip to that width when the row has room. With full labels, `[7d 41%]` and `[⚠ 7d 20%]` then take the same width. A chip wider than the minimum, for example `[✗ sonnet 10%]`, moves the later chips of its row, with and without color. One Claude account takes one row, as before. The stack has no setting. When the row budget cannot hold the stack, the Claude accounts share one row again; see [Row budget for quota rows](#row-budget-for-quota-rows).
+<!-- /edition:full -->
 
 Each account keeps its label, its chips, its resets, its period end and its marks (`no login`, `✗ error`, `*`, `◂ routed`). An account without windows and without an error takes no place, except a configured Codex account that has no login.
 
@@ -79,7 +95,13 @@ The first account of each row pads its label to one width, and pads a relative r
 
 A shared row that is wider than the terminal continues on the next row. The row breaks only between two accounts, so no chip is cut. Each account has the form that it has alone on a row of that width: a break never makes the form of an account shorter. Only the period end changes: on a row with two or more accounts it has its short form, see [Subscription period end](#subscription-period-end). A new family always starts a new row.
 
-Accounts appear in identity order: Codex accounts (`Codex1`, then `Codex2`, then later Codex accounts), then Claude accounts, then `Copilot` (short form `CP`), then `Google`, then `Antigravity` (short form `AG`), then `OpenRouter` (short form `OR`). Without an account store of `claude-account`, the Claude account is `Claude` (short form `CL`). With that store, the Claude accounts are `Claude1`, `Claude2` and `Claude3` (short forms `CL1`, `CL2`, `CL3`), and `*` marks the active account; see [Claude accounts](claude-accounts.md#meters). An account appears only when this machine has it: a Codex account needs a `tokenFile` or a stored login, a Claude account needs an Anthropic login that gives a reading, Copilot needs a credential the usage endpoint accepts, Google needs a Pi `google-ai-ultra` login, Antigravity needs `agy` on the `PATH` with an account sign-in (see [Antigravity limits](#antigravity-limits)), and OpenRouter needs an API key with a budget limit (see [OpenRouter money left](#openrouter-money-left)). The `Antigravity` row shows two weekly chips: `Gemini 7d` from the first group of `agy` whose name starts with `Gemini` ("Gemini Models"), and `Claude 7d` from the first group whose name starts with `Claude` ("Claude and GPT models"). Five-hour buckets are left out; other groups show only in `/ops-footer report`. Severity, remaining quota, reset time, route, and refresh order never reorder accounts. Every window of an account follows its name.
+Accounts appear in identity order: Codex accounts (`Codex1`, then `Codex2`, then later Codex accounts), then Claude accounts, then `Copilot` (short form `CP`), then `Google`, then `OpenRouter` (short form `OR`).
+`Antigravity` (short form `AG`) stands between `Google` and `OpenRouter`. <!-- edition:full-line -->
+The Claude account is `Claude` (short form `CL`).
+With the account store of `claude-account`, the Claude accounts are `Claude1`, `Claude2` and `Claude3` (short forms `CL1`, `CL2`, `CL3`), and `*` marks the active account; see [Claude accounts](claude-accounts.md#meters). <!-- edition:full-line -->
+An account appears only when this machine has it: a Codex account needs a `tokenFile` or a stored login, a Claude account needs an Anthropic login that gives a reading, Copilot needs a credential the usage endpoint accepts, Google needs a Pi `google-ai-ultra` login, and OpenRouter needs an API key with a budget limit (see [OpenRouter money left](#openrouter-money-left)).
+Antigravity needs `agy` on the `PATH` with an account sign-in (see [Antigravity limits](#antigravity-limits)). The `Antigravity` row shows two weekly chips: `Gemini 7d` from the first group of `agy` whose name starts with `Gemini` ("Gemini Models"), and `Claude 7d` from the first group whose name starts with `Claude` ("Claude and GPT models"). Five-hour buckets are left out; other groups show only in `/ops-footer report`. <!-- edition:full-line -->
+Severity, remaining quota, reset time, route, and refresh order never reorder accounts. Every window of an account follows its name.
 
 | Chip | Fill | Text |
 | --- | --- | --- |
@@ -110,9 +132,11 @@ The report keeps every date that a row drops, see [Detailed report](#detailed-re
 
 #### Row budget for quota rows
 
-`maximumRows` is the row budget. The location row, the bar and the model row always stay, so the other rows share `maximumRows` minus 3. The default is 8, so the three fixed rows leave five rows for the quota, memory and services rows. A family row counts as one row, also when it holds three accounts. A family row that continues on a next row counts one row for each line. Each row of the Claude stack counts as one row, so three Claude accounts take two rows more than one shared Claude row. This is not a limit on the accounts: a machine can have more accounts than rows, and the rules below choose the accounts that stay.
+`maximumRows` is the row budget. The location row, the bar and the model row always stay, so the other rows share `maximumRows` minus 3. The default is 8, so the three fixed rows leave five rows for the quota, memory and services rows. A family row counts as one row, also when it holds three accounts. A family row that continues on a next row counts one row for each line.
+Each row of the Claude stack counts as one row, so three Claude accounts take two rows more than one shared Claude row. <!-- edition:full-line -->
+This is not a limit on the accounts: a machine can have more accounts than rows, and the rules below choose the accounts that stay.
 
-The Claude stack stays only when all its rows fit: every account, every memory row and the services alert row that `maximumRows` allows. Else the Claude accounts share one row, as with no stack, and the rules below apply to that row. So the stack never drops an account, a memory row or the services alert row. A stack that fits can still hide an alert window or the route error, for example when a Claude row beside the memory stack takes a narrower form. Then the shared Claude row takes its place when it also fits whole and shows an alert that the stack hides. Else the stack stays and the directory row shows `/ops-footer report`. With the default 8, the Codex row, three Claude rows and the Copilot row take the five rows. At 120 columns the memory rows stand beside them. When the memory rows need rows of their own, or the Codex row continues on a next row, the stack does not fit and the Claude accounts share one row.
+The Claude stack stays only when all its rows fit: every account, every memory row and the services alert row that `maximumRows` allows. Else the Claude accounts share one row, as with no stack, and the rules below apply to that row. So the stack never drops an account, a memory row or the services alert row. A stack that fits can still hide an alert window or the route error, for example when a Claude row beside the memory stack takes a narrower form. Then the shared Claude row takes its place when it also fits whole and shows an alert that the stack hides. Else the stack stays and the directory row shows `/ops-footer report`. With the default 8, the Codex row, three Claude rows and the Copilot row take the five rows. At 120 columns the memory rows stand beside them. When the memory rows need rows of their own, or the Codex row continues on a next row, the stack does not fit and the Claude accounts share one row. <!-- edition:full-line -->
 
 When the quota rows do not fit, these rules apply:
 
@@ -136,7 +160,9 @@ Reset times are never raw ISO text. Every window shows a relative reset, such as
 
 Each account picks its own form for the width of its row. Candidates run from full account names with resets to short names (`C1`, `CL2`), then one window. Narrow forms prefer an alert window. Usage on the location row never displaces a quota chip.
 
-`◂ routed` follows the account that served the last gateway response. The mark needs an account name in the account header of that response: `llm_provider-x-codex-account` through the gateway, or `X-Codex-Account` from a direct connection to the router. Only the quota router of the gateway sends it; the default gateway routes send none, so the mark does not show (see [Codex routing](codex-routing.md#local-status)). Not verified: the mark after a live request through the gateway and the router. `route ✗` marks routing failure and `stale` marks an expired snapshot. Both follow the routed account, else the last Codex account that has a login, else the last Codex account. With no Codex account on the rows, `stale` follows the last account. On a narrow row the short form of the Codex account (`C2 ...`) can leave out `route ✗`; then the directory row shows `/ops-footer report`. A quota reading expires at its lifetime, and not before two poll periods plus 33 seconds: the footer asks each source one time in a poll period, so one late or skipped poll shows no `stale`. The 33 seconds are 30 seconds for one fetch and a margin of 3 seconds. The Codex collection stops after 16 seconds, and a Claude or Copilot probe stops at its first request that times out (15 and 10 seconds). With the default `healthPollSeconds` of 60 the floor is 153 seconds. When the refresh stops, `stale` shows at the larger of the lifetime and the floor: 153 seconds after the last Codex reading with the default settings. Known limit: when the poll time of the Claude or Copilot source is equal to `healthPollSeconds`, a probe that takes over 33 seconds longer than the probe before it shows `stale` for some seconds. The Claude row, the Copilot row and the `Antigravity` row never carry the Codex route. When no Codex account is on the rows, for example because the row budget drops all of them, no row shows the route: `+N` counts the dropped accounts, and a route error adds `/ops-footer report`, or its cue `report`, to the directory row. The `route:` line of the report keeps the route. Routing with no selected account and no failure shows nothing.
+`◂ routed` follows the account that served the last gateway response. The mark needs an account name in the account header of that response: `llm_provider-x-codex-account` through the gateway, or `X-Codex-Account` from a direct connection to the router. Only the quota router of the gateway sends it; the default gateway routes send none, so the mark does not show (see [Codex routing](codex-routing.md#local-status)). Not verified: the mark after a live request through the gateway and the router. `route ✗` marks routing failure and `stale` marks an expired snapshot. Both follow the routed account, else the last Codex account that has a login, else the last Codex account. With no Codex account on the rows, `stale` follows the last account. On a narrow row the short form of the Codex account (`C2 ...`) can leave out `route ✗`; then the directory row shows `/ops-footer report`. A quota reading expires at its lifetime, and not before two poll periods plus 33 seconds: the footer asks each source one time in a poll period, so one late or skipped poll shows no `stale`. The 33 seconds are 30 seconds for one fetch and a margin of 3 seconds. The Codex collection stops after 16 seconds, and a Claude or Copilot probe stops at its first request that times out (15 and 10 seconds). With the default `healthPollSeconds` of 60 the floor is 153 seconds. When the refresh stops, `stale` shows at the larger of the lifetime and the floor: 153 seconds after the last Codex reading with the default settings. Known limit: when the poll time of the Claude or Copilot source is equal to `healthPollSeconds`, a probe that takes over 33 seconds longer than the probe before it shows `stale` for some seconds. The Claude row and the Copilot row never carry the Codex route.
+The `Antigravity` row does not carry it either. <!-- edition:full-line -->
+When no Codex account is on the rows, for example because the row budget drops all of them, no row shows the route: `+N` counts the dropped accounts, and a route error adds `/ops-footer report`, or its cue `report`, to the directory row. The `route:` line of the report keeps the route. Routing with no selected account and no failure shows nothing.
 
 Whole rows move between layouts. Agent facts stay on the right of the directory row; usage and costs stay on the right of the model row.
 In layout v3, Pi keeps widgets above the editor in the order extensions add them. A widget that another extension adds later can sit between the bar and the editor. Layout v4 has no widget, so this does not apply.
@@ -345,7 +371,6 @@ The default file is `~/.pi/agent/ops-footer/settings.json`. `PI_CODING_AGENT_DIR
   "showHealthyServices": false,
   "showUnavailableOptionalSources": false,
   "showServr": true,
-  "antigravityUsage": "auto",
   "openrouterUsage": "auto",
   "healthUrls": {}
 }
@@ -353,15 +378,20 @@ The default file is `~/.pi/agent/ops-footer/settings.json`. `PI_CODING_AGENT_DIR
 
 `placement` describes the footer location below the editor. Layout v4, the default, puts every row there. Layout v3 also adds the directory and bar widget above the editor; the setting does not move it.
 
+<!-- edition:full -->
 `antigravityUsage` is `"auto"` (the default), `"on"` or `"off"`:
 
 - `"auto"`: the footer runs `agy` only when the sign-in file `~/.gemini/antigravity-cli/antigravity-oauth-token` exists. A computer that keeps the `agy` sign-in in a keyring (a desktop, the Mac) can have no such file: it shows no row until you set `"on"`.
 - `"on"`: the footer runs `agy` without the file check. The back-off of [Antigravity limits](#antigravity-limits) still applies.
 - `"off"`: the footer shows no row and starts no `agy` process.
+<!-- /edition:full -->
 
-`openrouterUsage` defaults to `"off"` in `tenant-pi-core` and `"auto"` in `tenant-pi`. Both the Pi footer and the Claude Code status line use this default. A saved value takes precedence, even if an earlier version wrote it. `"auto"` shows the `OpenRouter` row when a key exists (see [OpenRouter money left](#openrouter-money-left)). `"off"` shows no row and sends no request. There is no `"on"`: without a key the footer has nothing to ask.
+`openrouterUsage` defaults to `"off"` in `tenant-pi-core` and `"auto"` in `tenant-pi`. The Pi footer uses this default.
+The Claude Code status line uses it too. <!-- edition:full-line -->
+A saved value takes precedence, even if an earlier version wrote it. `"auto"` shows the `OpenRouter` row when a key exists (see [OpenRouter money left](#openrouter-money-left)). `"off"` shows no row and sends no request. There is no `"on"`: without a key the footer has nothing to ask.
 
-`timeZone` is an IANA time zone name, for example `"America/New_York"`. Every date and time that the footer and its report show uses it: the period ends, the reset times of the report and the local times of the report lines. The ISO times of the report stay in UTC. With no value, or an empty one, the times stay in the system zone. A name that the runtime does not know also gives the system zone; it never hides the footer. The [Claude Code status line](../README.md#claude-code-status-line) and the `agy` status line take `timeZone` from the footer settings of their Pi profile, else from `~/.pi/agent/ops-footer/settings.json`. An unknown name in the file that sets it gives the system zone.
+`timeZone` is an IANA time zone name, for example `"America/New_York"`. Every date and time that the footer and its report show uses it: the period ends, the reset times of the report and the local times of the report lines. The ISO times of the report stay in UTC. With no value, or an empty one, the times stay in the system zone. A name that the runtime does not know also gives the system zone; it never hides the footer.
+The [Claude Code status line](claude-code.md#claude-code-status-line) and the `agy` status line take `timeZone` from the footer settings of their Pi profile, else from `~/.pi/agent/ops-footer/settings.json`. An unknown name in the file that sets it gives the system zone. <!-- edition:full-line -->
 
 `minimumRows` pads with blank rows only when the content has fewer rows. The default of 1 never pads.
 
@@ -496,7 +526,9 @@ Stale quotas show `stale`. Unavailable windows show `n/a` on a dim chip. Reset t
 
 ### Anthropic limits
 
-The footer consumes `tenantext:anthropic:status` from `anthropic-usage` and requests `tenantext:anthropic:refresh` with the Codex refresh. The adapter accepts only the window labels `7d`, `opus`, `sonnet`, and `fable`, numeric percents, an ISO reset time, the source ids `claude-code` and `pi`, and the plan values `free`, `pro`, `max`, `team`, and `enterprise`. An `absent` snapshot, or a snapshot with no valid window, removes the `Claude` group. An `unknown` snapshot holds the last good reading after a failed request: the row stays and shows no error chip. The detailed report adds `ANTHROPIC` freshness, the source, the plan, and each window with its reset time. See [Anthropic usage](anthropic-usage.md).
+The footer consumes `tenantext:anthropic:status` from `anthropic-usage` and requests `tenantext:anthropic:refresh` with the Codex refresh. The adapter accepts only the window labels `7d`, `opus`, `sonnet`, and `fable`, numeric percents, an ISO reset time, the source id `pi`, and the plan values `free`, `pro`, `max`, `team`, and `enterprise`.
+It also accepts the source id `claude-code`. <!-- edition:full-line -->
+An `absent` snapshot, or a snapshot with no valid window, removes the `Claude` group. An `unknown` snapshot holds the last good reading after a failed request: the row stays and shows no error chip. The detailed report adds `ANTHROPIC` freshness, the source, the plan, and each window with its reset time. See [Anthropic usage](anthropic-usage.md).
 
 ### Copilot limits
 
@@ -509,6 +541,7 @@ The footer requests `tenantext:google-ultra:refresh` with the other meters.
 The Google row shows the age of readings from five minutes onward. It shows `unknown` after an error or at reset.
 The usual minimum lifetime does not apply to this row.
 
+<!-- edition:full -->
 ### Antigravity limits
 
 The footer runs `agy -p "/usage" --output-format json` itself: no shell, a time limit of 15 seconds and a small output limit. The command is a read-only slash command of print mode: it starts no agent turn, uses no quota and saves no conversation. The footer reads only `command.data.groups[]`: each group's `name`, and each bucket's `window` (`5h` or `weekly`), `remaining_fraction` (0 to 1) and `reset_time` (ISO 8601). The bucket `weekly` gives the `7d` window; a `5h` bucket is left out. The remaining percent is `remaining_fraction` times 100. The row has two pools, each with the pool name in front of the window: the first group whose name starts with `Gemini` gives `Gemini 7d`, and the first group whose name starts with `Claude` ("Claude and GPT models") gives `Claude 7d`. A later `Gemini` group is left out. Each group that is not the Gemini group also goes to the detailed report, as an `ANTIGRAVITY` line. An alert names its pool, for example `Antigravity Claude 7d 20%`.
@@ -527,6 +560,7 @@ During the back-off no session of the computer runs `agy`, also with `"on"`: no 
 The Pi sessions of one computer share one reading in `$XDG_CACHE_HOME/claude-pi-footer/antigravity-usage.json` (default `~/.cache/claude-pi-footer/antigravity-usage.json`), with the rules of the [shared reading of the Claude meter](anthropic-usage.md#shared-reading). Before a run, the session writes its claim time to `attemptAt`. A run happens only when the last claim of any session is 5 minutes old or older; until then the session takes the last reading from the file. A session that finds a claim younger than 20 seconds and no reading asks the file again after 20 seconds; that is one file read, not a run. Each session asks one poll period and 2 seconds after the start of its last ask, with one run at a time. The file has mode `600` and holds only the times, the back-off, the group names, the percents and the reset times. It holds no account name or address. When the cache folder cannot be written, no claim is shared, and each session runs `agy` one time in 5 minutes.
 
 When the row is missing, `/ops-footer report` gives one `ANTIGRAVITY not shown` line with the reason: `agy` not on the `PATH`, no sign-in file (with the hint to set `antigravityUsage` to `"on"` on a computer with a keyring), the back-off with its end time, the API-key sign-in, or the setting `off`. The line holds no text of the payload.
+<!-- /edition:full -->
 
 ### OpenRouter money left
 
@@ -541,7 +575,9 @@ The key comes from the environment variable `OPENROUTER_API_KEY`, then from the 
 - A failed request or an unknown shape: the last reading stays until its lifetime of 15 minutes ends, then the row shows `stale`.
 - No answer from the credits endpoint: the chip shows the limit left.
 
-The Pi sessions of one computer share one reading in `$XDG_CACHE_HOME/claude-pi-footer/openrouter-usage.json` (default `~/.cache/claude-pi-footer/openrouter-usage.json`), with the claim rules of the [Antigravity reading](#antigravity-limits): one request pair in 5 minutes for every session. A claim of another session that has no reading yet and is younger than 20 seconds may still run; the session asks again after 20 seconds. A reading whose reset time has passed since the last claim is due at once. The file has mode `600` and holds the times, a 16-digit SHA-256 prefix of the key, the limit, the spend, the reset interval and time, and the balance. A session whose key has another hash does not use the reading and asks for its own. When the row is missing, `/ops-footer report` gives one `OPENROUTER not shown` line with the reason.
+The Pi sessions of one computer share one reading in `$XDG_CACHE_HOME/claude-pi-footer/openrouter-usage.json` (default `~/.cache/claude-pi-footer/openrouter-usage.json`). Before a request pair, a session writes its claim time to the file. A request pair runs only when the last claim of any session is 5 minutes old or older, so one request pair runs in 5 minutes for every session.
+These are the claim rules of the [Antigravity reading](#antigravity-limits). <!-- edition:full-line -->
+A claim of another session that has no reading yet and is younger than 20 seconds may still run; the session asks again after 20 seconds. A reading whose reset time has passed since the last claim is due at once. The file has mode `600` and holds the times, a 16-digit SHA-256 prefix of the key, the limit, the spend, the reset interval and time, and the balance. A session whose key has another hash does not use the reading and asks for its own. When the row is missing, `/ops-footer report` gives one `OPENROUTER not shown` line with the reason.
 
 ### Context ownership
 

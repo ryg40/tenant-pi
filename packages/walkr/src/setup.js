@@ -5,6 +5,18 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+/** The herdr skill of the tenant-pi kit when this Walkr is the package packages/walkr of a kit clone, else null. */
+const KIT_HERDR_SCRIPTS = path.basename(path.resolve(here, "..", "..")) === "packages"
+  ? path.resolve(here, "..", "..", "tenantext", "skills", "herdr", "scripts") : null;
+
+/**
+ * True when the skills go to Claude Code too. A Walkr clone outside the kit always installs for Claude Code. In a kit
+ * clone, the kit edition decides by its rule (packages/servr/server/edition.py): Claude Code only when the herdr skill
+ * holds harness_claude.py, so the core edition writes nothing below .claude.
+ */
+export function claudeEdition(scripts = KIT_HERDR_SCRIPTS) {
+  return scripts === null || !fs.existsSync(scripts) || fs.existsSync(path.join(scripts, "harness_claude.py"));
+}
 
 function posixQuote(value) {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -262,6 +274,7 @@ function preflightDiscovery(root, context, includeRootFiles = true, chain = new 
 /** Preflight the entire install before writes. Pi profile writes require an explicit absolute path. */
 export function installSkills(cwd, {
   global: isGlobal = false, home = os.homedir(), piAgentDir, dryRun = false,
+  claude = claudeEdition(), // false leaves out the Claude Code root (.claude), as in the core edition of the kit.
   discoveryVisitLimit = DISCOVERY_VISIT_LIMIT, // Internal and undocumented: tests lower the limit; it never rises.
 } = {}) {
   cwd = path.resolve(cwd);
@@ -269,9 +282,10 @@ export function installSkills(cwd, {
   if (piAgentDir !== undefined && (!isGlobal || !path.isAbsolute(piAgentDir))) {
     throw new Error("piAgentDir requires global: true and an explicit absolute profile path");
   }
-  const roots = isGlobal
+  const roots = (isGlobal
     ? [["Claude Code", path.join(home, ".claude")], ["Codex", path.join(home, ".codex")], ["Shared agents", path.join(home, ".agents")]]
-    : [["Claude Code", path.join(cwd, ".claude")], ["Shared agents", path.join(cwd, ".agents")]];
+    : [["Claude Code", path.join(cwd, ".claude")], ["Shared agents", path.join(cwd, ".agents")]])
+    .filter(([label]) => claude !== false || label !== "Claude Code");
   const piBase = isGlobal ? (piAgentDir === undefined ? undefined : path.resolve(piAgentDir)) : path.join(cwd, ".pi");
   const sharedBase = roots.at(-1)[1];
   const plans = new Map(roots.map(([label, base]) => [base, { label, files: new Map() }]));

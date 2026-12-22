@@ -3,7 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
-import { SKILL_NAMES, installSkills, readSkill } from "../src/setup.js";
+import { SKILL_NAMES, installSkills as installForEdition, readSkill } from "../src/setup.js";
+
+// The tests cover the Claude Code root too: in the core edition of the kit, the default leaves it out.
+const installSkills = (cwd, options = {}) => installForEdition(cwd, { claude: true, ...options });
 import { tmpRoot } from "./tmp-root.js";
 
 const repository = path.resolve(import.meta.dirname, "..");

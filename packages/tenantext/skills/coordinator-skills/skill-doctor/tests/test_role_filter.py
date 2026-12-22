@@ -57,5 +57,40 @@ class PiRoleFilterTest(unittest.TestCase):
         self.assertEqual(selected, {"pi-worker"})
 
 
+
+class CoreEditionTest(unittest.TestCase):
+    def test_a_copy_without_the_marker_files_reads_no_file_of_claude_code_or_agy(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        skills = tmp / "skills"
+        shutil.copytree(SCRIPTS, skills / "skill-doctor" / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(TESTS.parents[1].parent / "herdr", skills / "herdr",
+                        ignore=shutil.ignore_patterns("tests", "__pycache__", "harness_claude.py", "harness_agy.py"))
+        home = tmp / "home"
+        session = home / ".claude" / "projects" / "demo" / "one.jsonl"
+        session.parent.mkdir(parents=True)
+        session.write_text(json.dumps({"type": "user", "sessionId": "one", "cwd": "/work/demo",
+                                       "timestamp": "2026-11-28T10:00:00Z",
+                                       "message": {"role": "user", "content": "Fix it."}}) + "\n", encoding="utf-8")
+        (home / ".claude" / "skills" / "claude-only").mkdir(parents=True)
+        (home / ".claude" / "skills" / "claude-only" / "SKILL.md").write_text("---\nname: claude-only\n---\n")
+        env = {key: value for key, value in os.environ.items() if not key.startswith(("OPENVIKING_", "CLAUDE_"))}
+        env.update({"HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"})
+        collector = skills / "skill-doctor" / "scripts" / "collect_sessions.py"
+        base = [sys.executable, "-B", str(collector), "--source", "local", "--all-conversations", "--days", "100000"]
+        for harness in ("claude", "agy"):
+            refused = subprocess.run([*base, "--out", str(tmp / harness), "--harness", harness],
+                                     env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(refused.returncode, 2, refused.stderr)
+        auto = subprocess.run([*base, "--out", str(tmp / "auto"), "--include-global-skills"],
+                              env=env, capture_output=True, text=True, timeout=120)
+        self.assertNotEqual(auto.returncode, 0)
+        inventory = tmp / "auto" / "inventory.json"
+        if inventory.exists():
+            data = json.loads(inventory.read_text(encoding="utf-8"))
+            self.assertNotIn("claude", data["sources"])
+            self.assertNotIn("claude-only", json.dumps(data["skills"]))
+
+
 if __name__ == "__main__":
     unittest.main()

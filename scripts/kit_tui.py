@@ -53,6 +53,7 @@ Ctrl-C, or q outside the name row), 2 on an error.
 """
 import argparse
 import curses
+import importlib.util
 import json
 import locale
 import os
@@ -70,6 +71,19 @@ PLATFORMS = {'linux': 'Linux', 'macos': 'macOS'}
 HERE = {'Linux': 'linux', 'Darwin': 'macos'}.get(platform.system())
 # The schema of scripts/kit_inventory.py: the catalog that it reads and the inventory that it prints.
 CATALOG_KEYS = ('schemaVersion', 'groups', 'items')
+
+
+def edition_text():
+    """text() of packages/servr/server/edition.py: the one filter of the catalog texts of Servr, this screen and the
+    inventory. It drops each sentence about a harness that this kit edition leaves out. Without that file the texts
+    stay."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'packages/servr/server/edition.py')
+    if not os.path.isfile(path):
+        return lambda value: value
+    spec = importlib.util.spec_from_file_location('kit_servr_edition', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.text
 CATALOG_FIELDS = ('name', 'group', 'title', 'description', 'when_on', 'when_off', 'default', 'needs', 'docs')
 CATALOG_TEXT = ('name', 'group', 'title', 'description', 'when_on', 'when_off', 'docs')
 DEFAULTS = ('on', 'off', 'ask')
@@ -205,12 +219,13 @@ class Item:
         self.group = (entry or state)['group']
         self.described = entry is not None
         entry = entry or {'title': name, 'description': '', 'when_on': '', 'when_off': '', 'needs': [], 'docs': ''}
-        self.title = text(entry['title'])
-        self.description = text(entry['description'])
-        self.when_on = text(entry['when_on'])
-        self.when_off = text(entry['when_off'])
-        self.needs = [text(need) for need in entry['needs']]
-        self.docs = text(entry['docs'])
+        edition = edition_text()
+        self.title = text(edition(entry['title']))
+        self.description = text(edition(entry['description']))
+        self.when_on = text(edition(entry['when_on']))
+        self.when_off = text(edition(entry['when_off']))
+        self.needs = [text(edition(need)) for need in entry['needs']]
+        self.docs = text(edition(entry['docs']))
         self.load(state)
         # The selection starts from `active` only: a plan of upgrade or skip for an item that is off keeps it off.
         self.initial = self.active is True
@@ -739,7 +754,7 @@ class Screen:
         model = self.model
         plan = model.plan(item)
         state = {True: 'installed', 'partial': 'partly installed', False: 'not installed'}[item.installed]
-        state += {True: ', active', False: ', inactive', None: ''}[item.active]
+        state += {True: ', active', False: ', inactive', None: ', activity unknown or not applicable'}[item.active]
         versions = ', '.join(part for part in (item.version_installed,
                                                ('pin ' + item.version_pinned) if item.version_pinned else '') if part)
         notes = []
@@ -929,7 +944,7 @@ class Screen:
             ('  q', 'abort; the installer writes nothing'),
             ('Columns', ''),
             ('  Inst', 'yes installed, part partly installed, no not installed'),
-            ('  Act', 'on active in the profile, off inactive, - no switch'),
+            ('  Act', 'on active, off inactive, - unknown or no switch'),
             ('  Plan', '+install ^upgrade =keep -remove; off: left absent or off'),
             ('Marks', '[x] on, [ ] off, [?] requested: consent after the screen'),
             ('', '[!] needs another platform, (x) ( ) set by the installer'),

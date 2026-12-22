@@ -402,7 +402,7 @@ def index_row(meta, eager):
     # Start the first pictures in the parser. The rest wait for index.js to resolve legacy fragment links.
     key = meta.get('_thumbnail')
     source = 'src' if eager else 'loading="lazy" data-src'
-    image = (f'<img alt="" width="256" height="160" {source}="/a/{f["slug"]}?thumb={key}">'
+    image = (f'<img alt="" width="1280" height="800" {source}="/a/{f["slug"]}?thumb={key}">'
              if key else '')
     row_key = ' '.join((f['slug'], f['version'], key or '', f['title']))
     return (f'<tr data-key="{e(row_key)}" data-slug="{e(f["slug"])}">'
@@ -546,11 +546,14 @@ INDEX_TABLE = """<search id="tools" class="tools" hidden>
 """
 
 
-def retention_text():
+def retention_text(items):
     try:
         days = store_lib.retention_of(store_lib.load_config())
     except store_lib.ConfigError:
         return 'Retention: unknown (the configuration file is not valid)'
+    # Keep the expiry with this snapshot. A later config change must not rewrite the old side of /changes.
+    for meta in items:
+        meta['_expires'] = store_lib.expiry(meta, days)
     return 'Retention: none' if days is None else f'Retention: {days} day' + ('' if days == 1 else 's')
 
 
@@ -559,15 +562,18 @@ def page(body, status=200, policy=PAGE_POLICY):
                   {'Content-Security-Policy': policy})
 
 
-def private_page(body, policy=PAGE_POLICY):
-    """Keep the classic page hidden until the guard runs, including when its script fails to load."""
+def private_page(body, policy=PAGE_POLICY, title=None):
+    """Keep the classic page hidden until the guard runs, including when its script fails to load. A page whose title
+    names a private item sends a neutral title in its head and gives `title` here: the guard shows it at a normal load
+    and after a good check."""
     # PAGE_HEAD and Travelr have different heads. Wrap the contents of either body before any private markup.
     head, rest = body.split('</head>', 1)
     opening, rest = rest.split('>', 1)
     contents, end = rest.rsplit('</body>', 1)
     body = (head + '<noscript><link rel="stylesheet" href="/static/noscript.css"></noscript>\n</head>'
             + opening + '>\n<p id="session-retry">Page hidden. <a href="">Reload the page</a>.</p>\n'
-            '<div id="private-page" hidden><script src="/static/session-guard.js"></script>'
+            '<div id="private-page" hidden' + ('' if title is None else f' data-title="{html.escape(title)}"')
+            + '><script src="/static/session-guard.js"></script>'
             + contents + '</div></body>' + end)
     answer = page(body, policy=policy)
     answer.headers['Cache-Control'] = 'private, no-cache'
@@ -587,7 +593,7 @@ def listing(server, fresh):
             for meta in items:
                 ready = not store_lib.archived(meta) and store_lib.thumbnail_exists(server.store, meta)
                 meta['_thumbnail'] = store_lib.thumbnail_key(meta) if ready else None
-            retention = retention_text()
+            retention = retention_text(items)
             server.listed = (began, items, retention, store_lib.state(items, retention))
             states = server.listing_states
             states[server.listed[3]] = items
@@ -674,7 +680,7 @@ def index(handler, match):
     answer = app_page(handler, 'artifactr')
     if answer is not None:
         return answer
-    result = artifactr_page(handler, 'live')
+    result = artifactr_page(handler, 'live', classic=True)
     items, archived = result['items'], result['counts']['archived']
     band_facts = (f'<span id="shown">{artifact_count(result["total"])}</span>'
                   f'<a id="archived" data-count="{archived}" href="/artifactr/archive">{archived} archived</a>'
@@ -709,7 +715,7 @@ def archive_page(handler, match):
     answer = app_page(handler, 'artifactr')
     if answer is not None:
         return answer
-    result = artifactr_page(handler, 'archived')
+    result = artifactr_page(handler, 'archived', classic=True)
     items = result['items']
     live = result['counts']['live']
     band_facts = (f'<a id="live-count" class="phone-only" href="/artifactr">{artifact_count(live)}</a>'
@@ -789,16 +795,16 @@ def viewer(handler, match):
     if handler.command == 'GET':
         # The badge of the band counts the artifacts that the user has not opened: this view opens one.
         try:
-            handler.server.seen.mark(request_user(handler), slug, items)
+            handler.server.seen.mark(request_user(handler), slug, items, handler.server.store)
         except OSError as error:
             log(f'band counts: seen mark not written: {type(error).__name__}')
     frame = THEMED_FRAME if view[1] is markdown_view else FRAME
-    head = PAGE_HEAD.format(title=e(f['title']) + ' - Artifactr',
+    head = PAGE_HEAD.format(title='Artifactr',
                             scripts=page_scripts(handler, '<script type="module" src="/static/viewer.js"></script>\n'))
     return private_page(head + VIEWER_BODY.format(
         title=e(f['title']), slug=e(slug), version=e(f['version']), label=e(f['label']),
         facts=''.join(f'<span>{part}</span>' for part in shown), nav=''.join(nav),
-        frame=frame.format(slug=e(slug), sandbox=SANDBOX, title=e(f['title']))))
+        frame=frame.format(slug=e(slug), sandbox=SANDBOX, title=e(f['title']))), title=f['title'] + ' - Artifactr')
 
 
 def api_state(handler, match):
@@ -812,7 +818,7 @@ def api_state(handler, match):
     if slug is None:
         # The archive updates its menu without reloading the rows or closing the menu.
         archived = [meta for meta in items if store_lib.archived(meta)]
-        data['archiveState'] = store_lib.state(archived)
+        data['archiveState'] = store_lib.state(archived, retention)
         data['liveText'] = artifact_count(len(items) - len(archived))
         data['retention'] = retention
     else:
@@ -1069,9 +1075,19 @@ ARTIFACTR_CURSOR = re.compile(r'[A-Za-z0-9_-]{1,400}')
 def artifactr_item(meta):
     """ArtifactrItem of packages/servr/api/openapi.json: the facts of one artifact for the app page."""
     f = facts(meta)
-    return {'slug': f['slug'], 'title': f['title'], 'file': f['file'], 'repo': f['repo'], 'type': f['label'],
+    item = {'slug': f['slug'], 'title': f['title'], 'file': f['file'], 'repo': f['repo'], 'type': f['label'],
             'created': f['created'], 'updated': f['updated'] or None, 'version': f['version'],
-            'size': byte_size(meta), 'archived': store_lib.archived(meta), 'thumbnail': meta.get('_thumbnail')}
+            'revision': store_lib.revision(meta), 'moveId': store_lib.move_id(meta),
+            'size': byte_size(meta), 'archived': store_lib.archived(meta),
+            'thumbnail': meta.get('_thumbnail')}
+    if item['archived']:
+        item['archivedAt'] = meta['archivedAt']
+    if '_expires' in meta:
+        item['expires'] = meta['_expires']
+    origin = store_lib.title_from(meta)
+    if origin in (store_lib.GIVEN, store_lib.CONTENT, store_lib.FILE):
+        item['titleFrom'] = origin
+    return item
 
 
 def archive_order(meta):
@@ -1092,9 +1108,17 @@ def one_query(handler, name):
     return (values[0] if values else None), None
 
 
-def artifactr_page(handler, kind, cursor=None):
+def artifactr_page(handler, kind, cursor=None, *, classic=False):
     """One numbered page. Search, order, repo counts and seen marks apply to the entire selected list."""
     query = parse_qs(urlsplit(handler.path).query, keep_blank_values=True)
+    # Saved app links can land on classic pages. Apply only options their controls support.
+    if classic:
+        if kind == 'archived':
+            query = {'page': query.get('page', ['1'])}
+        else:
+            query.pop('group', None)
+            if query.get('sort', [None])[0] == 'created':
+                query.pop('sort')
 
     def param(name, default=None):
         return query.get(name, [default])[0]
@@ -1105,41 +1129,47 @@ def artifactr_page(handler, kind, cursor=None):
     number = int(requested) if re.fullmatch(r'[1-9][0-9]{0,8}', requested) else 1
     stored, retention, state = listing(handler.server, fresh=True)
     chosen = [meta for meta in stored if store_lib.archived(meta) != live]
+    archive_state = None if live else store_lib.state(chosen, retention)
     repos = collections.Counter()
-    order = index_order if live else archive_order
-    if live:
-        # Equal sort keys keep the default order: last change then slug.
+    words, repo_words = [], []
+    for word in re.findall(r'repo:"[^"]*"|\S+', param('filter', '').lower()):
+        if word.startswith('repo:'):
+            quoted = re.fullmatch(r'repo:"(.*)"', word)
+            repo_words.append(quoted[1] if quoted else word[5:])
+        else:
+            words.append(word)
+    repo = param('repo')
+    # As on the original index, zero unopened items turns off New only, not the whole list.
+    unseen = set()
+    if live and param('new') == '1':
+        try:
+            unseen = set(handler.server.seen.unseen(request_user(handler), stored))
+        except OSError:
+            pass  # As with a missing band read, do not hide any rows.
+    grouped = param('group') == 'repo'
+    column = param('sort', 'updated' if live else 'created')
+    order = archive_order if grouped or column == 'created' else index_order
+    # The store already orders by creation then slug, newest first. A stable group sort keeps that order.
+    if order is index_order:
         chosen.sort(key=index_order, reverse=True)
-        words, repo_words = [], []
-        for word in re.findall(r'repo:"[^"]*"|\S+', param('filter', '').lower()):
-            if word.startswith('repo:'):
-                quoted = re.fullmatch(r'repo:"(.*)"', word)
-                repo_words.append(quoted[1] if quoted else word[5:])
-            else:
-                words.append(word)
-        repo = param('repo')
-        # As on the original index, zero unopened items turns off New only, not the whole list.
-        unseen = set()
-        if param('new') == '1':
-            try:
-                unseen = set(handler.server.seen.unseen(request_user(handler), stored))
-            except OSError:
-                pass  # As with a missing band read, do not hide any rows.
-        column = param('sort', 'updated')
-        keyed = []
-        for meta in chosen:
-            f = facts(meta)
-            repos[f['repo']] += 1
-            if (unseen and f['slug'] not in unseen) or (repo is not None and f['repo'] != repo):
-                continue
-            search = ' '.join((f['title'], f['file'], f['repo'], f['label'])).lower()
-            if any(name != f['repo'].lower() for name in repo_words) or any(word not in search for word in words):
-                continue
+    keyed = []
+    for meta in chosen:
+        f = facts(meta)
+        repos[f['repo']] += 1
+        if (unseen and f['slug'] not in unseen) or (repo is not None and f['repo'] != repo):
+            continue
+        search = ' '.join((f['title'], f['file'], f['repo'], f['label'])).lower()
+        if any(name != f['repo'].lower() for name in repo_words) or any(word not in search for word in words):
+            continue
+        if grouped:
+            key = (not f['repo'], f['repo'].casefold(), f['repo'])
+        else:
             keys = {'name': f['title'].lower(), 'type': f['label'], 'repo': f['repo'].lower(),
-                    'size': byte_size(meta), 'updated': store_lib.last_change(meta)}
-            keyed.append((keys.get(column, keys['updated']), meta))
-        keyed.sort(key=lambda pair: pair[0], reverse=param('dir') != 'asc')
-        chosen = [meta for _, meta in keyed]
+                    'size': byte_size(meta), 'created': archive_order(meta), 'updated': store_lib.last_change(meta)}
+            key = keys.get(column, keys['updated'])
+        keyed.append((key, meta))
+    keyed.sort(key=lambda pair: pair[0], reverse=not grouped and param('dir') != 'asc')
+    chosen = [meta for _, meta in keyed]
     total = len(chosen)
     pages = max(1, (total + size - 1) // size)
     number = min(number, pages)
@@ -1159,21 +1189,23 @@ def artifactr_page(handler, kind, cursor=None):
             return None
         start = next((i + 1 for i, meta in enumerate(chosen) if order(meta) == mark), None)
         if start is None:
-            # A removed cursor row in the original default order.
+            # Only descending time order has the same complete key as the legacy cursor.
+            if grouped or column not in ('created', 'updated') or param('dir') == 'asc':
+                return None
             start = next((i for i, meta in enumerate(chosen) if order(meta) < mark), total)
         number = min(start // size + 1, pages)
     items = chosen[start:start + size]
     after = None
     if items and start + size < total:
         last = items[-1]
-        when = (facts(last)['updated'] or last['createdAt']) if live else last['createdAt']
+        when = (facts(last)['updated'] or last['createdAt']) if order is index_order else last['createdAt']
         after = base64.urlsafe_b64encode(json.dumps([when, last['slug']]).encode()).decode().rstrip('=')
     result = {'state': state, 'retention': retention, 'counts': artifactr_counts(stored), 'items': items, 'next': after,
               'page': number, 'pages': pages, 'total': total,
               'repos': [{'name': name, 'count': count} for name, count in repos.items()]}
     if not live:
         # The global state still works with /changes. Archive pages ignore changes to live pictures.
-        result['archiveState'] = store_lib.state(chosen)
+        result['archiveState'] = archive_state
     return result
 
 
@@ -1547,11 +1579,18 @@ def json_error(status, code, message):
                   'application/json')
 
 
-WRITE_PATH = re.compile(r'/api/(?P<action>archive|restore|delete)/(?P<slug>.*)')
+WRITE_PATH = re.compile(r'/api/(?P<action>archive|restore|delete|seen)/(?P<slug>.*)')
 
 
 def invalid_constant(value):
     raise ValueError('A JSON number must be finite.')
+
+
+def interrupted_answer(slug):
+    """409 for a conditional write on an interrupted replacement (artifactr_store.ReplacementInterrupted). A retry
+    gets the same answer: only a new replace of the slug repairs it."""
+    return json_error(409, 'REPLACE_INTERRUPTED', 'An earlier replacement of this artifact did not end. Repair it '
+                      f'in a shell with: artifactr upload FILE --replace {slug}')
 
 
 def archive_write(handler, match):
@@ -1582,37 +1621,70 @@ def archive_write(handler, match):
     if not isinstance(obj, dict) or len(raw) != int(length):
         return json_error(400, 'INVALID_REQUEST', 'The body must be a complete JSON object.')
     slug, action = match.group('slug', 'action')
+    # Classic callers send {}. A version alone can match only a revision with no recorded move.
+    expected = None
+    if 'version' in obj or 'moveId' in obj:
+        expected = obj.get('version'), obj.get('moveId', '')
+    if action == 'seen':
+        return seen_write(handler, slug, expected)
     if action == 'delete':
-        return delete_write(handler, slug)
+        return delete_write(handler, slug, expected)
     archive = action == 'archive'
-    change = store_lib.archive_artifact if archive else store_lib.restore_artifact
-    # One server write at a time. An independent CLI command can race a write to the same slug.
     with handler.server.listing_lock:
         try:
-            change(handler.server.store, slug)
+            move = store_lib.set_archived(handler.server.store, slug, archive, expected)
+            if move is None:
+                return json_error(409, 'CHANGED', 'The artifact changed. Check it again.')
+        except store_lib.ReplacementInterrupted:
+            return interrupted_answer(slug)
         except store_lib.NotAnArtifact:
             return json_error(404, 'NOT_FOUND', 'The artifact does not exist.')
         except OSError:
             return json_error(500, 'STORE_ERROR', 'The server could not write the artifact facts.')
         handler.server.listed = None
         log(f'{action}: {slug}')
-    return Answer(200, json.dumps({'slug': slug, 'archived': archive}).encode(), 'application/json')
+    data = {'slug': slug, 'archived': archive}
+    if expected is not None:
+        data['moveId'] = move
+    return Answer(200, json.dumps(data).encode(), 'application/json')
 
 
-def delete_write(handler, slug):
+def seen_write(handler, slug, expected):
+    """Mark only the displayed live revision. The viewer and this write share the same per-user marks."""
+    store = handler.server.store
+    with handler.server.listing_lock:
+        try:
+            with store_lib.locked_artifact(store, slug) as (folder, meta):
+                if store_lib.archived(meta):
+                    return json_error(409, 'ARCHIVED', 'Only a live artifact can be marked as seen.')
+                if not store_lib.matches_target(folder, meta, expected):
+                    return json_error(409, 'CHANGED', 'The artifact changed. Check it again.')
+                handler.server.seen.mark(request_user(handler), slug, [meta], store)
+        except store_lib.ReplacementInterrupted:
+            return interrupted_answer(slug)
+        except store_lib.NotAnArtifact:
+            return json_error(404, 'NOT_FOUND', 'The artifact does not exist.')
+        except OSError:
+            return json_error(500, 'STORE_ERROR', 'The server could not save the seen mark.')
+    return Answer(200, json.dumps({'slug': slug}).encode(), 'application/json')
+
+
+def delete_write(handler, slug, expected):
     """Delete one archived artifact as `artifactr delete` does. An artifact outside the archive gets 409 and stays,
     so a page delete needs an archive first. The event channel sees the slug leave the store: artifact.removed."""
     store = handler.server.store
     with handler.server.listing_lock:
-        meta = store_lib.artifact_meta(store, slug)
-        if meta is None:
-            return json_error(404, 'NOT_FOUND', 'The artifact does not exist.')
-        if not store_lib.archived(meta):
-            return json_error(409, 'NOT_ARCHIVED', 'Only an archived artifact can be deleted here.')
         left = []
         try:
-            store_lib.delete_artifacts(store, [slug], lambda _, scratch: left.append(scratch))
-        except store_lib.NotAnArtifact:
+            with store_lib.locked_artifact(store, slug) as (folder, meta):
+                if not store_lib.archived(meta):
+                    return json_error(409, 'NOT_ARCHIVED', 'Only an archived artifact can be deleted here.')
+                if not store_lib.matches_target(folder, meta, expected):
+                    return json_error(409, 'CHANGED', 'The artifact changed. Check it again.')
+                store_lib.delete_artifacts(store, [slug], lambda _, scratch: left.append(scratch))
+        except store_lib.ReplacementInterrupted:
+            return interrupted_answer(slug)
+        except (store_lib.NotAnArtifact, FileNotFoundError, NotADirectoryError):
             return json_error(404, 'NOT_FOUND', 'The artifact does not exist.')
         except OSError:
             return json_error(500, 'STORE_ERROR', 'The server could not delete the artifact.')
@@ -2411,7 +2483,7 @@ def walkr_open(handler, path):
 
 def public_route(handler, path, raw):
     """True for the requests that a public request reaches. With the key publicOrigin (the whole server): /login,
-    /logout, the routes of PUBLIC_ROUTES, the archive, restore and delete writes, the reads of the Memory pass (not its
+    /logout, the routes of PUBLIC_ROUTES, the Artifactr writes, the reads of the Memory pass (not its
     review write) and the pass list of the Walkr page. With only the old key walkrPublicOrigin: GET /walkr and the
     pass list of the Walkr page. Each other request answers 404 with no data: the event channel, /healthz, /api/login,
     the Memory review write and a route that a later version adds."""

@@ -236,6 +236,8 @@ def main(argv=None):
     if command not in commands:
         usage(f"unknown command {command!r}")
     run, valued = commands[command]
+    if command != "status":
+        _common.require_handoff_ready(require_backend("agy_skip", core=True), "agy_skip")
     run(parse(rest, valued, allow_coordinators=command != "status"))
 
 

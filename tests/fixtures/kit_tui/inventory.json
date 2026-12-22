@@ -403,7 +403,7 @@
       "installed": false,
       "active": null,
       "version_installed": null,
-      "version_pinned": "0.1.38",
+      "version_pinned": "0.5.1",
       "state_source": [],
       "plan": "skip"
     },

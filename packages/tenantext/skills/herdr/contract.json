@@ -1,5 +1,5 @@
 {
-  "comment": "The contract of the scripts of this skill: the exit codes of ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, role_set.py and (in the full edition) the agy auto-approval helper and the agy skip-permissions switch with a short meaning, the marker lines of ask.py (on exit 3 or 4, a line that starts with not_sent_line_prefix: the prompt was not sent; on exit 4, a line that starts with blocked_line_prefix: the prompt was sent, then the target stopped on a question or an approval), and the backend refusal codes of each script. ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, role_set.py, the agy auto-approval helper (full edition), the agy skip-permissions switch (full edition) and the herdr-watch extension read this file. The roles are in roles.json. The tables in SKILL.md and SPAWN.md tell an agent what to do for each code.",
+  "comment": "The contract of the scripts of this skill: the exit codes of ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, role_set.py and (in the full edition) the agy auto-approval helper and the agy skip-permissions switch with a short meaning, the marker lines of ask.py (on exit 3 or 4, and on exit 2 for a refusal by the handoff guard, a line that starts with not_sent_line_prefix: the prompt was not sent; on exit 4, a line that starts with blocked_line_prefix: the prompt was sent, then the target stopped on a question or an approval), and the backend refusal codes of each script. ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, role_set.py, the agy auto-approval helper (full edition), the agy skip-permissions switch (full edition) and the herdr-watch extension read this file. The roles are in roles.json. The tables in SKILL.md and SPAWN.md tell an agent what to do for each code.",
   "ask": {
     "exit": {
       "reply": { "code": 0, "meaning": "reply" },
@@ -7,7 +7,7 @@
       "usage": { "code": 2, "meaning": "usage error or bad target, nothing sent" },
       "busy": { "code": 3, "meaning": "busy, the pane works on another turn, nothing sent" },
       "blocked": { "code": 4, "meaning": "blocked on a question, read the screen" },
-      "no_turn": { "code": 5, "meaning": "no turn started, read the screen" },
+      "no_turn": { "code": 5, "meaning": "no turn started, read the screen", "handoff_hold": "draft hold or send timeout" },
       "api_error": { "code": 6, "meaning": "API error, the transcript holds no other reply" },
       "timeout": { "code": 124, "meaning": "timeout, the pane still works" }
     },
@@ -39,7 +39,7 @@
     }
   },
   "delegate": {
-    "comment": "delegate.py runs spawn.py, ask.py and watch.py as child processes, in the steps spawn, send and wait. It never sends the task a second time. A failed step keeps the exit code of its script (the entries spawn, ask and watch of this file), and a line that starts with step_line_prefix names the step and the code. The codes below are its own and those that have one meaning in each step.",
+    "comment": "delegate.py runs spawn.py, ask.py and watch.py as child processes, in the steps spawn, send and wait. It never sends the task a second time. A failed step keeps the exit code of its script (the entries spawn, ask and watch of this file), and a line that starts with step_line_prefix names the step and the code. On herdr-core a registration that watch.py refuses (its exit watched or refused, the handoff guard included) stops it before the send, with that exit and nothing sent; after the exit refused it registers one more time first, and each result of that retry other than a valid registration stops it with the exit refused. The codes below are its own and those that have one meaning in each step.",
     "steps": { "spawn": "spawn.py", "send": "ask.py", "wait": "watch.py" },
     "exit": {
       "ready": { "code": 0, "meaning": "the result file is ready; read it, then close the pane" },
@@ -52,19 +52,20 @@
   },
   "handoff": {
     "exit": {
-      "done": { "code": 0, "meaning": "the successor owns the work. Delivery succeeded. The old pane is gone, or the close request or job-watch acknowledgment succeeded. With --reconcile: report printed, no action taken" },
-      "usage": { "code": 2, "meaning": "usage error, a failed check, or not a coordinator, nothing was started. With --reconcile: invalid selector or unavailable attempt" },
+      "done": { "code": 0, "meaning": "the successor owns the work after delivery or --adopt. The old terminal finished or is absent, or the job watchdog accepted cleanup. Check cleanup separately. With --reconcile: report printed, no action taken" },
+      "usage": { "code": 2, "meaning": "usage error, a failed check, or not a coordinator, nothing was started. With --reconcile or --adopt: invalid selector, unavailable attempt or unauthorized adoption" },
       "spawn_failed": { "code": 3, "meaning": "launch timed out, spawn.py failed, or the candidate could not be verified" },
       "startup_question": { "code": 4, "meaning": "startup question; roll back the verified candidate" },
       "not_accepted": { "code": 5, "meaning": "no fresh acceptance; roll back the verified candidate" },
       "record_failed": { "code": 6, "meaning": "could not save the attempt, complete exclusion or commit acceptance; inspect rollback and restoration before proceeding" },
       "send_failed": { "code": 7, "meaning": "local failure after publication or unreadable marker; check commitment with --reconcile, never repeat the prompt" },
-      "close_failed": { "code": 8, "meaning": "work delivered to the sole successor; old pane kept for job or question recovery, or closure unconfirmed. Inspect successor and journal; do not retry" },
+      "close_failed": { "code": 8, "meaning": "old pane kept for job or question recovery, or closure unconfirmed after delivery or during --adopt. Inspect successor and journal; do not retry the send" },
       "jobs_running": { "code": 9, "meaning": "job scan unknown or unsupported, or jobs remain after --job-wait; nothing started" },
       "task_role": { "code": 10, "meaning": "--check-caller: the calling pane has a task role (worker, reviewer, researcher or scout); stop without running any handoff step" },
-      "delivery_unconfirmed": { "code": 11, "meaning": "no work receipt; the successor owns the work, the old pane stays open. Use --reconcile; never repeat the prompt" }
+      "delivery_unconfirmed": { "code": 11, "meaning": "no work receipt; the successor owns the work. Use --reconcile. Only that successor may use --adopt --attempt ID for an unknown send. Adoption requires herdr-core and both verified terminal generations. Never repeat the prompt" }
     },
-    "pending_exit": { "spawn": 2, "init": 1, "close": 1, "handoff": 2 },
+    "pending_exit": { "spawn": 2, "init": 1, "close": 1, "handoff": 2, "ask": 2, "role_set": 2, "free_review": 1, "auto_approve": 2, "agy_skip": 2, "watch": 5 },
+    "cleanup": "After delivery or adoption, one cleanup row per attempt: finished (terminal ended), removed (verified absence), or failed (identity, removal or timeout). Until then --reconcile shows requested for an acknowledged request, otherwise unknown. --collect reports failure or missing proof until 7 days past the cleanup deadline. Missing proof triggers a warning 30 seconds after delivery, plus the job limit with listed jobs. Older attempts and adoptions use the cleanup deadline. The process that verifies the end writes the row.",
     "pending_meaning": "retired caller: stop. Pending candidate: wait for work. Unverified handoff: stop and inspect --reconcile",
     "accepted_marker": "HANDOFF-ACCEPTED",
     "retired_role": "retired-coordinator"
@@ -120,6 +121,6 @@
   "backend": {
     "comment": "Each script selects its backend before any terminal action. herdr1: Herdr 1 (`herdr`). core: herdr-core (`herdr-core` or `hc`) with the Herdr app; spawn.py (hc run), init.py, panes.py, ask.py, last-reply.py, close.py, handoff.py, delegate.py, the agy auto-approval helper (full edition), the agy skip-permissions switch (full edition) and watch.py --blocked are ported to it, in a terminal with the labels herdr.space and herdr.tab. With no HC_TERMINAL_ID the backend is herdr1. Else each candidate must be live and an ancestor of the calling process; when both are valid, the candidate with the nearer root (the inner one) wins; equal roots or neither: refuse. On a refusal, each script does nothing and exits with its code below. A ported script on a core terminal without these labels also refuses with its code.",
     "names": ["herdr1", "core"],
-    "refusal_exit": { "ask": 2, "spawn": 2, "handoff": 2, "init": 1, "panes": 1, "close": 1, "last-reply": 1, "delegate": 2, "watch": 2, "free_review": 2, "auto_approve": 2, "agy_skip": 2 }
+    "refusal_exit": { "ask": 2, "spawn": 2, "handoff": 2, "init": 1, "panes": 1, "close": 1, "last-reply": 1, "role_set": 2, "delegate": 2, "watch": 2, "free_review": 2, "auto_approve": 2, "agy_skip": 2 }
   }
 }

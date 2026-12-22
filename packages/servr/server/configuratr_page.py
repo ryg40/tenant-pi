@@ -15,7 +15,8 @@ The page has five sections in this order: Modules, Settings, Skills, Models and 
   `docs/guides/modules.md`. The page script (web/configuratr.js) draws that Markdown with the Markdown renderer of
   the Chatr pages (web/chat-markdown.js); without the script it shows as text.
 
-The kit is the folder of this server (three levels up), the profile `~/.pi/profiles/tenant-pi`. The optional object
+The kit is the folder of this server (three levels up). The profile is the one that the `pi` launcher of the kit in
+`~/.local/bin` selects, else `PI_CODING_AGENT_DIR`, else `~/.pi/profiles/tenant-pi`. The optional object
 `configuratr` of the servr config sets other ones: `{"kit": "<absolute path>", "profile": "<absolute path>"}`.
 The page reads files and runs the inventory only. On the local address (`render` with `edit`), it adds an edit
 control for each key of EDIT and for the Herdr role table; configuratr_write.py checks and writes such a change. There
@@ -24,7 +25,11 @@ public address shows no edit control. The keys `hosts` and `snapshot` of the sam
 band and the snapshot of this page (configuratr_snapshot.py); the local page then has the snapshot button.
 
 The app page of Configuratr reads the same data as JSON (`inventory`, with the edit facts on the local address only)
-and one explanation at a time (`explanation_list`, `explanation`). Python 3 standard library only.
+and one explanation at a time (`explanation_list`, `explanation`).
+
+The page shows and writes only the harnesses of this edition of the kit (edition.harnesses): the core edition has
+only Pi, so each part of Claude Code and agy stays out of the data, also when a file of the home names them.
+Python 3 standard library only.
 """
 import fnmatch
 import hashlib
@@ -33,17 +38,22 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import socket
 import subprocess
 import sys
 import threading
 import time
 
+import edition
 import last_result
 
 CONFIG_KEY = 'configuratr'
 DEFAULT_KIT = Path(__file__).resolve().parents[3]
 DEFAULT_PROFILE = Path('~/.pi/profiles/tenant-pi')
+# The second line of a launcher of the kit (scripts/kit_commands.py, LAUNCHER_MARK) and its profile line.
+LAUNCHER_MARK = '# tenant-pi launcher: '
+PROFILE_LINE = 'export PI_CODING_AGENT_DIR='
 INVENTORY_SECONDS = 60
 INVENTORY_TIMEOUT = 60
 # The keys that show, for each harness settings file. Each other key stays out of the data of the page.
@@ -77,8 +87,8 @@ EDIT = {
 assert all(set(EDIT[harness]) == set(ALLOWED[harness]) - READ_ONLY for harness in ALLOWED)
 # The role table of the Herdr skill (spawn.py): roles.<role>.<harness> = {model, thinking?}, and the reviewer slots
 # roles.reviewer.slots."1" to "4" = {harness, model, thinking?, account?}.
+# The harnesses of the Herdr table are the harnesses of the edition (edition.harnesses), in the order pi, claude, agy.
 HERDR_ROLES = ('coordinator', 'researcher', 'scout', 'worker', 'reviewer')
-HERDR_HARNESSES = ('pi', 'claude', 'agy')
 HERDR_SLOTS = ('1', '2', '3', '4')
 # The thinking levels of the harness agy: AGY_EFFORT of packages/tenantext/skills/herdr/scripts/spawn.py:90 (the
 # values of `agy --effort`). spawn.py resolve_agy refuses another level (line 812) and an agy model slug that ends
@@ -93,13 +103,33 @@ PI_MODEL_KEYS = frozenset(('defaultProvider', 'defaultModel', 'defaultThinkingLe
                            'modelThinkingLevels'))
 SECTIONS = (('modules', 'Modules'), ('settings', 'Settings'), ('skills', 'Skills'), ('models', 'Models'),
             ('explanations', 'Explanations'))
+# Each harness that the page knows, with its label. The edition decides which of them the page uses.
 HARNESS_LABELS = {'pi': 'Pi', 'claude': 'Claude Code', 'agy': 'agy'}
-# The explanations of the tools that are not an item of the catalog: (id, title, text, guide section).
+# The short label of the narrow page, and for the role cells of the Herdr table the thinking levels that spawn.py runs as
+# given and the level that it runs a lower one as (Claude Code: off and minimal run as low; agy refuses them).
+HARNESS_FACTS = {'pi': {'short': 'Pi', 'levels': LEVELS, 'lowest': None},
+                 'claude': {'short': 'CC', 'levels': LEVELS[2:], 'lowest': 'low'},
+                 'agy': {'short': 'agy', 'levels': AGY_EFFORT, 'lowest': None}}
+# The explanations of the tools that are not an item of the catalog: (id, title, text, guide section, harness or None).
 TOOLS = (
     ('claude-code', 'Claude Code', 'The Claude Code command of Anthropic. Its user settings file is '
-     '`~/.claude/settings.json`; the kit links its skills into `~/.claude/skills`.', 'claude-code'),
-    ('other-skills', 'Other kit skills', 'Skills of the kit that belong to no item of the catalog.', None),
+     '`~/.claude/settings.json`; the kit links its skills into `~/.claude/skills`.', 'claude-code', 'claude'),
+    ('other-skills', 'Other kit skills', 'Skills of the kit that belong to no item of the catalog.', None, None),
 )
+# The column order of the skills table.
+SKILL_ORDER = ('claude', 'pi', 'agy')
+
+
+def skill_harnesses():
+    """The harnesses of the edition in the column order of the skills table."""
+    kept = edition.harnesses()
+    return tuple(harness for harness in SKILL_ORDER if harness in kept)
+
+
+def not_in_edition(harness):
+    """The refusal of a write for a harness that this page knows and this edition of the kit leaves out."""
+    return (f'{HARNESS_LABELS[harness]} is not in this edition of the kit. This page writes only for: '
+            f'{", ".join(HARNESS_LABELS[one] for one in edition.harnesses())}.')
 
 
 def blocked(name):
@@ -121,11 +151,41 @@ def scrub(value):
 # ---------------------------------------------------------------------------
 # The places
 # ---------------------------------------------------------------------------
-def places(config, home=None):
+def launcher_profile(home):
+    """The profile that the `pi` launcher of the kit selects: its `PI_CODING_AGENT_DIR` line, or None. The installer
+    links `~/.local/bin/pi` to the launcher of the last profile that it set up; the second line of a launcher of the kit
+    starts with LAUNCHER_MARK."""
+    path = home / '.local' / 'bin' / 'pi'
+    try:
+        if not path.is_file():
+            return None
+        with path.open('rb') as stream:
+            lines = stream.read(16384).decode('utf-8', 'replace').splitlines()
+    except OSError:
+        return None
+    if len(lines) < 2 or not lines[1].startswith(LAUNCHER_MARK):
+        return None
+    for line in lines:
+        if line.startswith(PROFILE_LINE):
+            try:
+                words = shlex.split(line[len(PROFILE_LINE):])
+            except ValueError:
+                return None
+            return Path(words[0]) if len(words) == 1 and os.path.isabs(words[0]) else None
+    return None
+
+
+def places(config, home=None, env=None):
     """{'kit', 'profile', 'home', 'note'}: the paths of the page. `config` is the servr config object or None. A value
-    of the `configuratr` object that is not an absolute path is not used, and `note` says so."""
+    of the `configuratr` object that is not an absolute path is not used, and `note` says so. With no profile there,
+    the profile is that of the `pi` launcher (launcher_profile), else an absolute PI_CODING_AGENT_DIR of `env`, else
+    DEFAULT_PROFILE. `env` is the environment of this server for its own home, and empty for a given `home`."""
+    env = (os.environ if home is None else {}) if env is None else env
     home = Path(home or Path.home())
-    kit, profile, notes = DEFAULT_KIT, home / DEFAULT_PROFILE.relative_to('~'), []
+    agent_dir = env.get('PI_CODING_AGENT_DIR', '')
+    profile = launcher_profile(home) or (Path(agent_dir) if os.path.isabs(agent_dir) else None) \
+        or home / DEFAULT_PROFILE.relative_to('~')
+    kit, notes = DEFAULT_KIT, []
     section = (config or {}).get(CONFIG_KEY)
     if section is not None and not isinstance(section, dict):
         notes.append(f'The config key {CONFIG_KEY} is not an object; the page uses the default paths.')
@@ -349,7 +409,10 @@ def explanations(catalog, guide):
                     'when_off': item.get('when_off') or '',
                     'needs': ', '.join(needs) if isinstance(needs, list) else str(needs or ''),
                     'docs': item.get('docs') or '', 'guide': guide_part(item, sections, guide)})
-    for name, title, description, section in TOOLS:
+    kept = edition.harnesses()
+    for name, title, description, section, harness in TOOLS:
+        if harness is not None and harness not in kept:
+            continue
         out.append({'id': 'x-' + name, 'name': name, 'title': title, 'description': description, 'when_on': '',
                     'when_off': '', 'needs': '', 'docs': '', 'guide': sections.get(section, '') if section else ''})
     return out
@@ -618,15 +681,18 @@ def pi_package_loads(skill, view):
 
 
 def skills(kit, home, profile, pi_settings, catalog, manifest):
-    """[{name, description, path, links: {claude, pi, agy}, explain}] for each SKILL.md of the kit. A mark is true
-    only when a skill place that the harness reads holds the skill folder of the kit (see `is_kit_skill`): an entry
-    of ~/.claude/skills for Claude Code, of ~/.gemini/config/skills for agy, and for Pi the places of `pi_loads`."""
+    """[{name, description, path, links: {claude, pi, agy}, explain}] for each SKILL.md of the kit, with a mark for
+    each harness of the edition (`skill_harnesses`). A mark is true only when a skill place that the harness reads
+    holds the skill folder of the kit (see `is_kit_skill`): an entry of ~/.claude/skills for Claude Code, of
+    ~/.gemini/config/skills for agy, and for Pi the places of `pi_loads`."""
     home = Path(home)
+    harnesses = skill_harnesses()
     pi_view = pi_places(profile, home, pi_settings or {})
     # Each place resolves once per request, not once for each kit skill.
     walkr = real(Path(kit) / 'packages' / 'walkr')
     found = {harness: [real(entry) for entry in entries(folder)] for harness, folder in (
-        ('claude', home / '.claude' / 'skills'), ('agy', home / '.gemini' / 'config' / 'skills'))}
+        ('claude', home / '.claude' / 'skills'), ('agy', home / '.gemini' / 'config' / 'skills'))
+        if harness in harnesses}
     items = {item['name'] for item in catalog.get('items', [])}
     owners = []
     for name, component in (manifest.get('components') or {}).items():
@@ -646,10 +712,9 @@ def skills(kit, home, profile, pi_settings, catalog, manifest):
         owner = (name if name in items else
                  next((component for prefix, component in owners
                        if component in items and (folder == prefix or folder.startswith(prefix + '/'))), None))
-        out.append({'name': name, 'description': description, 'path': folder,
-                    'links': {'claude': any(is_kit_skill(target, skill, walkr) for target in found['claude']),
-                              'pi': pi_loads(skill, pi_view, walkr),
-                              'agy': any(is_kit_skill(target, skill, walkr) for target in found['agy'])},
+        links = {harness: pi_loads(skill, pi_view, walkr) if harness == 'pi' else
+                 any(is_kit_skill(target, skill, walkr) for target in found[harness]) for harness in harnesses}
+        out.append({'name': name, 'description': description, 'path': folder, 'links': links,
                     'explain': 'x-' + (owner or 'other-skills')})
     return out
 
@@ -683,14 +748,17 @@ def model_rows(blocks, home, xdg=None):
     provider, model = pi.get('defaultProvider'), pi.get('defaultModel')
     pi_model = f'{provider}/{model}' if provider and model and not str(model).startswith(f'{provider}/') else model
     thinking = claude.get('alwaysThinkingEnabled')
-    rows = [
-        {'source': 'Harness default', 'role': '', 'harness': 'Pi', 'model': pi_model,
-         'thinking': pi.get('defaultThinkingLevel'), 'explain': 'x-model-routing'},
-        {'source': 'Harness default', 'role': '', 'harness': 'Claude Code', 'model': claude.get('model'),
-         'thinking': None if thinking is None else ('always on' if thinking else 'off'), 'explain': 'x-claude-code'},
-        {'source': 'Harness default', 'role': '', 'harness': 'agy', 'model': agy.get('model'), 'thinking': None,
-         'explain': 'x-agy'},
-    ]
+    defaults = {
+        'pi': {'model': pi_model, 'thinking': pi.get('defaultThinkingLevel'), 'explain': 'x-model-routing'},
+        'claude': {'model': claude.get('model'), 'thinking': None if thinking is None else (
+            'always on' if thinking else 'off'), 'explain': 'x-claude-code'},
+        'agy': {'model': agy.get('model'), 'thinking': None, 'explain': 'x-agy'},
+    }
+    kept = edition.harnesses()
+    rows = [{'source': 'Harness default', 'role': '', 'harness': HARNESS_LABELS[harness], **defaults[harness]}
+            for harness in kept]
+    # An entry of a harness that the page knows and the edition leaves out stays out of the rows.
+    left_out = set(HARNESS_LABELS) - set(kept)
     path = models_file(home, xdg)
     data, state = read_json(path)
     roles = (data or {}).get('roles')
@@ -700,7 +768,10 @@ def model_rows(blocks, home, xdg=None):
             if not isinstance(entry, dict) or blocked(str(role)) or blocked(str(harness)):
                 continue
             if role == 'reviewer' and harness == 'slots':
-                slots = [(str(number), slot) for number, slot in entry.items() if isinstance(slot, dict)]
+                slots = [(str(number), slot) for number, slot in entry.items() if isinstance(slot, dict)
+                         and not (isinstance(slot.get('harness'), str) and slot['harness'] in left_out)]
+                continue
+            if harness in left_out:
                 continue
             rows.append({'source': 'Herdr role', 'role': str(role), 'harness': HARNESS_LABELS.get(harness, harness),
                          'model': text_value(entry.get('model')), 'thinking': text_value(entry.get('thinking')),
@@ -717,6 +788,19 @@ def model_rows(blocks, home, xdg=None):
     return rows, {'path': shown_path(path, home), 'state': state, 'current': current}
 
 
+# The texts of a catalog item that the page shows.
+TEXT_KEYS = ('title', 'description', 'when_on', 'when_off')
+
+
+def edition_catalog(catalog):
+    """The catalog without the items of the harnesses that this edition of the kit leaves out (edition.absent_items),
+    and without the sentences of the other items about them (edition.text): the page of the core edition shows no row,
+    no explanation and no sentence of Claude Code or agy."""
+    absent = edition.absent_items()
+    return {**catalog, 'items': [{**item, **{key: edition.text(item[key]) for key in TEXT_KEYS if key in item}}
+                                 for item in catalog.get('items', []) if item.get('name') not in absent]}
+
+
 def read_guide(kit):
     """The text of the module guide of the kit, or '' when it cannot be read."""
     try:
@@ -730,7 +814,7 @@ def explanation_list(config, home=None):
     The explanation read of the app page uses it; it runs no inventory."""
     kit = places(config, home)['kit']
     catalog, _ = read_json(kit / 'config' / 'catalog.json')
-    return explanations(catalog or {}, read_guide(kit))
+    return explanations(edition_catalog(catalog or {}), read_guide(kit))
 
 
 def gather(config, inventory, home=None):
@@ -741,7 +825,7 @@ def gather(config, inventory, home=None):
     kit, home = where['kit'], where['home']
     catalog, catalog_state = read_json(kit / 'config' / 'catalog.json')
     manifest, _ = read_json(kit / 'config' / 'manifest.json')
-    catalog, manifest = catalog or {}, manifest or {}
+    catalog, manifest = edition_catalog(catalog or {}), manifest or {}
     guide = read_guide(kit)
     reading = inventory.read(kit, where['profile'])
     groups = []
@@ -755,7 +839,7 @@ def gather(config, inventory, home=None):
                          'pinned': text_value((live or {}).get('version_pinned')), 'explain': 'x-' + item['name']})
         groups.append({'id': group.get('id'), 'title': group.get('title') or group.get('id'), 'items': rows})
     files = settings_files(where)
-    blocks = [settings_block(harness, files[harness], home) for harness in ('pi', 'claude', 'agy')]
+    blocks = [settings_block(harness, files[harness], home) for harness in edition.harnesses()]
     for block in blocks:
         for row in block['keys']:
             row['explain'] = settings_explain(block['harness'], row['key'])
@@ -802,11 +886,14 @@ def herdr_entries(current):
 def inventory(data, edit, hosts=()):
     """The answer of the inventory read of the app page: the data of the page (`gather`, scrubbed there) with no
     explanation text, and the other hosts of the band (`hosts`, configuratr_snapshot.hosts_data). Each field is named
-    here, so a later field of `gather` stays out of the answer until it is added here. With `edit` (the local address
-    only, as `render`) also the facts of the edit controls: the rows of each settings file, the Herdr choices and
-    entries, the lock notes, hints and version token of the skills table, and the snapshot button. Without `edit` the
-    answer holds none of them: the public page draws no edit control."""
+    here, so a later field of `gather` stays out of the answer until it is added here. `harnesses` lists the harnesses
+    of the edition, in the order of the columns of the app page, with their facts (HARNESS_FACTS). With `edit` (the
+    local address only, as `render`) also the facts of the edit controls: the rows of each settings file, the Herdr
+    choices and entries, the lock notes, hints and version token of the skills table, and the snapshot button.
+    Without `edit` the answer holds none of them: the public page draws no edit control."""
     edit = bool(edit)
+    kept = edition.harnesses()
+    skill_columns = skill_harnesses()
     settings = []
     for block in data['settings']:
         out = {name: block[name] for name in ('harness', 'label', 'path', 'state')}
@@ -820,17 +907,21 @@ def inventory(data, edit, hosts=()):
     skills_out = []
     for skill in data['skills']:
         out = {name: skill[name] for name in SKILL_FIELDS}
-        out['links'] = {harness: bool(skill['links'].get(harness)) for harness in SKILL_HARNESSES}
+        out['links'] = {harness: bool(skill['links'].get(harness)) for harness in skill_columns}
         if skills_edit:
             locks = skill.get('locks') or {}
-            out['locks'] = {harness: locks[harness] for harness in SKILL_HARNESSES if harness in locks}
+            out['locks'] = {harness: locks[harness] for harness in skill_columns if harness in locks}
             out['hints'] = {harness: hint for harness, hint in (skill.get('hints') or {}).items()
-                            if harness in SKILL_HARNESSES}
+                            if harness in skill_columns}
         skills_out.append(out)
     source = data['modelsFile']
     answer = {
         'edit': edit, 'host': data['host'], 'time': data['time'], 'note': data['note'], 'catalog': data['catalog'],
-        'inventoryError': data['inventoryError'], 'hosts': list(hosts), 'harnessLabels': dict(HARNESS_LABELS),
+        'inventoryError': data['inventoryError'], 'hosts': list(hosts),
+        'harnessLabels': {harness: HARNESS_LABELS[harness] for harness in kept},
+        'harnesses': [{'id': harness, 'short': HARNESS_FACTS[harness]['short'],
+                       'levels': list(HARNESS_FACTS[harness]['levels']), 'lowest': HARNESS_FACTS[harness]['lowest']}
+                      for harness in kept],
         'groups': [{'id': group['id'], 'title': group['title'],
                     'items': [{name: item[name] for name in MODULE_FIELDS} for item in group['items']]}
                    for group in data['groups']],
@@ -843,7 +934,7 @@ def inventory(data, edit, hosts=()):
     if edit:
         answer['modelsFile']['current'] = herdr_entries(source.get('current') or {})
         answer['choices'] = {'levels': list(LEVELS), 'herdrRoles': list(HERDR_ROLES),
-                             'herdrHarnesses': list(HERDR_HARNESSES), 'herdrSlots': list(HERDR_SLOTS)}
+                             'herdrHarnesses': list(kept), 'herdrSlots': list(HERDR_SLOTS)}
         if skills_edit:
             answer['skillsVersion'] = data['skillsVersion']
             answer['skillsOff'] = data.get('skillsOff') or None
@@ -968,19 +1059,20 @@ def settings_html(data, edit=False):
                      f'file: {block["compactModels"]}.</p>')
         parts.append(head + body + '</article>')
     if edit:
+        claude = 'claude' in edition.harnesses()
         note = ('<p class="cfg-note cfg-edit-note">A harness reads its settings at start, so a new session gets the '
-                'change. Claude Code also applies most keys to a running session; it reads <code>model</code> and '
-                '<code>modelSettings</code> only at start. Review shows the changed entry; on Save, Servr keeps a '
+                'change. '
+                + ('Claude Code also applies most keys to a running session; it reads <code>model</code> and '
+                   '<code>modelSettings</code> only at start. ' if claude else '')
+                + 'Review shows the changed entry; on Save, Servr keeps a '
                 'backup copy beside the file (<code>&lt;name&gt;.bak-&lt;time&gt;</code>) and then replaces the file '
-                'in one step. <code>packages</code>, <code>extensions</code>, <code>skills</code> and '
-                '<code>enabledPlugins</code> load code at the next start, so they stay read-only here; the boxes of '
+                'in one step. <code>packages</code>, <code>extensions</code>, <code>skills</code>'
+                + (' and <code>enabledPlugins</code>' if claude else '')
+                + ' load code at the next start, so they stay read-only here; the boxes of '
                 'the Skills section write single entries of <code>skills</code>.</p>')
     else:
         note = '<p class="cfg-note">Edits work only on the local address of Servr.</p>'
     return note + f'<div class="cfg-cards{" cfg-editing" if edit else ""}">' + ''.join(parts) + '</div>'
-
-
-SKILL_HARNESSES = ('claude', 'pi', 'agy')
 
 
 def switch_html(skill, harness):
@@ -1000,36 +1092,49 @@ def switch_html(skill, harness):
             f'aria-label="{e(label)}"{on}></td>')
 
 
+# The skill places of each harness, for the note of the skills table.
+SKILL_PLACES = {'claude': '<code>~/.claude/skills</code> for Claude Code',
+                'pi': ('<code>~/.agents/skills</code>, the profile, its <code>skills</code> list and its local package '
+                       'entries for Pi'),
+                'agy': '<code>~/.gemini/config/skills</code> for agy'}
+
+
 def skills_html(data, edit=False):
-    """The skills table. With `edit` and the version token of configuratr_skills.annotate, each harness cell is a box
-    and each harness head has a select-all box; the table is a form that configuratr.js sends to the review."""
+    """The skills table, with a column for each harness of the edition. With `edit` and the version token of
+    configuratr_skills.annotate, each harness cell is a box and each harness head has a select-all box; the table is a
+    form that configuratr.js sends to the review."""
     edit = edit and bool(data.get('skillsVersion'))
+    columns = skill_harnesses()
+    links = [harness for harness in columns if harness != 'pi']
     rows = [f'<tr data-skill="{e(skill["path"])}"><td class="cfg-skill"><a href="#{e(skill["explain"])}">'
             f'{e(skill["name"])}</a><span class="cfg-sub">{e(skill["path"])}</span></td>'
             f'<td class="cfg-desc">{e(skill["description"])}</td>'
             + ''.join(switch_html(skill, harness) if edit else mark(skill['links'][harness])
-                      for harness in SKILL_HARNESSES) + '</tr>'
+                      for harness in columns) + '</tr>'
             for skill in data['skills']]
     heads = ''.join(
         f'<th scope="col" class="cfg-mark"><span>{e(HARNESS_LABELS[harness])}</span>'
         + (f'<input type="checkbox" class="cfg-all" data-harness="{harness}" '
            f'aria-label="Select all for {e(HARNESS_LABELS[harness])}">' if edit else '') + '</th>'
-        for harness in SKILL_HARNESSES)
+        for harness in columns)
     body = ('<div class="cfg-scroll"><table class="cfg-table cfg-skills-table"><thead><tr>'
             '<th scope="col" class="cfg-skill">Skill</th><th scope="col" class="cfg-desc">Description</th>'
             + heads + '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table></div>')
     note = ('<p class="cfg-note">A mark says that a skill place of the harness holds this skill folder of the kit: a '
             'link to it, or the copy of a Walkr skill that the Walkr setup wrote. The places: '
-            '<code>~/.claude/skills</code> for Claude Code; <code>~/.agents/skills</code>, the profile, its '
-            '<code>skills</code> list and its local package entries for Pi; <code>~/.gemini/config/skills</code> for '
-            'agy.</p>')
+            + '; '.join(SKILL_PLACES[harness] for harness in SKILL_ORDER if harness in columns) + '.</p>')
     if not edit:
         return note + body
+    # The installers that read the off record: install.sh, and the agy installer in an edition with agy.
+    readers = ('<code>install.sh</code> and <code>scripts/kit_agy.py</code> link' if 'agy' in links
+               else '<code>install.sh</code> links')
     note += ('<p class="cfg-note cfg-edit-note">Review lists each changed box with its link or settings entry; nothing '
-             'changes before Save. For Claude Code and agy, Save removes or adds only a link into the kit, and keeps '
-             'the off choice in the off record <code>~/.local/share/tenant-pi/skills-off.json</code>: '
-             '<code>install.sh</code> and <code>scripts/kit_agy.py</code> link no skill that it names, and on takes '
-             'the name out. For Pi, Save writes a <code>-</code> or <code>+</code> entry in the <code>skills</code> '
+             'changes before Save. '
+             + (f'For {" and ".join(HARNESS_LABELS[harness] for harness in links)}, Save removes or adds only a link '
+                'into the kit, and keeps the off choice in the off record '
+                f'<code>~/.local/share/tenant-pi/skills-off.json</code>: {readers} no skill that it names, and on '
+                'takes the name out. ' if links else '')
+             + 'For Pi, Save writes a <code>-</code> or <code>+</code> entry in the <code>skills</code> '
              'list of the profile settings, with a backup copy; an install keeps these entries. A locked box says why '
              'it cannot change here. A new session of the harness gets the change.</p>')
     if data.get('skillsOff'):
@@ -1042,7 +1147,7 @@ def herdr_html(source):
     """The two edit forms of the Herdr role table: a cell of a role and a harness, and a reviewer slot."""
     current = e(json.dumps(source.get('current') or {}, ensure_ascii=False))
     levels = options_html(('',) + LEVELS, None, {'': 'not set'})
-    harnesses = options_html(HERDR_HARNESSES, None, HARNESS_LABELS)
+    harnesses = options_html(edition.harnesses(), None, HARNESS_LABELS)
     action = '<select name="action" id="{0}-action">' + options_html(('set', 'remove'), 'set', {
         'set': 'Set', 'remove': 'Remove'}) + '</select>'
 
@@ -1062,8 +1167,9 @@ def herdr_html(source):
         '</select></label>'
     return ('<div class="cfg-edits">' + form('cell', 'Change a role cell', roles)
             + form('slot', 'Change a reviewer slot', slots) + '</div>'
-            '<p class="cfg-note">Slot 1 wins over the reviewer cell of the same harness (and Claude account); slots 2 '
-            'to 4 are extra reviewer inputs. A new Herdr pane reads the table at its start.</p>')
+            '<p class="cfg-note">Slot 1 wins over the reviewer cell of the same harness'
+            + (' (and Claude account)' if 'claude' in edition.harnesses() else '')
+            + '; slots 2 to 4 are extra reviewer inputs. A new Herdr pane reads the table at its start.</p>')
 
 
 def models_html(data, edit=False):

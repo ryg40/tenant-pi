@@ -7,7 +7,9 @@ description: 'Use for /context-swarm, "context swarm", "contex-swarm" or "use ha
 
 Each **slice** is one source or one question for one Herdr pane.
 
-Load the herdr skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi. In `agy`, read its SKILL.md too. Use section B and the sections it names in `SPAWN.md`.
+Load the herdr skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi.
+In `agy`, read its SKILL.md too. <!-- edition:full-line -->
+Use section B and the sections it names in `SPAWN.md`.
 
 ## Swarm grant
 
@@ -21,8 +23,10 @@ Maximum panes per swarm: <count>
 Scope: <one swarm | standing for this task>
 Owner: <exact words including any answer>
 Swarm folder: <absolute path>
-Load the context-swarm skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi. In `agy`, read its SKILL.md too.
+Load the context-swarm skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi.
 ```
+
+A grant for an `agy` pane adds the line `In agy, read its SKILL.md too.` to the template. <!-- edition:full-line -->
 
 Give the task a new result file: `--result` (`result_file` in Pi). The task ends only when the file exists. Until then, watch again and close nothing.
 
@@ -43,12 +47,15 @@ With a clear request that gives model, level and count, skip the dialog. Name th
 
 Otherwise ask **one question** before any launch. Keep all given inputs, including harness and account. For a missing model:
 
-- With `pi` or `agy` named, recommend its scout model from the role models in force, else `models.json`. If neither names one, show the plan and ask for the missing inputs in plain text instead of offering choices.
+- With `pi` named, recommend its scout model from the role models in force, else `models.json`. If neither names one, show the plan and ask for the missing inputs in plain text instead of offering choices.
+- With `agy` named, do the same as for `pi`. <!-- edition:full-line -->
 - Otherwise recommend Haiku 5.5. Use the matching table name when present, else `claude-haiku-5-5`.
 
 For a model without a level, propose `xhigh` if supported, else a supported level.
 
-Use `AskUserQuestion` in Claude Code, `ask_user_question` in Pi or `ask_question` in `agy`. Without a working question tool, print the same plan and choices and wait for the owner's words.
+Use `ask_user_question` in Pi.
+Use `AskUserQuestion` in Claude Code and `ask_question` in `agy`. <!-- edition:full-line -->
+Without a working question tool, print the same plan and choices and wait for the owner's words.
 
 Ask "Which plan should I start?" Give the subject, count, model, level and each slice name with its role in the question. Flag any unclear word. Show the exact choice that would replace it. Give these choices:
 
@@ -66,9 +73,13 @@ Use the free text field for changes to a slice, model, level or count. Apply the
 
    `Read <swarm>/BRIEF.md and do slice <id> only. Plan: <swarm>/PLAN.md. Result file: <swarm>/context/<id>.md. Scratch folder: <swarm>/scratch/<id>/.`
 
-4. If a launch differs from the role models in force, pass the owner's words choosing it as `--owner-word` (`owner_word` in Pi). Include the dialog answer when relevant. Never override a role model without those words. Check each distinct launch with `spawn.py --dry-run`. Require success with no quota warning. The output must show the planned model ID and level (`thinking` or the `agy` slug). Otherwise refuse the launch, skip its panes and record the gaps (section 4).
-5. Set one deadline in `PLAN.md`: 40 minutes from the first launch. Start all remaining slices in one turn, one Herdr pane per slice. Use the planned role, model and level. Choose a trusted working directory with access to the swarm folder. For `agy` panes, pass `-- --add-dir <swarm>` (in Pi, `extra_args: ["--add-dir", "<swarm>"]`). Limit each wait (`--timeout` or `timeout_seconds`) to the seconds left, allowing for launch time.
-   - Claude Code and `agy`: one background `delegate.py` call per slice. Give the task as `--task` and the context file as `--result`.
+4. If a launch differs from the role models in force, pass the owner's words choosing it as `--owner-word` (`owner_word` in Pi). Include the dialog answer when relevant. Never override a role model without those words. Check each distinct launch with `spawn.py --dry-run`. Require success with no quota warning. The output must show the planned model ID and level (`thinking`).
+   For `agy`, the slug shows the level. <!-- edition:full-line -->
+   Otherwise refuse the launch, skip its panes and record the gaps (section 4).
+5. Set one deadline in `PLAN.md`: 40 minutes from the first launch. Start all remaining slices in one turn, one Herdr pane per slice. Use the planned role, model and level. Choose a trusted working directory with access to the swarm folder.
+   For `agy` panes, pass `-- --add-dir <swarm>` (in Pi, `extra_args: ["--add-dir", "<swarm>"]`). <!-- edition:full-line -->
+   Limit each wait (`--timeout` or `timeout_seconds`) to the seconds left, allowing for launch time.
+   - Claude Code and `agy`: one background `delegate.py` call per slice. Give the task as `--task` and the context file as `--result`. <!-- edition:full-line -->
    - Pi: one `herdr_spawn` call per slice. Give the task as `prompt_file` and the context file as `result_file`.
 6. Record each pane name and id against its slice in `PLAN.md`. Report the plan, panes and launch gaps. Use only Herdr panes, never the Agent tool.
 

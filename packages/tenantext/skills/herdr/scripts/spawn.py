@@ -16,11 +16,11 @@ Inputs
                  node packages/tenantext/claude-code/install-launcher.mjs --slots
                  A name of the model table (in --model, the role models or models.json): that account of its row, for
                  each harness; it also starts an account that the meter shows bad, with a warning
-  --model        a name of the model table of the owner (SPAWN.md, "Model table"), for example opus5.5xhigh or
+  --model        a name of the model table of the owner (SPAWN.md, "Model table"), for example opus5.6xhigh or
                  "astra medium": the row gives the harness, the account and the model ID, the end of the name the level.
                  An exact ID (with `/`, or a model of the table) is never looked up in the table
                  pi: provider/model, or a model name that `pi --list-models` finds one time
-                 claude: a model ID or an alias of the claude CLI (opus, claude-opus-5-5)
+                 claude: a model ID or an alias of the claude CLI (opus, claude-opus-5-6)
                  agy: a slug of `agy models` (the first column)
                  absent: the role models in force (below) or models.json must name one for the role and the
                  harness, else spawn.py starts no pane and exits with 2 (agy: it starts with its own default model)
@@ -89,6 +89,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import _common  # noqa: E402
+__doc__ = _common.edition_doc(__doc__)
 import free_review  # noqa: E402
 import handoff_text  # noqa: E402
 import model_table  # noqa: E402
@@ -103,7 +104,6 @@ SCREEN_CHARS = 1500
 
 THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
 HARNESSES = ("pi", "claude", "agy")
-SLOT_INSTALL = "node packages/tenantext/claude-code/install-launcher.mjs --slots"
 # The values of `agy --effort` (agy --help of agy 1.5.15). A slug of `agy models` can end with one of them.
 AGY_EFFORT = ["low", "medium", "high", "xhigh", "max"]
 # A line of `agy models` is `slug<TAB>name`: the slug of a model is the first column.
@@ -137,9 +137,10 @@ CLAUDE_HERDR_TOOLS = (f"Skill Bash(python3 {HERE}/:*) Bash(herdr agent:*) "
                       "Bash(herdr pane neighbor:*) Bash(herdr pane get:*) Bash(herdr pane layout:*) "
                       "Bash(herdr tab list:*) Bash(herdr workspace list:*) Bash(herdr --skill) "
                       "Bash(jq:*) Bash(test:*) Bash(echo:*)")
-# The desktop tools of the computer-use modules: the Pi extensions (Linux computer_use_linux_*, macOS
-# computer_use_*) and the server of the Claude Code plugin.
+# Keep the wildcard for Linux and older Mac profiles. The new Mac extension has no common prefix.
 PI_DESKTOP_TOOLS = "computer_use_*"
+PI_MACOS_DESKTOP_TOOLS = ("find_roots", "observe_ui", "search_ui", "expand_ui", "inspect_ui", "act_ui",
+                          "read_text", "wait_for", "launch_browser", "navigate_browser", "evaluate_browser")
 CLAUDE_DESKTOP_TOOLS = "mcp__plugin_computer-use-linux_computer-use-linux"
 
 
@@ -249,10 +250,13 @@ def resolve(opts, cfg, *, lookup_timeout=None, in_force=None):
                 if role not in roles:
                     fail(f"{TABLE['path']}: row {row['alias']}.limits.{role} is not a role in roles.json")
     if opts["harness"] is None:
-        fail(f"--harness is missing. Give --harness ({', '.join(HARNESSES)}), or give a name of the model table in "
-             "--model: its row gives the harness. No pane was started.")
+        fail(f"--harness is missing. Give --harness ({', '.join(_common.EDITION_HARNESSES)}), or give a name of the "
+             "model table in --model: its row gives the harness. No pane was started.")
     if opts["harness"] not in HARNESSES:
-        fail(f"--harness must be one of: {', '.join(HARNESSES)}")
+        fail(f"--harness must be one of: {', '.join(_common.EDITION_HARNESSES)}")
+    if opts["harness"] not in _common.EDITION_HARNESSES:
+        fail(f"--harness {opts['harness']} is not part of this kit edition; it starts: "
+             f"{', '.join(_common.EDITION_HARNESSES)}. No pane was started.")
     if opts["role"] not in roles:
         fail(f"--role must be one of: {', '.join(roles)}")
     role = roles[opts["role"]]
@@ -264,7 +268,10 @@ def resolve(opts, cfg, *, lookup_timeout=None, in_force=None):
     if account is not None:
         if harness != "claude":
             if opts["model"] is not None or TABLE is None:
-                fail("--account applies only to --harness claude, or to a name of the model table")
+                fail("--account applies only to --harness claude, or to a name of the model table"
+                     if "claude" in _common.EDITION_HARNESSES else
+                     "--account applies only to a name of the model table in this kit edition, which starts: "
+                     f"{', '.join(_common.EDITION_HARNESSES)}. No pane was started.")
             row_account, account = account, None
         elif account not in ACCOUNTS:
             fail(f"--account must be one of: {', '.join(ACCOUNTS)}")
@@ -363,7 +370,13 @@ def default_level(name, hit):
 
 
 def check_account_program(account):
+    """Refuse (exit 2) a Claude account whose program claude<N> is not on PATH. A kit edition without the harness
+    claude refuses each account before it imports harness_claude, which that edition leaves out."""
+    if account is not None and "claude" not in _common.EDITION_HARNESSES:
+        fail(f"--account {account} needs the harness claude, which is not part of this kit edition; it starts: "
+             f"{', '.join(_common.EDITION_HARNESSES)}. No pane was started.")
     if account is not None and not shutil.which(f"claude{account}"):
+        from harness_claude import SLOT_INSTALL
         fail(f"the program claude{account} is not on PATH. Install it with: {SLOT_INSTALL}. No pane was started.")
 
 
@@ -1440,6 +1453,8 @@ def native_args(r, cfg, unattended, name, write=True, *, resources=None, prompt=
         if r["thinking"]:
             a += ["--thinking", r["thinking"]]
         excluded = [PI_DESKTOP_TOOLS] if r["access"] == "read" else []
+        if r["access"] == "read" and sys.platform == "darwin":
+            excluded.extend(PI_MACOS_DESKTOP_TOOLS)
         if strict:
             a += ["--no-skills", "--skill", SKILL, "--no-prompt-templates"]
             if r["access"] == "read":
@@ -2003,7 +2018,7 @@ def spawn_in_app(me, r, opts, cwd, build):
             labels[COORDINATOR_LABEL] = link
     if r["model"]:
         # The model and the thinking level in force: herdr-core puts them into its notes to the parent, for example
-        # `<hc>t7 proj-worker-1 (claude-opus-5-5 medium) is blocked (permission). ...</hc>`. For agy the level in
+        # `<hc>t7 proj-worker-1 (claude-opus-5-6 medium) is blocked (permission). ...</hc>`. For agy the level in
         # force is its effort; a slug that carries the effort (`-high`) has none of its own.
         labels["agent.model"] = r["model"]
         level = r.get("effort") if r["harness"] == "agy" else r["thinking"]

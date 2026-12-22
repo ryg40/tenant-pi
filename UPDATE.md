@@ -11,6 +11,8 @@ Before the pull, the old kit is still in the clone:
 
 1. When Claude Code is still installed, list its plugins and marketplaces: `claude plugin list` and `claude plugin marketplace list`. An older core and the full edition can both have installed the kit plugins `tenantext@tenantext` and `agent-mail@agent-mail`, with the marketplaces `tenantext` and `agent-mail`. Remove each one that the list shows: `claude plugin uninstall tenantext@tenantext --scope user`, `claude plugin uninstall agent-mail@agent-mail`, `claude plugin marketplace remove tenantext` and `claude plugin marketplace remove agent-mail`. Keep each plugin and marketplace of another source. The pull removes the plugin files from the clone.
 2. After the full edition with `agy`, run `python3 scripts/kit_agy.py remove`. The core does not have that script.
+3. When you installed the Claude Code status line or its key bindings, run `node packages/tenantext/claude-code/install-statusline.mjs remove`. The pull removes that script and the status line itself.
+4. When you installed the launchers of Claude Code, remove their links in `~/.local/bin`: `claude`, `tenant-claude`, `claude1`, `claude2`, `claude3`, `claude-account` and `codex-account`. With account slots, first run `claude-account use <slot>` for the login that `claude` must keep. Look at each link with `ls -l`. Remove only a link into this clone: `claude` can also be the program itself.
 
 After the pull, find the rest from the kit root and remove it by hand:
 
@@ -19,7 +21,11 @@ After the pull, find the rest from the kit root and remove it by hand:
 | The skill links of the kit in `~/.claude/skills`, also a link through another link (for example `~/.claude/skills/herdr` to `~/.agents/skills/herdr`) | `find ~/.claude/skills -maxdepth 1 -type l -exec sh -c 'case "$(readlink -f "$1")" in "$PWD"/*) echo "$1";; esac' sh {} \;` lists each link whose last target is in this clone. | Remove each listed link with `rm`. Keep `~/.agents/skills/herdr`: Pi uses it. |
 | The Walkr skill copies in `~/.claude/skills` | `~/.claude/.walkr-setup.json` names each copy. | Remove each copy that you did not change, then the manifest. |
 | The settings of the kit in `~/.claude/settings.json` | The `env` entries `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING`, the `deniedMcpServers` entries of `--claude-aws`, and the backups `settings.json.backup-*` | Edit the file. Remove the backups. |
+| What the removal of the status line leaves in `~/.claude` | The backups `settings.json.bak-*` and `keybindings.json.bak-*`, and the records `tenant-kit-statusline.json` and `tenant-kit-keybindings.json` in the folder `tenantext` | Remove them when you do not need the backups. Without Claude Code, also remove an empty `skills` folder, a `settings.json` that holds only `{}` and a `keybindings.json` with no binding. |
+| The status line and the launchers, when you pulled before you removed them | The `statusLine` entry of `~/.claude/settings.json` that names `statusline-pi-footer.mjs`, the bindings that `~/.claude/tenantext/tenant-kit-keybindings.json` names, and the links of step 4 above that point into this clone | Edit the two files. Remove the links. |
 | The entries of Claude Code and `agy` for the herdr skill | Find them by harness, not by a word in the model ID: a Pi model ID can hold `claude`. In `~/.config/herdr-skill/models.json`, an entry under the key `claude` or `agy` of a role, and a reviewer slot with `"harness": "claude"` or `"harness": "agy"`. In `model-table.json`, a row with that `harness` value. | Remove the entry, the slot or the row. Keep each entry and row of the harness `pi`. |
+
+When `~/.claude` is empty after these steps and you do not use Claude Code, remove the folder with `rmdir ~/.claude`.
 
 What the core refuses now, and where it stays:
 
@@ -45,8 +51,11 @@ What the core refuses now, and where it stays:
 
    Each snapshot commit and its tag carry one update block. The block names the Pi pin, the package folders that need `npm ci --ignore-scripts`, and the install templates that changed. A pull over more than one snapshot brings more than one block, and `git log -1` shows only the last one. When the tag of a snapshot has a release entry on the release page of the repository, that entry holds the full release notes.
 
-3. [Refresh installed copies](#refresh-installed-copies) before you reload Pi. A pull changes files in the clone, not the copies in your home folder.
-4. In each open Pi session, type `/reload`. Pi loads the changed extensions, skills and prompts again.
+3. The line `Pi pin:` of each update block shows if the Pi version changed. When it did, [install the tested version](INSTALL.md#install-pi) first.
+4. [Refresh installed copies](#refresh-installed-copies) before you reload Pi. A pull changes files in the clone, not the copies in your home folder.
+5. Load the update in each open Pi session.
+   - When no block shows a new version, type `/reload`. Pi loads the changed extensions, skills and prompts again.
+   - When a block shows a new version, quit each open Pi session and start it again. `/reload` keeps the old Pi version.
 
 ## Refresh installed copies
 
@@ -80,7 +89,7 @@ If you bundle plugin skills, run `python3 packages/tenantext/claude-code/build-s
 For a non-slot folder other than `~/.claude`, prefix each manual plugin command with `CLAUDE_CONFIG_DIR` set to that folder. For an installed `tenantext` or `agent-mail` plugin, check the source with `claude plugin marketplace list`. It must point to the package in the clone you pulled.
 <!-- /edition:full -->
 
-Warning: An upgrade turns off omitted kit AWS rows in this Pi profile. `--with all` omits AWS, `computer-use-macos`, `agent-mail`, `confluence` and `memory-search`.
+Warning: An upgrade turns off omitted kit AWS rows in this Pi profile. `--with all` omits AWS, `computer-use-macos`, `agent-mail`, `commandr`, `confluence` and `memory-search`.
 In the full edition, an upgrade removes omitted kit AWS plugins from Claude Code only with `--claude-aws` or your approval at the prompt, and `--with all` also omits `agy`. <!-- edition:full-line -->
 
 For the rows below, run `./install.sh --upgrade <name>` from the kit root for each affected profile. Select your shell and all the modules you use in one run. For example, for `main` with only Walkr and agent mail, run `./install.sh --upgrade main --with walkr,agent-mail`.
@@ -131,6 +140,14 @@ CLAUDE_CONFIG_DIR="$slot" claude plugin update tenantext@tenantext --scope user
 
 From the root of the clone you pulled, check `claude plugin list` in each configuration. Use the same `CLAUDE_CONFIG_DIR` prefix as for the update. For `tenantext` and `agent-mail`, each installed version must match `packages/<plugin>/claude-code/.claude-plugin/plugin.json`. Start new Claude Code sessions to load the changes.
 <!-- /edition:full -->
+
+## Commandr
+
+1. Run `./install.sh --upgrade <name>` on each machine where you want the dry-run command.
+2. Select `commandr` with your other modules. The option `--with all` leaves it out.
+3. Run `~/.local/bin/commandr doctor`. A missing question folder is normal before the first Herdr app request.
+
+The link uses the files of the clone, so later pulls update the command. No service or mode starts. See [Commandr](docs/guides/modules.md#commandr).
 
 ## Checks
 

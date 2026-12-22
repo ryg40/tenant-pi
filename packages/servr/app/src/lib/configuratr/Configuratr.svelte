@@ -2,22 +2,23 @@
 	// The Configuratr app page: the kit of this host as one matrix. One row for each function (a setting, a skill, a Herdr
 	// role model, a module), one cell for each harness of the edition (`harnesses` of the answer), the rows that differ first. A cell saves one entry at once from its
 	// popover, with the preview, the diff and the backup of the server; the sheet beside the matrix shows the detail of the
-	// selected row. matrix.ts makes the rows and their locks, drafts.ts holds the draft of a cell. An explanation loads
+	// selected row. matrix.ts makes the rows and their locks, drafts.ts holds the record of a cell. An explanation loads
 	// when the Guide of its row opens. Only the local address (`edit`) has controls and the snapshot button.
 	import { onMount, tick, untrack } from 'svelte';
-	import { MediaQuery, SvelteSet } from 'svelte/reactivity';
+	import { MediaQuery } from 'svelte/reactivity';
 	import {
 		getConfiguratrExplanation,
 		getConfiguratrInventory,
 		takeSnapshot,
+		type SaveKind,
 		type ConfiguratrInventory
 	} from '../client/configuratr.ts';
 	import {
-		afterRead, cellBusy, checkDraft, dropDraft, editDraft, holdForRead, isChanged, openDraft, putDraft,
-		refreshDraft, reportSave, savedCell, saveDraft, type CellEdits, type Draft, type DraftValue, type SaveNotices
+		cancelDraft, cellBusy, draftText, editCell, finishRead, finishSave, isChanged, openDraft, previewDraft, previewed,
+		sendDraft, shownGroups, startRead, startSave, type CellRecords, type Draft, type DraftValue
 	} from './drafts.ts';
 	import { markdownRenderer } from './markdown.ts';
-	import { findCell, matrixGroups, withSavedEntry, type Cell, type Row } from './matrix.ts';
+	import { findCell, type Cell, type Row } from './matrix.ts';
 	import Matrix from './Matrix.svelte';
 	import Sheet from './Sheet.svelte';
 	import type { Editing, ExplanationState, Tab } from './types.ts';
@@ -25,9 +26,8 @@
 	let { first }: { first: ConfiguratrInventory } = $props();
 
 	let data = $state.raw<ConfiguratrInventory>(untrack(() => first));
-	let alert = $state<string | null>(null);
-	let waitingSkills = $state.raw<string[]>([]);
-	const groups = $derived(matrixGroups(data, waitingSkills));
+	let records = $state.raw<CellRecords>({});
+	const groups = $derived(shownGroups(data, records));
 	// The harnesses of the edition whose skills are links into the kit: each one but Pi.
 	const linked = $derived(data.harnesses.filter(({ id }) => id !== 'pi').map(({ id }) => data.harnessLabels[id] ?? id));
 	const rows = $derived(groups.flatMap((group) => group.rows));
@@ -99,20 +99,20 @@
 	});
 
 	// ---------------------------------------------------------------------------
-	// The edits: one draft for each cell; the popover shows the draft of its cell
+	// The edits: the record of each cell (drafts.ts). The page owns the shared notice and the order of the reads
 	// ---------------------------------------------------------------------------
-	let cells = $state.raw<CellEdits>({});
-	const drafts = $derived(Object.values(cells).flatMap(({ draft }) => draft ?? []));
-	const unknown = $derived(Object.values(cells).flatMap((edit) => edit.unknown ?? []));
-	const missing = $derived(unknown.filter(({ matrixId }) => !findCell(groups, matrixId)));
+	// The failed saves of a row that is gone: no cell shows them.
+	const missing = $derived(
+		Object.values(records).filter((record) => record.failure && cellBusy(record) && !findCell(groups, record.at))
+	);
 	let openId = $state<string | null>(null);
-	let notices = $state.raw<SaveNotices>({ latest: null, failures: {} });
+	// The result of the latest save.
+	let notice = $state.raw<{ id: string; kind: SaveKind; note: string } | null>(null);
 	let readBack = $state('');
 	// The drafts that a read removed. Only the owner closes this notice: the next read can follow at once.
 	let gone = $state.raw<string[]>([]);
 	let reading = $state(false);
-	const rechecking = new SvelteSet<string>();
-	const busy = (id: string) => cellBusy(id, cells, rechecking);
+	let readError = $state<string | null>(null);
 	const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
 	// A resize can turn the docked sheet into a modal while a popover is open.
@@ -120,131 +120,92 @@
 		if (narrow.current && row) openId = null;
 	});
 
-	function drop(id: string) {
-		clearTimeout(timers.get(id));
-		timers.delete(id);
-		cells = dropDraft(cells, id);
-	}
-
-	function put(draft: Draft) {
-		// A preview or refusal can arrive while another cell is refreshing the inventory.
-		if (reading) holdForRead(rechecking, [draft]);
-		// An undo, or a reload that now matches the draft, must not turn into an edit on the next reload.
-		if (draft.phase === 'idle') drop(draft.cell.id);
-		else cells = putDraft(cells, draft);
-	}
-
 	async function check(draft: Draft) {
-		const done = await checkDraft(draft, data.skillsVersion ?? '');
-		// A newer value of the cell, or no draft any more: this preview is old.
-		if (cells[draft.cell.id]?.draft === draft) put(done);
+		clearTimeout(timers.get(draft.cell.id));
+		const view = await previewDraft(draft, data.skillsVersion ?? '');
+		records = previewed(records, draft, view);
 	}
 
 	function dismiss() {
 		readBack = '';
-		notices = { ...notices, latest: null };
+		notice = null;
 	}
 
 	function change(cell: Cell, value: DraftValue) {
-		const next = editDraft(cell, value, cells, rechecking);
+		const next = editCell(records, cell, value);
 		if (!next) return;
-		put(next);
+		records = next;
 		dismiss();
 		clearTimeout(timers.get(cell.id));
+		const draft = records[cell.id]?.draft;
 		// A typed value waits for the end of the typing.
-		const typed = ['text', 'number', 'role'].includes(next.control.kind);
-		if (next.phase === 'checking') timers.set(cell.id, setTimeout(() => void check(next), typed ? 300 : 0));
+		const typed = !!draft && ['text', 'number', 'role'].includes(draft.control.kind);
+		if (draft) timers.set(cell.id, setTimeout(() => void check(draft), typed ? 300 : 0));
 	}
 
 	function cancel(id: string) {
-		if (cells[id]?.draft?.phase === 'saving') return;
+		if (records[id]?.pending?.kind === 'save') return;
 		if (openId === id) openId = null;
-		drop(id);
+		clearTimeout(timers.get(id));
+		records = cancelDraft(records, id);
 	}
 
 	let saveGeneration = 0;
 	async function save(id: string) {
-		const draft = cells[id]?.draft;
-		if (draft?.phase !== 'ready' || busy(id)) return;
+		const draft = records[id]?.draft;
+		const next = startSave(records, id);
+		if (!draft || !next) return;
 		const mine = ++saveGeneration;
-		put({ ...draft, phase: 'saving' });
-		const result = await saveDraft(draft);
-		if (!result.ok) {
-			put(result.draft);
-			return;
-		}
-		// Both editors must see the confirmed value before the draft goes away. A skill save can partly fail
-		// and gives no new skillsVersion. Keep that cell unavailable until a fresh inventory arrives.
-		if (result.entry) data = withSavedEntry(data, result.entry);
-		else waitingSkills = [...waitingSkills, id];
+		records = next;
+		const result = await sendDraft(draft);
+		records = finishSave(records, id, result);
+		if (!result.ok) return;
 		if (openId === id) openId = null;
-		drop(id);
-		notices = reportSave(notices, id, result, mine === saveGeneration);
+		// Only the latest save owns the shared notice. A failure stays on its cell.
+		if (mine === saveGeneration) notice = { id, kind: result.kind, note: result.note };
 		await reload();
 	}
 
-	// Read the inventory again and put each draft on the new values: the draft keeps its value and gets a new preview.
+	// Read the inventory again and put each draft on the new values. Only the latest read counts.
 	let reloadGeneration = 0;
 	async function reload() {
 		const mine = ++reloadGeneration;
 		reading = true;
-		const atStart = cells;
-		holdForRead(rechecking, drafts);
+		const atStart = (records = startRead(records));
 		const next = await getConfiguratrInventory();
 		if (mine !== reloadGeneration) return;
 		reading = false;
 		if (!next.ok) {
-			alert = `The page did not load again: ${next.error.message}`;
+			readError = `The page did not load again: ${next.error.message}`;
 			return;
 		}
+		readError = null;
+		const done = finishRead(records, atStart, next.value);
+		const matches = done.matches.map((id) => records[id].name);
 		data = next.value;
-		cells = afterRead(cells, atStart, data);
-		waitingSkills = [];
-		rechecking.clear();
-		alert = null;
-		const matches: string[] = [];
-		const removed: string[] = [];
-		for (const draft of drafts) {
-			if (busy(draft.cell.id)) continue;
-			clearTimeout(timers.get(draft.cell.id));
-			if (draft.phase === 'same') {
-				drop(draft.cell.id);
-				continue;
-			}
-			const moved = refreshDraft(draft, groups);
-			if (!moved) {
-				drop(draft.cell.id);
-				if (isChanged(draft)) removed.push(draft.cell.name);
-				continue;
-			}
-			if (draft.phase === 'unknown' && moved.phase === 'idle') {
-				matches.push(draft.cell.name);
-				if (openId === draft.cell.id) openId = null;
-			}
-			put(moved);
-			if (moved.phase === 'checking') void check(moved);
-		}
+		records = done.records;
+		if (openId !== null && done.matches.includes(openId)) openId = null;
+		for (const draft of done.recheck) void check(draft);
 		readBack = matches.length ? `${matches.join(', ')}: The file now holds your value.` : '';
-		if (removed.length) gone = [...gone, ...removed];
+		if (done.removed.length) gone = [...gone, ...done.removed.map(draftText)];
 	}
 
 	const editing: Editing = {
-		get cells() {
-			return cells;
-		},
-		get unknown() {
-			return unknown;
+		get records() {
+			return records;
 		},
 		get openId() {
 			return openId;
 		},
 		get saved() {
-			return savedCell(notices);
+			return notice?.kind === 'saved' ? notice : null;
 		},
-		get failures() {
-			return notices.failures;
+		get reading() {
+			return reading;
 		},
-		busy,
+		get readError() {
+			return readError;
+		},
 		change,
 		cancel,
 		save: (id) => void save(id),
@@ -255,7 +216,7 @@
 		if (!narrow.current && selected !== null) select(next);
 		openId = cell.id;
 		// One click on a switch is the change itself: the popover opens with its diff.
-		const draft = cells[cell.id]?.draft ?? openDraft(cell);
+		const draft = records[cell.id]?.draft ?? openDraft(cell);
 		if (draft?.control.kind === 'switch' && !isChanged(draft)) change(cell, draft.start !== true);
 	}
 
@@ -263,7 +224,7 @@
 	function pressed(event: PointerEvent) {
 		if (openId === null || !(event.target instanceof Element)) return;
 		if (event.target.closest('.cfm-pop, .cfm-cell')) return;
-		if (event.target.closest('.cfm-sheet') || !isChanged(cells[openId]?.draft)) openId = null;
+		if (event.target.closest('.cfm-sheet') || !isChanged(records[openId]?.draft)) openId = null;
 	}
 
 	// Escape cancels a draft only inside its popover. A modal sheet handles its own Escape.
@@ -334,21 +295,21 @@
 	{#if data.note}<p class="cfm-alert">{data.note}</p>{/if}
 	{#if data.inventoryError}<p class="cfm-alert" role="status">{data.inventoryError}</p>{/if}
 	{#if data.catalog !== 'ok'}<p class="cfm-alert">The catalog config/catalog.json is {data.catalog}.</p>{/if}
-	{#if alert}
+	{#if readError}
 		<p class="cfm-alert" role="alert">
-			{alert}
-			{#if waitingSkills.length || rechecking.size}<button type="button" class="cfm-btn" disabled={reading} onclick={editing.recheck}>Reload</button>{/if}
+			{readError}
+			<button type="button" class="cfm-btn" disabled={reading} onclick={editing.recheck}>Reload</button>
 		</p>
 	{/if}
 	{#if gone.length}
 		<p class="cfm-alert" role="alert">
-			Drafts gone, because the page cannot write these cells any more: {gone.join(', ')}.
+			An earlier reload removed these drafts, because the page could not write their cells at that time: {gone.join(', ')}.
 			<button type="button" class="cfm-btn" onclick={() => (gone = [])}>Close</button>
 		</p>
 	{/if}
 	{#if missing.length}
 		<p class="cfm-alert" role="alert">
-			Save result unknown: {missing.map((item) => item.name).join(', ')}.
+			{missing.map(({ name, failure }) => `${name}: ${failure?.note}`).join(' ')}
 			<button type="button" class="cfm-btn" disabled={reading} onclick={editing.recheck}>Reload</button>
 		</p>
 	{/if}
@@ -388,8 +349,7 @@
 		</ul>
 	</details>
 
-	{#if notices.latest || readBack}
-		{@const notice = notices.latest}
+	{#if notice || readBack}
 		<div
 			class="cfm-toast"
 			class:cfm-ok={notice?.kind === 'saved'}

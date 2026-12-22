@@ -153,7 +153,7 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
         send(res, 200, { ...answer, path: pagePath(answer.view.sessionId) });
         return true;
       }
-      const match = route.match(/^sessions\/([^/]+)(?:\/(seen|expand|respond|splice|append|patch|round|received|outcome|archive|restore|delete))?$/);
+      const match = route.match(/^sessions\/([^/]+)(?:\/(seen|expand|respond|splice|append|progress|patch|round|received|outcome|archive|restore|delete))?$/);
       if (!match) fail("NOT_FOUND", "Unknown Feedback API route.");
       const sessionId = sessionName(match[1]);
       const operation = match[2] || "view";
@@ -162,7 +162,7 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
         send(res, 200, { view: await store.read(sessionId), ...(agent ? { path: pagePath(sessionId) } : {}) });
         return true;
       }
-      const agentWrite = ["append", "patch", "round", "received", "outcome"].includes(operation);
+      const agentWrite = ["append", "progress", "patch", "round", "received", "outcome"].includes(operation);
       if (agentWrite) agentOnly();
       else if (!browser) fail("FORBIDDEN", "Seen, expand, respond, splice, archive, restore and delete come only from the private Walkr page of the user.");
       if (viaFront && !agentWrite && req.headers.origin !== undefined && !sameOrigin(req.headers.origin, req.headers.host)) {
@@ -182,6 +182,7 @@ export function createFeedbackHandler({ token, root, hosted, platform = process.
         respond: "respond",
         splice: "splice",
         append: "appendItems",
+        progress: "recordProgress",
         patch: "patchExpand",
         round: "addRound",
         received: "markReceived",

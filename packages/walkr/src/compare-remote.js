@@ -114,7 +114,7 @@ const write = (stream, data) => new Promise((resolve) => { if (!data.length) res
 // What a lost call of each command means, and what to do next.
 function advice(command, host, reached) {
   if (command === "wait") return "Run wait again; it is safe to repeat.";
-  if (reached && ["create", "append", "outcome", "patch", "round"].includes(command)) {
+  if (reached && ["create", "append", "progress", "outcome", "patch", "round"].includes(command)) {
     return `The request may have reached ${host}. A retry with the exact same file and action ID is safe.`;
   }
   if (command === "received") return "Run received again; it is safe to repeat.";

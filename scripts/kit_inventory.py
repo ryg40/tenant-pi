@@ -106,7 +106,7 @@ def edition_has(kit, harness):
 
 # agy is in the full edition only: a clone without the agy marker (the core edition) has no agy module.
 MODULES = tuple(one for one in ("wiki", "hermes", "mcp-codemode", "computer-use", "computer-use-macos", "okknow",
-                                "servr", "heliumpublic", "walkr", "memory", "memory-search", "agent-mail", "confluence",
+                                "servr", "heliumpublic", "walkr", "memory", "memory-search", "agent-mail", "commandr", "confluence",
                                 "questions", "agy", "aws-core", "aws-agents", "aws-data-analytics",
                                 "aws-agents-for-devsecops", "aws-startup-advisor", "aws-emulator")
                 if one != "agy" or edition_has(ROOT, "agy"))
@@ -1120,7 +1120,7 @@ def kit_package_state(inv, cid, component):
     command = COMMAND_NAMES.get(cid, cid)
     link = inv.home / ".local/bin" / command
     link_ok = resolves_to(link, inv.kit / rel / f"skills/{cid}/scripts/{command}")
-    # As okknow_link_state, servr_link_state, heliumpublic_link_state and confluence_link_state of install.sh: the run keeps a command of
+    # As for the CLI links in install.sh: the run keeps a command of
     # another place, for example a link into another clone, so it counts as present and the run does not change it.
     kept = (link.exists() and not link_ok
             and not (link.is_symlink() and link.resolve().is_relative_to(inv.kit.resolve())))
@@ -1140,6 +1140,21 @@ def kit_package_state(inv, cid, component):
         installed = False
     return state(installed, part["active"], part["version"], pinned, sources,
                  change=installed == "partial" or (installed is not False and moved))
+
+
+def commandr_state(inv, component):
+    """Only a command link. No profile entry or running mode."""
+    package = inv.kit / component["source"]["path"]
+    script = package / component["resources"]["commands"][0]
+    link = inv.home / ".local/bin/commandr"
+    version = version_of(package)
+    if resolves_to(link, script) and os.access(link, os.X_OK):
+        return state(True, None, version, version, [link])
+    # Match cli_link_state in install.sh: replace a broken link or a link into this kit only.
+    if link.is_symlink() and (not link.exists() or link.resolve().is_relative_to(inv.kit.resolve())):
+        return state("partial", None, None, version, [link], change=True)
+    kept = link.exists()
+    return state(False, None, None, version, [link] if kept else [], installs=not kept)
 
 
 def agent_mail_state(inv, component):
@@ -1850,6 +1865,8 @@ def inventory(kit, profile, home, name, env, modules=None, shell=None, dummies=F
             states[cid] = None
         elif cid in ("okknow", "servr", "artifactr", "servr-prompt", "heliumpublic", "confluence", "memory-search"):
             states[cid] = kit_package_state(inv, cid, component)
+        elif cid == "commandr":
+            states[cid] = commandr_state(inv, component)
         elif cid == "agent-mail":
             states[cid] = agent_mail_state(inv, component)
         elif cid in MANUAL:

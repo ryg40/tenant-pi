@@ -41,6 +41,7 @@ You seldom type these commands yourself. The agent skills tell the agent to run 
 | --- | --- |
 | The Compare page, request format, commands and HTTP interface | [Compare](docs/compare.md) |
 | The Feedback mode: component previews, decision trees, grill-me with lazy Expand, and runner worker contract | [Feedback](docs/feedback.md) |
+| Several builders and one review: the Splice layout and `walkr-feedback relay`, which posts finished designs from a folder and returns the feedback in files | [The renderer queue](docs/feedback.md#the-renderer-queue) |
 | The commands and the skills, and what setup writes | [Commands and skills](docs/modes.md) |
 | A read-only page for the sessions of several computers | [Mirror](mirror/README.md) |
 | The words | [Glossary](GLOSSARY.md) |

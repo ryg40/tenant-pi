@@ -31,6 +31,7 @@ function row(address: string, extra: Partial<ChatRow> = {}): ChatRow {
 		screenHref: null,
 		pills: [{ tone: 'waiting', label: 'Waiting' }],
 		slot: { peek: true, badge: 'Waiting for your answer', link: { href: `/chat/t/${address}`, words: 'Open thread' } },
+		updatedAt: null,
 		...extra
 	};
 }
@@ -870,6 +871,28 @@ describe('answers of the inbox cards', () => {
 		expect(bridge.answers()).toEqual([]);
 		const view = inbox.view(inbox.rows()[0]);
 		expect([view.state, view.waiting, view.slot.kind, view.pills]).toEqual(['working', false, 'none', [{ tone: 'working', label: 'Working' }]]);
+	});
+
+	it('shows a question without a stable item as text in both views and sends no answer, but trusts an older bridge', async () => {
+		for (const [stable, sends] of [[false, 0], [true, 1], [undefined, 1]] as const) {
+			const lines = session([{ item: 'tool:1:0' }]).map((line) => line.type === 'question.open' ? { ...line, item_stable: stable } : line);
+			const bridge = new Bridge(() => lines);
+			const { inbox } = inboxWith(bridge, [row('t3')]);
+			const thread = new Thread('t4', { open: bridge.open, allowAnswers: () => true, changed: () => {} });
+			await inbox.hydrateAll();
+			thread.connect();
+			await settle();
+			for (const card of [cardOf(inbox, 't3'), thread.cards[0]]) {
+				expect(card.list).toEqual(QUESTIONS);
+				expect(card.interactive).toBe(sends === 1);
+				if (!sends) expect(card.readOnlyNote).toContain('terminal');
+				card.pick(0, 0);
+				expect(card.send()).toBe(sends === 1);
+				await settle();
+			}
+			expect(bridge.answers()).toHaveLength(2 * sends);
+			thread.disconnect();
+		}
 	});
 
 	it('keeps a Pi question read-only and sends no answer from the public origin', async () => {

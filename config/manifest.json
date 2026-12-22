@@ -656,6 +656,10 @@
         {
           "code": "sibling_extension_imports",
           "fact": "It imports finalAssistantText and readableLines of next-prompt/report.ts and the watch row rules of shared/watch-row.ts. It needs no other extension at run time."
+        },
+        {
+          "code": "live_session_unverified",
+          "fact": "The goal that a coordinator handoff gives to the new coordinator (goal_carry.py of the herdr skill) is tested with fake hc answers and written transcripts. Not verified: a live handoff."
         }
       ]
     },
@@ -1185,7 +1189,7 @@
         },
         {
           "code": "desktop_runtime_unverified",
-          "fact": "Not verified on a Mac: the Pi extension load, grant prompts and attribution, input including background actions, screenshots, display scope and operation over SSH without a graphical session."
+          "fact": "Not verified on a Mac: grant prompts and attribution, input including background actions, screenshots, display scope and operation over SSH without a graphical session."
         }
       ]
     },
@@ -1299,7 +1303,7 @@
       "gaps": [
         {
           "code": "thumbnail_host_unverified",
-          "fact": "The optional server/artifactr_thumbnail.py uses Bubblewrap and the system Python with PyQt6 on Fedora. The kit installs neither tool. Other hosts can show type tiles instead."
+          "fact": "The optional server/artifactr_thumbnail.py uses Bubblewrap and the system Python with PyQt6 on Fedora. The kit installs neither tool. Other hosts can show type tiles instead. The browser screenshot was verified only with a Chromium of Playwright on Fedora, not with a Chromium or Google Chrome of a system package."
         },
         {
           "code": "live_upload_unverified",
@@ -1437,6 +1441,46 @@
         {
           "code": "opt_in_not_a_boundary",
           "fact": "The wrapper refuses writes unless its environment holds TENANT_CONFLUENCE_WRITES=1, and the skill tells the agent never to set that variable and never to call confluence directly. This guards against mistakes and is not a security boundary: an agent with a shell can set the variable in its own command or run confluence directly. For a hard limit, the session needs a Confluence account or API token that can only read. The read commands export, attachments --download, convert -o and edit -o write local files, also over an existing file."
+        }
+      ]
+    },
+    "commandr": {
+      "source": {
+        "kind": "tree",
+        "path": "packages/commandr"
+      },
+      "status": "unverified",
+      "requires": [
+        "core"
+      ],
+      "owner": "commandr",
+      "license": "MIT",
+      "resources": {
+        "extensions": [],
+        "skills": [],
+        "prompts": [],
+        "themes": [],
+        "commands": [
+          "commandr.mjs"
+        ]
+      },
+      "env": [
+        "COMMANDR_CODE_LINE",
+        "COMMANDR_DRY_SPACES",
+        "COMMANDR_MACHINE",
+        "COMMANDR_MACHINES",
+        "COMMANDR_NODE",
+        "COMMANDR_REQUESTS_ROOT",
+        "COMMANDR_STATE_ROOT"
+      ],
+      "gaps": [
+        {
+          "code": "live_input_unverified",
+          "fact": "Tests use invented Herdr app records and stand-ins for pane lookups and remote reads. No test uses a live space or a model."
+        },
+        {
+          "code": "platform_unverified",
+          "fact": "No macOS run of the installer or the command. The kit tests use a scratch home."
         }
       ]
     },

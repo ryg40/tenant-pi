@@ -22,19 +22,19 @@ The `artifactr` CLI stores a page in the artifactr store of this computer and pr
 | `artifactr delete SLUG [SLUG ...]` | Deletes the named artifacts. Run it only on the word of the user. |
 | `artifactr retitle [--apply]` | Prints `slug`, old title and new title for each artifact with a file-name title (a title that the upload took from the file name); the new title comes from its content. `--apply` writes these titles. A title that an agent gave is never changed; the slugs and the files stay. It works on the store of this computer only: with the key `remote`, run `artifactr --here retitle`. |
 | `artifactr retention [DAYS \| none]` | Prints the retention, or sets it. With no setting, the server deletes nothing. |
-| `artifactr doctor` | The store, the port, the server state, the retention and the scanner. The last line is `doctor: PASS` or `doctor: FAIL`. |
+| `artifactr doctor` | The store, the port, the server state, the retention, the scanner and the browser of the store host for pictures. The last line is `doctor: PASS` or `doctor: FAIL`. |
 
-The index shows 15 rows or 12 gallery cards per page. Search and sorting cover the whole list. The store host makes the pictures with `server/artifactr_thumbnail.py` when Bubblewrap and system PyQt6 are available. Without `--thumb`, it draws one in the background: the largest inline image of the page, else the top of the page as static text. A type tile means no picture is ready. Do not repeat an upload to make a picture. Open the viewer for scripts and the full layout.
+The index shows 15 rows or 12 gallery cards per page. Search and sorting cover the whole list. The store host makes the pictures with `server/artifactr_thumbnail.py` when Bubblewrap and system PyQt6 are available. Without `--thumb`, it draws one in the background: a browser screenshot of the first screen (1280 x 800), with scripts and without network. A store host with no Chromium uses the largest inline image of the page, else its top as static text; `artifactr doctor` names the browser of the store host in `picture browser:`, also with a remote store (`found, not tested`: the doctor did not start it; `none`: no Chromium there; `unknown`: the host did not say). A type tile means no picture is ready. Do not repeat an upload to make a picture. Open the viewer for scripts and the full layout.
 
 ## Upload a file
 
 1. Write the page to a file with one of the four extensions. Run the upload from the directory of the repository that the page is about, or give `--repo NAME`.
-2. Run `artifactr upload FILE --title "<short title>"`. Exit 0 means the page is stored. With no `--title`, the title comes from the content: HTML `<title>`, else the first `<h1>`; Markdown front matter `title:`, else the first heading; else the file name. Add `--thumb IMAGE` for a page with a visual result (see [Pick the picture](#pick-the-picture)).
+2. Run `artifactr upload FILE --title "<short title>"`. Exit 0 means the page is stored. With no `--title`, the title comes from the content: HTML `<title>`, else the first `<h1>`; Markdown front matter `title:`, else the first heading; else the file name. Add `--thumb IMAGE` when the first screen does not show the relevant visual (see [Pick the picture](#pick-the-picture)).
 3. Give the `view:` link and the `expires:` value to the user, in your reply only.
 
 In a Markdown file, a fenced code block with a language name (for example `python`, `sh` or `json`) gets syntax colors in the view; a block with a language that the view does not know stays plain text. For a report with code or commands, write Markdown with these blocks.
 
-When you change a page that you uploaded in this session, upload it again with `--replace SLUG`. Give `--thumb` again when the page has a picture. The user keeps the same link, and an open viewer page offers a reload.
+When you change a page that you uploaded in this session, upload it again with `--replace SLUG`. Give `--thumb` again when the page has a given picture. The user keeps the same link, and an open viewer page offers a reload.
 
 The view link is a loopback link to the viewer page (`http://127.0.0.1:<port>/v/<slug>`). It works only on the computer of the server, or through a port forward to it. Each holder of the link on that computer can read the page, so put it only in your reply to the user, never in a commit, an issue, a log or a shared file.
 
@@ -46,14 +46,13 @@ To show a page, run `artifactr open SLUG` and give the user the printed URL. The
 
 ## Pick the picture
 
-Give `--thumb` when one picture shows what the page is about. Pick that one picture:
+The automatic picture is the first screen of the page. Upload without `--thumb` when that screen shows what the page is about, as for a text report or a UI mockup. Give `--thumb` when it does not:
 
-- A benchmark or chart page: its result chart.
-- A 3D model or an STL viewer: a screenshot of the viewer with the model drawn.
-- A UI mockup or another visual page: a screenshot of the rendered page.
-- A text report: no `--thumb`.
+- The relevant visual is below the first screen: a benchmark page gets its result chart.
+- The page loads a library or data from the network, or draws a 3D model or an STL file slowly: a screenshot of the finished page.
+- The line `picture browser:` of `artifactr doctor` says `none` or `unknown`: a screenshot of any visual page.
 
-Take a screenshot from a headless browser run of the page: your own browser tool, or a headless Chromium of this computer with a 1280 x 800 window. Use a browser that you started yourself, never the browser of the user (its debugging port 9222). The list shows the picture in a 16:10 frame, at the full width: a tall picture shows its top. When the store host makes no pictures, `upload --thumb` stores the page with no picture and says so in one line, and `thumb` changes nothing.
+Take your own screenshot from a headless browser run of the page: your own browser tool, or a headless Chromium of this computer with a 1280 x 800 window. Use a browser that you started yourself, never the browser of the user (its debugging port 9222). The list shows the picture in a 16:10 frame, at the full width: a tall picture shows its top. When the store host makes no pictures, `upload --thumb` stores the page with no picture and says so in one line, and `thumb` changes nothing.
 
 ## Exit codes
 

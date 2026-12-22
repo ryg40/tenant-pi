@@ -61,6 +61,8 @@ AUTO_NOTE = ("In a space with auto-approval on, the watcher answers agy permissi
              "(or herdr-watch in Pi); ask.py answers none.")
 # After agent_prompt_stalled, a turn can still start late, for example on the first turn of a new pane.
 STALL_SECONDS = 60
+# A handoff send counts as not delivered only when the target stayed idle this long after the answer of `hc send`.
+UNSENT_SECONDS = 30
 PI_FILE_SECONDS = 20  # herdr-core: how long ask.py searches for the Pi session file after the turn
 PI_FILE_POLL = 2
 # A Pi session file on disk (no Herdr status): the turn ends when the final reply is last and the file
@@ -864,6 +866,64 @@ def agy_input(row, path, index):
     return content
 
 
+# Claude Code runs a local command (for example /effort) in its own screen: it starts no turn. It writes these rows for it.
+# The row of a skill command starts with <command-message> and is an input of the model, so it does not match.
+# contract.json has the forms, because the goal hooks of the kit read them too. `input_fields`: fields of
+# a row that a person, another agent or a tool gave.
+LOCAL_ROWS = {name: re.compile(form) for name, form in CONTRACT["local_command"]["rows"].items()}
+INPUT_FIELDS = tuple(CONTRACT["local_command"]["input_fields"])
+
+
+def local_row(row):
+    """The key of LOCAL_ROWS for a row that Claude Code wrote for a local command, else None."""
+    content = row["message"]["content"] if row["type"] == "user" else None
+    if not isinstance(content, str) or any(row.get(field) for field in INPUT_FIELDS):
+        return None
+    kind = next((name for name, form in LOCAL_ROWS.items() if form.fullmatch(content)), None)
+    return kind if bool(row.get("isMeta")) == (kind == "caveat") else None
+
+
+def local_only(data, offset, request):
+    """True when the rows after `offset` hold one or more complete local commands (a command row, then its output row)
+    and no other input, turn or queued prompt, and the request ID is in none of them. Each row that this code does not
+    know gives False."""
+    rest = data[offset:]
+    if not rest.endswith(b"\n") or request.encode() in rest:
+        return False
+    last = None
+    for row in map(json.loads, rest.splitlines()):
+        kind = row["type"]
+        if kind == "queue-operation":
+            return False
+        if ("uuid" not in row and kind not in ("user", "assistant")
+                or kind == "system" and row.get("subtype") != "compact_boundary"):
+            continue
+        last, before = local_row(row), last
+        if not last or (last == "output") != (before == "command"):
+            return False
+    return last == "output"
+
+
+def empty_input(pane):
+    """True only when a complete read of the screen shows the input box of Claude Code with no text in it. A text that
+    was pasted and not submitted, a suggestion, a picker or a dialog in place of the box gives False."""
+    from role_set import input_area
+    code, data, _ = hc("read", pane, "--json", timeout=20)
+    return (code == 0 and isinstance(data, dict) and data.get("complete") is True and isinstance(data.get("text"), str)
+            and input_area(data["text"]) == ("❯", False))
+
+
+def core_turn(pane):
+    """The count of ended turns of the terminal, or None."""
+    state, target = core_get(pane)
+    turn = target.get("turn") if state == "ok" else None
+    return turn if type(turn) is int else None
+
+
+# The refusals of `hc send` before it types a byte, with their exit code.
+SEND_REFUSALS = {"blocked": 9, "status_mismatch": 10, "draft_held": 12}
+
+
 def handoff_turn(data, offset, harness, prompt, sender, work, sid):
     """Match the first new user input. Only linked metadata may separate acceptance and work."""
     pi, agy = harness == "pi", harness == "agy"
@@ -946,6 +1006,8 @@ def handoff_turn(data, offset, harness, prompt, sender, work, sid):
                                  or "toolUseResult" in row)):
                     reply = ""
                     continue
+                if work and local_row(row):
+                    continue  # A local command between the acceptance and the work is no input of the model.
                 if (row.get("isMeta") or row.get("isCompactSummary") or row.get("isVisibleInTranscriptOnly")
                         or "toolUseResult" in row):
                     raise ValueError
@@ -977,6 +1039,7 @@ def ask_handoff(found, pane, opts):
     if not core:
         require_herdr_env()
     sender = found["terminal"] if core else None
+    again = False
     if work:
         # The retired sender may deliver only the exact committed work request, not an arbitrary --handoff.
         import handoff_attempt as attempts
@@ -989,6 +1052,7 @@ def ask_handoff(found, pane, opts):
                     or data["pin"] != pin or data["work_digest"] != hashlib.sha256(prompt.encode()).hexdigest()
                     or attempts.journal(data) != ("recorded", None, "committed")):
                 raise ValueError
+            again = data.get("resend") is True  # The driver saves this before its second send.
         except attempts.BAD_DATA:
             sys.exit(EXIT["usage"])
     else:
@@ -1030,18 +1094,28 @@ def ask_handoff(found, pane, opts):
             offset = pin[1]
             if handoff_turn(before, offset, harness, prompt, sender, work, receiver["sid"])[0]:
                 finish("work input already present")
+        if again and not (core and harness == "claude" and local_only(before, offset, request[1]) and empty_input(pane)):
+            finish("the first send is uncertain")  # The proof of the first run must still hold. Nothing was sent.
 
         # A lost CLI reply can follow a successful paste. Observe the same request even after a timeout.
-        held = False
+        held = unsent = False
         if core:
+            turn = core_turn(pane)
             code, result, _ = hc("send", "--json", "--if", state, "--if-app", receiver["app"], "--", pane, prompt,
                                  timeout=opts["timeout"] + 30)
             held = code == 124 or (isinstance(result, dict) and result.get("hold_reason") == "draft")
+            # Only a clear answer with no started turn, or a refusal before the typing, can prove a lost send. After a
+            # timeout or a lost answer the core can still type.
+            kind = core_error_kind(result)
+            unsent = (harness == "claude" and work and turn is not None and isinstance(result, dict)
+                      and (SEND_REFUSALS.get(kind) == code if kind else code == 0 and result.get("started") is False))
         else:
             herdr("agent", "prompt", pane, prompt, timeout=opts["timeout"] + 30)
+        answered = time.monotonic()
         input_seen = False
         while True:
             _, state, file, data = stable_snapshot(receiver, file, before)
+            unsent = unsent and state in ("idle", "done")  # One look at a turn makes the send uncertain for good.
             try:
                 received, reply = handoff_turn(data, offset, harness, prompt, sender, work, receiver["sid"])
             except FileNotFoundError:  # A compact agy input is visible, but its full row can lag.
@@ -1070,6 +1144,17 @@ def ask_handoff(found, pane, opts):
             if remaining <= 0 or stalled or (not work and state == "blocked"):
                 if not file:
                     finish("no transcript")
+                unsent = unsent and not input_seen and local_only(data, offset, request[1])
+                wait = answered + UNSENT_SECONDS - time.monotonic()
+                if unsent and wait > 0:  # `hc send` can wait for a draft and type late: the row can still come.
+                    time.sleep(min(PI_FILE_POLL, wait))
+                    continue
+                if unsent and empty_input(pane) and core_turn(pane) == turn:
+                    # The turn count moves when a turn ends, so a short turn between two looks shows here too. A last
+                    # look at the transcript: a prompt that came during these reads makes the send uncertain.
+                    _, state, _, last = stable_snapshot(receiver, file, data)
+                    if state in ("idle", "done") and local_only(last, offset, request[1]):
+                        finish(CONTRACT["ask"]["exit"]["no_turn"]["handoff_not_delivered"])
                 if held and not input_seen:
                     finish(CONTRACT["ask"]["exit"]["no_turn"]["handoff_hold"])
                 if state == "working":

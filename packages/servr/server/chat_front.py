@@ -55,6 +55,7 @@ KILL_SECONDS = 2
 # limit LINE_BYTES.
 LIST_SECONDS = 5
 KEEP_SECONDS = 2
+UPDATED_AT_MAX = 8_640_000_000_000_000  # the last time of a JavaScript Date
 # The error codes of the mode `list`. The list page shows no other code.
 LIST_CODES = ('no_hc', 'no_core', 'hc_failed', 'hc_timeout', 'unsupported', 'old_node', 'usage', 'internal')
 # The limits of the read-only mode `screen <address>`: at most SCREEN_SLOTS children at one time, 5 seconds and 512 KiB
@@ -1045,7 +1046,13 @@ def _pane_row_html(row):
             f'data-chat="{row["chat"]}"{machine_attr}>{top}{sub}{q_slot}</article>')
 
 
-def chat_row(row):
+def _updated_at(terminal):
+    """The bridge field `updated_at` (milliseconds), or None without a valid time, as from an older bridge."""
+    value = terminal.get('updated_at')
+    return value if type(value) is int and 0 < value <= UPDATED_AT_MAX else None
+
+
+def chat_row(row, updated_at=None):
     """One row of `GET /api/v1/chat/terminals` (ChatRow of packages/servr/api/openapi.json), drawn from one
     `_inbox_row` dict with the links of `_row_links`: the facts of the row that `_pane_row_html` draws on the page."""
     links = _row_links(row)
@@ -1055,6 +1062,7 @@ def chat_row(row):
         'state': row['state'] or 'none', 'chat': row['chat'], 'waiting': row['state'] == 'blocked',
         'linked': row['linked'], 'machine': row['machine'], 'nameHref': links['name_href'],
         'screenHref': links['screen_href'], 'pills': [dict(pill) for pill in row['state_pills']], 'slot': links['slot'],
+        'updatedAt': updated_at,
     }
 
 
@@ -1114,7 +1122,7 @@ def inbox_layout(terminals):
     local = [(idx, t) for idx, t in enumerate(terminals) if is_local_terminal(t)]
     remote = [(idx, t) for idx, t in enumerate(terminals) if is_remote_coordinator(t)]
 
-    # v1 ordering (bridge `list` has no recency/timestamp field yet): inside a group, order by state
+    # v1 ordering (it does not use `updated_at` of the bridge `list`): inside a group, order by state
     # (blocked, working, idle, then the rest) keeping bridge list order; groups with a waiting pane first,
     # then the rest in list order of their first pane. The local group without a space ("Other", mostly plain
     # shells) is always the last local group, also with a waiting pane; the page draws it below the machines
@@ -1358,9 +1366,11 @@ def inbox_data(result, pwa=None, rail_enabled=False, allow_screen=True, allow_qu
     groups, machines = [], []
     if state == 'ok':
         model = inbox_model(payload, pwa=pwa, allow_screen=allow_screen, allow_question_answer=allow_question_answer)
-        groups = [{'space': group['space'], 'rows': [chat_row(row) for row in group['rows']]}
+        # Not in the rows of inbox_model: GET /chat/api/list gives them too, and its contract has no such field.
+        times = {_safe_str(terminal.get('address')): _updated_at(terminal) for terminal in payload}
+        groups = [{'space': group['space'], 'rows': [chat_row(row, times.get(row['address'])) for row in group['rows']]}
                   for group in model['groups']]
-        machines = [{'machine': group['machine'], 'rows': [chat_row(row) for row in group['rows']]}
+        machines = [{'machine': group['machine'], 'rows': [chat_row(row, times.get(row['address'])) for row in group['rows']]}
                     for group in model['machines']]
     other = None
     if pwa.get('other_host_url'):

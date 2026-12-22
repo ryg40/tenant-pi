@@ -66,6 +66,10 @@ packages/memory-chain/skills/
 packages/memory-chain/tests/mcp.test.mjs
 packages/memory-chain/tests/claude-hook.test.mjs
 
+# The hooks that hold a carried goal in Claude Code and agy, and their tests (a Pi coordinator holds it itself)
+packages/tenantext/extensions/goal/carry.ts
+packages/tenantext/test/goal-carry.test.ts
+
 # Claude Code part of the AWS rows and its tests
 scripts/kit_aws_claude.py
 tests/test_kit_aws_claude.py

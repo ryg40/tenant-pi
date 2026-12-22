@@ -2,7 +2,7 @@
 	import { onMount, tick } from 'svelte';
 	import HeadControls from './HeadControls.svelte';
 	import Copy from './Copy.svelte';
-	import { canChat, canScreen, type BlockView, type RowView } from './inbox.ts';
+	import { ageOf, canChat, canScreen, type BlockView, type RowView } from './inbox.ts';
 	import type { ChatTerminals, ChatRow } from '../client/chat.ts';
 	import type { QueueItem } from './oldest.ts';
 
@@ -18,6 +18,12 @@
 	let folded = $state(false);
 	let narrow = $state(false);
 	let filter = $state('');
+	// The time of the row ages. A new list and each half minute set it.
+	let now = $state(Date.now());
+	$effect(() => {
+		data;
+		now = Date.now();
+	});
 	// The fold of each group, by its space or machine (`foldKey`). At each load "Other" (panes without a space, mostly
 	// plain shells) is folded and each other group is open. A click keeps its state until the next load, over a refresh
 	// and each new list. A filter text opens each group with a match and keeps the state: without the text, each group
@@ -65,7 +71,11 @@
 		}
 		layout();
 		mobile.addEventListener('change', layout);
-		return () => mobile.removeEventListener('change', layout);
+		const clock = setInterval(() => (now = Date.now()), 30000);
+		return () => {
+			clearInterval(clock);
+			mobile.removeEventListener('change', layout);
+		};
 	});
 </script>
 
@@ -138,7 +148,8 @@
 						{@const state = mark(view)}
 						{@const current = row.address === selected}
 						{@const badge = view.slot.kind === 'fallback' ? view.slot.badge : ''}
-						{@const hint = [row.name, row.address, row.message, badge].filter(Boolean).join(' · ')}
+						{@const changed = ageOf(row.updatedAt, now)}
+						{@const hint = [row.name, row.address, row.message, badge, changed && 'changed ' + (changed === 'now' ? changed : changed + ' ago')].filter(Boolean).join(' · ')}
 						<div class="rail-pane" class:linked={row.linked} class:waiting={view.waiting} class:current data-state={view.state} data-pane={row.address}>
 							{#snippet description()}
 								{#if !chat}{@render icon('none')}{/if}
@@ -148,6 +159,7 @@
 									{#if current}<span>OPEN</span>{/if}
 									{#if !chat}<span>{allowed ? 'Screen' : 'No chat'}</span>{/if}
 									{#if state.label}<span class="state-tag" data-state={view.state}>{state.label}</span>{/if}
+									{#if changed}<span class="row-age">{changed}</span>{/if}
 									<span class="address">{row.machine ? row.address.split('/').at(-1) : row.address}</span>
 								</span>
 							{/snippet}

@@ -13,6 +13,7 @@ import json
 import os
 import select
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -259,8 +260,9 @@ class CoreHandoff(CoreCase):
                 self.assertIn(want_role, out)
                 self.assertEqual((scripts.calls, core.calls, after), ([], [], before))
 
-    def receipt_case(self, harness, case):
-        """Run both real scripts. The fake core loses the work send reply without advancing its turn."""
+    def receipt_case(self, harness, case, sends=None):
+        """Run both real scripts. The fake core loses the work send reply without advancing its turn. `sends`: the
+        expected count of work sends (default: one, and none after a refused acceptance)."""
         from test_core_ask import AskCase, ask
         import role_set
 
@@ -268,7 +270,7 @@ class CoreHandoff(CoreCase):
         core = FakeCore(dict(terminal("t1", role="coordinator"), pid=1234))
         scripts = FakeScripts((), core)
         path, parent = None, None
-        work_sends = []
+        work_sends, before_work, late = [], [], []
         if harness == "pi" and case == "exact":  # As on a kit host: the default sessions folder links into a profile.
             for folder in ("profiles/kit/sessions", "agent"):
                 os.makedirs(os.path.join(self.home, ".pi", folder))
@@ -278,7 +280,9 @@ class CoreHandoff(CoreCase):
             nonlocal parent
             key = uuid.uuid4().hex[:8]
             stamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
-            msg = dict(role=role, content=content if isinstance(content, list) else [dict(type="text", text=content)])
+            plain = extra.pop("plain", False)  # Claude Code writes a local command as a string.
+            msg = dict(role=role, content=content if plain or isinstance(content, list)
+                       else [dict(type="text", text=content)])
             if harness == "pi":
                 if role == "assistant":
                     msg["stopReason"] = "stop"
@@ -294,7 +298,54 @@ class CoreHandoff(CoreCase):
                 f.write(json.dumps(row) + "\n")
             parent = key
 
+        def local_command():
+            append("user", "<local-command-caveat>Not a request.</local-command-caveat>", isMeta=True, plain=True)
+            for text in () if case == "local output" else ("<command-name>/effort</command-name>\n <command-message>effort</command-message>\n"
+                         " <command-args></command-args>", "<local-command-stdout>Set effort</local-command-stdout>"):
+                append("user", text, plain=True)
+            if case == "local output":
+                append("user", "<local-command-stdout>Set effort</local-command-stdout>", plain=True)
+
+        def late_row(_):
+            if case == "local late" and len(work_sends) == 1 and not late:
+                late.append(append("user", f'<hc from="t1 source">{work_sends[0]}</hc>'))
+
+        def local_send(prompt):
+            """A send while the person runs a local command: what the core answers and what the transcript shows."""
+            target = core.terminals["t9"]
+            first = len(work_sends) == 1
+            if case == "local before" or (case == "local lost" and not first):
+                append("user", f'<hc from="t1 source">{prompt}</hc>')
+                target["status"]["state"] = "working"
+                return 0, dict(started=True, turn=1), ""
+            if first:
+                local_command()
+            if case == "local typed":
+                append("user", "finish handoff", origin={"kind": "human"})
+            elif case == "local queued":
+                with open(path, "a") as f:
+                    f.write(json.dumps(dict(type="queue-operation", operation="enqueue", content="x")) + "\n")
+            elif case == "local turn":
+                target["turn"] += 1
+            elif case == "local timeout":
+                return 124, None, ""
+            elif case == "local no answer":
+                return 5, dict(error=dict(data=dict(kind="unavailable"))), ""
+            answer = {} if case == "local no field" else dict(started=case == "local started")
+            return 0, dict(answer, turn=1, hold_reason="draft"), ""
+
+        def screen():
+            if case == "local no box":
+                return "Select an effort level"
+            pasted = case == "local pasted" or (case == "local pasted later" and core.did("read"))
+            rule = "\u2500" * 40
+            return f"history\n{rule}\n\u276f {'[Pasted text #2 +9 lines]' if pasted else ''}\n{rule}\n  status line"
+
         def transport(*args, **kwargs):
+            if args[0] == "read" and case.startswith("local"):
+                reply = 0, dict(text=screen(), complete=True), ""
+                core.calls.append(args)
+                return reply
             if args[0] != "send":
                 return core(*args, **kwargs)
             prompt = args[-1]
@@ -325,8 +376,12 @@ class CoreHandoff(CoreCase):
                     reply = MARKER + ".\nFirst step: read the plan."
                 append("assistant", reply)
                 target["status"]["state"] = "done"
+                if case == "local before":
+                    before_work.append(local_command)
                 return 0, dict(started=True, wait=dict(reason="status", status="done", ended=True)), ""
             work_sends.append(prompt)
+            if case.startswith("local"):
+                return local_send(prompt)
             if case == "held":
                 return 124, None, ""
             target["status"]["state"] = "working"
@@ -377,19 +432,26 @@ class CoreHandoff(CoreCase):
                     os.makedirs(os.path.dirname(path))
                     open(path, "w").close()
                 return result
+            if before_work and json.loads(cmd[cmd.index("--handoff") + 1])[2]:
+                before_work.pop()()
             code, out = self.run_main(ask, transport, core.terminals["t1"], cmd[1:])
             return subprocess.CompletedProcess(cmd, code, out, "")
 
         spawn = scripts.run
         scripts.run = run
         with mock.patch.multiple(handoff, subprocess=scripts, launch=run, SEND_SECONDS=5 if growing else 0), \
-                mock.patch.object(role_set, "agy_transcript", lambda *_: path), mock.patch.object(ask.time, "sleep"), \
+                mock.patch.object(role_set, "agy_transcript", lambda *_: path), \
+                mock.patch.object(ask.time, "sleep", side_effect=late_row), \
+                mock.patch.object(ask, "UNSENT_SECONDS", 0.2 if case == "local late" else 0), \
                 mock.patch.object(os, "fstat", during_read), \
                 mock.patch.dict(os.environ, PI_CODING_AGENT_DIR=self.home, CLAUDE_CONFIG_DIR="", XDG_STATE_HOME=""):
             code, out = self.run_main(handoff, core, core.terminals["t1"],
                                       ["handoff.py", "--file", self.file, "--harness", harness, "--timeout", "5"])
         # No replay, including a replay with a different request ID. A refused acceptance sends no work.
-        self.assertEqual(len(work_sends), 0 if case in ("second input", "later line", "glued", "bare") else 1, out)
+        if sends is None:
+            sends = 0 if case in ("second input", "later line", "glued", "bare") else 1
+        self.assertEqual(len(work_sends), sends, out)
+        self.assertLessEqual(len(set(work_sends)), 1)
         self.assertFalse(growing, "The growth hook did not append a transcript row during the read.")
         return code, [call[1] for call in core.did("kill")]
 
@@ -399,8 +461,90 @@ class CoreHandoff(CoreCase):
             outcome = next(row for row in map(json.loads, journal) if row["status"] == "unknown")
         self.assertIn(_common.CONTRACT["ask"]["exit"]["no_turn"]["handoff_hold"], outcome["cause"])
 
-    def uncertain_handoff(self, core):
+    @full_edition
+    def test_a_local_command_that_takes_the_work_prompt_permits_one_more_send(self):
+        self.assertEqual(self.receipt_case("claude", "local before"), (EXIT["done"], ["t1"]))
+        self.assertEqual(self.receipt_case("claude", "local lost", sends=2), (EXIT["done"], ["t1"]))
+        # The second send is the last one, also when a local command takes it too.
+        self.assertEqual(self.receipt_case("claude", "local always", sends=2), (EXIT["delivery_unconfirmed"], []))
+
+    @full_edition
+    def test_an_uncertain_work_send_beside_a_local_command_is_never_repeated(self):
+        for case in ("output", "no field", "typed", "queued", "turn", "started", "timeout", "no answer", "no box", "pasted", "pasted later"):
+            with self.subTest(case=case):
+                self.assertEqual(self.receipt_case("claude", "local " + case, sends=1),
+                                 (EXIT["delivery_unconfirmed"], []))
+        # The row of the first send comes after the answer of the core: it is a receipt, not a lost send.
+        self.assertEqual(self.receipt_case("claude", "local late", sends=1), (EXIT["done"], ["t1"]))
+
+    def test_no_second_work_send_without_its_saved_decision(self):
+        save = handoff.attempts.save
+
+        def refuse(data, phase, **facts):
+            if facts.get("resend"):
+                raise handoff.attempts.AttemptError("disk full")
+            return save(data, phase, **facts)
         coordinator_record("t1")
+        core = FakeCore(terminal("t1", role="coordinator"))
+        lost = lambda request, pin: json.dumps(["t9", request, handoff.NOT_DELIVERED, None, pin[0]])
+        with mock.patch.object(handoff.attempts, "save", refuse):
+            code, _ = self.handoff(core, replies=((0, MARKER + " x"), (5, lost), (0, "")))
+        self.assertEqual((code, len(self.sent), core.did("kill")), (EXIT["delivery_unconfirmed"], 2, []))
+
+    @unittest.skipUnless(LINUX_PROC, "needs Linux process support")
+    def test_adoption_needs_a_live_wait_of_the_successor_for_each_open_wait(self):
+        old = dict(terminal("t1", role="coordinator"), parent="t0")
+        core = FakeCore(old)
+        key = uuid.uuid4().hex[:16]  # The test reads real processes: another run must not follow this task.
+        # The old coordinator got this wait in an earlier handoff, from t0.
+        task = dict(key=key, pane="t2", space="sp1", role="worker", created_ms=1, deadline=time.time() + 600,
+                    owner=dict(address="t0", created_ms=7), state="sent", attempt=1, send="sent", sent_turn=1,
+                    files=_common.task_files("sp1", key))
+        _common.ledger_update("sp1", lambda data: data["tasks"].update({key: task}))
+        with open(os.path.join(self.home, "handoffs.jsonl"), "w") as journal:
+            journal.write(json.dumps(dict(status="recorded", old_pane_id="t0", new_pane_id="t1")) + "\n")
+        attempt = self.uncertain_handoff(core, owner_pane_id="t0", handoff_file=self.file)
+        argv = ("--task", key, "--space", "sp1", "--wait-only")
+
+        def scan(agent, authority=None):
+            """The old pane runs only the wait of this task."""
+            return [] if handoff.open_task_wait(argv, authority=authority) else [dict(pid=os.getpid(), start=1)]
+
+        skill = os.path.join(self.home, "skill")
+        os.mkdir(skill)
+        for folder in (self.home, skill):
+            with open(os.path.join(folder, "watch.py"), "w") as f:
+                f.write("import time\nprint('ready', flush=True)\ntime.sleep(60)\n")
+
+        def follow(address, folder=skill):
+            flags = ["-B"] if folder == skill else []  # a Python flag before the script changes nothing
+            wait = subprocess.Popen([sys.executable, *flags, f"{folder}/watch.py", *argv, "--handoff"],
+                                    stdout=subprocess.PIPE,
+                                    env=dict(os.environ, HC_TERMINAL_ID=address))
+            self.addCleanup(lambda: (wait.kill(), wait.wait(), wait.stdout.close()))
+            wait.stdout.readline()
+
+        def offered():
+            with mock.patch.object(handoff.attempts, "observe", lambda data, pane: core.terminals[pane]):
+                _, out = self.run_main(handoff, core, core.terminals["t9"],
+                                       ["handoff.py", "--reconcile", "--attempt", attempt])
+            return "--adopt" in json.loads(out)["next"].split()
+
+        with mock.patch.multiple(handoff, HERE=skill, long_commands=scan, alive=lambda *_: True):
+            # No follower, then the wait of another terminal, then another program with the name watch.py.
+            for follower in ((), ("t1",), ("t9", self.home)):
+                if follower:
+                    follow(*follower)
+                self.assertFalse(offered())
+                self.assertEqual(self.adopt(core, attempt), EXIT["close_failed"])
+                self.assertFalse(core.did("kill"))
+            follow("t9")
+            self.assertTrue(offered())
+            self.assertEqual(self.adopt(core, attempt), EXIT["done"])
+        self.assertEqual({call[1] for call in core.did("kill")}, {"t1"})
+
+    def uncertain_handoff(self, core, **record):
+        coordinator_record("t1", **record)
         with mock.patch.object(handoff, "SEND_WAIT", 0):
             code, _ = self.handoff(core, replies=((0, MARKER), (5, "")))
         self.assertEqual(code, EXIT["delivery_unconfirmed"])
@@ -717,6 +861,164 @@ class CoreHandoff(CoreCase):
                 self.assertEqual(core.seen, [])
                 self.assertEqual(self.link_writes(core), [])
 
+    def test_the_goal_of_the_space_goes_over_only_at_the_commit_with_its_start_time(self):
+        record = os.path.join(self.home, "goals", "space-sp1.json")
+        held = {"v": 1, "mode": "goal", "text": "ship the release", "state": "active",
+                "set_at": "2026-12-20T08:00:00.000Z", "updated_at": "2026-12-20T09:00:00.000Z", "holds": 3,
+                "holder": {"session": "pi-1", "terminal": "t1"}, "space": "sp1"}
+        # Claude Code: the row of a typed /goal, its command row, an evaluation, and the copy after a compaction.
+        rows = [{"type": "attachment", "timestamp": "2026-12-21T10:00:00.000Z",
+                 "attachment": {"type": "goal_status", "met": False, "sentinel": True, "condition": "ship it"}},
+                {"type": "user", "timestamp": "2026-12-21T10:00:00.000Z", "message": {"role": "user", "content":
+                 "<command-name>/goal</command-name>\n<command-message>goal</command-message>\n<command-args>ship it</command-args>"}},
+                {"type": "attachment", "timestamp": "2026-12-21T11:00:00.000Z",
+                 "attachment": {"type": "goal_status", "met": False, "condition": "ship it", "reason": "not yet"}},
+                {"type": "attachment", "timestamp": "2026-12-21T12:00:00.000Z",
+                 "attachment": {"type": "goal_status", "met": False, "sentinel": True, "condition": "ship it"}}]
+        # An own /goal that ended before the record came does not clear the record.
+        old = [{"type": "attachment", "timestamp": "2026-12-19T10:00:00.000Z",
+                "attachment": {"type": "goal_status", "met": False, "sentinel": True, "condition": "old"}},
+               {"type": "attachment", "timestamp": "2026-12-19T11:00:00.000Z",
+                "attachment": {"type": "goal_status", "met": True, "condition": "old", "reason": "done"}}]
+        for case, harness, before, lines, want in (row for row in (
+                ("pi record", "pi", held, [], ("ship the release", "2026-12-20T08:00:00.000Z")),
+                ("claude transcript", "claude", None, rows, ("ship it", "2026-12-21T10:00:00.000Z")),
+                ("claude record after an ended /goal", "claude", held, old, ("ship the release", "2026-12-20T08:00:00.000Z")))
+                if row[1] in _common.EDITION_HARNESSES):
+            for outcome, replies, code in (("rollback", ((0, "I read the file."),), EXIT["not_accepted"]),
+                                           ("commit", None, EXIT["done"])):
+                with self.subTest(case=case, outcome=outcome):
+                    for path in (record, os.path.join(self.home, "handoffs.jsonl")):
+                        if os.path.exists(path):
+                            os.remove(path)
+                    if before:
+                        os.makedirs(os.path.dirname(record), exist_ok=True)
+                        with open(record, "w", encoding="utf-8") as f:
+                            json.dump(before, f)
+                    with open(self.transcript, "w", encoding="utf-8") as f:
+                        f.write("".join(json.dumps(row) + "\n" for row in lines))
+                    coordinator_record("t1", harness=harness)
+                    core = FakeCore(terminal("t1", role="coordinator"))
+                    code_now, _ = self.handoff(core, extra=("--harness", COORDINATOR_HARNESS),
+                                               **({"replies": replies} if replies else {}))
+                    self.assertEqual(code_now, code, self.last_out)
+                    after = None
+                    if os.path.exists(record):
+                        with open(record, encoding="utf-8") as f:
+                            after = json.load(f)
+                    if outcome == "rollback":
+                        self.assertEqual(after, before)  # the old coordinator keeps it, and no one else holds it
+                        continue
+                    self.assertEqual((after["text"], after["set_at"], after["state"]), (*want, "active"))
+                    self.assertEqual(after["holder"]["terminal"], "t9")
+                    self.assertTrue(any(target == "t9" and want[0] in prompt for target, prompt in self.sent[1:]))
+
+    @full_edition
+    def test_no_goal_is_lost_replaced_or_changed_without_a_message(self):
+        """The own /goal of the old coordinator t1 against the record of the space, at a handoff to t9."""
+        record = os.path.join(self.home, "goals", "space-sp1.json")
+        os.mkdir(os.path.dirname(record))
+        core = FakeCore(terminal("t1", role="coordinator"), terminal("t3", role="coordinator"))
+        early, late = "2026-12-19T10:00:00.000Z", "2026-12-21T10:00:00.000Z"
+
+        def goal(at):
+            return {"type": "attachment", "timestamp": at,
+                    "attachment": {"type": "goal_status", "met": False, "sentinel": True, "condition": "own goal"}}
+        clear = {"type": "user", "message": {"role": "user", "content": "<command-name>/goal</command-name>\n"
+                 "<command-message>goal</command-message>\n<command-args>clear</command-args>"}}
+        long = "/goal own goal " + "a " * 1500 + "never push " + "b " * 1500
+        full = {"type": "USER_INPUT", "step_index": 1, "created_at": late, "source": "USER", "status": "DONE",
+                "content": f"<USER_REQUEST>\n{long}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n/goal is a [Slash Command]:\n"
+                           "</ADDITIONAL_METADATA>"}
+
+        def cut(row):
+            text = row["content"]
+            return dict(row, truncated_fields=["content"], content=text[:2048]
+                        + f"\n<truncated {len(text) - 4096} bytes>\n" + text[-2048:])
+        whole = long[len("/goal "):].strip()
+        before = dict(full, step_index=0, created_at=early, content=full["content"].replace(long, "/goal earlier"))
+        # The metadata fills the kept end of the row: the cut row has no closing tag and no note.
+        wide = dict(full, content=full["content"].replace("Command]:\n", "Command]:\n" + "m" * 2500))
+        for case, harness, holder, rows, full_log, want, state, named in (
+                ("another live holder", "claude", "t3", [goal(late)], [], ("space goal", "t3"), "behind",
+                 ("own goal", "space goal")),
+                ("the new pane holds the record", "claude", "t9", [goal(late)], [], ("space goal", "t9"), "behind",
+                 ("own goal", "space goal")),
+                ("a gone holder", "claude", "t0", [goal(late)], [], ("own goal", "t9"), "own", ("space goal",)),
+                ("a later own goal", "claude", "t1", [goal(late)], [], ("own goal", "t9"), "own", ("space goal",)),
+                ("an earlier own goal", "claude", "t1", [goal(early)], [], ("space goal", "t9"), "behind",
+                 ("own goal", "space goal")),
+                ("a quoted clear", "claude", "t1", [goal(late), dict(clear, origin={"kind": "human"})], [],
+                 ("own goal", "t9"), "own", ()),
+                ("a typed clear", "claude", "t1", [goal(late), clear], [], ("space goal", None), "none", ()),
+                ("a cut row with its full row", "agy", "t1", [cut(full)], [full], (whole, "t9"), "own", ("space goal",)),
+                ("a cut row alone", "agy", "t1", [cut(full)], [], ("space goal", "t1"), "failed", ("warning",)),
+                ("long metadata after an earlier goal", "agy", "t1", [before, cut(wide)], [before, wide], (whole, "t9"),
+                 "own", ("space goal",)),
+                ("long metadata with no full row", "agy", "t1", [before, cut(wide)], [], ("space goal", "t1"), "failed",
+                 ("warning",))):
+            with self.subTest(case=case):
+                with open(record, "w", encoding="utf-8") as f:
+                    json.dump({"v": 1, "mode": "goal", "text": "space goal", "state": "active", "set_at": early,
+                               "updated_at": "2026-12-20T09:00:00.000Z", "holds": 0, "space": "sp1",
+                               "holder": {"session": "s", "terminal": holder}}, f)
+                for path, lines in ((self.transcript, rows),
+                                    (os.path.join(self.home, "transcript_full.jsonl"), full_log)):
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write("".join(json.dumps(row) + "\n" for row in lines))
+                out, data = io.StringIO(), dict(old=dict(pane="t1"), candidate=dict(pane="t9"), space="sp1", sid=None)
+                with mock.patch.object(_common, "hc", core), contextlib.redirect_stdout(out):
+                    handoff.carry_goal(True, data, harness, (1,))
+                self.assertEqual(data["goal"], state)
+                note = handoff.attempts.goal_note(data)  # the field of --reconcile and --adopt
+                self.assertEqual(bool(note), state in ("behind", "failed", "own"))
+                self.assertNotIn("own goal", note)
+                if state == "behind":
+                    self.assertIn("/goal clear", note)
+                with open(record, encoding="utf-8") as f:
+                    after = json.load(f)
+                self.assertEqual(after["text"], want[0])
+                if want[1]:
+                    self.assertEqual((after["state"], after["holder"]["terminal"]), ("active", want[1]))
+                else:
+                    self.assertEqual(after["state"], "cleared")
+                for text in named:
+                    self.assertIn(text, out.getvalue())
+
+    @full_edition
+    def test_a_fault_after_the_commit_still_carries_the_goal_and_names_a_failure(self):
+        real, reader = handoff.record_handoff, sys.modules["harness_claude"]
+
+        def commits_then_fails(*args, **kwargs):
+            real(*args, **kwargs)
+            raise OSError("the journal close failed")
+        for transcript, holder, saved in ((self.transcript, "t9", "own"), (None, None, "failed")):
+            with self.subTest(transcript=bool(transcript)):
+                for path in ("handoffs.jsonl", "goals/space-sp1.json"):
+                    if os.path.exists(os.path.join(self.home, path)):
+                        os.remove(os.path.join(self.home, path))
+                with open(self.transcript, "w", encoding="utf-8") as f:
+                    f.write(json.dumps({"type": "attachment", "timestamp": "2026-12-21T10:00:00.000Z", "attachment": {
+                        "type": "goal_status", "met": False, "sentinel": True, "condition": "own goal"}}) + "\n")
+                coordinator_record("t1", harness="claude")
+                core = FakeCore(terminal("t1", role="coordinator"))
+                with mock.patch.object(handoff, "record_handoff", commits_then_fails), \
+                        mock.patch.object(reader, "goal_transcript", lambda pid: transcript):
+                    code, _ = self.handoff(core, extra=("--harness", "claude"))
+                self.assertEqual(code, EXIT["send_failed"])
+                self.assertEqual(len(self.sent), 1)  # the acceptance only: no work goes out twice
+                record = os.path.join(self.home, "goals", "space-sp1.json")
+                if holder:
+                    with open(record, encoding="utf-8") as f:
+                        self.assertEqual(json.load(f)["holder"]["terminal"], holder)
+                with open(os.path.join(self.home, "handoffs.jsonl")) as f:
+                    key = json.loads(f.readline())["attempt"]
+                attempt = handoff.attempts.read_attempt(self.file, key)
+                self.assertEqual(attempt["goal"], saved)
+                report = handoff.attempts.report(attempt)
+                self.assertIn(report["goal"], self.last_out)
+                self.assertNotIn("own goal", json.dumps(report))
+
     @full_edition
     def test_a_failed_or_slow_link_write_keeps_the_handoff_result(self):
         class Refusing(FakeCore):
@@ -951,6 +1253,98 @@ class CoreHandoff(CoreCase):
         with open(self.file, encoding="utf-8") as f:
             self.assertEqual(f.read(), before)
 
+    def coordinator_choice(self):
+        """The coordinator choice that the next coordinator reads from the handoff file, or None."""
+        with open(self.file, encoding="utf-8") as f:
+            return (handoff.readers_of(f.read())[0] or {}).get("coordinator")
+
+    def coordinator_handoffs(self, models=None):
+        """(run, in_force) with the model table of test_model_table: `run` hands off and gives (exit code, the launch
+        as spawn.py resolves the command of its child, the choice in the file); `in_force` gives the next caller a
+        handoff file with the choice `inputs`."""
+        import spawn
+        import test_model_table
+        config = os.path.join(self.home, "config", "herdr-skill")
+        test_model_table.write(os.path.join(config, "model-table.json"), test_model_table.TABLE)
+        if models:
+            test_model_table.write(os.path.join(config, "models.json"), {"roles": {"coordinator": {"pi": models}}})
+        for patch in (mock.patch("spawn.resolve_pi_model", side_effect=lambda model, **_: model),
+                      mock.patch.dict(os.environ, HOME=self.home, XDG_CONFIG_HOME=os.path.join(self.home, "config"))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        with open(os.path.join(os.path.dirname(handoff.HERE), "roles.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+        source = os.path.join(self.home, "in-force.md")
+
+        def in_force(inputs):
+            with open(source, "w", encoding="utf-8") as f:
+                f.write(f"# H\n\n{handoff.ROLES_SECTION}\n\n- coordinator: `{inputs}`\n")
+
+        def run(*extra):
+            coordinator_record("t1", harness="pi", **({"handoff_file": source} if os.path.exists(source) else {}))
+            self.spawns = []
+            code, _ = self.handoff(FakeCore(terminal("t1", role="coordinator")), extra=extra)
+            if not self.spawns:
+                return code, None, self.coordinator_choice()
+            opts, _ = spawn.parse(self.spawns[-1][2:])
+            with mock.patch.object(spawn, "TABLE", handoff.owner_table()):
+                launch = spawn.resolve(spawn.apply_table(opts), cfg)
+            return code, spawn.effective(launch), self.coordinator_choice()
+        return run, in_force
+
+    def test_the_coordinator_choice_of_the_owner_holds_for_each_later_handoff(self):
+        run, _ = self.coordinator_handoffs()
+        target = ("--harness", "pi", "--model", "quick", "--thinking", "high")
+        launch, choice = ("pi", None, "prov-2/model-q", "high"), {"harness": "pi", "model": "quick", "thinking": "high"}
+        # A target that the coordinator chose alone is no choice of the owner.
+        self.assertEqual(run(*target), (EXIT["done"], launch, None), self.last_out)
+        # The words of the owner make it the choice, and spawn.py gets them for its record.
+        self.assertEqual(run(*target, "--owner-word", "take quick high"), (EXIT["done"], launch, choice), self.last_out)
+        self.assertIn("take quick high", self.spawns[-1])
+        # The next coordinator: its record names the handoff file that this handoff wrote.
+        shutil.copy(self.file, os.path.join(self.home, "in-force.md"))
+        # Another target starts nothing and changes nothing.
+        with open(self.file, encoding="utf-8") as f:
+            before = f.read()
+        self.assertEqual(run("--harness", "pi", "--model", "prov-1/other", "--thinking", "high")[:2],
+                         (EXIT["usage"], None), self.last_out)
+        with open(self.file, encoding="utf-8") as f:
+            self.assertEqual(f.read(), before)
+        # No target takes the choice, and the choice goes on to the coordinator after it.
+        self.assertEqual(run(), (EXIT["done"], launch, choice), self.last_out)
+
+    def test_the_words_for_a_job_choose_no_target(self):
+        run, in_force = self.coordinator_handoffs()
+        job = {"pid": 555, "start": 77, "started": "test", "command": "build", "out": [], "plan": "gate"}
+        jobs = ("--allow-jobs", "555", "--owner-word", "let the build end")
+        target = ("--harness", "pi", "--model", "quick", "--thinking", "low")
+        launch = ("pi", None, "prov-2/model-q", "low")
+        with mock.patch.object(handoff, "scan_jobs", return_value=("jobs_found", [job], "")):
+            self.assertEqual(run(*target, *jobs), (EXIT["done"], launch, None), self.last_out)
+            in_force("--harness pi --model quick --thinking high")
+            self.assertEqual(run(*target, *jobs)[:2], (EXIT["usage"], None), self.last_out)
+            self.assertEqual(run(*target, *jobs, "--target-word", "take quick low"),
+                             (EXIT["done"], launch, {"harness": "pi", "model": "quick", "thinking": "low"}), self.last_out)
+
+    def test_a_value_that_the_owner_did_not_give_is_no_part_of_the_choice(self):
+        run, in_force = self.coordinator_handoffs(models={"model": "quick", "thinking": "low"})
+        launch = ("pi", None, "prov-2/model-q", "low")  # the level of models.json, not of the older choice
+        in_force("--harness pi --model prov-1/old --thinking high")
+        self.assertEqual(run("--harness", "pi", "--model", "quick", "--owner-word", "pi quick"),
+                         (EXIT["done"], launch, {"harness": "pi", "model": "quick"}), self.last_out)
+        os.unlink(os.path.join(self.home, "in-force.md"))
+        self.assertEqual(run("--harness", "pi", "--owner-word", "pi"), (EXIT["done"], launch, None), self.last_out)
+
+    def test_a_choice_that_changes_in_the_job_wait_stops_the_older_target(self):
+        run, in_force = self.coordinator_handoffs()
+        in_force("--harness pi --model quick --thinking high")
+
+        def scan(*_, **__):
+            in_force("--harness pi --model quick --thinking low")
+            return "no_jobs", [], ""
+        with mock.patch.object(handoff, "scan_jobs", side_effect=scan):
+            self.assertEqual(run("--model", "quick", "--thinking", "high"), (EXIT["usage"], None, None), self.last_out)
+
     def test_a_table_name_of_a_harness_outside_the_kit_edition_gives_a_pi_successor_no_choice(self):
         # The core edition starts pi only (_common.EDITION_HARNESSES; here set so in each kit edition). The Pi successor
         # could not start a worker of the agy or claude row: the handoff refuses the choice before it changes the file
@@ -1032,7 +1426,8 @@ class CoreHandoff(CoreCase):
                 ("no owner word", "gate", ("--allow-jobs", "555"), None, EXIT["usage"], False),
                 ("a blank owner word", "gate", ("--allow-jobs", "555", "--owner-word", " "), None, EXIT["usage"],
                  False),
-                ("an owner word alone", "gate", ("--owner-word", "let it end"), None, EXIT["usage"], False),
+                ("an owner word alone", "gate", ("--owner-word", "let it end", "--job-wait", "1"), None,
+                 EXIT["jobs_running"], False),
                 ("a PID that the scan does not list", "gate", ("--allow-jobs", "556", "--owner-word", "let it end"),
                  None, EXIT["usage"], False),
                 ("a PID that is no number of a process", "gate",

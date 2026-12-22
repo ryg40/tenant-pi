@@ -20,6 +20,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unicodedata
 from urllib.parse import urlsplit
 
@@ -121,6 +123,11 @@ APP_PAGE_NAMES = frozenset((
 # The names of APP_PAGE_NAMES that another server reads: servr leaves them out of its app manager and /api/v1/session.
 OTHER_SERVER_APP_PAGES = frozenset(('walkr',))
 APP_PAGES_RULE = f'{APP_PAGES_KEY} is a list of app section names ({", ".join(sorted(APP_PAGE_NAMES))})'
+# The key `artifactrBrowser`: the Chromium that takes the screenshot of a page for its picture, the absolute path of its
+# program file (no wrapper script), or false for no browser. Absent or null means the first one of find_browser.
+BROWSER_KEY = 'artifactrBrowser'
+BROWSER_RULE = (f'{BROWSER_KEY} is the absolute path of the program file of a Chromium (beside its resources.pak, '
+                'not a wrapper script), or false for no browser')
 # The config keys of the old remote and clone design: the CLI keeps them in the file and ignores them.
 OLD_KEYS = ('origin', 'tokenFile', 'clone')
 # A file of an artifact directory opens with no symlink at the last part of its path.
@@ -287,6 +294,56 @@ def public_users_of(data):
             or not all(isinstance(name, str) and re.fullmatch(r'[!-~]{1,150}', name) for name in value)):
         raise ConfigError(f'{PUBLIC_USERS_RULE}; the value in {config_path()} is not')
     return frozenset(value)
+
+
+def browser_program(path):
+    """The real path of the Chromium program that `path` names, or None. A wrapper script of a system package gives
+    the program that it starts: `chrome` beside it, or NAME/NAME in the library folders. The folder of the program
+    goes into the sandbox, so it must be a Chromium folder (resources.pak) and hold no home."""
+    path = Path(os.path.realpath(path))
+    if not path.name:
+        return None
+    names = [path, path.with_name('chrome')]
+    names += [Path(folder, name, name) for folder in ('/usr/lib64', '/usr/lib')
+              for name in ('chromium', 'chromium-browser')] if path.parent == Path('/usr/bin') else []
+    for program in names:
+        try:
+            if not program.is_file():  # The open of a named pipe does not return.
+                continue
+            with open(program, 'rb') as handle:
+                binary = handle.read(4) == b'\x7fELF'
+        except OSError:
+            continue
+        if (binary and os.access(program, os.X_OK) and (program.parent / 'resources.pak').is_file()
+                and not Path.home().resolve().is_relative_to(program.parent)):
+            return program
+    return None
+
+
+def browser_of(data):
+    """The Chromium program of the key artifactrBrowser. Without the key: the usual names on the system, then the
+    newest Chromium of Playwright. None when there is none, or with the value false. Raises ConfigError for a value
+    that does not fit BROWSER_RULE: a bad value never falls back to another browser. It downloads nothing."""
+    value = data.get(BROWSER_KEY)
+    if value is False:
+        return None
+    if value is not None:
+        program = None
+        try:
+            if isinstance(value, str) and os.path.isabs(value):
+                program = browser_program(value)
+                program = program if program == Path(os.path.realpath(value)) else None
+        except (OSError, ValueError, RuntimeError):  # No path of this system, for example one with a null byte.
+            program = None
+        if program is None:
+            raise ConfigError(f'{BROWSER_RULE}; the value in {config_path()} is not')
+        return program
+    found = [shutil.which(name, path='/usr/local/bin:/usr/bin:/bin')
+             for name in ('chromium', 'chromium-browser', 'google-chrome')]
+    builds = [path for path in (Path.home() / '.cache/ms-playwright').glob('chromium-*/chrome-linux*/chrome')
+              if path.parts[-3].removeprefix('chromium-').isdecimal()]
+    found += sorted(builds, key=lambda path: int(path.parts[-3].removeprefix('chromium-')), reverse=True)
+    return next((program for program in map(browser_program, filter(None, found)) if program), None)
 
 
 def tailnet_conflict(data, public):
@@ -997,9 +1054,10 @@ THUMBNAIL_FORM = (1280, 800, 60)
 # not depend on the quality that it used. A larger picture fails closed: the worker does not store it, and the server
 # does not send it.
 THUMBNAIL_LIMIT = 256 * 1024
-# The rule of a drawn picture: the largest inline picture of the page, else the top of the page. A new rule gets a
-# new word here, so each picture of an older rule becomes stale and the worker draws it again.
-RENDER_RULE = 'largest-inline'
+# The rule of a drawn picture: a browser screenshot of the first screen, else the largest inline picture of the page,
+# else the top of the page as static text. A new rule gets a new word here, so each picture of an older rule becomes
+# stale and the worker draws it again.
+RENDER_RULE = 'browser-screen'
 # A drawn picture is thumb-KEY.jpg. A given picture (artifactr upload --thumb, artifactr thumb) is picture-KEY.jpg:
 # a server of an older version removes only the pattern thumb-, so it never removes a given picture.
 THUMBNAIL_FILE = re.compile(r'thumb-[0-9a-f]{24}\.jpg')
@@ -1014,6 +1072,14 @@ PICTURE_ID = re.compile(r'[0-9a-f]{24}')
 # The child and its exit codes (artifactr_thumbnail.py): no PyQt6, and a given picture that Qt does not decode.
 BWRAP, PYTHON = '/usr/bin/bwrap', '/usr/bin/python3'
 CHILD_NO_QT, CHILD_NOT_A_PICTURE = 3, 4
+# The seconds that one browser screenshot can take, and the size of each of its two private memory folders.
+BROWSER_SECONDS = 20
+BROWSER_FOLDER_BYTES = 256 * 1024 * 1024
+# The browser starts only with this much free memory (browser_memory). With less, the worker waits BROWSER_WAIT seconds
+# before it looks again. Each such look that finds too little doubles the wait, up to BROWSER_WAIT_MAX.
+BROWSER_FREE = 3 * 1024 ** 3 // 2
+BROWSER_WAIT, BROWSER_WAIT_MAX = 60, 600
+CGROUPS = Path('/sys/fs/cgroup')
 
 
 def notify_thumbnail_worker(store):
@@ -1145,7 +1211,7 @@ def picture_type(data):
 
 
 def run_child(kind, data, check):
-    """The only render path. No shell, inherited environment, host network, home, store, or fallback outside bwrap."""
+    """The only path to a stored JPEG. No shell, inherited environment, host network, home, store, or fallback outside bwrap."""
     script = Path(__file__).resolve().with_name('artifactr_thumbnail.py')
     cmd = [BWRAP, '--unshare-all', '--die-with-parent', '--new-session']
     for lib in ('/usr/lib', '/usr/lib64', PYTHON, '/etc/fonts', '/usr/share/fonts'):
@@ -1166,8 +1232,143 @@ def stored_form(data):
     return data
 
 
-def render_thumbnail(kind, source):
-    """The picture of a page: its largest inline picture, else the top of the page (artifactr_thumbnail.py)."""
+class LittleMemory(Exception):
+    """Too little memory is free now for the browser, or the system starts no more programs now. The page gets no
+    picture yet: the worker tries it again."""
+
+
+CHILD_MISSING = threading.Event()
+
+
+def child_can_draw():
+    """False when the isolated child has no Bubblewrap or no PyQt6: a screenshot could then never become a picture.
+    Only these two answers are sure, and they hold until the next start of the server (CHILD_MISSING). Each other
+    failure can pass, so it stops no browser."""
+    if not CHILD_MISSING.is_set():
+        try:
+            if run_child('image', b'', check=False).returncode == CHILD_NO_QT:
+                CHILD_MISSING.set()
+        except FileNotFoundError:
+            CHILD_MISSING.set()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return not CHILD_MISSING.is_set()
+
+
+def memory_numbers(path):
+    """The numbers of a file with one `name number` on each line, as /proc/meminfo or memory.stat; {} without it."""
+    try:
+        lines = [line.split() for line in Path(path).read_text(encoding='ascii').splitlines()]
+    except (OSError, ValueError):
+        return {}
+    return {words[0].rstrip(':'): int(words[1]) for words in lines if len(words) > 1 and words[1].isdecimal()}
+
+
+def browser_memory():
+    """(the bytes that are free now, the most that can be free) for a program that this process starts: the smallest of
+    the computer and of each control group (cgroup v2) of this process with a limit, for example MemoryMax of its
+    service. File pages that the kernel can drop count as free. Infinite where the system does not say."""
+    free, most = [float('inf')], [float('inf')]
+    info = memory_numbers('/proc/meminfo')
+    if 'MemAvailable' in info and 'MemTotal' in info:
+        free.append(info['MemAvailable'] * 1024)
+        most.append(info['MemTotal'] * 1024)
+    try:
+        lines = Path('/proc/self/cgroup').read_text(encoding='utf-8').splitlines()
+    except (OSError, ValueError):
+        lines = []
+    for line in lines:
+        if not line.startswith('0::/'):
+            continue
+        group = CGROUPS / line[4:]
+        for folder in (group, *group.parents):
+            if not folder.is_relative_to(CGROUPS):
+                break
+            try:
+                limits = [(folder / name).read_text(encoding='ascii').strip() for name in ('memory.max', 'memory.high')]
+                used = int((folder / 'memory.current').read_text(encoding='ascii'))
+            except (OSError, ValueError):
+                continue  # The root group has no such file.
+            limits = [int(value) for value in limits if value.isdecimal()]
+            if limits:
+                pages = memory_numbers(folder / 'memory.stat')
+                used -= sum(pages.get(name, 0) for name in ('active_file', 'inactive_file', 'slab_reclaimable'))
+                free.append(min(limits) - used)
+                most.append(min(limits))
+    return min(free), min(most)
+
+
+def browser_shot(page):
+    """A PNG of the first screen of the HTML bytes `page`, or None with no browser or after any failure of it.
+    None also when this computer or its service can never have BROWSER_FREE; LittleMemory when that much is not free
+    now, or when the system has no memory or process left to start it. The script of the page runs, so the browser runs
+    only here: in Bubblewrap with no network, home, store, inherited environment or host folder that it can write. It
+    sees the page and the static files of servr (a Markdown view loads them) read-only. The end of bwrap, also at the
+    time limit, ends each process of its process namespace. The PNG is untrusted: only the isolated child (run_child,
+    kind image) decodes it."""
+    try:
+        program = browser_of(load_config())
+    except (ConfigError, OSError, ValueError, RuntimeError):
+        return None
+    if program is None or not child_can_draw():
+        return None
+    free, most = browser_memory()
+    if most < BROWSER_FREE:
+        return None
+    if free < BROWSER_FREE:
+        raise LittleMemory()
+    script = Path(__file__).resolve().with_name('artifactr_thumbnail.py')
+    cmd = [BWRAP, '--unshare-all', '--hostname', 'localhost', '--die-with-parent', '--new-session']
+    for lib in ('/usr/lib', '/usr/lib64', PYTHON, '/etc/fonts', '/usr/share/fonts', '/usr/share/fontconfig'):
+        cmd.extend(('--ro-bind-try', lib, lib))
+    size = str(BROWSER_FOLDER_BYTES)
+    try:
+        with open(os.memfd_create('page'), 'w+b') as handle:
+            handle.write(page)
+            handle.seek(0)
+            cmd.extend(('--symlink', 'usr/lib64', '/lib64', '--symlink', 'usr/lib', '/lib', '--proc', '/proc',
+                        '--dev', '/dev', '--size', size, '--tmpfs', '/dev/shm', '--size', size, '--tmpfs', '/tmp',
+                        '--ro-bind', str(program.parent), '/chrome', '--ro-bind', str(script), '/render.py',
+                        '--ro-bind', str(script.with_name('web')), '/static',
+                        '--ro-bind-data', str(handle.fileno()), '/page.html',
+                        '--remount-ro', '/dev', '--remount-ro', '/', '--',
+                        PYTHON, '-I', '-B', '/render.py', 'browser', '/chrome/' + program.name,
+                        *(str(value) for value in (*THUMBNAIL_FORM[:2], PICTURE_INPUT_LIMIT))))
+            child = subprocess.Popen(cmd, cwd='/', env={'HOME': '/tmp', 'LC_ALL': 'C.UTF-8'},
+                                     pass_fds=(handle.fileno(),), stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except (OSError, AttributeError) as error:
+        if getattr(error, 'errno', None) in (errno.EAGAIN, errno.ENOMEM):
+            raise LittleMemory() from None
+        return None  # No bwrap, or a system with no memfd: no browser there.
+    timer = threading.Timer(BROWSER_SECONDS, child.kill)
+    timer.daemon = True  # The end of the server does not wait for it; it ends the browser too (--die-with-parent).
+    timer.start()
+    data = b''
+    try:
+        # At most the limit and one byte comes into this process, whatever the sandbox writes.
+        data = child.stdout.read(PICTURE_INPUT_LIMIT + 1)
+    finally:
+        if len(data) > PICTURE_INPUT_LIMIT:
+            child.kill()
+        child.stdout.close()
+        code = child.wait()
+        timer.cancel()
+    return data if code == 0 and picture_type(data) == 'png' else None
+
+
+def render_thumbnail(kind, source, page=None):
+    """The picture of a page: the browser screenshot of the HTML `page` (what the viewer shows for `source`). With no
+    `page`, no browser or a failure of it: the largest inline picture of `source`, else its top as static text
+    (artifactr_thumbnail.py). LittleMemory: no picture now (browser_shot)."""
+    shot = browser_shot(page) if page is not None else None
+    if shot:
+        try:
+            picture = stored_form(run_child('image', shot, check=True).stdout)
+            if picture:
+                return picture
+        except (OSError, subprocess.SubprocessError):
+            pass
     return stored_form(run_child(kind, source, check=True).stdout)
 
 
@@ -1263,8 +1464,10 @@ def drop_stale_pictures(folder, meta):
         pass
 
 
-def make_thumbnail(store, meta):
-    """Return true for a cached picture or a render attempt. A skipped archive can still render on restore."""
+def make_thumbnail(store, meta, view=None):
+    """Return true for a cached picture or a render attempt. A skipped archive can still render on restore.
+    `view(meta, source)` gives the HTML that the viewer shows; without it, no browser draws the page.
+    LittleMemory passes through: this version is not tried yet."""
     slug, kind = meta['slug'], meta.get('contentType')
     if archived(meta) or kind not in ('text/html', 'text/markdown'):
         return False
@@ -1287,7 +1490,7 @@ def make_thumbnail(store, meta):
             if source is None:
                 return False
             attempted = True
-            data = render_thumbnail(kind, source)
+            data = render_thumbnail(kind, source, view(current, source) if view else None)
             if not data:
                 return True
             fcntl.flock(folder, fcntl.LOCK_EX)
@@ -1312,22 +1515,35 @@ def make_thumbnail(store, meta):
     return attempted
 
 
-def thumbnail_worker(store, stop):
-    """One startup pass and one pass per batch of changes. Try a failed version only once per server run."""
+def thumbnail_worker(store, stop, view=None):
+    """One startup pass and one pass per batch of changes. Try a failed version only once per server run. It draws one
+    page at a time, so one browser runs at most. `view`: see make_thumbnail. With too little free memory for the
+    browser, a pass ends, and the pages that are left wait for the next change or the next timed look (BROWSER_WAIT).
+    Only a timed look makes the wait longer: a change of the store says nothing about the memory."""
     sweep_thumbnails(store)
-    stamp, tried = None, {}
+    stamp, tried, wait, again = None, {}, BROWSER_WAIT, None
     while not stop.is_set():
         try:
             changed = os.stat(store).st_mtime_ns
-            if changed != stamp:
+            timed = again is not None and time.monotonic() >= again
+            if changed != stamp or timed:
                 stamp = changed
                 items = [meta for meta in artifacts(store) if not archived(meta)]
                 for meta in sorted(items, key=last_change, reverse=True):
                     if stop.is_set() or os.stat(store).st_mtime_ns != stamp:
                         break
                     slug = meta['slug']
-                    if tried.get(slug) != version(meta) and make_thumbnail(store, meta):
-                        tried[slug] = version(meta)
+                    try:
+                        if tried.get(slug) != version(meta) and make_thumbnail(store, meta, view):
+                            tried[slug] = version(meta)
+                    except LittleMemory:
+                        if timed:
+                            wait = min(2 * wait, BROWSER_WAIT_MAX)
+                        if timed or again is None:
+                            again = time.monotonic() + wait
+                        break
+                else:
+                    wait, again = BROWSER_WAIT, None
                 tried = {m['slug']: tried[m['slug']] for m in items if m['slug'] in tried}
         except OSError:
             stamp = None

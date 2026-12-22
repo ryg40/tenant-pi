@@ -582,7 +582,8 @@ def update_block(root, previous, source, edition="full"):
     templates = changed(*TEMPLATES)
     pin_moved = old["piVersion"] != new["piVersion"]
     lines = [f"Update from {previous[0]}",
-             f"- Pi pin: {old['piVersion']} -> {new['piVersion']}; install the new Pi first." if pin_moved
+             f"- Pi pin: {old['piVersion']} -> {new['piVersion']}; install the new Pi before you refresh installed copies "
+             "(`INSTALL.md`, Install Pi)." if pin_moved
              else f"- Pi pin: unchanged ({new['piVersion']})"]
     lines += [f"- {label} (runtime.{key}): {old.get(key, 'none')} -> {new.get(key, 'none')}"
               for key, label in RANGES if old.get(key) != new.get(key)]
@@ -592,9 +593,12 @@ def update_block(root, previous, source, edition="full"):
     lines += package_lines or ["- No package line needed."]
     if changed(SERVR_APP_PATH, only="d"):
         lines.append("- Run `servr build` when you use the servr app pages.")
+    # `/reload` loads the extensions again, but the session keeps the Pi version that it started with.
+    load = ("then quit each open Pi session and start it again (`/reload` keeps the old Pi version)." if pin_moved
+            else "then `/reload` in Pi.")
     return lines + [f"- Install templates changed: {', '.join(templates)}; a profile keeps its own copy."
                     if templates else "- Install templates: unchanged.",
-                    f"- Run: `{UPDATE_COMMAND}`, refresh installed copies as in `UPDATE.md`, then `/reload` in Pi.",
+                    f"- Run: `{UPDATE_COMMAND}`, refresh installed copies as in `UPDATE.md`, {load}",
                     "- A clean clone at this tag needs no test run."]
 
 

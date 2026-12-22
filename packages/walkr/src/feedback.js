@@ -2603,7 +2603,7 @@ export function createFeedbackView(win, container, actions) {
     render,
     clear,
     remeasure,
-    hasOpenPreview: (fb) => Boolean(fb?.items?.some((item) => item.status === "open" && !item.response &&
+    hasOpenPreview: (fb) => Boolean(!(fb?.relay && fb.outcome) && fb?.items?.some((item) => item.status === "open" && !item.response &&
       (item.kind === "component" ? item.preview : item.options?.some((opt) => opt.overview)))),
     hasSavedMarks: (fb) => Boolean(fb?.items?.some((item) =>
       (Array.isArray(item.response?.pickr) && item.response.pickr.length > 0)
@@ -2649,6 +2649,9 @@ export function createFeedbackView(win, container, actions) {
   };
 }
 
+// The renderer reports at least every 20 seconds (src/feedback-relay.js).
+const RENDERER_STALE_MS = 60000;
+
 // Splice is a Feedback layout, not a third mode. Keep the strip and composer mounted while
 // the list grows. Only a change of the visible proof replaces a frame.
 function spliceMessages(count) {
@@ -2656,7 +2659,7 @@ function spliceMessages(count) {
   const box = (id, children, row = false, extra = {}) => components.push({ id, component: row ? "Row" : "Column", children, ...extra });
   const button = (id, label, primary = false) => components.push(...checkButton(id, label, primary ? "primary" : "default", id));
   const line = (id) => components.push({ id, component: "Text", text: pathRef(id), variant: "caption" });
-  for (const key of ["ready", "label", "pinned", "last", "hint"]) line(key);
+  for (const key of ["ready", "jobs", "label", "pinned", "last", "hint"]) line(key);
   const letters = Array.from({ length: count }, (_, i) => `letter-${i}`);
   for (const id of letters) button(id, pathRef(id));
   for (const [id, label] of Object.entries({
@@ -2686,7 +2689,7 @@ function spliceMessages(count) {
   box("write", ["message", "send"], true);
   box("chat", ["to", "marks", "write", "hint"], false, ext({ [A2UI_COMPOSER]: true }));
   box("compareBar", ["strip", "verdict"], true);
-  box("root", ["tools", "pair", "compareBar", "history", "exchange", "chat"]);
+  box("root", ["tools", "jobs", "pair", "compareBar", "history", "exchange", "chat"]);
   return surfaceMsg("fb-splice", components, { message: "" });
 }
 
@@ -2727,6 +2730,8 @@ function spliceView(win, host, bridge, first) {
     } catch { storageError = true; }
   }
   function edit(changes) {
+    // The outcome is final. A draft from before it stays for reading.
+    if (view.outcome) return;
     Object.assign(draft(), changes, { sent: null });
     save();
     draw();
@@ -2739,7 +2744,7 @@ function spliceView(win, host, bridge, first) {
   const node = (id) => part(board.node, id);
   const input = node("message").querySelector("textarea");
   const visible = new Map();
-  let history = [], historyKey, marks, marksKey, lastLine;
+  let history = [], historyKey, marks, marksKey, lastLine, progress, progressAt;
   const splitNow = () => Boolean(split && wide?.matches && pin && pin !== selected);
   const readable = (slot) => slot?.entry && bridge.pickrReadable(slot.entry);
   const observer = win.ResizeObserver && new win.ResizeObserver(() => resize());
@@ -2840,25 +2845,56 @@ function spliceView(win, host, bridge, first) {
     resize();
   }
 
+  // Three different facts: the page saved it, the renderer wrote it to a file, each builder confirmed that it read the file.
+  const receipt = (id) => view.relay.progress?.read.includes(id) ? "Builder read it"
+    : view.relay.progress?.received.includes(id) ? "Renderer has it" : "Saved";
+  // The report can be older than the session: a design that arrived or that the owner cancelled is no longer a job.
+  const jobsLeft = () => (view.relay.progress?.jobs ?? []).filter(({ itemId, round }) => {
+    const item = find(itemId);
+    return item ? itemRound(item) < round : !view.relay.ended;
+  });
+  // A failed round belongs to a design with a letter. A failed first post has a job number only.
+  const failures = () => jobsLeft().filter((job) => job.state === "failed")
+    .sort((a, b) => (b.itemId === selected) - (a.itemId === selected)) // The reason of the shown design comes first.
+    .map(({ itemId, round, reason }) => `${find(itemId) ? `${letter(itemId)} · r${round}` : `Job ${view.relay.jobs.findIndex((job) => job.itemId === itemId) + 1}`} failed: ${reason}`);
+
+  function jobsLine(missing) {
+    if (progress !== view.relay.progress) {
+      progress = view.relay.progress;
+      progressAt = Date.now() - (progress?.ageMs ?? 0);
+    }
+    if (!progress || view.outcome) return "";
+    const silent = Date.now() - progressAt;
+    const head = progress.state === "stopped" ? "Renderer stopped"
+      : silent > RENDERER_STALE_MS ? `Renderer silent for ${Math.floor(silent / 60000)} min` : "Renderer working";
+    const count = (state) => jobsLeft().filter((job) => job.state === state).length;
+    const counts = [[count("building"), "building"], [count("queued"), "queued"], [count("failed"), "failed"], [view.relay.ended ? missing.length : 0, "cancelled"]]
+      .filter(([n]) => n).map(([n, word]) => `${n} ${word}`);
+    return [head, ...counts, ...failures()].join(" · ");
+  }
+
   function drawThread() {
     // Two designs can enter the same round on separate polls. The session's maximum round then stays unchanged.
-    const nextKey = [thread, view.relay.requests.length, view.responseActions.length, view.roundActions?.length, view.relay.ended?.at, view.outcome?.at].join("/");
+    const nextKey = [thread, view.relay.requests.length, view.responseActions.length, view.roundActions?.length, view.relay.ended?.at, view.outcome?.at,
+      view.relay.choice?.at, view.relay.progress?.received, view.relay.progress?.read, failures()].join("/");
     if (historyKey === nextKey) return lastLine;
     historyKey = nextKey;
     const lines = view.relay.requests.map((message) => {
       const target = message.target === "all" ? "All" : (message.target === "builder" ? "Builder of " : "") + name(message.proof);
       const ref = message.reference ? ` · Ref ${name(message.reference)}` : "";
       const parts = message.pickr.map((mark) => `${mark.component}: ${mark.comment}`);
-      return { at: message.at, text: `Saved · ${target}${ref} — ${[message.comment, ...parts].filter(Boolean).join(" · ")}` };
+      return { at: message.at, text: `${receipt(message.actionId)} · ${target}${ref} — ${[message.comment, ...parts].filter(Boolean).join(" · ")}` };
     });
     for (const item of view.items) {
       for (const round of [...(item.rounds ?? []), { round: itemRound(item), response: item.response }]) {
         if (!round.response) continue;
         const response = round.response;
         const parts = (response.pickr ?? []).map((mark) => `${mark.component}: ${mark.comment}`);
-        lines.push({ at: response.submittedAt, text: `Another round · ${letter(item.itemId)} · r${round.round} — ${[response.comment, ...parts].filter(Boolean).join(" · ")}` });
+        lines.push({ at: response.submittedAt, text: `${receipt(response.actionId)} · Another round · ${letter(item.itemId)} · r${round.round} — ${[response.comment, ...parts].filter(Boolean).join(" · ")}` });
       }
     }
+    const picked = view.relay.choice;
+    if (picked) lines.push({ at: picked.at, text: `${receipt(picked.actionId)} · Pick · ${name(picked.proof)}` });
     lines.sort((a, b) => b.at.localeCompare(a.at));
     const draftLines = [];
     for (const [id, d] of drafts) {
@@ -2871,7 +2907,7 @@ function spliceView(win, host, bridge, first) {
       ...draftLines, ...lines.map((line) => line.text)].filter(Boolean);
     for (const entry of history) entry.close();
     history = [];
-    if (thread) for (const line of [...log, view.brief]) {
+    if (thread) for (const line of [...failures(), ...log, view.brief]) {
       for (const msg of textChunkSurfaces(`fb-log-${history.length}`, line, null)) history.push(mount(doc, node("history"), msg));
     }
     node("history").hidden = !thread;
@@ -2923,7 +2959,8 @@ function spliceView(win, host, bridge, first) {
     const ref = d.reference && find(d.reference.itemId);
     const stale = d.reference && (!ref || itemRound(ref) !== d.reference.round || ref.preview.contentSha256 !== d.reference.contentSha256);
     const values = {
-      ready: `${view.items.length} of ${relay.jobs.length} ready` + (missing.length ? ` · ${missing.length} ${waiting ? "queued" : "cancelled"}` : ""),
+      ready: `${view.items.length} of ${relay.jobs.length} ready` + (missing.length && !relay.progress ? ` · ${missing.length} ${waiting ? "queued" : "cancelled"}` : ""),
+      jobs: jobsLine(missing),
       pinned: pair ? `Pinned · ${label(find(pin))}` : "",
       label: `${label(item)}${item.response ? " · Revision requested" : ""}`,
       reveal: revealed ? "Hide builders" : "Reveal builders",
@@ -2947,6 +2984,7 @@ function spliceView(win, host, bridge, first) {
     board.set(values);
     // The generic A2UI input preserves a focused caret. Only a confirmed send or an explicit switch clears it.
     if (input.value !== d.comment) input.value = d.comment;
+    input.readOnly = Boolean(view.outcome);
     drawMarks(d);
     for (const id of ["fit", "phone", "desktop", "split", "solo", "design", "builder", "all"]) {
       node(id).setAttribute("aria-pressed", String([width, pair ? "split" : "solo", d.target].includes(id)));
@@ -2982,7 +3020,7 @@ function spliceView(win, host, bridge, first) {
       return item ? (item.response ? item.response.pickr ?? [] : draft(item).pickr) : [];
     },
     setPickrMark(id, mark, round) {
-      if (locked || id !== selected || round !== itemRound(current()) || current().response) return { ok: false };
+      if (locked || view.outcome || id !== selected || round !== itemRound(current()) || current().response) return { ok: false };
       // A Splice mark is identified by its part name, which is unique in the proof.
       if (!current().parts.includes(mark.component) || mark.path !== mark.component) return { ok: false, error: "Choose a named part." };
       const pickr = draft().pickr.filter((m) => m.path !== mark.path);
@@ -2991,7 +3029,7 @@ function spliceView(win, host, bridge, first) {
       return { ok: true };
     },
     removePickrMark(id, path, round) {
-      if (locked || id !== selected || round !== itemRound(current())) return false;
+      if (locked || view.outcome || id !== selected || round !== itemRound(current())) return false;
       edit({ pickr: draft().pickr.filter((m) => m.path !== path) });
       return true;
     },

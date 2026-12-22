@@ -4,7 +4,7 @@
 	// name open the detail sheet instead. An unknown result keeps Reload next to its cell.
 	import { tick } from 'svelte';
 	import Control from './Control.svelte';
-	import { draftValue, isChanged, openDraft } from './drafts.ts';
+	import { cellBusy, draftValue, isChanged, openDraft, type CellRecord } from './drafts.ts';
 	import type { ConfiguratrHarness } from '../client/configuratr.ts';
 	import { cellsOf, isReadOnly, matchesCell, type Cell, type Group, type Harness, type Row } from './matrix.ts';
 	import SaveBox from './SaveBox.svelte';
@@ -35,10 +35,13 @@
 		cell.access.kind === 'edit' && (cell.access.control.kind === 'list' || cell.access.control.kind === 'levels');
 	const full = (cell: Cell) => (typeof cell.value === 'string' ? cell.value : `${cell.text} ${cell.unit}`.trim());
 
-	// The drafts of a cell: its own, and the ones of its entries (modelThinkingLevels).
-	const hasDraft = (cell: Cell) =>
-		Object.values(editing.cells).some(({ draft }) => draft && matchesCell(cell, draft.cell.id) && isChanged(draft));
-	const isUnknown = (cell: Cell) => editing.unknown.some(({ matrixId }) => matrixId === cell.id);
+	// The records of a cell: its own, and the ones of its entries (modelThinkingLevels).
+	const some = (cell: Cell, test: (record: CellRecord) => boolean) =>
+		Object.values(editing.records).some((record) => record.at === cell.id && test(record));
+	const hasDraft = (cell: Cell) => some(cell, ({ draft }) => isChanged(draft));
+	const isUnknown = (cell: Cell) => some(cell, ({ failure }) => failure?.kind === 'unknown');
+	const failureOf = (cell: Cell) =>
+		Object.values(editing.records).find(({ at, failure }) => at === cell.id && failure && failure.kind !== 'unknown')?.failure?.note;
 	const isSaved = (cell: Cell) => matchesCell(cell, editing.saved?.id);
 
 	// Two skills of different packages can have one name: their rows show the folder too.
@@ -51,8 +54,8 @@
 	function stateOf(row: Row): { sign: string; words: string; tone: string } {
 		const cells = cellsOf(row);
 		if (cells.some(isUnknown)) return { sign: '?', words: 'Save result unknown', tone: 'cfm-error' };
-		const failure = cells.find((cell) => editing.failures[cell.id]);
-		if (failure) return { sign: '!', words: editing.failures[failure.id], tone: 'cfm-error' };
+		const failure = cells.map(failureOf).find(Boolean);
+		if (failure) return { sign: '!', words: failure, tone: 'cfm-error' };
 		if (cells.some(hasDraft)) return { sign: '◆', words: 'A draft is open', tone: 'cfm-warn' };
 		if (cells.some(isSaved)) return { sign: '✓', words: 'Saved', tone: 'cfm-ok' };
 		if (row.differs) return { sign: '≠', words: 'The harnesses differ', tone: 'cfm-warn' };
@@ -61,7 +64,7 @@
 	}
 
 	function clicked(row: Row, cell: Cell) {
-		if (inSheet(cell) || editing.unknown.some(({ id, matrixId }) => matrixId === cell.id && id !== matrixId)) onSelect(row);
+		if (inSheet(cell) || some(cell, ({ id, failure }) => id !== cell.id && !!failure)) onSelect(row);
 		else if (editing.openId === cell.id) onClose();
 		else onOpen(row, cell);
 	}
@@ -83,10 +86,10 @@
 
 {#snippet chip(row: Row, cell: Cell)}
 	{@const draft = hasDraft(cell)}
-	{@const own = editing.cells[cell.id]?.draft}
+	{@const own = editing.records[cell.id]?.draft}
 	{@const unknown = isUnknown(cell)}
 	{@const status = unknown ? 'Save result unknown' : full(cell)}
-	{@const failure = editing.failures[cell.id]}
+	{@const failure = failureOf(cell)}
 	{@const locked = cell.access.kind === 'lock'}
 	{@const now = own && isChanged(own) ? draftValue(own) : cell}
 	<button
@@ -119,7 +122,7 @@
 			use:popover
 		>
 			<p class="cfm-pop-name">{cell.name}</p>
-			{#if failure}<p class="cfm-small cfm-error">{failure}</p>{/if}
+			{#if failure && editing.records[cell.id]?.failure?.kind === 'partial'}<p class="cfm-small cfm-error">{failure}</p>{/if}
 			{#if cell.access.kind === 'lock'}
 				<p>{status}</p>
 				<p class="cfm-small">Locked: {cell.access.reason}</p>
@@ -134,7 +137,7 @@
 							label={cell.name}
 							{harnesses}
 							removable={shown.start !== null}
-							disabled={editing.busy(cell.id)}
+							disabled={cellBusy(editing.records[cell.id])}
 							onchange={(next) => editing.change(cell, next)}
 						/>
 					</div>

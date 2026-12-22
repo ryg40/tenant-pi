@@ -169,6 +169,7 @@ class PassTests(unittest.TestCase):
         for path in (
             '/_walkr/feedback/api/sessions',
             f'/_walkr/feedback/api/sessions/{sid}/append',
+            f'/_walkr/feedback/api/sessions/{sid}/progress',
             f'/_walkr/feedback/api/sessions/{sid}/patch',
             f'/_walkr/feedback/api/sessions/{sid}/received',
             f'/_walkr/feedback/api/sessions/{sid}/outcome',

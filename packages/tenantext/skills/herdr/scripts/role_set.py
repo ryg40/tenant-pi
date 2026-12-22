@@ -147,6 +147,8 @@ TYPE_IF_STATES = ("idle", "working", "done")
 RESULT_FOLDER = "role-set"
 RESULT_KEEP_SECONDS = 7 * 86400
 NOTICE_RECORD = "notice-last.json"
+NOTICE_LOCK_SECONDS = 2  # a writer holds the lock of the record for milliseconds; a Start never waits longer
+NOTICE_OLDER = 8  # write_notice_record
 
 # Fixed model labels per role button (researcher covers scout).
 ROLE_MODELS = {
@@ -746,7 +748,7 @@ def start_refusal(plan, roles, notice=None):
     """The `start_refusal` of a plan: the text of the first choice that Start would use and cannot carry, else None.
     Start uses the choice of each launch of the plan. With a planned handoff, it also uses the coordinator choice (the
     target of the handoff command) and each task role and reviewer slot (`roles=`). With the role models notice that
-    the run plans (`notice`, plan_notice), it uses each task role and reviewer slot of the notice. A notice that the
+    the run plans (`notice`, plan_notice), it uses each role of the notice (notice_keys). A notice that the
     run skips uses no choice. It refuses a choice that follows a row with no label shape (model_table.follow), a text
     that does not read back as the launch and the row (guarded_text), and a launch that the table refuses
     (table_check). A table that is not valid refuses each Start, also with old labels only."""
@@ -757,7 +759,7 @@ def start_refusal(plan, roles, notice=None):
         return None  # no table file: no choice follows a row, and the texts are those of before the table
     launches = [item["role"] for item in plan["launch"]] + (["coordinator"] if plan["do_handoff"] else [])
     texts = plan["do_handoff"] or bool(notice and "skip" not in notice)
-    keys = [*launches, *(role for role in HANDOFF_TASK_ROLES if role in roles and texts)]
+    keys = [*launches, *(notice_keys(roles) if texts else ())]
     for key in dict.fromkeys("researcher" if key == "scout" else key for key in keys):
         refusal = (roles[key].get("table") or {}).get("refusal")
         if refusal:
@@ -780,10 +782,11 @@ def start_refusal(plan, roles, notice=None):
 def table_answer():
     """The `table` field of --models: the status of the model table, its rows and the row of each fixed label. Each
     fault of the table goes into `status` and `error`; it never fails --models. A row of a harness that this kit
-    edition does not start (edition_row) is in neither `rows` nor `left_out`."""
+    edition does not start (edition_row) is in neither `rows` nor `left_out`. `harnesses` names the harnesses of the
+    edition for each status, so a reader knows them also with no table."""
     table, fault = run_table()
     out = {"version": TABLE_VERSION, "status": "ok", "error": None, "active": {}, "rows": [], "left_out": [],
-           "labels": {}, "set_active": True}
+           "labels": {}, "set_active": True, "harnesses": list(EDITION_HARNESSES)}
     if fault is not None:
         error = " ".join(_sanitize_stderr_field(fault).split())
         return dict(out, status="invalid", error=error[:TABLE_ERROR_MAX])
@@ -2300,14 +2303,21 @@ def read_handoff_value(value):
     return out if None in out.values() else dict.fromkeys(out)
 
 
-def roles_value(roles, read, what):
-    """`<role>:<harness>:<model>[:<thinking>],...` for the task roles and reviewer slots of the payload (guarded_text
-    with `read`), or None with no such role.
+def notice_keys(roles):
+    """The keys of a role models notice: the task roles of the payload, after the coordinator when it is set; [] with
+    no task role. The coordinator goes first: a reader of before that part skips it there, and refuses the line when
+    the part follows a task role."""
+    keys = [role for role in HANDOFF_TASK_ROLES if role in (roles or {})]
+    return ["coordinator", *keys] if keys and "coordinator" in roles else keys
+
+
+def roles_value(roles, keys, read, what):
+    """`<role>:<harness>:<model>[:<thinking>],...` for the roles `keys` of the payload (guarded_text with `read`), or
+    None with no key.
 
     A reviewer slot is its key (reviewer2 to reviewer4); a claude choice with an account has the harness field claude1,
     claude2 or claude3, as handoff.py --roles and spawn.value_roles read it. A table choice gives the harness and the
     name of its row, for example reviewer:pi:astra:medium."""
-    keys = [role for role in HANDOFF_TASK_ROLES if role in (roles or {})]
     if not keys:
         return None
 
@@ -2325,13 +2335,14 @@ def roles_value(roles, read, what):
 def handoff_roles_value(roles):
     """The `roles=` value of the handoff command (roles_value), read back as the new coordinator reads it after the
     handoff (read_handoff_value), or None."""
-    return roles_value(roles, read_handoff_value, "the roles= value")
+    keys = [role for role in HANDOFF_TASK_ROLES if role in (roles or {})]
+    return roles_value(roles, keys, read_handoff_value, "the roles= value")
 
 
 def notice_value(roles):
     """The value of the notice record of a role models notice (roles_value), read back as spawn.py reads the record
     (read_record_value), or None."""
-    return roles_value(roles, read_record_value, "the notice record")
+    return roles_value(roles, notice_keys(roles), read_record_value, "the notice record")
 
 
 def read_target(text):
@@ -2401,6 +2412,8 @@ NOTICE_RULES = ("Start each pane of these roles with these inputs. They come bef
                 "memory of earlier defaults. A later word of the owner for one task or one role comes before them. A role "
                 "that this line does not name uses the request or the local models file. No reply is needed; continue "
                 "your work.")
+# The words after a role in the line (spawn.NOTICE_PART reads them).
+NOTICE_NOTES = {"coordinator": " (next handoff)", "researcher": " (also scout)"}
 # The sentence of a notice that names a reviewer slot 2 to 4.
 SLOT_RULE = ("The reviewer is slot 1, the main reviewer with the merge gate; reviewer2 to reviewer4 are the filled "
              "reviewer slots 2 to 4, the members of a council.")
@@ -2412,9 +2425,9 @@ def read_notice(line):
 
 
 def role_models_notice(roles, *, prefix=START_NOTICE_PREFIX):
-    """The one-line role models notice for the task roles of the payload, or None with no task role. A table choice
-    gives the name of its row; a line in which it does not read back raises _ValidationError (guarded_text)."""
-    keys = [role for role in HANDOFF_TASK_ROLES if role in (roles or {})]
+    """The one-line role models notice for the roles of the payload (notice_keys), or None with no task role. A table
+    choice gives the name of its row; a line in which it does not read back raises _ValidationError (guarded_text)."""
+    keys = notice_keys(roles)
     if not keys:
         return None
     slots = any(slot in roles for slot in EXTRA_SLOTS)
@@ -2423,7 +2436,7 @@ def role_models_notice(roles, *, prefix=START_NOTICE_PREFIX):
         harness, account, model, thinking, _ = form
         inputs = (f"--harness {harness}" + (f" --account {account}" if account else "") + f" --model {model}"
                   + (f" --thinking {thinking}" if thinking else ""))
-        return f"{'researcher (also scout)' if role == 'researcher' else role}: {inputs}"
+        return f"{role}{NOTICE_NOTES.get(role, '')}: {inputs}"
 
     def join(parts):
         return (f'{prefix} The owner chose these role models in the window "Role models": '
@@ -2463,32 +2476,50 @@ def read_notice_record():
 def notice_already_sent(address, value, cpid, tpid):
     """True when the record holds this value for this address and both PIDs."""
     entry = read_notice_record().get(address)
-    return (isinstance(entry, dict) and entry.get("value") == value and cpid is not None and tpid is not None
+    return (isinstance(entry, dict) and spawn.record_value(entry) == value and cpid is not None and tpid is not None
             and entry.get("pid") == cpid and entry.get("tpid") == tpid)
 
 
-def write_notice_record(address, value, cpid, tpid):
-    """Add the entry of a started or delivered notice; an OSError leaves the record as it was."""
-    with contextlib.suppress(OSError):
-        os.makedirs(_result_folder(), mode=0o700, exist_ok=True)
+@contextlib.contextmanager
+def _locked_notice_record():
+    """Yield the notice record for one change and write it back, all under one lock: a Start or a send of another space
+    or terminal never loses its entry. An OSError (LedgerError: no lock in NOTICE_LOCK_SECONDS) changes nothing."""
+    with _common.locked_file(_result_folder(), "notice-last.lock", "lock of the notice record", NOTICE_LOCK_SECONDS):
         data = read_notice_record()
-        data[address] = {"value": value, "pid": cpid, "tpid": tpid, "time": time.time()}
+        yield data
         _write_private(_notice_record_path(), data)
 
 
-def remove_notice_record(address, value, cpid, tpid):
-    """Remove the entry of `address` when it still holds this value and both PIDs; an OSError leaves the record.
+def write_notice_record(address, value, cpid, tpid):
+    """Add the entry of a notice that this run sends; return the id of the send, for remove_notice_record.
+
+    The key `older` holds the earlier entries of the same process and terminal, the newest first: a send among them
+    can still fail, and for a harness with no transcript (agy) they are the only source of the last coordinator choice
+    (spawn.notice_record_source). It keeps NOTICE_OLDER entries with a coordinator choice and as many without one, so
+    notices with only task roles never push the choice out.
+
+    With no lock or on another OSError the record stays as it was and the notice goes out all the same: a later Start
+    with the same choices sends it again, and the older coordinator choice stays in force for an agy handoff."""
+    own, tasks = value.split(",", 1) if value.startswith("coordinator:") else (None, value)
+    entry = {"id": os.urandom(8).hex(), "value": tasks, **({"coordinator": own} if own else {}),
+             "pid": cpid, "tpid": tpid, "time": time.time()}
+    with contextlib.suppress(OSError), _locked_notice_record() as data:
+        same = [e for e in spawn.record_entries(data.get(address)) if (e.get("pid"), e.get("tpid")) == (cpid, tpid)]
+        groups = [[e for e in same if ("coordinator" in e) == named][:NOTICE_OLDER] for named in (True, False)]
+        data[address] = dict(entry, older=[e for e in same if e in groups[0] or e in groups[1]])
+    return entry["id"]
+
+
+def remove_notice_record(address, send_id):
+    """Remove the entry of the send `send_id`, wherever it stands; the newest entry that is left takes the first place.
 
     For a notice that was known not to be sent (a refused recheck, a refusal of `hc send`, a background terminal
-    that did not start), so that the next Start with the same choices plans the notice again."""
-    with contextlib.suppress(OSError):
-        data = read_notice_record()
-        entry = data.get(address)
-        if not (isinstance(entry, dict) and entry.get("value") == value
-                and entry.get("pid") == cpid and entry.get("tpid") == tpid):
-            return
-        del data[address]
-        _write_private(_notice_record_path(), data)
+    that did not start), so that the next Start with the same choices plans the notice again. With no lock or on
+    another OSError the entry stays, as after an unknown outcome."""
+    with contextlib.suppress(OSError), _locked_notice_record() as data:
+        left = [e for e in spawn.record_entries(data.pop(address, None)) if e.get("id") != send_id]
+        if left:
+            data[address] = dict(left[0], older=left[1:])
 
 
 def notice_still_newest(plan, value):
@@ -3118,7 +3149,7 @@ def start_notice_send(address, text, *, if_idle, check, notice):
 
     `check` (required) carries `{"space": space, "identity": coord_identity}` so the detached child rechecks
     target eligibility, live metadata, and prompt state right before `hc send`; a job without a valid check
-    sends nothing. `notice` (`{"value": ..., "pid": ..., "tpid": ...}`) identifies the entry of the notice
+    sends nothing. `notice` is the id of the send (write_notice_record): the entry of the notice
     record that the child removes after a known `not_delivered` outcome. The cleanup also deletes the old
     `handoff-send-*.json` files of earlier versions, which sent the handoff command in the background.
 
@@ -3211,8 +3242,8 @@ def send_handoff_child(job):
     except Exception as exc:
         outcome, detail = "error", f"internal error: {type(exc).__name__}"
     notice = spec.get("notice")
-    if outcome == "not_delivered" and isinstance(notice, dict):
-        remove_notice_record(spec["terminal"], notice.get("value"), notice.get("pid"), notice.get("tpid"))
+    if outcome == "not_delivered" and isinstance(notice, str):
+        remove_notice_record(spec["terminal"], notice)
     data = {"version": VERSION, "terminal": spec["terminal"], "ok": outcome == "ok", "outcome": outcome}
     if outcome != "ok":
         data["error"] = detail
@@ -3281,26 +3312,35 @@ def send_role_models_notice(coord_addr, notice, space, coord_identity, deadline,
     pids = (coord_identity["cpid"], coord_identity["tpid"])
     check = {"space": space, "identity": coord_identity}
     # The entry goes in before the background terminal starts, so a child that refuses at once can remove it.
-    write_notice_record(coord_addr, notice["value"], *pids)
-    result = start_notice_send(coord_addr, notice["text"], if_idle=(kind == "idle"), check=check,
-                               notice={"value": notice["value"], "pid": pids[0], "tpid": pids[1]})
+    send_id = write_notice_record(coord_addr, notice["value"], *pids)
+    result = start_notice_send(coord_addr, notice["text"], if_idle=(kind == "idle"), check=check, notice=send_id)
     if result is not None:
         emit({"version": VERSION, "action": "role_models", "terminal": coord_addr, "ok": True,
               "pending": True, "result": result})
         return
-    remove_notice_record(coord_addr, notice["value"], *pids)
+    # The entry keeps its place in the order of the Starts during the send here; it goes when the send does not end well.
+    sent = False
+    try:
+        sent = _send_notice_here(coord_addr, notice["text"], space, coord_identity, deadline, done)
+    finally:
+        if not sent:
+            remove_notice_record(coord_addr, send_id)
+    if sent:
+        emit({"version": VERSION, "action": "role_models", "terminal": coord_addr, "ok": True})
+
+
+def _send_notice_here(coord_addr, text, space, coord_identity, deadline, done):
+    """The synchronous send of the notice after its own recheck: True when it is delivered."""
     ok, kind, reason = _recheck_coordinator_before_send(coord_addr, space, coord_identity, deadline)
     if not ok:
         if kind == "error":
             fail_run(reason, done)
         log_skip(coord_addr, f"role models notice not sent: {reason}")
-        return
-    outcome, detail = run_hc_send(coord_addr, notice["text"], if_idle=(kind == "idle"), deadline=deadline)
+        return False
+    outcome, detail = run_hc_send(coord_addr, text, if_idle=(kind == "idle"), deadline=deadline)
     if outcome != "ok":
         log_skip(coord_addr, f"role models notice not sent: {detail}")
-        return
-    write_notice_record(coord_addr, notice["value"], *pids)
-    emit({"version": VERSION, "action": "role_models", "terminal": coord_addr, "ok": True})
+    return outcome == "ok"
 
 
 def main(argv=None):

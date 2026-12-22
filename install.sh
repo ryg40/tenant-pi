@@ -48,7 +48,7 @@ With no options, choose a profile and modules in a terminal.
   --yes                Approve the plan, but not the separate choices below.
   --replace-alias      Approve replacing a conflicting profile command.
 HELP
-      # The Claude Code options are in the full edition only (claude_edition below). The core edition ignores them.
+      # The Claude Code options are in the full edition only (claude_edition below). The core edition refuses them.
       [ ! -f "$(dirname "$0")/packages/tenantext/skills/herdr/scripts/harness_claude.py" ] || cat <<'HELP'
   --claude-plugin      Approve the computer-use plugin for Claude Code on Linux.
   --claude-aws         Approve the AWS plugins for Claude Code.
@@ -95,6 +95,10 @@ kit=$(cd "$(dirname "$0")" && pwd -P)
 herdr_markers=$kit/packages/tenantext/skills/herdr/scripts
 claude_edition=no; [ ! -f "$herdr_markers/harness_claude.py" ] || claude_edition=yes
 agy_edition=no; [ ! -f "$herdr_markers/harness_agy.py" ] || agy_edition=yes
+if [ "$claude_edition" != yes ]; then
+  [ -z "$plugin" ] || fail "--claude-plugin is not in this edition"
+  [ -z "$claude_aws" ] || fail "--claude-aws is not in this edition"
+fi
 # With a terminal, the user chooses the profile on a screen: a known profile for an upgrade, or a new name. The
 # conditions are those of the module screen below. Without a terminal, and after an error of the screen, the
 # questions follow.
@@ -140,7 +144,7 @@ fi
 if [ -z "$name" ]; then ask "Name of $mode profile:"; name=$answer; fi
 # The Mac extension has no per-action confirmation. Offer it separately from all.
 all_modules=wiki,hermes,mcp-codemode
-manual_modules=memory-search,agent-mail,confluence
+manual_modules=memory-search,agent-mail,commandr,confluence
 if [ "$(uname -s)" = Darwin ]; then
   manual_modules=computer-use-macos,$manual_modules
 else
@@ -150,6 +154,7 @@ all_modules=$all_modules,okknow,servr,heliumpublic,walkr,memory
 # agy is a module for another harness (Antigravity CLI), so all leaves it out. all leaves out
 # memory-search too: its tool guidelines go into each prompt, and its main store openviking is a manual module.
 # all leaves out agent-mail at first: its hooks run a tracker check in each session.
+# all leaves out commandr: a separate tool that reads Herdr app questions only on request.
 # all leaves out confluence: it needs a command that the user installs and an account of a remote service.
 # The AWS rows: the components of config/manifest.json with a git source (scripts/kit_aws.py). all leaves them out.
 aws_modules=aws-core,aws-agents,aws-data-analytics,aws-agents-for-devsecops,aws-startup-advisor,aws-emulator
@@ -159,7 +164,7 @@ optional_modules=$all_modules,$manual_modules
 check_modules() {
   case ,$modules, in
     ,all,) modules=$all_modules ;;
-    *,all,*) fail "all stands alone; use $optional_modules, $aws_modules, all or none" ;;
+    *,all,*) fail "all stands alone; use all, none or a list from $optional_modules,$aws_modules" ;;
   esac
   # The memory viewer is a section of servr, the local server of the servr module.
   case ,$modules, in
@@ -210,7 +215,11 @@ if [ "$inventory" = yes ]; then
   [ -z "$runtime_choice" ] || set -- "$@" --runtime "$runtime_choice"
   exec python3 "$kit/scripts/kit_inventory.py" "$@"
 fi
-if [ -z "$shell" ]; then ask 'Shell [bash/zsh/none]:'; shell=$answer; fi
+if [ -z "$shell" ]; then
+  # The login shell is the default when the kit has aliases for it. An empty answer takes it.
+  case ${SHELL:-} in bash | */bash) shell_default=bash ;; zsh | */zsh) shell_default=zsh ;; *) shell_default= ;; esac
+  ask "Shell [bash/zsh/none]${shell_default:+ (default: $shell_default)}:"; shell=${answer:-$shell_default}
+fi
 # The Pi runtime: --runtime, else the choice in the launcher of an upgrade, else pi.
 if [ -z "$runtime_choice" ] && [ "$mode" = upgrade ]; then
   case $name in
@@ -297,7 +306,7 @@ print("on" if "dummies" in data["enable"] else "")
       fi ;;
   esac
 fi
-if [ -z "$modules" ]; then ask "Optional modules [$optional_modules, $aws_modules, all or none]:"; modules=$answer; asked=yes; fi
+if [ -z "$modules" ]; then ask "Optional modules, separated by commas, or all, or none [$optional_modules,$aws_modules]:"; modules=$answer; asked=yes; fi
 check_modules
 # A module that needs consent and that the screen turned on gets an explicit yes here. A no cancels the run.
 if [ -n "$tui_consent" ]; then
@@ -447,13 +456,15 @@ try:
     if modules == ['none']:
         modules = []
     aws_names = os.environ['aws_modules'].split(',')
-    if any(module not in ('wiki', 'hermes', 'mcp-codemode', 'computer-use', 'computer-use-macos', 'okknow', 'servr', 'heliumpublic', 'walkr', 'memory', 'memory-search', 'agent-mail', 'confluence', 'questions', 'agy', *aws_names)
+    if any(module not in ('wiki', 'hermes', 'mcp-codemode', 'computer-use', 'computer-use-macos', 'okknow', 'servr', 'heliumpublic', 'walkr', 'memory', 'memory-search', 'agent-mail', 'commandr', 'confluence', 'questions', 'agy', *aws_names)
            for module in modules):
-        fail('unknown optional module; use ' + os.environ['optional_modules'] + ', ' + os.environ['aws_modules'] + ', all or none')
+        fail('unknown optional module; use all, none or a list from ' + os.environ['optional_modules'] + ',' + os.environ['aws_modules'])
     # The launcher ~/.local/bin/<name> would take the place of the wrapper link confluence-kit or of the command
     # confluence of confluence-cli. The plan is the first helper action, so the refusal comes before the first write.
     if 'confluence' in modules and shell != 'none' and name in ('confluence', 'confluence-kit'):
         fail('the profile name ' + name + ' is a command name of the confluence module; choose another name')
+    if 'commandr' in modules and shell != 'none' and name == 'commandr':
+        fail('the profile launcher would replace commandr; choose another name')
     manifest = json.loads((kit / 'config/manifest.json').read_text())
     # questions is mandatory; accept its old --with name without installing twice. Only an npm source is a Pi package
     # install: okknow, servr, heliumpublic, confluence, walkr and memory-search are tree packages, the AWS rows come from one git clone, and
@@ -478,6 +489,12 @@ try:
     servr_package = kit / manifest['components']['servr']['source']['path']
     servr_links = {cid: (servr_package / f'skills/{cid}/scripts/{cid}', home / '.local/bin' / cid)
                    for cid in ('servr', 'artifactr')}
+    # Commandr is a shell command only. It adds no entry to a Pi profile.
+    commandr = manifest['components']['commandr']
+    commandr_script = kit / commandr['source']['path'] / commandr['resources']['commands'][0]
+    commandr_link = home / '.local/bin/commandr'
+    if 'commandr' in modules and not (commandr_script.is_file() and os.access(commandr_script, os.X_OK)):
+        fail('missing or not executable: ' + str(commandr_script))
     # The heliumpublic module: one package with the skill and CLI heliumpublic.
     heliumpublic_package = kit / manifest['components']['heliumpublic']['source']['path']
     heliumpublic_script = heliumpublic_package / 'skills/heliumpublic/scripts/heliumpublic'
@@ -514,7 +531,7 @@ try:
     launcher = home / '.local/bin' / name
     launcher_mark = '# tenant-pi launcher: ' + name
     # With the okknow CLI link of the kit, the launcher puts its directory at the end of PATH.
-    # The same holds for the servr, artifactr, heliumpublic, confluence-kit, agent_mail.py, Walkr and Herdr command links of the kit, which are in the same directory.
+    # The same holds for the servr, artifactr, commandr, heliumpublic, confluence-kit, agent_mail.py, Walkr and Herdr command links of the kit, which are in the same directory.
     walkr_link = home / '.local/bin/walkr-compare'
 
     def links_to(link, script):
@@ -528,6 +545,7 @@ try:
     okknow_path = ['export PATH="$PATH":' + shlex.quote(str(okknow_link.parent))] if (
         links_to(okknow_link, okknow_script)
         or any(links_to(link, script) for script, link in servr_links.values())
+        or links_to(commandr_link, commandr_script)
         or links_to(heliumpublic_link, heliumpublic_script)
         or links_to(confluence_link, confluence_script)
         or links_to(agent_mail_link, agent_mail_copy / 'agent_mail.py')
@@ -744,8 +762,8 @@ esac'''
             return None
         return 'skipped: ' + str(okknow_link) + ' exists and is not a link of this kit'
 
-    def servr_link_state(link):
-        # Make or replace only a link of this kit; keep another servr or artifactr command.
+    def cli_link_state(link):
+        # Make or replace only a link of this kit; keep another command.
         if not link.exists() and not link.is_symlink():
             return None
         if link.is_symlink() and (not link.exists() or link.resolve().is_relative_to(kit.resolve())):
@@ -953,9 +971,12 @@ esac'''
         if 'servr' in modules:
             print('servr: package ' + str(servr_package))
             for cid, (_, link) in servr_links.items():
-                print(cid + ': CLI link ' + str(link) + (' (' + servr_link_state(link) + ')' if servr_link_state(link) else ''))
+                print(cid + ': CLI link ' + str(link) + (' (' + cli_link_state(link) + ')' if cli_link_state(link) else ''))
             if (servr_package / 'app/package.json').is_file():
                 print('servr: app build (runs servr build into ~/.local/share/tenant-servr/app/ when Node 24 and npm are available; keeps classic pages otherwise)')
+        if 'commandr' in modules:
+            reason = cli_link_state(commandr_link)
+            print('commandr: CLI link ' + str(commandr_link) + (' (' + reason + ')' if reason else ''))
         if 'heliumpublic' in modules:
             print('heliumpublic: package ' + str(heliumpublic_package))
             print('heliumpublic: CLI link ' + str(heliumpublic_link)
@@ -1069,9 +1090,10 @@ esac'''
         if not found or Path(found).resolve() != okknow_script.resolve():
             print('okknow:  ' + ('the okknow on PATH is ' + found if found else str(okknow_link.parent) + ' is not on PATH')
                   + '; the profile launcher adds ' + str(okknow_link.parent) + ' at the end of PATH')
-    elif action == 'servr-cli':
-        for cid, (script, link) in servr_links.items():
-            state = servr_link_state(link)
+    elif action in ('servr-cli', 'commandr-cli'):
+        commands = servr_links if action == 'servr-cli' else {'commandr': (commandr_script, commandr_link)}
+        for cid, (script, link) in commands.items():
+            state = cli_link_state(link)
             if state:
                 print(state, file=sys.stderr)
                 continue
@@ -1395,6 +1417,11 @@ case ,$modules, in
       fi
     fi ;;
 esac
+# Commandr: install the command only. No question read or state change during install.
+commandr_failed=no
+case ,$modules, in
+  *,commandr,*) helper commandr-cli || commandr_failed=yes ;;
+esac
 # heliumpublic: the CLI link heliumpublic. The run writes no user config and starts no SSH connection.
 heliumpublic_failed=no
 case ,$modules, in
@@ -1608,6 +1635,10 @@ if [ "$tenantext_links_failed" = yes ]; then
 fi
 if [ "$servr_failed" = yes ]; then
   echo 'install: the servr CLI links failed; the profile and the alias are in place. See docs/guides/modules.md#servr' >&2
+  exit 1
+fi
+if [ "$commandr_failed" = yes ]; then
+  echo 'install: the commandr CLI link failed; the profile and the alias are in place. See docs/guides/modules.md#commandr' >&2
   exit 1
 fi
 if [ "$heliumpublic_failed" = yes ]; then

@@ -273,7 +273,8 @@ with a control character or a lone surrogate, and the constants `NaN` and `Infin
 - No level: the role models in force give the level (same harness and account), else `models.json` for the role and
   the harness (its `thinking`, else the level at the end of its table name when that name names the same row), else
   the harness chooses. An exact ID with no level takes the level of `models.json` the same way when the role models in
-  force name a table name with no level.
+  force name a table name with no level. A handoff target with its own model and the words of the owner is different:
+  it takes no level from the older coordinator choice, only from the request, `models.json` or the harness.
   An agy row with no level exits with 2. <!-- edition:full-line -->
 - Active account: the root value `active` gives one account per account family, for example `{"codex": "2"}`.
   The family `claude` holds the accounts of the Claude Code launchers: `{"claude": "2", "codex": "2"}`. <!-- edition:full-line -->
@@ -662,7 +663,8 @@ It has a picture of the Herdr app. <!-- edition:full-line -->
   a planned handoff fails its pre-send recheck, and two or more fallback
   candidates suppress it as well. The line starts with
   `[Herdr app Start]` and gives the `spawn.py` inputs of researcher (also
-  scout), worker and reviewer, and the rules: they come before the local
+  scout), worker and reviewer, before them `coordinator (next handoff)` when
+  the coordinator is set, and the rules: they come before the local
   models file and before memory, and a later word of the owner for one task or
   one role wins. The parent, the detached send child, and the synchronous fallback
   each run the same pre-send recheck as the handoff (space-wide sole-fallback
@@ -703,20 +705,26 @@ It has a picture of the Herdr app. <!-- edition:full-line -->
   account, or a name with `--account 2` and its exact ID when one row gives
   that launch. The
   parent writes the entry before it starts the background send, and the job
-  carries the value and both PIDs. When the child ends with a known
+  carries the id of the send. The key `older` of the entry holds the earlier
+  sends of the same process and terminal, the newest first: at most 8 with a
+  coordinator choice and 8 without one. When the child ends with a known
   `not_delivered` outcome (a refused recheck, or `hc send` reports
-  `not_delivered`), it removes that entry if the entry still holds the same
-  value and PIDs, before it writes the result file, so the next Start can send
+  `not_delivered`), it removes its own send by the id, wherever it stands,
+  before it writes the result file. The newest send that is left is in force
+  again, with its time, and the next Start can send
   the notice. An `ok`, `error` or unknown outcome keeps the entry, and a pending
   send keeps it until the child ends. When the background terminal does not
-  start, the parent removes the entry and writes it again only after a
-  delivered synchronous send. Entries older than
+  start, the parent keeps the entry only after a delivered synchronous send.
+  Each change of the record holds the lock `<state>/role-set/notice-last.lock`.
+  A run that does not get the lock in 2 seconds goes on and leaves the record
+  as it is: a new notice still goes out with no entry, and a failed send keeps
+  its entry. Entries older than
   7 days go; a record that cannot be read or written never fails the run. A
   dry run has `role_models`: `true` when these conditions hold at plan time
   (the prompt state is not part of it). A dry run also has `role_models_text`:
   the same one-line notice with `[Herdr app Role models]` in place of
   `[Herdr app Start]` for the owner to copy and paste into a live coordinator,
-  or `null` when no task role is set. It depends only on the task-role choices:
+  or `null` when no task role is set. It depends only on the role choices:
   it is present also with no live coordinator, with a planned handoff, or when
   the notice record holds an equal send. A role models line counts only in a message
   of the owner (typed or pasted), from `herdr-role-set`, or as the section
@@ -750,10 +758,12 @@ It has a picture of the Herdr app. <!-- edition:full-line -->
     `spawn.py` as `--handoff-file` when it starts the new coordinator. The text
     of a prompt gives no handoff file.
   - The entry of the Start notice record for the caller terminal, when its
-    terminal pid and its coordinator process still match.
+    terminal pid and its coordinator process still match. A later Start with
+    only task roles keeps the last coordinator choice there, with its own time.
 
-  The newest source counts as a whole; a role that it does not name gets no
-  check. The researcher choice also applies to the scout. Without `--model`,
+  The newest source that names a task role counts as a whole; a role that it
+  does not name gets no check. `handoff.py` checks the coordinator choice
+  (section "Coordinator handoff"). The researcher choice also applies to the scout. Without `--model`,
   the role models give the model and the thinking level before `models.json`.
   The check compares the exact model ID after the usual resolution (harness,
   account, model, thinking level): pass the ID of the role models or no
@@ -959,7 +969,7 @@ It has a picture of the Herdr app. <!-- edition:full-line -->
   meter cache, and prints one JSON line:
 
   ```json
-  {"version":1,"ok":true,"providers":{"copilot":{"models":["copilot/<id>"],"thinking":["minimal","low","medium","high","xhigh","max"]}},"table":{"version":1,"status":"ok","error":null,"active":{},"rows":[],"left_out":[],"labels":{},"set_active":true}}
+  {"version":1,"ok":true,"providers":{"copilot":{"models":["copilot/<id>"],"thinking":["minimal","low","medium","high","xhigh","max"]}},"table":{"version":1,"status":"ok","error":null,"active":{},"rows":[],"left_out":[],"labels":{},"set_active":true,"harnesses":["pi"]}}
   ```
 
   `models` holds each `github-copilot` model of the listing as `copilot/<id>`,
@@ -976,6 +986,9 @@ It has a picture of the Herdr app. <!-- edition:full-line -->
   - `table.set_active` is `true` for all three statuses. It tells the panel that
     the helper supports `--active`. With an older helper that omits this field,
     the panel shows the account without a drop-down.
+  - `table.harnesses` holds the harnesses that this kit edition starts, for all
+    three statuses. A fixed label of another harness cannot start.
+    The full edition gives `["pi","claude","agy"]`. <!-- edition:full-line -->
   - `active` is the root `active` of the table. `rows` has one object per row
     with a label shape, in table order: `{"label","name","harness","family",
     "levels","needs_level","account","accounts","model","problem"}`. `levels`
@@ -1123,7 +1136,7 @@ A handoff transfers coordinator ownership only and closes the old pane after a c
 4. Run the transfer one time:
 
 ```bash
-python3 $S/handoff.py --file <handoff.md> [--harness pi] [--account 1|2|3] [--model m] [--thinking t] [--timeout 900] [--roles <value>] [--job-wait 10] [--job-limit 3] [--allow-jobs <pid,...> --owner-word "<words>"]
+python3 $S/handoff.py --file <handoff.md> [--harness pi] [--account 1|2|3] [--model m] [--thinking t] [--timeout 900] [--roles <value>] [--job-wait 10] [--job-limit 3] [--allow-jobs <pid,...>] [--owner-word "<words>"] [--target-word "<words>"]
 ```
 
 In the full edition, `--harness` also takes `claude` and `agy`. <!-- edition:full-line -->
@@ -1145,6 +1158,7 @@ While the handoff is pending, the following commands refuse changes:
 | 1 | `init.py`, `close.py`, `free_review.py` changes |
 | 2 | `spawn.py`, `handoff.py` (including `--check-caller`), `ask.py` sends and `role_set.py` changes |
 | 2 | The agy permission switches and answers of the full edition | <!-- edition:full-line -->
+| 2 | `duty.py`, except `list` |
 | 5 | `watch.py --register` |
 
 Use the read-only recovery command below. The guard does not block `watch.py --collect` or a wait without a send.
@@ -1156,9 +1170,17 @@ Use the read-only recovery command below. The guard does not block `watch.py --c
 `--roles` takes the value of the `roles=` argument of the handoff command unchanged: `<role>:<harness>:<model>[:<thinking>]`, joined by commas. The roles are researcher, scout, worker and reviewer, and the reviewer slots `reviewer2` to `reviewer4` (section "Reviewer slots"); the new coordinator gets the same slots in force. The harness is `pi`.
 In the full edition, it can also be `claude` or `agy`, or `claude1`, `claude2` or `claude3` for an account of `claude`, which the section "Role models of the owner" writes as `--harness claude --account 1`, `2` or `3`. <!-- edition:full-line -->
 
+The coordinator choice in force is the newest source of the role models that names the coordinator (section 3a, "Role set launch"): the part `coordinator (next handoff)` of a role models line, or the line `coordinator` of the section "Role models of the owner". `handoff.py` compares the resolved launch of its target with it: harness, account, model and thinking level. Another launch exits 2, changes nothing and prints both choices. So does a launch whose row of the model table has a bad account (section "Model table"), also for an exact model ID. `handoff.py` checks one more time after the waits for jobs, directly before its first write. Without `--model`, the choice comes before `models.json`; without a target, it also gives the harness and the account.
+
+`--owner-word "<words>"` carries the words of the owner that choose this target. The target then passes, the handoff file carries it as the new coordinator choice, and the record of the new coordinator keeps the words. Without it, the handoff file carries the choice in force, or no coordinator line. For a handoff that you start yourself, pass no `--owner-word` and no model from memory.
+
+The coordinator line holds only values that the call or the older choice in force gave. A level of `models.json` stays out of the line. When the words name no model and the older choice gives none, the file carries no coordinator line, and `handoff.py` prints that.
+
+With `--allow-jobs`, `--owner-word` counts only for the jobs, and `--target-word "<words>"` carries the words that choose the target. Keep a target that the owner typed or the app staged, and give its words as `--target-word`. Without `--target-word`, `handoff.py` checks the target as with no words.
+
 A bad `--roles` value exits 2 and starts nothing. This includes a backtick, a fourth field that is no thinking level, and a role that does not read back from its section with the same launch. For a model ID with a colon, give its name of the model table. A model table that is not valid also exits 2 and starts nothing, also with no `--roles` and no `--model`.
 
-A handoff with no `--roles` carries no role models to the new coordinator. Use a new handoff file for each handoff. The readers take a section and its lines only at column 0 and outside a code fence, where `handoff.py` writes them. So a role line in the fenced copy of a screen that `handoff.py` writes, in a code block or in an indented example is no choice. Without a handoff, the dry-run field `role_models_text` of `herdr-role-set` gives the same task-role choices as one copyable `[Herdr app Role models]` line for a live coordinator.
+A handoff with no `--roles` carries no task-role models to the new coordinator. Use a new handoff file for each handoff. The readers take a section and its lines only at column 0 and outside a code fence, where `handoff.py` writes them. So a role line in the fenced copy of a screen that `handoff.py` writes, in a code block or in an indented example is no choice. Without a handoff, the dry-run field `role_models_text` of `herdr-role-set` gives the same choices as one copyable `[Herdr app Role models]` line for a live coordinator.
 
 `handoff.py` removes only the copies of its sections that it wrote earlier. Such a copy is the heading and the lines that `handoff.py` writes under it, in their order, each line whole. Text after a copy, before the next heading, stays in place. A section of your own under the same heading stays whole, with its subheadings, also when its first line starts like a line of `handoff.py`. Sometimes the new coordinator would read other role models or another free review state from such a section. Then `handoff.py` exits 2 before it changes the file, and starts nothing. The message names the heading: rename it or move its text.
 
@@ -1171,17 +1193,19 @@ On herdr-core, `handoff.py` first checks your pane for jobs. A job either goes o
 
 On both systems the scan skips verified stdio tool servers of the agent harnesses. It also skips their descendants, even when a browser or daemon starts a separate session. A direct server must match an enabled launch in the harness user's configuration. Pipes or sockets alone do not identify a server.
 
-Leave open task waits in the ledger for the successor. The scan skips verified waits of this skill, not launches or unconfirmed sends. A wait is verified only when the old coordinator holds it with the same authority as the record of open waits in the handoff: the old coordinator owns the task, or an accepted handoff gave the task to it. A wait of another owner, or with no owner, stays a job. The scan also checks each shell (`sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`), shell script, `delegate.py` and starter (`timeout`, `env`, `nohup`, `nice`, `setsid`) above the wait that started it, by the name of its real program. It skips such a wrapper only with the proofs below. Each other wrapper stays a job. On Linux such a shell or starter is skipped only when it waits for its children at two reads of `/proc` (wait channel `do_wait` or `sigsuspend`, for the system `timeout` also `do_sigtimedwait` of the Rust coreutils; no run between the reads), and each child is the wait, a skipped wrapper or a skipped filter. On Linux a starter and a filter count only as the system program: the real path of the process is the real path of `/usr/bin/<name>` for the name that it was called by. An alias or a private copy of `timeout` thus stays a job, and the handoff waits for it. A shell that runs its own commands beside the wait, or has another child, stays a job: work beside a wait is work. A Linux shell also needs proof that it has no work after the wait. Each shell above a wait, on Linux and on macOS, needs an environment at its start with no exported function of Bash (`BASH_FUNC_`), no `BASH_ENV` or `ENV`, and none of `PS4`, `PROMPT_COMMAND`, `SHELLOPTS` and `BASHOPTS`: such code can replace a command, also with a child that matches. A login shell (`-lc`) stays a job: it runs startup files. Its last command is one pipeline, and each command of that pipeline runs a known program (the Python interpreter, `bash`, `sh`, a starter, `tail` or `cut`) with the same words as one of the children of the shell. A command word without a `/` is a lookup on `PATH`, so a child whose first word is an absolute path that ends in `/<word>` matches too: a launcher such as a pyenv shim starts the real program under its full path. A command word with a `/` needs the same text. A word with an expansion stands for one argument. The command word has no expansion, and no word has a command substitution. The shell runs that command in one of these forms: a script of one pipeline, the background form of Claude Code or of Pi (below) around one pipeline, or a `bash` script file that `bash` has read to its end (the offset of its script descriptor). Each line of such a file before the last is setup only: `set` with `-e`, `-u` or `-o pipefail`, `sleep <word>`, or assignments of variables other than the names above. A comment line that ends in a backslash keeps the shell a job: Bash ends the comment at the newline and runs the next line. The scan reads the script file only when the script descriptor of `bash` is a regular file and the same file as the named script. It opens it without blocking and reads at most 64 KiB. It never opens a pipe there: a second reader takes commands from `bash`. A list on the last line, `&`, a loop, a `case`, a function, a group, a builtin such as `eval`, `trap`, `builtin`, `command`, `exec` or `source`, an assignment before a command, a here document or a script that cannot be read keeps the shell a job. So does each other form. The send step of `delegate.py` (its `ask.py` child) is a wait only after `ask.py` wrote the send receipt into the task row; before it, `delegate.py` is a job. macOS shows no wait channel and no read offset, so there a script file above the wait stays a job, and a wrapper is skipped only on positive evidence that its only work is the wait: a starter, `delegate.py`, a shell whose whole script is the command of the wait or of its starter (also after `exec`), the background form of Claude Code (`source <snapshot> 2>/dev/null || true && <setup> && eval '<that command>' [< /dev/null] && pwd -P >| <file>`), or the Pi form of the work prompt. In the Claude Code form the sourced file is a snapshot of Claude Code: a regular file of the user named `snapshot-<shell>-<id>.sh` directly in the folder `shell-snapshots` of the Claude Code configuration (`CLAUDE_CONFIG_DIR`, else `~/.claude`). The argument of `eval` is one literal word in single quotes, with a single quote inside as `'"'"'` or `'\''`, and with no `$` or backtick: the outer shell expands each other form before `eval` runs it. The snapshot defines no function or alias with the name of a word of that command or of a builtin of the form (`eval`, `pwd`, `true`, `builtin` and the other setup builtins), each `name=` operand of an `alias` command counts, the snapshot has no `trap`, and the scan can read it (at most 8 MiB). A newline, a line continuation or a `#` outside quotes, or an open quote, keeps the shell a job: the shell reads them other than the scan. The `source` step is only the first step. Each later setup step is a chain of the builtins `shopt`, `setopt`, `unalias` and `unset` with names and options only, or the exact `LD_LIBRARY_PATH` guard of Claude Code. A second `source` keeps the shell a job, also of a snapshot: the file can run other work. The poll of the Pi form (`seq 150`, `sleep 0.2`, `cat <log>`) is no job either. Each other shell above a wait stays a job on macOS, for example with work before the `eval`, `&`, a loop, an export or another guard text. The scan also skips a numeric `tail` or `cut -c` filter on the output pipe of the wait process itself, but only when a skipped shell started the filter and no other process under the agent holds a write end of that pipe. That shell proves that the filter is a part of the pipeline of the wait. macOS has no such proof for a pipeline, so there each filter stays a job with its shell. Another writer, a shell above the wait that holds that pipe, or a holder that cannot be read, keeps the filter a job: it can hold their output in its buffer, also after they ended. So does a filter that is the parent or a child of the wait, and a starter whose child is not the command that it names (`timeout 60 bash -c '<work>; exec <wait>' | tail -1`): the writer of the work became the wait.
+Leave open task waits in the ledger for the successor. The scan skips verified waits of this skill, not launches or unconfirmed sends. A wait is verified only when the old coordinator holds it with the same authority as the record of open waits in the handoff: the old coordinator owns the task, or an accepted handoff gave the task to it. A wait of another owner, or with no owner, stays a job. `watch.py --follow` alone, or with `--seen <list>`, is a verified wait without a task: it only reads, so its end loses nothing. The scan also checks each shell (`sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`), shell script, `delegate.py` and starter (`timeout`, `env`, `nohup`, `nice`, `setsid`) above the wait that started it, by the name of its real program. It skips such a wrapper only with the proofs below. Each other wrapper stays a job. On Linux such a shell or starter is skipped only when it waits for its children at two reads of `/proc` (wait channel `do_wait` or `sigsuspend`, for the system `timeout` also `do_sigtimedwait` of the Rust coreutils; no run between the reads), and each child is the wait, a skipped wrapper or a skipped filter. On Linux a starter and a filter count only as the system program: the real path of the process is the real path of `/usr/bin/<name>` for the name that it was called by. An alias or a private copy of `timeout` thus stays a job, and the handoff waits for it. A shell that runs its own commands beside the wait, or has another child, stays a job. A shell can also replace itself with the last command of its text, with or without `exec`. The earlier background work of that text is then a child of the wait, for example with `bash -c` and two lines: `<work> &`, then `<wait>`. So a child of the wait is no job only when it is a command that `watch.py` runs itself: its `ask.py` on the pane of the task, a read of that pane from herdr-core (`get`, `read` or `wait`), the list `ls`, the `get` of its own terminal (its caller check) or, on macOS, the `ps` of a parent lookup. Each other child of the wait is a job, also a filter. A Linux shell also needs proof that it has no work after the wait. Each shell above a wait, on Linux and on macOS, needs an environment at its start with no exported function of Bash (`BASH_FUNC_`), no `BASH_ENV` or `ENV`, and none of `PS4`, `PROMPT_COMMAND`, `SHELLOPTS` and `BASHOPTS`: such code can replace a command, also with a child that matches. A login shell (`-lc`) stays a job: it runs startup files. Its last command is one pipeline, and each command of that pipeline runs a known program (the Python interpreter, `bash`, `sh`, a starter, `tail` or `cut`) with the same words as one of the children of the shell. A command word without a `/` is a lookup on `PATH`, so a child whose first word is an absolute path that ends in `/<word>` matches too: a launcher such as a pyenv shim starts the real program under its full path. A command word with a `/` needs the same text. A word with an expansion stands for one argument. The command word has no expansion, and no word has a command substitution. The shell runs that command in one of these forms: a script of one pipeline, the background form of Claude Code or of Pi (below) around one pipeline, or a `bash` script file that `bash` has read to its end (the offset of its script descriptor). Each line of such a file before the last is setup only: `set` with `-e`, `-u` or `-o pipefail`, `sleep <word>`, or assignments of variables other than the names above. A comment line that ends in a backslash keeps the shell a job: Bash ends the comment at the newline and runs the next line. The scan reads the script file only when the script descriptor of `bash` is a regular file and the same file as the named script. It opens it without blocking and reads at most 64 KiB. It never opens a pipe there: a second reader takes commands from `bash`. A list on the last line, `&`, a loop, a `case`, a function, a group, a builtin such as `eval`, `trap`, `builtin`, `command`, `exec` or `source`, an assignment before a command, a here document or a script that cannot be read keeps the shell a job. So does each other form. The send step of `delegate.py` (its `ask.py` child) is a wait only after `ask.py` wrote the send receipt into the task row; before it, `delegate.py` is a job. macOS shows no wait channel and no read offset, so there a script file above the wait stays a job, and a wrapper is skipped only on positive evidence that its only work is the wait: a starter, `delegate.py`, a shell whose whole script is the command of the wait or of its starter (also after `exec`), the background form of Claude Code (`source <snapshot> 2>/dev/null || true && <setup> && eval '<that command>' [< /dev/null] && pwd -P >| <file>`), or the Pi form of the work prompt. In the Claude Code form the sourced file is a snapshot of Claude Code: a regular file of the user named `snapshot-<shell>-<id>.sh` directly in the folder `shell-snapshots` of the Claude Code configuration (`CLAUDE_CONFIG_DIR`, else `~/.claude`). The argument of `eval` is one literal word in single quotes, with a single quote inside as `'"'"'` or `'\''`, and with no `$` or backtick: the outer shell expands each other form before `eval` runs it. The snapshot defines no function or alias with the name of a word of that command or of a builtin of the form (`eval`, `pwd`, `true`, `builtin` and the other setup builtins), each `name=` operand of an `alias` command counts, the snapshot has no `trap`, and the scan can read it (at most 8 MiB). A newline, a line continuation or a `#` outside quotes, or an open quote, keeps the shell a job: the shell reads them other than the scan. The `source` step is only the first step. Each later setup step is a chain of the builtins `shopt`, `setopt`, `unalias` and `unset` with names and options only, or the exact `LD_LIBRARY_PATH` guard of Claude Code. A second `source` keeps the shell a job, also of a snapshot: the file can run other work. The poll of the Pi form (`seq 150`, `sleep 0.2`, `cat <log>`) is no job either. Each other shell above a wait stays a job on macOS, for example with work before the `eval`, `&`, a loop, an export or another guard text. The scan also skips a numeric `tail` or `cut -c` filter on the output pipe of the wait process itself, but only when a skipped shell started the filter and no other process under the agent holds a write end of that pipe. That shell proves that the filter is a part of the pipeline of the wait. macOS has no such proof for a pipeline, so there each filter stays a job with its shell. Another writer, a shell above the wait that holds that pipe, or a holder that cannot be read, keeps the filter a job: it can hold their output in its buffer, also after they ended. So does a filter that is the parent or a child of the wait, and a starter whose child is not the command that it names: the writer of the work became the wait. The scan reads the options of a starter by their position: the options of `timeout`, `env`, `nice`, `nohup` and `setsid` that carry no command, each in its full name or its letter, for example `timeout -s term 60` or `env -C <dir>`. Another option keeps the filter a job.
+
+Put no shell between a starter and a wait with a filter. The scan refuses `timeout 60 bash -c '<wait>' | tail -1`: Bash replaces itself with the wait, and the scan cannot see what that shell wrote before. The filter then stays a job, and the handoff waits for it. The same is true for `bash -c '<wait>' | tail -1`, and for `nohup`, `env`, `setsid` or `stdbuf` with no `timeout` before it: the program replaces itself with the wait, and the child no longer has the words of the command. Write `timeout 60 <wait> | tail -1`.
 
 Unsupported on macOS, so a job: a Claude Code shell around `nohup <wait>` or `env <wait>` (the starter replaces itself), a Pi form with other text or a quoted log path, and the setup steps of another Claude Code version.
 
 Warning: A step after a wait in the same shell (`watch.py ... && next-step`) can stop with the old shell or run later without a coordinator. Write such a step into the handoff file for the successor.
 
-To wait for a build, give a larger `--job-wait`. After a refusal, ask the owner before letting any listed job end with the pane. For those jobs only, retry with `--allow-jobs <pid,...> --owner-word "<words>"`. A PID missing from the new scan gives exit 2. On Linux, a PID of a job that goes on without the pane also gives exit 2 when the watchdog is ready. The handoff can wait for other jobs before it learns this.
+To wait for a build, give a larger `--job-wait`. After a refusal, ask the owner before letting any listed job end with the pane. For those jobs only, retry with `--allow-jobs <pid,...> --owner-word "<words>"`. When the first call had `--owner-word` for its target, give those words as `--target-word` in the retry. A PID missing from the new scan gives exit 2. On Linux, a PID of a job that goes on without the pane also gives exit 2 when the watchdog is ready. The handoff can wait for other jobs before it learns this.
 
 Warning: If the macOS scan fails, the handoff stops with exit 9. Closing the pane can end jobs that the scan missed.
 
-Only if the owner accepts that risk after the refusal, retry with `--allow-jobs unknown --owner-word "<words>"`. If the scan now succeeds, that option gives exit 2. Check the jobs before trying again.
+Only if the owner accepts that risk after the refusal, retry with `--allow-jobs unknown --owner-word "<words>"`, and give the words for a target as `--target-word`. If the scan now succeeds, that option gives exit 2. Check the jobs before trying again.
 
 Before the run, check that your pane runs no long command: a long command belongs in a worker pane (coordinator role, rule 2). Put each open question for the owner into the handoff file, in a section for the new coordinator, and open no question dialog in your last message before the run: the new coordinator gets the questions, not the owner.
 
@@ -1194,7 +1218,7 @@ Stop directing workers when the command starts. Do not run another handoff while
 | Start | The script saves an attempt ID and prints the launch phase. It streams the launch messages. It runs `spawn.py --role coordinator` with your inputs (and `--account` when given), else `models.json`. The harness defaults to the harness of the row for a name of the model table in `--model`, else to yours. The new pane appears below yours with the next number. |
 | Confirm | The script prints the verified candidate ID, name and acceptance timeout. Then `ask.py` checks the exact start input and the final reply in the same transcript: its first nonblank line, after its leading spaces, starts with `HANDOFF-ACCEPTED`, the next character is no letter, digit, `-` or `_`, and a letter or digit follows on that line (for example `HANDOFF-ACCEPTED. First step: read the open waits.`). Later lines do not count. It saves the path and a check of the transcript through that reply. |
 | Commit | The script appends acceptance to `handoffs.jsonl` and syncs the file and its folder. It publishes a commit marker for this attempt and this row. Only a matching marker transfers ownership. |
-| Success | The script sends the work prompt once with `ask.py --timeout 45`. The next user input in that transcript must match the complete work prompt. Another turn makes delivery uncertain. A timeout (124), a reply or `BLOCKED:` alone proves nothing. The work need not finish. |
+| Success | The script sends the work prompt once with `ask.py --timeout 45`. The next user input in that transcript must match the complete work prompt. A local command of Claude Code (for example `/effort`) is no input. When only a local command came, the script can send the work prompt one more time (“A local command in the new pane” below). Another turn makes delivery uncertain. A timeout (124), a reply or `BLOCKED:` alone proves nothing. The work need not finish. |
 | Before the commit | Failure closes only the verified new pane. If ownership or closure is uncertain, stop and inspect both panes. No work prompt goes out. When no new pane stays, the handoff file gets its text of before the call back. |
 | After the commit | Only the new pane owns the work. The sender closes the old pane only with a work receipt. After an `unknown` send, only the successor can request closure through `--adopt`. |
 
@@ -1270,6 +1294,17 @@ An interruption or write error can leave no outcome. A `done` phase records the 
 A late transcript write can prove an earlier uncertain delivery. Recovery checks the same acceptance and exact work input without changing the journal.
 Never repeat an uncertain send.
 
+#### A local command in the new pane
+
+A local command that the owner types in the new Claude Code pane can take the work prompt. `ask.py` reports `not delivered` only when all of these are true:
+
+- `hc send` answered that it typed the text and saw no turn start, or refused before it typed.
+- After the acceptance, the transcript holds only complete local commands (`<local-command-caveat>`, `<command-name>`, `<local-command-stdout>`). It holds no other input, no queued prompt and no request ID.
+- The pane was idle at each look, for at least 30 seconds after that answer, and its turn count did not change.
+- A complete read of the screen shows an empty input box.
+
+Then the script saves `resend` in the attempt and runs `ask.py` one more time with the same request. That run checks the transcript, the idle state and the input box again before it types. There is no third send. Each other result stays uncertain and is never repeated. A send on Herdr 1, to Pi or to agy never gives `not delivered`.
+
 #### Recover a missing work prompt
 
 1. Check the report for `commitment: committed`, `outcome: unknown`, a retired old pane and a present candidate.
@@ -1292,6 +1327,8 @@ Herdr 1 cannot verify both terminal generations. The report omits the adoption c
 Older attempts can lack the result of the check for jobs and unanswered questions.
 The successor can recover recorded waits, but cannot adopt without an explicit result that permits closure.
 On herdr-core, each close request requires a fresh check under the journal lock, including a retry.
+Each listed wait that is still open needs a live `--handoff` wait of the successor. Without one, `next` names the task and gives no adoption command, and `--adopt` refuses.
+A wait that the old coordinator inherited is no job when the journal gives it to the successor.
 The script checks jobs, the successor, the attempt, the commit marker, the journal and the handoff file.
 It checks the old terminal last, including its identity, retired role and idle or done state.
 A failed check prevents that request. On macOS, a shell above the agent can prevent a reliable job check.
@@ -1300,6 +1337,7 @@ Inspect the cause without repeating the send or closing the pane by hand.
 Warning: The journal lock does not stop changes to jobs, files or terminals after their checks.
 `hc kill` takes only an address. A replacement after the last read can receive the close request.
 
+When the goal of the owner did not go over with a clean result, `--reconcile` and `--adopt` give a field `goal` with the step for the owner. It holds no goal text. This includes a `/goal` of the old session that stays behind because the space has another open goal: the owner decides which one counts. When the old session still holds its own `/goal`, the owner types `/goal clear` in the old pane. An agent does not type it.
 The `adopted` row acknowledges the work. It does not prove delivery or change the original `unknown` row.
 Check `cleanup` separately. The command prints the same waits for reference. Do not start them twice.
 
@@ -1363,7 +1401,7 @@ On herdr-core (a pane of the Herdr app) the steps and the exits are the same, wi
 - Server channels (Linux): the harness must hold the other ends of two distinct pipes or sockets on stdin and stdout. Some servers move their sockets to private descriptors that close on exec. Then stdin must point to `/dev/null`, and stdout and stderr must share a third socket. The harness must hold all three peers. On native little-endian Linux x86-64 and arm64, the scan also checks for one thread reading the first private socket. The scan checks the channels, not the messages.
 - Job output (Linux): an interactive shell above the agent requires the bounded wait before spawn. A job goes on without the pane only in another session than the terminal, with standard input, output and error each `/dev/null`, an existing regular file, or a pipe or socket of which no dying process holds an end. The scan finds the other end of a socket with Linux sock_diag; a socket without a found peer stays in the gate. Descriptors above 2 do not count: the background shell of Claude Code holds a private socket on descriptor 10. The script does not capture output.
 - Jobs (macOS): `/bin/ps` lists the processes under the terminal root, including jobs under an interactive shell. The scan excludes the handoff, its ancestors, its own scan, ended processes and `/usr/bin/caffeinate` without a command. Two `/usr/sbin/lsof` checks must confirm that the harness holds both other ends of the same two pipes or sockets. An open wait and the wrappers above it are no jobs, as on Linux, but a shell above the wait is skipped only by its command line (the macOS rule in "Coordinator handoff"). A shell with a pipeline and its `tail` or `cut -c` filter stay jobs. The script keeps no jobs after the handoff: it does not stop the agent, and the handoff file lists no job.
-- Both systems: the scan checks parent and start time before it skips a helper. A project entry alone cannot verify a server. A `watch.py` or `delegate.py` wait needs this interpreter, the absolute script path and a matching open ledger task. A script name in another command gives no exemption. The scan cannot see later starts or processes outside the tree.
+- Both systems: the scan checks parent and start time before it skips a helper. A project entry alone cannot verify a server. A `watch.py` or `delegate.py` wait needs this interpreter, the absolute script path and a matching open ledger task (`watch.py --follow` needs no task). A script name in another command gives no exemption. The scan cannot see later starts or processes outside the tree.
 - Other platforms: the core handoff refuses an unsupported job scan. Herdr 1 uses its own pane protocol without this job check.
 - Jobs that go on (Linux): Claude Code ends its background shells when it gets the hangup of the terminal. So after the commit the script stops (SIGSTOP) the verified terminal-root agent, and the end of the terminal then ends the stopped agent without that cleanup. A child checks the sender and terminal before confirming readiness. If preparation fails, jobs wait before spawn. A dead watcher with remaining jobs before commitment triggers candidate rollback. A stop that the script cannot prove keeps the job details and withholds automatic closure. The child waits for the handoff timeout plus bounded overhead, at most one day. No delivery result means no closure. With a result, it checks retirement before acknowledging. It requests closure at job end or after `--job-limit` seconds (default 3). No step of the skill resumes the agent, also not a close retry. An acknowledgment does not prove eventual closure.
 - A detached helper checks ordinary closure. The job watchdog checks delayed closure. Each observer checks the terminal identity before removal. It runs `hc rm` only after `finished`, checks the exit code and verifies absence with a new read.

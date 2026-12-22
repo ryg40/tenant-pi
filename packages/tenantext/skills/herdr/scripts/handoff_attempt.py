@@ -71,6 +71,7 @@ def begin(file, backend, space, me, old, harness, sid, started, key=None):
     data["old"]["app"] = (old.get("status") or {}).get("app") if backend == "core" else old.get("agent")
     if backend == "core":
         data["socket"] = core_socket()
+        data["goal"] = "pending"  # the result of the goal carry after the commit (goal_note)
     else:
         data["old"].update(tab=old.get("tab"), label=old.get("label"))
     save(data, "pending")
@@ -478,8 +479,8 @@ def wait_command(key, space):
                        "--wait-only", "--handoff"])
 
 
-def recovery_tasks(data, recorded):
-    """Use the committed snapshot and the final send decisions. Never lock or change the ledger during reconciliation."""
+def open_wait_keys(data, recorded):
+    """The recorded waits that the successor takes: without the held sends and the waits that ended before the send."""
     held = data.get("held_sends")  # Older attempts did not save these. Missing is not the same as none.
     active = data.get("open_now")
     waits = recorded.get("open_waits", [])
@@ -491,9 +492,13 @@ def recovery_tasks(data, recorded):
     skip = {wait_key(task["key"]) for task in held or []}
     if active is not None:
         active = {wait_key(key) for key in active}
-    commands = [wait_command(key, recorded["space"]) for key in keys
-                if key not in skip and (active is None or key in active)]
-    tasks = dict(open_waits=commands, held_sends=held, unread=data.get("unread", []))
+    return [key for key in keys if key not in skip and (active is None or key in active)]
+
+
+def recovery_tasks(data, recorded):
+    """Use the committed snapshot and the final send decisions. Never lock or change the ledger during reconciliation."""
+    commands = [wait_command(key, recorded["space"]) for key in open_wait_keys(data, recorded)]
+    tasks = dict(open_waits=commands, held_sends=data.get("held_sends"), unread=data.get("unread", []))
     if recorded.get("wait_error"):
         tasks["wait_error"] = True
     return tasks
@@ -515,6 +520,7 @@ def adoption_hold(data):
     if data["phase"] != "done" or data.get("outcome") != "unknown":
         return "Check the sender and reconcile again."
     # Older senders put recovery warnings only in the work prompt. An unknown send can lose that prompt.
+    # A verified wait of the task ledger never sets `kept`: it names other work, whose output the successor must read.
     if data.get("kept") is not False or data.get("recovery_required") is not False:
         return "Inspect protected jobs and unanswered questions."
     text = Path(data["handoff_file"]).read_text(encoding="utf-8")
@@ -524,7 +530,8 @@ def adoption_hold(data):
     return ""
 
 
-def report(data):
+def report(data, scan=None):
+    """`scan(data, successor terminal, wait keys)` gives the reason why the old pane must stay open, or ""."""
     acceptance, outcome, commit, recorded = journal_details(data)
     old = data["old"]["pane"]
     result = dict(attempt=data["attempt"], phase=data["phase"], acceptance=acceptance, commitment=commit, outcome=outcome,
@@ -538,6 +545,8 @@ def report(data):
             eligible = data["attempt"] not in rows and can_adopt(data, outcome)
     except BAD_DATA:
         result["cleanup"] = "unknown"
+    if commit == "committed" and goal_note(data):
+        result["goal"] = goal_note(data)
     if data["phase"] == "done":
         result.update(last_phase=data["last_phase"], local_outcome=data["outcome"])
     try:
@@ -584,12 +593,16 @@ def report(data):
         if result["old_state"] == "retired" and result["candidate_state"] == "present":
             try:
                 tasks = recovery_tasks(data, recorded)
-                if outcome == "unknown":
+                hold = adoption_hold(data)
+                if not hold and scan:
+                    hold = scan(data, target, open_wait_keys(data, recorded))
+                if outcome == "unknown" or hold:
                     result.update(tasks)
+                if outcome == "unknown":
                     step = "Successor only: check the ledger and held sends. Resume open waits per SKILL.md B1."
                 else:
-                    step = "Successor only: no close request went out. Retry cleanup only. Do not repeat waits."
-                hold = adoption_hold(data)
+                    step = ("Successor only: no close request went out. Retry cleanup only. " +
+                            ("Start only the waits that are missing." if hold else "Do not repeat waits."))
                 command = shlex.join(["python3", str(Path(__file__).with_name("handoff.py")), "--adopt", "--attempt",
                                       data["attempt"]])
                 result["next"] = (step + " Never repeat an uncertain send. " +
@@ -616,6 +629,24 @@ def report(data):
     if data["backend"] == "herdr1" and commit == "not committed" and result["old_state"] == "coordinator":
         result["next"] += marker_step(data)
     return result
+
+
+def goal_note(data):
+    """What a person must know about the goal of the space after the commit, without its text, or ""."""
+    state, old = data.get("goal"), data["old"]["pane"]
+    if state == "own":
+        return (f"The /goal of {old} went to the new coordinator, and its session still holds it. Owner action while {old} "
+                f"stays open: type /goal clear in {old}. No agent types it.")
+    if state == "behind":
+        return (f"The /goal of {old} did not go to the new coordinator: the space has another open goal, which stays. Owner "
+                f"action: decide which goal counts. The transcript of the old session has the text of its /goal. To use it, "
+                f"set it in the new coordinator. While {old} stays open, type /goal clear in {old}. No agent types it.")
+    if state == "failed":
+        return "The goal of the space did not go to the new coordinator. The owner can set it there again."
+    if state == "pending":
+        return (f"No record shows that the goal of the space went to the new coordinator. Check for an open goal of {old}; "
+                "the owner can set it again.")
+    return ""
 
 
 def marker_step(data):
@@ -646,7 +677,7 @@ def marker_step(data):
         return ""
 
 
-def reconcile(option, value):
+def reconcile(option, value, scan=None):
     """Read one indexed attempt, or all attempts for a file, including completed uncertain sends."""
     if option == "--attempt" and ID.fullmatch(value):
         paths = [index_path(value).resolve(strict=True)]
@@ -664,7 +695,7 @@ def reconcile(option, value):
             raise ValueError
         if option == "--file" and file != value:
             continue
-        print(json.dumps(report(data)))
+        print(json.dumps(report(data, scan)))
         found = True
     if not found:
         raise ValueError

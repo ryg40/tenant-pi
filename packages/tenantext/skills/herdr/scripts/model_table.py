@@ -473,12 +473,11 @@ def codex_cache_name(home, profile=None):
     """The file name of the shared Codex reading (codex-cache.mjs codexCache): codex-usage for the default profile,
     else codex-usage-<key>. The key is in the file as profileKey."""
     profiles = os.path.join(home, ".pi", "profiles")
-    preferred = next((os.path.join(profiles, n) for n in ("tenant-pi", "tenant-pi-full")
+    preferred = next((os.path.join(profiles, n) for n in ("tenant-pi", "tenant-pi-full", "main")
                       if os.path.isdir(os.path.join(profiles, n))), None)
     if profile is None:  # the profile of the footer (statusline-pi-footer.mjs PROFILE)
-        profile = os.environ.get("PI_FOOTER_PROFILE") or os.path.join(
-            profiles, "tenant-pi" if os.path.isdir(os.path.join(profiles, "tenant-pi")) else "tenant-pi-full")
-    if not os.path.exists(profile):
+        profile = os.environ.get("PI_FOOTER_PROFILE") or preferred
+    if profile is None or not os.path.exists(profile):
         return None, None
     real = os.path.realpath(profile)
     key = hashlib.sha256(real.encode()).hexdigest()[:8]

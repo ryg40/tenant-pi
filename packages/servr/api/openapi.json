@@ -788,7 +788,7 @@
       "ChatRow": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["address", "name", "message", "state", "chat", "waiting", "linked", "machine", "nameHref", "screenHref", "pills", "slot"],
+        "required": ["address", "name", "message", "state", "chat", "waiting", "linked", "machine", "nameHref", "screenHref", "pills", "slot", "updatedAt"],
         "properties": {
           "address": {"type": "string"},
           "name": {"type": "string"},
@@ -824,7 +824,8 @@
               }
             },
             "description": "The question slot of a waiting row, or null."
-          }
+          },
+          "updatedAt": {"type": ["integer", "null"], "description": "The last change of the session of the pane in milliseconds, or null without a valid time."}
         }
       },
       "ConfiguratrInventory": {

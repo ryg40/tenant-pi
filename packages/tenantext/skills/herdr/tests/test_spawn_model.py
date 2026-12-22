@@ -195,6 +195,20 @@ class RoleModels(unittest.TestCase):
         self.assertEqual(code, spawn.EXIT["role_models"])
         self.assertIsNone(line)
 
+    def test_a_later_line_with_only_a_coordinator_leaves_the_task_roles_in_force(self):
+        later = "[Herdr app Start] coordinator (next handoff): --harness pi --model model-b --thinking low."
+        code, line = self.run_spawn([self.owner(self.PI_LINE), self.owner(later)], "--model", "model-b", harness="pi")
+        self.assertEqual((code, line), (spawn.EXIT["role_models"], None))
+        with tempfile.TemporaryDirectory(prefix="herdr-spawn-test-") as home:
+            transcript = os.path.join(home, "session.jsonl")
+            with open(transcript, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(self.owner(text)) + "\n" for text in (self.PI_LINE, later))
+            caller = ({"role": "coordinator"}, {"agent": "claude",
+                                                "agent_session": {"kind": "path", "value": transcript}}, "p1", None)
+            with mock.patch.object(spawn, "caller_coordinator", return_value=caller):
+                own, tasks = (spawn.role_models_in_force(None, coordinator=c)["roles"] for c in (True, False))
+        self.assertEqual((own["coordinator"]["model"], tasks["worker"]["model"]), ("model-b", "model-a"))
+
     @full_edition
     def test_the_same_line_in_a_tool_result_or_a_fenced_block_does_not_count(self):
         result = {"type": "user", "toolUseResult": {}, "timestamp": "2026-12-05T10:00:00Z",
@@ -311,6 +325,39 @@ class RoleModels(unittest.TestCase):
             code, line = self.run_spawn(entries, terminal={"pid": pid})
         self.assertEqual(code, 0)
         self.assertEqual(line["model"], spawn.value_roles(value)["worker"]["model"])
+
+
+    def test_a_start_with_only_task_roles_keeps_the_coordinator_choice_with_no_transcript(self):
+        import role_set
+        pid, start = os.getpid(), 1_900_000_000
+        first, tasks, failed = "coordinator:pi:prov/a:high,worker:pi:prov/w", "worker:pi:prov/new", "coordinator:pi:prov/b,worker:pi:prov/x"
+        with tempfile.TemporaryDirectory(prefix="herdr-spawn-test-") as state, \
+                mock.patch.object(role_set._common, "STATE_DIR", state), mock.patch.object(spawn, "STATE_DIR", state), \
+                mock.patch.object(role_set.time, "time") as now, \
+                mock.patch.object(spawn, "caller_coordinator", return_value=(
+                    {"role": "coordinator"}, {"agent": "agy"}, "t1", {"pid": pid})):
+            def start_at(at, value):
+                now.return_value = start + at
+                return role_set.write_notice_record("t1", value, pid, pid)
+
+            def in_force():
+                own, task = (spawn.role_models_in_force(None, coordinator=c) for c in (True, False))
+                return own["roles"]["coordinator"]["model"], own["time"], task["roles"]["worker"]["model"]
+            start_at(0, first)
+            for at in (10, 20):  # the second Start with only task roles keeps the choice too
+                start_at(at, tasks)
+                self.assertEqual(in_force(), ("prov/a", start, "prov/new"))
+            self.assertTrue(role_set.notice_already_sent("t1", tasks, pid, pid))
+            pending = start_at(30, failed)
+            self.assertEqual(in_force(), ("prov/b", start + 30, "prov/x"))
+            start_at(40, tasks)  # delivered before the send of `failed` ends
+            role_set.remove_notice_record("t1", pending)
+            self.assertEqual(in_force(), ("prov/a", start, "prov/new"))
+            for order in (1, -1):  # two sends that overlap, and both fail
+                for send in [start_at(50, failed), start_at(60, failed.replace("prov/b", "prov/d"))][::order]:
+                    role_set.remove_notice_record("t1", send)
+                self.assertEqual(in_force(), ("prov/a", start, "prov/new"))
+                self.assertFalse(role_set.notice_already_sent("t1", failed, pid, pid))
 
 
 class ReviewerSlots(unittest.TestCase):

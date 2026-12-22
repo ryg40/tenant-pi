@@ -233,7 +233,7 @@ The module needs macOS 14 or later. The installer starts no helper and asks for 
 
 Warning: Setup can replace `pi-computer-use.app`. In terminal UI and RPC modes, Pi can request Accessibility and Screen Recording before any tool call.
 
-Not verified on a Mac: installation, grants, input or screenshots.
+The installation and the loading of the extension in Pi were checked on a Mac with version 0.5.1. Not verified on a Mac: grants, input or screenshots.
 
 Warning: The upgrade examples below turn off AWS modules that the kit installed. Include each AWS module you want to keep in `--with`. Keep `aws-core` for the AWS MCP server.
 
@@ -290,7 +290,7 @@ The default store on macOS is the login Keychain. Without an unlocked login Keyc
 `artifactr upload` scans each file with Betterleaks 1.9.0 first. Install it by [the scanner section](#scanner-the-betterleaks-binary) before the first upload. Without it, the upload exits with code 5 and stores nothing.
 
 Run `servr start` by hand after each login.
-On macOS, `servr off` leaves the live Walkr server running. By default, that server stops by itself after 45 minutes without use.
+`servr off` also stops the live Walkr server of the same clone. When it cannot prove that the process is that server, it sends no signal and prints the process ID and the next command. By default, the Walkr server also stops by itself after 45 minutes without use.
 
 ### Scanner: the Betterleaks binary
 

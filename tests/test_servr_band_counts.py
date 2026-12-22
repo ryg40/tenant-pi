@@ -76,6 +76,9 @@ class WalkrCountTests(unittest.TestCase):
             name = f'{SESSION_ID}{6:012x}'
             (compare / 'sessions' / name).rename(compare / 'archive' / name)
             self.assertEqual(1, waiting.count())
+            # A Splice session with a pick waits for the agent.
+            write_session(feedback, 7, {'status': 'open', 'items': [], 'relay': {'choice': {'actionId': 'p'}}})
+            self.assertEqual(1, waiting.count())
             # A malformed Feedback record does not drop the count of the valid sessions.
             write_session(feedback, 5, {'status': 'open', 'items': 1})
             self.assertEqual(1, waiting.count())

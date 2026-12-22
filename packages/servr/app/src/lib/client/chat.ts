@@ -22,6 +22,8 @@ export type ChatRow = {
 	screenHref: string | null;
 	pills: ChatPill[];
 	slot: ChatSlot | null;
+	// The last change of the session (milliseconds), or null: an older bridge sends no time.
+	updatedAt: number | null;
 };
 export type ChatFlags = {
 	railEnabled: boolean;
@@ -85,7 +87,8 @@ function row(value: unknown): ChatRow {
 			const tone = str(p.tone, 'pill');
 			return TONES.includes(tone) ? { tone: tone as ChatPill['tone'], label: str(p.label, 'pill') } : fail('pill');
 		}),
-		slot: slot && { peek: bool(slot.peek, 'slot'), badge: str(slot.badge, 'slot'), link: link(slot.link) }
+		slot: slot && { peek: bool(slot.peek, 'slot'), badge: str(slot.badge, 'slot'), link: link(slot.link) },
+		updatedAt: typeof v.updatedAt === 'number' && Number.isFinite(v.updatedAt) && v.updatedAt > 0 ? v.updatedAt : null
 	};
 }
 

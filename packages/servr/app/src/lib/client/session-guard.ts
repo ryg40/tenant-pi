@@ -19,6 +19,8 @@ export const CHECK_TIMEOUT_MS = 5000;
 // Install once per document, not on a navigation inside the app.
 export function installSessionGuard(): void {
 	let check: AbortController | undefined;
+	// The last focused control of a dialog of the page. A hidden control loses the focus, so the notice cannot give it back.
+	let last: { dialog: HTMLDialogElement; control: HTMLElement } | undefined;
 	// The notice of a failed check: a modal dialog, the only visible part of the hidden page (app.css: .session-check).
 	// It holds no text of the page. A modal dialog that was open before Back or Forward makes the rest of the document
 	// inert, also while the page is hidden. The notice opens above it, and after a good check that dialog is usable
@@ -50,6 +52,17 @@ export function installSessionGuard(): void {
 		notice.button.disabled = checking;
 		if (!notice.box.open) notice.box.showModal();
 		if (!checking) notice.button.focus({ preventScroll: true });
+	}
+
+	// After a good check: the focus goes back into the dialog that is still open. When its last control is gone or
+	// disabled, the first control that takes the focus gets it.
+	function focusDialog() {
+		if (!last?.dialog.open) return;
+		const others = last.dialog.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], summary, [tabindex="0"]');
+		for (const control of [last.control, ...others]) {
+			control.focus({ preventScroll: true });
+			if (document.activeElement === control) return;
+		}
 	}
 
 	async function restore() {
@@ -89,7 +102,15 @@ export function installSessionGuard(): void {
 		notice = undefined;
 		shown?.box.close();
 		shown?.box.remove();
+		focusDialog();
 	}
+
+	window.addEventListener('focusin', (event) => {
+		const control = event.target as HTMLElement;
+		const dialog = control.closest('dialog');
+		if (dialog && dialog === notice?.box) return;
+		last = dialog ? { dialog, control } : undefined;
+	});
 
 	// A close request (Escape) can close the dialog below the notice too: a browser closes the dialogs that opened with
 	// no user action as one group. So Escape closes nothing while the notice is open, and no handler of the hidden page

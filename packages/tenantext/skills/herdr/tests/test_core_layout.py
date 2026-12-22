@@ -24,6 +24,7 @@ os.environ.setdefault("HERDR_SKILL_RESOURCES", os.path.join(os.environ["HERDR_SK
 os.environ.pop("HC_TERMINAL_ID", None)
 
 import _common  # noqa: E402
+import goal_carry  # noqa: E402
 from harness_edition import full_edition  # noqa: E402
 
 
@@ -98,6 +99,15 @@ class CoreCase(unittest.TestCase):
         patch = mock.patch.object(_common, "STATE_DIR", os.path.join(self.home, "state"))
         patch.start()
         self.addCleanup(patch.stop)
+        # The goal of a space: a record folder of the test, and an empty transcript of the old coordinator, so that a
+        # handoff never reads or writes a real one.
+        self.transcript = os.path.join(self.home, "transcript.jsonl")
+        open(self.transcript, "w").close()
+        readers = [importlib.import_module(f"harness_{name}") for name in _common.EDITION_HARNESSES if name != "pi"]
+        for patch in (mock.patch.object(goal_carry, "goal_dir", lambda: os.path.join(self.home, "goals")),
+                      *(mock.patch.object(reader, "goal_transcript", lambda pid: self.transcript) for reader in readers)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def run_main(self, module, core, me, argv, err=None):
         """Run main() of a script on the core backend with `me` as the caller. Return (exit code, stdout).

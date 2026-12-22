@@ -184,7 +184,7 @@ test ! -e ~/harness-calls.log && test ! -e ~/.claude && test ! -e ~/.gemini && e
    ```
 
    After step 6, `state | diff ~/before-update.txt - && echo 'no new harness call'` must print `no new harness call`: no new call and no change after the update.
-5. Update to the new release by [UPDATE.md](../../UPDATE.md): `git pull`, the refresh of the installed copies, and `/reload`. Update the terminal server by its own guide.
+5. Update to the new release by [UPDATE.md](../../UPDATE.md): `git pull`, the refresh of the installed copies, and `/reload`, or a restart of each Pi session when the Pi pin changed. Update the terminal server by its own guide.
 6. Pass the list from item 2. A failed item stops the release entry.
 
 #### Reset the user between two runs

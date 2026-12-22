@@ -3064,7 +3064,9 @@ def main(argv=None):
     sweep_once(str(store))
     stop = threading.Event()
     threading.Thread(target=sweeper, args=(str(store), stop), daemon=True).start()
-    threading.Thread(target=store_lib.thumbnail_worker, args=(store, stop), daemon=True).start()
+    # The picture of a page is a screenshot of what its viewer shows.
+    threading.Thread(target=store_lib.thumbnail_worker, daemon=True,
+                     args=(store, stop, lambda meta, source: view_of(meta)[1](meta, source, None))).start()
     threading.Thread(target=events.watcher, args=(hub, stop), daemon=True).start()
     threading.Thread(target=memory.target, daemon=True).start()
     if phone_routes is not None:

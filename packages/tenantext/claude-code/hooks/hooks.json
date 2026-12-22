@@ -52,6 +52,11 @@
             "type": "command",
             "command": "if [ -n \"$HC_TERMINAL_ID\" ] || { [ \"$HERDR_ENV\" = 1 ] && [ -n \"$HERDR_PANE_ID\" ]; }; then dialog=\"${CLAUDE_PLUGIN_ROOT}/scripts/end-turn-dialog.mjs\"; [ -f \"$dialog\" ] || dialog=; node \"${CLAUDE_PLUGIN_ROOT}/scripts/owner-popup-hook.mjs\" stop \"$dialog\"; fi",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/goal-carry.mjs\" stop",
+            "timeout": 15
           }
         ]
       }
@@ -63,6 +68,11 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/owner-popup-hook.mjs\" turn-start",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/goal-carry.mjs\" prompt",
+            "timeout": 10
           }
         ]
       }

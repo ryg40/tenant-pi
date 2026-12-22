@@ -750,6 +750,22 @@ test("a ledger watch notifies the live session; a stop or a collected reply give
 	assert.equal(f.messages.length, notices);
 });
 
+test("the next step goes into the registration of the task, and a refused duty starts no pane and sends nothing", async t => {
+	const f = ledgerFixture(t);
+	const duty = join(f.skill, "scripts/duty.py");
+	writeFileSync(duty, "import sys\nsys.exit(0)\n");
+	const step = { then: "merge it", duty: "round-1" };
+	await f.start("pane-a", { reply: "done" }, step);
+	const [register] = f.watchCalls().filter(args => args.includes("--register"));
+	assert.equal(register[register.indexOf("--then") + 1], step.then);
+	assert.equal(register[register.indexOf("--duty") + 1], step.duty);
+	writeFileSync(duty, "import sys\nsys.exit(2)\n");
+	await assert.rejects(f.start("pane-b", { reply: "done" }, step));
+	await assert.rejects(f.run("herdr_spawn", spawnTask(f.root, { reply: "done" }, step)));
+	assert.equal(f.watchCalls().filter(args => args.includes("--register")).length, 1);
+	assert.deepEqual(f.spawnCalls(), []);
+});
+
 test("the factory registers the tools, the command, the renderer and the handlers, and starts nothing", t => {
 	const f = fixture(t);
 	for (const name of ["herdr_spawn", "herdr_watch_start", "herdr_watch_status", "herdr_watch_stop", "herdr_collect"]) assert.ok(f.tools.has(name), name);

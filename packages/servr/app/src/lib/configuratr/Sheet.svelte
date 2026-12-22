@@ -4,7 +4,7 @@
 	// on a narrow one (`modal`) it slides over the page and holds the focus.
 	import type { ConfiguratrInventory } from '../client/configuratr.ts';
 	import Control from './Control.svelte';
-	import { isChanged, openDraft } from './drafts.ts';
+	import { cellBusy, isChanged, openDraft } from './drafts.ts';
 	import Explanation from './Explanation.svelte';
 	import { cellsOf, entriesOf, isReadOnly, levelCell, matchesCell, type Cell, type Row } from './matrix.ts';
 	import SaveBox from './SaveBox.svelte';
@@ -46,16 +46,19 @@
 	// The harnesses of the edition with no cell in this row.
 	const missing = $derived(row.shared ? [] : Object.entries(row.cells).filter(([, cell]) => !cell).map(([harness]) => labels[harness] ?? harness));
 	const saved = $derived(cellsOf(row).find((cell) => matchesCell(cell, editing.saved?.id)));
-	const unknown = $derived(editing.unknown.filter(({ matrixId }) => cellsOf(row).some((cell) => cell.id === matrixId)));
+	// The failed saves of this row that wait for a read.
+	const stuck = $derived(
+		Object.values(editing.records).filter((record) => record.failure && cellBusy(record) && cellsOf(row).some((cell) => cell.id === record.at))
+	);
 	const known = (id: string) => explanations.some((item) => item.id === id);
 	const guides = $derived(explanations.filter((item) => row.explain.includes(item.id)));
 
 	// A new level can still need a read after Cancel removed its draft.
 	const levels = (cell: Cell): Cell[] => {
 		const names = entriesOf(cell.value).map(([name]) => name);
-		const added = Object.keys(editing.cells)
-			.filter((id) => id.startsWith(`${cell.id}#`))
-			.map((id) => id.slice(cell.id.length + 1));
+		const added = Object.values(editing.records)
+			.filter(({ id, at, draft, pending }) => at === cell.id && id !== at && (draft || pending))
+			.map(({ id }) => id.slice(cell.id.length + 1));
 		return [...new Set([...names, ...added])].map((name) => levelCell(cell, name));
 	};
 	let model = $state('');
@@ -95,12 +98,12 @@
 </script>
 
 {#snippet box(cell: Cell)}
-	{@const edit = editing.cells[cell.id]}
-	{#if edit?.unknown || (isChanged(edit?.draft) && editing.openId !== cell.id)}<SaveBox id={cell.id} {editing} />{/if}
+	{@const record = editing.records[cell.id]}
+	{#if record?.failure?.kind === 'unknown' || ((record?.draft || cellBusy(record)) && editing.openId !== cell.id)}<SaveBox id={cell.id} {editing} />{/if}
 {/snippet}
 
 {#snippet control(cell: Cell)}
-	{@const draft = editing.cells[cell.id]?.draft ?? openDraft(cell)}
+	{@const draft = editing.records[cell.id]?.draft ?? openDraft(cell)}
 	{#if draft}
 		<Control
 			control={draft.control}
@@ -108,7 +111,7 @@
 			label={cell.name}
 			{harnesses}
 			removable={draft.start !== null}
-			disabled={editing.busy(cell.id)}
+			disabled={cellBusy(editing.records[cell.id])}
 			onchange={(next) => editing.change(cell, next)}
 		/>
 	{/if}
@@ -151,11 +154,18 @@
 			<button type="button" aria-pressed={tab === id} onclick={() => onTab(id)}>{label}</button>
 		{/each}
 	</div>
+	{#if modal && editing.readError}
+		<!-- The same alert of the page is behind the modal sheet. -->
+		<p class="cfm-alert" role="alert">
+			{editing.readError}
+			<button type="button" class="cfm-btn" disabled={editing.reading} onclick={editing.recheck}>Reload</button>
+		</p>
+	{/if}
 	{#if modal && readBack}<p role="status">{readBack}</p>{/if}
 	{#if saved}<p class="cfm-saved" role="status">✓ {saved.who}: {editing.saved?.note}</p>{/if}
 
 	{#if tab !== 'values'}
-		{#each unknown as item (item.id)}
+		{#each stuck as item (item.id)}
 			<strong>{item.name}</strong>
 			<SaveBox id={item.id} {editing} />
 		{/each}
@@ -178,10 +188,10 @@
 							<div class="cfm-control">{@render control(cell)}</div>
 						{/if}
 					</div>
-					{#if editing.failures[cell.id]}<p class="cfm-small cfm-error" role="status">{editing.failures[cell.id]}</p>{/if}
+					{#if editing.records[cell.id]?.failure?.kind === 'partial'}<p class="cfm-small cfm-error" role="status">{editing.records[cell.id].failure?.note}</p>{/if}
 					{#if access.kind === 'lock'}
 						{@render locked(cell)}
-						{#each unknown.filter((item) => item.matrixId === cell.id) as item (item.id)}
+						{#each stuck.filter((item) => item.at === cell.id) as item (item.id)}
 							<SaveBox id={item.id} {editing} />
 						{/each}
 						<p class="cfm-small">Locked: {access.reason}</p>
@@ -191,12 +201,12 @@
 						<ul class="cfm-entries">
 							{#each levels(cell) as entry (entry.id)}
 								{@const name = entry.id.slice(cell.id.length + 1)}
-								<li class:cfm-differs={isChanged(editing.cells[entry.id]?.draft)}>
+								<li class:cfm-differs={isChanged(editing.records[entry.id]?.draft)}>
 									<div class="cfm-line">
 										<code>{name}</code>
 										<div class="cfm-control">
 											{@render control(entry)}
-											<button type="button" class="cfm-remove" aria-label="Remove {name}" disabled={editing.busy(entry.id)} onclick={() => editing.change(entry, null)}>✕</button>
+											<button type="button" class="cfm-remove" aria-label="Remove {name}" disabled={cellBusy(editing.records[entry.id])} onclick={() => editing.change(entry, null)}>✕</button>
 										</div>
 									</div>
 									{@render box(entry)}
@@ -216,7 +226,7 @@
 								<option value="" disabled>level</option>
 								{#each options as option (option)}<option value={option}>{option}</option>{/each}
 							</select>
-							<button type="submit" class="cfm-btn" disabled={!/^[^/]+\/.+$/.test(model.trim()) || !level || editing.busy(replacing)}>Add</button>
+							<button type="submit" class="cfm-btn" disabled={!/^[^/]+\/.+$/.test(model.trim()) || !level || cellBusy(editing.records[replacing])}>Add</button>
 						</form>
 					{:else if block}
 						{@render control(cell)}

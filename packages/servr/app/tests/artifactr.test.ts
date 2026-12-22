@@ -82,34 +82,60 @@ describe('selected actions', () => {
 		expect([...state.checked.keys()]).toEqual([]);
 	});
 
-	it('refuses live, premature, cancelled and stale deletes and arms each confirmation separately', async () => {
-		const write = vi.fn(async () => ({ ok: true as const, value: { slug: 'a' } }));
-		const actions = createActions(write);
+	describe('delete confirmation', () => {
 		const saved = item('a', { archived: true });
-		const live = item('a');
-		actions.start('delete', [live]);
-		vi.advanceTimersByTime(CONFIRM_MIN_MS);
-		await actions.confirm();
-		actions.start('delete', [saved]);
-		vi.advanceTimersByTime(CONFIRM_MIN_MS - 1);
-		await actions.confirm();
-		actions.cancel();
-		vi.advanceTimersByTime(CONFIRM_MIN_MS);
-		await actions.confirm();
-		for (const changed of [[live], [{ ...saved, version: 'new' }], [{ ...saved, moveId: 'new' }], [item('other')]]) {
+		const setup = () => {
+			const write = vi.fn(async () => ({ ok: true as const, value: { slug: 'a' } }));
+			return { write, actions: createActions(write) };
+		};
+
+		it('refuses a live item', async () => {
+			const { write, actions } = setup();
+			actions.start('delete', [item('a')]);
+			vi.advanceTimersByTime(CONFIRM_MIN_MS);
+			await actions.confirm();
+			expect(write).not.toHaveBeenCalled();
+		});
+
+		it('refuses a confirmation after Cancel', async () => {
+			const { write, actions } = setup();
+			actions.start('delete', [saved]);
+			actions.cancel();
+			vi.advanceTimersByTime(CONFIRM_MIN_MS);
+			await actions.confirm();
+			expect(write).not.toHaveBeenCalled();
+		});
+
+		for (const [name, changed] of [
+			['live', item('a')],
+			['of another version', { ...saved, version: 'new' }],
+			['of another move', { ...saved, moveId: 'new' }],
+			['gone', item('other')]
+		] as const) {
+			it(`refuses an item that is ${name} after a refresh`, async () => {
+				const { write, actions } = setup();
+				actions.start('delete', [saved]);
+				vi.advanceTimersByTime(CONFIRM_MIN_MS);
+				actions.refresh([changed], true);
+				await actions.confirm();
+				expect(write).not.toHaveBeenCalled();
+			});
+		}
+
+		it('refuses a premature confirmation, also after an earlier delete was armed, and deletes one time', async () => {
+			const { write, actions } = setup();
 			actions.start('delete', [saved]);
 			vi.advanceTimersByTime(CONFIRM_MIN_MS);
-			actions.refresh(changed, true);
+			actions.cancel();
+			actions.start('delete', [saved]);
+			vi.advanceTimersByTime(CONFIRM_MIN_MS - 1);
 			await actions.confirm();
-		}
-		actions.start('delete', [saved]);
-		vi.advanceTimersByTime(CONFIRM_MIN_MS - 1);
-		await actions.confirm();
-		expect(write).not.toHaveBeenCalled();
-		vi.advanceTimersByTime(1);
-		await actions.confirm();
-		await actions.confirm();
-		expect(write.mock.calls).toEqual([['delete', saved]]);
+			expect(write).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(1);
+			await actions.confirm();
+			await actions.confirm();
+			expect(write.mock.calls).toEqual([['delete', saved]]);
+		});
 	});
 
 	it('does not resend a checked action on a fast second tap after a lost reply', async () => {

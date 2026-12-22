@@ -1,6 +1,6 @@
 # tenant-pi
 
-tenant-pi is a kit for a Pi profile. `install.sh` writes a settings template and a models template into a profile directory of your own, and Pi loads `packages/tenantext` of the clone as a local package. After `git pull`, [refresh installed copies](UPDATE.md#refresh-installed-copies) before `/reload` in Pi. The installer never writes into `~/.pi/agent` and stores no credential.
+tenant-pi is a kit for a Pi profile. `install.sh` writes a settings template and a models template into a profile directory of your own, and Pi loads `packages/tenantext` of the clone as a local package. After `git pull`, [refresh installed copies](UPDATE.md#refresh-installed-copies) before `/reload` in Pi, or before a restart of Pi when the Pi version changed. The installer never writes into `~/.pi/agent` and stores no credential.
 
 Status: portable release candidate. Linux is the first target. The offline stages are tested. Not verified: a complete live run on a clean client, with authentication and a model reply. No optional module is `ready` in this release. macOS, Windows, browser-hosted Pi and Pi inside Herdr are not qualified; see [the release checklist](docs/guides/release-checklist.md#platforms-that-are-not-qualified). See [the module guide](docs/guides/modules.md#status-labels) for the labels.
 

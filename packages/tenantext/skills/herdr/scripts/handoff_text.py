@@ -28,6 +28,8 @@ ROLES_INTRO = 'The owner chose these in the window "Role models" at this handoff
 ROLES_OUTRO = ("Start each pane of these roles with these inputs. They come before the local models file and before "
                "your memory of earlier defaults. A later word of the owner for one task or one role comes before them. "
                "A role with no line here uses the request or the local models file.")
+COORDINATOR_LINE = ("- next handoff: the coordinator line is the target of your next handoff. Start no pane for it, and "
+                    "leave the target out of a handoff that you start yourself.")
 SCOUT_LINE = "- scout: the researcher choice also applies to the scout."
 SLOTS_LINE = ("- reviewer slots: the reviewer is slot 1, the main reviewer with the merge gate; reviewer2 to reviewer4 "
               "are the filled reviewer slots 2 to 4, the members of a council.")
@@ -77,7 +79,7 @@ SCREEN = object()  # the fenced copy of the screen: a line ```, the copy, and th
 # The body of each section as the writer writes it, line by line: a text or a pattern for one whole line, a tuple for
 # one or more lines that each match one of its items, SCREEN for the fenced copy of the screen.
 FORMS = {
-    ROLES_SECTION: ("", ROLES_INTRO, "", (ROLE_LINE, SCOUT_LINE, SLOTS_LINE), "", ROLES_OUTRO),
+    ROLES_SECTION: ("", ROLES_INTRO, "", (ROLE_LINE, COORDINATOR_LINE, SCOUT_LINE, SLOTS_LINE), "", ROLES_OUTRO),
     FREE_REVIEW_SECTION: ("", STATE_LINE),
     PANES_SECTION: ("", (PANE_LINE, NO_PANES), "", PANES_OUTRO),
     JOBS_SECTION: ("", (_fields(JOBS_TEXT), _fields(OLD_JOBS_TEXT)), "", (JOB_LINE,)),

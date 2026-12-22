@@ -38,7 +38,8 @@ Inputs
   --unattended   claude write roles only: allow edits in advance.
                  The auto mode decides each shell command.
   --owner-word   a later word of the owner for this task or this role (rule 10 of roles/coordinator.md): a task-role
-                 pane whose inputs differ from the role models in force starts, and the output records the text
+                 pane whose inputs differ from the role models in force starts, and the output records the text.
+                 coordinator (handoff.py gives it): only the record
   --handoff-file coordinator only (handoff.py gives it): the handoff file of the new coordinator. Its record keeps the
                  path, and the section "Role models of the owner" of the file counts for the panes that it starts.
                  The section "Free review" with `State: on.` puts the free review on in the record
@@ -468,12 +469,13 @@ NATIVE_MODEL_FLAGS_OF = {"claude": NATIVE_MODEL_FLAGS + ("settings",)}
 # A role models part names a role or a reviewer slot (reviewer2 to reviewer4; role_models_text.REVIEWER_SLOTS) and
 # starts with --harness. With a model table, a part that starts with --model counts too when it names a table name
 # (TABLE_NOTICE_PART, TABLE_SECTION_LINE); with no table file the readers are those of before the table.
-NOTICE_PART = re.compile(r"(researcher \(also scout\)|researcher|scout|worker|reviewer[2-4]?): (--harness .*?)"
-                         r"(?=; (?:researcher|scout|worker|reviewer[2-4]?)\b|\.(?: |$))")
-TABLE_NOTICE_PART = re.compile(r"(researcher \(also scout\)|researcher|scout|worker|reviewer[2-4]?): (--model .*?)"
-                               r"(?=; (?:researcher|scout|worker|reviewer[2-4]?)\b|\.(?: |$))")
-SECTION_LINE = re.compile(r"- (researcher|scout|worker|reviewer[2-4]?): `(--harness [^`]*)`$")
-TABLE_SECTION_LINE = re.compile(r"- (researcher|scout|worker|reviewer[2-4]?): `(--model [^`]*)`$")
+# The role `coordinator` is the target of the next handoff: only handoff.py checks it (role_models_in_force).
+ROLE_KEY = "coordinator|researcher|scout|worker|reviewer[2-4]?"
+NOTICE_PART, TABLE_NOTICE_PART = (
+    re.compile(rf"(coordinator \(next handoff\)|researcher \(also scout\)|{ROLE_KEY}): ({flag} .*?)"
+               rf"(?=; (?:{ROLE_KEY})\b|\.(?: |$))") for flag in ("--harness", "--model"))
+SECTION_LINE, TABLE_SECTION_LINE = (
+    re.compile(rf"- ({ROLE_KEY}): `({flag} [^`]*)`$") for flag in ("--harness", "--model"))
 # The notice record of role_set.py (RESULT_FOLDER/NOTICE_RECORD): the Start notice of each coordinator address.
 NOTICE_RECORD = os.path.join("role-set", "notice-last.json")
 # Claude Code: the prompt sources of a message that a person typed or queued (no tool result, hook or SDK prompt).
@@ -557,10 +559,13 @@ def notice_roles(line):
 
     A part that names no table name reads as before the table: one --harness part that does not read gives None, and a
     part that starts with --model is no part. A part that names a table name and does not read stays in force as
-    `unusable`, and the other roles keep their choices (parse_inputs). A later part of the same role wins."""
+    `unusable`, and the other roles keep their choices (parse_inputs). A later part of the same role wins. A coordinator
+    part that does not read is left out: it never changes the task roles of the line."""
     found = []
     for m in NOTICE_PART.finditer(line):
         inputs = parse_inputs(m.group(2))
+        if inputs is None and m.group(1).startswith("coordinator"):
+            continue
         if inputs is None:
             return None
         found.append((m.start(), m.group(1), inputs))
@@ -571,7 +576,7 @@ def notice_roles(line):
                 found.append((m.start(), m.group(1), inputs))
     roles = {}
     for _, role, inputs in sorted(found, key=lambda f: f[0]):
-        roles["researcher" if role.startswith("researcher") else role] = inputs
+        roles[role.split(" ")[0]] = inputs
     return roles or None
 
 
@@ -789,7 +794,8 @@ def notice_record_source(address, terminal):
     """The Start notice of role_set.py for the caller terminal, from its notice record, or None.
 
     The entry counts when its terminal pid is the pid of the caller terminal, its coordinator pid is an ancestor
-    of this process and it is not older than the terminal.
+    of this process and it is not older than the terminal. The key `kept` of the source is the source of the last
+    coordinator choice, with its own time, also when only an earlier send of the entry names one (record_entries).
     """
     path = os.path.join(STATE_DIR, NOTICE_RECORD)
     try:
@@ -799,27 +805,56 @@ def notice_record_source(address, terminal):
         return None
     if not isinstance(entry, dict) or not isinstance(entry.get("value"), str):
         return None
-    when, started = entry.get("time"), (terminal or {}).get("created_ms")
-    if (entry.get("tpid") != (terminal or {}).get("pid") or not _common.descends_from(entry.get("pid"))
-            or not isinstance(when, (int, float)) or (isinstance(started, (int, float)) and when < started / 1000 - 2)):
+    started = (terminal or {}).get("created_ms")
+    if entry.get("tpid") != (terminal or {}).get("pid") or not _common.descends_from(entry.get("pid")):
         return None
-    roles = value_roles(entry["value"])
-    return {"kind": "Start notice record", "where": f"{path} ({address})", "time": when, "roles": roles} if roles else None
+
+    def source(value, when):
+        if not isinstance(when, (int, float)) or (isinstance(started, (int, float)) and when < started / 1000 - 2):
+            return None
+        roles = value_roles(value)
+        return {"kind": "Start notice record", "where": f"{path} ({address})", "time": when, "roles": roles} if roles else None
+    found = source(record_value(entry), entry.get("time"))
+    kept = next((e for e in record_entries(entry) if isinstance(e.get("coordinator"), str)), None)
+    if found and kept:
+        found["kept"] = source(kept["coordinator"], kept.get("time"))
+    return found
+
+
+def record_entries(entry):
+    """The sends of a notice record entry, the newest first: the entry itself, then its `older` ones, each without that
+    key (role_set.write_notice_record). [] for no entry."""
+    if not isinstance(entry, dict):
+        return []
+    older = entry.get("older")
+    return [{k: v for k, v in e.items() if k != "older"}
+            for e in (entry, *(older if isinstance(older, list) else ())) if isinstance(e, dict)]
+
+
+def record_value(entry):
+    """The value of a notice record entry: its coordinator part, then its task roles. role_set.py keeps the coordinator
+    part in a key of its own (write_notice_record), because an older value_roles refuses a value that names it."""
+    return ",".join(v for v in (entry.get("coordinator"), entry.get("value")) if v and isinstance(v, str))
 
 
 def value_roles(value):
     """The role inputs of a notice record value `<role>:<harness>:<model>[:<thinking>],...`, or None.
 
     The role can be a reviewer slot (reviewer2 to reviewer4), and the harness claude1, claude2 or claude3 (claude with that
-    account), as in the `roles=` value of handoff.py."""
+    account), as in the `roles=` value of handoff.py. A coordinator part that does not read is left out, as in notice_roles."""
     roles = {}
     for part in value.split(","):
         fields = part.split(":")
-        if len(fields) not in (3, 4) or fields[0] not in TASK_ROLES + EXTRA_SLOTS:
+        own = fields[0] == "coordinator"
+        if len(fields) not in (3, 4) or fields[0] not in ("coordinator", *TASK_ROLES, *EXTRA_SLOTS):
+            if own:
+                continue
             return None
         account = fields[1][len("claude"):] if fields[1] in [f"claude{n}" for n in ACCOUNTS] else None
         inputs = parse_inputs(f"--harness {'claude' if account else fields[1]}" + (f" --account {account}" if account else "")
                               + f" --model {fields[2]}" + (f" --thinking {fields[3]}" if len(fields) == 4 else ""))
+        if inputs is None and own:
+            continue
         if inputs is None:
             return None
         roles[fields[0]] = inputs
@@ -850,8 +885,10 @@ def caller_coordinator(app):
     return record, dict(agent_info(me) or {}, pane_id=me), me, None
 
 
-def role_models_in_force(app):
-    """The newest role models source of the calling coordinator session, or None (no check).
+def role_models_in_force(app, coordinator=False):
+    """The newest role models source of the calling coordinator session, or None (no check): the newest that names a
+    task role, or with `coordinator` the newest that names the coordinator (the target of the next handoff). So a
+    source with only one of the two kinds never hides an older choice of the other kind.
 
     The sources: the role models lines of the owner and of herdr-role-set in the transcript of the caller (none for
     agy), the section of the handoff file in the record of the caller (handoff.py gives it to spawn.py as
@@ -868,8 +905,10 @@ def role_models_in_force(app):
     if record.get("handoff_file"):
         sources.append(handoff_source(record["handoff_file"], record.get("created_at_epoch")))
     if terminal:
-        sources.append(notice_record_source(address, terminal))
-    return newest_source(sources)
+        notice = notice_record_source(address, terminal)
+        sources += [notice, (notice or {}).get("kept")]
+    return newest_source([s for s in sources if s and ("coordinator" in s["roles"] if coordinator
+                                                       else s["roles"].keys() - {"coordinator"})])
 
 
 def role_inputs(source, role):
@@ -912,6 +951,9 @@ def refuse_role_models(source, choices, opts, native=()):
     given = (f"the native arguments after -- set {' '.join(native)}" if native
              else f"this request gives `{shown_inputs(asked)}`")
     named = " or ".join((f"reviewer slot {n} " if n else f"{opts['role']} ") + f"`{shown_inputs(i)}`" for n, i in choices)
+    if opts["role"] == "coordinator":  # handoff.py adds the choice, its source and the way out (owner_target)
+        print(f"error: another target than the coordinator choice of the owner: {given}.", file=sys.stderr)
+        sys.exit(EXIT["role_models"])
     print(f"error: the role models in force give the {named} (source: {source['kind']}, {source['where']}); {given}. "
           "Start the pane with these inputs (the same launch after the model table), or leave --model and --thinking out, "
           "or pass --owner-word \"<the later word of the owner>\" when the owner chose other inputs for this task or "
@@ -1035,25 +1077,28 @@ def free_review_launch(opts, cfg, app):
     return resolve(opts, cfg)
 
 
-def check_role_models(opts, cfg, app, extra=()):
+def check_role_models(opts, cfg, app, extra=(), source=None):
     """Resolve the launch with the role models in force and refuse inputs that differ (exit role_models).
 
     A native argument after -- that sets the model, the provider or the thinking level is refused too (for Claude
     also --settings). A reviewer passes when its inputs match a reviewer slot 1 to 4 that the source in force names
     (role_choices); without --model the first slot with the same harness and account gives the model. A source that
-    names no choice for the role gives no check.
+    names no choice for the role gives no check. handoff.py gives the `source` of the coordinator choice; with none, a
+    coordinator launch gets no check, and its owner word is recorded.
 
     Returns (resolved launch, the role_models field of the output or None)."""
     owner_word = opts.get("owner_word")
     if owner_word is not None and not owner_word.strip():
         fail("--owner-word needs the text of the later word of the owner")
-    source = role_models_in_force(app) if opts["role"] in TASK_ROLES and opts["harness"] in HARNESSES else None
+    if source is None and opts["role"] in TASK_ROLES and opts["harness"] in HARNESSES:
+        source = role_models_in_force(app)
     choices = role_choices(source, opts["role"]) if source else []
     # A table name in the role models is compared after resolution: the same harness, account, model ID and level.
     # A choice that does not resolve stays in force as `unusable`: no launch matches it.
     choices = [(n, model_table.normalize_inputs(TABLE, inputs)) for n, inputs in choices]
     if not choices:
-        return resolve(opts, cfg), None
+        word = opts["role"] == "coordinator" and owner_word
+        return resolve(opts, cfg), {"check": "owner word", "owner_word": word.strip()} if word else None
     usable = [inputs for _, inputs in choices if not inputs.get("unusable")]
     first = usable[0] if usable else None
     field = {"source": source["kind"], "where": source["where"], "inputs": shown_inputs(choices[0][1])}
@@ -1066,7 +1111,9 @@ def check_role_models(opts, cfg, app, extra=()):
             # Owner decision 5: an account that the row of the role lacks is refused (exit 2); models.json gives
             # no other model or level for the role. A request with --model replaces the role.
             table_lookup(first["table"]["row"], harness=opts["harness"], account=opts["account"])
-        r = with_role_rows(resolve(opts, cfg, in_force=first), opts, cfg, choices, known)
+        # A new target of a handoff with its own model takes no level of the older choice: the owner did not give it.
+        own_target = opts["role"] == "coordinator" and opts["model"] is not None
+        r = with_role_rows(resolve(opts, cfg, in_force=None if own_target else first), opts, cfg, choices, known)
         return r, dict(field, check="owner word", owner_word=owner_word.strip())
     if native:
         refuse_role_models(source, choices, opts, native)
@@ -1194,7 +1241,7 @@ def resolve_pi_model(asked, timeout=60):
         return hits[0]
     if not hits:
         near = ", ".join(full[:8]) or "none"
-        fail(f"pi lists no model '{asked}'. Near matches: {near}. Give provider/model.")
+        fail(f"pi lists no model '{asked}'. Near matches: {near}. Give provider/model, or log in with `/login` in Pi.")
     fail(f"the model '{asked}' is ambiguous. Give one of: {', '.join(hits)}")
 
 

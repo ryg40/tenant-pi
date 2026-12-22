@@ -622,6 +622,22 @@ def remote_reply(host):
     return f'answers (server {plain(state, 20)}, {plain(url, 100)})'
 
 
+def remote_browser(host):
+    """The value of the line `picture browser:` of `artifactr doctor` on the computer of the remote store: that computer
+    makes the automatic pictures. Without that line, its line `config:`, which names a bad value. One more short ssh
+    call."""
+    try:
+        done = remote_call(host, ['doctor'], timeout=REMOTE_DOCTOR_TIMEOUT, quiet=True)
+    except Stop:
+        return f'unknown (no answer from {host})'
+    lines = dict(line.partition(': ')[::2] for line in done.stdout.decode('utf-8', 'replace').splitlines())
+    if 'picture browser' in lines:
+        return f'{plain(lines["picture browser"], 300)} (on {host})'
+    if 'config' in lines:
+        return f'unknown (artifactr doctor on {host} says only config: {plain(lines["config"], 600)})'
+    return f'unknown (artifactr doctor on {host} does not say)'
+
+
 def cmd_doctor(args):
     good = True
     try:
@@ -629,6 +645,7 @@ def cmd_doctor(args):
         port = store_lib.port_of(data)
         days = store_lib.retention_of(data)
         remote = None if args.here else store_lib.remote_of(data)
+        browser = store_lib.browser_of(data)
     except store_lib.ConfigError as error:
         print('config: ' + str(error))
         print('doctor: FAIL')
@@ -655,6 +672,8 @@ def cmd_doctor(args):
         print('note: ' + hint)
     print('retention: ' + ('none' if days is None else f'{days} days'))
     print('scanner: ' + scanner_text())
+    if not remote:  # With a remote store, its computer makes the pictures: see below.
+        print('picture browser: ' + (f'{browser} (found, not tested)' if browser else 'none'))
     # Information only: Walkr does not change the result.
     if walkr_front.installed():
         print('walkr: installed, live server ' + walkr_front.socket_state())
@@ -663,8 +682,10 @@ def cmd_doctor(args):
     if remote:
         print('remote: ' + remote)
         reply = remote_reply(remote)
-        good = good and reply.startswith('answers')
+        good_reply = reply.startswith('answers')
+        good = good and good_reply
         print('remote store: ' + reply)
+        print('picture browser: ' + (remote_browser(remote) if good_reply else f'unknown (no answer from {remote})'))
     unused = [key for key in store_lib.OLD_KEYS if key in data]
     if unused:
         print('unused config keys (kept, ignored): ' + ', '.join(unused))

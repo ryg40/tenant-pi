@@ -5,6 +5,7 @@ Usage: delegate.py [--harness pi|claude|agy] --role researcher|scout|worker|revi
                    [--account 1|2|3] [--model NAME] [--thinking LEVEL] [--cwd PATH] [--owner-word TEXT]
                    [--unattended] [--strict]
                    --task <task-file> --result <result-file> [--timeout SECONDS] [--notes <NOTES.md>]
+                   [--then '<next step>'] [--duty <name>]
                    [-- <extra native arguments>]
 
 A harness that this kit edition does not start (the core edition starts pi only) exits with usage before the first
@@ -26,6 +27,14 @@ The steps run as child processes, with their own checks and exit codes:
 --notes     an existing session NOTES.md: after the send, one launch line is appended (UTC time, the say name and the
             address of the pane, harness, model and thinking level, task file, result file). The file is never
             rewritten, and no line about the result is written.
+--then      what you do after the result, at most 1000 characters. It goes into the duty book of the space (duty.py) in
+            the same ledger write as the task, and comes back under the verdict line and in watch.py --collect. The duty
+            stays open until `duty.py close` gets a proof. Use single quotes. A text with `$`, a backtick, `<(` or `>(` is refused:
+            a handoff cannot match such a command to its wait, so the wait would hold the handoff.
+--duty      the name of the duty. Several tasks can share one name, for example the reviewers of one round. An open duty
+            of that name gets this task, and --then replaces its next step. Without --duty, the duty gets a new name.
+Both need herdr-core. A duty that is not valid (a closed or a bad name, a long text, a caller that is no coordinator)
+ends with exit 2 before a pane starts. Without both, one line says that no next step is recorded.
 
 On herdr-core the task also goes into the task ledger of the space before the send (watch.py --register), and this
 process is its watcher: at the end it publishes the outcome there. A later coordinator of the space collects it with
@@ -40,6 +49,7 @@ row of this run, and the coordinator checks the pane (panes.py, last-reply.py) b
 task to it one time.
 
 When the result file is ready, the output gives the result path, the verdict line, the pane and the close command.
+The line `then:` gives the next step of the duty.
 The verdict line is the first line of the result file that starts with "Verdict" (any case, after Markdown markers
 such as #, -, *), else the first line that is not empty. The pane stays open: read the result, then close it.
 
@@ -48,7 +58,7 @@ and the output names the step and the exit code (`delegate: step <step> ended wi
 stop by SIGTERM or SIGHUP, the output gives each pane that the spawn named (also in its early output), the close
 command (none after an exit 3 of the registration) and the next step. A step that ends by a signal, and a stop, give
 the exit 128 + the signal number. Each printed command is quoted for the shell.
-Exit codes: 0 the result file is ready | 2 usage, a refused role, a missing task or notes file, or a result file
+Exit codes: 0 the result file is ready | 2 usage, a refused role or duty, a missing task or notes file, or a result file
             that is not empty yet (nothing was started) | 4 the pane waits on a question or an approval
             124 the wait timed out (run watch.py again; do not send again) | other codes: those of the named step
 """
@@ -65,8 +75,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from _common import (CONTRACT, EDITION_HARNESSES, edition_doc, exit_codes, require_backend, task_publish,  # noqa: E402
-                     task_send_state, this_process)
+from _common import (CONTRACT, EDITION_HARNESSES, DutyRefused, LedgerError, duty_open, edition_doc,  # noqa: E402
+                     exit_codes, ledger_read, require_backend, task_publish, task_send_state, this_process)
 
 __doc__ = edition_doc(__doc__)
 EXIT = exit_codes("delegate")
@@ -88,7 +98,8 @@ NOT_SENT = CONTRACT["ask"]["not_sent_line_prefix"]
 BLOCKED = CONTRACT["ask"]["blocked_line_prefix"]
 STARTED = CONTRACT["spawn"]["started_line_prefix"]  # the early stderr line of spawn.py that names a new agy pane
 TAIL = "--- screen tail ---"
-VALUED = ("harness", "role", "account", "model", "thinking", "cwd", "owner-word", "task", "result", "timeout", "notes")
+VALUED = ("harness", "role", "account", "model", "thinking", "cwd", "owner-word", "task", "result", "timeout", "notes",
+          "then", "duty")
 FLAGS = ("unattended", "strict")
 SPAWN_OPTIONS = ("harness", "role", "account", "model", "thinking", "cwd", "owner-word")
 MARKERS = re.compile(r"^[\s#>*_-]*")
@@ -96,6 +107,7 @@ CHILD = None  # the running child process, stopped when delegate.py gets a signa
 STATE = {"step": None, "pane": None, "watch": None, "spawn_err": []}  # what the stop report uses
 STOP = {"signum": None, "armed": False}  # the first stop signal; armed: the handler may raise Stopped now
 LEDGER = {"key": None, "space": None, "files": None, "watcher": None, "send": None}  # the task of this run (herdr-core)
+DUTY = {}  # the duty of this run: id and then, from the registration
 
 
 class Stopped(BaseException):
@@ -261,6 +273,41 @@ def show(panes, close=True):
             print(f"close: {pane['close']}")
 
 
+def duty_options(opts):
+    return [word for key in ("then", "duty") if key in opts for word in (f"--{key}", opts[key])]
+
+
+def duty_check(opts):
+    """Refuse a bad duty before a pane starts. The registration checks it again under the ledger lock."""
+    if not duty_options(opts):
+        return
+    problem = None
+    if re.search(r"[$`]|[<>]\(", opts.get("then", "")):  # handoff.py: plain_expansion
+        problem = "--then has a `$`, a backtick, `<(` or `>(`, and a handoff could not match this command to its wait"
+    else:
+        code, _ = run(["duty.py", "check", *duty_options(opts)], timeout=60)  # its stderr names the cause
+        if code != 0:
+            problem = "the duty was refused or could not be checked"
+    if problem:
+        print(f"error: {problem}. No pane was started.", file=sys.stderr)
+        sys.exit(EXIT["usage"])
+
+
+def show_then():
+    """The next step of the duty of this run. Another start can have changed or closed it, so the ledger comes first."""
+    if not DUTY:
+        return
+    name = DUTY["id"]
+    try:
+        row = duty_open(ledger_read(LEDGER["space"]), name)
+        print(f"then: {' '.join((row.get('then') or 'no next step is recorded').split())} (open duty {name})")
+    except DutyRefused as exc:  # closed, missing or damaged
+        print(f"then: no next step: {exc}")
+    except (LedgerError, KeyError) as exc:
+        print(f"then: the duty book cannot be read ({exc}). The next step of {name} at the start was: "
+              f"{' '.join((DUTY.get('then') or 'not recorded').split())}")
+
+
 def ledger_register(pane, opts):
     """Record the task in the task ledger of the space, claimed for this process in the same write (--held): this
     process sends and waits, so no row asks for a second send (herdr-core).
@@ -274,7 +321,7 @@ def ledger_register(pane, opts):
     if not os.environ.get("HC_TERMINAL_ID"):
         return
     argv = ["watch.py", "--register", "--pane", pane["pane_id"], "--prompt-file", opts["task"], "--result",
-            opts["result"], "--timeout", str(opts["timeout"]), "--held"]
+            opts["result"], "--timeout", str(opts["timeout"]), "--held", *duty_options(opts)]
     code, out = run(argv, timeout=60)
     refusal = code if code in REG_REFUSED else None
     if refusal is not None:
@@ -313,9 +360,14 @@ def ledger_register(pane, opts):
     if not registered:
         print("ledger: the task has no record in the task ledger of the space, so another coordinator cannot "
               "collect it. The flow goes on.", file=sys.stderr, flush=True)
+        if duty_options(opts):
+            print("then: NOT RECORDED, because the task has no ledger record. Record the next step with "
+                  f"`{command('duty.py', 'add', '--kind', 'step', '--text', opts['task'])}` and --then.", flush=True)
         return
     LEDGER.update(key=data["key"], space=data["space"], files=data["files"],
                   watcher=watcher if sys.platform == "darwin" else this_process())
+    if isinstance(data.get("duty"), dict):
+        DUTY.update(data["duty"])
 
 
 def ledger_publish(code):
@@ -337,6 +389,7 @@ def report(signum):
     code = 128 + signum
     print(f"delegate: stopped by signal {signum} in the step {step}, exit {code}. The task was not sent again.")
     show([pane] if pane else launched(out, STATE["spawn_err"]) if step == "spawn" else [])
+    show_then()
     if step is None:
         print("next: nothing was started.")
     elif step == "spawn":
@@ -411,6 +464,7 @@ def fail(step, script, code, out, panes=(), nxt=None, sent=True, close=True):
     else:
         print(f"{STEP}{step} ended with exit {code} ({script}).")
     show(panes, close)
+    show_then()
     if nxt:
         print(f"next: {nxt}" + (" Do not send the task again." if sent else ""))
     sys.exit(code)
@@ -444,6 +498,7 @@ def main():
 def flow():
     require_backend("delegate", core=True)
     opts, extra = parse(sys.argv[1:])
+    duty_check(opts)
 
     # spawn
     argv = ["spawn.py"]
@@ -472,6 +527,8 @@ def flow():
         fail("spawn", "spawn.py", code if code != 0 else EXIT["error"], out,
              [pane] if address else launched(out, STATE["spawn_err"]), nxt, sent=False)
 
+    if os.environ.get("HC_TERMINAL_ID") and not duty_options(opts):
+        print("then: no next step is recorded for this task (--then).", flush=True)
     ledger_register(pane, opts)
     try:
         send_and_wait(address, pane, opts)
@@ -543,6 +600,7 @@ def send_and_wait(address, pane, opts):
     STATE["step"] = "done"
     print(f"result: {opts['result']}")
     print(f"verdict: {verdict(opts['result'])}")
+    show_then()
     show([pane])
 
 

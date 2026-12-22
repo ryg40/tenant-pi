@@ -1,7 +1,7 @@
 // One controller per pane, retained in memory only while /chat is open. Only the
 // selected controller can send. A previous pane may still be waiting for its receipt.
 import { CardState, isInboxQuestion, isClaudeAgent, isPiAgent, questionFormKey, questionName, text, utf8Bytes, MAX_FRAME_BYTES, type AnswerDraft, type AnswerPayload } from './cards.ts';
-import { canAnswerCard, matchesQuestion, unsentLabel, unsentOf, type Unsent } from './inbox.ts';
+import { canAnswerCard, matchesQuestion, unsentLabel, unsentOf, unstableItem, type Unsent } from './inbox.ts';
 import { fatal, sentKey, SEND_ANSWER_TIMEOUT_MS, validOffer, type OpenSocket, type SocketLike } from './sockets.ts';
 import { measure, record, Transcript, type Line } from './transcript.ts';
 
@@ -281,7 +281,8 @@ export class Thread {
 			if (!allowed) card?.setCanSend(false);
 			if (!card || !allowed) {
 				card = new CardState(line.questions, {
-					address: this.address, item: text(line.item), turn: line.turn, agent: this.agent, session: this.session,
+					address: this.address, item: text(line.item), unstable: unstableItem(line), turn: line.turn,
+					agent: this.agent, session: this.session,
 					request: isInboxQuestion(line, this.agent) ? line : undefined, canSend: allowed,
 					drafts: this.answerDrafts,
 					onSend: (payload, source) => {
@@ -305,7 +306,7 @@ export class Thread {
 	}
 
 	private canAnswer(line: Line) {
-		if (!this.ready || !this.options.allowAnswers()) return false;
+		if (unstableItem(line) || !this.ready || !this.options.allowAnswers()) return false;
 		if (line.type === 'question.open') return this.writable && isClaudeAgent(this.agent);
 		return (isClaudeAgent(this.agent) || isPiAgent(this.agent)) && validOffer(line, this.address, this.session)
 			&& isInboxQuestion(line, this.agent) && canAnswerCard({

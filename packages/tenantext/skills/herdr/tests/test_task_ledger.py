@@ -321,7 +321,7 @@ class Ledger(unittest.TestCase):
 
     @contextlib.contextmanager
     def held_lock(self):
-        held, release = os.path.join(self.root, "held"), os.path.join(self.root, "release")
+        held, release = (os.path.join(tempfile.mkdtemp(dir=self.root), name) for name in ("held", "release"))
         p = subprocess.Popen([sys.executable, "-c", HOLD, os.path.dirname(self.watch), SPACE, held, release],
                              env=self.env)
         try:
@@ -707,7 +707,8 @@ fcntl.flock = observe_lock
                 mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(config)}):
             for case in ("plain", "script", "script-after", "script-trap", "script-eval", "script-pipe",
                          "script-comment", "script-expanded", "script-export", "pipe", "sibling", "timeout", "builtin",
-                         "shared", "shared-output", "shared-parent", "shared-child", "shared-starter"):
+                         "shared", "shared-output", "shared-parent", "shared-child", "shared-starter", "sibling-of-exec",
+                         "poll-of-another-pane"):
                 with self.subTest(case=case):
                     pane = "t" + case
                     env = dict(self.env, HC_TERMINAL_ID="tA", TARGET=pane)
@@ -753,6 +754,12 @@ fcntl.flock = observe_lock
                     if case == "shared-output":  # the wait and other work write into one pipe; the other work ends
                         command = ('{ (printf "work result\\n"; exec sleep 0.2) & echo $! > writer.pid; ' + command
                                    + "; wait; } | tail -1 > summary")
+                    if case == "sibling-of-exec":  # Bash replaces itself with its last command: the work is its child
+                        command = f"timeout -s term 60 bash -c {shlex.quote('sleep 61 &' + chr(10) + command)}"
+                    if case == "poll-of-another-pane":  # the same, and the work has the form of a poll of the wait
+                        self.task_pane("tother", "worker", gate=str(root / "never"))
+                        poll = shlex.join([sys.executable, str(scripts / "ask.py"), "tother", "--wait-only", "--timeout", "60"])
+                        command = f"timeout -s term 60 bash -c {shlex.quote(poll + ' > report &' + chr(10) + command)}"
                     if case in ("shared-parent", "shared-child", "shared-starter"):
                         # The writer of the work replaces itself with the wait: no other writer is left to see.
                         command = 'printf "work result\\n"; exec ' + command
@@ -806,6 +813,15 @@ fcntl.flock = observe_lock
                             self.assertLessEqual({shell.pid, launcher_pid}, set(listed))
                         elif case in ("script-eval", "script-expanded"):
                             self.assertIn(shell.pid, listed)
+                        elif case in ("sibling-of-exec", "poll-of-another-pane"):
+                            work = [pid for pid in map(int, filter(str.isdigit, os.listdir("/proc")))
+                                    if (handoff.proc_argv(pid) == ["sleep", "61"] or "tother" in handoff.proc_argv(pid)[2:3])
+                                    and os.getsid(pid) == shell.pid]
+                            self.assertEqual(len(work), 1)
+                            parent = handoff.proc_argv(handoff.proc_stat(work[0])[1])
+                            os.kill(work[0], signal.SIGKILL)
+                            self.assertIn(self.watch, parent)
+                            self.assertIn(work[0], listed)
                         else:  # a shell that does not only wait for the wait is a job too
                             own = "free" if self.session_readable() else "gate"
                             expected = {int((root / "build.pid").read_text()): own, shell.pid: own} \
@@ -880,6 +896,180 @@ fcntl.flock = observe_lock
                         if own.poll() is None:
                             os.killpg(own.pid, signal.SIGKILL)
                             own.wait(5)
+
+    def follow(self, me, *args):
+        """A running `watch.py --follow` of the pane `me`: the process, with its output on a pipe."""
+        p = subprocess.Popen([sys.executable, self.watch, "--follow", *args], env=dict(self.env, HC_TERMINAL_ID=me),
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait, 30)
+        self.addCleanup(p.kill)
+        return p
+
+    def test_follow_wakes_for_a_result_after_its_first_read_and_for_a_killed_watcher_and_changes_no_row(self):
+        """One --follow of the successor for the tasks of the old coordinator. The first result comes after the first
+        read of the ledger. A blocked task that was told stays quiet, and a later outcome still wakes."""
+        import io
+        from unittest import mock
+        from test_core_layout import _common, load
+
+        handoff = os.path.join(self.root, "handoff.md")
+        with open(os.path.join(self.root, "handoffs.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"old_pane_id": "tA", "new_pane_id": "tB", "status": "recorded"}) + "\n")
+        self.terminal("tB", "coordinator", "tA", app="claude-code")
+        self.record("tB", role="coordinator", session="primary", owner_pane_id="tA", handoff_file=handoff)
+        keys, watchers, gates = {}, {}, {}
+        for pane in ("tW", "tR", "tK"):
+            gates[pane] = os.path.join(self.root, "gate-" + pane)
+            self.task_pane(pane, "worker", gate=gates[pane])
+            keys[pane] = json.loads(self.call("tA", "--register", "--pane", pane, "--prompt-file", self.prompt(pane),
+                                              "--then", f"merge the work of {pane}").stdout.splitlines()[-1])["key"]
+            watchers[pane] = self.watcher(keys[pane])
+            self.addCleanup(watchers[pane].wait, 30)
+            self.addCleanup(watchers[pane].kill)
+        self.until(lambda: all(self.asked(pane) for pane in keys), "the sends")
+        self.until(lambda: all((self.row(key) or {}).get("state") == "sent" for key in keys.values()), "the claims")
+        ledger = self.peek()["ledger"]
+        watch, real_sleep, reads = load("watch.py"), time.sleep, []
+
+        def result_after_the_read(seconds):
+            if not reads:
+                reads.append(1)
+                open(gates["tW"], "w").close()
+                watchers["tW"].wait(30)
+            real_sleep(0.05)
+        with mock.patch.dict(os.environ, dict(self.env, HC_TERMINAL_ID="tB"), clear=True), \
+                mock.patch.object(_common, "STATE_DIR", self.state_dir), \
+                mock.patch.object(watch.time, "sleep", result_after_the_read), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            watch.follow(["--follow"])
+        self.assertTrue(reads)
+        self.assertIn(keys["tW"], out.getvalue())
+        self.assertIn("merge the work of tW", out.getvalue())
+        self.assertNotIn(keys["tR"], out.getvalue())
+        self.assertEqual(self.collect("tB")["acked"], [keys["tW"]])
+        watchers["tK"].kill()
+        watchers["tK"].wait(30)
+        with open(ledger, "rb") as f:
+            before = f.read()
+        told = self.call("tB", "--follow").stdout
+        self.assertIn(keys["tK"], told)
+        self.assertIn("outcome is not known", told)
+        with open(ledger, "rb") as f:
+            self.assertEqual(f.read(), before)
+        again = self.follow("tB", *told.splitlines()[-1].partition("--follow ")[2].split())
+        lock = os.path.join(self.state_dir, "spaces", f"core-{SPACE}", "follow-tB.lock")
+
+        def holder():
+            with open(lock, encoding="utf-8") as f:
+                return f'"pid": {again.pid},' in f.read()
+        self.until(holder, "the lock of the second wait")
+        second = self.call("tB", "--follow", check=False)
+        self.assertEqual((second.returncode, str(again.pid) in second.stdout), (WATCHED, True))
+        open(gates["tR"], "w").close()
+        out = again.communicate(timeout=30)[0]
+        self.assertIn(keys["tR"], out)
+        self.assertNotIn(keys["tK"], out.partition("Collect now")[0])
+        self.assertEqual(self.input_calls(), [])
+
+    def test_follow_tells_a_reply_that_collect_refuses_one_time_and_wakes_when_a_collect_can_take_it(self):
+        import io
+        from unittest import mock
+        from test_core_layout import _common, load
+
+        self.task_pane("tW", "worker")
+        key = self.register("tW")
+        self.watcher(key).wait(30)
+        with open(self.peek()["ledger"], encoding="utf-8") as f:
+            proof = json.load(f)["tasks"][key]["outcome"]["stdout"]
+        os.rename(proof, proof + ".away")
+        watch, polls = load("watch.py"), []
+
+        def follow(*seen):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                watch.follow(["--follow", *seen])
+            return out.getvalue()
+
+        def back_at_the_first_poll(seconds):
+            if not polls:
+                os.rename(proof + ".away", proof)
+            polls.append(seconds)
+        with mock.patch.dict(os.environ, dict(self.env, HC_TERMINAL_ID="tA"), clear=True), \
+                mock.patch.object(_common, "STATE_DIR", self.state_dir), mock.patch.object(watch, "RESUME_GRACE", 0):
+            told = follow()
+            self.assertIn(key, told)
+            with mock.patch.object(watch.time, "sleep", back_at_the_first_poll):
+                again = follow(*told.splitlines()[-1].partition("--follow ")[2].split())
+        self.assertTrue(polls)  # quiet at its first read of the ledger
+        self.assertIn(key, again)
+        self.assertEqual(self.collect("tA")["acked"], [key])
+
+    def test_follow_does_not_read_a_task_of_another_live_coordinator(self):
+        self.task_pane("tW", "worker")
+        key = self.register("tW")
+        self.watcher(key).wait(30)
+        self.coordinator("tP")
+        asks = len(self.calls(self.ask_log))
+        out = self.call("tP", "--follow").stdout
+        self.assertIn(f"not followed: {key}", out)
+        self.assertNotIn("a reply is ready", out)
+        self.assertFalse([c for c in self.calls(self.hc_log) if c[:1] == ["read"]])
+        self.assertEqual(len(self.calls(self.ask_log)), asks)
+
+    @unittest.skipUnless(sys.platform == "linux" and os.path.exists("/bin/bash"), "uses Linux /proc and bash")
+    def test_follow_is_no_job_of_a_handoff_but_a_command_beside_it_is(self):
+        """The background shell of Claude Code around --follow. A long command in the same shell, before or after the
+        wait, or below it, stays a job."""
+        import shlex
+        from unittest import mock
+        from test_core_layout import _common, load
+
+        handoff = load("handoff.py")
+        gate = os.path.join(self.root, "gate")
+        self.task_pane("tW", "worker", gate=gate)
+        key = self.register("tW")
+        watcher = self.watcher(key, start_new_session=True)
+        self.addCleanup(watcher.wait, 30)
+        self.addCleanup(watcher.kill)
+        self.until(lambda: self.asked("tW"), "the send")
+        config = os.path.join(self.root, "claude-config")
+        snapshot = os.path.join(config, "shell-snapshots", "snapshot-bash-test.sh")
+        os.makedirs(os.path.dirname(snapshot))
+        with open(snapshot, "w") as f:
+            f.write(":\n")
+        setup = CLAUDE_CODE_SETUP.replace("/snapshots/snapshot-bash-test.sh", snapshot)
+        wait = shlex.join([sys.executable, self.watch, "--follow", "--seen", "a:b"])
+        lock = os.path.join(self.state_dir, "spaces", f"core-{SPACE}", "follow-tA.lock")
+        for case, command in (("alone", wait), ("beside", "sleep 61 & " + wait), ("after", wait + "; sleep 0"),
+                              ("replaced", f"timeout 60 bash -c {shlex.quote('sleep 61 &' + chr(10) + wait)}")):
+            with self.subTest(case=case):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(lock)
+                shell = subprocess.Popen(["/bin/bash", "-c", setup + "eval " + shlex.quote(command)
+                                          + " < /dev/null && pwd -P >| cwd"], env=dict(self.env, HC_TERMINAL_ID="tA"),
+                                         cwd=self.root, start_new_session=True, stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    self.until(lambda: os.path.exists(lock) and os.path.getsize(lock), "the wait")
+                    time.sleep(1)
+                    agent = os.getpid()
+                    with mock.patch.object(_common, "STATE_DIR", self.state_dir), \
+                            mock.patch.object(handoff, "HERE", os.path.dirname(self.watch)), \
+                            mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": config}):
+                        _, jobs, reason = handoff.scan_jobs((agent, handoff.proc_stat(agent)[4]),
+                                                            authority=(SPACE, self.live("tA")))
+                    self.assertFalse(reason)
+                    found = [handoff.proc_argv(job["pid"]) for job in jobs if os.getsid(job["pid"]) == shell.pid]
+                    if case == "alone":
+                        self.assertEqual(found, [])
+                    elif case == "after":
+                        self.assertTrue(found)
+                    else:
+                        self.assertIn(["sleep", "61"], found)
+                finally:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(shell.pid, signal.SIGKILL)
+                    shell.wait(5)
 
     def session_readable(self):
         """False when a live process of the session of this test belongs to another user, for example the `runuser` of a
@@ -1743,17 +1933,6 @@ class LinuxWaitScan(unittest.TestCase):
         with mock.patch.object(handoff, "open_task_wait", lambda *a, **k: True):
             return handoff.task_waits([2, 3], {2: 1, 3: 2}, launch.get, "/usr/bin/python3",
                                       waiting=lambda pid: {3}, holders=[1, 2, 3])
-
-    def test_a_filter_outside_the_pipeline_of_a_shell_keeps_the_shell_a_job(self):
-        """A program that the shell replaced (`tail -1 < <(work) > file & exec bash -c ...`) can have started it."""
-        from test_core_layout import load
-
-        handoff = load("handoff.py")
-        wait, own, other = (("/usr/bin/python3", ("python3", "watch.py")),
-                            *((os.path.realpath("/usr/bin/tail"), ("tail", n)) for n in ("-3", "-1")))
-        words = ["python3", "watch.py", "|", "tail", "-3"]
-        self.assertTrue(handoff.launch_matches(words, [wait, own]))
-        self.assertFalse(handoff.launch_matches(words, [wait, own, other]))
 
     def test_a_command_word_on_path_matches_a_child_under_its_absolute_path(self):
         """A launcher on PATH, such as a pyenv shim, can exec the real program under its absolute path. That child

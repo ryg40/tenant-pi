@@ -18,6 +18,10 @@ export const NEEDS: Record<string, string> = {
 	auth: 'Needs login in terminal'
 };
 
+// The bridge makes the item of a call with no ID from the turn and a count, so a shorter session file can give it to
+// another question. The page then takes no answer. An older bridge does not send the field: its items count as stable.
+export const unstableItem = (line: Record<string, unknown>) => line.item_stable === false;
+
 // A label line can omit its session. It cannot contradict the snapshot.
 export const matchesQuestion = (line: Record<string, unknown>, session: string | null) => line.type === 'question.open'
 	? typeof line.item === 'string' && !!line.item && Number.isFinite(line.turn) && (line.session === undefined || line.session === session)
@@ -25,6 +29,7 @@ export const matchesQuestion = (line: Record<string, unknown>, session: string |
 
 // A writable Pi stream and the verified other-machine exception both allow hooks. Neither allows remote Pi keys.
 export const canAnswerCard = ({ canSend, agent, reason, question }: Found, address: string) => {
+	if (question && unstableItem(question)) return false;
 	const remotePi = address.includes('/') && (agent === 'pi' || agent === 'pi-bolt');
 	const hook = question?.type === 'request.open' && question.kind === 'question' && question.method === 'hook';
 	return (canSend && (!remotePi || hook)) || (agent === 'pi' && reason === 'other_machine' && hook);
@@ -98,6 +103,16 @@ export const canChat = (row: ChatRow) =>
 
 export const canScreen = (row: ChatRow, allowed: boolean) =>
 	allowed && !row.machine && !row.address.includes('/') && (canChat(row) || !!row.screenHref);
+
+// The age of a row in the rail, or '' without a valid time. A clock can be a little behind the one of the bridge.
+export const ageOf = (at: number | null, now: number): string => {
+	if (at === null || at - now > 60_000) return '';
+	const minutes = Math.floor((now - at) / 60_000);
+	if (minutes < 1) return 'now';
+	if (minutes < 60) return `${minutes}m`;
+	const hours = Math.floor(minutes / 60);
+	return hours < 48 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+};
 
 export type InboxOptions = {
 	live?: Live;
@@ -365,6 +380,7 @@ export class Inbox {
 			drafts: this.drafts,
 			address: row.address,
 			item: found.question.item,
+			unstable: unstableItem(found.question),
 			session: found.session,
 			request: found.question.type === 'request.open' ? found.question : undefined,
 			turn: found.question.turn,

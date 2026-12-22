@@ -104,6 +104,8 @@
 .fb-work [data-a2ui-surface="fb-splice"] [data-a2ui-id="end"] { width: 10em; }
 .fb-work [data-a2ui-surface="fb-splice"] [aria-disabled="true"] { opacity: .65; cursor: default; }
 .fb-work [data-a2ui-id="tools"] { min-height: 32px; }
+/* One fixed height, also before the first report: the renderer state never moves the canvas. The thread shows each reason in full. */
+.fb-work [data-a2ui-surface="fb-splice"] [data-a2ui-id="jobs"] { flex: none; height: 1.4em; padding: 0 3px; line-height: 1.4; white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
 .fb-work [data-a2ui-id="chat"] [data-a2ui-id="hint"] { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #app:has(.fb-work:not([hidden]) [data-a2ui-surface="fb-splice"]) .cmp-bar label:has(:is(#viewMode, #renderer)) { display: none; }
 .fb-work [data-a2ui-id="history"] {
@@ -120,6 +122,7 @@
   .fb-work [data-a2ui-id="tools"] :is([data-a2ui-id="split"], [data-a2ui-id="solo"]) { display: none; }
   .fb-work [data-a2ui-surface="fb-splice"] .a2-button { padding: 7px 8px; font-size: var(--a2-fs-11-5); }
   #app:has(.fb-work:not([hidden]) [data-a2ui-surface="fb-splice"]) .cmp-bar :is(.cmp-bar-step, label:has(#typeFilter)) { display: none; }
+  .fb-work [data-a2ui-surface="fb-splice"] [data-a2ui-id="jobs"] { height: 2.8em; white-space: normal; overflow: hidden auto; }
   .fb-work [data-a2ui-id="ready"] { max-width: 8em; white-space: normal; text-wrap: balance; line-height: 1.25; }
   #app:has(.fb-work:not([hidden]) [data-a2ui-surface="fb-splice"]) .cmp-bar label:has(#theme) > span { display: none; }
   #app:has(.fb-work:not([hidden]) [data-a2ui-surface="fb-splice"]) #theme { max-width: 74px; }

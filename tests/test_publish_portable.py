@@ -430,7 +430,8 @@ class ReleaseClassTests(RepositoryCase):
         self.make_stamp()
         self.invoke("stamp")
         notes = self.notes.read_text()
-        for line in ("- Pi pin: 1.2.3 -> 1.3.0; install the new Pi first.",
+        for line in ("- Pi pin: 1.2.3 -> 1.3.0; install the new Pi before you refresh installed copies "
+                     "(`INSTALL.md`, Install Pi).",
                      "- npm ci --ignore-scripts needed in: packages/demo",
                      "- Install templates: unchanged."):
             self.assertIn(f"\n{line}\n", notes)

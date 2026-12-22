@@ -86,7 +86,7 @@ if sys.argv[1:2] == ['install'] and (failure := int(os.environ.get('FAKE_FAIL', 
                     self.fail('missing prompt: ' + prompt + ': ' + transcript)
                 if select.select([master], [], [], .1)[0]:
                     transcript += os.read(master, 65536).decode()
-            os.write(master, (answer + '\n').encode())
+            os.write(master, ((answer(transcript) if callable(answer) else answer) + '\n').encode())
             transcript = ''
         out, err = process.communicate(timeout=15)
         return subprocess.CompletedProcess(process.args, process.returncode, out, err)
@@ -855,8 +855,14 @@ if sys.argv[1:2] == ['install'] and (failure := int(os.environ.get('FAKE_FAIL', 
         (self.home / '.claude').mkdir()
         (self.home / '.gemini/config').mkdir(parents=True)
         before = {path: data for path, data in self.snapshot().items() if path.startswith(('.claude', '.gemini'))}
-        self.success(self.run_install('--new', 'demo', '--shell', 'none', '--with', 'none', '--yes', '--claude-plugin',
-                                      '--claude-aws', script=kit / 'install.sh'))
+        # The options of the Claude Code parts are refused before the first write.
+        clean = self.snapshot()
+        for option in ('--claude-plugin', '--claude-aws'):
+            self.assertEqual(2, self.run_install('--new', 'demo', '--shell', 'none', '--with', 'none', '--yes', option,
+                                                 script=kit / 'install.sh').returncode)
+        self.assertEqual(clean, self.snapshot())
+        self.success(self.run_install('--new', 'demo', '--shell', 'none', '--with', 'none', '--yes',
+                                      script=kit / 'install.sh'))
         self.assertEqual(2, self.run_install('--upgrade', 'demo', '--shell', 'none', '--with', 'agy', '--yes',
                                              script=kit / 'install.sh').returncode)
         self.assertEqual(before, {path: data for path, data in self.snapshot().items()
@@ -864,6 +870,16 @@ if sys.argv[1:2] == ['install'] and (failure := int(os.environ.get('FAKE_FAIL', 
         self.assertFalse((self.home / 'claude-calls').exists())
         self.assertFalse((self.home / 'agy-calls').exists())
         self.assertEqual({'agy', 'claude-code-plugin', 'claude-aws-plugins'}, kit_inventory.edition_absent(kit))
+
+    def test_plain_questions_take_the_shown_default_shell_and_the_module_list_as_it_is_shown(self):
+        self.env |= {'SHELL': '/bin/zsh', 'OKKNOW_ORIGIN': 'https://okknow.example.com'}
+
+        def shown(question):
+            return question[question.index('[') + 1:question.rindex(']')]
+        result = self.interactive([('zsh)', ''), (']:', shown), ('desktop', 'yes'), ('DUMMIES', 'n')],
+                                  '--new', 'demo', '--plain', '--dry-run')
+        self.assertIn(str(self.home / '.zshrc'), result.stdout, result.stderr)
+        self.success(result)
 
     def test_plain_and_yes_bypass_the_screen(self):
         # Stubs in a kit copy: the screen records its start outside HOME and aborts; the inventory and the catalog exist.
@@ -1064,6 +1080,51 @@ if sys.argv[1:2] == ['install'] and (failure := int(os.environ.get('FAKE_FAIL', 
         self.assertNotIn(package, sources())
         self.success(self.install(mode='upgrade', shell='none', modules='memory-search'))
         self.assertEqual(1, sources().count(package))
+
+    def test_commandr_launcher_collision_is_refused_before_writes(self):
+        before = self.snapshot()
+        result = self.run_install('--new', 'commandr', '--shell', 'bash', '--with', 'commandr', '--yes')
+        self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(before, self.snapshot())
+
+    def test_commandr_install_and_upgrade_keep_the_mode_off_and_preserve_another_command(self):
+        from unittest.mock import patch
+
+        link = self.home / '.local/bin/commandr'
+        component = MANIFEST['components']['commandr']
+        command = ROOT / component['source']['path'] / component['resources']['commands'][0]
+        # The installer makes the link, and replaces a link to another file of this clone and a broken link.
+        for mode, before in (('new', None), ('upgrade', None), ('upgrade', ROOT / 'README.md'), ('upgrade', self.base / 'absent')):
+            with self.subTest(mode=mode, before=before):
+                link.unlink(missing_ok=True)
+                if before:
+                    link.symlink_to(before)
+                self.success(self.install(mode=mode, shell='none', modules='commandr'))
+                self.assertTrue(link.is_symlink() and link.samefile(command) and os.access(link, os.X_OK))
+                self.assertFalse((self.home / '.local/state/commandr').exists())
+
+        with self.subTest(command='doctor'):
+            # Discover Node before switching to the scratch home. Only the command needs Node 24.
+            with patch.object(sys, 'path', [str(ROOT / 'packages/servr/server'), *sys.path]):
+                import app_build
+            for override in dict.fromkeys((os.environ.get('COMMANDR_NODE', ''), '')):
+                with patch.dict(os.environ, SERVR_NODE=override):
+                    try:
+                        node, _ = app_build.find_node24()
+                        break
+                    except app_build.BuildError:
+                        continue
+            else:
+                self.skipTest('no Node 24 for commandr doctor')
+            (self.bin / 'node').symlink_to(node.resolve())
+            self.success(subprocess.run([link, 'doctor'], env=self.env | {'COMMANDR_MACHINE': 'local'},
+                                        text=True, capture_output=True, timeout=10))
+
+        link.unlink()
+        self.command('commandr', 'exit 7\n')
+        link.symlink_to(self.bin / 'commandr')
+        self.success(self.install(mode='upgrade', shell='none', modules='commandr'))
+        self.assertEqual(7, subprocess.run([link], env=self.env, timeout=10).returncode)
 
     def test_agent_mail_is_off_by_default_and_installs_with_its_flag(self):
         def sources():
@@ -1475,10 +1536,8 @@ path.write_text(json.dumps(settings))
         self.assertIn(spec, (self.profile / 'calls.jsonl').read_text())
         calls = self.home / 'claude-calls'
         if not HAS_PLUGIN:
-            # The core edition asks no plugin question and calls no claude, also with --claude-plugin.
-            result = self.run_install('--upgrade', 'demo', '--shell', 'none', '--with', 'computer-use', '--yes',
-                                      '--claude-plugin')
-            self.success(result)
+            # The core edition asks no plugin question and calls no claude.
+            self.success(self.run_install('--upgrade', 'demo', '--shell', 'none', '--with', 'computer-use', '--yes'))
             self.assertFalse(calls.exists())
             self.assertEqual([], os.listdir(self.home / '.claude'))
             return
@@ -1610,13 +1669,12 @@ print('dummies: on for pi | autostart: AGENTS.md')
         self.assertIn('npm:' + MANIFEST['components']['wiki']['source']['spec'], result.stdout)
         self.assertEqual(before, state())
         # The plugin question comes before the dry-run exit, so its yes is in the plan. The core edition asks none
-        # and plans no plugin, also with --claude-plugin.
+        # and plans no plugin.
         if HAS_PLUGIN:
             result = self.interactive([('Claude Code plugin', 'yes')],
                                       '--upgrade', 'demo', '--shell', 'none', '--with', 'computer-use', '--dry-run')
         else:
-            result = self.run_install('--upgrade', 'demo', '--shell', 'none', '--with', 'computer-use', '--claude-plugin',
-                                      '--dry-run')
+            result = self.run_install('--upgrade', 'demo', '--shell', 'none', '--with', 'computer-use', '--dry-run')
         self.success(result)
         self.assertEqual(HAS_PLUGIN, any('claude-code-plugin' in line and 'install' in line
                                          for line in result.stdout.splitlines()), result.stdout)

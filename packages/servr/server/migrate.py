@@ -25,6 +25,7 @@ second run changes nothing. Each final file comes with an exclusive create, and 
 check directly before it, so a target that appears after the checks is never replaced. Python 3 standard library
 only.
 """
+import ctypes
 import errno
 import json
 import os
@@ -34,6 +35,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -121,7 +123,7 @@ def process_facts(pid):
         line = next((line.split() for line in status.splitlines() if line.startswith('Uid:')), [])
         return ([int(value) for value in line[1:3]], words, True) if len(line) >= 3 else None
     try:
-        done = subprocess.run(['ps', '-o', 'uid=,command=', '-p', str(pid)], capture_output=True, text=True,
+        done = subprocess.run(['ps', '-ww', '-o', 'uid=,command=', '-p', str(pid)], capture_output=True, text=True,
                               timeout=10, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -129,6 +131,25 @@ def process_facts(pid):
     if done.returncode or len(fields) != 2 or not fields[0].isdigit():
         return None
     return [int(fields[0])], fields[1].split(), False
+
+
+def mac_arguments(pid):
+    """The exact argument list of the process `pid` from the macOS kernel, or None. `ps` joins the arguments with spaces,
+    so its text cannot prove one of them."""
+    if sys.platform != 'darwin':
+        return None
+    try:
+        # CTL_KERN, KERN_PROCARGS2: argc, the executable, padding, argv. The read stops before the environment.
+        mib = (ctypes.c_int * 3)(1, 49, pid)
+        buffer = ctypes.create_string_buffer(os.sysconf('SC_ARG_MAX'))
+        size = ctypes.c_size_t(len(buffer))
+        if ctypes.CDLL(None).sysctl(mib, 3, buffer, ctypes.byref(size), None, 0) or size.value < 4:
+            return None
+        count = int.from_bytes(buffer.raw[:4], sys.byteorder)
+        words = buffer.raw[4:size.value].partition(b'\0')[2].lstrip(b'\0').split(b'\0', count)
+    except (AttributeError, OSError, ValueError):
+        return None
+    return [os.fsdecode(word) for word in words[:-1]] if len(words) == count + 1 > 1 else None
 
 
 def python_script(words):

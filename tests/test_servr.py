@@ -18,6 +18,7 @@ import os
 import re
 from pathlib import Path
 import shlex
+import shutil
 import signal
 import socket
 import struct
@@ -163,6 +164,16 @@ def renderer_missing():
         return 'the isolated renderer needs Bubblewrap and system Python'
     if subprocess.run(['/usr/bin/python3', '-I', '-B', '-c', 'import PyQt6.QtGui'], capture_output=True).returncode:
         return 'the isolated renderer needs PyQt6'
+    return None
+
+
+def sandbox_refused():
+    """The reason why this computer does not permit the browser sandbox, or None. Chromium makes its own sandbox inside
+    Bubblewrap, so a small Bubblewrap starts in another one. The name of the system says nothing: AppArmor, a sysctl or
+    a container can refuse either one."""
+    start = ['/usr/bin/bwrap', '--unshare-all', '--ro-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '--']
+    if subprocess.run([*start, *start, '/usr/bin/true'], capture_output=True).returncode:
+        return 'this computer does not permit the user namespaces of the browser sandbox'
     return None
 
 
@@ -327,7 +338,7 @@ class UploadTests(unittest.TestCase):
         self.assertFalse(store.thumbnail_exists(root, live))
         self.assertIsNone(store.read_thumbnail(root, live['slug'], old[live['slug']][0]))
 
-        def render(kind, source):
+        def render(kind, source, page):
             if source == b'<p>2</p>':
                 raise FileNotFoundError('no renderer')
             return b'new picture'
@@ -374,6 +385,159 @@ class UploadTests(unittest.TestCase):
         frame = re.search(rb'\xff[\xc0\xc2]..\x08(..)(..)', picture, re.DOTALL)
         self.assertEqual(store.THUMBNAIL_FORM[:2], (int.from_bytes(frame[2]), int.from_bytes(frame[1])))
 
+    def browser_store(self):
+        """The store module with an empty configuration, a scratch store and the Chromium of this computer, and the part
+        that this Chromium lacks here, or None. With None, it must draw a simple page. The free memory is read one time,
+        so a later change of it changes no result."""
+        store, root = self.given_store()
+        reason = renderer_missing() or sandbox_refused()
+        if reason:
+            self.skipTest(reason)
+        program, free = store.browser_of({}), store.browser_memory()[0]
+        for name, value in (('load_config', {}), ('browser_of', program), ('browser_memory', (float('inf'),) * 2)):
+            patch = mock.patch.object(store, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        if program is None:
+            return store, root, 'no Chromium on this computer'
+        if free < store.BROWSER_FREE:
+            return store, root, 'too little free memory for the browser'
+        shot = store.browser_shot(b'<body style="background:#0000ff">')
+        self.assertIsNotNone(shot, 'each part is present, but the browser draws no simple page in the sandbox')
+        middle = jpeg_facts(store.run_child('image', shot, check=True).stdout)[2]
+        self.assertTrue(near(middle, (0, 0, 0xff)), middle)
+        return store, root, None
+
+    def test_the_script_of_a_page_reaches_no_network_and_no_host_file(self):
+        store, _, reason = self.browser_store()
+        if reason:
+            self.skipTest(reason)
+        hits = []
+
+        class Probe(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(1)
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(('127.0.0.1', 0), Probe)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        # One host file outside the home and one in the checkout. The same file below /static shows that the page can
+        # load a file that the sandbox does hold.
+        outside = Scratch(self).base / 'outside.js'
+        outside.write_text('1;')
+        inside = next((ROOT / 'packages/servr/server/web').glob('*.js'))
+        blocked = [f'http://127.0.0.1:{server.server_port}/', outside.as_uri(), inside.as_uri()]
+
+        def middle(addresses):
+            page = """<body><script>
+              const paint = (color) => { document.body.style.background = color; };
+              const load = (src) => new Promise((done) => {
+                const tag = document.createElement('script');
+                tag.onload = () => done(true); tag.onerror = () => done(false);
+                tag.src = src; document.head.append(tag);
+              });
+              Promise.all(%s.map(load)).then((all) => paint(all.includes(true) ? '#ff0000' : '#00ff00'));
+            </script></body>""" % json.dumps(addresses)
+            return jpeg_facts(store.render_thumbnail('text/html', b'<p>static</p>', page.encode()))[2]
+
+        color = middle(blocked)
+        self.assertTrue(near(color, (0, 0xff, 0)), color)
+        self.assertEqual([], hits)
+        color = middle([f'file:///static/{inside.name}'])
+        self.assertTrue(near(color, (0xff, 0, 0)), color)
+
+    def test_a_browser_that_hangs_or_fails_gives_the_fallback_and_the_worker_goes_on(self):
+        store, root, reason = self.browser_store()
+        broken = Scratch(self).base / 'broken'
+        broken.mkdir()
+        (broken / 'resources.pak').write_bytes(b'')
+        (broken / 'chrome').write_bytes(Path('/usr/bin/false').read_bytes())
+        (broken / 'chrome').chmod(0o755)
+        # Each page has an inline picture of its own color for the fallback. The second page of a real browser paints
+        # another color with its script: only a screenshot shows it.
+        inline = [inline_image(png(300, 300, color)) for color in (b'\0\xc0\x40', b'\xc0\x40\0')]
+        paint = b'<body><script>document.body.innerHTML = "";document.body.style.background = "#0000ff";</script>'
+        cases = [('fails', broken / 'chrome', inline, [1, 1], (0xc0, 0x40, 0))]
+        if not reason:
+            pages = [inline[0] + b'<script>while (true);</script>', inline[1] + paint]
+            cases.append(('hangs', store.browser_of({}), pages, [-9, 0], (0, 0, 0xff)))
+        real, runs, seconds = subprocess.Popen, [], store.BROWSER_SECONDS
+
+        def start(command, *args, **kwargs):
+            child = real(command, *args, **kwargs)
+            if 'browser' in command:
+                # Only the first page can hang. The second one keeps the full time, also on a busy computer.
+                store.BROWSER_SECONDS = seconds if runs else 3
+                runs.append(child)
+            return child
+
+        for name, program, pages, codes, second in cases:
+            runs.clear()
+            with self.subTest(browser=name), mock.patch.object(store, 'browser_of', return_value=program), \
+                    mock.patch.object(store.subprocess, 'Popen', side_effect=start), \
+                    mock.patch.object(store, 'BROWSER_SECONDS', seconds):
+                metas = [store.add_artifact(root, page, 'page.html', 'text/html', name, None) for page in pages]
+                # The worker takes the newest change first: the failure comes before the good page.
+                order = mock.patch.object(store, 'last_change', side_effect=lambda meta: meta['slug'] == metas[0]['slug'])
+                stop = threading.Event()
+                worker = threading.Thread(target=store.thumbnail_worker,
+                                          args=(root, stop, lambda meta, source: source))
+                with order:
+                    worker.start()
+                    try:
+                        end = time.monotonic() + seconds + 20
+                        while not all(store.thumbnail_exists(root, m) for m in metas) and time.monotonic() < end:
+                            time.sleep(0.05)
+                    finally:
+                        stop.set()
+                        worker.join(30)
+                self.assertEqual(codes, [child.returncode for child in runs])
+                for meta, color in zip(metas, ((0, 0xc0, 0x40), second)):
+                    data = store.read_thumbnail(root, meta['slug'], store.thumbnail_key(meta))
+                    self.assertIsNotNone(data)
+                    middle = jpeg_facts(data)[2]
+                    self.assertTrue(near(middle, color), middle)
+
+    def test_only_a_timed_look_makes_the_wait_for_memory_longer(self):
+        """The time between the timed looks grows up to its limit. Changes of the store add looks of their own, and they
+        move no timed look."""
+        def looks(changes):
+            store, root = self.given_store()
+            store.add_artifact(root, b'<p>page</p>', 'page.html', 'text/html', 'page', None)
+            clock, found = [0], []
+
+            class Stop:
+                def is_set(self):
+                    return clock[0] > 40 * store.BROWSER_WAIT
+
+                def wait(self, seconds):
+                    clock[0] += seconds
+                    if clock[0] in changes:
+                        os.utime(root, ns=(clock[0], clock[0]))
+
+            def look(*args):
+                found.append(clock[0])
+                raise store.LittleMemory()
+
+            with mock.patch.object(store, 'make_thumbnail', side_effect=look), \
+                    mock.patch.object(store, 'time', mock.Mock(monotonic=lambda: clock[0])):
+                store.thumbnail_worker(root, Stop())
+            return found, store.BROWSER_WAIT_MAX
+
+        quiet, limit = looks(())
+        gaps = [after - before for before, after in zip(quiet, quiet[1:])]
+        self.assertEqual(gaps, sorted(gaps))
+        self.assertGreater(gaps[-1], gaps[0])
+        self.assertLessEqual(gaps[-1], limit + 1)  # the worker looks at its clock once in a second
+        changes = {gaps[0] // 3, gaps[0] // 2}  # before the first timed look
+        self.assertEqual({*quiet, *changes}, set(looks(changes)[0]))
+
     def given_store(self):
         from tests.test_servr_walkr import server_modules
         return server_modules()[0].store_lib, Scratch(self).store
@@ -384,7 +548,7 @@ class UploadTests(unittest.TestCase):
         drawn = store.add_artifact(root, b'<p>two</p>', 'page.html', 'text/html', 'two', None)
         late = store.add_artifact(root, b'<p>three</p>', 'page.html', 'text/html', 'three', None)
 
-        def render(kind, source):
+        def render(kind, source, page):
             self.assertNotEqual(b'<p>one</p>', source, 'the worker drew a page with a given picture')
             # A picture given while the worker draws this page: the drawing must not replace it.
             if source == b'<p>three</p>':
@@ -413,7 +577,7 @@ class UploadTests(unittest.TestCase):
         meta = store.replace_artifact(root, slug, b'<p>new</p>', 'page.html', 'text/html')
         self.assertIsNone(store.read_member(root, slug, store.picture_file(old)))
         self.assertIsNone(store.read_thumbnail(root, slug, store.thumbnail_key(meta)))
-        with mock.patch.object(store, 'render_thumbnail', side_effect=lambda kind, source: b'drawn ' + source):
+        with mock.patch.object(store, 'render_thumbnail', side_effect=lambda kind, source, page: b'drawn ' + source):
             store.make_thumbnail(root, meta)
         self.assertEqual(b'drawn <p>new</p>', store.read_thumbnail(root, slug, store.thumbnail_key(meta)))
         # A new version with a given picture gets that one.
@@ -1586,16 +1750,89 @@ class WalkrTests(unittest.TestCase):
         scratch.servr_ok('off')
         self.assertIsNone(other.poll())
         self.assertIsNone(walkr.poll())
-        # The record of the live server: off stops it after the local server, and says so.
+        # The process that answers /health and owns the port, but whose command is not the Walkr package of this clone.
         record.write_text(json.dumps({'port': port, 'pid': walkr.pid, 'protocol': PROTOCOL, 'token': secrets.token_hex(16)}))
         scratch.servr_ok('start')
-        scratch.servr_ok('off')
-        if sys.platform.startswith('linux'):
-            walkr.wait(timeout=10)
-        else:
-            self.assertIsNone(walkr.poll())
+        self.assertIn(str(walkr.pid), scratch.servr_ok('off').stdout)
         self.assertIsNone(health_pid(scratch.port))
+        self.assertIsNone(walkr.poll())
         self.assertIsNone(other.poll())
+
+    def live_walkr(self, scratch, package):
+        """The real Walkr server of the package folder, with its record in the scratch home. Its Node program has the
+        version in its name, as on Fedora."""
+        node = scratch.base / 'node-22'
+        if not node.exists():
+            node.symlink_to(shutil.which('node'))
+        process = subprocess.Popen([str(node), str(package / 'src/server-entry.js')], env=scratch.env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        record = scratch.home / '.human-review/server.json'
+        deadline = time.monotonic() + 20
+        # Walkr writes the record first and makes it private after that; servr refuses a record that is not private.
+        while not (record.exists() and f'"pid":{process.pid}' in record.read_text().replace(' ', '')
+                   and not record.stat().st_mode & 0o077):
+            if process.poll() is not None or time.monotonic() > deadline:
+                self.fail('the Walkr server did not start')
+            time.sleep(0.05)
+        return process
+
+    @unittest.skipUnless(shutil.which('node'), 'needs node')
+    def test_off_stops_the_walkr_server_of_this_clone_and_spares_and_names_that_of_another_clone(self):
+        # Linux, then macOS: no pidfd, no socket tables, and the output of ps. Only the exact argument list, which macOS
+        # reads from the kernel, proves the clone: without it, off also spares the server of this clone. A kill command
+        # shows only for the exact command of a Walkr server. This process gives the list: a Mac has no /proc.
+        for macos, exact in ((False, True), (True, True), (True, False)):
+            with self.subTest(macos=macos, exact=exact):
+                scratch = Scratch(self)
+                scratch.env['PATH'] = os.path.dirname(shutil.which('node')) + ':' + scratch.env['PATH']
+                other = scratch.base / 'other/packages/walkr'
+                shutil.copytree(ROOT / 'packages/walkr', other, ignore=shutil.ignore_patterns('node_modules', 'app'))
+
+                def off(words):
+                    if not macos:
+                        return scratch.servr_ok('off').stdout
+                    code = ('import os, runpy, signal, sys\n'
+                            f'sys.path.insert(0, {str(ROOT / "packages/servr/server")!r})\n'
+                            'import local_sockets, migrate\n'
+                            f'words = {words!r}\n'
+                            'def arguments(pid):\n'  # as the kernel: no list for a process that ended
+                            '    facts = migrate.process_facts(pid)\n'
+                            '    entry = words and words[-1].split("=")[-1]\n'
+                            '    return words if entry and facts and entry in " ".join(facts[1]) else None\n'
+                            'migrate.mac_arguments = arguments\n'
+                            'local_sockets.LINUX = False\n'
+                            'for module, name in ((os, "pidfd_open"), (signal, "pidfd_send_signal")):\n'
+                            '    if hasattr(module, name): delattr(module, name)\n'
+                            'isdir = os.path.isdir\n'
+                            'os.path.isdir = lambda path: path != "/proc/self" and isdir(path)\n'
+                            f'sys.argv = ["servr", "off"]\nrunpy.run_path({str(SERVR)!r}, run_name="__main__")\n')
+                    done = subprocess.run([sys.executable, '-B', '-c', code], env=scratch.env, capture_output=True,
+                                          text=True, timeout=60)
+                    self.assertEqual(0, done.returncode, done.stderr)
+                    return done.stdout
+                spared = self.live_walkr(scratch, other)
+                node, entry = spared.args
+                # The last two are no Walkr server: a tool that reads the entry, and inline code that ends with the path.
+                for words in ([[node, entry]] if exact else [[node, '/tmp/tool.js', entry],
+                                                             [node, f'--eval=0 //# sourceURL={entry}']]):
+                    said = off(words)
+                    self.assertIn(f'kill {spared.pid}' if exact else f'ps -ww -p {spared.pid} ', said)
+                    self.assertEqual(exact, 'kill ' in said)
+                    self.assertNotIn('sourceURL', said)
+                    self.assertIsNone(spared.poll())
+                spared.kill()
+                spared.wait()
+                (scratch.home / '.human-review/server.json').unlink()
+                own = self.live_walkr(scratch, ROOT / 'packages/walkr')
+                said = off(own.args if exact else None)
+                if exact:
+                    own.wait(timeout=10)
+                else:
+                    self.assertIn(f'ps -ww -p {own.pid} ', said)
+                    self.assertNotIn('kill ', said)
+                    self.assertIsNone(own.poll())
 
     def test_off_spares_a_decoy_named_by_health_that_does_not_own_the_listener(self):
         scratch = Scratch(self)

@@ -956,13 +956,6 @@ class RoleSetTests(unittest.TestCase):
                     "reviewer": {"model": "codex/astra", "thinking": "low"},
                     "worker": {"model": "claude/opus", "thinking": "medium"},
                     "researcher": {"model": "claude/sonnet", "thinking": "high"}}
-    NOTICE_TEXT = ('[Herdr app Start] The owner chose these role models in the window "Role models": '
-                   "researcher (also scout): --harness claude --model claude-sonnet-5-6 --thinking high; "
-                   "worker: --harness claude --model claude-opus-5-6 --thinking medium; "
-                   f"reviewer: --harness pi --model {role_set.CODEX_MODELS['codex/astra']} --thinking low. Start each pane of these roles with these "
-                   "inputs. They come before the local models file and before your memory of earlier defaults. A later "
-                   "word of the owner for one task or one role comes before them. A role that this line does not name "
-                   "uses the request or the local models file. No reply is needed; continue your work.")
 
     def notice_coordinator(self, state, msg=None):
         coord = self.term("t33", "tb-coord", app="claude-code", status_state=state, role="coordinator", pid=5101, fg_name="claude")
@@ -1021,7 +1014,13 @@ class RoleSetTests(unittest.TestCase):
         self.assertEqual((real.returncode, [a["action"] for a in actions], last["ok"]), (0, ["role_models"], True), real.stdout + real.stderr)
         self.wait_result(actions[0]["result"])
         sends = self.sends()
-        self.assertEqual([(s[1], s[0].get("--if"), s[2]) for s in sends], [("t33", ["idle"], self.NOTICE_TEXT)])
+        self.assertEqual([(s[1], s[0].get("--if")) for s in sends], [("t33", ["idle"])])
+        self.assertEqual(sends[0][2].split(" The ", 1)[0], role_set.START_NOTICE_PREFIX)
+        self.assertEqual(role_set.spawn.notice_roles(sends[0][2]), {
+            "coordinator": {"harness": "claude", "model": "claude-fable-5-2", "thinking": "medium"},
+            "researcher": {"harness": "claude", "model": "claude-sonnet-5-6", "thinking": "high"},
+            "worker": {"harness": "claude", "model": "claude-opus-5-6", "thinking": "medium"},
+            "reviewer": {"harness": "pi", "model": role_set.CODEX_MODELS["codex/astra"], "thinking": "low"}})
         again = self.run_helper(payload)
         self.assertEqual((again.returncode, self.assert_real_stdout(again.stdout)[0], self.sends()), (0, [], []), again.stdout + again.stderr)
 
@@ -2205,7 +2204,8 @@ class RoleSetTests(unittest.TestCase):
             names = self.read_with_table(table, lambda: role_set.spawn.notice_roles(dry["role_models_text"]))
             self.assertEqual((code, dry["start_refusal"], dry["role_models"], dry["handoff_command"],
                               {key: inputs["model"] for key, inputs in names.items()}),
-                             (0, None, True, None, {"worker": "quick", "reviewer": "safe"}), err)
+                             (0, None, True, None, {"coordinator": "openai-codex/gpt-6.2-sol", "worker": "quick",
+                                                    "reviewer": "safe"}), err)
         with self.subTest(case="a planned handoff"):
             self.write_claude_transcript(5104, "sess-5104", 100001, 100000, 0)
             self.write_state({"t33": coordinator})

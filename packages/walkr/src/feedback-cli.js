@@ -18,9 +18,15 @@ const HELP = `walkr-feedback [--here] <command> (compatibility: walkr feedback)
   append <session-id> <absolute-request.json>|-
                                                Add { actionId, items } to an open or partial session
                                                (new component previews only; ${LIMITS.items[1]} items total at most).
+  relay <absolute-queue-folder>                Run the queue of a Splice session: post the finished designs of the
+                                               builders and write the feedback of the owner to numbered files.
+                                               Prints one JSON line for each event. See docs/feedback.md.
+  progress <session-id> <absolute-progress.json>|-
+                                               Save the renderer state of a Splice session (relay does it for you)
   open [<session-id>]                          Print the private page URL of this server run
   list                                         Print the saved Feedback sessions, oldest first
-  view <session-id>                            Print one saved Feedback record as JSON (sends no receipt)
+  view <session-id>                            Print one saved Feedback record and its current
+                                               page URL as JSON (sends no receipt)
   wait <session-id> [--timeout <seconds>] [--after-revision <n>]
                                                Wait for an Expand request or a submitted item/session response
                                                (default timeout 240 s, max 3600 s). Returns status "expand",
@@ -62,7 +68,7 @@ function parse(args) {
   }
   if (command === "open" && !rest.length) return { command };
   if ((command === "view" || command === "received") && rest.length === 1) return { command, session: session(rest[0]) };
-  if (["append", "patch", "round", "outcome"].includes(command) && rest.length === 2) return { command, session: session(rest[0]), input: file(rest[1]) };
+  if (["append", "progress", "patch", "round", "outcome"].includes(command) && rest.length === 2) return { command, session: session(rest[0]), input: file(rest[1]) };
   if (command === "wait" && rest.length >= 1) {
     const id = session(rest[0]);
     let seconds = 240;
@@ -142,6 +148,11 @@ export async function runFeedback(argv) {
   const refusal = posixOnlyRefusal();
   if (refusal) fail(refusal);
   if (process.env.HUMAN_REVIEW_HOSTED === "1") fail("Feedback is not available in hosted mode.");
+  if (args[0] === "relay") {
+    if (args.length !== 2 || !isCanonicalAbsolute(args[1])) fail("Supply the canonical absolute path of the queue folder.");
+    const { relayCommand } = await import("./feedback-relay.js");
+    return relayCommand(args[1], { here });
+  }
   const host = here ? null : remoteHost();
   if (host) {
     const options = parse(args);
@@ -179,6 +190,11 @@ export async function runFeedback(argv) {
   const remote = allowedHosts().find((entry) => entry.endsWith(`:${server.port}`));
   const url = (route) => `http://${remote || `127.0.0.1:${server.port}`}${route}`;
   const session = options.session && `sessions/${options.session}`;
+  // The address for the owner: the public one when the computer has one. The private one changes with each server run.
+  const address = (route, sessionId) => {
+    const site = publicOrigin(configPath(), (line) => process.stderr.write(`${line}\n`));
+    return { url: site ? `${site.origin}/walkr#${sessionId}` : url(route), ...(site ? { localUrl: url(route) } : {}) };
+  };
   if (options.command === "create") {
     const { body, added } = fillCreateOrigin(await readJson(options.input));
     let answer;
@@ -189,16 +205,13 @@ export async function runFeedback(argv) {
       if (!drop.length) throw error;
       answer = await request(server, "sessions", { method: "POST", body: omitFields(body, drop) });
     }
-    const local = url(answer.path);
-    const site = publicOrigin(configPath(), (line) => process.stderr.write(`${line}\n`));
     const made = {
       ...answer.result,
       status: answer.view.status,
       revision: answer.view.revision,
-      url: site ? `${site.origin}/walkr#${answer.result.sessionId}` : local,
-      ...(site ? { localUrl: local } : {}),
+      ...address(answer.path, answer.result.sessionId),
     };
-    const sheprd = await connect(local);
+    const sheprd = await connect(made.localUrl ?? made.url);
     return json(sheprd === null ? made : { ...made, sheprd });
   }
   if (options.command === "list") return json(await request(server, "sessions"));
@@ -211,12 +224,15 @@ export async function runFeedback(argv) {
     await connect(page);
     return stdout(`${page}\n`);
   }
-  if (options.command === "view") return json((await request(server, session)).view);
+  if (options.command === "view") {
+    const answer = await request(server, session);
+    return json({ ...answer.view, ...address(answer.path, options.session) });
+  }
   if (options.command === "patch") {
     const answer = await request(server, `${session}/patch`, { method: "POST", body: await readJson(options.input) });
     return json({ ...answer.result, sessionId: options.session, revision: answer.view.revision });
   }
-  if (options.command === "append" || options.command === "round") {
+  if (["append", "progress", "round"].includes(options.command)) {
     if (options.command === "round" && capability.rounds !== 1) {
       fail("The live Walkr server is older than this command; start it again.");
     }
@@ -294,6 +310,7 @@ export async function runFeedback(argv) {
         actionableCount: outputView.actionableCount,
         ...receipt,
         responses,
+        ...(outputView.relay?.choice ? { choice: outputView.relay.choice.proof } : {}),
         ...(outputView.note ? { note: outputView.note } : {}),
       });
     }

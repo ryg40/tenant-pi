@@ -80,6 +80,7 @@ PUBLISH_DIRS = (
     # Team agent mail: the CLI and tracker adapter, its skill, the Pi extension, the Claude Code plugin with the check
     # hooks and the agy rule.
     ("packages/agent-mail", ()),
+    ("packages/commandr", ()),
 )
 # Optional list of repository-relative files or directory prefixes ending in "/".
 # The list excludes itself. A portable copy has neither the list nor its excluded files.

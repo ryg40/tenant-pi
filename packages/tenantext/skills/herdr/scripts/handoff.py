@@ -3,7 +3,7 @@
 
 Usage: handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2|3] [--model NAME] [--thinking LEVEL]
                   [--timeout SECONDS] [--roles ROLE:HARNESS:MODEL[:THINKING],...] [--job-wait SECONDS]
-                  [--job-limit SECONDS] [--allow-jobs PID[,PID...] --owner-word TEXT]
+                  [--job-limit SECONDS] [--allow-jobs PID[,PID...]] [--owner-word TEXT] [--target-word TEXT]
        handoff.py --check-caller
        handoff.py --reconcile (--file <handoff.md> | --attempt <id>)
        handoff.py --adopt --attempt <id>
@@ -21,12 +21,19 @@ Usage: handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2|3
    "## Role models of the owner": the spawn.py inputs of each role. The harness field claude1, claude2 or claude3 gives
    `--harness claude --account 1`, `2` or `3` there. The roles reviewer2 to reviewer4 are the reviewer slots 2 to 4
    (the reviewer is slot 1); the section carries them, and the new coordinator gets them in force. Without --roles
-   it removes that section. While the free review of this coordinator is on (free_review.py), it writes the section
-   "## Free review" with `State: on.`; spawn.py puts that state into the record of the new coordinator. Else it
+   it removes that section, except the line `coordinator` (owner_target). While the free review of this coordinator is
+   on (free_review.py), it writes the section "## Free review" with `State: on.`; spawn.py puts that state into the record of the new coordinator. Else it
    removes that section, so a copied handoff file cannot turn the free review on.
 3. Starts the new coordinator with spawn.py --role coordinator (model and thinking: the request,
    else models.json, as spawn.py resolves them). The harness defaults to the harness of the row when --model is a
    name of the model table (SPAWN.md, "Model table"), else to the harness of this pane.
+   The coordinator choice of the owner in force (the newest role models source that names the coordinator, with the
+   sources of spawn.py) comes before models.json and before the harness of this pane. A target with another launch
+   exits with usage before any change, unless --owner-word gives the words of the owner for it. With --allow-jobs,
+   --owner-word counts only for the jobs, and --target-word gives the words for the target. The section carries the
+   choice to the new coordinator: the target of a call with such words, else the choice in force, else no line. It
+   holds only values of the call or of the older choice, never a model or a level of models.json (owner_target).
+   The check runs again after the waits for jobs, directly before the first write.
    Claude: --account 1, 2 or 3 goes to spawn.py, which starts the program claude1, claude2 or claude3 in place of
    claude. Another harness takes --account only with a name of the model table in --model (one harness has it):
    --account then selects that account of its row.
@@ -35,15 +42,19 @@ Usage: handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2|3
 4. The new pane reads the handoff but waits for a separate work prompt. Before the accepted reply is
    committed, a failure rolls back only this invocation's new coordinator. A failed rollback needs owner review.
    When no new coordinator stays, the handoff file gets its text of before the call again (its role models).
-5. Publishing the marker after syncing acceptance transfers ownership. Send work once. Close on a transcript receipt.
+5. Publishing the marker after syncing acceptance transfers ownership. Send work once, and one more time only after
+   ask.py proves that a local command of Claude Code took the first send. Close on a transcript receipt.
    After an unknown send, only the verified successor may adopt the work and request checked closure.
+   Right after the commit, the open goal of the owner for the space goes to the new coordinator (goal_carry.py), with
+   its first start time, and the work prompt names it. A goal that cannot be read gives one warning line.
 
-An open wait of the task ledger, each shell, script, delegate.py or starter (timeout, env, nohup, nice, setsid)
-above it that started it, and a numeric tail or cut filter on its output pipe are no jobs: the new coordinator takes
-the wait. On Linux a shell or starter counts only while it waits for its children (the wait or a skipped filter); on
-macOS a shell counts only when its command line runs the wait alone. A filter counts only when no other process and no
-shell above the wait holds a write end of its pipe. On Linux, a long command in a session of its own goes on without the pane when its standard input, output
-and error need nothing that dies with the pane (the agent, the session of the terminal, a tool server). The handoff
+An open wait of the task ledger, its own polls, and each shell, script, delegate.py or starter (timeout, env, nohup,
+nice, setsid) above it that started it are no jobs: the new coordinator takes the wait. On Linux a shell or starter
+counts only while it waits for its children (the wait or a skipped filter) and has no work after them; on macOS a shell
+counts only when its command line runs the wait alone. A numeric tail or cut filter counts only on Linux, on the output
+pipe of the wait, below such a shell, and when no other process and no shell above the wait holds a write end of its
+pipe. Each other child of a wait is a job. On Linux, a long command in a session of its own goes on without the pane
+when its standard input, output and error need nothing that dies with the pane (the agent, the session of the terminal, a tool server). The handoff
 file names it, the handoff stops the terminal-root agent after the commit, and a child of this handoff closes the
 verified retired terminal at job end or --job-limit seconds (default 3) after the delivery result.
 Each other command uses the bounded wait before spawn. With no job the running agent can run its exit hooks.
@@ -60,11 +71,12 @@ import sys
 if "--reconcile" in sys.argv:
     sys.dont_write_bytecode = True
 
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, redirect_stderr
 import copy
 import datetime
 import fcntl
 import hashlib
+import io
 import json
 import math
 import os
@@ -86,13 +98,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from _common import (CONTRACT, RETIRED_ROLE, ROLES, TASK_ROLES as PANE_TASK_ROLES, agent_info, clip, core_error_kind,  # noqa: E402
                      core_get, core_harness, core_record, core_role, core_role_tab, core_screen, core_terminals, error_code,
-                     exit_codes, hc, herdr, herdr_app_pane, is_retired, live_agents, move_coordinator_links,
+                     exit_codes, hc, hc_command, herdr, herdr_app_pane, is_retired, live_agents, move_coordinator_links,
                      _mac_process, absent_pid, parent_pid, read_record, record_path, remove_record,
                      require_backend, require_handoff_ready, retired_path, tabs, warn, write_record, LedgerError,
                      TASK_FILES, handoff_wait, ledger_locked, ledger_read, task_authority)
 import _common  # noqa: E402
 __doc__ = _common.edition_doc(__doc__)
 import free_review  # noqa: E402
+import goal_carry  # noqa: E402
 import handoff_attempt as attempts  # noqa: E402
 import handoff_text  # noqa: E402
 import model_table  # noqa: E402
@@ -101,6 +114,7 @@ EXIT = exit_codes("handoff")
 SPAWN_EXIT = exit_codes("spawn")
 MARKER = CONTRACT["handoff"]["accepted_marker"]
 ASK_EXIT = exit_codes("ask")
+NOT_DELIVERED = CONTRACT["ask"]["exit"]["no_turn"]["handoff_not_delivered"]
 HARNESSES = ("claude", "pi", "agy")
 # A work receipt does not require the turn to finish.
 SEND_SECONDS = 45
@@ -121,7 +135,7 @@ LAUNCH_SECONDS = {
 ASK_GRACE = 300
 # The generated sections of the handoff file, and its fence rule: handoff_text (shared with spawn.py, free_review.py).
 from handoff_text import (JOBS_SECTION, JOBS_TEXT, NO_PANES, PANES_OUTRO, PANES_SECTION as SECTION,  # noqa: E402
-                          QUESTION_SECTION, QUESTION_TEXT, ROLES_INTRO, ROLES_OUTRO, SCOUT_LINE, SLOTS_LINE, job_line,
+                          COORDINATOR_LINE, QUESTION_SECTION, QUESTION_TEXT, ROLES_INTRO, ROLES_OUTRO, SCOUT_LINE, SLOTS_LINE, job_line,
                           pane_line, role_line)
 from role_models_text import ACCOUNTS, EXTRA_SLOTS, ROLES_SECTION  # noqa: E402  (shared with spawn.py)
 ROLES_HARNESSES = ("pi", "claude", "agy")
@@ -161,7 +175,7 @@ def fail(msg, code):
 def parse(argv):
     opts = {"file": None, "harness": None, "account": None, "model": None, "thinking": None, "timeout": "900",
             "roles": None, "job_wait": str(JOB_WAIT), "job_limit": str(JOB_LIMIT), "allow_jobs": None,
-            "owner_word": None}
+            "owner_word": None, "target_word": None}
     i = 0
     while i < len(argv):
         key = argv[i][2:].replace("-", "_") if argv[i].startswith("--") else None
@@ -197,14 +211,18 @@ def parse(argv):
         if opts[key] <= 0:
             fail(f"--{key.replace('_', '-')} must be a positive number of seconds", EXIT["usage"])
     allowed = opts["allow_jobs"]
+    if opts["target_word"] is None and allowed is None:
+        opts["target_word"] = opts["owner_word"]  # with --allow-jobs, --owner-word counts only for the jobs
+    elif opts["target_word"] is not None and not opts["target_word"].strip():
+        fail("--target-word needs the words of the owner that choose the target", EXIT["usage"])
     opts["allow_unknown"] = sys.platform == "darwin" and allowed == "unknown"
     if allowed is not None or opts["owner_word"] is not None:
         if opts["allow_unknown"]:
             allowed = None
-        elif not allowed or not re.fullmatch(r"[1-9][0-9]{0,9}(,[1-9][0-9]{0,9})*", allowed):
+        elif allowed is not None and not re.fullmatch(r"[1-9][0-9]{0,9}(,[1-9][0-9]{0,9})*", allowed):
             fail("--allow-jobs takes the PIDs of the refusal, joined by commas, with --owner-word", EXIT["usage"])
         if not (opts["owner_word"] or "").strip():
-            fail("--allow-jobs needs --owner-word with the words of the owner that allow it", EXIT["usage"])
+            fail("--owner-word needs the words of the owner, and --allow-jobs needs --owner-word", EXIT["usage"])
     opts["allow_jobs"] = frozenset(int(p) for p in allowed.split(",")) if allowed else frozenset()
     return opts
 
@@ -584,6 +602,8 @@ def roles_section(role_models):
     for role, harness, model, thinking, account in role_models:
         lines.append(role_line(role, harness, model, thinking, account))
     roles = {r[0] for r in role_models}
+    if "coordinator" in roles:
+        lines.append(COORDINATOR_LINE)
     if "researcher" in roles and "scout" not in roles:
         lines.append(SCOUT_LINE)
     if roles & set(EXTRA_SLOTS):
@@ -1349,7 +1369,8 @@ def mac_channels(agent, candidates):
 
 
 def open_task_wait(argv, ledgers=None, sent=False, authority=None):
-    """Only a live ledger wait can pass to the successor. A missing or malformed row is not proof. `sent`: the send
+    """The task pane of a live ledger wait, else False. Only such a wait can pass to the successor. A missing or malformed
+    row is not proof. `sent`: the send
     step of delegate.py (its ask.py child) passes only after ask.py wrote its send receipt into the row: before it the
     send can still run, and a close cuts it. `authority`: (space, old), the space and the record of the old coordinator
     with its address. The wait passes only with the authority that wait_record requires (task_authority without an
@@ -1378,9 +1399,25 @@ def open_task_wait(argv, ledgers=None, sent=False, authority=None):
                      or (row.get("send") == "sent" and type(row.get("sent_turn")) is int))
                 and handoff_wait(row) is not None
                 and isinstance(row.get("owner"), dict) and task_authority(row, authority[1], allow_ended=False)[0]
-                and shown_row(key, row) and wait_files(row.get("files")))
+                and shown_row(key, row) and wait_files(row.get("files")) and row["pane"])
     except (IndexError, KeyError, AttributeError, TypeError, ValueError, OverflowError, OSError):
         return False
+
+
+def follow_panes(argv, ledgers, authority):
+    """The terminals that `watch.py --follow` reads (each task pane and owner of the ledger), else None. That wait holds
+    no task and writes nothing, so its end loses nothing: it needs no row. Only its two exact forms count."""
+    if not authority or not (argv == ("--follow",) or len(argv) == 3 and argv[:2] == ("--follow", "--seen")):
+        return None
+    space, old = authority
+    try:
+        if space not in ledgers:
+            ledgers[space] = ledger_read(space)["tasks"]
+        return frozenset([old.get("address")] + [
+            name for row in ledgers[space].values() for name in (row.get("pane"), (row.get("owner") or {}).get("address"))
+            if isinstance(name, str)])
+    except (AttributeError, TypeError, OSError):
+        return None
 
 
 def mac_task_waits(candidates, table, holders=(), polls=None, authority=None):
@@ -1476,21 +1513,30 @@ def system_program(path, argv, names):
     return name in names and path == os.path.realpath("/usr/bin/" + name)
 
 
-# What can stand between a starter and the command that it starts: another starter, an option (not `-S` or
-# `--split-string` of env, which carry a command), a time or a number, a signal name, an assignment.
-STARTER_WORD = re.compile(r"(?:/[^/]+)*/?(?:" + "|".join(sorted(WAIT_STARTERS)) + r")"
-                          r"|-(?!-sp|[A-Za-z]*S)[A-Za-z0-9=.+-]+|[0-9.]+[smhd]?|[A-Z][A-Z0-9+]*|[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
+# The words between a starter and the command that it starts, each with a `\0` after it: the options with no value, the
+# options with a value, then the operands. An option that is not here (`-S` of env carries a command) matches nothing.
+STARTER_FORMS = {
+    "timeout": r"(?:-[fpv]+\0|--(?:foreground|preserve-status|verbose)\0|-[fpv]*[ks]\0?[^\0]+\0"
+               r"|--(?:kill-after|signal)[=\0][^\0]+\0)*(?:--\0)?[0-9.]+[smhd]?\0",
+    "env": r"(?:-[iv]*\0|--(?:ignore-environment|debug)\0|-[iv]*[uC]\0?[^\0]+\0|--(?:unset|chdir)[=\0][^\0]+\0)*"
+           r"(?:--\0)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\0]*\0)*",
+    "nice": r"(?:(?:-n\0?|--adjustment[=\0]|-)-?[0-9]+\0)*(?:--\0)?",
+    "nohup": r"(?:--\0)?",
+    "setsid": r"(?:-[cfw]+\0|--(?:ctty|fork|wait)\0)*(?:--\0)?"}
 
 
 def starts_directly(argv, child):
     """True when the child (its argv) of a starter (`argv`) is the command that the starter names, also as a script that
     the kernel gave to its interpreter. Another child took the place of a program, for example of `bash -c 'printf x;
     exec watch.py'`: that program can have written into the output pipe before."""
-    for own in (tuple(child), tuple(child[1:])):
-        named = tuple(argv[-len(own):]) if 0 < len(own) < len(argv) else ()
-        if (named and same_program(named[0], own[0]) and named[1:] == own[1:]
-                and all(STARTER_WORD.fullmatch(word) for word in argv[:-len(own)])):
-            return True
+    words = list(argv)
+    while words and os.path.basename(words[0]) in STARTER_FORMS:  # a starter can start another one
+        text = "".join(word + "\0" for word in words[1:])
+        options = re.match(STARTER_FORMS[os.path.basename(words[0])], text)
+        words = text[options.end():].split("\0")[:-1] if options else []
+        for own in (list(child), list(child[1:])):
+            if own and words and same_program(words[0], own[0]) and words[1:] == own[1:]:
+                return True
     return False
 
 
@@ -1996,6 +2042,50 @@ def display_filter(path, argv):
             and re.fullmatch(DISPLAY_FILTERS[os.path.basename(argv[0])], " ".join(argv[1:])) is not None)
 
 
+# The commands of herdr-core that a wait of this skill polls with. None of them types into a terminal or changes one.
+POLL_COMMANDS = {"get", "ls", "read", "wait"}
+
+
+def wait_poll(current, parent, pane, own, interpreter, cli, sent):
+    """True when a child (path, argv) of a verified wait on the task pane `pane` is a command that watch.py itself runs
+    (--follow: `pane` is the set of follow_panes, and only their `get` counts): its ask.py on that pane (`sent`: an ask.py that can still send has its receipt), a read of that pane or a list from
+    herdr-core (`cli`: its path as the wait finds it), the `get` of its caller check (`own`: its own terminal), or the
+    `ps` of a parent lookup on macOS. The copy of the wait before the start of such a command counts too. Each other child
+    is work that a program started before the wait replaced it: a shell runs the last command of `bash -c` in its own
+    process, also with no written `exec`. A child of a wait that ended during the scan (no launch in `parent`) has no
+    proof."""
+    if not current or not parent:
+        return False
+    path, argv = current
+    if current == parent or path == "/bin/ps" and argv[1:4] == ("-o", "ppid=", "-p"):
+        return True
+    if path == interpreter and runs_skill_script(None, argv) == "ask.py":
+        return argv[2:3] == (pane,) and ("--wait-only" in argv or sent(argv[2:]))
+    if not cli:
+        return False
+    # A script, then a program: its called name alone proves nothing.
+    args = argv[2:] if argv[1:2] == (cli,) else argv[1:] if argv[0] == cli and path == os.path.realpath(cli) else ()
+    return bool(args) and args[0] in POLL_COMMANDS and (
+        args[0] == "ls" or args[1:2] == (pane,) or args[:2] == ("get", own)
+        or isinstance(pane, frozenset) and args[0] == "get" and len(args) > 1 and args[1] in pane)
+
+
+def ends_now(pid, mac):
+    """True when a process with no readable launch is at its end: it is gone, or a zombie, within 0.2 seconds. A process
+    that exits loses its launch some time before that. Another one, for example a hidden process, stays unproven."""
+    for _ in range(20):
+        if absent_pid(pid) or not mac and (proc_stat(pid) or "-")[0] in ("Z", "X"):
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def wait_cli(pid):
+    """The herdr-core command that the wait `pid` finds in its own PATH."""
+    entries = (mac_environ if sys.platform == "darwin" else linux_environ)(pid) or ()
+    return hc_command(next((entry[5:] for entry in entries if entry.startswith("PATH=")), None))
+
+
 def task_waits(candidates, parents, launch, interpreter, *, mac=False, holders=(), waiting=None, polls=None,
                authority=None):
     """Recognize an open wait first. Walk up its launch chain, never back down into sibling work.
@@ -2012,23 +2102,33 @@ def task_waits(candidates, parents, launch, interpreter, *, mac=False, holders=(
     passes no wait."""
     waits, wrappers, origins, filters, ledgers = set(), set(), set(), set(), {}
     delegates, shells, launches = set(), set(), {}
+    panes, own = {}, authority and authority[1].get("address")  # the task pane of each wait and of its polls
     for pid in candidates:
         parent = parents[pid]
         current = launch(pid)
-        if parent in waits and not (current and display_filter(*current)):
-            waits.add(pid)  # The verified watcher's own polls: no filter. Wrappers join only in the reverse pass.
-            continue
         if not current:
+            if parent in waits and ends_now(pid, mac):
+                waits.add(pid)  # A poll of the wait that ended during the scan.
             continue
         path, argv = current
         launches[pid] = current
+        if parent in waits and wait_poll(current, launches.get(parent), panes.get(parent), own, interpreter, wait_cli(parent),
+                                         lambda args: open_task_wait(args, ledgers, sent=True, authority=authority)):
+            panes[pid] = panes.get(parent)
+            waits.add(pid)  # The verified watcher's own polls. Wrappers join only in the reverse pass.
+            continue
         if path == interpreter:
             script = runs_skill_script(pid, argv)
             if script == "delegate.py":
                 delegates.add(pid)
                 wrappers.add(pid)
+            elif script == "watch.py" and (names := follow_panes(tuple(argv[2:]), ledgers, authority)):
+                panes[pid] = names
+                waits.add(pid)
+                origins.add(pid)
             elif ((script == "watch.py" or (parent in delegates and script == "ask.py"))
-                  and open_task_wait(argv[2:], ledgers, sent=script == "ask.py", authority=authority)):
+                  and (pane := open_task_wait(argv[2:], ledgers, sent=script == "ask.py", authority=authority))):
+                panes[pid] = pane
                 waits.add(pid)
                 origins.add(pid)
         elif os.path.basename(path) in WAIT_WRAPPERS:  # a candidate only: linux_wait_launcher or mac_wait_launcher
@@ -2206,6 +2306,11 @@ def scan_jobs(agent, root=None, harness=None, *, retired=False, authority=None):
             return "unknown", [], f"cannot check for running jobs on macOS ({exc})" if mac else str(exc)
 
 
+# The end of each refusal that offers --allow-jobs: its --owner-word gives no target.
+KEEP_TARGET = ("These words count only for the jobs: keep a target that the owner chose, and add --target-word \"<the words "
+               "that choose it>\".")
+
+
 def wait_gate(jobs, seconds, pause=JOB_POLL):
     """Wait until each command of `jobs` ends. Exit with jobs_running and the list when `seconds` pass first."""
     what = ("possible jobs of this pane" if sys.platform == "darwin"
@@ -2227,7 +2332,7 @@ def wait_gate(jobs, seconds, pause=JOB_POLL):
                  + ". Nothing was started. Wait for them (--job-wait SECONDS) or stop them on purpose, then run the "
                  "handoff again; or start such a command in a worker pane. Only on the word of the owner: "
                  "--allow-jobs " + ",".join(str(j["pid"]) for j in running) + " --owner-word \"<the words>\" lets them "
-                 "end with the pane.", EXIT["jobs_running"])
+                 "end with the pane. " + KEEP_TARGET, EXIT["jobs_running"])
         time.sleep(min(pause, remaining))
 
 
@@ -2421,7 +2526,7 @@ def start_watchdog(me, workspace, created_ms, pid, agent, app, reference=None, j
         return None
     spec = [me, workspace, pid, created_ms, agent, [os.getpid(), sender[4]],
             [[j["pid"], j["start"]] for j in jobs], limit,
-            min(MAX_STANDBY, timeout + 2 * ASK_GRACE + SEND_SECONDS + REMOVE_SECONDS + SEND_WAIT), app, reference]
+            min(MAX_STANDBY, timeout + 3 * ASK_GRACE + 2 * SEND_SECONDS + REMOVE_SECONDS + SEND_WAIT), app, reference]
     watch = None
     try:
         watch = subprocess.Popen([sys.executable, os.path.join(HERE, "handoff.py"), WATCHDOG_FLAG, json.dumps(spec)],
@@ -2614,6 +2719,8 @@ def spawn(opts, harness, cwd, handoff_file, sid=None):
     for key in ("account", "model", "thinking"):
         if opts[key]:
             cmd += [f"--{key}", opts[key]]
+    if opts.get("target_word"):
+        cmd += ["--owner-word", opts["target_word"]]  # the record of the new coordinator keeps it
     if sid:
         cmd += ["--", "--session-id", sid]
     timeout = LAUNCH_SECONDS[opts.get("backend", "core")][harness]
@@ -2664,6 +2771,8 @@ def ask(pane, prompt, timeout, harness, sid, pin=None, grace=ASK_GRACE):
                 or not prompt.startswith(f"Request {request}. ")):
             return None, "wrong receiver or request"
         if p.returncode == ASK_EXIT["no_turn"] and not receipt and isinstance(reason, str):
+            if pin and path == pin[0] and reason == NOT_DELIVERED:
+                return NOT_DELIVERED, reason
             detail = f" ({path})" if path and (not pin or pin[0] != path) else ""
             return None, f"ask.py exit {p.returncode}: {reason}{detail}"
         if pin is None:
@@ -2986,7 +3095,7 @@ WAIT_FORMS = {
 
 
 def second_prompt(path, record_file, me, attempt, question=False, kept=False, notes=(), waits=None, held=None,
-                  unread=(), open_now=None, harness="pi"):
+                  unread=(), open_now=None, harness="pi", goal=None):
     extra = (f" The handoff file now also has the section \"{QUESTION_SECTION[3:]}\": that question is yours."
              if question else "")
     if notes:
@@ -3047,12 +3156,38 @@ def second_prompt(path, record_file, me, attempt, question=False, kept=False, no
     reconcile = shlex.quote(os.path.join(HERE, "handoff.py"))
     return (f"Request {attempt}. The handoff is recorded in {record_file}. {old} "
             f"Check the final cleanup state with python3 {reconcile} --reconcile --attempt {attempt}. "
-            f"Continue the work of the handoff file {path}.{extra}{note}{resume}")
+            f"Continue the work of the handoff file {path}.{goal_carry.prompt_line(goal)}{extra}{note}{resume}")
 
 
-def send_second(pane, prompt, harness, sid, pin):
-    """Send once. Even a timeout needs a matching transcript receipt."""
+def carry_goal(on_core, data, harness, agent):
+    """Give the open goal of the owner for the space to the new coordinator, right after the commit (goal_carry). Only a
+    Herdr app space has such a goal. A fault prints one warning line and never stops the handoff. The result goes into
+    the attempt, without the text: the next save of it writes that (goal_note)."""
+    if not on_core:
+        return None
+    me, pane = data["old"]["pane"], data["candidate"]["pane"]
+    try:
+        goal, data["goal"] = goal_carry.carry(data["space"], me, pane, harness, agent[0] if agent else None, data["sid"])
+        return goal
+    except Exception as exc:  # noqa: BLE001 - the goal never stops a handoff
+        data["goal"] = "failed"
+        print(f"warning: the goal of the space did not go to {pane} ({type(exc).__name__}: {exc}); "
+              "the owner can set it there again.", flush=True)
+        return None
+
+
+def send_second(pane, prompt, harness, sid, pin, before_repeat):
+    """Send the work prompt. Even a timeout needs a matching transcript receipt.
+
+    Only NOT_DELIVERED, the sure no of ask.py, permits one more send of the same request. `before_repeat` saves that
+    decision first and raises when it cannot: then nothing more goes out. The second run of ask.py checks the same proof
+    again before it types. No result of it permits a third send."""
     code, detail = ask(pane, prompt, SEND_SECONDS, harness, sid, pin)
+    if code == NOT_DELIVERED:
+        print(f"work prompt {detail}; sending it one more time", flush=True)
+        before_repeat()
+        code, detail = ask(pane, prompt, SEND_SECONDS, harness, sid, pin)
+        detail = f"second send: {detail}" if code != 0 else detail
     if code != 0:
         return False, f"{detail}; acceptance transcript: {pin[0]}"
     return True, detail
@@ -3352,6 +3487,65 @@ def close_previous(found, me, workspace, pane, agent=None, can_stop=False, retir
          f"{stop_note}{retry} Stop here.", EXIT["close_failed"])
 
 
+def open_waits(space, keys):
+    """The keys whose task still has an open wait. A task that ended or was collected needs no wait."""
+    tasks = ledger_read(space)["tasks"]
+    return {key for key in keys if handoff_wait(tasks.get(key) or {})}
+
+
+def followed_waits(space, address):
+    """The task keys that a live `watch.py --task <key> --wait-only --handoff` of the terminal `address` follows. Only
+    the watch.py of this skill counts, run by the Python of this process, also with Python flags before the script. The
+    environment names the terminal: a wait of Pi can live on without its shell, below no pane."""
+    mac = sys.platform == "darwin"
+    interpreter = (mac_launch if mac else linux_launch)(os.getpid())
+    pids = mac_process_list()[0] if mac else [int(name) for name in os.listdir("/proc") if name.isdigit()]
+    found = set()
+    for pid in pids:
+        try:
+            path, argv = (mac_launch if mac else linux_launch)(pid) or (None, ())
+            while len(argv) > 1 and re.fullmatch(r"-[BEIOPSqsuv]+", argv[1]):  # Python flags that take no value
+                argv = argv[:1] + argv[2:]
+            if (not interpreter or path != interpreter[0] or runs_skill_script(pid, argv) != "watch.py"
+                    or not {"--wait-only", "--handoff"} <= set(argv)):
+                continue
+            if (argv[argv.index("--space") + 1] == space
+                    and f"HC_TERMINAL_ID={address}" in ((mac_environ if mac else linux_environ)(pid) or ())):
+                found.add(argv[argv.index("--task") + 1])
+        except (OSError, ValueError, IndexError):
+            continue  # An ended process, or no wait with these arguments.
+    return found
+
+
+def adoption_scan(data, successor, keys):
+    """Why the old pane must stay open: a job that is no open wait of the task ledger, or an open wait that the
+    successor does not follow yet. "" when neither exists. Each doubt is a reason. This reads only.
+
+    `successor`: its live terminal. After the commit it holds the authority over each wait that the old coordinator
+    held, also one that the old coordinator inherited, so the scan asks for that authority (task_authority)."""
+    old, space = data["old"], data["space"]
+    agent = data.get("agent")
+    if sys.platform.startswith("linux"):
+        live_agent = agent_process(old["pid"], agent[0] if agent else old["pid"])
+        if agent and list(live_agent or ()) != agent:
+            return f"Cannot verify the agent of {old['pane']}."
+        agent = live_agent
+    coverage, jobs, _ = scan_jobs(agent, old["pid"], data.get("old_harness"), retired=True, authority=(space, successor))
+    if coverage not in ("no_jobs", "jobs_found") or remaining_jobs(jobs):
+        return f"Cannot rule out running jobs in {old['pane']}."
+    try:
+        missing = open_waits(space, keys)
+        if missing:
+            missing -= followed_waits(space, successor["address"])
+        if missing:  # A wait can end between the two reads.
+            missing = open_waits(space, missing)
+    except (LedgerError, OSError, ValueError, subprocess.SubprocessError):
+        return "Cannot check the open waits."
+    if missing:
+        return f"No wait of the successor follows the tasks {', '.join(sorted(missing))}: start their open_waits commands."
+    return ""
+
+
 def adopt(key, found, me, space, harness, saved, caller):
     """Acknowledge the committed work without inventing a receipt or replaying a prompt. Hold the caller's lock."""
     try:
@@ -3368,20 +3562,14 @@ def adopt(key, found, me, space, harness, saved, caller):
         if (acceptance, commitment) != ("recorded", "committed") or not attempts.can_adopt(data, outcome):
             raise ValueError
         tasks = attempts.recovery_tasks(data, row)
+        waits = attempts.open_wait_keys(data, row)
     except attempts.BAD_DATA:
         fail("Only the committed successor can adopt a completed unknown send. Check --reconcile.", EXIT["usage"])
 
     def check_jobs_and_successor():
-        agent = data.get("agent")
-        if sys.platform.startswith("linux"):
-            live_agent = agent_process(old["pid"], agent[0] if agent else old["pid"])
-            if agent and list(live_agent or ()) != agent:
-                raise ValueError
-            agent = live_agent
-        coverage, jobs, _ = scan_jobs(agent, old["pid"], data.get("old_harness"), retired=True,
-                                      authority=(space, {"address": previous, "created_ms": old.get("created_ms")}))
-        if coverage not in ("no_jobs", "jobs_found") or remaining_jobs(jobs):
-            fail(f"Cannot rule out running jobs in {previous}. Leave it open.", EXIT["close_failed"])
+        reason = adoption_scan(data, verify_caller(True, me, space, caller, saved), waits)
+        if reason:
+            fail(f"{reason} Leave {previous} open.", EXIT["close_failed"])
         live = verify_caller(True, me, space, caller, saved)
         if attempts.candidate(data, me, new["name"], live, committed=True) != new:
             raise ValueError
@@ -3441,7 +3629,8 @@ def adopt(key, found, me, space, harness, saved, caller):
             check_records("adopted")  # Do not overwrite an attempt that changed during the journal sync.
             # Clear proof of non-dispatch durably before starting the observer or attempting a close.
             attempts.save(data, "done", cleanup_deadline=deadline, cleanup_requested=None)
-            print(json.dumps(dict(attempt=key, outcome="adopted", **tasks)), flush=True)
+            note = attempts.goal_note(data)
+            print(json.dumps(dict(attempt=key, outcome="adopted", **tasks, **({"goal": note} if note else {}))), flush=True)
             close_previous(dict(found, record=original), previous, space, me, retired_label_ok=True,
                            outcome=None, transfer=data, guard_adoption=guard_close)
         except (SystemExit, *attempts.BAD_DATA):
@@ -3461,7 +3650,7 @@ def main():
         try:
             if len(args) != 2:
                 raise ValueError
-            attempts.reconcile(*args)
+            attempts.reconcile(*args, adoption_scan)
         except attempts.BAD_DATA:
             fail("recovery unavailable; use --reconcile with --file PATH or --attempt ID. Do not retry the handoff.",
                  EXIT["usage"])
@@ -3490,13 +3679,100 @@ def main():
             fail(f"pane {caller[0]} no longer owns the work", EXIT["usage"])
         if adopting:
             return adopt(sys.argv[3], found, *caller)
-        transfer(opts, found, *caller)
+        committed = []
+        try:
+            transfer(opts, found, *caller, committed)
+        except BaseException as exc:
+            note = attempts.goal_note(committed[0]) if committed and getattr(exc, "code", 1) else ""
+            if note:
+                print(note, flush=True)
+            raise
 
 
 def table_harness(model):
     """The harness of the row of a model table name in --model, else None (an exact model ID or no table file). A table
     that is not valid exits with usage (owner_table)."""
     return model_table.harness_of(owner_table(), model) if model else None
+
+
+def owner_target(opts, own_harness, app):
+    """(the options of the launch, the coordinator rows of roles_section: one or none) after the check of the
+    target against the coordinator choice of the owner in force. It changes nothing; a refusal exits with usage.
+
+    With no choice in force, the options stay as they are, and only a target with the words of the owner gives a row.
+    With a choice, spawn.check_role_models compares the resolved launches as for a task role, and
+    spawn.check_table_account refuses a bad account. A target with no value takes the choice as it is, also its harness
+    and account. The row keeps a name of the model table as a name, so a choice that follows the active account goes on
+    following it. The row holds only what the call or the older choice gave: a level of models.json stays out, and a
+    model of models.json or of the harness gives no row."""
+    import spawn  # the sources, the resolution and the check of the task roles; spawn.py does not import this module
+    asked = {key: opts[key] for key in ("harness", "account", "model", "thinking")}
+    given, word = dict(asked), opts["target_word"] if any(asked.values()) else None
+    opts = dict(opts, target_word=word)
+    err, table, source, choice = io.StringIO(), owner_table(), None, {}
+    saved, spawn.TABLE = spawn.TABLE, table
+    try:
+        with redirect_stderr(err):
+            source = spawn.role_models_in_force(app, coordinator=True)
+            if not source and not word:
+                return opts, []
+            raw = source["roles"]["coordinator"] if source else {}
+            choice = model_table.normalize_inputs(table, raw) if source else {}
+            if not (asked["harness"] or asked["account"] or asked["model"]):
+                asked.update(harness=choice.get("harness"), account=raw.get("account"))  # None: the active account
+            asked["harness"] = asked["harness"] or model_table.harness_of(table, asked["model"]) or own_harness
+            with open(os.path.join(os.path.dirname(HERE), "roles.json"), encoding="utf-8") as f:
+                cfg = json.load(f)
+            request = spawn.apply_table(dict(asked, role="coordinator", owner_word=word, interactive=False))
+            r, _ = spawn.check_role_models(request, cfg, app, source=source)
+            spawn.check_table_account(r, given["account"] is not None)
+            named = (request if asked["model"] else r).get("table")
+            taken = r["model_source"].startswith("role models")  # the older choice gives the model
+            if not asked["account"] and taken:
+                asked["account"] = raw.get("account")
+            asked.update(model=named["row"] if named else r["model"], thinking=r["thinking"])
+            # spawn.py gives the warning again for a table name, but not for an exact model ID: transfer prints that one.
+            opts["account_warning"] = None if named else r.get("warning")
+            row = None
+            if not word:
+                row = ("coordinator", choice["harness"], raw["model"], raw.get("thinking"), raw.get("account"))
+            elif given["model"] or taken:
+                level = request["thinking"] or (choice.get("thinking") if taken else None)
+                row = ("coordinator", asked["harness"], asked["model"], level, asked["account"])
+            if row and "coordinator" not in (spawn.section_roles(roles_section([row])) or {}):
+                spawn.fail(f"the handoff file cannot hold the coordinator choice {row[1:]}. Nothing was started.")
+    except SystemExit:
+        cause = err.getvalue().strip().removeprefix("error: ")
+        if source:
+            cause = (f"{cause.rstrip('.')}. The coordinator choice of the owner in force is `{spawn.shown_inputs(choice)}` (source: "
+                      f"{source['kind']}, {source['where']}). "
+                      + ("Leave --harness, --account, --model and --thinking out to take it. " if any(given.values()) else "")
+                      + "Another target needs the words of the owner that choose it: --owner-word \"<the words>\", or "
+                      "--target-word \"<the words>\" in a call with --allow-jobs. Nothing was started.")
+        fail(cause, EXIT["usage"])
+    finally:
+        spawn.TABLE = saved
+    return dict(opts, **(asked if source else {})), [row] if row else []
+
+
+def launch_target(opts, own_harness, app, me):
+    """(the options of the launch, the coordinator rows, the harness of the new coordinator): owner_target, then the
+    checks of the harness and the account. It changes nothing; a refusal exits with usage."""
+    opts, coordinator = owner_target(opts, own_harness, app)
+    # Each --model loads the table here, also with --harness: a table that is not valid exits with usage before a wait
+    # for jobs and before the file changes (parse_roles does the same for --roles).
+    row_harness = table_harness(opts["model"])
+    harness = opts["harness"] or row_harness or own_harness
+    if harness not in HARNESSES:
+        fail(f"cannot tell the harness of pane {me} ({harness}); give --harness claude, pi or agy",
+             EXIT["usage"])
+    if harness not in _common.EDITION_HARNESSES:
+        fail(f"the new coordinator would run {harness}, which is not part of this kit edition; it starts: "
+             f"{', '.join(_common.EDITION_HARNESSES)}. Give --harness pi. Nothing started.", EXIT["usage"])
+    if opts["account"] and harness != "claude" and row_harness != harness:
+        fail(f"--account applies only to the harness claude or to a name of the model table in --model, and pane {me} "
+             f"runs {harness}; give --harness claude", EXIT["usage"])
+    return opts, coordinator, harness
 
 
 def allowed_jobs(jobs, opts):
@@ -3563,24 +3839,16 @@ def clear_handoff_tag(data, pane, name):
              f"Keep the attempt and journal. Inspect --reconcile --attempt {data['attempt']}.")
 
 
-def transfer(opts, found, me, workspace, own_harness, saved, old_record):
+def transfer(opts, found, me, workspace, own_harness, saved, old_record, if_open=None):
+    """`if_open` gets the attempt after its commit: the caller prints its goal note when the old pane can stay open."""
+    if_open = [] if if_open is None else if_open
     on_core = found["backend"] == "core"
     old_pid = old_record.get("pid")
     old_created_ms = old_record.get("created_ms")
     path, text = check_file(opts["file"])
-    # Each --model loads the table here, also with --harness: a table that is not valid exits with usage before a wait
-    # for jobs and before the file changes (parse_roles does the same for --roles).
-    row_harness = table_harness(opts["model"])
-    harness = opts["harness"] or row_harness or own_harness
-    if harness not in HARNESSES:
-        fail(f"cannot tell the harness of pane {me} ({harness}); give --harness claude, pi or agy",
-             EXIT["usage"])
-    if harness not in _common.EDITION_HARNESSES:
-        fail(f"the new coordinator would run {harness}, which is not part of this kit edition; it starts: "
-             f"{', '.join(_common.EDITION_HARNESSES)}. Give --harness pi. Nothing started.", EXIT["usage"])
-    if opts["account"] and harness != "claude" and row_harness != harness:
-        fail(f"--account applies only to the harness claude or to a name of the model table in --model, and pane {me} "
-             f"runs {harness}; give --harness claude", EXIT["usage"])
+    # The options as the call gave them: the check runs again after the waits, on the choice and the table of then.
+    asked, target_app = opts, dict(old_record, address=me) if on_core else None
+    opts, coordinator, harness = launch_target(asked, own_harness, target_app, me)
 
     # On herdr-core: inspect long commands of the own agent. Unsupported shell-parent sessions, gated outputs, or
     # failed watchdog preparation fall back to the bounded pre-transfer wait gate before spawning anything.
@@ -3596,7 +3864,7 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record):
                       f"Owner word: {opts['owner_word'].strip()}", flush=True)
             else:
                 retry = (' Only if the owner accepts that unseen jobs can end with the pane, retry with '
-                         '--allow-jobs unknown --owner-word "<the words>".' if sys.platform == "darwin" else "")
+                         '--allow-jobs unknown --owner-word "<the words>". ' + KEEP_TARGET if sys.platform == "darwin" else "")
                 fail(f"job scan {coverage}: {detail}. Nothing started." + retry, EXIT["jobs_running"])
         elif opts["allow_unknown"]:
             fail("--allow-jobs unknown applies only when the macOS job scan fails. Nothing started.", EXIT["usage"])
@@ -3619,7 +3887,7 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record):
     watch = None
     if on_core and jobs:
         watch = start_watchdog(me, workspace, old_created_ms, old_pid, agent, live_app(old_record), [path, key], jobs=jobs,
-                               limit=opts["job_limit"], timeout=opts["timeout"] + LAUNCH_SECONDS["core"][harness])
+                               limit=opts["job_limit"], timeout=opts["timeout"] + max(LAUNCH_SECONDS["core"].values()))
         protected = sorted(j["pid"] for j in jobs if j["pid"] in opts["allow_jobs"])
         if watch and protected:
             abort_watchdog(watch)
@@ -3636,15 +3904,21 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record):
 
     started = time.time()
     committing = False
-    sid = uuid.uuid4().hex if harness == "pi" else None
     retirement_attempted = excluded = appended = False
     pane, name, code = None, None, None
     data = None
     try:
         lines = core_open_panes(workspace, me) if on_core else open_panes(workspace, me)
+        opts, coordinator, harness = launch_target(asked, own_harness, target_app, me)
+        if opts["target_word"] and not coordinator:
+            print("the handoff file carries no coordinator choice: the words of the owner name no model, so the model "
+                  "comes from models.json or the harness.", flush=True)
+        if opts.get("account_warning"):
+            print(f"warning: {opts['account_warning']}", flush=True)
+        sid = uuid.uuid4().hex if harness == "pi" else None
         data = attempts.begin(path, found["backend"], workspace, me, old_record, harness, sid, started, key)
-        append_panes(path, text, lines, opts.get("role_models"), jobs_section(path, me, jobs, opts["job_limit"]),
-                     free_review.state_on(saved, bind=False))
+        append_panes(path, text, lines, coordinator + opts.get("role_models", []),
+                     jobs_section(path, me, jobs, opts["job_limit"]), free_review.state_on(saved, bind=False))
         appended = True
         attempts.save(data, "launch")
         print(f"attempt {data['attempt']}: launch", flush=True)
@@ -3720,6 +3994,8 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record):
                 state = attempts.journal(data)[2]
             if state != "not committed":
                 if state == "committed":
+                    if_open.append(data)
+                    carry_goal(on_core, data, own_harness, agent)
                     clear_handoff_tag(data, pane, name)
                 finish_attempt(data, "failed", str(exc))
                 owner = f"Only {pane} owns the work." if state == "committed" else "Ownership is unknown."
@@ -3749,6 +4025,9 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record):
         raise
 
     # The marker now assigns the work to the new pane. No outcome of the second send returns it to the caller.
+    # The goal of the space goes with it, before the tag of the new pane goes: its first turn end as coordinator holds it.
+    if_open.append(data)
+    goal = carry_goal(on_core, data, own_harness, agent)
     clear_handoff_tag(data, pane, name)
     outcome = None
     status = "failed"
@@ -3775,7 +4054,7 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record):
                                   if on_core else ({}, [], None))
         unread = list(dict.fromkeys(rejected + unread))  # the rows that the snapshot rejected are named too
         prompt = second_prompt(path, record_file, me, key, question=question, kept=kept, notes=notes, waits=waits,
-                               held=held, unread=unread, open_now=open_now, harness=harness)
+                               held=held, unread=unread, open_now=open_now, harness=harness, goal=goal)
         # The acceptance row predates the final ledger read. Save its decisions, not the prompt or task text.
         held_rows = [dict(key=key, pane=task["pane"], send=task.get("send"), result=task.get("result"))
                      for key, task in held.items()]
@@ -3784,7 +4063,7 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record):
                       open_now=sorted(open_now) if open_now is not None else None,
                       work_digest=hashlib.sha256(prompt.encode()).hexdigest())
         status = "unknown"
-        ok, why = send_second(pane, prompt, harness, sid, pin)
+        ok, why = send_second(pane, prompt, harness, sid, pin, lambda: attempts.save(data, "sending", resend=True))
         status = "delivered" if ok else "unknown"
         if ok:
             # Budget the initial checks and close, sender exit, and each bounded watchdog try.

@@ -1382,9 +1382,9 @@ class ChatInboxReadTests(unittest.TestCase):
                   'respond': {'decisions': ['accept', 'decline']}}
     TERMINALS = [
         {'address': 't1', 'name': 'coord', 'machine': None, 'space': 'alpha', 'agent': 'claude-code', 'state': 'idle',
-         'chat': 'record', 'role': 'coordinator', 'title': 'Lead'},
+         'chat': 'record', 'role': 'coordinator', 'title': 'Lead', 'updated_at': 1767261600000},
         {'address': 't2', 'name': 'task <b>', 'machine': None, 'space': 'beta', 'agent': 'pi', 'state': 'working',
-         'chat': 'record', 'coordinator': 't1', 'cwd': '/work/demo/app'},
+         'chat': 'record', 'coordinator': 't1', 'cwd': '/work/demo/app', 'updated_at': '1767261600000'},
         {'address': 't3', 'name': 'asks', 'machine': None, 'space': 'beta', 'agent': 'claude-code', 'state': 'blocked',
          'kind': 'question', 'chat': 'record'},
         {'address': 't4', 'name': 'perm', 'machine': None, 'space': 'beta', 'agent': 'claude-code', 'state': 'blocked',
@@ -1431,6 +1431,9 @@ class ChatInboxReadTests(unittest.TestCase):
                          [row['address'] for row in rows if row['slot'] and row['slot']['peek']])
         self.assertEqual(['t3', 't4', 't1', 't2', 'fedora/t9', 't5'], [row['address'] for row in rows])
         by = {row['address']: row for row in rows}
+        # A time that is no whole number, and a row of an older bridge with no time, give no time.
+        self.assertEqual({'t1': 1767261600000}, {address: row['updatedAt'] for address, row in by.items()
+                                                 if row['updatedAt'] is not None})
         self.assertEqual((True, 'task <b>', 'Pi · demo/app', '/chat/t/t2'),
                          (by['t2']['linked'], by['t2']['name'], by['t2']['message'], by['t2']['nameHref']))
         self.assertEqual({'peek': False, 'badge': 'Needs permission · Bash',
@@ -3129,7 +3132,7 @@ const [web, dir, mode] = process.argv.slice(1);
 let htmlWrites = 0, listeners = 0;
 class NodeStub extends EventTarget {
   value = "";
-  classList = { toggle() {} };
+  classList = { toggle() {}, add() {}, remove() {} };
   get childElementCount() { return this.children.length; }
   get isConnected() { return this.root || this.parentNode?.isConnected || false; }
   constructor(tag) { super(); this.tag = tag.toLowerCase(); this.children = []; this.attrs = {}; this.dataset = {}; this._text = ""; }
@@ -3142,6 +3145,7 @@ class NodeStub extends EventTarget {
   click() { this.dispatchEvent(new Event("click")); }
   hasAttribute(k) { return k in this.attrs; }
   removeAttribute(k) { delete this.attrs[k]; }
+  querySelectorAll() { return []; }
   querySelector(selector) { return selector === '[role="status"]' ? statusRow(this) : null; }
   append(...items) {
     for (const item of items) {
@@ -3154,6 +3158,11 @@ class NodeStub extends EventTarget {
     for (const child of this.children) if (typeof child !== "string") child.parentNode = null;
     this.children = []; this._text = ""; this.append(...items);
   }
+  place(at, items) { for (const item of items) item.parentNode = this; this.children.splice(at, 0, ...items); }
+  before(...items) { this.parentNode.place(this.parentNode.children.indexOf(this), items); }
+  after(...items) { this.parentNode.place(this.parentNode.children.indexOf(this) + 1, items); }
+  prepend(...items) { this.place(0, items); }
+  remove() { this.parentNode?.children.splice(this.parentNode.children.indexOf(this), 1); this.parentNode = null; }
   replaceWith(next) { this.parentNode.replaceChildren(...this.parentNode.children.map((c) => c === this ? next : c)); }
 }
 globalThis.document = { createElement: (t) => new NodeStub(t), createElementNS: (_n, t) => new NodeStub(t) };
@@ -3200,7 +3209,7 @@ if (mode === "markup") {
     for (const ctrl of ["button", "input", "select", "textarea", "form", "a"]) assert.ok(!tags.includes(ctrl));
   }
   assert.equal(listeners, 0);
-} else if (mode === "thread-draft" || mode === "thread-result") {
+} else if (mode === "thread-draft" || mode === "thread-result" || mode === "thread-gap") {
   const roots = new Map();
   const byId = (id) => {
     if (!roots.has(id)) roots.set(id, Object.assign(new NodeStub("div"), { root: true }));
@@ -3266,6 +3275,31 @@ if (mode === "markup") {
     assert.equal(field().value, "");
     assert.equal(option().attrs["aria-checked"], "false");
     assert.deepEqual(frames.map((frame) => frame.request_id), [offer.id]);
+  } else if (mode === "thread-gap") {
+    // The item of a transcript question can name another question after a reconnect, until the new snapshot confirms it.
+    const hello = () => feed({ type: "hello", agent: "claude-code", can_send: true });
+    const replay = () => [
+      { type: "session.snapshot", state: "blocked", kind: "question" }, { type: "turn.start", turn: 1 },
+      { type: "question.open", item: "one", turn: 1, questions: base.questions }, { type: "session.ready" },
+    ].forEach(feed);
+    const send = () => {
+      const nodes = [...roots.values()].flatMap((root) => walk(root).nodes);
+      const radio = nodes.find((n) => n.attrs.role === "radio");
+      if (radio.attrs["aria-checked"] !== "true") radio.click();
+      only(nodes.filter((n) => n.tag === "button" && shownText(n) === "Send answer")).click();
+    };
+    hello();
+    replay();
+    await new Promise((resolve) => {
+      reconnected = resolve;
+      socket.dispatchEvent(new Event("close"));
+    });
+    hello();
+    send();
+    assert.deepEqual(frames, []);
+    replay();
+    send();
+    assert.deepEqual(frames.map((frame) => [frame.type, frame.item]), [["question.answer", "one"]]);
   } else {
     for (const order of ["replace-first", "refuse-first"]) {
       sendButton(cards).click();
@@ -3301,6 +3335,7 @@ if (mode === "markup") {
     { method: "keys", flag: false, change: "session" },
     { method: "keys", flag: false, change: "no session", expected: "question.answer" },
     { method: "keys", flag: false, change: "can_send" },
+    { method: "keys", flag: false, change: "unstable" },
     { method: "hook", flag: true, agent: "pi", can_send: false, change: "free_text" },
   ] : remote ? [
     { method: "keys", flag: false, can_send: true, expected: "question.answer" },
@@ -3334,7 +3369,8 @@ if (mode === "markup") {
           for (const line of [
             { type: "hello", agent, can_send: writable, read_only_reason: writable ? null : "other_machine" },
             { type: "session.snapshot", session, state: "blocked", kind: "question" },
-            { type: "question.open", item: "one", questions },
+            { type: "question.open", item: "one", questions,
+              ...(sending && change === "unstable" ? { item_stable: false } : {}) },
             request, { type: "session.ready" },
           ]) this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(line) }));
         });
@@ -3360,6 +3396,7 @@ if (mode === "markup") {
         send.click();
         await flush();
         if (change === "form") assert.ok(shownText(slot).includes(revised));
+        if (change === "unstable") assert.ok(walk(slot).nodes.some((n) => n.dataset.qReadonly === "true"));
         if (change === "session") assert.equal(firstOption().attrs["aria-checked"], "false");
         if (change === "free_text") assert.ok(!walk(slot).nodes.some((n) => n.tag === "textarea"));
       } else {
@@ -3573,6 +3610,9 @@ if (mode === "markup") {
 
     def test_thread_shows_a_late_refusal_apart_from_the_replacement_question(self):
         self._run_card_check('thread-result')
+
+    def test_thread_sends_no_answer_between_a_reconnect_and_its_snapshot(self):
+        self._run_card_check('thread-gap')
 
     def test_queued_inbox_reload_waits_for_a_refused_text_answer(self):
         self._run_card_check('queued-reload')
@@ -3824,6 +3864,94 @@ cold.update(answer(pane("t1", 1000), pane("t3", 2000)));
 assert.deepEqual(moves2, ["/chat/t/t1"]);
 """
 
+    # A tap on the line of the open queue shows a pane that the page does not have, in a new block.
+    PLACE_SCRIPT = r"""
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+const [web] = process.argv.slice(1);
+class Item {
+  constructor(name, data = {}, children = []) {
+    this.names = name.split(" ");
+    this.dataset = data;
+    this.children = [];
+    this.append(...children);
+  }
+  get isConnected() { return this === body || Boolean(this.parent?.isConnected); }
+  get nextElementSibling() { return this.parent.children[this.parent.children.indexOf(this) + 1] ?? null; }
+  getAttribute() { return null; }
+  // The selectors of the script: classes, and data attributes with or without a value.
+  matches(selector) {
+    const [names, ...attributes] = selector.split("[");
+    return names.split(".").filter(Boolean).every((name) => this.names.includes(name)) && attributes.every((part) => {
+      const [, key, value] = part.match(/^data-([a-z-]+)(?:="(.*)")?]$/);
+      const found = this.dataset[key.replace(/-(.)/g, (_all, letter) => letter.toUpperCase())];
+      return value === undefined ? found !== undefined : found === value;
+    });
+  }
+  closest(selector) { return this.matches(selector) ? this : this.parent?.closest(selector) ?? null; }
+  querySelectorAll(selector) {
+    return this.children.flatMap((child) => [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]);
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  insert(at, items) {
+    for (const item of items) item.parent = this;
+    this.children.splice(at, 0, ...items);
+  }
+  append(...items) { this.insert(this.children.length, items); }
+  prepend(...items) { this.insert(0, items); }
+  before(item) { this.parent.insert(this.parent.children.indexOf(this), [item]); }
+  after(item) { this.parent.insert(this.parent.children.indexOf(this) + 1, [item]); }
+  remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; }
+  replaceChildren() { this.children = []; }
+  copy() { return new Item(this.names.join(" "), { ...this.dataset }, this.children.map((child) => child.copy())); }
+  scrollIntoView() {}
+}
+// A block: "@m" is the machine m, "" is Other, and another name is a space. Each block has one row.
+const block = (name) => new Item("space-block", name.startsWith("@") ? { machine: name.slice(1) } : { space: name },
+  [new Item("pane-list", {}, [new Item("pane-row is-waiting", { address: "row-" + name })])]);
+const list = (names) => new Item("inbox-pad", {}, names.length ? names.map(block) : [new Item("inbox-empty")]);
+const body = new Item("body");
+let fresh;
+globalThis.window = { addEventListener() {} };
+globalThis.location = { protocol: "https:", host: "test" };
+globalThis.CSS = { escape: (value) => value };
+globalThis.fetch = async () => ({ ok: true, text: async () => "" });
+globalThis.DOMParser = class { parseFromString() { return fresh; } };
+globalThis.document = {
+  documentElement: { toggleAttribute() {} }, addEventListener() {}, getElementById: () => null,
+  querySelector: (selector) => body.querySelector(selector), querySelectorAll: (selector) => body.querySelectorAll(selector),
+  importNode: (item) => item.copy(),
+};
+// The script with its queue module replaced: the test makes the tap.
+const asModule = (source) => "data:text/javascript;base64," + Buffer.from(source).toString("base64");
+const queue = asModule(`export const markSeek = () => {}, revealItem = () => {};
+  export const mountOldest = (options) => { globalThis.queue = options; return { check() {} }; };`);
+await import(asModule(readFileSync(`${web}/chat-inbox.js`, "utf8")
+  .replace("/static/chat-oldest.js", queue).replaceAll('"/static/', '"' + pathToFileURL(web + "/").href)));
+
+for (const [page, next, added, expected] of [
+  [["a", "c"], ["a", "b", "c"], "b", ["a", "b", "c"]],
+  [["a"], ["a", "b"], "b", ["a", "b"]],
+  [["@m", ""], ["a", "@m", ""], "a", ["a", "@m", ""]],
+  // The fresh list no longer has the machine: the new space still comes before it.
+  [["a", "@gone", ""], ["a", "b", ""], "b", ["a", "b", "@gone", ""]],
+  [["a", ""], ["a", "@m", ""], "@m", ["a", "@m", ""]],
+  [[], ["a"], "a", ["a"]],
+]) {
+  body.replaceChildren();
+  body.append(list(page));
+  const kept = body.querySelectorAll(".pane-row");
+  fresh = new Item("html", {}, [list(next)]);
+  await globalThis.queue.revealInPlace({ type: "pane", address: "row-" + added });
+  const blocks = body.querySelector(".inbox-pad").children;
+  assert.deepEqual(blocks.map((item) => item.dataset.machine === undefined ? item.dataset.space : "@" + item.dataset.machine), expected);
+  assert.deepEqual(body.querySelectorAll(".pane-row").map((row) => row.dataset.address), expected.map((name) => "row-" + name));
+  assert.ok(kept.every((row) => row.isConnected));
+}
+"""
+
     def setUp(self):
         server_dir = str(Path(__file__).resolve().parents[1] / 'packages/servr/server')
         with mock.patch.object(sys, 'dont_write_bytecode', True), mock.patch.object(sys, 'path', [server_dir] + sys.path):
@@ -3889,6 +4017,9 @@ assert.deepEqual(moves2, ["/chat/t/t1"]);
 
     def test_no_move_while_a_draft_or_a_send_could_be_lost_and_the_move_after_it_ends(self):
         self.node(self.HOLD_SCRIPT)
+
+    def test_a_new_block_of_the_inbox_comes_in_at_its_place_in_the_fresh_list(self):
+        self.node(self.PLACE_SCRIPT)
 
     def test_a_notification_tap_opens_the_oldest_item_also_when_a_newer_item_caused_it(self):
         self.node(self.TAP_SCRIPT, self.chat_front.SW_JS.decode('utf-8'))

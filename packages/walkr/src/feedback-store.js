@@ -42,6 +42,8 @@ export const LIMITS = Object.freeze({
   branch: 120,
   clarifications: 12,
   rounds: 20,
+  /** One failure reason of a Splice job in the renderer state. */
+  reason: 300,
   /** The start height in pixels of an HTML frame that a preview or an overview may request. */
   frameHeight: Object.freeze([160, 1200]),
 });
@@ -1193,7 +1195,46 @@ export class FeedbackStore {
           }
         }
       }
-      return { value: { replay: false, actionId: body.actionId } };
+      return {
+        value: { replay: false, actionId: body.actionId },
+        // A pick wakes `wait` and takes a receipt, as an answer does.
+        ...(body.kind === "pick" ? { onCommit: (next) => { next.lastResponseAt = next.relay.choice.at; next.lastResponseRevision = next.revision; } } : {}),
+      };
+    });
+  }
+
+  /** Agent: replace the renderer state of a Splice relay. It changes no item, answer or request, and confirms no answer. */
+  recordProgress(sessionId, input) {
+    const body = capture(input);
+    shape(body, ["state", "jobs", "received", "read"]);
+    if (!["running", "stopped"].includes(body.state)) fail("INVALID_REQUEST", "The renderer state must be running or stopped.");
+    return this.#mutate(sessionId, (doc) => {
+      if (!doc.relay) fail("INVALID_REQUEST", "Only a Splice session has a renderer state.");
+      if (doc.outcome) fail("INVALID_TRANSITION", "This review is closed.");
+      const names = doc.relay.jobs.map((job) => job.builder.toLowerCase());
+      const left = new Set(doc.relay.jobs.map((job) => job.itemId));
+      if (!Array.isArray(body.jobs)) fail("INVALID_REQUEST", "jobs must be a list.");
+      const jobs = body.jobs.map((job) => {
+        shape(job, ["itemId", "round", "state"], ["reason"]);
+        if (!left.delete(job.itemId)) fail("INVALID_REQUEST", "Each job state must name one planned job, once.");
+        if (!["queued", "building", "failed"].includes(job.state) || (job.reason !== undefined) !== (job.state === "failed")) {
+          fail("INVALID_REQUEST", "A job is queued, building, or failed with a reason.");
+        }
+        if (!Number.isInteger(job.round) || job.round < 1 || job.round > LIMITS.rounds + 1) fail("INVALID_REQUEST", "A job state needs the round of the awaited design.");
+        if (job.reason === undefined) return { itemId: job.itemId, round: job.round, state: job.state };
+        const reason = text(job.reason, "Failure reason", { max: LIMITS.reason });
+        if (names.some((name) => reason.toLowerCase().includes(name))) fail("INVALID_REQUEST", "Keep builder names out of the failure reasons.");
+        return { itemId: job.itemId, round: job.round, state: job.state, reason };
+      });
+      const actions = new Set([doc.relay.choice, doc.relay.ended, ...doc.relay.requests, ...doc.responseActions].map((entry) => entry?.actionId));
+      const known = (ids, name) => {
+        if (!Array.isArray(ids) || new Set(ids).size !== ids.length || ids.some((entry) => typeof entry !== "string" || !actions.has(entry))) {
+          fail("INVALID_REQUEST", `${name} must list different owner actions of this session.`);
+        }
+        return ids;
+      };
+      doc.relay.progress = { state: body.state, at: now(), jobs, received: known(body.received, "received"), read: known(body.read, "read") };
+      return { value: { at: doc.relay.progress.at } };
     });
   }
 
@@ -1404,9 +1445,12 @@ function summary(doc) {
     openCount,
     pendingExpands: pendingExpands.length,
     hasOutcome: Boolean(doc.outcome),
-    // The owner answered and the agent must act: an answer that no agent read yet, or an item that waits for its next round in a session with no final outcome.
+    // The outcome of a Splice relay is final, also when the owner answered no item: the store refuses each later answer.
+    ...(doc.relay && doc.outcome ? { ended: true } : {}),
+    // The owner answered and the agent must act: an answer that no agent read yet, or, with no final outcome, a Splice pick or an item that waits for its next round.
     awaitsAgent: (doc.lastResponseRevision ?? 0) > (doc.receivedRevision ?? 0) ||
-      (!doc.outcome && doc.items.some((item) => item.status === "open" && item.response?.decision === "another-round")),
+      (!doc.outcome && (Boolean(doc.relay?.choice) || doc.items.some((item) => item.status === "open" && item.response?.decision === "another-round"))),
+    ...(doc.relay?.choice ? { picked: true } : {}),
     isNew: !doc.seenAt,
     ...(doc.round > 1 ? { round: doc.round } : {}),
     ...(doc.previous ? { previousSessionId: doc.previous.sessionId } : {}),
@@ -1423,6 +1467,8 @@ function view(doc) {
     shownResponse(item.response);
     for (const round of item.rounds ?? []) shownResponse(round.response);
   }
+  // The age by the clock of the server: the page can then show a stale renderer without a comparison of two clocks.
+  if (copy.relay?.progress) copy.relay.progress.ageMs = Math.max(0, Date.now() - Date.parse(doc.relay.progress.at));
   return {
     ...copy,
     isNew: !doc.seenAt,

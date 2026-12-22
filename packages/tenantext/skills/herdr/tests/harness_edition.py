@@ -2,13 +2,20 @@
 
 The core edition starts pi panes only. A test that starts or names a claude or agy pane carries @full_edition and
 skips there. A test that checks the same rule for each harness takes the harnesses of the edition with shipped().
+
+_common reads the state folder and the machine file of the catalog from the environment one time, at its import. This
+module can be its first importer in a test run, so it sets test paths before the import, as the test files do. Else each
+later test file of the run gets the real files of this computer.
 """
 import os
 import shutil
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
+os.environ.setdefault("HERDR_SKILL_STATE_DIR", tempfile.mkdtemp(prefix="herdr-skill-test-"))
+os.environ.setdefault("HERDR_SKILL_RESOURCES", os.path.join(os.environ["HERDR_SKILL_STATE_DIR"], "no-machine-file.json"))
 import _common  # noqa: E402
 
 full_edition = unittest.skipUnless({"claude", "agy"} <= set(_common.EDITION_HARNESSES),

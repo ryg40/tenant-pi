@@ -220,7 +220,7 @@ class ContractTests(unittest.TestCase):
             kit = json.load(handle)["components"]
         expected = [(cid, c["source"]["path"], kind, tuple(c["resources"][kind]))
                     for cid, c in kit.items() if c["source"]["kind"] == "tree"
-                    for kind in ("extensions", "skills", "prompts", "themes", "rules") if c["resources"].get(kind)]
+                    for kind in ("extensions", "skills", "prompts", "themes", "rules", "commands") if c["resources"].get(kind)]
         self.assertEqual(expected, [(cid, path, kind, tuple(tree_items(item)))
                                     for cid, (path, kind, item) in TREE_COMPONENTS.items()])
         self.assertEqual(len(expected), len({cid for cid, *_ in expected}))

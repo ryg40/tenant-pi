@@ -4,10 +4,11 @@ import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, 
 import { join } from "node:path";
 import { codexMeterEnabled, withUserDir, writePrivateJson } from "./quota-meters.mjs";
 
-// As in agy, only the default profile owns the unqualified status-line cache.
+// Only the default profile owns the unqualified status-line cache: tenant-pi, tenant-pi-full (an older install)
+// or main (the name of INSTALL.md), the first that is a folder. Each reader of the cache uses this order.
 export function codexCache(profile, home) {
 	const profiles = join(home, ".pi", "profiles");
-	const preferred = ["tenant-pi", "tenant-pi-full"].map(name => join(profiles, name))
+	const preferred = ["tenant-pi", "tenant-pi-full", "main"].map(name => join(profiles, name))
 		.find(dir => statSync(dir, { throwIfNoEntry: false })?.isDirectory());
 	const real = realpathSync(profile);
 	const isDefault = preferred !== undefined && real === realpathSync(preferred);

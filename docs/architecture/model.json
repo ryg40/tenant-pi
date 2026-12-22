@@ -1551,7 +1551,7 @@
      "group": "g-c-tenantext",
      "label": "goal",
      "kind": "comp-tenantext",
-     "summary": "Adds /goal. At each turn end of the holder, it sends the goal back to the model until a GOAL-MET line. A coordinator of the Herdr app keys the goal by its space; a successor takes it when the old holder ended.",
+     "summary": "Adds /goal. At each turn end of the holder, it sends the goal back to the model until a GOAL-MET line. A coordinator of the Herdr app keys the goal by its space; a successor takes it when the old holder ended. A coordinator handoff gives the goal to the new coordinator, and in Claude Code and agy a kit Stop hook holds it with the same rules.",
      "inputs": "/goal command, final reply, watch records of the herdr skill, hc get",
      "consent": "none",
      "doc": "docs/guides/modules.md",
@@ -1905,8 +1905,8 @@
      "group": "g-c-skills",
      "label": "artifactr",
      "kind": "comp-skills",
-     "summary": "Optional: the artifactr skill and CLI. An agent stores an HTML or Markdown file in the local store after a secret scan and gives the view link of the artifactr page of servr. One background worker runs server/artifactr_thumbnail.py on document bytes without host network or store access. The app shows one page and its versioned pictures. It posts one slug at a time to archive, restore, delete an archived file or mark a live file seen (/api/seen/<slug>).",
-     "inputs": "the servr component; optional Bubblewrap and system PyQt6 for pictures",
+     "summary": "Optional: the artifactr skill and CLI. An agent stores an HTML or Markdown file in the local store after a secret scan and gives the view link of the artifactr page of servr. One background worker runs server/artifactr_thumbnail.py on document bytes, and a Chromium of the computer for a screenshot, in Bubblewrap without host network or store access. The app shows one page and its versioned pictures. It posts one slug at a time to archive, restore, delete an archived file or mark a live file seen (/api/seen/<slug>).",
+     "inputs": "the servr component; optional Bubblewrap, system PyQt6 and Chromium for pictures",
      "consent": "your agreement to local pages behind a login with an admin key in your password system",
      "doc": "docs/guides/modules.md#servr",
      "tags": [
@@ -1979,7 +1979,7 @@
      "group": "g-c-walkr",
      "label": "walkr",
      "kind": "comp-skills",
-     "summary": "Optional: Walkr Compare and Feedback with the skills walkr, walkr-compare, walkr-feedback, walkr-wayfinder and walkr-grill-me. Compare shows 2 to 4 options side by side; Feedback renders component previews, decision trees, grill-me sessions with expandable options and Splice proof reviews with page-only requests and picks. The renderer can add each new preview to one open session with walkr-feedback append. install.sh --with walkr runs the Walkr setup.",
+     "summary": "Optional: Walkr Compare and Feedback with the skills walkr, walkr-compare, walkr-feedback, walkr-wayfinder and walkr-grill-me. Compare shows 2 to 4 options side by side; Feedback renders component previews, decision trees, grill-me sessions with expandable options and Splice proof reviews with page-only requests and picks. The renderer can add each new preview to one open session with walkr-feedback append, or run a file queue for several builders with walkr-feedback relay. install.sh --with walkr runs the Walkr setup.",
      "inputs": "the node and npm commands; a browser",
      "consent": "your agreement to a local web server of your account and to the files that the Walkr setup writes",
      "doc": "docs/guides/modules.md#walkr",
@@ -2039,6 +2039,25 @@
      "inputs": "none",
      "consent": "none",
      "doc": "docs/herdr-setup.md",
+     "tags": [
+      "not a detected installation"
+     ]
+    },
+    {
+     "id": "commandr",
+     "component": "commandr",
+     "group": "g-c-herdr",
+     "label": "commandr",
+     "kind": "comp-herdr",
+     "summary": "Optional: a command to check the install, read open questions, and show the queue and status. Only a manual pass updates the dry-run store. No model, answer or background task.",
+     "inputs": "Node 24, Herdr app question files and optionally hc for space names and remote reads",
+     "consent": "Select commandr explicitly. Run commandr pass only to keep a local copy of the questions.",
+     "files": [
+      "packages/commandr/README.md",
+      "packages/commandr/commandr.mjs",
+      "packages/commandr/package.json"
+     ],
+     "doc": "docs/guides/modules.md#commandr",
      "tags": [
       "not a detected installation"
      ]

@@ -12,7 +12,7 @@
  * `watch.py` of the herdr skill are a row of the kit panel above the prompt (claude-code/hooks/panel.tsx), not of this script.
  *
  * Quota rows of the Pi profile: PI_FOOTER_PROFILE when set; else ~/.pi/profiles/tenant-pi when it is a folder; else
- * ~/.pi/profiles/tenant-pi-full (the folder of an older install). PI_CODING_AGENT_DIR does not select it. A meter gets a
+ * ~/.pi/profiles/tenant-pi-full (the folder of an older install), else ~/.pi/profiles/main. PI_CODING_AGENT_DIR does not select it. A meter gets a
  * row only when that profile loads its extension (<profile>/settings.json `packages`), is logged in for it and has the meter on,
  * by the decision of the Pi extension. A meter with no
  * login, or turned off, gets no row, no placeholder and no request. This script never starts a login and never writes
@@ -65,7 +65,7 @@
  * Environment:
  *   PI_FOOTER_TENANTEXT  tenantext package root (default: ../.. from the real path of this script)
  *   PI_FOOTER_PROFILE    Pi profile folder for the quota rows (default ~/.pi/profiles/tenant-pi when it is a folder,
- *                        else ~/.pi/profiles/tenant-pi-full)
+ *                        else ~/.pi/profiles/tenant-pi-full, else ~/.pi/profiles/main)
  *   PI_FOOTER_CODEX_POLL Codex poll period in seconds (default 300, at least 60)
  *   PI_FOOTER_THEME      light | dark (default: the Claude Code `theme` setting)
  *   PI_FOOTER_WIDTH      fixed row width in columns (default: terminal width minus PI_FOOTER_MARGIN)
@@ -88,7 +88,8 @@ const TENANTEXT = process.env.PI_FOOTER_TENANTEXT || resolve(dirname(SELF), ".."
 const PI_AGENT = process.env.PI_CODING_AGENT_DIR || join(HOME, ".pi", "agent");
 const isDir = path => { try { return statSync(path).isDirectory(); } catch { return false; } };
 const PROFILE = process.env.PI_FOOTER_PROFILE
-  || join(HOME, ".pi", "profiles", isDir(join(HOME, ".pi", "profiles", "tenant-pi")) ? "tenant-pi" : "tenant-pi-full");
+  || ["tenant-pi", "tenant-pi-full", "main"].map(name => join(HOME, ".pi", "profiles", name)).find(isDir)
+  || join(HOME, ".pi", "profiles", "tenant-pi");
 const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || join(HOME, ".claude");
 const OV_STATE = join(process.env.OPENVIKING_HOME || join(HOME, ".openviking"), "state");
 const CACHE = join(process.env.XDG_CACHE_HOME || join(HOME, ".cache"), "claude-pi-footer");

@@ -20,6 +20,7 @@ MANIFEST = json.loads((ROOT / "config/manifest.json").read_text())
 ROWS = kit_aws.components(MANIFEST)
 # The Claude Code part of the AWS rows; the core edition leaves it out (scripts/editions/core.txt).
 HAS_CLAUDE = kit_aws.claude_part() is not None
+CLAUDE_AWS = ("--claude-aws",) if HAS_CLAUDE else ()
 URL, COMMIT = kit_aws.source(ROWS)
 PLUGIN_COMMAND = ["uvx", "--from", "git+https://proxy.example.invalid/proxy@0123456", "mcp-proxy-for-aws",
                   "https://mcp.example.invalid/mcp", "--skip-auth"]
@@ -208,13 +209,13 @@ class AwsRowTests(AwsRowCase):
         markets.mkdir(parents=True)
         user_market = {"agent-toolkit-for-aws": {"source": {"source": "directory", "path": "/elsewhere/agent-toolkit-for-aws"}}}
         (markets / "known_marketplaces.json").write_text(json.dumps(user_market))
-        self.success(self.install("aws-core", "--claude-aws", mode="upgrade"))
+        self.success(self.install("aws-core", *CLAUDE_AWS, mode="upgrade"))
         self.assertEqual([theirs], self.read("settings.json")["skills"])
         self.assertEqual({"aws-mcp": own_server}, self.read("mcp.json")["mcpServers"])
         self.assertEqual(user_market, self.claude_file(".claude/plugins/known_marketplaces.json"))
         self.assertEqual([], self.changes())
         # The adopt flag moves each of them to the kit pin.
-        self.success(self.install("aws-core", "--claude-aws", "--adopt-aws", mode="upgrade"))
+        self.success(self.install("aws-core", *CLAUDE_AWS, "--adopt-aws", mode="upgrade"))
         self.assertEqual([self.kit_skill("aws-core")], self.read("settings.json")["skills"])
         self.assertEqual(kit_aws.kit_entry(self.clone), self.read("mcp.json")["mcpServers"]["aws-mcp"])
         if HAS_CLAUDE:
@@ -237,7 +238,7 @@ class AwsRowTests(AwsRowCase):
         self.assertEqual(edited, self.read("mcp.json")["mcpServers"]["aws-mcp"])
 
     def test_turning_a_row_off_removes_only_what_the_kit_wrote(self):
-        self.success(self.install("aws-core,aws-agents,aws-emulator", "--claude-aws"))
+        self.success(self.install("aws-core,aws-agents,aws-emulator", *CLAUDE_AWS))
         settings = self.read("settings.json")
         settings["skills"].append("/elsewhere/own-skills")
         self.write("settings.json", settings)
@@ -252,7 +253,7 @@ class AwsRowTests(AwsRowCase):
             claude_settings = self.claude_file(".claude/settings.json")
             claude_settings["deniedMcpServers"].append({"serverName": "own"})
             (self.home / ".claude/settings.json").write_text(json.dumps(claude_settings))
-        self.success(self.install("none", "--claude-aws", mode="upgrade"))
+        self.success(self.install("none", *CLAUDE_AWS, mode="upgrade"))
         self.assertEqual(["/elsewhere/own-skills"], self.read("settings.json")["skills"])
         self.assertEqual({"own": {"command": "own-server"}}, self.read("mcp.json")["mcpServers"])
         if HAS_CLAUDE:

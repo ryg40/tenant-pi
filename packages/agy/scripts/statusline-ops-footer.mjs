@@ -12,7 +12,9 @@
  *   - the memory and service rows (OpenViking, OpenKnowledge through okknow, servr)
  *   - while ask.py or watch.py of the herdr skill waits on another pane for this pane: one row that names each wait
  *     (see watchLine)
- *   - while the transcript holds an open /goal of agy: a first row at the right, `◎ /goal active (1h)` (see goalStep)
+ *   - while the transcript holds an open /goal of agy: a first row at the right, `◎ /goal active (1h)` (see goalStep);
+ *     else while this terminal holds the carried goal of its space after a coordinator handoff, the same row with the
+ *     state and the start time of that record (carriedRow of shared/goal-row.ts)
  *
  * The script never opens <gemini>/antigravity-cli/settings.json or a login file of agy; antigravitySignInMtime of
  * antigravity.ts only calls statSync on the sign-in file. The transcript must be a regular file, not a link; below
@@ -96,17 +98,17 @@ const { codexSources, visibleCodexReading, refreshCodexReading } = await load("s
 
 /**
  * The default Pi profile folder: ~/.pi/profiles/tenant-pi when it is a folder; else ~/.pi/profiles/tenant-pi-full
- * (the folder of an older install) when it is a folder; else undefined.
+ * (the folder of an older install) or ~/.pi/profiles/main (the name of INSTALL.md), the first that is a folder; else
+ * undefined.
  */
 export function defaultProfileDir(home = HOME) {
   const profiles = join(home, ".pi", "profiles");
-  return ["tenant-pi", "tenant-pi-full"].map(name => join(profiles, name)).find(isDir);
+  return ["tenant-pi", "tenant-pi-full", "main"].map(name => join(profiles, name)).find(isDir);
 }
 
 /**
  * The Pi profile folder of the quota rows: PI_FOOTER_PROFILE; else PI_CODING_AGENT_DIR (agy under a Pi pane);
- * else the default profile (defaultProfileDir: ~/.pi/profiles/tenant-pi, then ~/.pi/profiles/tenant-pi-full of an
- * older install); else the first profile in ~/.pi/profiles/ (by name) with ops-footer/settings.json, then the first
+ * else the default profile (defaultProfileDir); else the first profile in ~/.pi/profiles/ (by name) with ops-footer/settings.json, then the first
  * with settings.json; else ~/.pi/agent.
  */
 export function resolveProfileDir(env = process.env, home = HOME) {
@@ -129,8 +131,7 @@ const PROFILE = resolveProfileDir();
 const realOrResolved = path => { try { return realpathSync(path); } catch { return resolve(path); } };
 /**
  * The cache names of a profile-scoped meter (codex-usage, copilot-usage): a short SHA-256 key of the real profile path
- * (no secret). The default profile (defaultProfileDir: ~/.pi/profiles/tenant-pi, else ~/.pi/profiles/tenant-pi-full of
- * an older install), compared by real path, keeps <base>.json; each other profile gets <base>-<key>.json and its own
+ * (no secret). The default profile (defaultProfileDir), compared by real path, keeps <base>.json; each other profile gets <base>-<key>.json and its own
  * lock. The key is also stored in the file, and profileReading accepts only a reading with that key.
  */
 export function profileCache(base, profile = PROFILE, home = HOME) {
@@ -1093,9 +1094,16 @@ async function main(raw) {
   } catch { watch = undefined; }
   let goal;
   try { // The goal row is optional in the same way. It is the first row, at the right, next to the input box above it.
-    if (cache.scan?.goal) {
-      const [{ goalLine }, { fit, justify }] = await Promise.all([load("extensions/goal/line.ts"), load("extensions/ops-footer/widgets.ts")]);
-      const text = paint.fg("accent", fit(goalLine("active", cache.scan.goal.at, now), width));
+    const row = cache.scan?.goal
+      ? (await load("extensions/goal/line.ts")).goalLine("active", cache.scan.goal.at, now)
+      : await (await load("shared/goal-row.ts")).carriedRow(process.env, now, {
+        list: async dir => readdirSync(dir, { withFileTypes: true }).map(entry => ({ name: entry.name, isFile: entry.isFile(),
+          size: statSync(join(dir, entry.name), { throwIfNoEntry: false })?.size ?? Infinity })),
+        read: async path => readFileSync(path, "utf8"),
+      });
+    if (row) {
+      const { fit, justify } = await load("extensions/ops-footer/widgets.ts");
+      const text = paint.fg("accent", fit(row, width));
       goal = justify("", text, width) ?? text;
     }
   } catch { goal = undefined; }

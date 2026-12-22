@@ -7,7 +7,7 @@
       "usage": { "code": 2, "meaning": "usage error or bad target, nothing sent" },
       "busy": { "code": 3, "meaning": "busy, the pane works on another turn, nothing sent" },
       "blocked": { "code": 4, "meaning": "blocked on a question, read the screen" },
-      "no_turn": { "code": 5, "meaning": "no turn started, read the screen", "handoff_hold": "draft hold or send timeout" },
+      "no_turn": { "code": 5, "meaning": "no turn started, read the screen", "handoff_hold": "draft hold or send timeout", "handoff_not_delivered": "not delivered: only a local command came" },
       "api_error": { "code": 6, "meaning": "API error, the transcript holds no other reply" },
       "timeout": { "code": 124, "meaning": "timeout, the pane still works" }
     },
@@ -30,11 +30,11 @@
   },
   "watch": {
     "exit": {
-      "ready": { "code": 0, "meaning": "the result file is a regular file and not empty; for --collect, --ack, --show, --register and --stop: done; for --task: the code of ask.py or of the file wait" },
-      "usage": { "code": 2, "meaning": "usage error, or (--blocked) the backend refusal, or a refused ledger call (--collect, --ack, --show, --register, --stop, --task) or a ledger error, or (--task) a terminal that does not match the record: nothing was read" },
-      "watched": { "code": 3, "meaning": "--register: the pane has an open task with a running watcher, a send in progress or (--wait-only) a reply that waits for a collect, or (--wait-only) its turn has a final task; nothing was recorded" },
+      "ready": { "code": 0, "meaning": "the result file is a regular file and not empty; for --collect, --ack, --show, --register and --stop: done; for --follow: an open task needs the session, or no open task is left to follow; for --task: the code of ask.py or of the file wait" },
+      "usage": { "code": 2, "meaning": "usage error, or (--blocked) the backend refusal, or a refused ledger call (--collect, --ack, --show, --register, --stop, --task, --follow) or a ledger error, or (--task) a terminal that does not match the record: nothing was read" },
+      "watched": { "code": 3, "meaning": "--register: the pane has an open task with a running watcher, a send in progress or (--wait-only) a reply that waits for a collect, or (--wait-only) its turn has a final task; nothing was recorded; --follow: a wait of this pane for all open tasks runs already" },
       "blocked": { "code": 4, "meaning": "--blocked and --task: the pane waits on a question or an approval that the auto-approval does not answer, read the screen" },
-      "refused": { "code": 5, "meaning": "--register: the pane was started by another coordinator, or its open task is not yours, or its terminal does not match the record, or the identity of your terminal or of the pane cannot be checked, or (--wait-only) the newest task of the pane is a file task that the turn count no longer matches; nothing was recorded or read" },
+      "refused": { "code": 5, "meaning": "--register: the pane was started by another coordinator, or its open task is not yours, or its terminal does not match the record, or the identity of your terminal or of the pane cannot be checked, or (--wait-only) the newest task of the pane is a file task that the turn count no longer matches, or the duty of --then or --duty is refused; nothing was recorded or read" },
       "timeout": { "code": 124, "meaning": "timeout: the file or (--task) the reply is not ready; wait again" }
     }
   },
@@ -44,7 +44,7 @@
     "exit": {
       "ready": { "code": 0, "meaning": "the result file is ready; read it, then close the pane" },
       "error": { "code": 1, "meaning": "a step failed or did not end in its time; read the output of the named step" },
-      "usage": { "code": 2, "meaning": "usage error, a refused role (coordinator, --interactive), a missing task or notes file, or a result file with content; nothing was started, unless a step is named" },
+      "usage": { "code": 2, "meaning": "usage error, a refused role (coordinator, --interactive) or duty (--then, --duty), a missing task or notes file, or a result file with content; nothing was started, unless a step is named" },
       "blocked": { "code": 4, "meaning": "the pane waits on a question or an approval (spawn: a startup question, nothing sent), read the screen" },
       "timeout": { "code": 124, "meaning": "the wait timed out; run watch.py again with the same file, do not send again" }
     },
@@ -53,7 +53,7 @@
   "handoff": {
     "exit": {
       "done": { "code": 0, "meaning": "the successor owns the work after delivery or --adopt. The old terminal finished or is absent, or the job watchdog accepted cleanup. Check cleanup separately. With --reconcile: report printed, no action taken" },
-      "usage": { "code": 2, "meaning": "usage error, a failed check, or not a coordinator, nothing was started. With --reconcile or --adopt: invalid selector, unavailable attempt or unauthorized adoption" },
+      "usage": { "code": 2, "meaning": "usage error, a failed check (also a target that differs from the coordinator choice of the owner in force, without the words of the owner for it: --owner-word, or --target-word with --allow-jobs), or not a coordinator, nothing was started. With --reconcile or --adopt: invalid selector, unavailable attempt or unauthorized adoption" },
       "spawn_failed": { "code": 3, "meaning": "launch timed out, spawn.py failed, or the candidate could not be verified" },
       "startup_question": { "code": 4, "meaning": "startup question; roll back the verified candidate" },
       "not_accepted": { "code": 5, "meaning": "no fresh acceptance; roll back the verified candidate" },
@@ -64,7 +64,7 @@
       "task_role": { "code": 10, "meaning": "--check-caller: the calling pane has a task role (worker, reviewer, researcher or scout); stop without running any handoff step" },
       "delivery_unconfirmed": { "code": 11, "meaning": "no work receipt; the successor owns the work. Use --reconcile. Only that successor may use --adopt --attempt ID for an unknown send. Adoption requires herdr-core and both verified terminal generations. Never repeat the prompt" }
     },
-    "pending_exit": { "spawn": 2, "init": 1, "close": 1, "handoff": 2, "ask": 2, "role_set": 2, "free_review": 1, "auto_approve": 2, "agy_skip": 2, "watch": 5 },
+    "pending_exit": { "spawn": 2, "init": 1, "close": 1, "handoff": 2, "ask": 2, "role_set": 2, "free_review": 1, "auto_approve": 2, "agy_skip": 2, "watch": 5, "duty": 2 },
     "cleanup": "After delivery or adoption, one cleanup row per attempt: finished (terminal ended), removed (verified absence), or failed (identity, removal or timeout). Until then --reconcile shows requested for an acknowledged request, otherwise unknown. --collect reports failure or missing proof until 7 days past the cleanup deadline. Missing proof triggers a warning 30 seconds after delivery, plus the job limit with listed jobs. Older attempts and adoptions use the cleanup deadline. The process that verifies the end writes the row.",
     "pending_meaning": "retired caller: stop. Pending candidate: wait for work. Unverified handoff: stop and inspect --reconcile",
     "accepted_marker": "HANDOFF-ACCEPTED",
@@ -83,7 +83,7 @@
     "space_id": "opaque non-empty UTF-8 string with no whitespace and no control characters; passed to hc as one argument without a shell",
     "unknown_space": "exit 0 with zero actions: a well-formed ID with no live local terminal is an empty space, not bad input; a model table that is not valid refuses each real run there too (start_refusal, exit 1)",
     "handoff_command": "<prefix> <harness> <model> [<thinking>] [roles=...] (SPAWN.md, Role set launch); roles= holds the task roles researcher, worker, reviewer and the reviewer slots reviewer2 to reviewer4 of the set, in this order, and is absent with none; a table choice gives the name of its row, never the exact ID of the row; null when a choice does not read back as its launch and row",
-    "role_models_text": "dry-run copy text for the task roles researcher (also scout), worker, reviewer and the reviewer slots of the set, starting with [Herdr app Role models], or null with no task role or with a choice that does not read back as its launch and row in the line; independent of start_refusal; depends only on the role choices and the model table",
+    "role_models_text": "dry-run copy text for the coordinator (next handoff; only beside a task role), the task roles researcher (also scout), worker, reviewer and the reviewer slots of the set, starting with [Herdr app Role models], or null with no task role or with a choice that does not read back as its launch and row in the line; independent of start_refusal; depends only on the role choices and the model table",
     "table": "--models: the model table of the owner, {version, status ok|none|invalid, error, active, rows, left_out, labels, set_active}; set_active is true for every status when the helper supports --active; never a failure of --models (SPAWN.md, Role set launch)",
     "active": "--active <family> <account> alone: save the owner's choice in active and read the table again; exit 0 with {version:1, ok:true, table} as in --models, without a Copilot listing, hc call or pane; bad arguments or TableError: exit 2 with {version:1, ok:false, error} and no change to the table. With any other exit code or no answer, the helper may already have saved the choice. Read the table again with --models.",
     "table_roles": "dry run: the table lookup now of each key with a table label or a fixed label that follows a row with a label shape, {label, saved, name, harness, account, model, thinking, problem}; not the whole launch (thinking null takes the level of models.json or of the harness); no entry for a row with no label shape; {} with none",
@@ -118,9 +118,18 @@
       "usage": { "code": 2, "meaning": "usage error, a missing owner word, or the backend refusal; nothing was changed" }
     }
   },
+  "local_command": {
+    "comment": "The rows that Claude Code writes for a command of its own screen, for example /effort: regular expressions for the whole text of a row, the same in Python and JavaScript, and the fields of a row that a person, another agent or a tool gave. A text that only quotes such a row does not match. ask.py and the goal hooks of the full edition read this entry.",
+    "rows": {
+      "caveat": "<local-command-caveat>[\\s\\S]*</local-command-caveat>",
+      "command": "<command-name>/[^<\\n]+</command-name>\\s*<command-message>[^<]*</command-message>\\s*<command-args>[\\s\\S]*</command-args>",
+      "output": "<local-command-stdout>[\\s\\S]*</local-command-stdout>"
+    },
+    "input_fields": ["origin", "promptSource", "toolUseResult", "sourceToolUseID", "isCompactSummary", "isVisibleInTranscriptOnly", "isSidechain"]
+  },
   "backend": {
     "comment": "Each script selects its backend before any terminal action. herdr1: Herdr 1 (`herdr`). core: herdr-core (`herdr-core` or `hc`) with the Herdr app; spawn.py (hc run), init.py, panes.py, ask.py, last-reply.py, close.py, handoff.py, delegate.py, the agy auto-approval helper (full edition), the agy skip-permissions switch (full edition) and watch.py --blocked are ported to it, in a terminal with the labels herdr.space and herdr.tab. With no HC_TERMINAL_ID the backend is herdr1. Else each candidate must be live and an ancestor of the calling process; when both are valid, the candidate with the nearer root (the inner one) wins; equal roots or neither: refuse. On a refusal, each script does nothing and exits with its code below. A ported script on a core terminal without these labels also refuses with its code.",
     "names": ["herdr1", "core"],
-    "refusal_exit": { "ask": 2, "spawn": 2, "handoff": 2, "init": 1, "panes": 1, "close": 1, "last-reply": 1, "role_set": 2, "delegate": 2, "watch": 2, "free_review": 2, "auto_approve": 2, "agy_skip": 2 }
+    "refusal_exit": { "ask": 2, "spawn": 2, "handoff": 2, "init": 1, "panes": 1, "close": 1, "last-reply": 1, "role_set": 2, "delegate": 2, "watch": 2, "free_review": 2, "auto_approve": 2, "agy_skip": 2, "duty": 2 }
   }
 }

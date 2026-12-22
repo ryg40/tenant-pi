@@ -26,8 +26,8 @@ Actions:
              kit and is not in the list. With --walkr, link the Walkr skills (see Walkr links); without it,
              remove the Walkr links of the kit. A skill that the off record names for agy gets no link (see Off
              record)
-          4. set the hooks.json key tenant-kit: the kit command rules for run_command, and the bash-mode hook for
-             the tools of BASH_MODE_MATCHER
+          4. set the hooks.json key tenant-kit: the kit command rules for run_command, the bash-mode hook for
+             the tools of BASH_MODE_MATCHER, and the Stop hook of the carried goal of a coordinator
           5. with the OpenViking Claude Code plugin only: the hooks.json key openviking, mcpServers.openviking in
              mcp_config.json and three read-only allow rules in antigravity-cli/settings.json. Without the plugin,
              remove the kit's own older ones and say so. With --mcp-codemode: the list file, mcpServers.codemode in
@@ -192,7 +192,7 @@ DUMMIES_SKILL = KIT / "packages" / "tenantext" / "skills" / "coordinator-skills"
 # The command-line scripts of the herdr skill that an agent pane runs. A rule command(<prefix>) of agy matches the
 # words of the command literally, so each script needs its own rule; a folder rule would not match.
 HERDR_SCRIPTS = ("init.py", "panes.py", "spawn.py", "ask.py", "last-reply.py", "close.py", "handoff.py",
-                 "resources.py", "watch.py", "delegate.py", "free_review.py")
+                 "resources.py", "watch.py", "delegate.py", "free_review.py", "duty.py")
 # The commands of the dummies skill that an agent pane runs outside the sandbox. The state check gets the word status
 # in its rule, so the words on, off, log and format of state.py, which change the state file, keep the normal approval.
 DUMMIES_COMMANDS = ("page.py", "state.py status")
@@ -205,7 +205,7 @@ DUMMIES_COMMANDS = ("page.py", "state.py status")
 # the normal approval of agy (spawn.py imports it, no command).
 HERDR_NOT_PANE = ("role_set.py", "auto_approve.py", "agy_skip.py", "model_table.py")
 # The agy command skills of packages/agy/skills/ that belong to the herdr skill.
-HERDR_COMMAND_SKILLS = ("handoff_coordinator", "spawn_agent", "free-review")
+HERDR_COMMAND_SKILLS = ("handoff_coordinator", "spawn_agent", "free-review", "carried-goal")
 # The agy command skills of packages/agy/skills/ of the core of the component: /ste, /ops-footer and /bash-mode. apply links them
 # always, also with no --skill.
 CORE_COMMAND_SKILLS = ("ste", "ops-footer", "bash-mode")
@@ -345,6 +345,7 @@ def kit_hooks_key():
                        {"matcher": BASH_MODE_MATCHER,
                         "hooks": hook_entry(PACKAGE / "hooks" / "bash-mode.mjs", 10)}],
         "SessionStart": hook_entry(PACKAGE / "hooks" / "travelr-job.mjs", 10),
+        "Stop": hook_entry(PACKAGE / "hooks" / "goal-carry.mjs", 15),
     }
 
 

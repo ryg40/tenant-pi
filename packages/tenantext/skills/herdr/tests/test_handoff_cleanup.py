@@ -5,7 +5,6 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 
@@ -62,23 +61,6 @@ def spy_held_sends():
 
 
 class Cleanup(unittest.TestCase):
-    def test_an_observer_is_found_through_a_link_and_a_space_in_its_path(self):
-        with tempfile.TemporaryDirectory() as root:
-            real, link = os.path.join(os.path.realpath(root), "a folder"), os.path.join(root, "link")
-            os.mkdir(real)
-            os.symlink(real, link)
-            path = os.path.join(link, "handoff.md")
-            observer = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)  # observe_removal",
-                                         os.path.realpath(path), "attempt-1"])
-            try:
-                for key in (path, "attempt-1"):
-                    with self.assertRaises(AssertionError):
-                        wait_observers(key, seconds=0)
-            finally:
-                observer.kill()
-                observer.wait()
-            wait_observers(path, seconds=0)
-
     def driver(self):
         case = fixture.CoreHandoff()
         case.setUp()

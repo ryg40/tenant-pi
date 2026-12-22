@@ -10,10 +10,11 @@ import {
 	type ConfiguratrInventory
 } from '../src/lib/client/configuratr.ts';
 import {
-	afterRead, checkDraft, dropDraft, editDraft, holdForRead, openDraft, putDraft, refreshDraft, reportSave, savedCell,
-	saveDraft, withValue, type SaveNotices
+	cancelDraft, editCell, finishRead, finishSave, openDraft, phaseOf, previewDraft, previewed, sendDraft, shownGroups,
+	startRead, startSave, type CellRecords, type DraftValue, type SaveResult
 } from '../src/lib/configuratr/drafts.ts';
 import { markdownRenderer, type MarkdownRenderer } from '../src/lib/configuratr/markdown.ts';
+import type { RequestOptions } from '../src/lib/client/http.ts';
 import { cellsOf, findCell, matrixGroups, withSavedEntry } from '../src/lib/configuratr/matrix.ts';
 
 type Sent = { url: string; body: unknown };
@@ -62,18 +63,15 @@ describe('Configuratr review and save', () => {
 		if (saved.ok) expect(saved.view.pending).toBeNull();
 	});
 
-	it('shows the message of a refusal because the file changed, keeps the form value and shows no Saved', async () => {
+	it('shows the message of a refusal because the file changed, and no Saved', async () => {
 		const message = 'The file changed after the preview. Nothing changed; load the page again.';
 		const { sent, options } = fakeFetch([
 			{ status: 200, body: PREVIEW },
 			{ status: 409, body: { error: { code: 'CONFLICT', message } } }
 		]);
 		const view = await reviewChange(BODY, options);
-		const pending = structuredClone(view.pending!);
 		const saved = await confirmSave(view.pending!, options);
 		expect(saved).toEqual({ ok: false, note: message });
-		// The save that Save sends again is the same: the field keeps the value of the form.
-		expect(view.pending).toEqual(pending);
 		expect(sent).toHaveLength(2);
 	});
 
@@ -159,6 +157,53 @@ const INVENTORY: ConfiguratrInventory = {
 	skillsVersion: 's'.repeat(64)
 };
 
+// The operations of the page on the records of the cells, with the reads and the notices left out.
+function editor(options: RequestOptions, data = INVENTORY) {
+	let records: CellRecords = {};
+	const page = {
+		cell: (id: string) => findCell(shownGroups(data, records), id)!,
+		record: (id: string) => records[id],
+		phase: (id: string) => phaseOf(records[id]),
+		// False: the cell takes no edit.
+		edit(id: string, value: DraftValue): boolean {
+			const next = editCell(records, page.cell(id), value);
+			records = next ?? records;
+			return next !== null;
+		},
+		async preview(id: string) {
+			const draft = records[id].draft!;
+			records = previewed(records, draft, await previewDraft(draft, data.skillsVersion ?? '', options));
+		},
+		// null: there is no preview to save, so no request goes out.
+		async save(id: string): Promise<SaveResult | null> {
+			const next = startSave(records, id);
+			if (!next) return null;
+			records = next;
+			const result = await sendDraft(records[id].draft!, options);
+			records = finishSave(records, id, result);
+			return result;
+		},
+		cancel(id: string) {
+			records = cancelDraft(records, id);
+		},
+		// The start of a read; the answer of it is the second call.
+		read() {
+			const atStart = (records = startRead(records));
+			return (answer: ConfiguratrInventory) => {
+				const done = finishRead(records, atStart, answer);
+				data = answer;
+				records = done.records;
+				return done;
+			};
+		}
+	};
+	return page;
+}
+
+const THEME = 'setting:claude:theme';
+const SKILL = 'skill:skills/one:claude';
+const CONFLICT = 'The file changed after the preview. Nothing changed; load the page again.';
+
 describe('Configuratr matrix', () => {
 	it('offers no save in a locked or read-only row', () => {
 		const groups = matrixGroups(INVENTORY);
@@ -199,17 +244,30 @@ describe('Configuratr matrix', () => {
 		for (const id of ['setting:pi:theme', 'role:worker.pi']) expect(openDraft(findCell(matrixGroups(core), id)), id).not.toBeNull();
 	});
 
-	it('does not enable the Pi defaults when the last plain tool is unchecked', async () => {
-		const { sent, options } = fakeFetch([
-			{ status: 200, body: PREVIEW },
-			{ status: 200, body: { ...PREVIEW, backup: 'backup' } }
-		]);
-		const start = openDraft(findCell(matrixGroups(INVENTORY), 'setting:pi:defaultTools'))!;
-		expect(start.value).toEqual(['read', 'grep']);
-		const ready = await checkDraft(withValue(start, ['grep']), '', options);
-		expect((await saveDraft(ready, options)).ok).toBe(true);
-		// Pi reads ['+grep'] as the default tools plus grep, but ['grep'] as grep alone.
-		expect(sent.at(-1)?.body).toMatchObject({ file: 'pi', key: 'defaultTools', value: ['grep'] });
+	it('writes a Pi tool list that keeps the unchecked tools off', async () => {
+		// Pi reads a list with modifiers only, such as ['+grep'], as the default tools plus grep. ['grep'] is grep alone.
+		const cases: [held: string[] | null, on: string[], sent: string[]][] = [
+			[['read', '+grep'], ['grep'], ['grep']],
+			[['read', '+grep'], [], ['-read', '-bash', '-edit', '-write']],
+			[null, [], ['-read', '-bash', '-edit', '-write']],
+			[['+grep', '-bash'], ['read', 'grep'], ['+grep', '-bash', '-edit', '-write']],
+			[['+grep', '-bash'], [], ['-bash', '-read', '-edit', '-write']],
+			[['read', '+ext'], ['ext'], ['+ext', '-read', '-bash', '-edit', '-write']],
+			[['read', '+ext'], [], ['-read', '-bash', '-edit', '-write']],
+			[['-ext'], ['read'], ['-ext', '-bash', '-edit', '-write']]
+		];
+		for (const [held, on, want] of cases) {
+			const settings = INVENTORY.settings.map((file) =>
+				file.harness === 'pi' ? { ...file, keys: held ? [{ key: 'defaultTools', value: held, explain: 'x-core' }] : [] } : file
+			);
+			const { sent, options } = fakeFetch([{ status: 200, body: PREVIEW }]);
+			const page = editor(options, { ...INVENTORY, settings });
+			const id = 'setting:pi:defaultTools';
+			page.edit(id, on);
+			await page.preview(id);
+			// The order of modifiers of different tools has no meaning.
+			expect((sent[0].body as { value: string[] }).value.toSorted(), `${JSON.stringify(held)} to ${JSON.stringify(on)}`).toEqual(want.toSorted());
+		}
 	});
 
 	it('uses the confirmed value as the baseline before the inventory reload', async () => {
@@ -218,123 +276,134 @@ describe('Configuratr matrix', () => {
 			{ status: 200, body: { ...PREVIEW, backup: 'backup' } },
 			{ status: 200, body: PREVIEW }
 		]);
-		const open = (data: ConfiguratrInventory) => openDraft(findCell(matrixGroups(data), 'setting:claude:theme'))!;
-		const first = open(INVENTORY);
-		const ready = await checkDraft(withValue(first, 'light'), '', options);
-		const saved = await saveDraft(ready, options);
-		if (!saved.ok || !saved.entry) throw new Error('Expected a confirmed setting');
-		const again = open(withSavedEntry(INVENTORY, saved.entry));
-		expect(again.start).toBe('light');
-		const back = withValue(again, first.start);
-		expect(back.phase).toBe('checking');
-		await checkDraft(back, '', options);
+		const page = editor(options);
+		page.edit(THEME, 'light');
+		await page.preview(THEME);
+		expect((await page.save(THEME))?.ok).toBe(true);
+		expect(openDraft(page.cell(THEME))?.start).toBe('light');
+		page.edit(THEME, 'dark');
+		await page.preview(THEME);
 		expect(sent.at(-1)?.body).toEqual({ ...BODY, value: 'dark' });
 	});
 
-	it('never marks a failed skill saved and keeps its failure when another cell saves', async () => {
+	it('never marks a partial skill save as saved, and keeps its failure through a read and the save of another cell', async () => {
 		const { options } = fakeFetch([
 			{ status: 200, body: PREVIEW },
 			{ status: 200, body: { ...PREVIEW, error: null, failed: ['one'], notDone: [] } },
 			{ status: 200, body: PREVIEW },
 			{ status: 200, body: { ...PREVIEW, backup: 'backup' } }
 		]);
-		const groups = matrixGroups(INVENTORY);
-		const skill = 'skill:skills/one:claude';
-		const theme = 'setting:claude:theme';
-		let notices: SaveNotices = { latest: null, failures: {} };
-		async function save(id: string, value: string | boolean) {
-			const draft = withValue(openDraft(findCell(groups, id))!, value);
-			const result = await saveDraft(await checkDraft(draft, INVENTORY.skillsVersion!, options), options);
-			if (!result.ok) throw new Error('Unexpected refusal');
-			notices = reportSave(notices, id, result, true);
-		}
-		await save(skill, true);
-		expect(savedCell(notices)).toBeNull();
-		await save(theme, 'light');
-		expect(savedCell(notices)?.id).toBe(theme);
-		expect(notices.failures[skill]).toBeDefined();
+		const page = editor(options);
+		page.edit(SKILL, true);
+		await page.preview(SKILL);
+		expect(await page.save(SKILL)).toMatchObject({ ok: true, kind: 'partial' });
+		// Only a read can tell the state of the skill.
+		expect(page.edit(SKILL, false)).toBe(false);
+		page.read()(INVENTORY);
+		page.edit(THEME, 'light');
+		await page.preview(THEME);
+		expect(await page.save(THEME)).toMatchObject({ ok: true, kind: 'saved' });
+		expect(page.record(SKILL).failure?.kind).toBe('partial');
+		expect(page.edit(SKILL, true)).toBe(true);
 	});
 
-	it('cannot edit a cancelled conflict against the old value while Reload is pending', async () => {
+	it('shows an open partial skill save again after a later refusal and a read', async () => {
+		const { options } = fakeFetch([
+			{ status: 200, body: PREVIEW },
+			{ status: 200, body: { ...PREVIEW, error: null, failed: ['one'], notDone: [] } },
+			{ status: 200, body: PREVIEW },
+			{ status: 409, body: { error: { code: 'CONFLICT', message: CONFLICT } } }
+		]);
+		const page = editor(options);
+		for (const kind of ['partial', 'refused']) {
+			page.edit(SKILL, true);
+			await page.preview(SKILL);
+			expect(await page.save(SKILL)).toMatchObject({ kind });
+			page.read()(INVENTORY);
+		}
+		expect(page.record(SKILL).failure?.kind).toBe('partial');
+	});
+
+	it('cannot edit a cancelled conflict against the old value before a read that starts after it', async () => {
 		const { sent, options } = fakeFetch([
 			{ status: 200, body: PREVIEW },
-			{ status: 409, body: { error: { code: 'CONFLICT', message: 'changed' } } },
+			{ status: 409, body: { error: { code: 'CONFLICT', message: CONFLICT } } },
 			{ status: 200, body: PREVIEW }
 		]);
-		const cell = findCell(matrixGroups(INVENTORY), 'setting:claude:theme')!;
-		const ready = await checkDraft(withValue(openDraft(cell)!, 'light'), '', options);
-		const refused = await saveDraft(ready, options);
-		if (refused.ok) throw new Error('Expected a conflict');
-		const held = new Set<string>();
-		holdForRead(held, [refused.draft]);
-		// Cancel removes the draft. The reopened cell still cannot take an edit.
-		expect(editDraft(cell, 'dark', {}, held)).toBeNull();
-		const fresh = findCell(matrixGroups(withSavedEntry(INVENTORY, BODY)), cell.id)!;
-		held.clear();
-		const again = editDraft(fresh, 'dark', {}, held);
-		if (!again) throw new Error('The refreshed cell must accept edits');
-		await checkDraft(again, '', options);
+		const page = editor(options);
+		page.edit(THEME, 'light');
+		await page.preview(THEME);
+		const early = page.read();
+		await page.save(THEME);
+		page.cancel(THEME);
+		expect(page.record(THEME).draft).toBeNull();
+		expect(page.edit(THEME, 'dark')).toBe(false);
+		// The answer of a read from before the conflict can hold the old file.
+		early(INVENTORY);
+		expect(page.edit(THEME, 'dark')).toBe(false);
+		const late = page.read();
+		expect(page.edit(THEME, 'dark')).toBe(false);
+		late(withSavedEntry(INVENTORY, BODY));
+		expect(page.edit(THEME, 'dark')).toBe(true);
+		await page.preview(THEME);
 		expect(sent.at(-1)?.body).toEqual({ ...BODY, value: 'dark' });
 	});
 
 	it('keeps a lost save result unknown through a reverse edit and Cancel until a fresh read', async () => {
-		const start = openDraft(findCell(matrixGroups(INVENTORY), 'setting:claude:theme'))!;
 		for (const answer of [new TypeError('lost answer'), { status: 200, body: {} }, { status: 503, body: {} }]) {
 			const { options } = fakeFetch([{ status: 200, body: PREVIEW }, answer]);
-			const ready = await checkDraft(withValue(start, 'light'), '', options);
-			const result = await saveDraft(ready, options);
-			if (result.ok) throw new Error('The save has no confirmed result');
-			expect(result.draft).toMatchObject({ value: 'light', phase: 'unknown', view: { refused: false, pending: null } });
+			const page = editor(options);
+			page.edit(THEME, 'light');
+			await page.preview(THEME);
+			const early = page.read();
+			expect((await page.save(THEME))?.ok).toBe(false);
 			// Neither editor can reverse the change, even before a read has started.
-			const held = new Set<string>();
-			const { cell } = start;
-			const pending = putDraft({}, result.draft);
-			expect(editDraft(cell, start.value, pending, held)).toBeNull();
-			expect(pending[cell.id].unknown).toBeDefined();
-			const cancelled = dropDraft(pending, cell.id);
-			expect(cancelled[cell.id].draft).toBeUndefined();
-			expect(cancelled[cell.id].unknown).toBeDefined();
-			expect(editDraft(cell, start.value, cancelled, held)).toBeNull();
-
+			expect(page.edit(THEME, 'dark')).toBe(false);
 			const data = withSavedEntry(INVENTORY, BODY);
-			expect(afterRead(cancelled, {}, data)[cell.id].unknown).toBeDefined();
-			const fresh = afterRead(cancelled, pending, data);
-			expect(fresh[cell.id]).toBeUndefined();
-			const groups = matrixGroups(data);
-			expect(editDraft(findCell(groups, cell.id)!, start.value, fresh, held)?.phase).toBe('checking');
-			expect(refreshDraft(result.draft, groups)?.phase).toBe('idle');
+			early(data);
+			expect(page.phase(THEME)).toBe('unknown');
+			expect(page.record(THEME).draft?.value).toBe('light');
+			page.cancel(THEME);
+			expect(page.phase(THEME)).toBe('unknown');
+			expect(page.edit(THEME, 'dark')).toBe(false);
+			page.read()(data);
+			expect(page.edit(THEME, 'dark')).toBe(true);
 		}
 	});
 
 	it('keeps the draft across a reload when the skill path contains #', async () => {
 		const skill = { ...INVENTORY.skills[0], path: 'skills/a#b/k' };
 		const data = { ...INVENTORY, skills: [skill] };
-		const row = matrixGroups(data).flatMap((group) => group.rows).find((one) => one.path === skill.path)!;
-		const draft = withValue(openDraft(row.cells.claude)!, true);
-		const moved = refreshDraft(draft, matrixGroups(data));
-		expect(moved).toMatchObject({ value: true, phase: 'checking' });
 		const { sent, options } = fakeFetch([{ status: 200, body: PREVIEW }]);
-		await checkDraft(moved!, data.skillsVersion!, options);
+		const page = editor(options, data);
+		const id = `skill:${skill.path}:claude`;
+		page.edit(id, true);
+		page.read()(data);
+		await page.preview(id);
 		expect(sent[0].body).toMatchObject({ changes: [{ skill: skill.path, harness: 'claude', on: true }] });
 	});
 
-	it('keeps the draft of the owner after a refused save', async () => {
-		const message = 'The file changed after the preview. Nothing changed; load the page again.';
+	it('keeps the draft of the owner after a refused save, and saves it only after a new preview', async () => {
 		const { sent, options } = fakeFetch([
 			{ status: 200, body: PREVIEW },
-			{ status: 409, body: { error: { code: 'CONFLICT', message } } },
-			{ status: 200, body: { ...PREVIEW, version: 'w'.repeat(64) } }
+			{ status: 409, body: { error: { code: 'CONFLICT', message: CONFLICT } } },
+			{ status: 200, body: { ...PREVIEW, version: 'w'.repeat(64) } },
+			{ status: 200, body: { ...PREVIEW, backup: 'backup' } }
 		]);
-		const start = openDraft(findCell(matrixGroups(INVENTORY), 'setting:claude:theme'))!;
-		const ready = await checkDraft(withValue(start, 'light'), '', options);
-		const refused = await saveDraft(ready, options);
-		expect(refused.ok).toBe(false);
-		if (refused.ok) return;
-		expect(refused.draft).toMatchObject({ value: 'light', phase: 'refused', view: { note: message, pending: null } });
-		// The next preview sends the same value, and only then a save is possible again.
-		const again = await checkDraft(refused.draft, '', options);
+		const page = editor(options);
+		page.edit(THEME, 'light');
+		await page.preview(THEME);
+		expect(await page.save(THEME)).toMatchObject({ ok: false, kind: 'refused', note: CONFLICT });
+		expect(page.record(THEME).draft?.value).toBe('light');
+		expect(await page.save(THEME)).toBeNull();
+		page.read()(INVENTORY);
+		expect(page.record(THEME).draft?.value).toBe('light');
+		expect(await page.save(THEME)).toBeNull();
+		expect(sent).toHaveLength(2);
+		await page.preview(THEME);
 		expect(sent[2].body).toEqual(BODY);
-		expect(again.view?.pending).toEqual({ action: 'save', body: { ...BODY, version: 'w'.repeat(64) } });
+		await page.save(THEME);
+		expect(sent[3].body).toEqual({ ...BODY, version: 'w'.repeat(64) });
 	});
 });
 

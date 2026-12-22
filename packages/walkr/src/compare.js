@@ -200,6 +200,8 @@ function rowOriginText(item) {
 
 function rowState(item) {
   if (isFeedback(item)) {
+    if (item.ended) return "Outcome recorded";
+    if (item.picked) return "Picked";
     if (item.status === "submitted") return "Submitted";
     if (item.pendingExpands > 0) return "Expanding options...";
     if (item.answeredCount > 0) return `${item.answeredCount}/${item.actionableCount} answered`;
@@ -212,6 +214,7 @@ function rowState(item) {
 // The phase of a row for the rail: "waiting" (the owner must answer), "agent" (the agent works on it) or "closed".
 function rowPhase(item) {
   if (isFeedback(item)) {
+    if (item.ended) return "closed";
     if (item.awaitsAgent) return "agent";
     if (item.status === "submitted") return "closed";
     return item.pendingExpands > 0 ? "agent" : "waiting";
@@ -239,7 +242,7 @@ export function matchesQuery(item, query) {
 }
 
 // A submitted Feedback session can still wait for the agent to send another round.
-const mayHaveWaiter = (item) => (isCompare(item) || isFeedback(item)) && (item.status !== "submitted" || rowPhase(item) === "agent");
+const mayHaveWaiter = (item) => rowPhase(item) !== "closed";
 
 /**
  * The controls of one row: Archive in the list, Restore and Delete in the archive. `confirm` (`archive` or `delete`)
@@ -929,8 +932,9 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
   function drawFrameOverlay(entry) {
     if (!entry) return;
     if (entry.scope && entry.overlay && !entry.unreadable) readOption(entry, () => paintFrame(entry));
-    // The dialog lives outside the surface. Follow its target on a redraw, including inner scroll and resize.
-    if (pickrEdit?.entry === entry) positionPickrPop();
+    // The dialog lives outside the surface. Place it again only after a layout change or a scroll, so it stays in place
+    // while the owner types on an animated part.
+    if (pickrEdit?.entry === entry && pickrEdit.placedAt !== layoutKey(entry)) positionPickrPop();
   }
 
   function paintFrame(entry) {
@@ -1257,10 +1261,17 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
     $("pickrPopSave").disabled = !$("pickrPopText").value.trim();
   }
 
+  // The layout around the part: the window, the surface and its zoom. An animation inside the surface changes none of them.
+  function layoutKey(entry) {
+    const r = (entry.isInline ? entry.stage : entry.frame)?.getBoundingClientRect();
+    return [win.innerWidth, win.innerHeight, entry.zoom?.level, r?.left, r?.top, r?.width, r?.height].join("/");
+  }
+
   function positionPickrPop() {
     const pop = $("pickrPop");
     if (!pop || pop.hidden || !pickrEdit) return;
     const { entry, target } = pickrEdit;
+    pickrEdit.placedAt = layoutKey(entry);
     // Place dialog near the target part inside the parent viewport, accounting for frame offset and zoom when framed.
     const er = target && entry?.scope ? readOption(entry, () => (dom.contains(entry.scope, target) ? dom.rect(target) : null)) : null;
     let rect;
@@ -1556,6 +1567,7 @@ export function bootCompare(win, { fetch: fetchImpl = win.fetch.bind(win), refre
       if (pickrLive(entry) && !pickrEdit && pickrActive.optionId === entry.optionId && pickrActive.mx >= 0) {
         hoverAt(pickrActive.mx, pickrActive.my);
       }
+      if (pickrEdit?.entry === entry) pickrEdit.placedAt = null;
       drawFrameOverlay(entry);
     };
 

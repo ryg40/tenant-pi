@@ -66,9 +66,9 @@ def _run_json(argv, timeout):
     return p.returncode, data, raw
 
 
-def hc_command():
-    """The herdr-core CLI: `herdr-core`, else its link `hc`. None when neither is in PATH."""
-    return shutil.which("herdr-core") or shutil.which("hc")
+def hc_command(path=None):
+    """The herdr-core CLI: `herdr-core`, else its link `hc`. None when neither is in PATH (`path`: another PATH)."""
+    return shutil.which("herdr-core", path=path) or shutil.which("hc", path=path)
 
 
 def hc(*args, timeout=30):
@@ -1386,6 +1386,7 @@ def ledger_update(space, change):
                > LEDGER_KEEP_SECONDS]
         for key in old:
             del data["tasks"][key]
+        duty_prune(data, now)
         try:
             write_private(os.path.join(folder, "tasks.json"), data)
         except OSError as exc:
@@ -1394,6 +1395,156 @@ def ledger_update(space, change):
             if re.fullmatch(r"[0-9a-f]{16}", key):
                 shutil.rmtree(os.path.join(folder, "tasks", key), ignore_errors=True)
         return result
+
+
+# ---------------------------------------------------------------------------
+# The duty book: the key `duties` of the ledger file, {name: row}. A duty is one open point of the coordinator: what is
+# open, the next step, and the proof that closes it. It sits beside `tasks`, so a task and its next step go into the
+# file in one write, and a script that does not know the key keeps it. No function deletes an open row. A refused duty
+# raises DutyRefused inside the change of ledger_update: then nothing is written.
+# ---------------------------------------------------------------------------
+DUTY_KINDS = ("step", "decision", "limit", "question", "wait", "lesson", "word")
+DUTY_KEEP_SECONDS = 14 * 86400  # a closed duty leaves the file after this time; an open one never leaves
+DUTY_LIMITS = {"text": 2000, "then": 1000, "until": 200}  # characters
+DUTY_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+class DutyRefused(Exception):
+    """The duty book refuses the change. Nothing was written."""
+
+
+def duty_value(field, value):
+    """The checked text of a field of a duty, or None when the caller gave none."""
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        raise DutyRefused(f"the field {field} is empty")
+    if len(text) > DUTY_LIMITS[field]:
+        raise DutyRefused(f"the field {field} has {len(text)} characters; the limit is {DUTY_LIMITS[field]}")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise DutyRefused(f"the field {field} is not valid UTF-8") from None
+    return text
+
+
+def duty_name(name):
+    if name is not None and not DUTY_NAME.fullmatch(name):
+        raise DutyRefused(f"{name!r} is no duty name: use 1 to 64 letters, digits, dots, hyphens and underscores, and "
+                          "start with a letter or a digit")
+    return name
+
+
+def duty_rows(data):
+    """The sound rows of the duty book of ledger data, without those of duty_damage. A damaged book is refused, so that
+    no write replaces it."""
+    rows = data.get("duties", {})
+    if not isinstance(rows, dict):
+        raise DutyRefused("the duty book in the ledger is damaged: `duties` is not an object of rows")
+    return {name: row for name, row in rows.items() if _sound_duty(name, row)}
+
+
+def _sound_duty(name, row):
+    """True when the row has the ID of its key and each field that a script uses has its type. A missing field counts as
+    none; a list is never null, and a closed row has the time of its close."""
+    def time_ok(at):
+        return type(at) in (int, float) and 0 <= at < 1e11  # a time that a script can calculate with
+    return (isinstance(row, dict) and row.get("id") == name
+            and all(row.get(field) is None or isinstance(row[field], str) for field in ("text", "then", "until"))
+            and all(isinstance(row.get(field, []), list) for field in ("tasks", "history"))
+            and all(isinstance(key, str) for key in row.get("tasks", []))
+            and (row.get("at") is None or time_ok(row["at"]))
+            and (row.get("closed") is None or isinstance(row["closed"], dict) and time_ok(row["closed"].get("at"))))
+
+
+def duty_damage(data):
+    """The names of the damaged rows. Each stays in the file as it is, and no script uses or changes it."""
+    sound = duty_rows(data)
+    return sorted(set(data.get("duties", {})) - set(sound))
+
+
+def duty_open(data, name):
+    """The open row `name`. A name with no row, a closed one or a damaged one is refused."""
+    row = duty_rows(data).get(name)
+    if name in duty_damage(data):
+        raise DutyRefused(f"the duty {name!r} is damaged: repair its row in the ledger file by hand")
+    if row is None:
+        raise DutyRefused(f"no duty {name!r} in the duty book")
+    if row.get("closed"):
+        raise DutyRefused(f"the duty {name!r} is closed; use a new name")
+    return row
+
+
+def duty_writer(me, space):
+    """None when the terminal `me` (an `hc get` record with its address) is a coordinator of `space`, else the cause.
+    The handoff guard is a separate check: before the lock and again under it."""
+    record = core_record(me) or {}
+    if (is_retired(me) or task_role_terminal(me) or record.get("role") != "coordinator"
+            or record.get("workspace_id") != space or (me.get("labels") or {}).get("herdr.space") != space):
+        return (f"only a live coordinator of the space {space} writes a duty, and {me.get('address')} holds no such "
+                "record (init.py writes it for the first coordinator)")
+    return None
+
+
+def duty_add(data, name, kind, text, by, now, then=None, until=None, tasks=()):
+    """Add an open row and return its name. `by`: the pane and its creation time. An existing name is refused."""
+    if kind not in DUTY_KINDS:
+        raise DutyRefused(f"{kind!r} is no duty kind: {', '.join(DUTY_KINDS)}")
+    duty_rows(data)  # a damaged book is refused
+    if duty_name(name) is None:
+        name = f"d-{uuid.uuid4().hex[:10]}"
+    if name in data.get("duties", {}):
+        raise DutyRefused(f"the duty {name!r} exists already")
+    row = {"id": name, "kind": kind, "text": duty_value("text", text), "then": duty_value("then", then),
+           "until": duty_value("until", until), "tasks": list(tasks), "by": by, "at": now, "history": [], "closed": None}
+    if row["text"] is None:
+        raise DutyRefused("a duty needs a text")
+    data.setdefault("duties", {})[name] = row
+    return name
+
+
+def duty_then(row, then, by, now):
+    """Set the next step of an open row. The earlier value goes into `history`, with the time of its replacement."""
+    then = duty_value("then", then)
+    if then is not None and then != row.get("then"):
+        row.setdefault("history", []).append({"field": "then", "value": row.get("then"), "at": now, "by": by})
+        row["then"] = then
+
+
+def duty_task(data, key, name, then, text, by, now):
+    """Join the task `key` to its duty, in the write of the task. Return the row.
+
+    With no name, a task that has one open duty keeps it (a second wait on the task); else a new row starts."""
+    if duty_name(name) is None:
+        mine = [n for n, row in duty_rows(data).items() if not row.get("closed") and key in (row.get("tasks") or ())]
+        name = mine[0] if len(mine) == 1 else None
+    if name is None or name not in duty_rows(data):
+        name = duty_add(data, name, "step", text, by, now, then=then, tasks=[key])
+        return data["duties"][name]
+    row = duty_open(data, name)
+    if key not in row.setdefault("tasks", []):
+        row["tasks"].append(key)
+    duty_then(row, then, by, now)
+    return row
+
+
+def duty_steps(data):
+    """{task key: [(duty name, next step)]} of the open duties that have a next step."""
+    steps = {}
+    for name, row in duty_rows(data).items():
+        for key in (row.get("tasks") or ()) if row.get("then") and not row.get("closed") else ():
+            steps.setdefault(key, []).append((name, row["then"]))
+    return steps
+
+
+def duty_prune(data, now):
+    """Remove each row that was closed more than DUTY_KEEP_SECONDS ago. It runs in each ledger write, so a damaged book
+    or row stays as it is and never stops the write of a task."""
+    rows = data.get("duties")
+    for name, row in list(rows.items()) if isinstance(rows, dict) else ():
+        if _sound_duty(name, row) and row.get("closed") and now - row["closed"]["at"] > DUTY_KEEP_SECONDS:
+            del rows[name]
 
 
 def task_dir(space, key):
@@ -1866,8 +2017,9 @@ def require_handoff_ready(found, script):
         refuse_handoff(refusal, script)
 
 
-def handoff_recheck(found):
-    """handoff_refusal for a fresh read of the calling terminal, for a check under a lock (herdr-core only).
+def handoff_recheck(found, duty_space=None):
+    """handoff_refusal for a fresh read of the calling terminal, for a check under a lock (herdr-core only). With
+    `duty_space`, the fresh read must also show a duty writer of that space (duty_writer).
 
     A read error gets one more read after a short pause. A second error refuses: the caller can be retired now. Both
     reads and the pause share RECHECK_SECONDS, because the caller holds the ledger lock. The marker check uses the
@@ -1882,7 +2034,9 @@ def handoff_recheck(found):
     if state != "ok":
         return "err", ("Cannot verify the handoff: the calling terminal cannot be read. Nothing was changed. "
                        "Stop and check the records.")
-    return handoff_refusal(dict(found, record=live), live=live)
+    refusal = handoff_refusal(dict(found, record=live), live=live)
+    problem = None if refusal or duty_space is None else duty_writer(live, duty_space)
+    return ("err", f"{problem}. Nothing was written.") if problem else refusal
 
 
 def _journal_successor(record, owner, mine, wait=None):

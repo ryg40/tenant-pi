@@ -485,7 +485,8 @@ const peekQuestion = async (address) => {
   return peekOnce(address);
 };
 
-const canReply = (found) => allowQuestionAnswer && canAnswerCard(found, found.question);
+// The item test is here too: servr can still serve a cards module without it.
+const canReply = (found) => allowQuestionAnswer && found.question?.item_stable !== false && canAnswerCard(found, found.question);
 
 // A method switch alone is not a new form. Never carry text to an option-only hook.
 const sameOffer = (found, latest, agent) => found?.question.type === "request.open" && latest?.type === "request.open"
@@ -645,7 +646,7 @@ const sendInboxAnswer = (slot, address, threadHref, found, payload, card) => wit
           && (sessionState === null || sessionState === "blocked")
           && (blockedKind === null || blockedKind === "question")
           && (request ? sameOffer(found, latest, next.agent)
-            : latest?.type === original.type && latest.item === original.item
+            : latest?.type === original.type && latest.item === original.item && latest.item_stable !== false
               && found.session === next.session
               && questionFormKey(latest.questions) === questionFormKey(original.questions));
         if (!stillOpen) {
@@ -726,6 +727,7 @@ const mountInboxCard = (slot, address, threadHref, found) => {
     inline: true,
     address,
     item: found.question.item,
+    itemStable: found.question.item_stable,
     turn: found.question.turn,
     threadHref,
     agent: found.agent,

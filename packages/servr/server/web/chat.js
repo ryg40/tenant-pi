@@ -386,7 +386,7 @@ const DRAW = {
       if (request.element.parentNode !== item) item.replaceChildren(node(lamp), request.element);
       return;
     }
-    const key = JSON.stringify([itemId, questions, session.agent]);
+    const key = JSON.stringify([itemId, questions, session.agent, data.item_stable]);
     if (record && record.card && record.questionsKey === key) {
       record.card.setCanSend(canAnswerNow());
       return;
@@ -396,6 +396,7 @@ const DRAW = {
       inline: false,
       address,
       item: itemId,
+      itemStable: data.item_stable,
       turn: data.turn,
       agent: session.agent,
       remoteMachine,
@@ -1001,7 +1002,9 @@ const sendCommand = (type, fields) => {
 
 const sendQuestionAnswer = (payload, card) => {
   const socket = composer.socket;
-  if (!allowQuestionAnswer || !socket || socket.readyState !== WebSocket.OPEN || !composer.canSend || session.ended) {
+  // As for a request: after a reconnect, only the snapshot of this socket can confirm the item of the card.
+  if (!allowQuestionAnswer || !socket || socket.readyState !== WebSocket.OPEN || !composer.canSend || session.ended
+      || shown?.socket !== socket) {
     card.setOutcome("refused", "the connection is not ready");
     return;
   }

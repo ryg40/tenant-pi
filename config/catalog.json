@@ -370,7 +370,7 @@
       "group": "skills",
       "title": "Artifact uploads",
       "description": "The artifactr skill and command: store an HTML or Markdown file in the artifactr store and get a view link of the artifactr page of servr. It comes with servr.",
-      "when_on": "After a secret scan, a file goes into the store ~/.local/share/tenant-artifactr/store of this computer, with scratch files of the scan. With artifactr setup --remote HOST, it goes over SSH into the store of HOST instead. On the store host, servr can run server/artifactr_thumbnail.py in Bubblewrap to save a static picture for each version. The index shows 15 rows or 12 cards per page. The install writes no configuration, needs no token and starts no server. The view link is confidential. With a retention set by artifactr retention, the server deletes the older artifacts.",
+      "when_on": "After a secret scan, a file goes into the store ~/.local/share/tenant-artifactr/store of this computer, with scratch files of the scan. With artifactr setup --remote HOST, it goes over SSH into the store of HOST instead. On the store host, servr can run server/artifactr_thumbnail.py and an installed Chromium in Bubblewrap, with no network, to save a picture for each version. The index shows 15 rows or 12 cards per page. The install writes no configuration, needs no token and starts no server. The view link is confidential. With a retention set by artifactr retention, the server deletes the older artifacts.",
       "when_off": "Pi does not load the skill. Other ways to publish a file still work.",
       "default": "ask",
       "needs": ["consent"],
@@ -485,6 +485,17 @@
       "default": "on",
       "needs": [],
       "docs": "docs/herdr-setup.md"
+    },
+    {
+      "name": "commandr",
+      "group": "herdr",
+      "title": "Commandr dry run",
+      "description": "List Herdr app questions and see what Commandr would do. It sends no answer and calls no model. --with all leaves it out.",
+      "when_on": "The installer links ~/.local/bin/commandr to the clone. No mode starts. Only commandr pass copies question text into ~/.local/state/commandr. It can read other machines through hc when you configure them.",
+      "when_off": "The installer adds no command. It keeps an existing link and any stored questions.",
+      "default": "off",
+      "needs": ["node24"],
+      "docs": "docs/guides/modules.md#commandr"
     },
     {
       "name": "agy",

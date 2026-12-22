@@ -91,9 +91,8 @@ export const buildQuestionAnswer = (
 
 // The name of a question within its pane and session: its item, which the label, the request and the answer all have.
 // For a tool call with an ID, the bridge makes the item from that ID, and a replay keeps it (a replay can change the
-// turn). For a call with no ID, the bridge makes the item from the turn and a count, and a shorter session file can
-// change it: the page cannot tell the two apart, because a reader takes no part of an ID. Only a request without an
-// item (a permission) has its request ID as its name.
+// turn). A call with no ID has no such name: see unstableItem (inbox.ts). Only a request without an item (a permission)
+// has its request ID as its name.
 export const questionName = (line: Record<string, unknown>) => text(line.item) || text(line.id);
 
 // One question with one form: the key of the input of the owner.
@@ -117,6 +116,7 @@ export type CardOptions = {
 	address?: string;
 	session?: string | null;
 	item?: string;
+	unstable?: boolean;
 	turn?: unknown;
 	threadHref?: string;
 	agent?: string | null;
@@ -133,6 +133,7 @@ export class CardState {
 	readonly request?: QuestionRequest;
 	readonly typed: string[];
 	readonly item: string;
+	private readonly unstable: boolean;
 	readonly session: string | null;
 	readonly address: string;
 	readonly turn: unknown;
@@ -154,6 +155,7 @@ export class CardState {
 	constructor(questions: unknown, options: CardOptions = {}) {
 		this.list = Array.isArray(questions) ? (questions as Question[]).filter((q) => q && typeof q === 'object') : [];
 		this.item = typeof options.item === 'string' ? options.item : '';
+		this.unstable = options.unstable === true;
 		this.address = options.address ?? '';
 		this.session = options.session ?? null;
 		this.turn = options.turn ?? null;
@@ -166,6 +168,7 @@ export class CardState {
 		this.formKey = questionFormKey(this.address, this.session, this.agent, this.offer);
 		this.inputKey = inputKey(this.address, this.session, this.agent, this.offer);
 		this.interactive =
+			!this.unstable &&
 			(this.request !== undefined || (isClaudeAgent(this.agent) && this.item !== '')) &&
 			options.canSend === true &&
 			isQuestionFormSupported(this.list) &&
@@ -193,7 +196,7 @@ export class CardState {
 
 	get readOnlyNote(): string {
 		if (this.remoteHost) return `Answer in the terminal on ${this.remoteHost}`;
-		return isPiAgent(this.agent)
+		return isPiAgent(this.agent) && !this.unstable
 			? 'Read-only on the phone: answer this Pi question on the desktop.'
 			: 'Read-only: answer in the terminal.';
 	}

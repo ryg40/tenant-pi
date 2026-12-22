@@ -274,8 +274,11 @@ In Pi, `herdr_spawn` stays.
 
 ```bash
 python3 $S/delegate.py --harness <harness> --role <role> --model <name> --thinking <level> --cwd "$PWD" \
-  --task <task-file> --result <result-file> --timeout 3600 [--notes <NOTES.md>]
+  --task <task-file> --result <result-file> --timeout 3600 [--notes <NOTES.md>] \
+  --then '<what you do after the result>' [--duty <name>]
 ```
+
+`--then` and `--duty` write the next step into the duty book (B2).
 <!-- /edition:full -->
 
 While the free review of a coordinator is on (`/free-review`), each review run
@@ -311,6 +314,8 @@ Otherwise, run each `watch.py --task <key> --space <space> --wait-only --handoff
 - In `agy`, use one background `run_command` call per command with `BypassSandbox` set to true. Keep the absolute script path. Use no shell variable or command chain. <!-- edition:full-line -->
 - In Claude Code, run each command as it is with the Bash tool and `run_in_background: true`, with no `nohup` and no `&`. <!-- edition:full-line -->
 
+In Claude Code and agy, one background command waits for all open tasks of the space: `python3 <absolute path>/watch.py --follow`. It ends when a task has a reply, is blocked or is past its deadline, and prints the next step of each such task. Then collect, and start the command of its last line: its `--seen` list keeps the blocked tasks that it told quiet until a new attempt, a new outcome or another needed step. After a handoff, also run the `--handoff` commands above: `--follow` only reads, and only they resume a wait whose watcher ended with the old pane. <!-- edition:full-line -->
+
 When a task pane ends or disappears, collect still returns its saved reply or completed result file. Acknowledgment still applies. A shared result path or an uncertain send needs your decision. Collect names each empty row it stops after its watcher ends. A failed lookup does not prove the pane has gone.
 
 To wait again on a blocked task: in Pi `herdr_watch_start` with `wait_only: true` and the new `timeout_seconds`; else `watch.py --register --pane <pane> --wait-only --timeout <seconds>`, then `watch.py --task <key> --space <space> --wait-only` in the background. A turn whose task is collected or stopped gets no new wait. A task whose send was refused gets no wait: send the prompt again, as a new task. Stop a task with `herdr_watch_stop` or `watch.py --stop <key>`. On macOS, `--stop` lets the watcher finish or time out, and `--collect` skips any late reply.
@@ -321,6 +326,23 @@ A coordinator that the owner starts by hand takes over the tasks of an ended coo
 2. Start the new agent in a fresh terminal in the coordinator tab of the same space, with no task name and no role label.
 3. Run `python3 $S/init.py`. Its output shows `"role": "coordinator"`. With another role, a coordinator of the space is still live: end it and run `init.py` again.
 4. Collect (`herdr_collect`, or `watch.py --collect` and its `--ack` line) until no ready reply remains. Done: no task of the old coordinator is in the blocked group with the cause "not the owner".
+
+### B2. Duty book
+
+A duty is one open point of the coordinator: what is open, the next step, and the proof that closes it. The duties of a space are in its task ledger file, so they need a terminal of the Herdr app.
+
+At each task start, give the next step after the result: `then` of `herdr_spawn` or `herdr_watch_start` in Pi.
+In Claude Code and agy, give `--then '<next step>'` to `delegate.py`. Use single quotes, and no `$` and no backtick in the text. <!-- edition:full-line -->
+The task and its duty go into the ledger in one write. Give the same `duty` name to the tasks of one round, for example three reviewers: they get one row. Collect shows the next step beside the finished reply. The duty stays open after the collect.
+
+```bash
+python3 $S/duty.py list                                   # the open rows; with a name, the whole row
+python3 $S/duty.py add --kind decision --text '<text>'    # also: limit, question, wait, lesson, word, step
+python3 $S/duty.py then <name> '<new next step>'
+python3 $S/duty.py close <name> --proof commit:<sha> --repo <path>   # or result:<path>, word:<name>, row:<name>
+```
+
+Close a duty when its next step is done, not when its task is collected. Without a proof that exists, the close is refused. `row:<name>` names another open row that replaces this one. `duty.py --help` has the rest.
 
 ## Rules from observed failures
 

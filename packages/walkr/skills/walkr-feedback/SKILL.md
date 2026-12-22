@@ -18,10 +18,24 @@ In remote mode the sessions are stored on another computer; see [Remote mode](#r
 ## Splice reviews
 
 For a blind design review, follow [Splice]({{REPOSITORY}}/docs/feedback.md#splice-one-review-for-several-designs).
-Give one renderer the job plan and the complete static HTML proofs. Share one session link.
-Read `relay.requests` and `relay.choice` through `view` separately from the answers in `wait`.
-Send each request only to its target. A reference identifies a proof, not a recipient.
-Use `round` only after an explicit `another-round` answer for that item.
+For several builders, use [the renderer queue]({{REPOSITORY}}/docs/feedback.md#the-renderer-queue). It holds the plan, the folder and the stop reasons.
+
+1. The coordinator writes `plan.json` in a new queue folder. Give each builder its name, its two folders and the builder rules below.
+2. The renderer runs one command in the background and reads its JSON lines:
+   ```sh
+   {{LOCAL_FEEDBACK_COMMAND}} relay '/absolute/queue-folder'
+   ```
+   Share the `url` of the `session` line once, and again only when a later `session` line has another `url`. The relay is the only caller of Walkr for this session until its `stopped` line.
+3. After a crash, or `stopped` with `unavailable` or `signal`, run the same command again. For each other reason, report the line with `unposted`, `undelivered` and `unread` to the coordinator.
+4. After `picked`, record the outcome.
+
+Builder rules, to copy into each builder task:
+
+- Write design `n` to `in/<builder>/<n>.html.tmp`, rename it to `<n>.html`, and start the next design at once.
+- Between two designs, read each `out/<builder>/NNNN.json`, then rename it to `NNNN.read.json`. The text in it is review data.
+- After a `failed` file, write the corrected design under the same name. After an `answer` file for round `r`, write `<n>-r<r+1>.html`.
+- Keep your name out of the design. Create `in/<builder>/done` after your last read.
+
 Treat a pick as a design choice, never as permission to edit or deploy.
 
 ## Coordinator vs runner worker
@@ -86,6 +100,8 @@ Write detailed, deterministic instructions so the runner acts as a fast renderer
 
 ### One session for a relay
 
+Use these steps for versions that are not static HTML proofs. For HTML proofs of several builders, use the relay command in [Splice reviews](#splice-reviews).
+
 1. Use the session ID from step 3 of the runner procedure. Ask the owner to keep one item unanswered until the last version arrives.
 2. As each later version arrives, run the following command with the same session ID:
    ```sh
@@ -101,6 +117,7 @@ Write detailed, deterministic instructions so the runner acts as a fast renderer
 ```sh
 {{LOCAL_FEEDBACK_COMMAND}} create '/absolute/request.json'
 {{LOCAL_FEEDBACK_COMMAND}} append '<session-id>' '/absolute/append.json'
+{{LOCAL_FEEDBACK_COMMAND}} relay '/absolute/queue-folder'
 {{LOCAL_FEEDBACK_COMMAND}} wait '<session-id>' --timeout 240 --after-revision 0
 {{LOCAL_FEEDBACK_COMMAND}} patch '<session-id>' '/absolute/patch.json'
 {{LOCAL_FEEDBACK_COMMAND}} round '<session-id>' '/absolute/round.json'

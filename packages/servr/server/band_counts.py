@@ -167,10 +167,13 @@ def feedback_waiting(name, doc):
     """{'waiting': bool} of one Feedback record, or None for a record that is not one. It waits for the owner while
     it is open or partial, unless it waits for the agent: an answer that no agent read yet, an item that waits for
     its next round in a session with no outcome, or a pending Expand request (summary and pendingExpandsOf of
-    packages/walkr/src/feedback-store.js)."""
+    packages/walkr/src/feedback-store.js). A Splice session (`relay`) with an outcome is closed, and with a pick
+    (`choice`) it waits for the agent."""
     if not isinstance(doc, dict) or doc.get('sessionId') != name:
         return None
-    if doc.get('status') not in ('open', 'partial'):
+    relay = doc.get('relay')
+    if doc.get('status') not in ('open', 'partial') or relay and doc.get('outcome') \
+            or isinstance(relay, dict) and relay.get('choice'):
         return {'waiting': False}
     raw_items = doc.get('items')
     if raw_items is not None and not isinstance(raw_items, list):

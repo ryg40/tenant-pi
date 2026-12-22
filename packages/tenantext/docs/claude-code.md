@@ -2,7 +2,7 @@
 
 Full edition only. This page is the Claude Code part of [the tenantext package](../README.md): its plugin, the `tenant-claude` permission profile, the panel above the prompt, the reply colors and the status line.
 
-`claude-code/` holds a Claude Code plugin. It applies the same rule block and ships `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator`, `/tenantext:free-review` and [the panel above the prompt](#claude-code-panel). After a build, it also carries the skills that `config/manifest.json` of the kit declares for this package. Claude Code has no per-turn system prompt hook, so the delivery of the rules differs:
+`claude-code/` holds a Claude Code plugin. It applies the same rule block and ships `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator`, `/tenantext:free-review`, `/tenantext:carried-goal` and [the panel above the prompt](#claude-code-panel). After a build, it also carries the skills that `config/manifest.json` of the kit declares for this package. Claude Code has no per-turn system prompt hook, so the delivery of the rules differs:
 
 | Pi extension | Claude Code plugin |
 | --- | --- |
@@ -16,7 +16,7 @@ The marketplace manifest is `packages/tenantext/.claude-plugin/marketplace.json`
 Its plugin source is the sibling `claude-code/` directory inside this package.
 
 The skill links that the kit `install.sh` writes into `~/.claude/skills` are the default form of these skills in Claude Code.
-The plugin is for the `SessionStart` hook, the full edition's `Stop` reminder, `/ste`, `/bash-mode`, `/claude-mode`, `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator`, `/tenantext:free-review` and the panel.
+The plugin is for the `SessionStart` hook, the full edition's `Stop` reminder, `/ste`, `/bash-mode`, `/claude-mode`, `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator`, `/tenantext:free-review`, the carried goal and the panel.
 When you have the links, skip the skill build: with both forms, Claude Code lists each skill twice, as `<name>` and as `tenantext:<name>`.
 The plugin skills are for a host that does not keep the kit clone, because the links point into the clone.
 
@@ -162,10 +162,11 @@ Not verified: a live slash invocation, classifier behavior, native bypass accept
 
 The plugin also holds a mod of Claude Code: the module `claude-code/hooks/panel.tsx`, named under `modules` in `hooks/hooks.json`. It draws one panel above the prompt, with these rows in this order:
 
-1. The watch row, only while `ask.py` or `watch.py` of the herdr skill waits on another pane for this pane, for example `watch: tenant-pi/worker1 12m`. With more than three waits, it gives the count and the longest time. In a Herdr pane, the panel reads the record folder of the pane when the session starts and then every 10 seconds. Outside a Herdr pane, it reads nothing. See [the watch row](herdr-watch.md#the-watch-row).
-2. The effort switch, `effort: <level> (alt+e)`. alt+e or `ctrl+x e` sets the next level of `low`, `medium`, `high`, `xhigh` and `max`, then `low` again. Each press runs `/effort <level>`. Claude Code saves `low` to `xhigh` as the default of the model for new sessions, and keeps `max` for this session only.
+1. The row of a carried goal, `◎ /goal active (1h)` or `◎ /goal paused (1h)`, only while the record of a space goal names the terminal of this session as its holder: a coordinator handoff gave it the goal (see [the module guide](../../../docs/guides/modules.md)). The time is the time since the owner set the goal. The panel reads the record files at the period of the watch row and runs no `hc`.
+2. The watch row, only while `ask.py` or `watch.py` of the herdr skill waits on another pane for this pane, for example `watch: tenant-pi/worker1 12m`. With more than three waits, it gives the count and the longest time. In a Herdr pane, the panel reads the record folder of the pane when the session starts and then every 10 seconds. Outside a Herdr pane, it reads nothing. See [the watch row](herdr-watch.md#the-watch-row).
+3. The effort switch, `effort: <level> (alt+e)`. alt+e or `ctrl+x e` sets the next level of `low`, `medium`, `high`, `xhigh` and `max`, then `low` again. Each press runs `/effort <level>`. Claude Code saves `low` to `xhigh` as the default of the model for new sessions, and keeps `max` for this session only.
 
-The rules of the watch row are in `shared/watch-row.ts` (the plugin keeps a byte-equal copy in `claude-code/hooks/watch-row.ts`), a module without `$` and without Node. A test gives it the records of a folder and compares its text with `watchLine()` of the `agy` status line.
+The rules of the goal row are in `shared/goal-row.ts`, which Pi and the `agy` status line also use. The rules of the watch row are in `shared/watch-row.ts`. The plugin keeps a byte-equal copy of each in `claude-code/hooks/`. Each is a module without `$` and without Node. A test gives it the records of a folder and compares its text with `watchLine()` of the `agy` status line.
 
 The effort switch is a button that takes the keys of the engine action `app:toggleDiffPreSession`. That action has no key by default and no handler at the prompt. So the keys work only after a binding in `<claude-dir>/keybindings.json`. The installer of the [status line](#claude-code-status-line) adds the bindings:
 
@@ -262,7 +263,7 @@ Environment variables:
 | Variable | Effect |
 | --- | --- |
 | `PI_FOOTER_TENANTEXT` | Tenantext package root (default: `../..` from the real path of the script) |
-| `PI_FOOTER_PROFILE` | Pi profile folder for quota rows (default: `~/.pi/profiles/tenant-pi` when it is a folder, else `~/.pi/profiles/tenant-pi-full` of an older install). `PI_CODING_AGENT_DIR` does not select it |
+| `PI_FOOTER_PROFILE` | Pi profile folder for quota rows (default: `~/.pi/profiles/tenant-pi` when it is a folder, else `~/.pi/profiles/tenant-pi-full` of an older install, else `~/.pi/profiles/main`). `PI_CODING_AGENT_DIR` does not select it |
 | `PI_FOOTER_CODEX_POLL` | Codex poll period in seconds (default: `300`, minimum `60`) |
 | `PI_FOOTER_THEME` | `light` or `dark` (default: Claude Code `theme` setting) |
 | `PI_FOOTER_WIDTH` | Fixed row width in columns (default: terminal width minus `PI_FOOTER_MARGIN`) |
@@ -293,7 +294,7 @@ Files:
 | --- | --- |
 | `.claude-plugin/marketplace.json` | Marketplace manifest at the package root (`packages/tenantext`) |
 | `claude-code/.claude-plugin/plugin.json` | Plugin manifest |
-| `claude-code/hooks/hooks.json` | `modules`: the panel module `panel.tsx`. `SessionStart` hooks, matcher `startup\|resume\|clear\|compact` (Simplified English injection, detached Travelr session job launcher, and the script rule of bash-mode while it is on); `PreToolUse` hooks for `Bash` (command rules) and for the tools of bash-mode; one synchronous `Stop` hook for the optional dummies reminder and the opt-in owner-task rail; `UserPromptSubmit` for the rail |
+| `claude-code/hooks/hooks.json` | `modules`: the panel module `panel.tsx`. `SessionStart` hooks, matcher `startup\|resume\|clear\|compact` (Simplified English injection, detached Travelr session job launcher, and the script rule of bash-mode while it is on); `PreToolUse` hooks for `Bash` (command rules) and for the tools of bash-mode; one synchronous `Stop` hook for the optional dummies reminder and the opt-in owner-task rail; `UserPromptSubmit` for the rail; a `Stop` and a `UserPromptSubmit` hook for the carried goal (`goal-carry.mjs`) |
 | `claude-code/scripts/end-turn-dialog.mjs` | Passes the action lines without context bullets to the coordinator for `AskUserQuestion`. The same reminder asks for missing Owner bullets once. When each row has a condition that does not start with "Before", it sends only that request. It sends none while the last goal entry in the last 8 MiB of the transcript holds an open `/goal`. `TENANTEXT_END_TURN_DIALOG=off` disables the reminder. `strict` sends it for each report with rows, also with conditions or an open goal. |
 | `claude-code/scripts/owner-popup-hook.mjs` | Checks the optional reminder before sending an allowed stop to the rail (`owner-popup/`). `~/.config/owner-popup/settings.json` enables the rail. |
 | `claude-code/scripts/session-start.mjs` | Emits the rule block as `additionalContext`, records the run, exits 0 on every path |
@@ -303,7 +304,8 @@ Files:
 | `claude-code/scripts/claude-mode.mjs` | Controller used by the user-only `/claude-mode` command |
 | `claude-code/bin/tenant-claude.mjs` | Separate shell selection and launch actions |
 | `claude-code/install-launcher.mjs` | Standalone, collision-preserving launcher installation. `--account` links `claude-account` and `codex-account`. `--slots` links `claude1`, `claude2` and `claude3` |
-| `claude-code/hooks/panel.tsx` | The panel above the prompt: the watch row and the effort switch |
+| `claude-code/hooks/panel.tsx` | The panel above the prompt: the row of a carried goal, the watch row and the effort switch |
+| `claude-code/hooks/goal-row.ts` | Copy of `shared/goal-row.ts`, the text of the goal row and the row of a carried goal, without `$` and without Node. A test asserts the two are identical |
 | `claude-code/hooks/watch-row.ts` | Copy of `shared/watch-row.ts`, the rules of the watch row, without `$` and without Node. A test asserts the two are identical |
 | `claude-code/install-statusline.mjs` | Standalone opt-in installer (`plan`, `apply`, `remove`) for the Claude Code `statusLine` key in `settings.json` and the panel keys in `keybindings.json`, each with backup and ownership record |
 | `claude-code/scripts/statusline-pi-footer.mjs` | Claude Code `statusLine` script rendering `extensions/ops-footer` and caching context window metadata in `session-<id>.json` |
@@ -313,10 +315,12 @@ Files:
 | `claude-code/scripts/claude-accounts.mjs` | Copy of `shared/claude-accounts.mjs`, for the launchers and installers of the plugin. A test asserts the two are identical |
 | `claude-code/scripts/pre-tool-use.mjs` | `PreToolUse` hook for `Bash`. Denies a command that matches a rule, and allows the call on every failure |
 | `claude-code/scripts/bash-mode.mjs` | Backs `/bash-mode`, its `PreToolUse` hook (`bash-mode.mjs hook`) and its `SessionStart` hook (`bash-mode.mjs session-start`). A hook prints `{}` on every failure |
+| `claude-code/scripts/goal-carry.mjs` | The carried goal of a coordinator after a handoff. `goal-carry.mjs stop` holds the goal of the space with the rules of `extensions/goal` (`extensions/goal/carry.ts`); `goal-carry.mjs prompt` applies a typed `/tenantext:carried-goal` word and a typed `/goal` line. It finds `carry.ts` in the kit clone through the link `~/.claude/skills/herdr`. A hook prints `{}` on every failure |
 | `claude-code/scripts/bash-mode-rules.mjs` | Copy of `shared/bash-mode-rules.mjs`, for the cached plugin. A test asserts the two are identical |
 | `claude-code/scripts/command-rules.mjs` | Copy of `shared/command-rules.mjs`, for the cached plugin. A test asserts the two are identical |
 | `claude-code/scripts/rules.mjs` | Copy of `src/rules.ts`. A test asserts the two blocks are identical |
 | `claude-code/commands/spawn_agent.md` | Backs `/tenantext:spawn_agent` in Claude Code. Copy of `shared/commands/spawn_agent.md`; a test asserts the two are identical |
 | `claude-code/commands/handoff_coordinator.md` | Backs `/tenantext:handoff_coordinator` in Claude Code. Copy of `shared/commands/handoff_coordinator.md`; a test asserts the two are identical |
 | `claude-code/commands/free-review.md` | Backs `/tenantext:free-review` in Claude Code. Copy of `shared/commands/free-review.md`; a test asserts the two are identical |
+| `claude-code/commands/carried-goal.md` | Backs `/tenantext:carried-goal status\|pause\|resume\|clear` in Claude Code. The prompt hook of `goal-carry.mjs` applies the word; the model changes nothing |
 | `claude-code/build-skills.py` | Builds the generated `claude-code/skills/` from the skills that the kit manifest declares, with the licence texts |

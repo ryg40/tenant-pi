@@ -70,6 +70,7 @@ export type Group = { id: string; title: string; note: string; sub: boolean; row
 export const LOCKS = {
 	local: 'Edits work only on the local address of Servr.',
 	code: 'This key names code that the harness loads at its next start. This page does not write it.',
+	noControl: 'This page has no control for this key.',
 	module: 'The installer of the kit turns a module on or off. This page has no write for it.',
 	noState: 'The server gave no state for this cell.'
 } as const;
@@ -92,13 +93,15 @@ const heldTools = (value: unknown) => (Array.isArray(value) ? texts(value) : nul
 // ---------------------------------------------------------------------------
 // `keys`: the key of the row in the settings file of each harness that has it. A harness outside the edition has no
 // file in the answer, so its key gives no cell.
-type SettingRow = { id: string; label: string; keys: Partial<Record<Harness, string>>; compare?: boolean };
-// `compare`: the harnesses take the same words, so two different values are a difference. A model name is not: each
+type SettingRow = { id: string; label: string; keys: Partial<Record<Harness, string>>; compare?: (value: string) => string };
+// `compare`: the common meaning of a value, so two different meanings are a difference. A model name has none: each
 // harness has its own names.
+// Pi has no color-blind and no ANSI variant of a theme, and it calls the theme of the system `system`, not `auto`.
+const themeOf = (value: string) => (value === 'system' ? 'auto' : value.replace(/-(daltonized|ansi)$/, ''));
 const SETTING_ROWS: readonly SettingRow[] = [
 	{ id: 'model', label: 'model / defaultModel', keys: { pi: 'defaultModel', claude: 'model', agy: 'model' } },
 	{ id: 'defaultProvider', label: 'defaultProvider', keys: { pi: 'defaultProvider' } },
-	{ id: 'theme', label: 'theme', keys: { pi: 'theme', claude: 'theme' }, compare: true },
+	{ id: 'theme', label: 'theme', keys: { pi: 'theme', claude: 'theme' }, compare: themeOf },
 	{ id: 'defaultThinkingLevel', label: 'defaultThinkingLevel', keys: { pi: 'defaultThinkingLevel' } },
 	{ id: 'alwaysThinkingEnabled', label: 'alwaysThinkingEnabled', keys: { claude: 'alwaysThinkingEnabled' } },
 	{ id: 'showTurnDuration', label: 'showTurnDuration', keys: { claude: 'showTurnDuration' } },
@@ -110,6 +113,8 @@ const SETTING_ROWS: readonly SettingRow[] = [
 	{ id: 'extensions', label: 'extensions', keys: { pi: 'extensions' } },
 	{ id: 'skills', label: 'skills (raw list)', keys: { pi: 'skills' } }
 ];
+// The keys that name code (READ_ONLY of server/configuratr_page.py). Another read-only key gets a neutral reason.
+const CODE_KEYS: readonly string[] = ['packages', 'extensions', 'skills', 'enabledPlugins'];
 const UNITS: Record<string, string> = {
 	enabledModels: 'model',
 	modelThinkingLevels: 'level',
@@ -166,13 +171,14 @@ function controlOf(control: ConfiguratrControl, value: unknown, levels: readonly
 function settingAccess(
 	data: ConfiguratrInventory,
 	file: ConfiguratrSettingsFile,
+	key: string,
 	control: ConfiguratrControl | undefined,
 	value: unknown
 ): Access {
 	if (!data.edit || !file.controls) return lock(LOCKS.local);
 	if (file.state !== 'ok') return lock(`The file ${file.path} is ${file.state}.`);
 	const found = control ? controlOf(control, value, data.choices?.levels ?? []) : null;
-	if (!control || !found) return lock(LOCKS.code);
+	if (!control || !found) return lock(CODE_KEYS.includes(key) ? LOCKS.code : LOCKS.noControl);
 	return { kind: 'edit', control: found, write: { to: 'entry', file: file.harness, key: control.key } };
 }
 
@@ -194,6 +200,8 @@ function settingRows(data: ConfiguratrInventory): Row[] {
 			if (!key || !file) return null;
 			const control = file.controls?.find((one) => one.key === key);
 			const held = file.keys.find((one) => one.key === key);
+			// The controls name each key that the server knows. The public answer has none: a missing key is unset there.
+			if (file.controls && !control && !held) return null;
 			// Pi filters out non-string tools. A present but malformed key selects none, not the defaults.
 			const value = key === 'defaultTools' && held ? texts(held.value) : (held?.value ?? null);
 			const about = held?.explain ?? control?.explain;
@@ -206,7 +214,7 @@ function settingRows(data: ConfiguratrInventory): Row[] {
 				where: `${file.path}: ${key}`,
 				value,
 				...shortValue(key, value),
-				access: settingAccess(data, file, control, value)
+				access: settingAccess(data, file, key, control, value)
 			};
 		};
 		const cells = eachHarness(data, cell);
@@ -223,7 +231,7 @@ function settingRows(data: ConfiguratrInventory): Row[] {
 					: '',
 			cells,
 			shared: null,
-			differs: spec.compare === true && new Set(set.map((one) => one?.text)).size > 1,
+			differs: !!spec.compare && new Set(set.map((one) => spec.compare?.(one?.text ?? ''))).size > 1,
 			facts: [],
 			explain,
 			raw
@@ -291,8 +299,13 @@ function roleRows(data: ConfiguratrInventory): Row[] {
 	const file = data.modelsFile;
 	const entries = new Map(herdrEntries(data).map((entry) => [entry.entry, entry]));
 	const choices = data.choices;
+	// The guide of the server for its rows, or without a row the Herdr guide of the catalog.
+	const guide = data.models.find((one) => one.source.startsWith('Herdr'))?.explain
+		?? data.explanations.find(({ id }) => id.startsWith('x-herdr'))?.id;
 	const cell = (entry: string, who: string, slot: boolean, known: boolean): Cell => {
 		const held = entries.get(entry);
+		// The entry of a role names its harness. The file and the answer hold it only for a slot.
+		const fixed = entry.slice(entry.lastIndexOf('.') + 1);
 		const access: Access =
 			!data.edit || !choices
 				? lock(LOCKS.local)
@@ -302,7 +315,7 @@ function roleRows(data: ConfiguratrInventory): Row[] {
 						? lock('This page writes only the roles and the harnesses of the Herdr skill.')
 						: {
 								kind: 'edit',
-								control: { kind: 'role', levels: choices.levels, harness: slot ? choices.herdrHarnesses : entry.split('.')[1] },
+								control: { kind: 'role', levels: choices.levels, harness: slot ? choices.herdrHarnesses : fixed },
 								write: { to: 'entry', file: 'herdr', key: 'roles', entry }
 							};
 		const label = slot && held?.harness ? (data.harnessLabels[held.harness] ?? held.harness) : '';
@@ -311,7 +324,7 @@ function roleRows(data: ConfiguratrInventory): Row[] {
 			who,
 			name: `Herdr ${entry}`,
 			where: `${file.path}: ${entry}`,
-			value: held ? { harness: held.harness ?? '', model: held.model ?? '', thinking: held.thinking ?? '' } : null,
+			value: held ? { harness: slot ? (held.harness ?? '') : fixed, model: held.model ?? '', thinking: held.thinking ?? '' } : null,
 			text: held ? [label, held.model ?? 'no model'].filter(Boolean).join(': ') : 'unset',
 			unit: held?.thinking ?? '',
 			look: held ? 'value' : 'none',
@@ -327,7 +340,7 @@ function roleRows(data: ConfiguratrInventory): Row[] {
 		...part,
 		differs: false,
 		facts: [],
-		explain: data.models.find((one) => one.source.startsWith('Herdr'))?.explain ? ['x-herdr'] : [],
+		explain: guide ? [guide] : [],
 		raw: Object.fromEntries(
 			[...entries.values()].filter((one) => one.entry === id || one.entry.startsWith(`${id}.`)).map((one) => [one.entry, one])
 		)

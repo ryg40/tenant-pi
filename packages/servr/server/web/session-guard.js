@@ -26,6 +26,20 @@
   // document inert, also while the page is hidden. So the line of a failed check shows in a modal dialog of its own,
   // above it. After a good check that dialog is usable again.
   let notice;
+  // The last focused control of a dialog of the page. A hidden control loses the focus, so the notice cannot give it
+  // back.
+  let last;
+
+  // After a good check: the focus goes back into the dialog that is still open. When its last control is gone or
+  // disabled, the first control that takes the focus gets it.
+  function focusDialog() {
+    if (!last?.dialog.open) return;
+    const others = last.dialog.querySelectorAll("button, input, select, textarea, a[href], summary, [tabindex='0']");
+    for (const control of [last.control, ...others]) {
+      control.focus({ preventScroll: true });
+      if (document.activeElement === control) return;
+    }
+  }
 
   function showRetry(on) {
     retry.hidden = !on;
@@ -83,9 +97,16 @@
     page.hidden = false;
     showTitle();
     showRetry(false);
+    focusDialog();
     if (y != null) scrollTo({ top: y, behavior: "instant" });
   }
 
+  window.addEventListener("focusin", (event) => {
+    const control = event.target;
+    const dialog = control.closest("dialog");
+    if (dialog && dialog === notice) return;
+    last = dialog ? { dialog, control } : null;
+  });
   // A close request (Escape) can close the dialog below the notice too: a browser closes the dialogs that opened with
   // no user action as one group. So Escape closes nothing while the notice is open, and no handler of the hidden page
   // gets it.

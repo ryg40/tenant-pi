@@ -60,6 +60,10 @@ NO_PHONE = 'the phone parts are not in this edition'
 
 HEALTH_WAIT = 30
 STOP_WAIT = 10
+# The program of the live Walkr server of this clone (packages/walkr/src/local-server.js starts it).
+WALKR_ENTRY = Path(os.path.realpath(__file__)).parents[4] / 'walkr/src/server-entry.js'
+# The file name of a Node program. A system can add the version: node-22 (Fedora), nodejs, node22.
+NODE_NAME = r'node(?:js)?(?:-?v?\d+(?:\.\d+)*)?'
 
 
 # ---------------------------------------------------------------------------
@@ -616,55 +620,122 @@ def cmd_off(args):
         # The live Walkr server is a part of the one local web app, so off stops it too. --keep-walkr leaves it: a
         # walkr-compare wait that runs now then goes on.
         if args.keep_walkr:
-            if walkr_front.socket_state() == 'open':
+            if walkr_front.socket_state() == 'open' or walkr_runs():
                 print('walkr: a live Walkr server still runs; --keep-walkr leaves it')
         else:
-            walkr = stop_walkr()
+            walkr, note = stop_walkr()
             if walkr == 'stopped':
-                print('walkr: stopped the live Walkr server; the saved sessions stay, and the next walkr-compare '
-                      'command starts a new server')
+                print(f'walkr: stopped the live Walkr server ({note}); the saved sessions stay, and the next '
+                      'walkr-compare command starts a new server')
             elif walkr == 'unproven':
-                print('walkr: cannot prove the listener belongs to your Walkr server; leaving it running. '
-                      'Stop it manually if needed.')
+                print('walkr: no signal sent; ' + note)
             elif walkr == 'left':
-                print(f'walkr: the live Walkr server did not stop in {STOP_WAIT} s', file=sys.stderr)
+                print(f'walkr: the live Walkr server ({note}) did not stop in {STOP_WAIT} s', file=sys.stderr)
                 left = 1
         print(f'off: stopped {stopped} local server' + ('' if stopped == 1 else 's'))
         return 3 if left else 0
 
 
-def stop_walkr():
-    """Stop only a current Walkr process that owns all listeners of its recorded port."""
-    record = walkr_front.read_record(protocol=True, private=True)
-    if record is None:
-        return 'unproven' if os.path.lexists(walkr_front.record_path()) else None
-    port, pid, protocol = record
-    if not valid_pid(pid) or not walkr_front.current(protocol):
-        return 'unproven'
-    if not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
-        return 'unproven'
-    try:
-        # Pin the process before checking its sockets. PID reuse cannot redirect the signal.
-        fd = os.pidfd_open(pid)
-        try:
-            owner = local_sockets.listener_owner(port, pid)
-            if owner == 'absent':
-                return None
-            if owner != 'owned' or not walkr_front.probe(port, pid):
-                return 'unproven'
-            signal.pidfd_send_signal(fd, signal.SIGTERM)
-        finally:
-            os.close(fd)
-    except ProcessLookupError:
+def walkr_command(pid):
+    """(command, kind) of the process `pid`, or None when the system gives no command line. `kind` is 'clone' when
+    this user runs `node <this clone>/packages/walkr/src/server-entry.js` with no other argument (the command of
+    local-server.js), 'walkr' when it is that command with the absolute path of another clone, 'unclear' when the
+    command only looks like a Walkr server, else 'other'. Only an exact list of these two words proves a Walkr server:
+    the text of `ps` does not show where a path begins and ends, and another program can have the same last argument."""
+    facts = migrate_lib.process_facts(pid)
+    if facts is None:
         return None
-    except (OSError, OverflowError):
-        return 'unproven'
+    uids, words, exact = facts
+    if not exact and (arguments := migrate_lib.mac_arguments(pid)):
+        words, exact = arguments, True
+    command = ' '.join(words)
+    tail = '/packages/walkr/src/server-entry.js'
+    if any(uid != os.getuid() for uid in uids):
+        kind = 'other'
+    elif not exact:
+        kind = 'unclear' if re.match(rf'(?:.*/)?{NODE_NAME} .*{re.escape(tail)}$', command) else 'other'
+    elif len(words) < 2 or not re.fullmatch(NODE_NAME, os.path.basename(words[0])):
+        kind = 'other'
+    elif words[1:] == [str(WALKR_ENTRY)]:
+        kind = 'clone'
+    else:
+        # A Node option can also end with the entry, for example --eval=<code>: only an absolute path is a script.
+        script = len(words) == 2 and words[1].startswith('/')
+        kind = 'other' if not words[-1].endswith(tail) else 'walkr' if script else 'unclear'
+    return re.sub(r'[\x00-\x1f\x7f]+', ' ', command)[:300], kind
+
+
+def walkr_runs():
+    """True when the process of the Walkr record can be a Walkr server by its command, also when no port answers."""
+    record = walkr_front.read_record()
+    found = walkr_command(record[1]) if record and valid_pid(record[1]) and alive(record[1]) else None
+    return found is not None and found[1] != 'other'
+
+
+def stop_walkr():
+    """(outcome, note): stop the recorded Walkr server only when its command names the Walkr package of this clone
+    and /health on the recorded port names its PID. On Linux it must also own all listeners of that port. The note
+    of 'unproven' names the process and the next command: see unproven_note."""
+    path = walkr_front.record_path()
+    record = walkr_front.read_record(protocol=True, private=True)
+    if record is None or not valid_pid(record[1]):
+        return ('unproven', f'{path} is no valid private record of a Walkr server') if os.path.lexists(path) \
+            else (None, '')
+    port, pid, protocol = record
+    pin = None
+    try:
+        # Pin the process before the checks: PID reuse cannot redirect the signal. macOS has no pidfd.
+        if hasattr(os, 'pidfd_open') and hasattr(signal, 'pidfd_send_signal'):
+            try:
+                pin = os.pidfd_open(pid)
+            except ProcessLookupError:
+                return None, ''
+            except (OSError, OverflowError):
+                pass
+        owner = local_sockets.listener_owner(port, pid)
+        found = walkr_command(pid)
+        # A record with no listener is stale when its PID is gone or runs another program. port_free looks at IPv4
+        # only, so a live Walkr server (for example one on ::1) always gets a note.
+        idle = owner == 'absent' or not local_sockets.LINUX and port_free(port)
+        if not alive(pid) or idle and found and found[1] == 'other':
+            return None, ''
+        proven = (found and found[1] == 'clone' and walkr_front.current(protocol)
+                  and walkr_front.probe(port, pid))
+        if proven and (owner == 'owned' and pin is not None if local_sockets.LINUX else walkr_command(pid) == found):
+            # Without a pidfd, the second look at the command comes right before the signal.
+            if pin is not None:
+                signal.pidfd_send_signal(pin, signal.SIGTERM)
+            else:
+                os.kill(pid, signal.SIGTERM)
+        else:
+            return 'unproven', unproven_note(path, pid, found)
+    except ProcessLookupError:
+        return None, ''
+    except OSError as error:
+        return 'unproven', f'the signal to pid {pid} failed: {error.strerror}'
+    finally:
+        if pin is not None:
+            os.close(pin)
     deadline = time.monotonic() + STOP_WAIT
     while time.monotonic() < deadline:
-        if not walkr_front.probe(port, pid):
-            return 'stopped'
+        # The end of the process, not a missing answer: a busy server also misses a probe.
+        now = walkr_command(pid)
+        if not alive(pid) or now and now[1] == 'other':
+            return 'stopped', f'pid {pid}'
         time.sleep(0.1)
-    return 'left'
+    return 'left', f'pid {pid}'
+
+
+def unproven_note(path, pid, found):
+    """The text for a process that off leaves alone. A stale record can name a PID that another program has now, so
+    only a process whose exact command is that of a Walkr server gets the kill command."""
+    command, kind = found or ('', 'other')
+    if kind not in ('clone', 'walkr'):
+        # The arguments of an unrelated program can hold a secret, so none is printed.
+        return (f'{path} names pid {pid}, and that process is not proven to be a Walkr server. '
+                f'Look at it with: ps -ww -p {pid} -o command=')
+    return (f'pid {pid} is not proven to be the current Walkr server of this clone. Its command: '
+            f'{command}\nTo stop it, run: kill {pid}')
 
 
 def cmd_events(args):

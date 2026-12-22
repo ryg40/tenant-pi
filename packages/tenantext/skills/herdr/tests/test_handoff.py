@@ -107,7 +107,7 @@ def fixture(root):
     scripts = os.path.join(root, "skill", "scripts")
     os.makedirs(scripts)
     for name in ("handoff.py", "handoff_attempt.py", "_common.py", "role_models_text.py", "handoff_text.py", "free_review.py",
-                 "model_table.py"):
+                 "goal_carry.py", "model_table.py"):
         shutil.copy(os.path.join(SKILL, "scripts", name), scripts)
     shutil.copy(os.path.join(SKILL, "scripts", "spawn.py"), os.path.join(scripts, "spawn_real.py"))
     copy_edition_markers(scripts)

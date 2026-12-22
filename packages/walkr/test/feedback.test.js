@@ -539,6 +539,7 @@ test("Feedback server enforces sandboxed HTML frames, token boundaries, and host
   assert.equal((await browser.call("page")).status, 403);
   assert.equal((await browser.call("sessions", { method: "POST", body: componentRequest("nope") })).status, 403);
   assert.equal((await browser.call(`sessions/${sid}/append`, { method: "POST", body: { actionId: "append", items: [] } })).status, 403);
+  assert.equal((await browser.call(`sessions/${sid}/progress`, { method: "POST", body: { state: "running", jobs: [], received: [], read: [] } })).status, 403);
   assert.equal((await browser.call(`sessions/${sid}/patch`, { method: "POST", body: { actionId: "p1", itemId: "q-refresh", options: [] } })).status, 403);
   assert.equal((await browser.call(`sessions/${sid}/round`, { method: "POST", body: { actionId: "rd1", items: [] } })).status, 403);
   assert.equal((await browser.call(`sessions/${sid}/received`, { method: "POST", body: {} })).status, 403);

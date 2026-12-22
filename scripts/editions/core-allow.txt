@@ -33,6 +33,15 @@ packages/walkr/src/compare-server.js names-removed-path phone_routes.py # PHONE_
 packages/tenantext/extensions/herdr-watch/index.ts names-removed-path auto_approve.py # AUTO_APPROVE_SCRIPT constant guarded by existsSync
 scripts/kit_inventory.py names-removed-path packages/agy/ # MODULES filter and directory existence guard
 
+# The Commandr core is an exact copy. The kit leaves three of its modules out (packages/commandr/SOURCE.md).
+packages/commandr/commandr-core/cli.mjs js-import ./dryrun.mjs # the kit entry refuses the command that loads it
+packages/commandr/commandr-core/cli.mjs js-import ./report.mjs # the kit entry refuses the command that loads it
+packages/commandr/commandr-core/cli.mjs js-import ./headstart.mjs # the kit entry refuses the command that loads it
+
+# The Herdr app input directory shares its name with a removed phone test fixture.
+packages/commandr/commandr-core/reader.mjs names-removed-path chat-requests # reads the user's Herdr app directory, not a kit fixture
+packages/commandr/test/command.test.ts names-removed-path chat-requests # creates its own Herdr app input in a scratch home
+
 # Configuratr UI help text
 packages/servr/server/configuratr_page.py names-removed-path scripts/kit_agy.py # Configuratr HTML help copy
 
@@ -80,7 +89,6 @@ packages/tenantext/shared/bash-mode-rules.mjs names-removed-path bash-mode.mjs@p
 packages/agent-mail/tests/hooks.test.mjs names-removed-path check-hook.mjs@packages/agent-mail/claude-code/ # existsSync test guard
 packages/tenantext/test/command-rules.test.ts names-removed-path pre-tool-use.mjs@packages/tenantext/claude-code/ # existsSync test guard
 packages/tenantext/test/command-rules.test.ts names-removed-path pre-tool-use.mjs@packages/agy/ # existsSync test guard
-packages/tenantext/test/shared.test.ts names-removed-path rules.mjs@packages/tenantext/claude-code/ # existsSync test guard
 tests/test_install.py names-removed-path packages/tenantext/claude-code/ # HAS_PLUGIN guard and skipUnless decorator
 packages/tenantext/skills/herdr/tests/test_edition_markers.py names-removed-path harness_claude.py # the core test removes the marker from its copy
 packages/tenantext/skills/herdr/tests/test_edition_markers.py names-removed-path harness_agy.py # the core test removes the marker from its copy

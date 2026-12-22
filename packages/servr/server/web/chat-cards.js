@@ -19,9 +19,10 @@ export const isPiAgent = (agent) => agent === "pi" || agent === "pi-bolt";
 
 // The bridge offers a Pi question hook on a read-only stream only for a verified remote coordinator.
 // Every other card needs can_send. The page also checks its origin and the live state of the session.
-export const canAnswerCard = ({ canSend, agent, reason }, line) => canSend
+// A question whose item is not stable takes no answer: a replay can give its item to another question.
+export const canAnswerCard = ({ canSend, agent, reason }, line) => line?.item_stable !== false && (canSend
   || (agent === "pi" && reason === "other_machine" && line?.type === "request.open"
-    && line.kind === "question" && line.method === "hook");
+    && line.kind === "question" && line.method === "hook"));
 
 // Only JSON object member order is immaterial. Keep every field and the order of questions and options.
 export const questionFormKey = (form) => JSON.stringify(form, (_, value) =>
@@ -112,6 +113,8 @@ export const createQuestionCard = (questions, options = {}) => {
     inline = false,
     address = "",
     item = "",
+    // False: the call has no ID, and a replay can give its item to another question. An older bridge does not say it.
+    itemStable = true,
     turn = null,
     threadHref = "",
     agent = null,
@@ -122,6 +125,7 @@ export const createQuestionCard = (questions, options = {}) => {
   const list = Array.isArray(questions) ? questions.filter((q) => q && typeof q === "object") : [];
   const remoteHost = text(remoteMachine).trim() || (text(address).includes("/") ? text(address).split("/", 1)[0] : "");
   const interactive = isClaudeAgent(agent)
+    && itemStable !== false
     && canSend === true
     && typeof item === "string"
     && item !== ""
@@ -219,7 +223,7 @@ export const createQuestionCard = (questions, options = {}) => {
     const roBanner = el("p", isPiAgent(agent) ? "q-ro-banner q-ro-pi" : "q-ro-banner");
     const roText = remoteHost
       ? `Answer in the terminal on ${remoteHost}`
-      : (isPiAgent(agent)
+      : (isPiAgent(agent) && itemStable !== false
         ? "Read-only on the phone: answer this Pi question on the desktop."
         : "Read-only: answer in the terminal.");
     roBanner.append(icon("term"), roText);

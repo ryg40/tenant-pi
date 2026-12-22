@@ -1,7 +1,8 @@
-// The panel of the kit above the prompt of Claude Code: the watch row while a wait of the herdr skill runs, then the
-// effort switch. See the README of packages/tenantext, section "Claude Code panel".
+// The panel of the kit above the prompt of Claude Code: the row of a carried goal of a coordinator, the watch row while
+// a wait of the herdr skill runs, then the effort switch. See the README of packages/tenantext, section "Claude Code panel".
 import type { EngineInterface, Register } from 'claude-code'
 
+import { carriedRow } from './goal-row'
 import { registerReplyColors } from './reply-colors'
 import { watchFolder, watchRow } from './watch-row'
 
@@ -66,6 +67,18 @@ async function readWatch($: EngineInterface, folder: string, hasProc: boolean): 
   })
 }
 
+// The row of the carried goal: the goal of the space that a coordinator handoff gave to the terminal of this session.
+async function readGoal($: EngineInterface): Promise<string | undefined> {
+  return carriedRow({
+    HC_TERMINAL_ID: await $.env.get('HC_TERMINAL_ID'),
+    XDG_STATE_HOME: await $.env.get('XDG_STATE_HOME'),
+    HOME: await $.env.get('HOME'),
+  }, await $.clock.now(), {
+    list: async path => (await $.fs.list(path)).map(entry => ({ name: entry.name, isFile: entry.kind === 'file' && !entry.isLink, size: entry.size })),
+    read: path => $.fs.read(path),
+  })
+}
+
 // A plugin names one hooks module, so the panel module also adds the hooks of the reply colors.
 export const register: Register = (on, options) => {
   // A failure of the reply colors must not stop the setup of the panel.
@@ -76,6 +89,7 @@ export const register: Register = (on, options) => {
   }
   let level: Level | null = null
   let watch: string | undefined
+  let goal: string | undefined
   let polling: { cancel: () => void } | undefined
 
   on('session.start', async ($, e, next) => {
@@ -97,9 +111,16 @@ export const register: Register = (on, options) => {
           } catch {
             text = undefined // A failed refresh clears the row.
           }
+          let row: string | undefined
+          try {
+            row = await readGoal($)
+          } catch {
+            row = undefined // A failed read clears the goal row.
+          }
           // Redraw on each change, and at each period while a wait runs, so the age stays fresh.
-          if (text !== watch || text !== undefined) {
+          if (text !== watch || text !== undefined || row !== goal) {
             watch = text
+            goal = row
             $.ui.invalidate('ui.render')
           }
         } catch {
@@ -143,6 +164,7 @@ export const register: Register = (on, options) => {
 
     return (
       <Box flexDirection="column">
+        {goal === undefined ? null : <Text color="suggestion" wrap="truncate">{goal}</Text>}
         {watch === undefined ? null : <Text color="suggestion" wrap="truncate">{watch}</Text>}
         <Button key="effort" plain action={EFFORT_ACTION} label={`effort: ${level ?? '?'} (alt+e)`} onPress={cycle} />
       </Box>

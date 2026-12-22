@@ -834,7 +834,9 @@ fcntl.flock = observe_lock
         root, private = Path(self.root), os.path.join(self.root, "timeout")
         shutil.copy(os.path.realpath(sys.executable), private)
         (root / "own.py").write_text(
-            "import signal, subprocess, sys\n"
+            "import os, signal, subprocess, sys\n"
+            "for name in ('PYTHONHOME', 'LD_LIBRARY_PATH'):\n"
+            "    del os.environ[name]  # only for this copy: the fake hc of the wait can run another Python version\n"
             "signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGUSR1])\n"
             "kid = subprocess.Popen(sys.argv[3:])\n"
             "signal.sigtimedwait([signal.SIGUSR1], 60) if sys.argv[1] == 'signal' else kid.wait()\n"

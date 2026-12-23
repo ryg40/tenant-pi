@@ -83,8 +83,9 @@ const same = (a: Goal, b: Goal | undefined) => b !== undefined && a.set_at === b
 /** Where a coordinator stands. `stuck` gives the cause when the session record may hold an open goal that did not move
  *  or clear; then this command or turn end acts on no goal, and the next one tries again. `goal` is that goal when it was
  *  read. `copied` is true when the space record holds the copy of that goal already. `cleared` is the notice of a
- *  `/goal clear` that cleared the goal of the session in its place; `goal` is then that goal. */
-interface Where { me: Me; stuck?: string; goal?: Goal; copied?: boolean; cleared?: string }
+ *  `/goal clear` that cleared the goal of the session in its place; `goal` is then that goal. `ended` is the text of the
+ *  goal of the session that a `/goal clear` cleared while the space has another open goal, which is still to clear. */
+interface Where { me: Me; stuck?: string; goal?: Goal; copied?: boolean; cleared?: string; ended?: string }
 
 /** `/goal clear` of the goal of the session: it clears the session record first, then a copy of the same goal that a
  *  move left in the space record. Without `goal` (an unreadable record) it replaces the session record and reads it not.
@@ -127,6 +128,7 @@ async function locate(ctx: ExtensionContext, tell: (text?: string) => void, clea
   let copied = same(goal, space) && open(space);
   try {
     if (open(space) && !same(goal, space)) {
+      if (clear) { clearOwn(me); return { me, ended: goal.text }; }
       ctx.ui.notify(`The space has a goal already, so the goal of this session is cleared. It was: ${clearOwn(me)}`, "warning");
       tell(goal.text);
     } else if (clear) {
@@ -254,8 +256,10 @@ export default function goalExtension(pi: ExtensionAPI): void {
     description: "Keep the session working until a goal is met: /goal <text>, /goal, /goal pause|resume|clear",
     getArgumentCompletions: prefix => WORDS.filter(word => word.startsWith(prefix)).map(word => ({ value: word, label: word })),
     handler: async (args, ctx) => {
+      let ended: string | undefined; // A goal of the session that this clear ended, with no notice yet.
       try {
         const arg = args.trim(), where = await locate(ctx, text => tell(ctx, text), arg === "clear");
+        ended = where?.ended;
         if (!where) return ctx.ui.notify("hc gave no usable answer, so the goal record is not known. Nothing changed. Try again.", "warning");
         const { me, stuck } = where;
         known = me;
@@ -300,6 +304,12 @@ export default function goalExtension(pi: ExtensionAPI): void {
             if (arg === "resume") { goal.holder = holderOf(me); delete goal.proof; reset(); }
             save(file, goal);
           }
+          if (ended !== undefined) {
+            ctx.ui.notify(`The goal of this session and the goal of the space are cleared. The goal of this session was: ${ended}`, "info");
+            ended = undefined;
+            // Both goals are known, so the message goes out also when no goal message is in the branch (see tell).
+            return pi.sendMessage(clearedMessage(), { triggerTurn: false });
+          }
           ctx.ui.notify(`Goal ${arg === "clear" ? "cleared" : goal.state}.`, "info");
           if (arg === "clear" && open(goal)) tell(ctx, goal.text);
           if (arg === "resume") begin(goal, ctx);
@@ -320,6 +330,8 @@ export default function goalExtension(pi: ExtensionAPI): void {
         if (error instanceof TooLong) ctx.ui.notify(`${error.message}. The record stays as it was.`, "warning");
         else ctx.ui.notify(`goal: ${errorText(error)}`, "error");
       } finally {
+        // The clear of the goal of the space did not end.
+        if (ended !== undefined) { ctx.ui.notify(`The goal of this session is cleared. It was: ${ended}`, "warning"); tell(ctx, ended); }
         showRow(ctx);
       }
     },

@@ -2,8 +2,10 @@
 from datetime import datetime, timezone
 import json
 import os
+import re
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -259,11 +261,89 @@ class TravelrRunnerTests(unittest.TestCase):
         records = [json.loads(line) for line in (self.travelr_dir / 'records.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()]
         self.assertEqual(1, len(records))
 
+    def _store_records(self, count):
+        """Store `count` new workstreams through the runner and return the stdin of each model call."""
+        answers = []
+        for index in range(count):
+            key = f'workstation:pi:stable-{index}'
+            record = _valid_record(key)
+            record['workstreams'][0]['newTitle'] = f'Stable thread {index}'
+            answers.append(json.dumps(record))
+        self.set_answers(answers)
+        for index in range(count):
+            self.put_job(_session_job(f'workstation:pi:stable-{index}', repo=f'repo-{index % 2}'))
+            done = self.run_servr('travelr', 'run')
+            self.assertEqual(0, done.returncode, done.stderr.decode('utf-8', 'replace'))
+        return self.recorded_prompts()
+
+    def test_repeated_prompt_part_is_identical_between_jobs_and_changes_go_to_the_session_part(self):
+        prompts = self._store_records(4)
+        parts = [prompt.split(runner.PROMPT_SEPARATOR) for prompt in prompts]
+        self.assertEqual([2] * 4, [len(item) for item in parts])
+        self.assertEqual(1, len({item[0] for item in parts}))
+        last = json.loads(parts[3][1].partition('INPUT:\n')[2])
+        self.assertEqual({'Stable thread 0', 'Stable thread 1', 'Stable thread 2'},
+                         {item['title'] for item in last['changedWorkstreams']})
+        self.assertEqual(['Stable thread 1'],
+                         [item['title'] for item in last['changedWorkstreams'] if item['id'] in last['repoWorkstreamIds']])
+
+    def test_extension_uses_the_same_separator_line(self):
+        # A different value would send one message again, with no error and no reuse of the repeated part.
+        source = runner.SPLIT_EXTENSION.read_text(encoding='utf-8')
+        value = re.search(r'PROMPT_SEPARATOR = ("[^"]*");', source).group(1)
+        self.assertEqual(runner.PROMPT_SEPARATOR, json.loads(value))
+
+    @unittest.skipUnless(shutil.which('node'), 'needs node')
+    def test_extension_splits_the_prompt_and_makes_the_start_stable(self):
+        script = """
+const on = {};
+(await import(process.argv[1])).default({ on: (name, handler) => { on[name] = handler; } });
+const user = (text) => ({ role: 'user', content: [{ type: 'text', text }] });
+const texts = (messages) => on.context({ messages }).messages.map((message) => message.content[0].text);
+const headers = { 'user-agent': 'pi/1', Accept: 'x' };
+on.before_provider_headers({ headers });
+console.log(JSON.stringify([texts([user(process.argv[2])]), texts([user('one part')]), headers,
+  on.before_agent_start({ systemPrompt: 'ROLE\\n\\n<cwd>/tmp/random</cwd>' }).systemPrompt]));
+"""
+        result = subprocess.run(
+            ['node', '--input-type=module', '-e', script, runner.SPLIT_EXTENSION.as_uri(), f'A{runner.PROMPT_SEPARATOR}B'],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([['A', 'B'], ['one part'], {'Accept': 'x', 'User-Agent': 'travelr'}, 'ROLE'], json.loads(result.stdout))
+
+    def test_saved_list_is_renewed_when_outdated_or_broken(self):
+        store = self.base / 'known-store'
+        known = {f'w{i}': {'id': f'w{i}', 'stage': 'idea'} for i in range(runner.KNOWN_MAX_CHANGED + 1)}
+        ids = list(known)
+        initiatives = [{'id': 'local-server', 'name': 'Local server'}]
+        first = runner.load_known(known, ids[:1], initiatives, store=store)
+        # One change less than the limit keeps the saved list; the limit renews it.
+        self.assertEqual(first, runner.load_known(known, ids[:-1], initiatives, store=store))
+        renewed = runner.load_known(known, ids, initiatives, store=store)
+        self.assertEqual(ids, [item['id'] for item in renewed['workstreams']])
+        # An id that the store no longer knows must not stay in the prompt.
+        fewer = {key: known[key] for key in ids[:3]}
+        self.assertEqual(ids[:3], [w['id'] for w in runner.load_known(fewer, ids[:3], initiatives, store=store)['workstreams']])
+        (store / runner.KNOWN_FILE).write_text('{broken', encoding='utf-8')
+        self.assertEqual(ids[:2], [w['id'] for w in runner.load_known(known, ids[:2], initiatives, store=store)['workstreams']])
+
+    def test_store_error_of_the_saved_list_stops_no_job(self):
+        store = self.base / 'link-store'
+        store.mkdir(mode=0o700)
+        target = self.base / 'target.json'
+        target.write_text('keep', encoding='utf-8')
+        (store / runner.KNOWN_FILE).symlink_to(target)
+        known = {'w1': {'id': 'w1'}}
+        self.assertEqual([{'id': 'w1'}], runner.load_known(known, ['w1'], [], store=store)['workstreams'])
+        self.assertEqual('keep', target.read_text(encoding='utf-8'))
+
     def test_default_command_uses_native_codex_and_reports_no_login(self):
         cmd = runner.build_pi_command(runner.load_runner_config({}))
         self.assertEqual('openai-codex/gpt-6-luna', cmd[cmd.index('--model') + 1])
         self.assertTrue('--no-extensions' in cmd or '-ne' in cmd)
-        self.assertFalse('-e' in cmd or '--extension' in cmd)
+        # The native route loads no provider extension: only the split extension of the runner itself.
+        self.assertEqual([str(runner.SPLIT_EXTENSION)], [cmd[i + 1] for i, word in enumerate(cmd) if word in ('-e', '--extension')])
+        self.assertTrue(runner.SPLIT_EXTENSION.is_file())
 
         session_key = 'workstation:pi:no-login-1'
         self.put_job(_session_job(session_key))

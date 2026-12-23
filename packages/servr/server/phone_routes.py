@@ -9,6 +9,7 @@ import html
 import json
 import re
 
+import app_build
 import artifactr_store as store_lib
 import chat_front
 import push_front
@@ -59,10 +60,7 @@ CHAT_HOST_CSS_LINK = '<link rel="stylesheet" href="/chat/host.css">\n'
 # with interactive-widget=resizes-content, the theme color, the title of the host, the Chatr theme controller
 # chat-theme.js in place of theme.js (Chatr keeps its own themes and text sizes), and off the public origin the
 # manifest, the icon and the host tint sheet. On the serve host the page draws no servr band (CHAT_BAND_META).
-APP_VIEWPORT = re.compile(r'<meta name="viewport"[^>]*>')
-APP_TITLE = re.compile(r'<title>[^<]*</title>')
 APP_IMPORTS = ('chat-rail.js', 'chat-push.js')
-APP_THEME_SCRIPT = '<script src="/static/theme.js"></script>'
 CHAT_THEME_SCRIPT = '<script src="/static/chat-theme.js"></script>'
 CHAT_BAND_META = '<meta name="servr-band" content="none">\n'
 
@@ -158,20 +156,19 @@ def chat_pwa_page(handler, title, body, pwa, scripts='', main='chat'):
 
 
 def chat_app_head(page_bytes, pwa, with_pwa, band):
-    """The page of a Chatr app section: 200.html with the head of each host (see APP_VIEWPORT). The body and its inline
-    script stay as they are, so the hash of the policy holds. Raises ValueError when the page has no single head, no
+    """The page of a Chatr app section: 200.html with the head of each host (see app_build.head_fits). The body and
+    its inline script stay as they are, so the hash of the policy holds. Raises ValueError when the page has no single head, no
     viewport, no title or no theme.js script: the caller then draws the classic page."""
     doc = page_bytes.decode('utf-8')
     e = html.escape
-    if (doc.count('<head>') != 1 or doc.count('</head>') != 1 or len(APP_VIEWPORT.findall(doc)) != 1
-            or len(APP_TITLE.findall(doc)) != 1 or doc.count(APP_THEME_SCRIPT) != 1):
+    if not app_build.head_fits(page_bytes):
         raise ValueError('the head of 200.html has no single viewport, title or theme.js script')
     viewport = ('<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">'
                 f'\n<meta name="theme-color" content="{e(pwa["theme_color"])}">\n'
                 + ('' if band else CHAT_BAND_META))
-    doc = APP_VIEWPORT.sub(lambda _: viewport, doc, count=1)
-    doc = APP_TITLE.sub(lambda _: f'<title>{e(pwa["name"])}</title>', doc, count=1)
-    doc = doc.replace(APP_THEME_SCRIPT, (CHAT_PWA_LINKS if with_pwa else '') + CHAT_THEME_SCRIPT, 1)
+    doc = app_build.HEAD_VIEWPORT.sub(lambda _: viewport, doc, count=1)
+    doc = app_build.HEAD_TITLE.sub(lambda _: f'<title>{e(pwa["name"])}</title>', doc, count=1)
+    doc = doc.replace(app_build.HEAD_THEME_SCRIPT, (CHAT_PWA_LINKS if with_pwa else '') + CHAT_THEME_SCRIPT, 1)
     if with_pwa:
         doc = doc.replace('</head>', CHAT_HOST_CSS_LINK + '</head>', 1)
     return doc.encode('utf-8')

@@ -52,6 +52,9 @@ import subprocess
 import sys
 from typing import NamedTuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import edition_blocks  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LIST = ROOT / "scripts" / "editions" / "core.txt"
 ALLOW_KINDS = {"names-removed-path", "python-import", "js-import", "names-harness"}
@@ -502,11 +505,14 @@ def entry_patterns(entries, files, kept):
     return result
 
 
-def name_findings(root, name, patterns):
+def name_findings(root, name, patterns, kept_files):
     try:
-        lines = (root / name).read_text(encoding="utf-8", errors="replace").splitlines()
+        text = (root / name).read_text(encoding="utf-8", errors="replace")
+        if PurePosixPath(name).name == "package.json":  # as the snapshot of the edition has it
+            text = edition_blocks.package_files(text, name, kept_files)
     except OSError:
         return []
+    lines = text.splitlines()
     findings = []
     for number, line in enumerate(lines, 1):
         for entry, forms in patterns:
@@ -601,7 +607,7 @@ def scan(root, entries, *, allow_listed=False, source_files=None, words=None, sk
         if name.endswith(JS_SUFFIXES):
             findings += js_findings(root, name, kept_files, entries)
         if name.endswith(NAME_SUFFIXES) or script:
-            findings += name_findings(root, name, patterns)
+            findings += name_findings(root, name, patterns, kept_files)
             scanned.add(name)
         if compiled_words and name not in skipped_words:
             findings += word_findings(root, name, compiled_words)

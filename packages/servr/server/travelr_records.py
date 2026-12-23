@@ -1416,6 +1416,27 @@ def job_context(repo, store=None, now=None, recent_days=DEFAULT_STALE_ISSUE_DAYS
     return own + other, initiatives, open_issues
 
 
+def workstream_sets(repo, store=None, now=None, recent_days=DEFAULT_STALE_ISSUE_DAYS):
+    """Return `(known, recent_ids, repo_ids)` from one locked fold, for the saved list of the runner prompt.
+
+    `known` maps each workstream id to the same item that `job_context` gives. `recent_ids` are the workstreams of
+    every repository updated within the last `recent_days` days. `repo_ids` are the workstreams of `repo`.
+    """
+    ref = now or store_lib.now_utc()
+    cutoff = ref - timedelta(days=recent_days)
+    with store_lock(travelr_dir(store)) as folder:
+        data = _page_data_unlocked(folder, now=ref)
+    known, recent_ids, repo_ids = {}, [], []
+    for ws in data['workstreams']:
+        known[ws['id']] = {key: ws[key] for key in ('id', 'title', 'purpose', 'stage', 'initiative')}
+        updated = store_lib.parse_time(ws.get('updatedAt'))
+        if updated is not None and updated >= cutoff:
+            recent_ids.append(ws['id'])
+        if repo in ws.get('repos', ()):
+            repo_ids.append(ws['id'])
+    return known, recent_ids, repo_ids
+
+
 def has_record(session_key, store=None):
     """True when `records.jsonl` already holds an accepted record for `session_key`."""
     with store_lock(travelr_dir(store)) as folder:

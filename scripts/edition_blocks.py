@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Marked text of the shared guides that only the full edition keeps.
+"""Marked text of the shared guides that only the full edition keeps, and the npm file lists of the core.
 
 One Markdown source serves both editions. A part that only the full edition keeps stays in place, marked:
 
@@ -26,8 +26,13 @@ A closing fence closes only with a legal indent. The parser does not know the in
 indent of the opening fence: a closer at most `max(3, opening indent)` columns deep closes the fence; a closer more
 than three columns deeper than the opening fence is a code line (CommonMark); a closer between the two closes the
 fence only in a list item, and it stops the publisher.
+
+JSON has no markers. The core leaves out each name in the list `files` of a package.json that names no file of the
+core (package_files).
 """
+import json
 import re
+from pathlib import PurePosixPath
 import subprocess
 
 EDITIONS = ("full", "core")
@@ -174,18 +179,37 @@ def strip(text, edition):
     return "".join(kept)
 
 
-def edition_blob(root, name, blob, edition):
-    """The blob of the file `name` in `edition`: the same blob, or a new blob of the stripped text.
+def package_files(text, name, paths):
+    """The text of the package.json `name` for an edition with the files `paths`: its list `files` keeps each pattern
+    and each name of a file or folder of `paths`. A text that does not parse stays as it is."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return text
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, list):
+        return text
+    folder = name.removesuffix("package.json")
+    known = {str(parent) for path in paths for parent in (PurePosixPath(path), *PurePosixPath(path).parents)}
+    kept = [one for one in files if re.search(r"[*?!\[{]", one) or str(PurePosixPath(folder + one)) in known]
+    if kept == files:
+        return text
+    return json.dumps({**data, "files": kept}, indent=2, ensure_ascii=False) + "\n"
+
+
+def edition_blob(root, name, blob, edition, paths=()):
+    """The blob of the file `name` in `edition` with the files `paths`: the same blob, or a new blob of the new text.
 
     Each Markdown file is read and its markers are checked in both editions. The new blob of the core edition is
     written to the object database of `root`, as the tree of the snapshot is. A marker error stops the caller.
     """
-    if not is_marked_file(name):
+    package = edition == "core" and PurePosixPath(name).name == "package.json"
+    if not (package or is_marked_file(name)):
         return blob
     data = subprocess.run(["git", "cat-file", "blob", blob], cwd=root, capture_output=True, check=True).stdout
     text = data.decode("utf-8", "surrogateescape")
     try:
-        result = strip(text, edition)
+        result = package_files(text, name, paths) if package else strip(text, edition)
     except MarkerError as error:
         raise SystemExit(f"edition marker: {name}:{error.line}: {error.reason}; no snapshot built") from None
     if result == text:

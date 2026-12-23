@@ -1136,7 +1136,7 @@ The hooks of Claude Code and agy leave when the script has proved its terminal a
 | --- | --- | --- |
 | Pi | Typed text, also during a turn. Answers of `ask_user_question`. | A dialog that the owner cancels. Extension commands such as `/goal`: Pi gives no `input` event for them. |
 | Claude Code | Typed text, also during a turn. Answers of `AskUserQuestion`. | A dialog that the owner cancels or that times out. A scheduled prompt, when the transcript shows it within 5 seconds. A text that the owner types during the turn of a scheduled prompt and that is equal to that prompt. | <!-- edition:full-line -->
-| agy | Typed text. agy joins the texts that the owner types during a turn: they are one note. The first message that `spawn.py` sends is a note too. | Dialog answers: agy gives no source. Add them with `duty.py add --kind word`. | <!-- edition:full-line -->
+| agy | Typed text. One text that the owner types during a turn is a note of its own. agy joins two or more texts of the same turn into one input: they are one note. The first message that `spawn.py` sends is a note too. | Dialog answers: agy gives no source. Add them with `duty.py add --kind word`. | <!-- edition:full-line -->
 
 A text can get no row, for example when the ledger stays locked for 30 seconds, the handoff guard refuses the pane, the terminal is replaced or the input is cut. Then a missed note without the text is in the folder `missed-words` beside the ledger. Collect counts the missed notes, and `duty.py list` shows each one with its cause and the transcript. The record is best effort: a full disk, or a kill of the script after the hook left, leaves no note and no missed note.
 

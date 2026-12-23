@@ -5,7 +5,7 @@ Usage: duty.py add --kind KIND --text TEXT [--id NAME] [--then TEXT] [--until TE
        duty.py then NAME TEXT
        duty.py close NAME --proof PROOF [--repo PATH]
        duty.py sort NAME --kind KIND [--text TEXT] [--id NAME] [--then TEXT] [--until TEXT]
-       duty.py word --hook claude|agy|pi --parent PID [--at SECONDS]
+       duty.py word --hook pi|claude|agy --parent PID [--at SECONDS]
        duty.py list [NAME] [--all] [--json]
        duty.py check [--duty NAME] [--then TEXT]
 
@@ -51,12 +51,14 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import (DUTY_KINDS, DUTY_LIMITS, DutyRefused, HandoffRefused, LedgerError, duty_add,  # noqa: E402
-                     duty_damage, duty_for_step, duty_name, duty_open, duty_rows, duty_then, duty_value, duty_writer,
+from _common import (DUTY_KINDS, DUTY_LIMITS, EDITION_HARNESSES, DutyRefused, HandoffRefused, LedgerError,  # noqa: E402
+                     duty_add, duty_damage, duty_for_step, duty_name, duty_open, duty_rows, duty_then, duty_value, duty_writer,
                      handoff_recheck, ledger_locked, ledger_read, ledger_update, refuse_handoff, require_backend, require_handoff_ready)
 from owner_words import drop_missed, missed, record  # noqa: E402
 from watch import bounded, caller, fail, ready  # noqa: E402
 
+if __doc__:  # python -OO removes it. edition_doc would cut the text of the commands.
+    __doc__ = __doc__.replace("pi|claude|agy", "|".join(EDITION_HARNESSES))
 GIT_SECONDS = 20
 LINE_CHARS = 200  # the text and the next step of a row in the list
 
@@ -87,7 +89,7 @@ def parse(argv):
     for option in ("--text", "--id", "--then", "--until"):
         sort.add_argument(option)
     word = commands.add_parser("word", allow_abbrev=False)
-    word.add_argument("--hook", required=True, choices=("claude", "agy", "pi"))
+    word.add_argument("--hook", required=True, choices=EDITION_HARNESSES)
     word.add_argument("--parent", required=True, type=int)
     word.add_argument("--at")  # no type: a bad time must not cost the text
     check = commands.add_parser("check", allow_abbrev=False)

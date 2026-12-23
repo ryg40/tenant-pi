@@ -43,6 +43,10 @@ SERVICE_WORKER = '/service-worker.js'
 # The build version on each app page and on each answer of a read below /api/v1/ while a build is active. A shell of
 # another build reads no answer with it: it reloads (src/lib/client/http.ts).
 VERSION_HEADER = 'X-Servr-App-Version'
+# The parts of the head of 200.html that a section with its own head replaces.
+HEAD_VIEWPORT = re.compile(r'<meta name="viewport"[^>]*>')
+HEAD_TITLE = re.compile(r'<title>[^<]*</title>')
+HEAD_THEME_SCRIPT = '<script src="/static/theme.js"></script>'
 CURRENT_LINK = 'current'
 PREVIOUS_LINK = 'previous'
 BUILD_LOCK = '.build.lock'
@@ -298,6 +302,13 @@ def _load_route_preloads(folder, files):
                 raise ValueError(f'{preloads_path} route {route_id!r} has unsafe read target {read!r}')
         compiled.append((route_id, pattern, tuple(modules), tuple(styles), tuple(reads)))
     return tuple(compiled)
+
+
+def head_fits(page):
+    """True when a section with its own head can use this 200.html: one head, viewport, title and theme.js script."""
+    doc = page.decode('utf-8')
+    return (doc.count('<head>') == 1 and doc.count('</head>') == 1 and len(HEAD_VIEWPORT.findall(doc)) == 1
+            and len(HEAD_TITLE.findall(doc)) == 1 and doc.count(HEAD_THEME_SCRIPT) == 1)
 
 
 def _safe_read_target(target):

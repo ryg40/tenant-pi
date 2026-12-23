@@ -496,6 +496,16 @@ test("a goal set before the label coordinator never starts later when the space 
   await s.goal("clear");
   assert.equal(held(await s.settle()), false);
   assert.deepEqual(records().map(goal => goal.state), ["cleared", "cleared"]);
+  // Two goals set while Pi works have no goal message yet. A clear of both still tells the model.
+  s.state.idle = false;
+  await s.goal("Second goal of the space.");
+  pane("tc", "");
+  await s.goal("Second goal of the session.");
+  pane("tc", "coordinator");
+  const before = s.sent.length;
+  await s.goal("clear");
+  assert.deepEqual(records().map(goal => goal.state), ["cleared", "cleared"]);
+  assert.equal(s.sent.slice(before).filter(({ message }) => message.details?.cleared).length, 1, "the model learns of the clear one time");
 });
 
 test("/goal clear of a damaged space record also clears the goal that the session set before the label", async t => {

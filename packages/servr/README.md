@@ -41,6 +41,7 @@ It also has one event channel for a desktop app. The archive and restore routes 
 | `server/travelr_records.py` | The Travelr append-only record store, record validator and `page.json` fold. |
 | `server/travelr_job.py` | The Travelr session job builder, secret scrub, queue/outbox/seen store and SSH push for `servr travelr`. |
 | `server/travelr_runner.py` | The Travelr runner: dequeues `travelr/jobs/`, calls Pi in print mode, checks records with one retry, refreshes due tracker issues, runs issue drift checks and read-only drafts, and updates `page.json` (`servr travelr run`, `retry`, `issues`). |
+| `server/travelr_split.ts` | The Pi extension of the Travelr runner: sends the repeated prompt part as its own message, so that the model can reuse it from its prompt cache, and sets the user agent `travelr`. |
 | `server/travelr_issues.py` | The Travelr tracker reader: `GET`-only issue reader, private token-file guard, tracker settings validator and `travelr/issues.json` cache. |
 | `server/travelr_issue_jobs.py` | The Travelr issue model jobs: drift checks, read-only stale-issue drafts, `travelr/issue-jobs.json` cache with call limits, and `servr travelr drafts` JSON export. |
 | `docs/travelr-records.md` | The contract of the Travelr store, session job file, record schema, runner settings and `servr travelr` commands. |

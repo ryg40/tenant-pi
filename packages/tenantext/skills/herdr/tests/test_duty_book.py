@@ -10,6 +10,7 @@ import sys
 import time
 import unittest
 
+import test_edition_markers
 import test_task_ledger as ledger
 
 SPACE = ledger.SPACE
@@ -92,6 +93,13 @@ class DutyBook(unittest.TestCase):
                          ("<task-notification>\n<status>done</status>\n</task-notification>", "tA"), ("typed", "tW")):
             with self.subTest(text=text, me=me):
                 self.assertEqual(self.word(text, me=me), [])
+        # Without its marker file a harness is not in the kit edition: its hook is refused, also before the pane counts.
+        scripts = os.path.dirname(self.watch)
+        for marker in test_edition_markers.MARKERS:  # the core edition has none of them: the refusal counts there too
+            if os.path.exists(os.path.join(scripts, marker)):
+                os.remove(os.path.join(scripts, marker))
+            harness = marker.removeprefix("harness_").removesuffix(".py")
+            self.assertEqual(self.duty("word", "--hook", harness, "--parent", "1", me="tW").returncode, 2, harness)
 
     @unittest.skipIf(os.geteuid() == 0, "root writes into a read-only folder")
     def test_a_failed_ledger_write_keeps_the_open_duty_and_adds_no_task(self):

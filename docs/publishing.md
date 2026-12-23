@@ -60,8 +60,9 @@ One or more lines of the full edition only.
 
 - A block marker is alone on its line. The line marker ends its line. Use the line marker for a table row: a marker line between two rows ends the table.
 - The core snapshot leaves out each block with its two marker lines, and each marked line. When a removed block stood between two empty lines, one of them goes too. The full snapshot keeps the text and the markers; a Markdown viewer does not show them.
+- JSON has no markers. In each `package.json`, the core snapshot leaves out the names in the list `files` that name no file of the core.
 - An unbalanced, nested or unknown marker stops the publisher in both editions, before the long checks. A comment that starts with `edition` or `/edition` is a marker. A marker in a fenced code block or in inline code is text. A code fence without an end stops the publisher too, and so does a marker in a fence whose first line has an indent of four or more columns: that line can be an indented code line. A line that starts with three backticks and has another backtick after them is inline code, not a fence. A fence line more than three columns deeper than the opening fence is a code line, not a closing fence. A closing fence that would close only in a list item (deeper than three columns and deeper than the opening fence) stops the publisher: give it the indent of the opening fence.
-- Only Markdown files are read. `scripts/edition_blocks.py` holds the rules.
+- Only Markdown files are read for markers. `scripts/edition_blocks.py` holds the rules.
 - A long part that is only about another agent program goes into its own file, and `scripts/editions/core.txt` lists that file. The shared guide keeps one link to it in a marked block.
 - Write a sentence that names all agent programs so that it is true with Pi alone, and add the rest in a marked part. A link in the core text must not point into a marked part or to a file of the list.
 
@@ -166,7 +167,7 @@ It runs one job on Linux and one job on macOS (Apple silicon). One failed job do
 Each job installs Node, the package dependencies and Pi at `runtime.piVersion` of `config/manifest.json`. It also installs the Betterleaks archive of the pin and stops when the SHA-256 checksum of the archive differs from [the pinned checksum](secret-handling.md#pinned-checksums). The `scan` part of `check.py --all` then runs `scripts/scan.sh tree`.
 The workflow makes no model request, uploads no artifact and references no repository secret. It never publishes a snapshot or proposes a Pi update. The workflow file holds the action pins as full commit hashes.
 
-The maintainer creates the release entry of a tag only after both jobs of the run on its snapshot pass ([publish steps](guides/release-checklist.md#publish-steps)).
+The maintainer creates the release entry of a tag only after both jobs of the run on its snapshot pass. The one exception is a macOS job that no runner took: step 8 of [the publish steps](guides/release-checklist.md#publish-steps) gives its conditions.
 The development repository runs Linux checks on pushes and pull requests. It runs macOS checks only on pushes to its own `main` branch. Both editions exclude the two development workflows.
 The stamp of `check.py --all` is the check of development `main`. A CI run does not replace that stamp.
 

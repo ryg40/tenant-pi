@@ -624,7 +624,7 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 	let timer: NodeJS.Timeout | undefined;
 	const lifetime = new AbortController();
 	// A wake belongs to its attempt, not the latest row for its key. Only message_end confirms delivery.
-	type PendingWake = { watch: Watch; attempt?: number; message: ReturnType<typeof buildNotification> };
+	type PendingWake = { watch: Watch; attempt?: number; message: ReturnType<typeof buildNotification>; /** An abort kept it from Pi. */ held?: boolean };
 	const pending = new Map<string, PendingWake>();
 	const handled = new Set<string>(); // Confirmed notifications, answered cards and acknowledged replies.
 	const covered = (id: string) => pending.has(id) || handled.has(id);
@@ -662,9 +662,12 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 			&& row.files?.stdout === stdout && (row.state === "blocked" || (row.state === "sent" && row.watcher?.pid === watch.pid));
 	};
 	let coordinator: boolean | undefined;
-	/** This session registered a task, or the last peek showed an open task that this terminal may collect. A session
-	 * with no role follows its own tasks too. */
-	let owns = false;
+	/** The open tasks that this session registered or that the last answered check let this terminal collect, each with its
+	 * ledger file. A session with no role follows its own tasks too. */
+	const owned = new Map<string, string | undefined>();
+	/** Refused checks in a row. A refusal proves nothing about the role or the tasks: only an answered check changes them. */
+	let refusals = 0;
+	/** Registrations and collects that worked. A check that started before one is older: it takes back nothing that one proved. */
 	let registrations = 0;
 	// A handoff observer can become the only publisher. Never terminate its process group on release.
 	function release(watch: Watch) {
@@ -686,24 +689,48 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 		if (!exitHook && (!watch.task || watch.task.inherited)) { process.on("exit", onExit); exitHook = true; }
 	}
 
-	function deliver({ content, details }: ReturnType<typeof buildNotification>): void {
+	function deliver({ content, details }: ReturnType<typeof buildNotification>, wake?: PendingWake): void {
 		if (closed) return;
 		try {
 			pi.sendMessage({ customType: CUSTOM_TYPE, content, display: true, details }, { triggerTurn: true, deliverAs: "followUp" });
+			if (wake) wake.held = false;
 		} catch { return; } // Keep the wake pending for the next authorized peek.
 		try {
 			if (ui?.hasUI) ui.ui.notify(`herdr-watch ${titleOf(details)}: pane ${paneOf(details)} finished: ${details.status} (exit ${details.exitCode ?? details.signal ?? "none"})`, isReply(details) ? "info" : "warning");
 		} catch { /* a stale context */ }
 	}
 
-	function sendWake({ watch, attempt, message }: PendingWake, current?: LedgerRow) {
+	/** A final task, or a stop of this attempt, cancels the wake. */
+	const cancelled = ({ watch, attempt }: PendingWake, current?: LedgerRow) => current?.state === "stopped" || current?.state === "collected"
+		|| (attempt !== undefined && stoppedAttempts.get(watch.task!.key) === attempt);
+
+	function sendWake(wake: PendingWake, current?: LedgerRow) {
 		// Pi does not expose custom follow-ups in hasPendingMessages. Keep them here until Pi settles.
 		if (coordinator && ui?.isIdle?.() === false) return;
+		// A wake in the queue of a run that aborts goes out again when that run settles.
+		// Without a user interface no check and no timer can send a held wake.
+		if (ui?.hasUI && ui.signal?.aborted) { wake.held = true; return; }
+		const { watch, attempt, message } = wake;
 		// An unclaimed retry has no number. The next real attempt supersedes it, even if it uses the predicted number.
 		const next = attempt === undefined ? watch.task!.launch!.attempt : attempt + 1;
 		deliver(current?.attempt !== undefined && current.attempt >= next
 			? ledgerNotice(watch, message.details.outcome!, `earlier wait superseded by attempt ${current.attempt}`, true)
-			: message);
+			: message, wake);
+	}
+
+	/** The last way out of a wake that an abort held, for the timer: no peek sent it. Like finish, it reads only the row.
+	 * A coordinator sends its wakes only after an authorized peek. */
+	function sendHeld(ctx: ExtensionContext): boolean {
+		if (coordinator || !ctx.isIdle?.()) return false;
+		let sent = false;
+		for (const [id, wake] of pending) {
+			if (!wake.held || stopping.has(wake.watch.task!.key)) continue;
+			const { ledger, key } = wake.watch.task!, current = ledgerRow(ledger, key);
+			if (cancelled(wake, current)) { pending.delete(id); continue; }
+			sendWake(wake, current);
+			sent ||= !wake.held;
+		}
+		return sent;
 	}
 
 	/** Close and peek both offer a wake here. A retry sends the stored wake, never a reconstruction from the row. */
@@ -913,8 +940,9 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 			if (reg.code === WATCH_EXIT.refused) throw new Error(reg.stderr.trim().slice(-STDERR_LIMIT));
 			return reg.stderr.trim().split("\n").pop() || `watch.py --register exit ${reg.code ?? reg.signal}`;
 		}
-		owns = true;
+		owned.set(json.key, typeof json.ledger === "string" ? json.ledger : undefined);
 		registrations++;
+		refusals = 0;
 		const duty = (reg.json as { duty?: { id?: unknown; then?: unknown } }).duty;
 		if (duty && typeof duty.id === "string") watch.duty = `then: ${typeof duty.then === "string" ? duty.then : "no next step is recorded"} (open duty ${duty.id})`;
 		watch.task = { key: json.key, space: json.space, script, ...(typeof json.ledger === "string" ? { ledger: json.ledger } : {}) };
@@ -1134,8 +1162,7 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 		const authorized = new Set(rows.filter(r => r.authority === true && r.state !== "stopped" && r.state !== "collected").map(r => r.key));
 		for (const [id, wake] of pending) {
 			const key = wake.watch.task!.key, current = tasks[key];
-			if (!current || current.state === "stopped" || current.state === "collected"
-				|| (wake.attempt !== undefined && stoppedAttempts.get(key) === wake.attempt)) {
+			if (!current || cancelled(wake, current)) {
 				pending.delete(id);
 			} else if (authorized.has(key) && !stopping.has(key) && retry.has(id) && ctx.isIdle?.()) {
 				sendWake(wake, current);
@@ -1207,6 +1234,12 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 		return compatiblePeek ? attached : undefined;
 	}
 
+	const own = (rows: PeekRow[], ledger: unknown) => {
+		for (const { key } of rows) if (key) owned.set(key, typeof ledger === "string" ? ledger : undefined);
+	};
+	const openRows = (groups: object) => (Object.values(groups).flat() as PeekRow[])
+		.filter(row => row.authority === true && row.state !== "collected" && row.state !== "stopped");
+
 	async function recover(ctx: ExtensionContext, startup: boolean) {
 		const script = ledgerScript();
 		if (closed || !ctx.hasUI || !script) return;
@@ -1219,7 +1252,18 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 		if (run.code !== 0 && !run.stdoutCut) {
 			// A temporary hc failure is not proof that the terminal uses another backend.
 			if (/the task ledger needs a pane of the Herdr app|no herdr-core command|HC_TERMINAL_ID is not a terminal address/.test(run.stderr)
-				|| /this process does not descend from the terminal|the terminal is not live/.test(run.stderr)) coordinator = owns = false;
+				|| /this process does not descend from the terminal|the terminal is not live/.test(run.stderr)) {
+				coordinator ??= false;
+				// An open task keeps the timer: only an authorized check can send its wake. The row can only end that.
+				for (const [key, file] of owned) {
+					// The ledger drops an old final row. A failed read proves nothing.
+					const tasks = ledgerRows(file);
+					if (tasks && ["collected", "stopped", undefined].includes(tasks[key]?.state as string | undefined)) owned.delete(key);
+				}
+				if (registrations !== registered) return;
+				refusals = owned.size ? refusals + 1 : 1; // One refusal can be a brief fault: report the second.
+				if (refusals === 2) ctx.ui.notify("herdr-watch: the ledger check is refused. Notifications of open tasks can wait until a check passes. Call herdr_collect.", "error");
+			}
 			return;
 		}
 		const { groups, space, ledger, role } = run.json ?? {};
@@ -1230,13 +1274,14 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 			return;
 		}
 		incomplete = false;
+		refusals = 0;
 		compatiblePeek = run.json?.follow_protocol === FOLLOW_PROTOCOL;
 		// null is a known answer: this terminal has no role. An older watch.py can omit the field.
-		coordinator = role === undefined ? undefined : role === "coordinator";
+		if (registrations === registered || !coordinator) coordinator = role === undefined ? undefined : role === "coordinator";
 		const rows = Object.values(groups).flat() as PeekRow[];
-		const open = rows.filter(row => row.authority === true && row.state !== "collected" && row.state !== "stopped");
-		// A peek that started before a registration cannot show its task.
-		if (registrations === registered) owns = open.some(row => row.key);
+		const open = openRows(groups);
+		if (registrations === registered) owned.clear();
+		own(open, ledger);
 		const attached = typeof space === "string" && typeof ledger === "string" ? reconcile(ctx, script, space, ledger, rows, retry) : undefined;
 		if (!startup) return attached;
 		if (!open.length) return;
@@ -1281,7 +1326,8 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 		if (!row && !(ctx.hasUI && process.env.HC_TERMINAL_ID)) return;
 		timer = setInterval(() => {
 			void row?.refresh();
-			if (peeking || (coordinator === false && !owns)) return;
+			// A wake sent here starts a turn. Its end checks the other wakes.
+			if (peeking || sendHeld(ctx) || ((coordinator === false || refusals) && !owned.size)) return;
 			if (idleLedger && !registering && ![...watches.values()].some(w => w.state === "running")
 				&& ledgerStamp(idleLedger.file) === idleLedger.stamp) return;
 			void recheck(ctx);
@@ -1294,7 +1340,8 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 		return duty && existsSync(duty) ? duty : process.env.HC_TERMINAL_ID && coordinator ? "" : undefined;
 	});
 	pi.on("agent_settled", (_event, ctx) => {
-		if (pending.size && coordinator) void recheck(ctx);
+		// Escape clears the queue of Pi, but an abort by RPC keeps it: a second copy now would wake the session twice.
+		if (pending.size && (coordinator || (owned.size && ctx.mode !== "rpc"))) void recheck(ctx);
 	});
 	// A notification of a ledger reply enters the context of this session here. When herdr_collect took that reply while the
 	// notification waited in the queue, it names the task and does not repeat the reply. Else a success counts as received:
@@ -1492,6 +1539,10 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 			return { content: text(`herdr_collect failed (exit ${run.code ?? run.signal}). Nothing was collected; each finished reply stays ready.\n${run.stderr.trim().slice(-STDERR_LIMIT)}`), isError: true, details: { exitCode: run.code } };
 		}
 		if (run.json?.role === "coordinator") coordinator = true;
+		// The check after this collect can be refused: the timer then still follows the open tasks of this page.
+		own(openRows(json.groups ?? {}), json.ledger);
+		registrations++;
+		refusals = 0;
 		const items = (json.collected ?? []).filter(item => typeof item.key === "string" && typeof item.outcome === "string").map(item => `${item.key}:${item.outcome}`);
 		const done: string[] = [];
 		let note = "";

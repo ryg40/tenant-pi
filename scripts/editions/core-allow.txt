@@ -154,7 +154,6 @@ packages/tenantext/skills/herdr/scripts/spawn.py names-removed-path claude-accou
 # The owner-task rail leaves the core: its only producer is the Stop hook of the Claude Code plugin
 docs/architecture/model.json names-removed-path packages/tenantext/owner-popup/ # full-edition architecture model summary
 packages/memory-chain/src/decider-rank.mjs names-removed-path packages/tenantext/owner-popup/ # comment: where the loopback check came from
-packages/tenantext/package.json names-removed-path owner-popup # npm files list; a missing folder packs nothing
 packages/tenantext/tsconfig.json names-removed-path owner-popup # type check glob; it matches no file in the core
 packages/tenantext/skills/coordinator-skills/install.sh names-removed-path harness_claude.py # the Claude Code link follows the marker file check of the edition
 packages/tenantext/skills/knowledge-skills/install.sh names-removed-path harness_claude.py # the Claude Code link follows the marker file check of the edition

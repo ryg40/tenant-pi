@@ -816,9 +816,15 @@ def page_forms(data, port, answer, known):
     sections = store_lib.APP_PAGE_NAMES - store_lib.OTHER_SERVER_APP_PAGES
     if 'chat' not in known['modules']:
         sections -= {'chat'}
-    build = app_build.AppManager(served, '').state() if sections.intersection(served) else None
-    return {name: ('app' if build == 'ok' else build) if name in served else 'restart' if name in named else absent
-            for name in sorted(sections)}
+    manager = app_build.AppManager(served, '')
+    build = manager.state() if sections.intersection(served) else None
+    forms = {name: ('app' if build == 'ok' else build) if name in served else 'restart' if name in named else absent
+             for name in sorted(sections)}
+    if forms.get('chat') == 'app':  # the page route of Chatr makes the same check
+        found = manager.current()
+        if found is None or not app_build.head_fits(found.page):
+            forms['chat'] = 'no_build'
+    return forms
 
 
 def cmd_status(args):

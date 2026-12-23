@@ -340,7 +340,8 @@ def snapshot_tree(root, paths, source_ref, edition="full"):
     """The tree object of exactly `paths` as they are in `source_ref`, written with a temporary index.
 
     Each reader of a snapshot tree uses this function, so each check of the core reads the text of the core: the
-    core tree leaves out the marked parts of the Markdown files (scripts/edition_blocks.py).
+    core tree leaves out the marked parts of the Markdown files, and the names of absent files in the list `files` of
+    a package.json (scripts/edition_blocks.py).
     """
     with tempfile.TemporaryDirectory(prefix="tenant-pi-portable-") as temp:
         env = dict(os.environ, GIT_INDEX_FILE=str(Path(temp) / "index"))
@@ -352,7 +353,7 @@ def snapshot_tree(root, paths, source_ref, edition="full"):
             mode, kind, blob = entry.split("\t", 1)[0].split()
             if kind != "blob" or mode not in ("100644", "100755"):
                 raise SystemExit(f"not a regular file in {source_ref}: {path}")
-            blob = edition_blocks.edition_blob(root, path, blob, edition)
+            blob = edition_blocks.edition_blob(root, path, blob, edition, paths)
             git("update-index", "--add", "--cacheinfo", f"{mode},{blob},{path}", root=root, env=env)
         return git("write-tree", root=root, env=env)
 

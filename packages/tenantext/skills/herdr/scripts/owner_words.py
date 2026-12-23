@@ -20,6 +20,7 @@ INPUT_SECONDS = 5  # a harness can leave the input pipe open after its text
 LOCK_SECONDS = 30
 SCHEDULE_SECONDS = 5  # the wait for the transcript row of a scheduled prompt
 TAIL_BYTES = 1024 * 1024
+AGY_TAIL_BYTES = 8 * 1024 * 1024  # a typed text can be far back when the end of a background command gives it again
 # The openers that a harness or the kit puts before a notice, beside the forwarded <hc> messages (spawn.FORWARDED_TAG).
 NOTICE = re.compile(r"<(?:task-notification|system-reminder|cross-session-message|teammate-message|agent-message"
                     r"|local-command-(?:stdout|stderr|caveat)|herdr-task-notification|herdr-task-ledger)(?:\s[^<>]*)?>")
@@ -94,6 +95,37 @@ def read_input():
         raise DutyRefused("the input is cut or no JSON") from None
 
 
+def agy_input_steps(path, steps):
+    """The step count of agy at the turn that the last typed text started. agy gives that text again when the end of a
+    background command starts a turn, with a higher count. `steps`, a new input, when the transcript does not show it."""
+    if type(steps) is not int or not os.path.isfile(path):  # the open of a pipe would wait
+        return steps
+    try:
+        with open(path, "rb") as f:
+            start = f.seek(max(0, f.seek(0, os.SEEK_END) - AGY_TAIL_BYTES))
+            lines = f.read(AGY_TAIL_BYTES).split(b"\n")[1 if start else 0:]  # the first one can be a piece of a row
+    except OSError:
+        return steps
+    typed = {}  # step: True for a typed text, False for another kind of step. An unclear row counts as not there.
+    for line in lines:
+        try:
+            row = json.loads(line)
+            step, source, kind = row["step_index"], row["source"], row["type"]
+            if type(step) is not int or not isinstance(kind, str) or not kind:
+                continue
+            if source == "USER_EXPLICIT" and kind == "USER_INPUT":
+                typed[step] = True
+            # A hook of agy can add a USER_INPUT too, with the source SYSTEM_SDK.
+            elif source == "SYSTEM_SDK" or source in ("MODEL", "SYSTEM") and kind != "USER_INPUT":
+                typed[step] = False
+        except (ValueError, KeyError, TypeError, RecursionError):
+            continue
+    if steps - 1 not in typed:  # the row of a new input can be missing or damaged
+        return steps
+    # A later input can be in the transcript already: this script outlives its hook.
+    return max((step + 1 for step, is_typed in typed.items() if is_typed and step < steps), default=steps)
+
+
 def hook_words(harness, data):
     """(texts, transcript, key of the input or None) of the input of a hook."""
     if harness == "pi":
@@ -107,7 +139,9 @@ def hook_words(harness, data):
         path, text = str(data.get("transcriptPath") or ""), data.get("lastUserInput") or ""
         if not os.path.exists(path):  # agy 1.6.1 can name this folder and write to the other one
             path = path.replace("/.gemini/antigravity/", "/.gemini/antigravity-cli/")
-        return [] if one_message(text) else [text], path, None if steps is None else f"agy:{conversation}:{steps}"
+        if one_message(text):
+            return [], path, None
+        return [text], path, None if steps is None else f"agy:{conversation}:{agy_input_steps(path, steps)}"
     path, given = data.get("transcript_path"), data.get("tool_response")
     if data.get("agent_id"):
         return [], None, None

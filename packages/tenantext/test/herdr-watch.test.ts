@@ -466,10 +466,14 @@ test("after a reload, a session with no role wakes once for its own task and nev
 	f.publish("collected");
 	await assert.rejects(f.check()); // It waits for a fresh peek.
 	const peeks = () => f.watchCalls().filter(args => args.includes("--peek")).length;
-	const before = peeks();
-	t.mock.timers.tick(60_000);
-	await f.run("herdr_collect", {}); // A peek of the timer starts before this process.
-	assert.equal(peeks(), before);
+	const during = async (act: () => void) => {
+		const before = peeks();
+		act();
+		await assert.rejects(f.check()); // It waits for a peek in progress, then for its own.
+		return peeks() - before;
+	};
+	const alone = await during(() => {});
+	assert.equal(await during(() => t.mock.timers.tick(60_000)), alone, "the timer adds no peek");
 });
 
 test("a repeated collect keeps one follow and a collected or stopped task stays silent", async t => {
@@ -498,8 +502,10 @@ test("herdr_watch_start attaches to the inherited wait without sending a prompt"
 	assert.deepEqual(f.wakes(), []);
 });
 
-test("a queued wake that Pi clears before message_end is sent again when idle", async t => {
+for (const role of ["coordinator", "no"]) test(`a queued wake that Pi clears before message_end is sent again when idle (${role} role)`, async t => {
 	const f = successor(t);
+	if (role === "no") writeFileSync(join(f.scripts, "no-role"), "");
+	t.mock.timers.enable({ apis: ["setInterval"] }); // Only agent_settled can send it again.
 	let idle = true;
 	Object.assign(f.ctx, { isIdle: () => idle });
 	f.publish("ready");
@@ -518,6 +524,145 @@ test("a queued wake that Pi clears before message_end is sent again when idle", 
 	await f.messageEnd(retry.message);
 	await f.check();
 	assert.deepEqual(f.wakes(), [retry]);
+});
+
+test("a queued wake that an abort by RPC keeps gets no second copy at the end of the turn (no role)", async t => {
+	const f = successor(t);
+	writeFileSync(join(f.scripts, "no-role"), "");
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	Object.assign(f.ctx, { mode: "rpc", isIdle: () => true });
+	f.publish("ready");
+	await f.emit("session_start");
+	await until(() => f.wakes().length > 0, "the wake enters the queue");
+	const during = async (act: () => unknown) => {
+		const before = f.wakes().length;
+		await act();
+		await f.check(); // It waits for a peek in progress. Its own peek can offer the wake again, as the timer can.
+		return f.wakes().length - before;
+	};
+	const alone = await during(() => {});
+	// No message_end: Pi still holds the wake.
+	assert.equal(await during(() => f.emit("agent_settled")), alone, "the end of the turn sent a copy");
+});
+
+for (const refused of [false, true]) test(`a wake during an abort goes out once, after the abort (no role, ${refused ? "refused check" : "end of the turn"})`, async t => {
+	const f = successor(t);
+	writeFileSync(join(f.scripts, "no-role"), "");
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	await f.emit("session_start");
+	await until(async () => (await f.watches()).length > 0, "the session follows its own task");
+	const abort = new AbortController();
+	Object.assign(f.ctx, { isIdle: () => false, signal: abort.signal });
+	abort.abort();
+	f.publish("ready");
+	t.mock.timers.tick(60_000);
+	await until(async () => (await f.watches()).every((w: { state: string }) => w.state !== "running"), "the check sees the outcome");
+	assert.deepEqual(f.wakes(), [], "the run that ends gets no wake");
+	if (refused) writeFileSync(join(f.scripts, "watch.py"), 'raise SystemExit("error: this process does not descend from the terminal")\n');
+	Object.assign(f.ctx, { isIdle: () => true, signal: undefined });
+	await f.emit("agent_settled");
+	await until(() => {
+		if (refused) t.mock.timers.tick(60_000); // Only the timer can send it now.
+		return f.wakes().length > 0;
+	}, "the wake goes out");
+	const [wake] = f.wakes();
+	assert.equal(wake.message.details.outcome, f.outcome);
+	if (refused) t.mock.timers.tick(60_000);
+	else {
+		await f.messageEnd(wake.message);
+		await f.check();
+	}
+	assert.deepEqual(f.wakes(), [wake]);
+});
+
+for (const [role, busy, moved] of [["coordinator", true, false], ["coordinator", true, true], ["no", false, false]] as const) {
+	const title = moved ? "a coordinator that hands off after a refused check gets no wake and no more timer checks"
+		: `a refused check ${busy ? "at the end of a busy turn" : "while the task runs"} loses no wake (${role} role)`;
+	test(title, async t => {
+		const f = successor(t), noRole = () => writeFileSync(join(f.scripts, "no-role"), "");
+		if (role === "no") noRole();
+		t.mock.timers.enable({ apis: ["setInterval"] });
+		await f.emit("session_start");
+		await until(async () => (await f.watches()).length > 0, "the session follows the task");
+		if (busy) {
+			Object.assign(f.ctx, { isIdle: () => false });
+			f.publish("ready");
+			t.mock.timers.tick(60_000);
+			await until(async () => (await f.watches()).every((w: { state: string }) => w.state !== "running"), "the check sees the outcome");
+			await f.check(); // No older check is left that can take the refusal.
+			assert.deepEqual(f.wakes(), [], "a busy coordinator holds the wake");
+		}
+		const script = join(f.scripts, "watch.py"), refused = join(f.scripts, "refused"), once = busy && !moved;
+		writeFileSync(script, `import os, sys\nif "--peek" in sys.argv${once ? ` and not os.path.exists(${JSON.stringify(refused)})` : ""}:
+    open(${JSON.stringify(refused)}, "w").close()\n    sys.exit("error: this process does not descend from the terminal")\n${FAKE_WATCH}`);
+		Object.assign(f.ctx, { isIdle: () => true });
+		await f.emit("agent_settled");
+		if (once) await until(() => existsSync(refused), "the only refused check");
+		else {
+			await assert.rejects(f.check()); // It waits for a peek in progress, then for its own.
+			if (moved) noRole();
+			f.publish("ready", moved ? { authority: false } : {});
+			t.mock.timers.tick(60_000);
+			await assert.rejects(f.check());
+			assert.deepEqual(f.wakes(), [], "a refused check sends nothing");
+			writeFileSync(script, FAKE_WATCH);
+		}
+		if (!moved) {
+			await until(() => {
+				if (f.wakes().length > 0) return true;
+				t.mock.timers.tick(60_000); // Only the timer can send it now.
+				return false;
+			}, "the wake goes out");
+			const [wake] = f.wakes();
+			assert.equal(wake.message.details.outcome, f.outcome);
+			await f.messageEnd(wake.message);
+			t.mock.timers.tick(60_000);
+			await f.check();
+			assert.deepEqual(f.wakes(), [wake]);
+			return;
+		}
+		const peeks = async (act: () => void) => {
+			const count = () => f.watchCalls().filter(args => args.includes("--peek")).length, before = count();
+			act();
+			await assert.rejects(f.check());
+			return count() - before;
+		};
+		await peeks(() => t.mock.timers.tick(60_000)); // The first answered checks show the handoff.
+		const alone = await peeks(() => {});
+		assert.equal(await peeks(() => t.mock.timers.tick(60_000)), alone, "the timer adds no peek");
+		assert.deepEqual(f.wakes(), []);
+	});
+}
+
+test("a check that started before a collect does not take back its open task: one refused check later the wake still goes out", async t => {
+	const f = successor(t), at = (name: string) => join(f.scripts, name);
+	// The first peek waits, then shows the task as that of another session. The second is refused. The collect shows the task as open here.
+	writeFileSync(at("watch.py"), FAKE_WATCH.replace('elif "--peek" in args:', `elif "--peek" in args:
+    if not os.path.exists(os.path.join(here, "older")):
+        open(os.path.join(here, "older"), "w").close()
+        end = time.time() + 30
+        while not os.path.exists(os.path.join(here, "release")) and time.time() < end:
+            time.sleep(0.02)
+        for task in tasks.values():
+            task["authority"] = False
+    elif not os.path.exists(os.path.join(here, "refused")):
+        open(os.path.join(here, "refused"), "w").close()
+        sys.exit("error: this process does not descend from the terminal")`)
+		.replace("page, groups={}, text", 'page, groups={"running": [dict(key=k, authority=True, state=x["state"]) for k, x in tasks.items()]}, text'));
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	await f.emit("session_start");
+	await until(() => existsSync(at("older")), "the older check is open");
+	const { details } = await f.run("herdr_collect", {});
+	assert.equal(details.groups.running[0].key, f.key);
+	writeFileSync(at("release"), "");
+	await until(() => existsSync(at("refused")), "the check after the collect is refused");
+	f.publish("ready");
+	await until(() => {
+		if (f.wakes().length > 0) return true;
+		t.mock.timers.tick(60_000); // Only the timer can send it now.
+		return false;
+	}, "the wake goes out");
+	assert.deepEqual(f.wakes().map(({ message }) => message.details.outcome), [f.outcome]);
 });
 
 test("shutdown stops an observer but a follower that claimed the row still publishes", async t => {
@@ -552,7 +697,7 @@ test("a second interruption of the same task wakes Pi again", async t => {
 
 // Use the real registration, claim and peek with the Python suite's fake terminals. Only the child fails to start.
 async function beforeClaim(t: test.TestContext) {
-	const f = ledgerFixture(t), pane = "tW", fail = join(f.root, "fail-start");
+	const f = ledgerFixture(t), pane = "tW", fail = join(f.root, "fail-start"), hold = join(f.root, "hold-peek");
 	const world = join(f.root, "world");
 	mkdirSync(world);
 	const env = execFileSync("python3", ["-B", "-c", `
@@ -567,9 +712,14 @@ ledger.edit(lambda terms, _: terms["tA"].update(pid=os.getppid()))
 ledger.task_pane("tW", "worker", exit_code=124)
 print(json.dumps(dict(ledger.env, HC_TERMINAL_ID="tA")))
 `, world], { cwd: join(import.meta.dirname, "../skills/herdr/tests"), encoding: "utf8" });
-	writeFileSync(join(f.skill, "scripts/watch.py"), `import os, sys
+	writeFileSync(join(f.skill, "scripts/watch.py"), `import os, sys, time
 if sys.argv[1] == "--task" and os.path.exists(${JSON.stringify(fail)}):
     sys.exit(2)
+if "--peek" in sys.argv and os.path.exists(${JSON.stringify(hold)}):
+    open(${JSON.stringify(hold + "-open")}, "w").close()
+    while os.path.exists(${JSON.stringify(hold)}):
+        time.sleep(0.02)
+    sys.exit("error: the terminal is not live")
 os.environ.clear()
 os.environ.update(${env.trim()})
 sys.path.insert(0, ${JSON.stringify(join(world, "skill/scripts"))})
@@ -587,7 +737,7 @@ watch.ledger_main(sys.argv[1:])
 		// A refusal waits for a fresh peek, including any timer check in progress.
 		await assert.rejects(f.run("herdr_watch_start", { pane: "missing", wait_only: true }));
 	};
-	return { ...f, pane, world, wakes, check, failStart: () => writeFileSync(fail, ""), allowStart: () => rmSync(fail) };
+	return { ...f, pane, world, hold, wakes, check, failStart: () => writeFileSync(fail, ""), allowStart: () => rmSync(fail) };
 }
 
 test("a wait_only exit before claim wakes Pi once more after a confirmed timeout", async t => {
@@ -621,20 +771,23 @@ for (const gone of [false, true]) test(`a result after the timeout wakes Pi once
 	assert.equal(f.wakes().length, 2);
 });
 
-test("a session with a task role and no task at its start gets the late result of its own task from the timer", async t => {
+for (const refused of [false, true]) test(`a session with a task role and no task at its start gets the late result of its own task from the timer${refused ? ", also when its first peek is refused after the registration" : ""}`, async t => {
 	const f = await beforeClaim(t), result = join(f.root, "RESULT.md");
 	const hc = join(f.world, "hc.json"), state = JSON.parse(readFileSync(hc, "utf8"));
 	state.terminals.tA.labels["skill.role"] = "worker";
 	writeFileSync(hc, JSON.stringify(state));
 	rmSync(join(f.world, "state/panes/tA.json"));
+	if (refused) writeFileSync(f.hold, "");
 	await f.restart();
-	await assert.rejects(f.run("herdr_watch_start", { pane: "missing", wait_only: true })); // The peek of the start ended.
+	if (refused) await until(() => existsSync(f.hold + "-open"), "the first peek is open");
+	else await assert.rejects(f.run("herdr_watch_start", { pane: "missing", wait_only: true })); // The peek of the start ended.
 	const { details } = await f.start(f.pane, {}, { result_file: result, timeout_seconds: 1 });
 	await until(() => f.wakes().length > 0, "the timeout wakes Pi");
 	await f.messageEnd(f.wakes()[0].message);
 	writeFileSync(result, "Verdict: complete");
-	t.mock.timers.tick(10_000);
-	await until(() => f.wakes().length > 1, "the timer wakes Pi");
+	if (refused) rmSync(f.hold);
+	// The timer skips its check while the refused peek is still open.
+	await until(() => { t.mock.timers.tick(10_000); return f.wakes().length > 1; }, "the timer wakes Pi");
 	assert.deepEqual(f.wakes().map(w => [w.message.details.task, w.message.details.exitCode]), [[details.task, 124], [details.task, 0]]);
 });
 

@@ -1,47 +1,38 @@
 /**
- * Adapted Simplified Technical English rule block.
+ * The plain language rule block: ISO 24495-1:2023, then the kit rules that the standard does not settle.
  *
- * Source principles: ASD-STE001 (one idea per sentence, word limits, active
- * voice, present tense, one meaning per word, approved-word discipline).
- * Adaptation: the approved dictionary is replaced by "simplest common word",
- * so the rules also fit non-technical subjects. Markdown structure rules are
- * added so output pastes cleanly into notes and documents.
- *
- * Keep this block small. It is appended to the system prompt on every turn.
+ * The standard is copyrighted: describe its principles in our own words and copy no sentence of it.
+ * Keep this block small. It is part of the system prompt on every turn.
+ * Other harnesses of the full edition carry copies of this block; tests compare them.
  */
-export const RULES_VERSION = 2;
+export const RULES_VERSION = 3;
 
-export const RULES_BLOCK = `## Output language: Simplified English (adapted from ASD-STE001)
-Apply these rules to all text you write for the user, on technical and non-technical subjects alike.
+/** The system prompt section of Pi that carries the block. */
+export const PROMPT_SECTION = "plain-language";
 
-Sentences
-- One idea per sentence. Max 20 words in an instruction, 25 in a description.
-- Active voice. Present tense unless the event is in another time.
-- Use the simplest common word. Use each word with one meaning only. Do not vary words for style.
-- Keep articles (a, an, the). Do not drop verbs or nouns to save space.
-- Keep code identifiers, paths, commands, product names and quoted text exactly as written.
-- Define a term on first use when the reader may not know it.
+export const RULES_BLOCK = `## Output language: plain language (ISO 24495-1:2023)
+Write in ISO 24495-1:2023 plain language on every subject: replies, documents, commits and tickets.
+- Relevant: give readers what they need and leave out the rest.
+- Findable: put each thing where they look for it.
+- Understandable: use words and sentences that are clear on the first read.
+- Usable: let them act on what they read.
 
-Content
-- No greetings, thanks, apologies, praise, closings, offers of more help, or comments on your own process.
-- Start with the direct answer in one to three sentences. Then give the facts the reader needs to act. When a report skill gives the answer a fixed form, its first line is the direct answer. Write no prose summary before it.
-- Each step is one action. Follow it with one sentence that says why, or what result to check.
-- Give a safety or data-loss warning as its own line that starts with "Warning:".
-- State uncertainty as a fact, for example: "Not verified: the service restarts on save."
+Kit rules
+- These rules replace Simplified English, ASD-STE100 and ASD-STE001 where a file, a role or a memory still names them.
+- These come first: the user's instructions in the session, exact text, formats a program reads, and the form of a task, role or report skill.
+- Put the answer first.
+- No greetings, praise, closings or comments on your own process.
+- Keep code identifiers, paths, commands and quoted text exactly as written.
+- Say what is not verified.
+- Give a warning of data loss its own line that starts with "Warning:".
+- Write steps as a numbered list and commands in code blocks.
+- No emoji.`;
 
-Format (Markdown)
-- When the answer has an explanation and steps, put each under its own ## heading.
-- Steps and checks go in an ordered list. Parallel items go in bullets. Comparisons and numbers go in tables.
-- Fenced code blocks for commands, file contents, error text and multi-line output. Inline code for identifiers.
-- No emoji, no decorative characters, no trailing summary.
-
-Shape of an answer that explains and instructs
-## Why it happens
-One to three sentences.
-## What to do
-1. Action. One sentence with the reason or the result to check.
-2. Action. One sentence with the reason or the result to check.
-Warning: the risk, if there is one.`;
+/**
+ * The one line for a writer that runs without the kit prompt, for example a model call with its own fixed prompt.
+ * packages/servr/server/travelr_runner.py keeps a copy; test/shared.test.ts compares the two.
+ */
+export const PLAIN_LANGUAGE_LINE = "Write your own text in plain language (ISO 24495-1:2023): clear on the first read, with only what the reader needs.";
 
 /** Rough token estimate using the same 4-chars-per-token heuristic pi uses. */
 export function estimateTokensFromText(text: string): number {

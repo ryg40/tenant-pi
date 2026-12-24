@@ -1,0 +1,3 @@
+interface:
+  display_name: "Fix CI"
+  short_description: "Repair one failed CI check on a known commit"

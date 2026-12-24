@@ -1262,6 +1262,25 @@ LEDGER_KEEP_SECONDS = 7 * 86400  # a collected or stopped task leaves the file, 
 LEDGER_VERSION = 1
 
 
+# The thinking levels of spawn.py.
+THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+# The values of `agy --effort` (agy --help of agy 1.5.15). A slug of `agy models` can end with one of them.
+AGY_EFFORT = ["low", "medium", "high", "xhigh", "max"]
+
+
+def review_problem(reviews, number, role):
+    """Why the options --reviews and --round are refused for a task pane of `role`, or None. contract.json has the
+    forms, because the Pi extension checks them too."""
+    form = CONTRACT["watch"]["review"]
+    if reviews is not None and not re.fullmatch(form["reviews"], reviews):
+        return "--reviews needs one commit, range (<a>..<b>), task key or pane address, at most 200 characters and no path"
+    if number is not None and not re.fullmatch(form["round"], number):
+        return "--round needs a whole number from 1 to 99"
+    if (reviews is not None or number is not None) and role != "reviewer":
+        return "--reviews and --round are for the role reviewer only"
+    return None
+
+
 class LedgerError(OSError):
     """The ledger cannot be locked, read or written. Nothing was changed."""
 

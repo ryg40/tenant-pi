@@ -24,8 +24,13 @@ function put(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, text);
 }
+// The recursive readdir of Node enters a link to a folder and fails with ELOOP in a link cycle, so this walk enters real folders only.
+function walk(folder) {
+  return fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory() ? [entry, ...walk(path.join(folder, entry.name))] : [entry]);
+}
 function snapshot(root) {
-  return fs.readdirSync(root, { recursive: true, withFileTypes: true }).map((entry) => {
+  return walk(root).map((entry) => {
     const file = path.join(entry.parentPath, entry.name);
     const relative = path.relative(root, file);
     if (entry.isSymbolicLink()) return [relative, fs.readlinkSync(file)];

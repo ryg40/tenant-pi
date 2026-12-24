@@ -19,7 +19,7 @@ const numbers: Record<string, [number, number, string]> = {
   gitIdlePollSeconds: [2, 3600, "Idle Git poll interval (seconds)"],
 };
 const flags = [
-  ["rules", "Simplified English rules"], ["guard", "First-prompt guard"], ["decisions", "Decision-server calls"],
+  ["rules", "Plain language rules"], ["guard", "First-prompt guard"], ["decisions", "Decision-server calls"],
   ["enabled", "Operations footer"], ["showHealthyServices", "Show healthy services"],
   ["showUnavailableOptionalSources", "Show unavailable sources"], ["showServr", "Servr row"],
 ] as const;

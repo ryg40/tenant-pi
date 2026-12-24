@@ -981,6 +981,27 @@ test("the next step goes into the registration of the task, and a refused duty s
 	assert.deepEqual(f.spawnCalls(), []);
 });
 
+test("the review values go into the registration, and a bad form or another role starts no pane and sends nothing", async t => {
+	const f = ledgerFixture(t);
+	const review = { reviews: "main..topic/x", round: 2 };
+	await f.run("herdr_spawn", spawnTask(f.root, { reply: "done" }, { ...review, role: "reviewer" }));
+	await f.start("pane-b", { reply: "done" }, review);
+	const registers = () => f.watchCalls().filter(args => args.includes("--register"));
+	assert.equal(registers().length, 2);
+	for (const args of registers()) {
+		assert.equal(args[args.indexOf("--reviews") + 1], review.reviews);
+		assert.equal(args[args.indexOf("--round") + 1], "2");
+	}
+	const spawns = f.spawnCalls().length;
+	for (const bad of [{ reviews: "two words" }, { reviews: "/a/path" }, { reviews: "a..b..c" }, { reviews: "" }, { round: 0 }, { round: 100 }, { round: 1.5 }]) {
+		await assert.rejects(f.start("pane-c", { reply: "done" }, bad));
+		await assert.rejects(f.run("herdr_spawn", spawnTask(f.root, { reply: "done" }, { ...bad, role: "reviewer" })));
+	}
+	await assert.rejects(f.run("herdr_spawn", spawnTask(f.root, { reply: "done" }, { ...review, role: "worker" })));
+	assert.equal(registers().length, 2);
+	assert.equal(f.spawnCalls().length, spawns);
+});
+
 test("only a typed text and a dialog answer go to the duty book, and no handler waits or changes the input", async t => {
 	const f = ledgerFixture(t), duty = join(f.skill, "scripts/duty.py"), log = join(f.root, "words.log");
 	/** Pi changes or holds an input only for a promise or a result with another action. */

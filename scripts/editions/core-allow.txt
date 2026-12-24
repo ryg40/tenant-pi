@@ -82,6 +82,7 @@ docs/architecture/model.json names-removed-path packages/agentcore-claude/ # ful
 packages/agent-mail/shared/mail-line.mjs names-removed-path check-hook.mjs@packages/agent-mail/claude-code/ # comment: the Claude Code hook shares the module
 packages/memory-chain/src/next.mjs names-removed-path mcp-server.mjs # comment: the MCP server shares the next step
 packages/openviking-pi/shared/profile-inject.mjs names-removed-path session-start.mjs@packages/tenantext/claude-code/ # comment on a caller of the helper
+packages/tenantext/extensions/doctor/rules.ts names-removed-path session-start.mjs@packages/tenantext/claude-code/ # claudeRow: reached only with the harness claude
 packages/tenantext/shared/bash-mode-rules.mjs names-removed-path bash-mode.mjs@packages/tenantext/claude-code/ # comment: the hooks share the module
 packages/tenantext/shared/bash-mode-rules.mjs names-removed-path bash-mode.mjs@packages/agy/ # comment: the hooks share the module
 
@@ -89,6 +90,7 @@ packages/tenantext/shared/bash-mode-rules.mjs names-removed-path bash-mode.mjs@p
 packages/agent-mail/tests/hooks.test.mjs names-removed-path check-hook.mjs@packages/agent-mail/claude-code/ # existsSync test guard
 packages/tenantext/test/command-rules.test.ts names-removed-path pre-tool-use.mjs@packages/tenantext/claude-code/ # existsSync test guard
 packages/tenantext/test/command-rules.test.ts names-removed-path pre-tool-use.mjs@packages/agy/ # existsSync test guard
+packages/tenantext/test/doctor-rules.test.ts names-removed-path session-start.mjs@packages/tenantext/claude-code/ # existsSync test guard
 tests/test_install.py names-removed-path packages/tenantext/claude-code/ # HAS_PLUGIN guard and skipUnless decorator
 packages/tenantext/skills/herdr/tests/test_edition_markers.py names-removed-path harness_claude.py # the core test removes the marker from its copy
 packages/tenantext/skills/herdr/tests/test_edition_markers.py names-removed-path harness_agy.py # the core test removes the marker from its copy

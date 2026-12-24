@@ -63,6 +63,9 @@ Run `git diff --name-only ORIG_HEAD HEAD` to see what changed in the pull. Refre
 
 When an update block names a package folder on the line `npm ci --ignore-scripts needed in:`, run `npm ci --ignore-scripts` in that folder. Return to the kit root after each run.
 
+2026-12-24: Plain language by ISO 24495-1:2023 replaces Simplified English in the rule block. Running sessions keep the old block: run `/reload` in Pi. Then run `/tenantext-doctor`. The row `rules-pi` says whether the block is current and on.
+The rows `rules-claude` and `rules-agy` say the same for Claude Code and `agy`. Start a new Claude Code session after the [plugin update](#claude-code-plugins). <!-- edition:full-line -->
+
 <!-- edition:full -->
 If you use `CLAUDE_CONFIG_DIR`, note its value first. Run upgrades outside a Claude Code account slot, with `CLAUDE_CONFIG_DIR` unset. Manual `claude plugin` and `claude mcp` commands use that variable to select the configuration.
 
@@ -81,6 +84,8 @@ except FileNotFoundError:
             link.unlink()
 PY
 ```
+
+2026-12-24: The command `/ste` is now `/plain`. An upgrade with `--with agy` removes the old `agy` link. In Claude Code, the new command comes with the [plugin update](#claude-code-plugins). Your saved choice for the rules stays in Claude Code only: in `agy`, an old `/ste off` is lost at the upgrade, so type `/plain off` again and do its steps.
 
 Before you rebuild the [plugin skills](packages/tenantext/README.md#claude-code-plugin), delete `packages/tenantext/claude-code/skills/side-browser` if it exists. The old build created this folder. Git ignores it.
 

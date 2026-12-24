@@ -85,7 +85,7 @@ export function healthy(): DashboardSnapshot {
     git: { state: "ok", summary: "local Git", checkedAt: NOW - 1_000, staleAfter: 5_000, repo: "tenantext", branch: "main", worktree: "/home/dev/tenantext", worktrees: 1, staged: 0, unstaged: 0, untracked: 0, ahead: 0, behind: 0 },
     limits: limits(),
     integrations: [integration("OK"), integration("OV"), integration("MCP", { active: 7, configured: 7, failed: 0 }), integration("work", { working: 0, done: 3, prompts: 0, blocked: 0 })],
-    extensionStatuses: 10, conflict: false, languageStatus: "STE on guard passed",
+    extensionStatuses: 10, conflict: false, languageStatus: "plain language on guard passed",
   };
 }
 export interface Fixture { name: string; data: DashboardSnapshot; context: ContextService }
@@ -113,7 +113,7 @@ export const fixtures: Fixture[] = [
   change("pending prompt", d => { d.session.state = "waiting"; d.integrations.push(integration("work", { prompts: 2, blocked: 1 })); }),
   change("model failure", d => { d.session.state = "failed"; }),
   change("Powerline conflict", d => { d.conflict = true; }),
-  change("STE flagged", d => { d.languageStatus = "STE on guard armed 2 flagged"; }),
+  change("guard flagged", d => { d.languageStatus = "plain language on guard armed 2 flagged"; }),
   change("unknown context", () => {}, contextUnknown()),
   // Next-move chip: sample decision-server answers for the states "early", "ctx-78" and "ctx-93" in scripts/next-move-states.json.
   change("next move continue", () => {}, contextStub({ used: 60_000, nextMove: { choice: "continue", probability: 0.99, confidence: 0.99 } })),

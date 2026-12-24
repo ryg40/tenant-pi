@@ -1179,6 +1179,130 @@ fcntl.flock = observe_lock
                                                authority=(SPACE, old))
                     self.assertEqual(found, waits)
 
+    def task(self, key):
+        """The stored row of the task."""
+        with open(os.path.join(self.state_dir, "spaces", f"core-{SPACE}", "tasks.json"), encoding="utf-8") as f:
+            return json.load(f)["tasks"][key]
+
+    def test_a_row_keeps_the_model_of_its_pane_record(self):
+        full = {"harness": "pi", "model": "vendor/m-1", "model_source": "request", "thinking": "high"}
+        cases = {
+            "pi": (dict(full, table={"account": "2", "model": "vendor/m-1"}), ("vendor/m-1", "high", "request", "2")),
+            "claude": (dict(full, harness="claude", model="m-2", account="1"), ("m-2", "high", "request", "1")),
+            "agyslug": (dict(full, harness="agy", model="m-3-medium", thinking=None),
+                        ("m-3-medium", "medium", "request", None)),
+            "agyeffort": (dict(full, harness="agy", model="m-3", thinking="low"), ("m-3", "low", "request", None)),
+            "damaged": (dict(full, model=["x"], thinking=7, model_source={}, table="x", account=1), (None,) * 4),
+            "none": (None, (None,) * 4),
+            "native": (dict(full, account="1", native_model=True), (None, None, "native arguments", "1")),
+            "nativeagy": (dict(full, harness="agy", model="m-3-medium", native_model=True),
+                          (None, None, "native arguments", None)),
+            "control": (dict(full, model="m\n1", thinking="\n", model_source="a\x1bb", account="1\n"), (None,) * 4),
+            "path": (dict(full, account="/private/auth", table={"account": "a/b"}),
+                     ("vendor/m-1", "high", "request", None)),
+            "long": (dict(full, model="m" * 201, thinking="huge", model_source="s" * 201, account="a" * 41), (None,) * 4),
+            "limit": (dict(full, model="m" * 200, thinking="off", model_source="s" * 200, account="a" * 40),
+                      ("m" * 200, "off", "s" * 200, "a" * 40)),
+            "tableonly": (dict(full, account="/private/auth", table={"account": "2"}),
+                          ("vendor/m-1", "high", "request", "2")),
+        }
+        for name, (record, values) in cases.items():
+            with self.subTest(case=name):
+                pane = f"t{name}"
+                self.terminal(pane, "worker", "tA")
+                if record:
+                    self.record(pane, role="worker", session="subagent", owner_pane_id="tA", **record)
+                key = self.register(pane)
+                self.assertEqual(self.task(key)["model"], dict(zip(("id", "thinking", "source", "account"), values)))
+                self.assertIsNone(self.task(key)["review"])
+
+    def test_a_review_row_names_what_it_reviews_and_a_rearm_keeps_it(self):
+        repo = os.path.join(self.root, "repo")
+        git = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t", "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+        for text in ("one", "two"):
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", text], check=True)
+        subprocess.run([*git, "branch", "t7m"], check=True)  # a pane address stays a pane address
+        old, new = subprocess.run([*git, "rev-parse", "HEAD~1", "HEAD"], check=True, capture_output=True,
+                                  text=True).stdout.split()
+        subprocess.run([*git, "tag", "v1", old], check=True)
+        for name in ("ORIG_HEAD", "CHERRY_PICK_HEAD"):
+            subprocess.run([*git, "update-ref", name, old], check=True)
+        # The folder of the pane can be another checkout, so a name of the checkout itself stays as given.
+        cases = (("HEAD", "HEAD"), ("@", "@"), ("HEAD~1..main", "HEAD~1..main"), (f"{old[:10]}..HEAD", f"{old[:10]}..HEAD"),
+                 ("main..@{0}", "main..@{0}"), ("ORIG_HEAD", "ORIG_HEAD"),
+                 ("CHERRY_PICK_HEAD", "CHERRY_PICK_HEAD"), (new[:10], new), ("main", new), ("t7m", "t7m"),
+                 ("v1", old), (f"{old[:10]}..{new[:10]}", f"{old}..{new}"), ("main~1...main", f"{old}...{new}"),
+                 ("0123456789abcdef", "0123456789abcdef"), ("main..gone", "main..gone"))
+        for i, (given, stored) in enumerate(cases):
+            with self.subTest(given=given):
+                pane = f"tR{i}"
+                self.task_pane(pane, "reviewer")
+                self.record(pane, role="reviewer", session="subagent", owner_pane_id="tA", cwd=repo, model="m-1")
+                code, key = self.reg(pane, "--prompt-file", self.prompt(pane), "--reviews", given, "--round", "2")
+                self.assertEqual(code, 0)
+                self.assertEqual(self.task(key)["review"], {"target": stored, "round": 2})
+        subprocess.run([*git, "branch", key], check=True)  # the key of a task in the ledger stays a key
+        self.task_pane("tKey", "reviewer")
+        self.record("tKey", role="reviewer", session="subagent", owner_pane_id="tA", cwd=repo)
+        code, other = self.reg("tKey", "--prompt-file", self.prompt("tKey"), "--reviews", key)
+        self.assertEqual((code, self.task(other)["review"]), (0, {"target": key, "round": None}))
+        # The end of the watcher and a new wait on the same row, after close.py or a restart took the pane record.
+        self.ask_spec(pane, exit_code=124)
+        self.assertEqual(self.watcher(key).wait(30), 124)
+        os.remove(os.path.join(self.state_dir, "panes", f"{pane}.json"))
+        before = self.task(key)
+        for args, number in (((), 2), (("--round", "3"), 3)):
+            self.assertEqual(self.reg(pane, "--wait-only", *args), (0, key))
+            row = self.task(key)
+            self.assertEqual((row["model"], row["review"]), (before["model"], {"target": "main..gone", "round": number}))
+        self.assertGreater(row["attempt"], before["attempt"])
+
+    def test_a_pane_folder_that_is_no_absolute_path_gives_no_commit(self):
+        # Git would answer from the folder of the caller, which is a repository here.
+        repo = os.path.join(self.root, "callers")
+        subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+        subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t", "-c", "commit.gpgsign=false",
+                        "commit", "-q", "--allow-empty", "-m", "one"], check=True)
+        for i, cwd in enumerate(("", ".", None, 7)):
+            with self.subTest(cwd=cwd):
+                pane = f"tC{i}"
+                self.task_pane(pane, "reviewer")
+                self.edit(lambda terms, _: terms[pane].update(cwd=cwd))
+                self.record(pane, role="reviewer", session="subagent", owner_pane_id="tA", cwd=cwd)
+                p = subprocess.run([sys.executable, self.watch, "--register", "--pane", pane, "--prompt-file",
+                                    self.prompt(pane), "--reviews", "main"], env=dict(self.env, HC_TERMINAL_ID="tA"),
+                                   cwd=repo, capture_output=True, text=True, timeout=60)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                key = json.loads(p.stdout.splitlines()[-1])["key"]
+                self.assertEqual(self.task(key)["review"]["target"], "main")
+
+    def test_a_bad_review_option_or_another_role_records_nothing(self):
+        for pane, role in (("tR", "reviewer"), ("tW", "worker")):
+            self.task_pane(pane, role)
+        for pane, args, code in (("tR", ("--reviews", "two words"), 2), ("tR", ("--round", "0"), 2),
+                                 ("tW", ("--reviews", "HEAD"), REFUSED), ("tW", ("--round", "1"), REFUSED)):
+            with self.subTest(args=args):
+                self.assertEqual(self.reg(pane, "--prompt-file", self.prompt(pane), *args), (code, None))
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, "spaces", f"core-{SPACE}", "tasks.json")))
+
+    def test_an_old_row_without_the_new_keys_still_waits_and_collects(self):
+        self.task_pane("tW", "worker", exit_code=124)
+        key = self.register("tW")
+        self.assertEqual(self.watcher(key).wait(30), 124)
+        path = os.path.join(self.state_dir, "spaces", f"core-{SPACE}", "tasks.json")
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        for name in ("model", "review"):
+            del data["tasks"][key][name]
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        self.assertEqual(self.reg("tW", "--wait-only"), (0, key))
+        self.assertNotIn("model", self.task(key))
+        self.ask_spec("tW")
+        self.assertEqual(self.watcher(key, "tA", "--wait-only").wait(30), 0)
+        self.assertEqual(self.collect("tA")["acked"], [key])
+
     def test_handoff_rearms_both_delegate_waits_without_another_send_or_a_stale_exit_143(self):
         import shlex
         from unittest import mock
@@ -1194,7 +1318,8 @@ fcntl.flock = observe_lock
             self.task_pane(pane, role, exit_code=124)
             results[pane] = os.path.join(self.root, f"result of {pane}.md")
             proc = subprocess.Popen([sys.executable, os.path.join(scripts, "delegate.py"), "--role", role,
-                                     "--harness", "pi", "--task", self.prompt(pane), "--result", results[pane]],
+                                     "--harness", "pi", "--task", self.prompt(pane), "--result", results[pane],
+                                     *(["--reviews", "tW", "--round", "1"] if role == "reviewer" else [])],
                                     env=dict(self.env, HC_TERMINAL_ID="tA", TARGET=pane), stdout=subprocess.DEVNULL)
             delegates.append(proc)
             self.addCleanup(proc.wait, 30)
@@ -1261,6 +1386,10 @@ fcntl.flock = observe_lock
         self.assertEqual([proc.wait(30) for proc in resumes], [0, 0])
         page = self.collect("tB")
         self.assertEqual(set(page["acked"]), set(tasks))
+        for key, before in tasks.items():  # the successor keeps what the row says of the model and the review
+            after = self.task(key)
+            self.assertEqual((after["model"], after["review"]), (before["model"], before["review"]))
+            self.assertEqual(before["review"], {"target": "tW", "round": 1} if before["role"] == "reviewer" else None)
         self.assertEqual(page["groups"]["blocked"], [])
         for pane in results:
             self.assertIn(f"result from {pane}", page["text"])

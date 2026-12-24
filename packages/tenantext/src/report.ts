@@ -28,7 +28,7 @@ export interface ReportInput {
 	/** Exact skills section length when the host formatter is available; falls back to an estimate. */
 	skillsChars?: number;
 	options: PromptOptionsLike;
-	/** Length in chars of the chained system prompt seen by tenantext on the last turn, before its own append. */
+	/** Length in chars of the chained system prompt seen by tenantext on the last turn, before its own block. */
 	lastTurnChainedChars?: number;
 	/** Length in chars of the tenantext rule block. */
 	rulesChars: number;
@@ -97,7 +97,7 @@ export function buildContextReport(input: ReportInput): string {
 	if (extensionChars !== undefined) {
 		rows.push(["Other extensions (last turn)", extensionChars, "before_agent_start additions by earlier-loaded extensions"]);
 	}
-	rows.push(["tenantext rules", input.rulesEnabled ? input.rulesChars : 0, input.rulesEnabled ? "prepended every turn" : "off"]);
+	rows.push(["tenantext rules", input.rulesEnabled ? input.rulesChars : 0, input.rulesEnabled ? "in the system prompt of every turn" : "off"]);
 
 	const lines: string[] = [];
 	lines.push("## Startup context by source");

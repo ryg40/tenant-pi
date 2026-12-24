@@ -11,7 +11,7 @@ test("interactive settings show both groups, save valid values, and close withou
   const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
   const notices: string[] = [];
-  const choices = ["Simplified English rules:", "off", "Decision-server calls:", "off", "Operations footer:", "off", "Maximum footer rows:", "OpenKnowledge health URL:", undefined];
+  const choices = ["Plain language rules:", "off", "Decision-server calls:", "off", "Operations footer:", "off", "Maximum footer rows:", "OpenKnowledge health URL:", undefined];
   const input = ["7", "http://localhost/health"];
   let mainChanges = 0, footerChanges = 0;
   const ctx = { mode: "tui", ui: {

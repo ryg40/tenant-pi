@@ -216,7 +216,7 @@ export function serviceGroups(data: DashboardSnapshot, settings: Settings, now: 
     .sort((a, b) => order.indexOf(a.source) - order.indexOf(b.source));
   const groups = sorted.flatMap(s => serviceGroup(s, settings, now));
   const flagged = /([1-9][0-9]*) flagged/.exec(data.languageStatus ?? "");
-  if (flagged) groups.push({ key: `ste:${flagged[1]}`, text: `STE ${flagged[1]} flagged`, compact: `STE ${flagged[1]}`, glyph: "⚑", kind: "warning", alert: true });
+  if (flagged) groups.push({ key: `guard:${flagged[1]}`, text: `guard ${flagged[1]} flagged`, compact: `guard ${flagged[1]}`, glyph: "⚑", kind: "warning", alert: true });
   if (data.conflict) groups.push({ key: "conflict", text: "⚠ footer conflict", compact: "⚠ footer", glyph: "⚠", kind: "warning", alert: true });
   // Actionable groups first: blocked and failures, then waiting work, then quiet facts.
   const rank = (g: Group) => g.alert ? (g.kind === "error" ? 0 : 1) : 2;

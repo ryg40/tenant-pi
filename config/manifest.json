@@ -781,6 +781,10 @@
           "skills/coordinator-skills/ponytail-audit",
           "skills/coordinator-skills/council",
           "skills/coordinator-skills/bash-to-skills",
+          "skills/coordinator-skills/loop-on-ci",
+          "skills/coordinator-skills/fix-ci",
+          "skills/coordinator-skills/fix-merge-conflicts",
+          "skills/coordinator-skills/deslop",
           "skills/coordinator-skills/writing-for-agents"
         ],
         "prompts": [],

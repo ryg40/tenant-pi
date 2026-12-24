@@ -57,9 +57,9 @@ test("provider requests before human prompt are counted", () => {
 
 test("status text reflects state", () => {
 	const s = createGuardState();
-	assert.equal(statusText(s, true, true), "STE on · guard armed");
+	assert.equal(statusText(s, true, true), "plain language on · guard armed");
 	onInput(s, "extension", true);
-	assert.equal(statusText(s, true, true), "STE on · guard armed · 1 flagged");
+	assert.equal(statusText(s, true, true), "plain language on · guard armed · 1 flagged");
 	onInput(s, "interactive", true);
-	assert.equal(statusText(s, false, false), "STE off · guard off · 1 flagged");
+	assert.equal(statusText(s, false, false), "plain language off · guard off · 1 flagged");
 });

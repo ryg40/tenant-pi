@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { RULES_BLOCK } from "../claude-code/scripts/rules.mjs";
 
 const root = join(import.meta.dirname, "..", "claude-code", "scripts");
 
@@ -70,23 +71,50 @@ test("session-start hook injects the rules by default and records the run", () =
 	assert.equal(last.sessionId, "s1");
 });
 
+test("a subagent start gets the rules under its own event and leaves the log of the main session", () => {
+	const dir = mkdtempSync(join(tmpdir(), "tenantext-cc-"));
+	run("session-start.mjs", [], '{"session_id":"s1","hook_event_name":"SessionStart","source":"startup"}', dir);
+	const log = readFileSync(join(dir, "last-injection.json"), "utf8");
+	const start = () => JSON.parse(run("session-start.mjs", [], '{"session_id":"s1","hook_event_name":"SubagentStart","agent_type":"Explore"}', dir));
+	assert.deepEqual(start().hookSpecificOutput, { hookEventName: "SubagentStart", additionalContext: RULES_BLOCK });
+	assert.equal(readFileSync(join(dir, "last-injection.json"), "utf8"), log);
+	run("plain.mjs", ["off"], "", dir);
+	assert.deepEqual(start(), {});
+});
+
+test("the rules arrive when the log cannot be written", () => {
+	const dir = mkdtempSync(join(tmpdir(), "tenantext-cc-"));
+	mkdirSync(join(dir, "last-injection.json"));
+	const out = JSON.parse(run("session-start.mjs", [], '{"source":"startup"}', dir));
+	assert.equal(out.hookSpecificOutput.additionalContext, RULES_BLOCK);
+});
+
+test("hooks.json runs the rule hook for every session source and every subagent", () => {
+	const { hooks } = JSON.parse(readFileSync(join(root, "..", "hooks", "hooks.json"), "utf8"));
+	for (const event of ["SessionStart", "SubagentStart"]) {
+		const entries = hooks[event].filter((entry: { hooks: { command: string }[] }) =>
+			entry.hooks.some((hook) => hook.command.includes("session-start.mjs")));
+		assert.deepEqual(entries.map((entry: { matcher?: string }) => entry.matcher), [undefined], event);
+	}
+});
+
 test("session-start hook skips when rules are off, and survives bad stdin", () => {
 	const dir = mkdtempSync(join(tmpdir(), "tenantext-cc-"));
-	run("ste.mjs", ["off"], "", dir);
+	run("plain.mjs", ["off"], "", dir);
 	assert.equal(run("session-start.mjs", [], "not json", dir).trim(), "{}");
 	const last = JSON.parse(readFileSync(join(dir, "last-injection.json"), "utf8"));
 	assert.equal(last.injected, false);
 	assert.equal(last.source, "startup");
 });
 
-test("ste status reports the toggle and the last run", () => {
+test("plain status reports the toggle and the last run", () => {
 	const dir = mkdtempSync(join(tmpdir(), "tenantext-cc-"));
 	run("session-start.mjs", [], '{"source":"compact"}', dir);
-	const out = run("ste.mjs", ["status"], "", dir);
+	const out = run("plain.mjs", ["status"], "", dir);
 	assert.ok(out.includes("| rules default | on |"));
 	assert.ok(out.includes("source compact, injected"));
-	assert.ok(run("ste.mjs", ["rules"], "", dir).includes("No greetings"));
-	assert.ok(run("ste.mjs", ["help"], "", dir).includes("/ste on"));
+	assert.ok(run("plain.mjs", ["rules"], "", dir).startsWith("## Output language"));
+	assert.ok(run("plain.mjs", ["help"], "", dir).includes("/plain on"));
 });
 
 test("bash-mode hook: on refuses the removed tools and a text Read for its session only, off allows all", () => {

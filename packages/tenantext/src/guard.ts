@@ -63,7 +63,7 @@ export function onProviderRequest(state: GuardState): boolean {
 /** Short footer status text. */
 export function statusText(state: GuardState, rulesOn: boolean, guardOn: boolean): string {
 	const parts: string[] = [];
-	parts.push(rulesOn ? "STE on" : "STE off");
+	parts.push(rulesOn ? "plain language on" : "plain language off");
 	if (guardOn) {
 		parts.push(state.humanPromptSeen ? "guard passed" : "guard armed");
 	} else {

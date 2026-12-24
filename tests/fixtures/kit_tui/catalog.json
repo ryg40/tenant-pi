@@ -38,9 +38,9 @@
       "name": "tenantext",
       "group": "tenantext",
       "title": "Tenantext base extension",
-      "description": "The base extension of the Tenantext package: the Simplified English rules, a guard at session start, a context report and the /tenantext settings menu. The other Tenantext items load through the same package entry.",
+      "description": "The base extension of the Tenantext package: the plain language rules, a guard at session start, a context report and the /tenantext settings menu. The other Tenantext items load through the same package entry.",
       "when_on": "Pi loads the Tenantext package from this clone; keep the clone in its place. The rules go into each prompt to the model provider. It writes its own settings file in the profile.",
-      "when_off": "No Simplified English rules, start guard or context report. The other Tenantext extensions, skills and prompts keep their own switches.",
+      "when_off": "No plain language rules, start guard or context report. The other Tenantext extensions, skills and prompts keep their own switches.",
       "default": "on",
       "needs": [],
       "docs": "docs/packages.md"

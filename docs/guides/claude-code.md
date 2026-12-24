@@ -8,7 +8,7 @@ The Pi profile is the reference. The Claude Code form of the kit carries each co
 
 | Component | Claude Code form | Source of the form |
 | --- | --- | --- |
-| `tenantext` | The `SessionStart` hook of the Simplified English rules, `/ste`, and the panel above the prompt: the watch row of the herdr skill and the effort switch (alt+e) | The `tenantext` plugin. The keys of the panel: the opt-in installer `install-statusline.mjs apply`; see [Claude Code panel](../../packages/tenantext/docs/claude-code.md#claude-code-panel) |
+| `tenantext` | The `SessionStart` and `SubagentStart` hooks of the plain language rules, `/plain`, and the panel above the prompt: the watch row of the herdr skill and the effort switch (alt+e) | The `tenantext` plugin. The keys of the panel: the opt-in installer `install-statusline.mjs apply`; see [Claude Code panel](../../packages/tenantext/docs/claude-code.md#claude-code-panel) |
 | `ops-footer`, `context-meter`, `codex-accounts`, `copilot-usage`, `anthropic-usage` | The `ops-footer` status line `packages/tenantext/claude-code/scripts/statusline-pi-footer.mjs` | Opt-in installer `node packages/tenantext/claude-code/install-statusline.mjs apply`; see [Claude Code status line](../../packages/tenantext/docs/claude-code.md#claude-code-status-line) |
 | `herdr` | The skill, `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator` and `/tenantext:free-review` | The skill: a link of `install.sh`, or the plugin. The commands: the plugin; without the plugin, the installer of the skill links `/spawn_agent`, `/handoff_coordinator` and `/free-review`. See [the commands of the herdr skill](../herdr-setup.md#the-commands-of-the-herdr-skill) |
 | `coordinator-skills`, `knowledge-skills`, `tracker-site` | The skills | The links of `install.sh`, or the plugin |
@@ -24,13 +24,14 @@ The Pi profile is the reference. The Claude Code form of the kit carries each co
 | `aws-emulator` | The skill; with `aws-core`, the plugin carries it | The link `~/.claude/skills/aws-emulator` of `install.sh --claude-aws` |
 
 The skill links of `install.sh` are the default form of the kit skills. A pull of the kit updates them at once.
-The `tenantext` plugin is for the `SessionStart` hook, `/ste`, `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator`, `/tenantext:free-review` and the panel.
+The `tenantext` plugin is for the `SessionStart` and `SubagentStart` hooks, `/plain`, `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator`, `/tenantext:free-review` and the panel.
 When you have the links, skip the skill build of the plugin: with both forms, Claude Code lists each skill twice, as `<name>` and as `tenantext:<name>`.
 The plugin skills are for a host that does not keep the kit clone, because the links point into the clone.
 [The package README](../../packages/tenantext/docs/claude-code.md) gives the build and the install of the plugin.
 
 The Claude Code form has these gaps today:
 
+- The plain language rules do not reach a session with `--bare`, a session in which the `tenantext` plugin is disabled, or the built-in `web-fetch` subagent.
 - The `ops-footer` status line for Claude Code and the keys of the panel are standalone and opt-in (`install-statusline.mjs`), not installed by `install.sh` or the plugin.
 - `agentcore` is not in the marketplace file. Its plugin `packages/agentcore-claude` loads in place with `claude --plugin-dir`.
 - The memory chain `packages/memory-chain` is the Pi module `memory-search`; its Claude Code plugin is not part of the module. The plugin loads in place with `claude --plugin-dir`. Its on-demand search has a Pi form (the tool `memory_find`, which calls the native store tools of OpenViking and Hermes and reads the personal wiki `~/.llm-wiki` itself, with `wiki_recall` and its layered vault only as the fallback, and the skill `memory-search`) and a Claude Code form (the command `scripts/search.mjs` and the plugin skill `memory-search`); see [in-tree packages](../packages.md#memory-chain-packagesmemory-chain).

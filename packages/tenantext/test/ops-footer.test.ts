@@ -208,7 +208,7 @@ test("healthy state: directory and bar above the editor, then model and quota ro
     assert.equal(above.length, 2, `${width}: the directory row and the bar above the editor`);
     assert.ok(below.length > 1 && below.slice(1).every(row => /^Codex\d /.test(row)), `${width}: the model row, then only quota rows below the editor`);
     const text = rows.join("\n");
-    for (const noise of ["-----", "!1", "WARN", "PLAN", "CRIT", "ticks", "prompts:none", "TOOLS", "statuses:", "+0", "ahead:0", "host:", "session:", "QUEUE", "OV ok", "OK ok", "STE", "worktrees:1", "route:"]) {
+    for (const noise of ["-----", "!1", "WARN", "PLAN", "CRIT", "ticks", "prompts:none", "TOOLS", "statuses:", "+0", "ahead:0", "host:", "session:", "QUEUE", "OV ok", "OK ok", "plain language", "worktrees:1", "route:"]) {
       assert.ok(!text.includes(noise), `${width}: contains ${noise}`);
     }
     assert.ok(!/\|.*\|/.test(text), "no pipe ruler");
@@ -426,9 +426,9 @@ test("services row shows only actionable groups and hides healthy noise by defau
     integration("OV", { state: "error" }), integration("OK", { checkedAt: NOW - HOUR }), integration("MCP", { active: 6, configured: 7, failed: 1, failedNames: ["example-server"] }),
     integration("work", { prompts: 2, blocked: 1, background: 1, review: true, done: 9 }), integration("Wiki", { index: "building" }),
   ];
-  data.languageStatus = "STE on guard armed 2 flagged"; data.conflict = true;
+  data.languageStatus = "plain language on guard armed 2 flagged"; data.conflict = true;
   const row = render(data, contextStub(), 200).at(-1)!;
-  assert.equal(row, "⛔ 1 blocked  OV ✗ unavailable  MCP 6/7 ✗ example-server  ⏳ 2 prompts  ⚠ 1 background  ⚑ REVIEW  OK ⚠ stale  STE 2 flagged  ⚠ footer conflict  Wiki index building");
+  assert.equal(row, "⛔ 1 blocked  OV ✗ unavailable  MCP 6/7 ✗ example-server  ⏳ 2 prompts  ⚠ 1 background  ⚑ REVIEW  OK ⚠ stale  guard 2 flagged  ⚠ footer conflict  Wiki index building");
   assert.ok(!row.includes("done"));
   assert.match(render(data, contextStub(), 80).at(-1)!, /^⛔ 1  OV ✗  MCP ✗  ⏳ 2/);
   assert.match(render(data, contextStub(), 50).at(-1)!, /^⛔ ✗ ✗ ⏳/);
@@ -596,7 +596,7 @@ test("the report keeps every value the footer hides", () => {
   const data = healthy(); data.session.session = "review";
   const report = detailedReport(data, contextStub(), NOW);
   for (const text of ["TOOLS active:45", "published extension statuses:10", "host:devbox", "Session:review", "Started in:/home/dev/tenantext", "Cwd:/home/dev/tenantext",
-    "current:/home/dev/tenantext", "worktrees:1", "route:codex2 (unknown)", "Codex1: ok; 5h 80% resets 2026-09-22T09:47:00.000Z", "Codex2: ok; 5h 60% resets", "MCP ok 7/7 failed:0", "QUEUE working:0 blocked:0 done:3 prompts:0", "STE on guard passed", "cache-read:228000", "reported cost:$0.478000"]) {
+    "current:/home/dev/tenantext", "worktrees:1", "route:codex2 (unknown)", "Codex1: ok; 5h 80% resets 2026-09-22T09:47:00.000Z", "Codex2: ok; 5h 60% resets", "MCP ok 7/7 failed:0", "QUEUE working:0 blocked:0 done:3 prompts:0", "plain language on guard passed", "cache-read:228000", "reported cost:$0.478000"]) {
     assert.ok(report.includes(text), text);
   }
 });

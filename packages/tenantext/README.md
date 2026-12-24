@@ -6,7 +6,7 @@ It also provides a Claude Code plugin. <!-- edition:full-line -->
 The Pi extensions that `pi.extensions` of `package.json` lists form the installable suite. Each extension can also load alone.
 A Claude Code plugin lives under `claude-code/`. <!-- edition:full-line -->
 
-- **tenantext**: Simplified English output rules, a startup guard, and a context report.
+- **tenantext**: Plain language output rules, a startup guard, and a context report.
 - **codex-accounts**: Isolated Codex OAuth accounts, subscription limits, and optional LiteLLM automatic routing.
 - **context-window**: At session start and on model selection, `TENANTEXT_CONTEXT_WINDOW` can lower the window only for `TENANTEXT_LIMITS_MODEL` (`provider/model`). Other models keep their configured windows. Switching back restores the pane limits. Neither setting changes the profile.
 - **context-meter**: Full-width context-source visualization, transition guidance, and system-prompt warnings.
@@ -41,7 +41,7 @@ The suite also ships the **herdr** skill: one skill that controls [Herdr](https:
 
 The tenantext extension has three functions:
 
-1. **Simplified English output.** Prepends an adapted ASD-STE001 rule block to the system prompt on every turn. The model writes one idea per sentence, active voice, present tense, one meaning per word, no greetings, apologies, closings or filler, and Markdown that pastes cleanly into notes.
+1. **Plain language output.** Puts a short rule block in the system prompt on every turn. It asks for plain language by ISO 24495-1:2023, with the answer first, no greetings or closings, and Markdown that pastes cleanly into notes.
 2. **Startup guard.** Pi never calls the model before the first prompt. The guard keeps it that way when other extensions inject prompts, and it flags any provider request that happens before a human prompt.
 3. **Context report.** `/tenantext context` shows where the first request's tokens come from: core prompt, skills listing, context files, other extensions, and tenantext itself.
 
@@ -105,7 +105,7 @@ The suite loads these stable resources:
 | coordinator skills (the table in [skills/coordinator-skills/README.md](skills/coordinator-skills/README.md)) | `skills/coordinator-skills/<skill>/SKILL.md` |
 | knowledge skills (the table in [skills/knowledge-skills/README.md](skills/knowledge-skills/README.md)) | `skills/knowledge-skills/<skill>/SKILL.md` |
 
-When the enabled extension loads, its status shows `STE on · guard armed` until the first prompt.
+When the enabled extension loads, its status shows `plain language on · guard armed` until the first prompt.
 
 ### First run on a new machine
 
@@ -176,21 +176,18 @@ It can also be `claude`, `claude1`, `claude2`, `claude3` or `agy`. <!-- edition:
 
 ## The language rules
 
-The block lives in `src/rules.ts` and costs about 450 tokens per turn. The text is stable, so provider prompt caching absorbs it after the first request.
+The block lives in `src/rules.ts` and costs about 250 tokens per turn. The text is stable, so provider prompt caching absorbs it after the first request.
 
-The block goes at the start of the system prompt, before Pi's own prompt and the skills listing. It ends with a short answer template to show the requested layout. Not verified: consistent adherence across models and prompt lengths.
+The block is its own section, `plain-language`, of the system prompt. The sections of other extensions, such as the script rule of bash-mode, stay beside it. When an earlier extension returns a whole prompt, or Pi has no sections, the block goes before that prompt instead.
 
-Changes from ASD-STE001:
+The Travelr runner calls a model without this extension. Its fixed prompt carries one line, `PLAIN_LANGUAGE_LINE` of `src/rules.ts`. `"rules": false` in `tenantext/settings.json` of its Pi profile removes it.
+The option writer of the owner-task rail carries the same line, with the same switch. <!-- edition:full-line -->
 
-| STE rule | tenantext adaptation | Reason |
-| --- | --- | --- |
-| Approved dictionary of about 900 words | "Use the simplest common word. One meaning per word." | A fixed dictionary does not fit non-technical subjects |
-| Technical names allowed as-is | Code identifiers, paths, commands, product names and quotes stay verbatim | Same principle, wider scope |
-| 20 words procedural, 25 descriptive | Kept | |
-| Active voice, present tense | Kept | |
-| One instruction per sentence, warning before the step | Kept | |
-| No rule on pleasantries | No greetings, thanks, apologies, praise, closings, offers of help, process commentary | The token and attention cost the extension exists to remove |
-| No rule on layout | Markdown: `##` headings for explanation and steps, ordered lists for steps with one reason sentence each, tables for comparisons, fenced code for commands and errors, a `Warning:` line for risks | Copy-paste into notes and documents |
+The block asks for plain language as ISO 24495-1:2023 describes it, and names the four principles in one line each. The models know the standard, so the block does not explain it.
+
+The other lines are kit rules that the standard does not settle: what comes before the style, the exact text of code and paths, no greetings or closings, warnings, unverified facts, numbered steps, code blocks and no emoji.
+
+Not verified: how well each model follows the block over a long session.
 
 Print the current block with `/tenantext rules`.
 
@@ -369,6 +366,9 @@ The token never leaves the request header. Reports name the source, not the valu
 
 `/tenantext-doctor` (or `npm run doctor` from `packages/tenantext`) reports checks with `✓`, `·`, `⚠`, or `✗`. The shell doctor also checks package wiring, duplicate local Tenantext copies, and peer packages. `fix` writes only what it detected: the Pi package entry, peer package links, the Codex account list, and the Copilot source order. It copies an existing file to `<file>.bak` first and never prints a credential.
 
+The row `rules-pi` says whether the plain language block that Pi loads is current and on. It is read-only: `fix` does not change it.
+The rows `rules-claude` and `rules-agy` say the same for Claude Code and `agy`. The Claude Code row names each old copy of the plugin, for the user and for a project. <!-- edition:full-line -->
+
 The wiki checks read global `settings.json` and project `.pi/settings.json`. Nonempty project embedding settings win.
 They read only endpoint fields from `OPENVIKING_URL`, `OPENVIKING_BASE_URL`, `OPENVIKING_MCP_URL`, and OV configuration files.
 The file paths come from `OPENVIKING_CLI_CONFIG_FILE`, `OPENVIKING_CONFIG_FILE`, and `~/.openviking/{ovcli.conf,ov.conf}`.
@@ -456,7 +456,7 @@ Alert rules: no `!N` counter and no warning color for steady state. Every alert 
 An unchanged alert fades to the muted color after ten minutes. Accounts keep identity order; a low window changes its chip, never the order.
 Reset times use relative and friendly local forms, never raw UTC timestamps.
 
-The language extension still owns `STE` and guard status. `/tenantext context` still reports startup sources.
+The language extension still owns the plain language and guard status. `/tenantext context` still reports startup sources.
 The context meter owns context thresholds and visualization. The operations footer owns dashboard presentation.
 Unavailable sources remain unknown; tool presence does not prove service health.
 

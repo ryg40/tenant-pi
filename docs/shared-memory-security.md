@@ -1,6 +1,6 @@
 # Shared AgentCore memory: security review
 
-This document reviews the design of the shared memory for several people. It is written for a human reader. It uses simple English: one idea per sentence, present tense. A fact that no check proved is marked "Not verified". The design is the owner's. The code comes from four implementation tickets. Each ticket updates this document when its code changes a fact here.
+This document reviews the design of the shared memory for several people. It is written for a human reader. It uses plain language. A fact that no check proved is marked "Not verified". The design is the owner's. The code comes from four implementation tickets. Each ticket updates this document when its code changes a fact here.
 
 The store is one Amazon Bedrock AgentCore Memory resource. Each person has one IAM user, one access key and one inline policy. A person's agents read records and propose records. A maintainer reviews proposals and moves each one to the shared namespace or to a rejected namespace. No person deletes a record; only the owner's admin login deletes. The owner writes the global namespace. The design uses no memory strategy and no extraction: every record is written as it is and stays as it is.
 

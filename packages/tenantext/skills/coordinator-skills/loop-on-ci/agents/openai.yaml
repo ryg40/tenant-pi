@@ -1,0 +1,3 @@
+interface:
+  display_name: "Loop on CI"
+  short_description: "Watch the CI of a branch, and repair it until green when asked"

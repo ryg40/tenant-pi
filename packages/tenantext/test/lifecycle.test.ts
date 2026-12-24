@@ -5,10 +5,12 @@ import { delimiter, join } from "node:path";
 import test from "node:test";
 import {
   createAgentSession, DefaultResourceLoader, formatSkillsForPrompt, ModelRuntime, SessionManager, SettingsManager,
-  type BeforeAgentStartEvent, type ExtensionAPI, type ExtensionContext, type Skill,
+  type BeforeAgentStartEvent, type ExtensionAPI, type ExtensionContext, type ExtensionFactory, type Skill,
 } from "@earendil-works/pi-coding-agent";
 import { getModel } from "@earendil-works/pi-ai/compat";
-import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
+import { registerBashMode } from "../extensions/command-rules/bash-mode.ts";
+import { scriptRule } from "../shared/bash-mode-rules.mjs";
 import tenantext from "../src/index.ts";
 import { estimateContextFilesChars, type PromptOptionsLike } from "../src/report.ts";
 import { RULES_BLOCK, estimateTokensFromText } from "../src/rules.ts";
@@ -161,60 +163,97 @@ test("user-first context report snapshots resources rather than a later chained 
   assertReport(await report(f), true);
 });
 
+/** A real Pi session with these extensions. `prompts` collects the system prompt that each model request carries. */
+async function realSession(t: test.TestContext, f: Awaited<ReturnType<typeof fixture>>, extensionFactories: ExtensionFactory[], tools: string[] = []) {
+  t.mock.method(globalThis, "fetch", () => assert.fail("no real network request is allowed"));
+  const settingsManager = SettingsManager.inMemory({
+    compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: "off",
+  });
+  const resourceLoader = new DefaultResourceLoader({
+    cwd: f.dir, agentDir: f.dir, settingsManager, systemPrompt: reportBase,
+    noExtensions: true, noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true,
+    extensionFactories,
+  });
+  await resourceLoader.reload();
+  assert.deepEqual(resourceLoader.getExtensions().errors, []);
+  const modelRuntime = await ModelRuntime.create({ authPath: join(f.dir, "auth.json"), modelsPath: null, refreshOnCreate: false });
+  t.mock.method(modelRuntime, "hasConfiguredAuth", () => true);
+  t.mock.method(modelRuntime, "streamSimple", () => assert.fail("no real model request is allowed"));
+  const { session } = await createAgentSession({
+    cwd: f.dir, agentDir: f.dir, modelRuntime, resourceLoader, settingsManager,
+    model: getModel("anthropic", "claude-sonnet-4-6"), thinkingLevel: "off",
+    tools, sessionManager: SessionManager.inMemory(f.dir),
+  });
+  t.after(() => session.dispose());
+  const prompts: string[] = [];
+  session.agent.streamFunction = async (model, context) => {
+    prompts.push(getCurrentSystemPrompt(context.messages) ?? "");
+    const message = {
+      role: "assistant" as const, content: [{ type: "text" as const, text: "offline reply" }],
+      api: model.api, provider: model.provider, model: model.id, stopReason: "stop" as const, timestamp: Date.now(),
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    };
+    const stream = createAssistantMessageEventStream();
+    stream.push({ type: "done", reason: "stop", message });
+    stream.end(message);
+    return stream;
+  };
+  await session.bindExtensions({ onError: (error) => assert.fail(JSON.stringify(error)) });
+  const checkReport = async (base: string, extensionTokens: number) => {
+    await session.prompt("/tenantext context");
+    const note = session.sessionManager.getEntries().reverse().find((entry) => entry.type === "custom" && entry.customType === "tenantext-note");
+    assert.ok(note?.type === "custom");
+    const body = (note.data as { body: string }).body;
+    assert.ok(body.includes(`| Core prompt + tool guidance | ${estimateTokensFromText(base).toLocaleString("en-US")} |`), body);
+    assert.ok(body.includes(`| Other extensions (last turn) | ${extensionTokens} |`), body);
+  };
+  return { session, prompts, checkReport };
+}
+
+/** An extension that returns a whole prompt, as openviking-pi does. */
+const wholePrompt: ExtensionFactory = (pi) => {
+  pi.on("before_agent_start", (event) => ({ systemPrompt: event.systemPrompt + extensionAddition }));
+};
+
 for (const messageType of ["custom", "user"] as const) {
   test(`real Pi runner preserves the base report when ${messageType} starts first`, async (t) => {
     const f = await fixture(t);
-    t.mock.method(globalThis, "fetch", () => assert.fail("no real network request is allowed"));
-    const settingsManager = SettingsManager.inMemory({
-      compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: "off",
-    });
-    const resourceLoader = new DefaultResourceLoader({
-      cwd: f.dir, agentDir: f.dir, settingsManager, systemPrompt: reportBase,
-      noExtensions: true, noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true,
-      extensionFactories: [(pi) => {
-        pi.on("before_agent_start", (event) => ({ systemPrompt: event.systemPrompt + extensionAddition }));
-      }, tenantext],
-    });
-    await resourceLoader.reload();
-    assert.deepEqual(resourceLoader.getExtensions().errors, []);
-    const modelRuntime = await ModelRuntime.create({ authPath: join(f.dir, "auth.json"), modelsPath: null, refreshOnCreate: false });
-    t.mock.method(modelRuntime, "hasConfiguredAuth", () => true);
-    t.mock.method(modelRuntime, "streamSimple", () => assert.fail("no real model request is allowed"));
-    const { session } = await createAgentSession({
-      cwd: f.dir, agentDir: f.dir, modelRuntime, resourceLoader, settingsManager,
-      model: getModel("anthropic", "claude-sonnet-4-6"), thinkingLevel: "off",
-      tools: [], sessionManager: SessionManager.inMemory(f.dir),
-    });
-    t.after(() => session.dispose());
+    const { session, prompts, checkReport } = await realSession(t, f, [wholePrompt, tenantext]);
     const base = session.systemPrompt;
-    session.agent.streamFunction = async (model, context) => {
-      assert.equal(context.messages[0].content, `${RULES_BLOCK}\n\n${base}${extensionAddition}`);
-      const message = {
-        role: "assistant" as const, content: [{ type: "text" as const, text: "offline reply" }],
-        api: model.api, provider: model.provider, model: model.id, stopReason: "stop" as const, timestamp: Date.now(),
-        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-      };
-      const stream = createAssistantMessageEventStream();
-      stream.push({ type: "done", reason: "stop", message });
-      stream.end(message);
-      return stream;
-    };
-    await session.bindExtensions({ onError: (error) => assert.fail(JSON.stringify(error)) });
-    const checkReport = async () => {
-      await session.prompt("/tenantext context");
-      const note = session.sessionManager.getEntries().reverse().find((entry) => entry.type === "custom" && entry.customType === "tenantext-note");
-      assert.ok(note?.type === "custom");
-      const body = (note.data as { body: string }).body;
-      assert.ok(body.includes(`| Core prompt + tool guidance | ${estimateTokensFromText(base).toLocaleString("en-US")} |`), body);
-      assert.ok(body.includes("| Other extensions (last turn) | 50 |"), body);
-    };
     if (messageType === "custom") {
       await session.sendCustomMessage({ customType: "background-completion", content: "done", display: true }, { triggerTurn: true });
-      await checkReport();
+      await checkReport(base, 50);
     }
     await session.prompt("first user prompt");
-    await checkReport();
+    await checkReport(base, 50);
+    assert.deepEqual(prompts, prompts.map(() => `${RULES_BLOCK}\n\n${base}${extensionAddition}`));
+    assert.equal(prompts.length, messageType === "custom" ? 2 : 1);
+  });
+}
+
+const count = (text: string, part: string) => text.split(part).length - 1;
+for (const [name, factories, bashMode, forced] of [
+  ["tenantext runs before bash-mode", [tenantext, registerBashMode], true, false],
+  ["tenantext runs before an extension that returns a whole prompt", [tenantext, wholePrompt], false, true],
+  ["tenantext runs after an extension that returns a whole prompt", [wholePrompt, tenantext], false, true],
+] as [string, ExtensionFactory[], boolean, boolean][]) {
+  test(`real Pi runner sends the rule block one time, and not after off: ${name}`, async (t) => {
+    const f = await fixture(t);
+    const { session, prompts, checkReport } = await realSession(t, f, factories, ["read", "bash"]);
+    const base = session.systemPrompt;
+    if (bashMode) await session.prompt("/bash-mode on");
+    await session.prompt("first");
+    await session.prompt("second");
+    if (!forced) await checkReport(base, 0);
+    await session.prompt("/tenantext off");
+    await session.prompt("third");
+    assert.deepEqual(prompts.map((prompt) => count(prompt, RULES_BLOCK)), [1, 1, 0]);
+    for (const prompt of prompts) {
+      assert.equal(count(prompt, reportBase), 1);
+      assert.equal(count(prompt, scriptRule()), bashMode ? 1 : 0);
+      assert.equal(count(prompt, extensionAddition), forced ? 1 : 0);
+    }
   });
 }
 

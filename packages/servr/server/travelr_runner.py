@@ -67,6 +67,9 @@ MODEL_COMMAND_ENV = 'SERVR_TRAVELR_MODEL_COMMAND'
 
 # Fixed task-role system prompt so no coordinator report skill runs during `pi -p`.
 SYSTEM_PROMPT = '# Role: worker\nYou answer with one JSON object and nothing else.'
+# Copy of PLAIN_LANGUAGE_LINE in packages/tenantext/src/rules.ts; packages/tenantext/test/shared.test.ts compares the two.
+# `--no-extensions` keeps the tenantext extension and its rules out, so the system prompt of the call carries the line.
+PLAIN_LANGUAGE_LINE = 'Write your own text in plain language (ISO 24495-1:2023): clear on the first read, with only what the reader needs.'
 
 PROMPT_PLACEHOLDER = '<the input object>'
 KNOWN_PLACEHOLDER = '<the known object>'
@@ -105,7 +108,7 @@ MODEL_PROMPT_TEMPLATE = (
     '11. "initiative": "unchanged" for an existing workstream, unless an "owner" event moves it. For a new workstream: the "id" from KNOWN.initiatives that clearly fits, else "unsorted".\n'
     '12. "issueLinks": only for a number from INPUT.openIssues that an event of this session clearly works on. Give the number and one event id. When in doubt, leave the list empty.\n'
     '13. "nextStep": the next step that a report or the owner names, 2 to 16 words. When none is named: "unknown".\n'
-    '14. No URL, no HTML, no line break in any string. Write full short sentences or noun phrases in plain English.\n'
+    '14. No URL, no HTML, no line break in any string. Write full short sentences or noun phrases in English.\n'
     '\n'
     'Shape of the answer:\n'
     '{"schemaVersion":1,"sessionKey":"...","kind":"work","outcome":"...","workstreams":[{"ref":"...","newTitle":null,"newPurpose":null,"stage":"unchanged","stageEvidence":[],"milestone":null,"milestoneEvidence":null,"initiative":"unchanged","issueLinks":[]}],"nextStep":"unknown"}\n'
@@ -457,6 +460,16 @@ def build_prompt(known_obj, input_obj, broken_rules=None):
 # ---------------------------------------------------------------------------
 # Model invocation and answer parsing
 # ---------------------------------------------------------------------------
+def plain_language_on(cfg):
+    """False only when `tenantext/settings.json` of the Pi profile of the call holds `"rules": false`, as in tenantext."""
+    folder = cfg['piAgentDir'] or os.environ.get('PI_CODING_AGENT_DIR') or '~/.pi/agent'
+    try:
+        settings = json.loads((Path(folder).expanduser() / 'tenantext' / 'settings.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError, RuntimeError, RecursionError):
+        return True
+    return not (isinstance(settings, dict) and settings.get('rules') is False)
+
+
 def build_pi_command(cfg):
     """Build the exact `pi -p` command line for one isolated model call."""
     # `--no-extensions` keeps every extension of the profile out. A model route that an extension
@@ -478,7 +491,7 @@ def build_pi_command(cfg):
         '--no-approve',
         '--model', cfg['model'],
         '--thinking', cfg['thinking'],
-        '--system-prompt', SYSTEM_PROMPT,
+        '--system-prompt', f'{SYSTEM_PROMPT}\n{PLAIN_LANGUAGE_LINE}' if plain_language_on(cfg) else SYSTEM_PROMPT,
     ]
 
 

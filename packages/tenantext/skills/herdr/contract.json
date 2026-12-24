@@ -29,12 +29,17 @@
     "started_line_prefix": "spawn.py started pane: "
   },
   "watch": {
+    "review": {
+      "comment": "The whole value of --reviews and of --round (watch.py --register, delegate.py, the Pi tools): one commit, range, task key or pane address. A regular expression that Python and JavaScript read the same.",
+      "reviews": "(?=.{1,200}$)[A-Za-z0-9_@][A-Za-z0-9_@/{}^~+-]*(?:\\.[A-Za-z0-9_@/{}^~+-]+)*(?:\\.{2,3}[A-Za-z0-9_@][A-Za-z0-9_@/{}^~+-]*(?:\\.[A-Za-z0-9_@/{}^~+-]+)*)?",
+      "round": "[1-9][0-9]?"
+    },
     "exit": {
       "ready": { "code": 0, "meaning": "the result file is a regular file and not empty; for --collect, --ack, --show, --register and --stop: done; for --follow: an open task needs the session, or no open task is left to follow; for --task: the code of ask.py or of the file wait" },
       "usage": { "code": 2, "meaning": "usage error, or (--blocked) the backend refusal, or a refused ledger call (--collect, --ack, --show, --register, --stop, --task, --follow) or a ledger error, or (--task) a terminal that does not match the record: nothing was read" },
       "watched": { "code": 3, "meaning": "--register: the pane has an open task with a running watcher, a send in progress or (--wait-only) a reply that waits for a collect, or (--wait-only) its turn has a final task; nothing was recorded; --follow: a wait of this pane for all open tasks runs already" },
       "blocked": { "code": 4, "meaning": "--blocked and --task: the pane waits on a question or an approval that the auto-approval does not answer, read the screen" },
-      "refused": { "code": 5, "meaning": "--register: the pane was started by another coordinator, or its open task is not yours, or its terminal does not match the record, or the identity of your terminal or of the pane cannot be checked, or (--wait-only) the newest task of the pane is a file task that the turn count no longer matches, or the duty of --then or --duty is refused; nothing was recorded or read" },
+      "refused": { "code": 5, "meaning": "--register: the pane was started by another coordinator, or its open task is not yours, or its terminal does not match the record, or the identity of your terminal or of the pane cannot be checked, or (--wait-only) the newest task of the pane is a file task that the turn count no longer matches, or the duty of --then or --duty is refused, or --reviews or --round came for a pane that is no reviewer; nothing was recorded or read" },
       "timeout": { "code": 124, "meaning": "timeout: the file or (--task) the reply is not ready; wait again" }
     }
   },
@@ -44,7 +49,7 @@
     "exit": {
       "ready": { "code": 0, "meaning": "the result file is ready; read it, then close the pane" },
       "error": { "code": 1, "meaning": "a step failed or did not end in its time; read the output of the named step" },
-      "usage": { "code": 2, "meaning": "usage error, a refused role (coordinator, --interactive) or duty (--then, --duty), a missing task or notes file, or a result file with content; nothing was started, unless a step is named" },
+      "usage": { "code": 2, "meaning": "usage error, a refused role (coordinator, --interactive), duty (--then, --duty) or review option (--reviews, --round), a missing task or notes file, or a result file with content; nothing was started, unless a step is named" },
       "blocked": { "code": 4, "meaning": "the pane waits on a question or an approval (spawn: a startup question, nothing sent), read the screen" },
       "timeout": { "code": 124, "meaning": "the wait timed out; run watch.py again with the same file, do not send again" }
     },

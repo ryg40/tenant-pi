@@ -5,7 +5,7 @@ Usage: delegate.py [--harness pi|claude|agy] --role researcher|scout|worker|revi
                    [--account 1|2|3] [--model NAME] [--thinking LEVEL] [--cwd PATH] [--owner-word TEXT]
                    [--unattended] [--strict]
                    --task <task-file> --result <result-file> [--timeout SECONDS] [--notes <NOTES.md>]
-                   [--then '<next step>'] [--duty <name>]
+                   [--then '<next step>'] [--duty <name>] [--reviews <full hash | range | task key | pane address>] [--round <1..99>]
                    [-- <extra native arguments>]
 
 A harness that this kit edition does not start (the core edition starts pi only) exits with usage before the first
@@ -33,7 +33,11 @@ The steps run as child processes, with their own checks and exit codes:
             a handoff cannot match such a command to its wait, so the wait would hold the handoff.
 --duty      the name of the duty. Several tasks can share one name, for example the reviewers of one round. An open duty
             of that name gets this task, and --then replaces its next step. Without --duty, the duty gets a new name.
-Both need herdr-core. A duty that is not valid (a closed or a bad name, a long text, a caller that is no coordinator)
+--reviews   for the role reviewer: what the task reviews. The task row of the ledger keeps it (watch.py --register).
+            Give the full hash of a commit; HEAD stays as given. Another form ends with exit 2 before a pane starts.
+--round     for the role reviewer: the number of the review round, 1 to 99.
+Without a task ledger (Herdr 1), --reviews and --round have no effect.
+--then and --duty need herdr-core. A duty that is not valid (a closed or a bad name, a long text, a caller that is no coordinator)
 ends with exit 2 before a pane starts. Without both, one line says that no next step is recorded.
 
 On herdr-core the task also goes into the task ledger of the space before the send (watch.py --register), and this
@@ -58,7 +62,7 @@ and the output names the step and the exit code (`delegate: step <step> ended wi
 stop by SIGTERM or SIGHUP, the output gives each pane that the spawn named (also in its early output), the close
 command (none after an exit 3 of the registration) and the next step. A step that ends by a signal, and a stop, give
 the exit 128 + the signal number. Each printed command is quoted for the shell.
-Exit codes: 0 the result file is ready | 2 usage, a refused role or duty, a missing task or notes file, or a result file
+Exit codes: 0 the result file is ready | 2 usage, a refused role, duty or review option, a missing task or notes file, or a result file
             that is not empty yet (nothing was started) | 4 the pane waits on a question or an approval
             124 the wait timed out (run watch.py again; do not send again) | other codes: those of the named step
 """
@@ -76,7 +80,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from _common import (CONTRACT, EDITION_HARNESSES, DutyRefused, LedgerError, duty_open, edition_doc,  # noqa: E402
-                     exit_codes, ledger_read, require_backend, task_publish, task_send_state, this_process)
+                     exit_codes, ledger_read, require_backend, review_problem, task_publish, task_send_state, this_process)
 
 __doc__ = edition_doc(__doc__)
 EXIT = exit_codes("delegate")
@@ -99,7 +103,7 @@ BLOCKED = CONTRACT["ask"]["blocked_line_prefix"]
 STARTED = CONTRACT["spawn"]["started_line_prefix"]  # the early stderr line of spawn.py that names a new agy pane
 TAIL = "--- screen tail ---"
 VALUED = ("harness", "role", "account", "model", "thinking", "cwd", "owner-word", "task", "result", "timeout", "notes",
-          "then", "duty")
+          "then", "duty", "reviews", "round")
 FLAGS = ("unattended", "strict")
 SPAWN_OPTIONS = ("harness", "role", "account", "model", "thinking", "cwd", "owner-word")
 MARKERS = re.compile(r"^[\s#>*_-]*")
@@ -154,6 +158,8 @@ def parse(argv):
               "No pane was started.")
     if opts["role"] == "coordinator":
         usage("--role coordinator is refused: delegate.py starts task panes only; a coordinator starts with spawn.py")
+    if problem := review_problem(opts.get("reviews"), opts.get("round"), opts["role"]):
+        usage(f"{problem}. No pane was started.")
     try:
         opts["timeout"] = int(opts["timeout"])
     except ValueError:
@@ -273,8 +279,12 @@ def show(panes, close=True):
             print(f"close: {pane['close']}")
 
 
+def options(opts, *keys):
+    return [word for key in keys if key in opts for word in (f"--{key}", opts[key])]
+
+
 def duty_options(opts):
-    return [word for key in ("then", "duty") if key in opts for word in (f"--{key}", opts[key])]
+    return options(opts, "then", "duty")
 
 
 def duty_check(opts):
@@ -321,7 +331,8 @@ def ledger_register(pane, opts):
     if not os.environ.get("HC_TERMINAL_ID"):
         return
     argv = ["watch.py", "--register", "--pane", pane["pane_id"], "--prompt-file", opts["task"], "--result",
-            opts["result"], "--timeout", str(opts["timeout"]), "--held", *duty_options(opts)]
+            opts["result"], "--timeout", str(opts["timeout"]), "--held", *duty_options(opts),
+            *options(opts, "reviews", "round")]
     code, out = run(argv, timeout=60)
     refusal = code if code in REG_REFUSED else None
     if refusal is not None:

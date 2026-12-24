@@ -133,7 +133,7 @@ The editor is ready for a second test.
 9. Colors: the terminal colors the Markdown elements, so use them with purpose: a `##` heading for each section, inline code for each identifier (a commit, a branch, a path, a command, a port), a fenced code block for command output, and bold only for the subjects, the labels, short names at the start of context bullets and `**Warning:**`. No table, except for five or more like items with two or more values each. No emoji: the marks `✓ ✗ » ! ?` are text characters.
 10. URLs: each URL in full as plain text at the end of its line, with no Markdown link, no short form and no line break.
    - Panes: Name a pane as `<repo>/<role><n>` (`tenant-pi/worker1`, `tenant-pi/coordinator`): copy the `say` field of the Herdr scripts. With no such field, build it from the pane name `<repo>-<role>-<n>`. Write an address such as `t17m` only in a command.
-11. Teach a junior developer: short full sentences in the language rules of the session, with each article and each verb. Give a new term its meaning.
+11. Teach a junior developer: short full sentences in plain language. Give a new term its meaning.
 12. Between tool calls, write at most one short sentence of status, and only when the state changed. Do not announce the next step ("Next, I will ...") and do not write a line that says only that you wait. A report does not copy a file that you wrote in the same turn: give its absolute path and the result.
 
 ## 2. The outcome

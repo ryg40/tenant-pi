@@ -4,21 +4,5 @@ import { RULES_BLOCK, estimateTokensFromText } from "../src/rules.ts";
 
 test("rule block stays within the per-turn budget", () => {
 	const tokens = estimateTokensFromText(RULES_BLOCK);
-	assert.ok(tokens <= 500, `rule block is ~${tokens} tokens, budget is 500`);
-});
-
-test("rule block carries the core STE constraints", () => {
-	for (const needle of ["One idea per sentence", "Active voice", "one meaning only", "No greetings", "Fenced code blocks"]) {
-		assert.ok(RULES_BLOCK.includes(needle), `missing: ${needle}`);
-	}
-});
-
-test("rule block itself obeys the 25-word descriptive limit per bullet sentence", () => {
-	const bullets = RULES_BLOCK.split("\n").filter((l) => l.startsWith("- "));
-	for (const bullet of bullets) {
-		for (const sentence of bullet.slice(2).split(/(?<=[.!?])\s+/)) {
-			const words = sentence.trim().split(/\s+/).filter(Boolean).length;
-			assert.ok(words <= 25, `${words} words: ${sentence}`);
-		}
-	}
+	assert.ok(tokens <= 250, `rule block is ~${tokens} tokens, budget is 250`);
 });

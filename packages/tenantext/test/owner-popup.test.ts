@@ -13,7 +13,8 @@ import { A2UI_DRAFT_KEY, checkA2uiMessages } from "../../walkr/src/a2ui.js";
 import { buildSurfaceSpec, effectiveAnswer, formatSendLine, renderedButtonSpecs, sendableRows, surfaceIdFor, toCreateSurfaceMessages, toReplaceSurfaceMessages, type A2uiComponent, type CoordinatorGroup, type RowViewState, type SurfaceState } from "../owner-popup/a2ui.ts";
 import { createHcClient, createProducer, RETIRED_ROLE, roleOfTerminal, spaceOfTerminal, type HcClient, type TerminalRecord } from "../owner-popup/producer.ts";
 import { extractExcerpt, extractOwnerRows, FIXED_DECISION_OPTIONS, isRiskyByWords, splitChoices } from "../owner-popup/rows.ts";
-import { DEFAULT_CODEX_EXTENSION, runWriter, WRITER_MODEL } from "../owner-popup/suggest.ts";
+import { DEFAULT_CODEX_EXTENSION, runWriter, WRITER_MODEL, WRITER_SYSTEM_PROMPT } from "../owner-popup/suggest.ts";
+import { PLAIN_LANGUAGE_LINE } from "../src/rules.ts";
 
 // The eight harm-guarding tests of PLAN-3 section 5, and test 9 for the receipt of a delivered answer.
 // Uses local fake servers, fake executables / in-memory fakes, and in-process WebSocket clients.
@@ -2761,6 +2762,15 @@ test("30. writer uses native model and profile agent dir with no extension, and 
 	assert.equal(overrideRes.reason, undefined);
 	const overrideCap = JSON.parse(readFileSync(overridePi.captureFile, "utf8")) as { agentDir: string };
 	assert.equal(overrideCap.agentDir, overrideAgentDir);
+
+	// The writer runs without the tenantext extension, so its system prompt carries the plain language line, unless the profile turns the rules off.
+	assert.equal(nativeCap.argv.at(-1), `${WRITER_SYSTEM_PROMPT} ${PLAIN_LANGUAGE_LINE}`);
+	mkdirSync(join(overrideAgentDir, "tenantext"), { recursive: true });
+	writeFileSync(join(overrideAgentDir, "tenantext", "settings.json"), JSON.stringify({ rules: false }));
+	const offPi = makeFakePi(dir, [rowJson], { name: "rules-off" });
+	await runWriter("Release prep.", openRows, { piBin: offPi.binPath, piAgentDir: overrideAgentDir, env: callerEnv });
+	const offCap = JSON.parse(readFileSync(offPi.captureFile, "utf8")) as { argv: string[] };
+	assert.equal(offCap.argv.at(-1), WRITER_SYSTEM_PROMPT);
 
 	// Explicit gateway model loads codex-accounts extension and forwards gateway keys.
 	const gatewayModel = "litellm-codex/codex-auto/luna";

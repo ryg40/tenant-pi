@@ -19,10 +19,11 @@ import { contextStub } from "./footer-fixtures.ts";
 import { meterHome } from "./meter-home.ts";
 
 test("suite language status preserves only fixed public fields", () => {
-  assert.equal(languageStatus("STE on · guard passed"), "STE on guard passed");
-  assert.equal(languageStatus("STE off · guard armed · 2 flagged"), "STE off guard armed 2 flagged");
-  assert.equal(languageStatus("STE on · guard passed Bearer secret"), undefined);
-  assert.equal(languageStatus("STE on · guard passed\n"), undefined);
+  assert.equal(languageStatus("plain language on · guard passed"), "plain language on guard passed");
+  assert.equal(languageStatus("plain language off · guard armed · 2 flagged"), "plain language off guard armed 2 flagged");
+  assert.equal(languageStatus("plain language on · guard passed Bearer secret"), undefined);
+  assert.equal(languageStatus("plain language on · guard passed\n"), undefined);
+  assert.equal(languageStatus("STE on · guard armed · 2 flagged"), undefined, "the text of an older writer is dropped");
 });
 
 for (const longPath of [false, true]) for (const reverse of [false, true]) test(`real meter, footer and Codex bus compose in ${reverse ? "reverse" : "suite"} order (${longPath ? "long" : "short"} path)`, async t => {
@@ -39,7 +40,7 @@ for (const longPath of [false, true]) for (const reverse of [false, true]) test(
   const bus = new EventEmitter();
   const commands = new Map<string, any>();
   const widgets = new Map<string, unknown>();
-  const statuses = new Map<string, string>([["tenantext", "STE on · guard passed"]]);
+  const statuses = new Map<string, string>([["tenantext", "plain language on · guard passed"]]);
   let component: { render(width: number): string[]; dispose?(): void } | undefined;
   let tokens = 75000;
   let gitDisposed = false;
@@ -123,11 +124,11 @@ for (const longPath of [false, true]) for (const reverse of [false, true]) test(
     assert.equal(text(directoryWidth)[0].match(/pwd (.+?)(?: ·| {2,}|$)/)?.[1], expectedDirectory, "v3: the top row shows the session start directory up to the adapter cap");
     const wide = text(directoryWidth).join("\n");
     assert.match(wide, /fixture main · 3 worktrees/);
-    assert.ok(!wide.includes("STE"), "a passing guard stays out of the footer");
+    assert.ok(!wide.includes("plain language"), "a passing guard stays out of the footer");
     assert.ok(!/OK ok|OV ok|TOOLS|statuses:/.test(wide));
-    statuses.set("tenantext", "STE on · guard armed · 2 flagged");
+    statuses.set("tenantext", "plain language on · guard armed · 2 flagged");
     await fire("tool_execution_end");
-    assert.match(text(200).join("\n"), /STE 2 flagged/);
+    assert.match(text(200).join("\n"), /guard 2 flagged/);
     tokens = 1000;
     await fire("agent_start");
     await fire("agent_settled", { aborted: true });

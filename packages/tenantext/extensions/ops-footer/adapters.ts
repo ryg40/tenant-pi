@@ -71,9 +71,9 @@ export function integrationStatus(value: unknown, now = Date.now()): Integration
 /** Preserve the suite's language/guard status without accepting arbitrary status prose. */
 export function languageStatus(value: unknown): string | undefined {
   if (typeof value !== "string") return;
-  const match = /^STE (on|off) · guard (passed|armed|off)(?: · ([0-9]{1,9}) flagged)?$/.exec(value);
+  const match = /^plain language (on|off) · guard (passed|armed|off)(?: · ([0-9]{1,9}) flagged)?$/.exec(value);
   if (!match || match[0] !== value) return;
-  return `STE ${match[1]} guard ${match[2]}${match[3] ? ` ${Number(match[3])} flagged` : ""}`;
+  return `plain language ${match[1]} guard ${match[2]}${match[3] ? ` ${Number(match[3])} flagged` : ""}`;
 }
 export function publicStatuses(statuses: ReadonlyMap<string, string>, now = Date.now()): IntegrationSnapshot[] {
   const out: IntegrationSnapshot[] = [];

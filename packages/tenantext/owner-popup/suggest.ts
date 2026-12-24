@@ -4,6 +4,8 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentDir } from "../src/agent-dir.ts";
+import { PLAIN_LANGUAGE_LINE } from "../src/rules.ts";
+import { loadSettings } from "../src/settings.ts";
 import { FIXED_DECISION_OPTIONS, makeOptions, type OwnerRow, type RowOption } from "./rows.ts";
 
 /**
@@ -184,9 +186,10 @@ export function resolveWriterAgentDir(
 	return home ? resolve(agentDir({ PI_CODING_AGENT_DIR: undefined }, home)) : undefined;
 }
 
-/** Build the exact `pi` CLI arguments for one isolated writer call. */
+/** Build the exact `pi` CLI arguments for one isolated writer call. `rules` adds the plain language line. */
 export function buildWriterArgs(
 	config: Pick<WriterConfig, "model" | "thinking" | "codexExtensionPath"> = {},
+	rules = true,
 ): string[] {
 	const model = config.model ?? WRITER_MODEL;
 	const thinking = config.thinking ?? WRITER_THINKING;
@@ -211,7 +214,7 @@ export function buildWriterArgs(
 		"--thinking",
 		thinking,
 		"--system-prompt",
-		WRITER_SYSTEM_PROMPT,
+		rules ? `${WRITER_SYSTEM_PROMPT} ${PLAIN_LANGUAGE_LINE}` : WRITER_SYSTEM_PROMPT,
 	];
 }
 
@@ -469,7 +472,8 @@ export async function runWriter(
 
 	const allowedLabels = new Set(openRows.map((r) => r.label));
 	const prompt = buildWriterPrompt(excerpt, openRows);
-	const args = buildWriterArgs(config);
+	// `-ne` keeps the tenantext extension out, so the writer reads the rules switch of the profile itself.
+	const args = buildWriterArgs(config, loadSettings(join(resolvedAgentDir, "tenantext", "settings.json")).rules);
 	const childEnv = buildWriterEnv(sourceEnv, resolvedAgentDir, isGatewayModel(model));
 
 	const workDir = mkdtempSync(join(tmpdir(), "owner-popup-writer-cwd-"));

@@ -5,6 +5,18 @@ A portable release is a snapshot of the reviewed publish set on the branch `port
 Record each gate as passed, failed, blocked or not run. Never write "passed" for a gate that did not run.
 For a pin move followed by a snapshot, also follow [the release after a pin move](#release-after-a-pin-move).
 
+## Release tracks
+
+A release has five fixed tracks, each with its own public repository and its own tags. Record each track as released, stopped, or not changed since its last tag.
+
+| Track | Repository | Tag | Steps |
+| --- | --- | --- | --- |
+| 1. The kit, full edition | `tenant-pi` | `portable/<yyyymmdd>-<source sha>` | [Publish steps](#publish-steps) |
+| 2. The kit, core edition | `tenant-pi-core` | `core/<yyyymmdd>-<source sha>` | [Publish steps](#publish-steps) with `--edition core` |
+| 3. The terminal server, full edition | `tenant-herdr` | `portable/<yyyymmdd>-<source sha>` | The guide in its repository |
+| 4. The terminal server, core edition | `tenant-herdr-core` | `portable/<yyyymmdd>-<source sha>` | The guide in its repository |
+| 5. Pi Roam, core edition | `tenant-pi-roam-core` | `core-vX.Y.Z` | [The Pi Roam core track](#the-pi-roam-core-track) |
+
 ## Release classes
 
 The `--class` option of `scripts/publish_portable.py` selects `patch` or `full`. The class is in the notes header and in the annotated tag.
@@ -370,6 +382,66 @@ Each run needs a record with the exact commands, the versions, and each check as
 10. Update the documentation site of the kit, if you maintain one: set the new tag in its version file and update the pages that changed.
 
 The public history only moves forward; see [publishing](../publishing.md#history).
+
+## The Pi Roam core track
+
+`tenant-pi-roam-core` is the core edition of a fork of Pi and Pi Roam. It has its own scripts and version numbers, so the classes and the gate numbers above do not apply to it. Run the commands in a clean checkout of its source, outside the kit.
+
+The repository is public: a push is public at once. Each of steps 1 to 6 must pass for the exact commit before the push. The first public step of any new repository also needs the sign-off of the maintainer.
+
+1. Prepare the checkout and build the snapshot without a push:
+   - Set the local branch `local-dev` to the approved source commit. The script builds from this branch, not from the commit that is checked out.
+   - Put the deny list of Pi Roam into `.local/host-values.deny`. The script refuses a missing or empty list.
+   - Fetch the published tags and set the local branch `portable-core` to the published head. Without this branch, the snapshot gets no parent:
+
+     ```sh
+     git fetch <core remote> 'refs/heads/portable-core:refs/remotes/<core remote>/portable-core' 'refs/tags/core-v*:refs/tags/core-v*'
+     git branch --no-track -f portable-core <core remote>/portable-core
+     ```
+
+   - After a rejected snapshot that was never pushed, run the two commands above again and delete only its local tag: `git tag -d core-vX.Y.Z`. Do this before the next build. Otherwise the rejected snapshot becomes the parent of the new one, and the push publishes it. Never delete a published tag.
+   - Build: `sh scripts/promote.sh --edition core --version X.Y.Z`. Then run `git rev-parse 'portable-core^@'`. It must print only the published head.
+
+   Record the commit and the tag object. Write the notes in a folder outside the checkout. Make the package list `sbom.cdx.json` (a software bill of materials, SBOM) there too, because the script refuses a checkout with a new file. Run this command in a scratch clone of the tag, in a folder with the name `tenant-pi-roam-core`, because npm writes the folder name into the list:
+
+   ```sh
+   npm sbom --package-lock-only --sbom-format cyclonedx | jq --arg commit "$(git rev-parse HEAD)" '.metadata.component.properties += [{name: "release-commit", value: $commit}]' > '<release folder>/sbom.cdx.json'
+   ```
+
+   The notes and the package list must name the snapshot commit. A new commit starts steps 2 to 6 again.
+2. Run `sh scripts/scan.sh --level fail tree` and `sh scripts/scan.sh --level fail history` on the snapshot three times, one time with each private deny list: the kit, the terminal server and Pi Roam. The script reads the list from `.local/host-values.deny`, so use one scratch clone for each list. Scan the notes and the package list in the same way, as tracked files of a scratch repository. Put a value of each list into a scratch copy one time: the scan must find it. Scan again when the tree, the history, the notes or the package list changes. Review each hit; only a reviewed public value, for example the account name, can stay.
+3. Scan the full tree with the CodeQL bundle of step 5 of [the publish steps](#publish-steps). `scripts/codeql_scan.py` does not read this repository, so call the CodeQL program itself. Scan each language of the matrix in `.github/workflows/core-codeql.yml` (now `actions`, `javascript-typescript`, `python` and `rust`) with `--build-mode=none` and the code-scanning suite of that language, for example `codeql/rust-queries:codeql-suites/rust-code-scanning.qls`. The database and the analysis of each language must succeed before the push. The scan takes about 25 minutes: start it when the snapshot exists. Compare the results with the list of known alerts. A new alert stops the release until it is reviewed and, when it is real, fixed.
+4. Run the tests:
+   - Each step of the jobs `checks` and `security` in `.github/workflows/core-checks.yml`, on Linux, in a clean clone of the snapshot with its whole history. The workflow is the source of the commands.
+   - The network test, in a closed network that records each request: start Pi, Pi Roam and `pi-env`, also with old Radius settings. Radius is the hosted service of upstream. Require 0 requests to it, and a control run that the record does show.
+   - The script tests of the macOS job in `.github/workflows/core-checks.yml`, on a Mac of yours. GitHub does not always have a macOS machine. `scripts/mac_check.py` has no job for this repository.
+   - When the installer changed: an update from the last real release, with a running daemon. The daemon must go on, and a second installation must change nothing.
+5. Get the council, three independent reviews of the snapshot commit. Require `High: 0` in each one. A fix makes a new commit.
+6. Do the push dry run, then compare the visibility of the repository, each remote ref, and the hashes of the local commit and tag with your record:
+
+   ```sh
+   sh scripts/promote.sh --edition core --tag core-vX.Y.Z --push <core remote> --dry-run
+   gh repo view '<account>/tenant-pi-roam-core' --json visibility --jq .visibility
+   git ls-remote 'https://github.com/<account>/tenant-pi-roam-core.git'
+   git rev-parse portable-core core-vX.Y.Z
+   ```
+
+   Expected values:
+   - The visibility is `PUBLIC`.
+   - The remote refs are the same as after the last release, and the tag `core-vX.Y.Z` is not there yet.
+   - The `URL:` line of the push plan names the repository that the next two commands check.
+   - The local commit and the tag object are the recorded ones, and `git rev-parse 'portable-core^@'` prints only the published head.
+
+   Another value stops the push. Never force a push, and never move a published tag: make a new version.
+7. After the approval of the maintainer, repeat step 6, because the checks can be out of date. Look at the stop record of the release directly before the push command, which is the first command of step 6 without `--dry-run`. The small `git` of [the publish steps](#publish-steps) does not stop this push: `promote.sh` calls `git -c ... push`, so the first word is not `push`. A stop record that comes after the start of the script stops nothing. Then compare the remote refs again: only `portable-core` (with `HEAD`) and the new tag changed.
+8. Wait for the workflows "Core checks" and "Core CodeQL" on the pushed commit. Each job must be green. The one exception is a macOS job that no runner took: the rule of step 8 of [the publish steps](#publish-steps) applies, with the Mac run of step 4 as the proof. Then look at the stop record again, and compare the open code-scanning alerts with the known ones; the `gh api` command of the same step 8 lists them. A green CodeQL job can still report a new alert. A new alert stops the release entry until it is reviewed.
+9. Create the release entry from the scanned files, and add the package list:
+
+   ```sh
+   gh release create core-vX.Y.Z --repo '<account>/tenant-pi-roam-core' --verify-tag --title core-vX.Y.Z --notes-file '<release folder>/<notes file>' '<release folder>/sbom.cdx.json'
+   ```
+
+10. Check the release as a stranger, without a sign-in: the page opens, a clone of the tag gives the recorded commit, and the latest entry is the new tag with its package list. Then compare the open code-scanning alerts with the known ones a second time, and review each new alert.
 
 ## Release after a pin move
 

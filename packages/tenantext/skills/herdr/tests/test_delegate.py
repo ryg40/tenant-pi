@@ -98,6 +98,18 @@ class Delegate(unittest.TestCase):
         self.assertEqual(p.returncode, 5, p.stdout + p.stderr)
         self.assertEqual([c[0] for c in calls], ["spawn.py"])
 
+    def test_a_bad_review_option_or_another_role_starts_nothing(self):
+        for args in (("--reviews", "two words"), ("--reviews", "/a/path"), ("--reviews", "a..b..c"), ("--reviews", ""),
+                     ("--reviews", "a" * 201), ("--reviews", "main\n"), ("--round", "0"), ("--round", "100"),
+                     ("--round", "x")):
+            with self.subTest(args=args):
+                p, calls = self.run_delegate("--role", "reviewer", *args)
+                self.assertEqual((p.returncode, calls), (2, []))
+        p, calls = self.run_delegate("--reviews", "main")  # the role worker
+        self.assertEqual((p.returncode, calls), (2, []))
+        p, calls = self.run_delegate("--role", "reviewer", "--reviews", "main..HEAD~1", "--round", "2")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
     def test_notes_gets_one_appended_line_and_keeps_the_earlier_content(self):
         notes = os.path.join(self.root, "NOTES.md")
         before = "# Session\n\n- earlier line\n"

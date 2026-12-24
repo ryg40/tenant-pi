@@ -131,11 +131,13 @@ class CoreCase(unittest.TestCase):
                     code = exc.code if isinstance(exc.code, int) else 1
         return code, out.getvalue()
 
-    def spawn_run(self, me, role, harness="claude", core=None, thinking=None):
+    def spawn_run(self, me, role, harness="claude", core=None, thinking=None, extra=(), owner_word=None):
         """The `hc run` argv of one spawn.py run, or None when it ran none."""
         core = core or FakeCore(me)
         argv = ["spawn.py", "--harness", harness, "--role", role, "--model", "prov/m", "--cwd", self.home]
         argv += ["--thinking", thinking] if thinking else []
+        argv += ["--owner-word", owner_word] if owner_word else []
+        argv += ["--", *extra] if extra else []
         with mock.patch.multiple(spawn, app_wait=lambda a, s, **kw: "idle", system_prompt=lambda r, cfg=None: "prompt",
                                  resolve_pi_model=lambda m: m, pi_executable=lambda: "/opt/fake-bin/pi-launcher"), \
                 mock.patch.object(spawn, "herdr") as herdr:
@@ -167,6 +169,22 @@ class SayName(CoreCase):
 
 
 class ParallelLaunch(CoreCase):
+    def test_a_native_model_argument_leaves_one_flag_and_no_value_in_the_pane_record(self):
+        me = terminal("t1")
+        chosen = {"kind": "role models", "where": "test", "roles": {"reviewer": {"harness": "pi", "model": "prov/a"}}}
+        for source, word in ((None, None), (chosen, "use another model")):  # no role choice, and one with an owner word
+            for extra, flag in ((["--model", "prov/other"], True), (["--thinking", "low"], True), (["--verbose"], None),
+                                ([], None)):
+                with self.subTest(word=word, extra=extra), \
+                        mock.patch.object(spawn, "role_models_in_force", lambda app: source):
+                    core = FakeCore(me)
+                    self.assertIsNotNone(self.spawn_run(me, "reviewer", harness="pi", core=core, extra=extra,
+                                                        owner_word=word))
+                    record = _common.read_record(next(a for a in core.terminals if a != "t1"))
+                    self.assertEqual((record["model"], record.get("native_model")), ("prov/m", flag))
+                    self.assertEqual(record.get("role_models", {}).get("owner_word"), word)
+                    self.assertNotIn("prov/other", json.dumps(record))
+
     def test_two_scouts_get_two_names_and_two_panes_fifty_times(self):
         callers = (terminal("t1", space="sp1"), terminal("t2", space="sp2"))
         r = dict(harness="claude", role="scout", model="m", model_source="request", thinking=None,

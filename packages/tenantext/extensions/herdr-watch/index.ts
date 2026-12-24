@@ -59,7 +59,7 @@ const KIT_SKILL = resolve(dirname(fileURLToPath(import.meta.url)), "../../skills
 
 /** The contract of the herdr skill (contract.json): the exit codes of ask.py and spawn.py and the marker lines of ask.py. */
 interface ExitCodes { [name: string]: { code: number; meaning: string } }
-interface Contract { ask: { exit: ExitCodes; no_new_reply_line: string; no_transcript_line: string; blocked_line_prefix: string; not_sent_line_prefix: string }; spawn: { exit: ExitCodes; started_line_prefix: string }; watch: { exit: ExitCodes } }
+interface Contract { ask: { exit: ExitCodes; no_new_reply_line: string; no_transcript_line: string; blocked_line_prefix: string; not_sent_line_prefix: string }; spawn: { exit: ExitCodes; started_line_prefix: string }; watch: { exit: ExitCodes; review: { reviews: string; round: string } } }
 const skillJson = (name: string): unknown => JSON.parse(readFileSync(join(KIT_SKILL, name), "utf8"));
 const CONTRACT = skillJson("contract.json") as Contract;
 const meanings = (codes: ExitCodes): Readonly<Record<number, string>> => Object.fromEntries(Object.values(codes).map(({ code, meaning }) => [code, meaning]));
@@ -517,6 +517,8 @@ interface SpawnParams {
 	result_file?: string;
 	then?: string;
 	duty?: string;
+	reviews?: string;
+	round?: number;
 	unattended?: boolean;
 	strict?: boolean;
 	owner_word?: string;
@@ -525,6 +527,18 @@ interface SpawnParams {
 
 /** The next step after a result (`then`) and the name of its duty in the duty book of the space (duty.py). */
 interface NextStep { then?: string; duty?: string }
+
+/** What a review task reviews (`reviews`) and the number of its review round. */
+interface Review { reviews?: string; round?: number }
+
+/** The review options of watch.py --register. Throw for a form that contract.json does not allow, before a pane starts or a prompt goes out. */
+function reviewArgs({ reviews, round }: Review): string[] {
+	const form = CONTRACT.watch.review;
+	const fits = (pattern: string, value: string) => new RegExp(`^(?:${pattern})$`).test(value);
+	if (reviews !== undefined && !fits(form.reviews, reviews)) throw new Error("reviews needs one commit, range (<a>..<b>), task key or pane address, at most 200 characters and no path. Nothing was started or sent.");
+	if (round !== undefined && !fits(form.round, String(round))) throw new Error("round needs a whole number from 1 to 99. Nothing was started or sent.");
+	return [...(reviews === undefined ? [] : ["--reviews", reviews]), ...(round === undefined ? [] : ["--round", String(round)])];
+}
 
 /** The argument list of spawn.py. The native arguments of the harness follow `--`. */
 export function spawnArgs(params: Pick<SpawnParams, "harness" | "role" | "account" | "model" | "thinking" | "cwd" | "unattended" | "strict" | "owner_word" | "extra_args">): string[] {
@@ -545,6 +559,11 @@ export function spawnArgs(params: Pick<SpawnParams, "harness" | "role" | "accoun
 const DUTY_PARAMETERS = {
 	then: Type.Optional(Type.String({ description: "In a pane of the Herdr app: what you do after the result, at most 1000 characters. It goes into the duty book of the space in the same write as the task, and herdr_collect shows it beside the reply. The duty stays open until duty.py close of the herdr skill gets a proof." })),
 	duty: Type.Optional(Type.String({ description: "The name of the duty of then. Several tasks can share one name, for example the reviewers of one round. An open duty of that name gets this task; a closed name is refused before anything starts." })),
+};
+
+const REVIEW_PARAMETERS = {
+	reviews: Type.Optional(Type.String({ description: "Role reviewer only, in a pane of the Herdr app: what the task reviews, as one full commit hash, range <a>..<b> of full hashes, task key or pane address. The task row of the ledger keeps it. Elsewhere it is ignored." })),
+	round: Type.Optional(Type.Integer({ minimum: 1, maximum: 99, description: "Role reviewer only, in a pane of the Herdr app: the number of the review round. Elsewhere it is ignored." })),
 };
 
 function stringEnum<T extends readonly string[]>(values: T, options: { description: string }) {
@@ -913,9 +932,9 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 	 * Record the task in the ledger of the space before the send, then start its watcher. Undefined when the ledger did not
 	 * record it: the caller keeps the session-owned ask.py, and the note says that a restart loses the reply.
 	 */
-	async function launchTask(watch: Watch, input: { pane: string; timeout: number; result?: string } & NextStep, script: string, ctx: ExtensionContext): Promise<ChildProcess | Watch | string> {
+	async function launchTask(watch: Watch, input: { pane: string; timeout: number; result?: string } & NextStep & Review, script: string, ctx: ExtensionContext): Promise<ChildProcess | Watch | string> {
 		const args = ["--register", "--pane", input.pane, ...(watch.files.prompt ? ["--prompt-file", watch.files.prompt] : ["--wait-only"]),
-			...(input.result ? ["--result", input.result] : []), "--timeout", String(input.timeout), ...(watch.label ? ["--label", watch.label] : []), ...sessionArgs(ctx), ...dutyArgs(input)];
+			...(input.result ? ["--result", input.result] : []), "--timeout", String(input.timeout), ...(watch.label ? ["--label", watch.label] : []), ...sessionArgs(ctx), ...dutyArgs(input), ...reviewArgs(input)];
 		let reg: Awaited<ReturnType<typeof ledgerCall>>;
 		registering++;
 		try { reg = await ledgerCall(script, args, ctx.cwd); }
@@ -974,7 +993,7 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 		};
 	}
 
-	async function launch(input: { pane: string; prompt?: string; timeout: number; label?: string; ask: string; name?: string; scripts?: string; result?: string } & NextStep, ctx: ExtensionContext): Promise<Watch> {
+	async function launch(input: { pane: string; prompt?: string; timeout: number; label?: string; ask: string; name?: string; scripts?: string; result?: string } & NextStep & Review, ctx: ExtensionContext): Promise<Watch> {
 		// The rule of delegate.py: a result file with content would end the wait at once with an old result.
 		if (input.result && existsSync(input.result) && statSync(input.result).size > 0) throw new Error(`The result file has content already, so the wait would end at once: ${input.result}. Use a new path.`);
 		const watch = makeWatch(input);
@@ -1013,22 +1032,24 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 	];
 	const fileLines = (files: WatchFiles) => [`prompt file: ${files.prompt ?? "none, wait only"}`, `output file: ${files.stdout}`, `stderr file: ${files.stderr}`];
 
-	async function start(params: { pane: string; prompt?: string; prompt_file?: string; timeout_seconds?: number; label?: string; wait_only?: boolean; result_file?: string } & NextStep, ctx: ExtensionContext) {
+	async function start(params: { pane: string; prompt?: string; prompt_file?: string; timeout_seconds?: number; label?: string; wait_only?: boolean; result_file?: string } & NextStep & Review, ctx: ExtensionContext) {
 		if (closed) throw new Error("The session shuts down; no new watch starts.");
 		const pane = params.pane.trim();
 		if (!pane || pane.startsWith("-")) throw new Error("pane must be a pane id or an agent name.");
 		if (params.wait_only && (params.prompt !== undefined || params.prompt_file !== undefined)) throw new Error("wait_only takes no prompt and no prompt_file.");
+		const review = reviewArgs(params);
 		const prompt = params.wait_only ? undefined : readPrompt(params, ctx);
 		const timeout = timeoutOf(params.timeout_seconds);
 		const ask = findAskScript(process.env, homedir(), kitScripts);
 		if (!ask.path) throw new Error(`ask.py of the herdr skill was not found. Searched: ${ask.searched.join(", ")}. ${missingScriptAdvice(kitScripts)}`);
 		const result = params.result_file?.trim() ? resolve(ctx.cwd, params.result_file.trim()) : undefined;
 		await checkDuty(params, ask.path, ctx);
-		const watch = await launch({ pane, prompt, timeout, label: params.label, ask: ask.path, result, then: params.then, duty: params.duty }, ctx);
+		const watch = await launch({ pane, prompt, timeout, label: params.label, ask: ask.path, result, then: params.then, duty: params.duty, reviews: params.reviews, round: params.round }, ctx);
 		if (watch.task?.inherited) {
 			const status = watch.state === "running" ? "The original deadline stays in effect." : "Call herdr_collect for the outcome.";
 			const lost = dutyArgs(params).length ? " The next step was not recorded: use duty.py add or duty.py then of the herdr skill." : "";
-			const body = `No prompt was sent. Attached to watch ${watch.id} for ledger task ${watch.task.key} on pane ${shownPane(watch.pane)}. ${status}${lost}`;
+			const unrecorded = review.length ? " The values of reviews and round were not recorded." : "";
+			const body = `No prompt was sent. Attached to watch ${watch.id} for ledger task ${watch.task.key} on pane ${shownPane(watch.pane)}. ${status}${lost}${unrecorded}`;
 			return { content: text(body), details: { id: watch.id, pane: watch.pane, task: watch.task.key, attached: true, promptSent: false } };
 		}
 		const body = [...watchLines(watch, timeout), ...fileLines(watch.files)].join("\n");
@@ -1046,6 +1067,7 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 		const cwd = params.cwd.trim();
 		if (!isAbsolute(cwd)) throw new Error("cwd must be an absolute path.");
 		if (params.extra_args?.includes("--unattended")) throw new Error("--unattended is an option of spawn.py, not a native argument. Set unattended to true.");
+		if (reviewArgs(params).length && params.role !== "reviewer") throw new Error("reviews and round are for the role reviewer only. No pane was started.");
 		const prompt = readPrompt(params, ctx);
 		const timeout = timeoutOf(params.timeout_seconds);
 		const found = findSkillScript("spawn.py", process.env, homedir(), kitScripts);
@@ -1092,7 +1114,7 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 		let watch: Watch;
 		try {
 			const result = params.result_file?.trim() ? resolve(cwd, params.result_file.trim()) : undefined;
-			watch = await launch({ pane: facts.pane_id, prompt, timeout, label: params.label, ask, name: facts.name, scripts, result, then: params.then, duty: params.duty }, ctx);
+			watch = await launch({ pane: facts.pane_id, prompt, timeout, label: params.label, ask, name: facts.name, scripts, result, then: params.then, duty: params.duty, reviews: params.reviews, round: params.round }, ctx);
 		} catch (error) {
 			return fail([`The pane ${facts.pane_id} (${facts.name}) started, but the watch did not start: ${error instanceof Error ? error.message : String(error)}`,
 				"Send the task with herdr_watch_start, or close the pane."]);
@@ -1427,6 +1449,7 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 			label: Type.Optional(Type.String({ description: "A short label for the notification" })),
 			result_file: Type.Optional(Type.String({ description: "In a pane of the Herdr app: the result file that the task writes. The watcher then waits for this file, not for the end of the turn, and herdr_collect shows its verdict line. Elsewhere it is ignored." })),
 			...DUTY_PARAMETERS,
+			...REVIEW_PARAMETERS,
 			...(hasHarness("claude") ? {
 				unattended: Type.Optional(Type.Boolean({ description: "claude write roles only: allow edits in advance; the auto mode still decides each shell command. Only when the user asks for an unattended worker. Default false." })),
 			} : {}),
@@ -1459,6 +1482,7 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 			label: Type.Optional(Type.String({ description: "A short label for the notification" })),
 			result_file: Type.Optional(Type.String({ description: "In a pane of the Herdr app: the result file that the task writes. The watcher then waits for this file, not for the end of the turn, and herdr_collect shows its verdict line. Elsewhere it is ignored." })),
 			...DUTY_PARAMETERS,
+			...REVIEW_PARAMETERS,
 		}),
 		execute: async (_id, params, _signal, _onUpdate, ctx) => start(params, ctx),
 	});

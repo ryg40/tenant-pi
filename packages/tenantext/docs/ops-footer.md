@@ -278,7 +278,7 @@ Repository facts appear on the directory row, below the model row. Usage and cos
 | `OV ✗ unavailable`, `OK ⚠ stale` | The service failed or its check expired |
 | `MCP 6/7 ✗ example-server`, `MCP 5/7 connecting` | A server failed or is missing |
 | `⏳ 2 prompts`, `⛔ 1 blocked`, `⚠ 1 background`, `⚑ REVIEW`, `⚑ DEPLOY` | The published count is not zero or the flag is set |
-| `STE 2 flagged` | The language guard flagged output |
+| `guard 2 flagged` | The startup guard flagged 2 prompts, runs or requests |
 | `⚠ footer conflict` | Powerline may also own the footer |
 | `Wiki index building` | The index is building |
 | `OK ✓  OV ✓  MCP 7/7 ✓` | Only with `showHealthyServices` |

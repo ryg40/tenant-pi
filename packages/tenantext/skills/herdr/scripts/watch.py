@@ -7,6 +7,7 @@ Usage: watch.py --pane <pane-id> --file <path> [--timeout SECONDS] [--blocked] [
        watch.py --show <key>
        watch.py --register --pane <pane> (--prompt-file <file> [--held] | --wait-only) [--result <file>]
                 [--timeout SECONDS] [--label TEXT] [--session ID] [--then TEXT] [--duty NAME]
+                [--reviews <full hash | range | task key | pane address>] [--round <1..99>]
        watch.py --task <key> --space <space> [--wait-only] [--attempt NUMBER] [--timeout SECONDS | --handoff]
        watch.py --follow [--seen KEY:MARK,...]
        watch.py --stop <key>
@@ -42,6 +43,13 @@ The task ledger (herdr-core only): one private file per space lists each task pa
             --held: the calling process sends and waits itself (delegate.py), so the task is claimed for it.
             --then and --duty: the next step after the result, as a duty (duty.py) in the same write as the task.
             --duty joins the open duty of that name or makes it. A refused duty records nothing (exit 5).
+            The row keeps the model ID, the thinking level, the account and the source of the model choice from the
+            pane record; a value that is not known is null. It is the model at the start of the pane: a later /model is
+            not seen, and an alias of the harness stays an alias. When native arguments after -- can set the model or
+            the level, both are null and the source is "native arguments".
+            --reviews and --round, for a reviewer pane only: what the task reviews and the number of the review round.
+            Give the full hash of a commit. A short hash, a branch or a tag becomes its full hash when the repository
+            of the pane has it. HEAD, @, a task key, a pane address and another text stay as given.
 --attempt   with --task: claim only the attempt reserved by this registration, never a later wait. Without
             --attempt, the wait takes a new attempt number.
 --task      the watcher of one task, independent of the agent process: it sends the task one time with ask.py
@@ -80,7 +88,8 @@ collect), or with --wait-only its turn has a final task (collected or stopped; a
 was started by another coordinator, or its open task is not yours, or its terminal does not match the record, or the
 identity of your terminal or of the pane cannot be checked (a lookup error), or with --wait-only the newest task of
 the pane is a file task that the turn count no longer matches (read its result file, then stop the task), or the duty
-of --then or --duty is refused: nothing was recorded or read.
+of --then or --duty is refused, or --reviews or --round came for a pane that is no reviewer: nothing was recorded or
+read.
 """
 import atexit
 import contextlib
@@ -98,11 +107,11 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import (CONTRACT, DUTY_LIMITS, TASK_FINAL, DutyRefused, HandoffRefused, LedgerError, agent_info,  # noqa: E402
+from _common import (AGY_EFFORT, CONTRACT, DUTY_LIMITS, TASK_FINAL, THINKING, DutyRefused, HandoffRefused, LedgerError, agent_info,  # noqa: E402
                      begin_watch, clip, core_get, duty_damage, duty_name, duty_steps, duty_task, duty_value, duty_words,
                      duty_writer, core_harness, core_record, core_role, core_screen, core_terminals, detect_backend, herdr_app_pane,
                      handoff_recheck, handoff_wait, is_retired, ledger_dir, ledger_path, ledger_read, ledger_update, locked_file, new_task_key,
-                     private_dir, process_alive, process_start, read_record, refuse_handoff, require_backend, require_handoff_ready,
+                     private_dir, process_alive, process_start, read_record, refuse_handoff, require_backend, require_handoff_ready, review_problem,
                      say_name, screen_tail, spawn_owner, task_apply_outcome, task_authority, task_dir, task_files,
                      task_publish, task_send_state, task_session_id, task_session_problem, task_terminal, task_turn_problem,
                      task_wait_end, this_process, turn_problem, wait_snapshot, watch_dir)
@@ -129,6 +138,7 @@ STEPS_SHOWN = 3  # the open duties of one reply on a page
 PATH_CHARS = 4096  # a proof path on a page (PATH_MAX of Linux)
 SHOW_CHARS = 40000  # --show: one collected reply
 NEXT_CHECK_SECONDS = 300
+GIT_SECONDS = 5  # one lookup of a commit of --reviews
 START_GRACE = 60  # a requested task with no watcher yet: its watcher can still be starting
 RESUME_GRACE = 10  # --follow: an interrupted wait can still get its --handoff wait, which looks every 2 seconds
 LATE_GRACE = 60  # --follow: after the deadline, a live watcher still publishes its own outcome
@@ -434,13 +444,60 @@ def check_new_result(path):
         fail(f"the result file has content already, so the wait would end at once: {path}. Nothing was recorded.")
 
 
+def task_model(record):
+    """What the pane record knows of the model of a task: a copy, because close.py deletes the record. A value that is
+    missing or damaged is None. The model slug of agy can carry the level. Native arguments of the harness can set
+    another model than the record names, so the model and the level are then not known."""
+    def text(value, limit=200):
+        return value if isinstance(value, str) and 0 < len(value) <= limit and value.isprintable() else None
+
+    def account(source):
+        value = text(source.get("account"), 40) if isinstance(source, dict) else None
+        return None if value is None or "/" in value or "\\" in value else value
+
+    model, thinking, source = text(record.get("model")), record.get("thinking"), text(record.get("model_source"))
+    if record.get("harness") == "agy" and model and model.rsplit("-", 1)[-1] in AGY_EFFORT:
+        thinking = model.rsplit("-", 1)[-1]
+    if record.get("native_model"):
+        model, thinking, source = None, None, "native arguments"
+    return {"id": model, "thinking": thinking if thinking in THINKING else None, "source": source,
+            "account": account(record) or account(record.get("table"))}
+
+
+def review_target(text, cwd):
+    """The text of --reviews with each commit as its full hash. The text as given when it names a pane address or a
+    HEAD (the folder of the pane can be another checkout than the one that the caller means), when `cwd` is no absolute
+    path (Git would answer from the folder of the caller), or when the repository of `cwd` does not have each commit."""
+    if (text is None or not isinstance(cwd, str) or not os.path.isabs(cwd)
+            or re.fullmatch(r"(?:[A-Za-z0-9._-]+/)?t[1-9][0-9a-z]*", text)):
+        return text
+    # No fetch of a missing object, and no repository from the environment of the caller.
+    env = dict({k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, GIT_NO_LAZY_FETCH="1")
+    parts = re.split(r"(\.{2,3})", text)
+    if any(re.match(r"(?:[A-Z]+_)*HEAD|@", part) for part in parts):  # also ORIG_HEAD and CHERRY_PICK_HEAD
+        return text
+    for i in range(0, len(parts), 2):
+        try:
+            p = subprocess.run(["git", "-C", cwd, "rev-parse", "--verify", "--quiet", parts[i] + "^{commit}"], env=env,
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=GIT_SECONDS)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return text
+        parts[i] = p.stdout.strip()
+        if p.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40,64}", parts[i]):
+            return text
+    return "".join(parts)
+
+
 def register(argv):
-    o = ledger_opts(argv, ("pane", "prompt_file", "result", "timeout", "label", "session", "then", "duty"),
+    o = ledger_opts(argv, ("pane", "prompt_file", "result", "timeout", "label", "session", "then", "duty", "reviews",
+                           "round"),
                     ("wait_only", "register", "held"))
     if not o.get("pane") or bool(o.get("prompt_file")) == bool(o.get("wait_only")):
         usage("--register needs --pane and one of --prompt-file and --wait-only")
     if o.get("held") and not o.get("prompt_file"):
         usage("--held needs --prompt-file")
+    if problem := review_problem(o.get("reviews"), o.get("round"), "reviewer"):  # the form; the role comes below
+        usage(problem)
     has_duty = "then" in o or "duty" in o
     try:
         duty_name(o.get("duty"))
@@ -480,6 +537,8 @@ def register(argv):
                 prompt = f.read()
         except OSError as exc:
             fail(f"cannot read the prompt file: {exc}")
+    if problem := review_problem(o.get("reviews"), o.get("round"), core_role(term)):
+        fail(f"{problem}, and the pane {address} is no reviewer. Nothing was recorded or read.", WATCH_EXIT["refused"])
     record = core_record(term) or {}
     owner = spawn_owner(term, record, get)
     if owner and owner["address"] != me["address"]:
@@ -493,6 +552,11 @@ def register(argv):
         rows = ledger_read(space)["tasks"]
     except LedgerError as exc:
         fail(f"{exc}. Nothing was recorded.")
+    target = o.get("reviews")
+    if target not in rows:  # the key of a task stays a key, also when a branch has that name
+        target = review_target(target, record.get("cwd") or term.get("cwd"))
+    review = {key: value for key, value in (
+        ("target", target), ("round", int(o["round"]) if "round" in o else None)) if value is not None}
     checked, ended = {}, {}
     path = os.path.realpath(result) if result else None
     for key, row in rows.items():
@@ -515,7 +579,9 @@ def register(argv):
             "wait_turn": live_end if wait_only else None,
             "watcher": None, "attempt": 1, "claim_attempt": 1, "claim_pid": None,
             "state": "requested" if prompt is not None else "sent",
-            "outcome": None, "cause": None, "decision": None, "collected": None, "stopped": None}
+            "outcome": None, "cause": None, "decision": None, "collected": None, "stopped": None,
+            "model": task_model(record),
+            "review": {"target": None, "round": None, **review} if review else None}
     if o.get("held"):  # delegate.py sends and waits itself: the row is claimed for it in the same write
         proc = watcher_identity(parent=True)
         task.update(send="sending", state="sent", watcher=proc, claim_pid=proc["pid"])
@@ -593,6 +659,9 @@ def register(argv):
             other.update(timeout=timeout, deadline=now + timeout, armed_at=now, wait_turn=end,
                          attempt=attempt, files=attempt_files(other, attempt), watcher=None, claim_attempt=attempt, claim_pid=None,
                          state="sent", outcome=None, cause=None, decision=None)
+            if review:
+                known = other.get("review")
+                other["review"] = {"target": None, "round": None, **(known if isinstance(known, dict) else {}), **review}
             note(data, key)
             return "rearm", dict(other), None
         if result:

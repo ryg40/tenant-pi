@@ -275,11 +275,16 @@ In Pi, `herdr_spawn` stays.
 ```bash
 python3 $S/delegate.py --harness <harness> --role <role> --model <name> --thinking <level> --cwd "$PWD" \
   --task <task-file> --result <result-file> --timeout 3600 [--notes <NOTES.md>] \
-  --then '<what you do after the result>' [--duty <name>]
+  --then '<what you do after the result>' [--duty <name>] [--reviews <full hash> --round <n>]
 ```
 
 `--then` and `--duty` write the next step into the duty book (B2).
 <!-- /edition:full -->
+
+For each reviewer pane, record what it reviews and in which round: `reviews`
+(one full commit hash, range `<a>..<b>` of full hashes, task key or pane address) and `round` (1 to 99)
+of `herdr_spawn`. The task row keeps them beside the model (B1).
+In Claude Code and `agy`, the options are `--reviews` and `--round` of `delegate.py`. <!-- edition:full-line -->
 
 While the free review of a coordinator is on (`/free-review`), each review run
 except a council also starts an advisory free reviewer beside the main reviewer:
@@ -303,6 +308,8 @@ In a terminal of the Herdr app (`HC_TERMINAL_ID` is set), `delegate.py`, `herdr_
 python3 $S/watch.py --collect          # in Pi: herdr_collect (it acknowledges the page itself)
 python3 $S/watch.py --ack <KEY:OUTCOME,...>   # the --ack line that the page prints
 ```
+
+Each task row of `tasks.json` names the model at the start of the pane: `model` with `id`, `thinking`, `account` and `source` (where the choice came from). A later `/model` is not seen, and an alias of the harness stays an alias. When native arguments after `--` can set the model or the level, `id` and `thinking` are `null` and `source` is `native arguments`. `review` has `target` and `round`, or is `null`. An unknown value is `null`, and a row of an older kit has neither key.
 
 Each page gives the ledger (requested, done with proof, running, blocked with the decision, next check) and the finished replies that fit; a long reply comes as its path, its size and a part. A reply counts as collected after the acknowledgment; without it, the next page shows it again. `watch.py --show <key>` (Pi: `herdr_collect` with `show`) shows a collected reply again for 7 days. Collect sends no input. It reads a task for the coordinator that started it, for its accepted successor in the handoff journal, and, after that coordinator terminal ended, for a coordinator of the same space. A pane whose live terminal does not match its record (generation, parent, space, role or role label, turn) is blocked, and nothing of it is read.
 

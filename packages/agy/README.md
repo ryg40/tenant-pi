@@ -8,14 +8,14 @@ The files of the kit component `agy`. They set up Antigravity CLI (`agy`) with t
 
 | Place | What |
 | --- | --- |
-| `~/.gemini/config/rules/style.md` | Link to `rules/style.md`: the Simplified English rules of tenantext (the text of `/tenantext:ste rules`), always on. The result format of a role prompt and the report form of the dummies skill come first; the Simplified English rules apply to their content. |
+| `~/.gemini/config/rules/style.md` | Link to `rules/style.md`: the plain language rules of tenantext (the text of `/tenantext:plain rules`), always on. The description of the file repeats the main rule, because `agy` shortens a large rule file to its description when all rules together pass its token budget. After `/plain off`, this place holds a copy of `skills/plain/style-off.md` instead; see [Plain language on and off](#plain-language-on-and-off). |
 | `~/.gemini/config/rules/tenant-kit.md` | Link to `rules/tenant-kit.md`: the terms line, the pointers to the kit skills and to `~/.agents/skills/`, the sandbox use of the kit scripts and four coordinator rules, always on. |
 | `~/.gemini/config/rules/tenant-kit-artifactr.md` | Link to `rules/tenant-kit-artifactr.md`, only with the module `servr`. |
 | `~/.gemini/config/rules/memory-search.md` | Link to `packages/memory-chain/agy-rules/memory-search.md`, only with the skill `memory-search` of the module `memory-search`: when to run that skill. A run without that skill removes the kit's link. |
 | `~/.gemini/config/rules/agent-mail.md` | Link to `packages/agent-mail/agy-rules/agent-mail.md`, only with the skill `agent-mail` of the module `agent-mail`: when and how to run the mail check. A run without that skill removes the kit's link. |
 | `~/.gemini/config/skills/<name>` | One link for each kit skill of the chosen modules. |
 | `~/.gemini/config/skills/handoff_coordinator`, `spawn_agent`, `free-review`, `carried-goal` | Only when the skill `herdr` is in the `--skill` list: links to `skills/handoff_coordinator`, `skills/spawn_agent`, `skills/free-review` and `skills/carried-goal` of this component. In `agy`, each skill is a slash command (`/<name>`), so these provide `/handoff_coordinator`, `/spawn_agent`, `/free-review` and `/carried-goal`. Claude Code and Pi also name them `/tenantext:handoff_coordinator`, `/tenantext:spawn_agent` and `/tenantext:free-review`; `agy` gets no such name, because its documents do not show that a skill name with a colon gives a slash command. A run without `herdr` removes the kit's links. |
-| `~/.gemini/config/skills/ste`, `ops-footer`, `bash-mode` | Always: links to `skills/ste`, `skills/ops-footer` and `skills/bash-mode` of this component, for the slash commands `/ste`, `/ops-footer` and `/bash-mode` (see [bash-mode](#bash-mode)). `/ste` shows the state of the rule file `style.md` and prints the manual step for `on` and `off`; it changes no file. `/ops-footer` prints the report of the status line (`scripts/statusline-ops-footer.mjs --report`). |
+| `~/.gemini/config/skills/plain`, `ops-footer`, `bash-mode` | Always: links to `skills/plain`, `skills/ops-footer` and `skills/bash-mode` of this component, for the slash commands `/plain`, `/ops-footer` and `/bash-mode` (see [bash-mode](#bash-mode)). `/plain` shows the state of the rule file `style.md` and prints the manual steps for `on` and `off`; it changes no file. `/ops-footer` prints the report of the status line (`scripts/statusline-ops-footer.mjs --report`). |
 | `~/.gemini/config/skills/walkr`, `walkr-compare`, `walkr-feedback`, `walkr-wayfinder`, `walkr-grill-me` | Only with the module `walkr` (`--walkr`): a link to the copy `~/.agents/skills/<name>` that the Walkr setup writes. The Walkr skills in the kit clone are templates with `{{...}}` placeholders, so the link does not go into the clone. A copy that does not exist gets no link and one line. |
 | `~/.gemini/config/hooks.json`, key `tenant-kit` | A `PreToolUse` handler for `run_command` (`hooks/pre-tool-use.mjs`), a `PreToolUse` handler for the tools of bash-mode (`hooks/bash-mode.mjs`, matcher `BASH_MODE_MATCHER` of `kit_agy.py`), a `SessionStart` launcher for Travelr session jobs (`hooks/travelr-job.mjs`), a `PreInvocation` handler for the notes of typed texts (`hooks/duty-word.mjs`) and a `Stop` handler for the carried goal of a coordinator (`hooks/goal-carry.mjs`). |
 | `~/.gemini/config/hooks.json`, key `openviking` | `SessionStart`, `PreInvocation` and `Stop` handlers: the three OpenViking hooks. Only with the plugin, see below. |
@@ -72,13 +72,21 @@ The approval card of a `codemode` call shows only `codemode/codemode`. Press `ct
 
 ## Remove
 
-`kit_agy.py remove` deletes only the fixed names of the component, and only while they are the kit's: the links in `rules/` and `skills/` that point into the kit clone (including `handoff_coordinator`, `spawn_agent`, `free-review`, `carried-goal`, `ste`, `ops-footer` and `bash-mode`), the Walkr links of the kit, the `hooks.json` keys `tenant-kit` and `openviking` when each command runs a file of the kit, `mcpServers.openviking` when it has the shape above, `mcpServers.codemode` while it equals the entry of its record (the record then holds `null`), and each allow rule of the record. The codemode list file `tenant-kit-codemode.json` stays. Everything else stays: each rule of the user (also one that is equal to a rule of the kit), the login, each other file under `~/.gemini/antigravity-cli/`, each other key, the `*.bak-<time>` backups, `~/.gemini/GEMINI.md` and the OpenViking cursors in `~/.local/state/agy-openviking/`.
+`kit_agy.py remove` deletes only the fixed names of the component, and only while they are the kit's: the links in `rules/` and `skills/` that point into the kit clone (including `handoff_coordinator`, `spawn_agent`, `free-review`, `carried-goal`, `plain`, `ops-footer` and `bash-mode`), the Walkr links of the kit, the `hooks.json` keys `tenant-kit` and `openviking` when each command runs a file of the kit, `mcpServers.openviking` when it has the shape above, `mcpServers.codemode` while it equals the entry of its record (the record then holds `null`), and each allow rule of the record. The codemode list file `tenant-kit-codemode.json` stays. Everything else stays: each rule of the user (also one that is equal to a rule of the kit), the login, each other file under `~/.gemini/antigravity-cli/`, each other key, the `*.bak-<time>` backups, `~/.gemini/GEMINI.md` and the OpenViking cursors in `~/.local/state/agy-openviking/`.
 
 `remove` deletes the key `statusLine` only while it equals, as JSON, the value of the record `tenant-kit-statusline.json`, and then sets the `statusLine` of the record to `null`. A `statusLine` of the user stays: one with another command, one of another clone that the record does not name, and the kit value with a change of the user (for example `"enabled": false` or an extra key).
 
 `remove` leaves the parts that it cannot tell from the user's own: the empty `rules/` and `skills/` folders, and the empty keys and files that `apply` made (for example `hooks.json` as `{}`, `mcpServers` as `{}` and `permissions.allow` as `[]`). The record stays with an empty `rules` list.
 
 An install by an older kit wrote no record. Its rules count as the user's: after `remove`, the three OpenViking rules and the sandbox rules of that install stay. The plan names how many entries are equal to a rule of the kit and are not in the record. Delete them by hand when you want.
+
+## Plain language on and off
+
+- `/plain status` reads the rule file. It says `on` only when the file holds the text of the kit with the trigger `always_on`.
+- `/plain off` prints two steps: remove the link `style.md`, then copy `skills/plain/style-off.md` to that place. The copy has the trigger `manual` and no rule text, so `agy` does not load it. Do the steps in that order: a write through the link changes the file of the kit. When `style.md` is your own copy or link with the text of the kit, the first step moves it to `style.md.own` instead.
+- `apply` and `remove` keep the copy, because it is a file and not a link. So the rules stay off after an update. `scripts/kit_inventory.py` accepts the exact copy in place of the link, so the installer keeps `agy` selected. An edited copy counts as a missing link.
+- `/plain on` prints the steps back: remove the copy, then set the link.
+- `agy` reads its rules before each turn, so a change counts from the next turn, also in a running session.
 
 ## Allow rules
 
@@ -177,10 +185,13 @@ Verified in a live `agy` session on Linux with `agy` 1.5.18:
 - The skills list. The session loaded the kit skills, for example `herdr` and `tenant-design`.
 - The sandbox rules that the installer wrote. Each of the eight Herdr pane scripts ran with no approval question, and a live delegation reached the three harnesses `claude`, `pi` and `agy`. `okknow read`, `okknow ls`, `okknow search` and `page.py` of the skill `dummies` also ran with no approval question.
 
+Verified with `agy` 1.6.4 on Linux, in print runs with a marker word in a scratch rule file of a workspace (`.agents/rules/`): a rule with the trigger `always_on` reaches the session and the built-in subagent `research`. The same rule with the trigger `manual` does not reach the session.
+
 Not verified:
 
 - The rows of the status line inside a running `agy` terminal screen. The script was run with a synthetic `agy` input against a live Pi profile, outside the `agy` screen.
-- The slash commands `/ste` and `/ops-footer` in a live `agy` session. Their scripts ran by hand with a scratch home and, for the report, with the real home.
+- A change of a rule file in the middle of a running `agy` session. The documents of `agy` say that it counts from the next turn.
+- The slash commands `/plain` and `/ops-footer` in a live `agy` session. Their scripts ran by hand with a scratch home and, for the report, with the real home.
 - The slash commands `/handoff_coordinator`, `/spawn_agent` and `/free-review` in a live `agy` session, and staging `/handoff_coordinator` into a live `agy` coordinator through `herdr-role-set`.
 - The OpenViking hook `Stop`: the capture of the session in OpenViking.
 - The codemode server in a live `agy` session with the real servers: an install with `--mcp-codemode` ran only against a scratch `--gemini` folder. The `ctrl+o` view of a script on the open card was seen with a prototype server and `agy` 1.5.19.

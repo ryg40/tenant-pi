@@ -10,6 +10,7 @@ import { googleUsageEnabled } from "../google-ultra-usage/settings.ts";
 import { readCopilotMeter } from "../copilot-usage/reader.ts";
 import { computerUseChecks, macosComputerUseChecks } from "./computer-use.ts";
 import { herdrChecks, type CommandRunner } from "./herdr.ts";
+import { rulesChecks } from "./rules.ts";
 import { wikiEmbeddingChecks } from "./wiki.ts";
 
 /**
@@ -90,6 +91,7 @@ export async function runChecks(options: DoctorOptions = {}): Promise<Check[]> {
 		if (powerline) add("footer-conflict", "warn", "pi-powerline-footer is installed. Only one extension can own the footer; disable one of them.");
 	}
 
+	checks.push(...rulesChecks({ dir, cwd: options.cwd ?? process.cwd(), env, home: options.home }));
 	checks.push(...wikiEmbeddingChecks({ dir, cwd: options.cwd ?? process.cwd(), env, home: options.home }));
 	checks.push(...await computerUseChecks({ dir, env }));
 	checks.push(...macosComputerUseChecks({ dir, env, home: options.home, cwd: options.cwd }));

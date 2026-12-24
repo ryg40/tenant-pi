@@ -22,6 +22,8 @@ Only the successor may run the listed `--adopt` command. Never repeat an uncerta
    In Claude Code and agy, start each task pane with one background call of `delegate.py` (herdr skill, section B). Give it `--notes <session NOTES.md>`. Use `spawn.py` and `ask.py` only when `delegate.py` does not fit, and write the reason in the notes. <!-- edition:full-line -->
    Give each start its next step: `then` in Pi (herdr skill, section B2). Write what you do after the result, with the object and the condition, so that another coordinator can do it. Close the duty with a proof when that step is done.
    In Claude Code and agy, the option is `delegate.py --then '<next step>'`. <!-- edition:full-line -->
+   Give each reviewer start also `reviews` (the full commit hash or range) and `round` in Pi (herdr skill, section B).
+   In Claude Code and agy, the options are `delegate.py --reviews <full hash or range> --round <n>`. <!-- edition:full-line -->
    Before each report, collect until no ready reply remains: `herdr_collect` in Pi.
    In Claude Code and agy, collect with `watch.py --collect` and the `--ack` line that it prints (herdr skill, section B1). <!-- edition:full-line -->
    There, keep one background `watch.py --follow` while tasks of an earlier coordinator run: it wakes you for each open task. After each wake, collect and start the command that it prints (same section). <!-- edition:full-line -->

@@ -69,7 +69,7 @@ A new run of the check uses the same tag. Do not move the tag by hand.
 - `**Next:** None.` and a reason: no safe next action, or no work is left. The reason says which. Then no action line follows.
 - The block is the whole answer. Its `REPORT` line gives the result, and its first item answers the question of the user, when there is one. Before the block, write only the `added:` line of section 5 and at most one sentence of status: no prose summary of the result. After the block, write 1 to 3 short sentences of ordinary prose: only the steps and the pitfalls that the block does not say. Do not repeat the block.
 - URLs: write each URL in full as plain text at the end of its line. Use no Markdown link, no shortened URL and no line break in a URL. A terminal can wrap a long URL, but its text stays the same.
-- Teach a junior developer: short full sentences in Simplified English, with each article and each verb. Give a new term its meaning.
+- Teach a junior developer: short full sentences in plain language. Give a new term its meaning.
 - Panes: Name a pane as `<repo>/<role><n>` (`tenant-pi/worker1`, `tenant-pi/coordinator`): copy the `say` field of the Herdr scripts. With no such field, build it from the pane name `<repo>-<role>-<n>`. Write an address such as `t17m` only in a command.
 
 ### Context bullets for both forms

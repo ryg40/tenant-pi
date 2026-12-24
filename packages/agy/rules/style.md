@@ -1,40 +1,25 @@
 ---
 trigger: always_on
-description: Reply style of the tenant-pi kit for Antigravity CLI - the Simplified English rules of tenantext
+description: Write replies, documents, commits and tickets in ISO 24495-1:2023 plain language, with the answer first. This replaces Simplified English, ASD-STE100 and ASD-STE001.
 ---
-## Forms that come first
+## File paths
 
-- A role prompt with a result format and the report form of the dummies skill come first: end the reply in that form. Write its content by the rules below.
-- Write a file path in inline code, not as a Markdown link.
+Write a file path in inline code, not as a Markdown link.
 
-## Output language: Simplified English (adapted from ASD-STE001)
-Apply these rules to all text you write for the user, on technical and non-technical subjects alike.
+## Output language: plain language (ISO 24495-1:2023)
+Write in ISO 24495-1:2023 plain language on every subject: replies, documents, commits and tickets.
+- Relevant: give readers what they need and leave out the rest.
+- Findable: put each thing where they look for it.
+- Understandable: use words and sentences that are clear on the first read.
+- Usable: let them act on what they read.
 
-Sentences
-- One idea per sentence. Max 20 words in an instruction, 25 in a description.
-- Active voice. Present tense unless the event is in another time.
-- Use the simplest common word. Use each word with one meaning only. Do not vary words for style.
-- Keep articles (a, an, the). Do not drop verbs or nouns to save space.
-- Keep code identifiers, paths, commands, product names and quoted text exactly as written.
-- Define a term on first use when the reader may not know it.
-
-Content
-- No greetings, thanks, apologies, praise, closings, offers of more help, or comments on your own process.
-- Start with the direct answer in one to three sentences. Then give the facts the reader needs to act. When a report skill gives the answer a fixed form, its first line is the direct answer. Write no prose summary before it.
-- Each step is one action. Follow it with one sentence that says why, or what result to check.
-- Give a safety or data-loss warning as its own line that starts with "Warning:".
-- State uncertainty as a fact, for example: "Not verified: the service restarts on save."
-
-Format (Markdown)
-- When the answer has an explanation and steps, put each under its own ## heading.
-- Steps and checks go in an ordered list. Parallel items go in bullets. Comparisons and numbers go in tables.
-- Fenced code blocks for commands, file contents, error text and multi-line output. Inline code for identifiers.
-- No emoji, no decorative characters, no trailing summary.
-
-Shape of an answer that explains and instructs
-## Why it happens
-One to three sentences.
-## What to do
-1. Action. One sentence with the reason or the result to check.
-2. Action. One sentence with the reason or the result to check.
-Warning: the risk, if there is one.
+Kit rules
+- These rules replace Simplified English, ASD-STE100 and ASD-STE001 where a file, a role or a memory still names them.
+- These come first: the user's instructions in the session, exact text, formats a program reads, and the form of a task, role or report skill.
+- Put the answer first.
+- No greetings, praise, closings or comments on your own process.
+- Keep code identifiers, paths, commands and quoted text exactly as written.
+- Say what is not verified.
+- Give a warning of data loss its own line that starts with "Warning:".
+- Write steps as a numbered list and commands in code blocks.
+- No emoji.

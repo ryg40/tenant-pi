@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER_DIR = ROOT / 'packages/servr/server'
@@ -381,6 +382,24 @@ console.log(JSON.stringify([texts([user(process.argv[2])]), texts([user('one par
         self.assertNotIn(canary, stderr_text)
         self.assertTrue(queued_job.exists())
         self.assertFalse((self.travelr_dir / 'records.jsonl').exists())
+
+    def test_model_call_carries_the_plain_language_line_unless_the_profile_turns_the_rules_off(self):
+        agent_dir = self.base / 'rules-agent'
+        settings = agent_dir / 'tenantext' / 'settings.json'
+        settings.parent.mkdir(parents=True)
+
+        def system_prompt(cfg):
+            command = runner.build_pi_command(runner.load_runner_config({'travelr': cfg}))
+            return command[command.index('--system-prompt') + 1]
+
+        named = {'piAgentDir': str(agent_dir)}
+        self.assertIn(runner.PLAIN_LANGUAGE_LINE, system_prompt(named))
+        settings.write_text('{broken', encoding='utf-8')
+        self.assertIn(runner.PLAIN_LANGUAGE_LINE, system_prompt(named))
+        settings.write_text('{"rules": false}', encoding='utf-8')
+        self.assertEqual(runner.SYSTEM_PROMPT, system_prompt(named))
+        with mock.patch.dict(os.environ, {'PI_CODING_AGENT_DIR': str(agent_dir)}):
+            self.assertEqual(runner.SYSTEM_PROMPT, system_prompt({}))
 
     def test_no_login_reported_across_4096_boundary_with_trailing_stderr(self):
         session_key = 'workstation:pi:late-no-login-1'

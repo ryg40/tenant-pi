@@ -307,8 +307,9 @@ function withLock(dir, action, wait = false) {
 		const waitSeconds = wait ? 5 : 0;
 		const options = startMs => ({ stdio: ["ignore", "ignore", "ignore", fd], env: {}, timeout: startMs + waitSeconds * 1000 });
 		let helper = "/usr/bin/flock";
-		let lock = spawnSync(helper, ["-E", "42", ...(wait ? ["-w", String(waitSeconds)] : ["-n"]), "3"], options(3000));
-		if (lock.error?.code === "ENOENT") {
+		// No failed start: on macOS, its short-lived child can still hold the lock.
+		let lock = existsSync(helper) && spawnSync(helper, ["-E", "42", ...(wait ? ["-w", String(waitSeconds)] : ["-n"]), "3"], options(3000));
+		if (!lock) {
 			helper = "/usr/bin/python3";
 			// The first Python start on macOS can take several seconds before the lock wait begins.
 			lock = spawnSync(helper, ["-IS", "-c", `import fcntl, time

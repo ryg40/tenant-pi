@@ -1195,17 +1195,28 @@ def agent_mail_state(inv, component):
 
 def agy_state(inv):
     """agy (full edition only): installed and active when the kit rule links and the hooks.json key tenant-kit of this
-    kit are in ~/.gemini/config. Without that folder agy never ran, so the run installs nothing. A kit without the
-    agy package (the core edition) has no agy: the same state, and the agy installer is not loaded."""
+    kit are in ~/.gemini/config. The off file of `/plain off` counts as the link of style.md. Without that folder agy
+    never ran, so the run installs nothing. A kit without the agy package (the core edition) has no agy: the same
+    state, and the agy installer is not loaded."""
     config = inv.home / ".gemini/config"
     pinned = version_of(inv.kit / "packages/agy")
     if not config.is_dir() or not edition_has(inv.kit, "agy"):
         return state(False, None, None, pinned, installs=False)
     from scripts import kit_agy
     kit = inv.kit.resolve()
+
+    def off_file(path):
+        """True for style.md as the exact off file of `/plain off`: the user turned the plain language rules off, and
+        the installer keeps the file. The module agy stays complete; else the installer would clear its selection."""
+        try:
+            return (path.name == "style.md" and not path.is_symlink() and path.is_file()
+                    and path.read_bytes() == (kit / "packages/agy/skills/plain/style-off.md").read_bytes())
+        except OSError:
+            return False
     links = [config / "rules" / name for name in kit_agy.RULES]
     found = [link for link in links
-             if link.is_symlink() and Path(kit_agy.first_hop(link)) == kit / "packages/agy/rules" / link.name]
+             if off_file(link)
+             or link.is_symlink() and Path(kit_agy.first_hop(link)) == kit / "packages/agy/rules" / link.name]
     hooks = config / "hooks.json"
     data = read_json(hooks)
     commands = kit_agy.commands_of(data.get("tenant-kit")) if isinstance(data, dict) else None

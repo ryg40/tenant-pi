@@ -15,6 +15,7 @@ The frontmatter `name` is the upstream one. The file `agents/openai.yaml` is new
 ## Changes from the pinned upstream commit
 
 - `SKILL.md`, step 5: removes the field `cta_url` from the `report.json` template.
+- `SKILL.md`, step 3: asks for plain language (ISO 24495-1:2023) in `top_findings`, in place of the STE-100 standard.
 - `SKILL.md`, step 6: removes the Warp Factories line from the closing summary.
 - `scripts/render_report.py`: removes the sticky Warp Factories footer with its "Request access" link and its default URL, the two footer text constants, and the CSS rules and colour variables that serve only that footer. The "Share" button and the share image do not change.
 - All Markdown files: replaces each long dash (U+2014) and the one en dash (U+2013), because the text check of the kit refuses them. A single long dash becomes a colon, a pair becomes parentheses, the dash before "recommended" becomes parentheses, the dash before "with no knock-on cost" becomes a comma, and the range "1 to 3" uses words. The other words do not change. The text check of the kit keeps the one line of the collector flag for child sessions as a protocol line.

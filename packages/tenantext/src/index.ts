@@ -3,7 +3,7 @@ import { formatSkillsForPrompt, type ExtensionAPI, type ExtensionCommandContext,
 import { Text } from "@earendil-works/pi-tui";
 import { createGuardState, onAgentStart, onInput, onProviderRequest, statusText, type GuardState } from "./guard.ts";
 import { buildContextReport, type PromptOptionsLike } from "./report.ts";
-import { RULES_BLOCK, RULES_VERSION, estimateTokensFromText } from "./rules.ts";
+import { PROMPT_SECTION, RULES_BLOCK, RULES_VERSION, estimateTokensFromText } from "./rules.ts";
 import { DECISIONS_EVENT, ensureSettings, loadSettings, saveSettings, settingsPath, type TenantextSettings } from "./settings.ts";
 import { settingsMenu } from "./settings-menu.ts";
 import { SETTINGS_EVENT as NEXT_PROMPT_EVENT } from "./next-prompt-settings.ts";
@@ -124,7 +124,11 @@ export default function tenantext(pi: ExtensionAPI) {
 		baseSystemPrompt ??= readBaseSystemPrompt?.();
 		lastTurnChainedChars = event.systemPrompt.length;
 		if (!session.rules) return;
-		return { systemPrompt: `${RULES_BLOCK}\n\n${event.systemPrompt}` };
+		// A returned whole prompt makes Pi ignore the sections of every extension, so set a section where Pi reads it.
+		// Pi reads no section when it has none, or when an earlier extension already returned a whole prompt.
+		const options = event.systemPromptOptions;
+		if (!options?.sections || options.forceSystemPrompt !== undefined) return { systemPrompt: `${RULES_BLOCK}\n\n${event.systemPrompt}` };
+		options.sections[PROMPT_SECTION] = RULES_BLOCK;
 	});
 
 	// --- run audit: agent_start fires for every run, including pi.sendMessage({ triggerTurn: true }),
@@ -149,7 +153,7 @@ export default function tenantext(pi: ExtensionAPI) {
 
 	// --- command ---
 	pi.registerCommand("tenantext", {
-		description: "Simplified English rules, startup guard, and context report",
+		description: "Plain language rules, startup guard, and context report",
 		getArgumentCompletions: (prefix: string) => {
 			const items = SUBCOMMANDS.filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s }));
 			return items.length ? items : null;

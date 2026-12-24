@@ -6,11 +6,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { RULES_BLOCK, RULES_VERSION } from "../src/rules.ts";
+import { PLAIN_LANGUAGE_LINE, RULES_BLOCK, RULES_VERSION } from "../src/rules.ts";
 
 const pkg = join(import.meta.dirname, "..");
 const shared = join(pkg, "shared");
 const plugin = join(pkg, "claude-code");
+const agy = join(pkg, "..", "agy");
 const COMMANDS = ["spawn_agent.md", "handoff_coordinator.md", "free-review.md"];
 
 test("the Pi command aliases in shared/commands equal the commands of the herdr skill", () => {
@@ -38,4 +39,15 @@ test("the Claude Code plugin carries the rule block of src/rules.ts", async (t) 
 	const copy = (await import(pathToFileURL(join(plugin, "scripts", "rules.mjs")).href)) as { RULES_BLOCK: string; RULES_VERSION: number };
 	assert.equal(copy.RULES_BLOCK, RULES_BLOCK);
 	assert.equal(copy.RULES_VERSION, RULES_VERSION);
+});
+
+test("the always-on rule file of agy carries the rule block of src/rules.ts", (t) => {
+	if (!existsSync(agy)) return t.skip("the agy component is not in this tree");
+	const style = readFileSync(join(agy, "rules", "style.md"), "utf8");
+	assert.equal(style.slice(style.indexOf("## Output language")), `${RULES_BLOCK}\n`);
+});
+
+test("the Travelr runner carries the plain language line of src/rules.ts", () => {
+	const runner = readFileSync(join(pkg, "..", "servr", "server", "travelr_runner.py"), "utf8");
+	assert.equal(/^PLAIN_LANGUAGE_LINE = '(.*)'$/m.exec(runner)?.[1], PLAIN_LANGUAGE_LINE);
 });

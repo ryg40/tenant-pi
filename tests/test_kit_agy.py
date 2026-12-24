@@ -151,6 +151,40 @@ class KitAgy(unittest.TestCase):
         # settings.json gets the status line of the kit and no allow rule.
         self.assertNotIn("permissions", self.read_json(self.gemini / "antigravity-cli/settings.json"))
 
+    def test_the_off_file_of_plain_survives_an_update_and_keeps_agy_selected(self):
+        """scripts/kit_inventory.py reads the state; the installer clears the selection of an item that is not active."""
+        rules = self.gemini / "config/rules"
+        rules.mkdir(parents=True)
+        profile = self.home / ".pi/profiles/demo"
+        self.write_json(profile / "settings.json", {})
+        off = (ROOT / "packages/agy/skills/plain/style-off.md").read_bytes()
+
+        def apply():
+            done = self.run_kit("apply")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+        def state():
+            done = subprocess.run([sys.executable, str(ROOT / "scripts/kit_inventory.py"), "--kit", str(ROOT), "--profile",
+                                   str(profile), "--json"], capture_output=True, text=True, timeout=60, check=False,
+                                  env={"HOME": str(self.home), "PATH": str(self.bin), "PYTHONDONTWRITEBYTECODE": "1"})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return next((item["installed"], item["active"]) for item in json.loads(done.stdout)["items"]
+                        if item["name"] == "agy")
+        apply()
+        self.assertEqual(state(), (True, True))
+        (rules / "style.md").unlink()
+        (rules / "style.md").write_bytes(off)
+        apply()
+        self.assertEqual((rules / "style.md").read_bytes(), off)
+        self.assertEqual(state(), (True, True))
+        # Another file of the user in that place is still a missing link, and so is the off file in another place.
+        (rules / "style.md").write_bytes(off + b"mine\n")
+        self.assertEqual(state(), ("partial", False))
+        (rules / "style.md").write_bytes(off)
+        (rules / "tenant-kit.md").unlink()
+        (rules / "tenant-kit.md").write_bytes(off)
+        self.assertEqual(state(), ("partial", False))
+
     def test_foreign_entries_with_kit_names_survive(self):
         config = self.gemini / "config"
         self.fake_plugin()
@@ -714,16 +748,25 @@ class KitAgy(unittest.TestCase):
         for name in kit.CORE_COMMAND_SKILLS:
             self.assertFalse(os.path.lexists(skills / name), name)
 
-        # A real folder of the user with the name ste stays on apply and remove; ops-footer still gets its link.
-        mine = skills / "ste"
+        # A real folder of the user with the name plain stays on apply and remove; ops-footer still gets its link.
+        mine = skills / "plain"
         mine.mkdir(parents=True)
-        (mine / "SKILL.md").write_text("my own ste\n")
+        (mine / "SKILL.md").write_text("my own plain\n")
         for action in ("apply", "remove"):
             done = self.run_kit(action)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertFalse(mine.is_symlink(), action)
-            self.assertEqual((mine / "SKILL.md").read_text(), "my own ste\n", action)
+            self.assertEqual((mine / "SKILL.md").read_text(), "my own plain\n", action)
             self.assertEqual(os.path.lexists(skills / "ops-footer"), action == "apply", action)
+
+    def test_apply_and_remove_delete_the_old_ste_link(self):
+        skills = self.gemini / "config/skills"
+        for action in ("apply", "remove"):
+            skills.mkdir(parents=True, exist_ok=True)
+            (skills / "ste").symlink_to(ROOT / "packages/agy/skills/ste")  # The target left the kit: a dead link.
+            done = self.run_kit(action)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertFalse(os.path.lexists(skills / "ste"), action)
 
     def test_apply_sets_the_bash_mode_hook_beside_the_command_rules(self):
         kit = load_kit()

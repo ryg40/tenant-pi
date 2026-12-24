@@ -103,10 +103,9 @@ EXIT = exit_codes("spawn")
 # herdr_spawn (herdr-watch) shows the last 2000 characters of stderr: the screen text at exit 4 and its header fit in them.
 SCREEN_CHARS = 1500
 
-THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+THINKING = _common.THINKING
 HARNESSES = ("pi", "claude", "agy")
-# The values of `agy --effort` (agy --help of agy 1.5.15). A slug of `agy models` can end with one of them.
-AGY_EFFORT = ["low", "medium", "high", "xhigh", "max"]
+AGY_EFFORT = _common.AGY_EFFORT
 # A line of `agy models` is `slug<TAB>name`: the slug of a model is the first column.
 AGY_SLUG = re.compile(r"([a-z0-9][a-z0-9._-]*)\t+\S")
 # The print mode, the initial-prompt mode and the ACP server of agy: the skill never starts them.
@@ -1769,6 +1768,8 @@ def main():
         PI_IDS = set()
     r, role_models = check_role_models(opts, cfg, app, extra)
     check_table_account(r, explicit_account)
+    if native_model_args(extra, r["harness"]):
+        r["native_model"] = True  # the pane record then does not know the model (watch.py); no value of the arguments
     if r["harness"] == "agy":
         refused = [x for x in extra if agy_refused(x)]
         if refused:

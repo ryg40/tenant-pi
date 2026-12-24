@@ -6,17 +6,23 @@ Full edition only. This page is the Claude Code part of [the tenantext package](
 
 | Pi extension | Claude Code plugin |
 | --- | --- |
-| Rules prepended to the system prompt every turn | Rules injected as additional context by a `SessionStart` hook: at startup and again after resume, `/clear` and compaction, so they survive context loss |
-| `/tenantext on`, `off`, `save` | `/ste on`, `/ste off` set the default. Rules already in the current context stay until `/clear` |
+| Rules in their own section of the system prompt on every turn | Rules injected as additional context by a `SessionStart` hook: at startup and again after resume, `/clear`, compaction and a fork, so they survive context loss. A `SubagentStart` hook injects them in each subagent |
+| `/tenantext on`, `off`, `save` | `/plain on`, `/plain off` set the default. Rules already in the current context stay until `/clear` |
 | `/tenantext context` | Built-in `/context` and `/cost` |
 | Startup guard | None. Claude Code exposes no hook before a provider request. It sends nothing before the first prompt on its own |
 | `tenantext/settings.json` in the profile's Pi agent directory | `~/.claude/tenantext/settings.json` plus `last-injection.json` |
+
+The rules do not reach these places:
+
+- A session with `--bare`: Claude Code then skips the hooks of installed plugins.
+- A session in which the plugin is disabled.
+- The built-in `web-fetch` subagent: Claude Code runs only `SubagentStart` hooks from managed settings for it.
 
 The marketplace manifest is `packages/tenantext/.claude-plugin/marketplace.json` from the kit root.
 Its plugin source is the sibling `claude-code/` directory inside this package.
 
 The skill links that the kit `install.sh` writes into `~/.claude/skills` are the default form of these skills in Claude Code.
-The plugin is for the `SessionStart` hook, the full edition's `Stop` reminder, `/ste`, `/bash-mode`, `/claude-mode`, `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator`, `/tenantext:free-review`, the carried goal and the panel.
+The plugin is for the `SessionStart` and `SubagentStart` hooks, the full edition's `Stop` reminder, `/plain`, `/bash-mode`, `/claude-mode`, `/tenantext:spawn_agent`, `/tenantext:handoff_coordinator`, `/tenantext:free-review`, the carried goal and the panel.
 When you have the links, skip the skill build: with both forms, Claude Code lists each skill twice, as `<name>` and as `tenantext:<name>`.
 The plugin skills are for a host that does not keep the kit clone, because the links point into the clone.
 
@@ -70,14 +76,14 @@ Commands:
 
 | Command | Effect |
 | --- | --- |
-| `/ste` | Status: default, block size, last hook run, settings path |
-| `/ste on`, `/ste off` | Default for new sessions and for the next resume, `/clear` or compaction |
-| `/ste rules` | Print the rule block |
-| `/ste help` | Command table |
+| `/plain` | Status: default, block size, last hook run of a main session, settings path |
+| `/plain on`, `/plain off` | Default for new sessions and subagents, and for the next resume, `/clear`, compaction or fork |
+| `/plain rules` | Print the rule block |
+| `/plain help` | Command table |
 | `/claude-mode [status\|default\|auto\|yolo\|reset\|help]` | User-only selection for future `tenant-claude` launches; no change to the active conversation |
 | `/bash-mode [status\|on\|off\|help]` | User-only switch of this session; see [bash-mode](../README.md#bash-mode). Claude Code may list it as `/tenantext:bash-mode` |
 
-`/ste` is a slash command backed by a script, so Claude Code sends its output through the model once. The command tells the model to print it verbatim.
+`/plain` is a slash command backed by a script, so Claude Code sends its output through the model once. The command tells the model to print it verbatim.
 
 ## Tenant Claude permission profile
 
@@ -294,12 +300,12 @@ Files:
 | --- | --- |
 | `.claude-plugin/marketplace.json` | Marketplace manifest at the package root (`packages/tenantext`) |
 | `claude-code/.claude-plugin/plugin.json` | Plugin manifest |
-| `claude-code/hooks/hooks.json` | `modules`: the panel module `panel.tsx`. `SessionStart` hooks, matcher `startup\|resume\|clear\|compact` (Simplified English injection, detached Travelr session job launcher, and the script rule of bash-mode while it is on); `PreToolUse` hooks for `Bash` (command rules) and for the tools of bash-mode; one synchronous `Stop` hook for the optional dummies reminder and the opt-in owner-task rail; `UserPromptSubmit` for the rail; a `Stop` and a `UserPromptSubmit` hook for the carried goal (`goal-carry.mjs`); a `UserPromptSubmit` and a `PostToolUse` (`AskUserQuestion`) hook for the notes of typed texts (`duty-word.mjs`) |
+| `claude-code/hooks/hooks.json` | `modules`: the panel module `panel.tsx`. A `SessionStart` and a `SubagentStart` hook without a matcher (plain language injection); `SessionStart` hooks, matcher `startup\|resume\|clear\|compact` (detached Travelr session job launcher, and the script rule of bash-mode while it is on); `PreToolUse` hooks for `Bash` (command rules) and for the tools of bash-mode; one synchronous `Stop` hook for the optional dummies reminder and the opt-in owner-task rail; `UserPromptSubmit` for the rail; a `Stop` and a `UserPromptSubmit` hook for the carried goal (`goal-carry.mjs`); a `UserPromptSubmit` and a `PostToolUse` (`AskUserQuestion`) hook for the notes of typed texts (`duty-word.mjs`) |
 | `claude-code/scripts/end-turn-dialog.mjs` | Passes the action lines without context bullets to the coordinator for `AskUserQuestion`. The same reminder asks for missing Owner bullets once. When each row has a condition that does not start with "Before", it sends only that request. It sends none while the last goal entry in the last 8 MiB of the transcript holds an open `/goal`. `TENANTEXT_END_TURN_DIALOG=off` disables the reminder. `strict` sends it for each report with rows, also with conditions or an open goal. |
 | `claude-code/scripts/owner-popup-hook.mjs` | Checks the optional reminder before sending an allowed stop to the rail (`owner-popup/`). `~/.config/owner-popup/settings.json` enables the rail. |
-| `claude-code/scripts/session-start.mjs` | Emits the rule block as `additionalContext`, records the run, exits 0 on every path |
+| `claude-code/scripts/session-start.mjs` | `SessionStart` and `SubagentStart` hook: emits the rule block as `additionalContext`, then records the run of a main session. A failed record does not remove the rules. Exits 0 on every path |
 | `claude-code/scripts/travelr-job.mjs` | `SessionStart` launcher for Travelr (`startup` and `clear` only): starts `servr travelr job` detached when `servr` is on `PATH`, prints nothing, exits 0 on every path |
-| `claude-code/scripts/ste.mjs` | Backs `/ste` |
+| `claude-code/scripts/plain.mjs` | Backs `/plain` |
 | `claude-code/scripts/permission-profile.mjs` | Shared mode state and launch validation |
 | `claude-code/scripts/claude-mode.mjs` | Controller used by the user-only `/claude-mode` command |
 | `claude-code/bin/tenant-claude.mjs` | Separate shell selection and launch actions |

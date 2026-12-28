@@ -28,4 +28,5 @@ A footer reads the file only at that path: a symbolic link or a file that is not
 The Claude Code status line shows the same row from this file only when the saved login has both coordinates of its public key (`dpopKey.x` and `dpopKey.y`). <!-- edition:full-line -->
 It reads only these two values of the login. It never uses the hash of the profile path, and it never contacts Google. <!-- edition:full-line -->
 
+The meter is on by default. Google does not say whether a display like this one counts as an unofficial plugin, which can end the access to the plan in other apps.
 To disable the meter, set `"enabled": false` in `<profile>/google-ultra-usage/settings.json` and run `/reload`.

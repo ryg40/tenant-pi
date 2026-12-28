@@ -42,7 +42,7 @@ Terra accepts text and images, with `none`, `low`, `medium`, `high`, `xhigh`, an
 Pi maps `off` to `none` and `minimal` to `low`.
 The provider copies GPT-6 Astra limits for other uncataloged GPT-6 variants.
 Without a catalog entry, Sol 6.2 and Astra 6.3 have no `off` level.
-Pi 1.11.0 catalogs Astra 6.3 with no `off` level and maps `minimal` to `low`, because the model refuses the efforts `none` and `minimal`.
+Pi 1.12.0 catalogs Astra 6.3 with no `off` level and maps `minimal` to `low`, because the model refuses the efforts `none` and `minimal`.
 The kit lists only Astra 6.3. The `codex-accounts` extension replaces the built-in `openai-codex` provider with the same provider without `gpt-6-astra` and `gpt-6.2-astra`, and the account providers leave them out too. Pi's catalog keeps both entries, so the gateway fallback still finds GPT-6 Astra.
 It uses exact Pi catalog prices when available and pinned API-equivalent estimates for uncataloged variants.
 A missing GPT-6 Astra catalog entry disables the gateway instead of inventing limits.
@@ -60,7 +60,7 @@ Price rates are USD per million tokens. The Luna fallback rate comes from Pi's G
 Not verified: whether that older fallback rate matches the current API price.
 The Sol 6.2 and Astra fallback input, cache-read and output prices come from the OpenAI model pages of Sol 6.2 and Astra 6.2, checked on 2026-11-18.
 Their cache-write prices and their prices above 272,000 input tokens come from the OpenRouter listing.
-Astra 6.3 takes the prices of its Pi 1.11.0 catalog entry, which equal those page prices.
+Astra 6.3 takes the prices of its Pi 1.12.0 catalog entry, which equal those page prices.
 Terra limits and prices come from the [OpenAI model documentation](https://developers.openai.com/api/docs/models/gpt-6.1-terra), checked on 2026-10-26.
 Terra cache writes use the 30-minute retention price.
 Above 272,000 input tokens, Terra doubles input and cache prices and multiplies output prices by 1.5.

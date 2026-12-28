@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "runtime": {
-    "piVersion": "1.11.0",
-    "piAcceptedRange": ">=1.11.0 <1.12",
+    "piVersion": "1.12.0",
+    "piAcceptedRange": ">=1.12.0 <1.13",
     "nodeRange": ">=24.0.0 <25",
     "pythonRange": ">=3.11"
   },
@@ -10,7 +10,7 @@
     "core": {
       "source": {
         "kind": "npm",
-        "spec": "@earendil-works/pi-coding-agent@1.11.0"
+        "spec": "@earendil-works/pi-coding-agent@1.12.0"
       },
       "status": "tested",
       "requires": [],

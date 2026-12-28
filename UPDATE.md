@@ -404,7 +404,35 @@ Review the npm archive, including the helper, settings and tool names. Update th
 
 ## Release notes of Pi for the kit
 
-What each Pi version changed for the kit, the newest first. For Pi 1.5.2, 1.6.0, 1.8.0, 1.9.1 and 1.11.0, no kit installer, settings, extension or skill migration is identified.
+What each Pi version changed for the kit, the newest first. For Pi 1.5.2, 1.6.0, 1.8.0, 1.9.1, 1.11.0 and 1.12.0, no kit installer, settings, extension or skill migration is identified.
+
+### Pi 1.12.0
+
+No breaking change section. The model catalogs change too, which the changelog does not say.
+
+Models:
+
+- Claude Opus 5.6 and Claude Sonnet 5.6 are new in the provider `github-copilot`, so the role set of the core edition can offer `copilot/claude-opus-5.6` and `copilot/claude-sonnet-5.6`.
+- The provider `amazon-bedrock` has both models with a region prefix. It no longer lists 12 model IDs without a region prefix:
+  - `anthropic.claude-fable-5-1`, `anthropic.claude-fable-5-2`, `anthropic.claude-haiku-4-5-20251001-v1:0`, `anthropic.claude-opus-4-1-20250805-v1:0`, `anthropic.claude-opus-4-5-20251101-v1:0` and `anthropic.claude-sonnet-4-5-20250929-v1:0`
+  - `amazon.nova-2-lite-v1:0`, `meta.llama4-maverick-17b-instruct-v1:0`, `meta.llama4-scout-17b-instruct-v1:0`, `mistral.pixtral-large-2502-v1:0`, `writer.palmyra-x4-v1:0` and `writer.palmyra-x5-v1:0`
+- The providers `huggingface`, `openrouter`, `opencode`, `opencode-go` and `vercel-ai-gateway` also lose some models. In several providers, models are added or the data of a model changes. No kit file names a removed model.
+- The catalogs of `anthropic`, `openai-codex` and `google-ai-ultra` are the same as in 1.11.0.
+
+After the update, compare the model names in your own settings, role sets and scripts with `pi --list-models`, and replace each name that is no longer listed.
+
+Checked, and no kit change needed:
+
+- The sign-in errors of Google AI Ultra now say "Please sign in again" in place of "Run /login to sign in again". No kit code, test or document reads or quotes either text. The command stays `/login google-ai-ultra`.
+- The time limit of the `bash` tool and the run time in its timeout message now count from the start of the shell. No kit code reads that message.
+- The question before Pi adds the Radius MCP server has a new text, which no longer names the file. A status line after it names the server and the file. No kit profile configures Radius.
+- `semver` 7.8.6 fixes a slow version range check. It is a dependency of Pi; the kit does not pin it.
+- The internal file `core/preferred-providers.js` moved to the package `pi-ai`. No kit code imports it.
+- The columns of `pi --list-models` stay, so the herdr skill reads them as before.
+
+Not verified: an interactive session, live MCP servers, an expired Google AI Ultra login, and a live request to a 5.6 model through Copilot or Bedrock.
+
+In the full edition, `packages/agy-codemode` stays at 1.8.0 of both packages: their code is the same in 1.12.0 as in 1.11.0. The role set leaves out the `claude-` models of Copilot. <!-- edition:full-line -->
 
 ### Pi 1.11.0
 
@@ -425,7 +453,7 @@ Checked, and no kit change needed:
 - No kit profile configures Radius, so its default model and billing label change nothing. The footer of the kit does not show that label.
 - No kit file configures or works around these: the setting `markdown.showLinkUrls`, the box after a compaction, faster rendering, theme colors, the Windows shell lookup, the llama.cpp routing, the Gemini fixes of the providers `google` and `google-vertex`, and the retry of a Claude 5.6 request without strict tool schemas.
 
-Before a rollback: remove entries with `type` from `models.json`, because an older Pi reads such an entry as a chat model. No kit template uses `type`, `imageModelOverrides` or `classifierModelOverrides`.
+Before a rollback: remove entries with `type` from `models.json`, because an older Pi reads such an entry as a chat model. No kit template uses `type` or `classifierModelOverrides`.
 
 Not verified: an interactive session, live MCP servers, and a live request to a 5.6 model or to `gemini-helium`.
 
@@ -466,11 +494,10 @@ Not verified: an interactive session and live MCP servers.
 
 ### Pi 1.8.0
 
-Three breaking changes:
+Pi 1.8.0 has three breaking changes. The third matters only to OpenRouter users with their own entries in `models.json`: see the changelog of Pi 1.8.0. No kit template sets an OpenRouter API. The other two can matter for the kit:
 
 - On Windows, `getShellConfig()` gives `commandTransport: "env"` for `bash.exe`, and the command goes in the variable that `SHELL_COMMAND_ENV_VAR` names. No kit file calls `getShellConfig()`. The Tenantext extensions start each program with `execFile` or `spawn` and a fixed program name.
 - `SessionManager.open(path)` without `sessionDir` creates the sessions of `/new`, `/fork` and `/clone` in the default folder of the cwd, not in the folder of the opened file. No kit file calls it. The Herdr scripts read Pi sessions in `<agent dir>/sessions/<folder of the cwd>`, the default folder, and no kit launcher opens a session with `--session <path>`.
-- The OpenRouter image API of chat completions is now `openrouter-chat-images`, and `openrouter-images` is the `POST /images` endpoint. No kit template sets an OpenRouter API.
 
 Pi now creates a session folder only at the first write of a session file; the Herdr search of a missing folder finds no file.
 
@@ -487,7 +514,7 @@ Removes install reports, `enableInstallTelemetry`, its settings methods and `PI_
 - The kit drops the obsolete setting from new profiles and keeps `enableAnalytics: false`. An upgrade need not delete the old key from an existing profile.
 - The qualification tool keeps the environment override for candidates older than 1.7.0.
 - Terminal resume can now preserve the kit profile through `--agent-dir` and repeat tool restrictions. No launcher change is needed.
-- The new codemode image options, provider defaults, cache changes and TUI fixes need no kit migration.
+- The new provider defaults, cache changes and TUI fixes need no kit migration.
 
 ### Pi 1.6.1
 

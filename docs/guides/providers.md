@@ -31,7 +31,7 @@ The kit runs none of these steps and writes no credential. `install.sh` writes a
 
 ### What Pi includes
 
-Pi 1.11.0 includes the provider `github-copilot`. It gives the models of your Copilot plan: models of Anthropic (Claude), Google (Gemini), OpenAI (GPT), xAI (Grok), Moonshot AI (Kimi) and Microsoft (MAI). It also works with GitHub Enterprise. Pi reads the token of the login from `<target>/auth.json`, or from the variable `COPILOT_GITHUB_TOKEN` when you set it.
+Pi 1.12.0 includes the provider `github-copilot`. It gives the models of your Copilot plan: models of Anthropic (Claude), Google (Gemini), OpenAI (GPT), xAI (Grok), Moonshot AI (Kimi) and Microsoft (MAI). It also works with GitHub Enterprise. Pi reads the token of the login from `<target>/auth.json`, or from the variable `COPILOT_GITHUB_TOKEN` when you set it.
 
 The quota meter of the kit is on in a new profile. From the login on, it reads the token and sends it to GitHub, read-only. See [the quota meter of the kit](#the-quota-meter-of-the-kit) before you log in.
 
@@ -61,7 +61,7 @@ Ask the user which model they want. Read the list from Pi after the login, becau
 
 Inside Pi, `/model` shows the same list, with the tag `[github-copilot]`. Press `Ctrl+S` on a model to save it as the default of the profile. For one command, add `--model 'github-copilot/<model>'` to the start line.
 
-Observed in the catalog of Pi 1.11.0 for `github-copilot`: `claude-opus-5.5`, `claude-sonnet-5.5`, `claude-haiku-5.5`, `claude-fable-5.2`, `gemini-helium`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-luna`, `gpt-5.3-codex`, `grok-4.7`, `kimi-k3.1-pro` and `mai-code-2`, with older versions of some of them. After the login, the list follows what your plan includes. Not tested: which of these models a plan gives.
+Observed in the catalog of Pi 1.12.0 for `github-copilot`: `claude-opus-5.6`, `claude-sonnet-5.6`, `claude-haiku-5.5`, `claude-fable-5.2`, `gemini-helium`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-luna`, `gpt-5.3-codex`, `grok-4.7`, `kimi-k3.1-pro` and `mai-code-2`, with older versions of some of them. After the login, the list follows what your plan includes. Not tested: which of these models a plan gives.
 
 Do not register a Copilot model in `models.json`. Pi has the model metadata.
 
@@ -112,23 +112,35 @@ A key that is not in the list of step 1 refuses the whole set before anything st
 
 ## Google AI Ultra
 
-Pi 1.11.0 includes the provider `google-ai-ultra` for the Gemini models of a Google AI Ultra plan.
+Pi 1.12.0 includes the provider `google-ai-ultra` for the Gemini models of a Google AI Ultra plan.
 
-Warning: requests on the plan follow the terms of Google for unpaid services. Google can log and review prompts and replies.
+Warning: requests on the plan follow the terms of Google for unpaid services. Google can log and review prompts, code context, tool calls and replies, and use them to improve and develop its products and models. Google says not to send confidential or regulated company code on this plan. Use a paid Gemini API key for that.
+
+What Google says about the plan in other apps ([page of Google](https://aistudio.google.com/docs/google-ai-plan-in-other-apps), read on 28 December 2026):
+
+- Pi is one of the apps that Google names. This is a fixed 30-day pilot through January 9, 2027. Google can change the apps, models, quotas, eligible plans and the length of the pilot.
+- You need a personal Google account (`@gmail.com`) that pays for the plan itself. Shared family members, Google AI Pro and Plus, Google Workspace and Education accounts, and Google AI Ultra for Business cannot use it.
+- Pi and the other named apps share one monthly allowance. It does not count against your limits in the Gemini app and other Google apps.
+- When the allowance is used up, or after the pilot, connect a Gemini API key to continue in Pi. The plan keeps working in the apps of Google.
+- Use the plan only in the named apps. Use in another app, an unofficial plugin or a proxy can end your access to this feature for good.
+
+A fork of Pi, or another app built on its packages, needs its own Google client: the client in Pi is approved for Pi only (README of Pi 1.12.0, "Forks and the Google AI Ultra plan sign-in").
 
 1. Run `/login google-ai-ultra` inside Pi, or `/login`, **Sign in with an account**, **Google AI Ultra plan**.
 2. In the browser, continue with the Google account that has the plan, and allow the access.
 3. Pi shows "Google AI Ultra plan connected". Select a model with `/model`.
 
-The models of Pi 1.11.0: `gemini-helium` (the default of Pi for this provider), `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen` and `gemini-3.5-flash-lite`. The five models share one monthly allowance of the plan. When it is used up, Pi stops and shows the message of Google. Google ends the login after 7 days; then run `/login` again.
+The models of Pi 1.12.0: `gemini-helium` (the default of Pi for this provider), `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen` and `gemini-3.5-flash-lite`. The five models share one monthly allowance of the plan. When it is used up, Pi stops and shows the message of Google. Google ends the login after 7 days; then run `/login` again.
 
 The `google-ultra-usage` component of the kit shows the rest of the monthly allowance in the footer and with `/usage`. See [Google AI Ultra usage](../../packages/tenantext/docs/google-ultra-usage.md). The role set key `google/neon` of the herdr skill uses this provider with `gemini-4-neon`.
+
+The component is on by default. After the login, it sends the access token of the plan to the usage endpoint of Google, read-only. Google lets the named apps show the usage, but does not say whether a display like this one counts as an unofficial plugin. To turn it off, set `"enabled": false` in `<profile>/google-ultra-usage/settings.json` and run `/reload`.
 
 ## Codex
 
 ### What Pi includes
 
-Pi 1.11.0 has two providers for a ChatGPT plan:
+Pi 1.12.0 has two providers for a ChatGPT plan:
 
 | Provider name in Pi | Method in `/login` | Note |
 | --- | --- | --- |
@@ -161,7 +173,7 @@ Ask the user which model they want. Read the list from Pi after the login, becau
 
 Inside Pi, `/model` shows the same list. Press `Ctrl+S` on a model to save it as the default of the profile.
 
-Observed in the catalog of Pi 1.11.0 for `openai-codex`: `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra` and `gpt-5.6-luna`. Pi can replace this catalog with a newer one. Not verified: which of these models your plan gives.
+Observed in the catalog of Pi 1.12.0 for `openai-codex`: `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra` and `gpt-5.6-luna`. Pi can replace this catalog with a newer one. Not verified: which of these models your plan gives.
 
 Do not register a Codex model in `models.json`. Pi has the model metadata.
 
@@ -393,7 +405,7 @@ Not verified: the exact error text of each server.
 
 The kit pin is `<pin>` (`runtime.piVersion` in `config/manifest.json`). Read the Pi documentation of your installed version when a fact matters.
 
-- GitHub Copilot, Google AI Ultra and the login of Codex: read from the documentation and the source of Pi 1.11.0, the pin of this release. The Copilot model list comes from `pi --list-models` on Pi 1.11.0 in an empty profile directory with a placeholder in `COPILOT_GITHUB_TOKEN`. No login and no model request ran.
+- GitHub Copilot, Google AI Ultra and the login of Codex: read from the documentation and the source of Pi 1.12.0, the pin of this release. The Copilot model list comes from `pi --list-models` on Pi 1.12.0 in an empty profile directory with a placeholder in `COPILOT_GITHUB_TOKEN`. No login and no model request ran.
 - The local providers: read from the documentation and the source of Pi 1.0.4, and checked with `pi --list-models` on Pi 1.0.4 in an empty profile directory with no network and no provider key. These facts were not read again on the pin.
 
 Not tested: a real Copilot login, the replies of its models and the reading of its quota meter, a Google AI Ultra login, a Codex login, a model reply of any provider of this guide, and each server behaviour.

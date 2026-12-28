@@ -120,7 +120,7 @@ An update of the package writes the old manifest again. See [host peer overrides
 
 ### `pi install` prints `vulnerabilities` and a hint to run `npm audit fix`
 
-The install did not fail. The text is the audit summary of npm for the dependency tree of a package, for example `wiki`. The kit did not review these findings. The Pi versions 1.9.1 and 1.11.0 run npm with `--no-audit`, so `pi install` prints no audit summary there; another version can print one. The `npm warn install-scripts` line of the `wiki` package is expected too.
+The install did not fail. The text is the audit summary of npm for the dependency tree of a package, for example `wiki`. The kit did not review these findings. The Pi versions 1.9.1, 1.11.0 and 1.12.0 run npm with `--no-audit`, so `pi install` prints no audit summary there; another version can print one. The `npm warn install-scripts` line of the `wiki` package is expected too.
 
 Warning: do not run `npm audit fix` in the profile, also not with `--force`. The command changes the installed packages of the profile. It can undo the peer override, and it can install versions that the kit did not review.
 

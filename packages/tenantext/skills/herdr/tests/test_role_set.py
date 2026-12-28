@@ -544,7 +544,7 @@ class RoleSetTests(unittest.TestCase):
                 self.assert_bad_input(self.run_raw(["--set", json.dumps(item)] if isinstance(item, dict) else item))
 
     def test_codex_astra_is_gpt_6_3_astra_without_off_or_minimal(self):
-        # Pi 1.11.0 catalogs gpt-6.3-astra with off null and minimal mapped to low; the rail offers neither.
+        # Pi 1.12.0 catalogs gpt-6.3-astra with off null and minimal mapped to low; the rail offers neither.
         self.assertEqual(role_set.map_label("codex/astra", "low"), ("pi", "openai-codex/gpt-6.3-astra", "low"))
         self.assertEqual(role_set.thinking_levels_for("codex/astra"), ("low", "medium", "high", "xhigh", "max"))
         self.assertEqual(role_set.thinking_levels_for("codex/sol"), role_set.PROVIDER_THINKING["codex"])

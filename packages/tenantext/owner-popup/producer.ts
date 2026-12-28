@@ -327,7 +327,7 @@ export function roleOfTerminal(labels: Record<string, unknown>, name: string | u
 
 /**
  * The space of a terminal from its `hc get` labels: the text of the label `where` before its last " / ", trimmed
- * (`tenant-comfy / 1` gives `tenant-comfy`). Undefined when the label is absent, not a string, has no " / ", or that
+ * (`my-project / 1` gives `my-project`). Undefined when the label is absent, not a string, has no " / ", or that
  * text is empty.
  */
 export function spaceOfTerminal(labels: Record<string, unknown>): string | undefined {

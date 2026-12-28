@@ -184,7 +184,7 @@ PROVIDER_THINKING = {
 }
 
 # agy Helium slugs end at xhigh. agy Claude slugs end at high.
-# gpt-6.3-astra refuses the efforts none and minimal: the Pi 1.11.0 catalog maps off to null and minimal to low,
+# gpt-6.3-astra refuses the efforts none and minimal: the Pi 1.12.0 catalog maps off to null and minimal to low,
 # so codex/astra offers no off and no minimal. The rail of the Herdr app (role-set-runner.js) keeps the same list for
 # the fixed labels. A row of the model table (a table label) takes each level that the row lists; the window offers
 # only its own display list of them (SPAWN.md, "Role set launch").

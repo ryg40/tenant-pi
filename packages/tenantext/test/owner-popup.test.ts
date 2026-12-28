@@ -2690,10 +2690,10 @@ test("27. an open group whose terminal is finished, no longer exists, or is reti
 
 // Test 28: the space of a terminal is the text of its label `where` before the last " / ".
 test("28. spaceOfTerminal gives the text of the label where before its last separator, else undefined", () => {
-	assert.equal(spaceOfTerminal({ where: "tenant-comfy / 1" }), "tenant-comfy");
+	assert.equal(spaceOfTerminal({ where: "my-project / 1" }), "my-project");
 	assert.equal(spaceOfTerminal({ where: "space-a / part / coordinator" }), "space-a / part");
 	assert.equal(spaceOfTerminal({}), undefined);
-	assert.equal(spaceOfTerminal({ where: "tenant-comfy" }), undefined);
+	assert.equal(spaceOfTerminal({ where: "my-project" }), undefined);
 });
 
 // Test 29: the title of a surface is the space of the coordinator terminal; the caption keeps the name and the address.
@@ -2701,7 +2701,7 @@ test("29. the header title is the space from hc get, else Owner tasks, and the c
 	const dir = makeTempDir(t, "owner-popup-t29-");
 	const dummiesFile = join(dir, "state.json");
 	writeFileSync(dummiesFile, JSON.stringify({ claude: "on" }));
-	const fakeHc = makeFakeHc(dir, { address: "t29s", name: "tenant-comfy-coordinator-1", state: "live", status: { state: "idle" }, labels: { where: "tenant-comfy / 1" } });
+	const fakeHc = makeFakeHc(dir, { address: "t29s", name: "my-project-coordinator-1", state: "live", status: { state: "idle" }, labels: { where: "my-project / 1" } });
 	const producer = await createProducer({ port: 0, stateDir: join(dir, "state"), dummiesFile, hc: createHcClient(fakeHc.binPath), decider: false, writer: false });
 	t.after(() => producer.close());
 	const header = (address: string) => {
@@ -2712,9 +2712,9 @@ test("29. the header title is the space from hc get, else Owner tasks, and the c
 	};
 
 	await producer.addReport({ address: "t29s", reportText: MOCKUP_FIXTURE });
-	assert.equal(header("t29s").title?.text, "tenant-comfy");
+	assert.equal(header("t29s").title?.text, "my-project");
 	assert.equal(header("t29s").title?.variant, "h4");
-	assert.equal(header("t29s").coord?.text, "tenant-comfy-coordinator-1 · t29s");
+	assert.equal(header("t29s").coord?.text, "my-project-coordinator-1 · t29s");
 
 	fakeHc.setTerminal({ address: "t29n", state: "live", status: { state: "idle" }, labels: { "skill.role": "coordinator" } });
 	await producer.addReport({ address: "t29n", reportText: MOCKUP_FIXTURE });
